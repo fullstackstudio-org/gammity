@@ -90,7 +90,9 @@ test('Pin all defaults keeps a config with every EPG source type valid and lays 
   await expect(dialog.getByRole('group', { name: 'Changes' })).toBeVisible();
   // Valid: no problems, the button is on.
   await expect(dialog.getByRole('alert').filter({ hasText: /problem/ })).toHaveCount(0);
-  const confirm = dialog.getByRole('button', { name: /^Pin defaults/ });
+  // Pinning writes what is already in force: no channel restarts, and the button does not say so.
+  await expect(dialog).toContainText('no channel restarts');
+  const confirm = dialog.getByRole('button', { name: /^Pin defaults$/ });
   await expect(confirm).toBeEnabled();
 
   // One column: the dialog fits the window, the footer is on screen, and only the diff scrolls.

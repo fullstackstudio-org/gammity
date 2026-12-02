@@ -8,6 +8,7 @@
 
 pub mod alert_template;
 pub mod base32;
+mod canonical;
 pub mod changed_defaults;
 pub mod diff;
 pub mod document;

@@ -10557,7 +10557,8 @@
             }
           ],
           "default": "pass",
-          "description": "EIT handling of a stream without `epg`. Default: `pass`. With an `epg` section the EIT is\ngenerated from the EPG and replaces the input EIT; this setting is then ignored."
+          "description": "EIT handling of a stream without `epg`. Default: `pass`. With an `epg` section the EIT is\ngenerated from the EPG and replaces the input EIT; this setting is then ignored.",
+          "x-inherits": true
         },
         "mode": {
           "$ref": "#/$defs/PsiMode",
@@ -12389,7 +12390,8 @@
             }
           ],
           "default": "utf8",
-          "description": "Text encoding."
+          "description": "Text encoding.",
+          "x-inherits": true
         },
         "language": {
           "default": "eng",
@@ -12397,7 +12399,8 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-inherits": true
         },
         "max_bitrate_kbps": {
           "default": 100,
@@ -12407,7 +12410,8 @@
           "type": [
             "integer",
             "null"
-          ]
+          ],
+          "x-inherits": true
         },
         "present_following": {
           "default": true,
@@ -12415,7 +12419,8 @@
           "type": [
             "boolean",
             "null"
-          ]
+          ],
+          "x-inherits": true
         },
         "schedule": {
           "default": true,
@@ -12423,7 +12428,8 @@
           "type": [
             "boolean",
             "null"
-          ]
+          ],
+          "x-inherits": true
         },
         "schedule_days": {
           "default": 3,
@@ -12434,7 +12440,8 @@
           "type": [
             "integer",
             "null"
-          ]
+          ],
+          "x-inherits": true
         },
         "source": {
           "description": "Id of an entry in `epg.sources`.",

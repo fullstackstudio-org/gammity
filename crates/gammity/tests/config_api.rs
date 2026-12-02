@@ -1014,6 +1014,56 @@ async fn config_plan_is_a_dry_run_with_secret_placeholders() {
     assert_eq!(h.file(), file);
 }
 
+/// "Pin defaults" writes settings with the value they have when left out: the plan says nothing
+/// restarts and applying it leaves the running streams alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pinning_defaults_plans_nothing_and_restarts_no_stream() {
+    let h = Harness::start("pin-defaults", false).await;
+    let r = h
+        .as_token(&h.tokens.admin, Method::GET, "/api/v1/config", None, None)
+        .await;
+    let mut config = r.body["data"]["config"].clone();
+    // What "Pin all defaults" fills in: optional settings of the inputs and outputs, and the
+    // sections the file leaves out.
+    for stream in config["streams"].as_array_mut().unwrap() {
+        stream["inputs"][0]["timeout_s"] = json!(5);
+        stream["inputs"][0]["loop"] = json!(true);
+        stream["inputs"][0]["pace"] = json!("pcr");
+    }
+    config["settings"] = json!({
+        "ffmpeg_path": "ffmpeg", "update": { "api": true }, "quality": {}, "flush_ms": 5
+    });
+    config["epg"] =
+        json!({ "defaults": { "language": "eng", "schedule": true, "schedule_days": 3 } });
+    config["monitoring"] = json!({});
+
+    let r = h
+        .admin(Method::POST, "/api/v1/config/plan", Some(config.clone()))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let plan = &r.body["data"];
+    assert_eq!(plan["validation"]["valid"], true, "{plan}");
+    assert_eq!(plan["severity"], "none", "{plan}");
+    assert_eq!(plan["items"], json!([]), "{plan}");
+
+    let started = |h: &Harness| -> Vec<(u64, u64)> {
+        ["a", "b"]
+            .iter()
+            .map(|id| {
+                let s = h.view.stream(&StreamId::new(*id)).unwrap().stats.snapshot();
+                (s.starts, s.restarts)
+            })
+            .collect()
+    };
+    let before = started(&h);
+    let r = h.admin(Method::PUT, "/api/v1/config", Some(config)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // The file now has the settings written down.
+    assert_eq!(h.file_json()["streams"][0]["inputs"][0]["timeout_s"], 5);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(started(&h), before, "no stream restarted");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stream_plans_for_every_action() {
     let h = Harness::start("plan-streams", false).await;

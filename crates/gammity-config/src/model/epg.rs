@@ -301,28 +301,34 @@ pub struct StreamEpg {
     /// Language of the event texts (ISO 639-2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = "eng"))]
+    #[schemars(extend("x-inherits" = true))]
     pub language: Option<String>,
     /// Generate EIT present/following.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = true))]
+    #[schemars(extend("x-inherits" = true))]
     pub present_following: Option<bool>,
     /// Generate EIT schedule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = true))]
+    #[schemars(extend("x-inherits" = true))]
     pub schedule: Option<bool>,
     /// Number of days of schedule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 14))]
     #[schemars(extend("default" = 3))]
+    #[schemars(extend("x-inherits" = true))]
     pub schedule_days: Option<u32>,
     /// Text encoding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = "utf8"))]
+    #[schemars(extend("x-inherits" = true))]
     pub charset: Option<EpgCharset>,
     /// Upper bound of the EIT bitrate in kbit/s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     #[schemars(extend("default" = 100))]
+    #[schemars(extend("x-inherits" = true))]
     pub max_bitrate_kbps: Option<u32>,
 }
 

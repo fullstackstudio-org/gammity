@@ -555,6 +555,7 @@ pub struct Psi {
     /// generated from the EPG and replaces the input EIT; this setting is then ignored.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = "pass"))]
+    #[schemars(extend("x-inherits" = true))]
     pub eit: Option<PassDrop>,
     /// CAT handling. Default: `drop`.
     #[serde(skip_serializing_if = "is_nit_default")]

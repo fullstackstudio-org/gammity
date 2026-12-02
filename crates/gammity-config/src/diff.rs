@@ -370,6 +370,10 @@ impl ConfigDiff {
 /// Compares two configs. Pure: no I/O, no side effects.
 #[must_use]
 pub fn diff(old: &Config, new: &Config) -> ConfigDiff {
+    // A setting written down with its default is no change ("Pin defaults"): nothing that runs
+    // restarts for it.
+    let settled = crate::canonical::settle(old, new);
+    let new = &settled;
     let sections = sections(old, new);
     let restart_all = sections
         .iter()
@@ -1029,6 +1033,9 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
 /// take effect after a process restart (`settings.threads`, bus sizes).
 #[must_use]
 pub fn restart_required(boot: &Settings, current: &Settings) -> Vec<String> {
+    if crate::canonical::same_property("settings", boot, current) {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     settings(boot, current, &mut out);
     out.into_iter()

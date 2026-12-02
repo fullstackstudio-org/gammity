@@ -14,6 +14,10 @@ All notable changes to gammity are documented in this file. The format is based 
   input, the burn-in settings of another type and the DVB-C/DVB-T settings of a modulator. The schema marks such
   settings with `x-applies-when`, and the dashboard follows it. "Pin all defaults" now also writes `settings.update.api`
   and the other settings of a section the config file leaves out.
+- A change that only writes settings down with their default ("Pin defaults") no longer restarts anything: the plan
+  and the apply compare configs with the defaults left out, so the dialog says "Pin defaults" and no channel drops.
+  EPG settings of a stream and settings of an entry with a `profile` follow something else when left out, so they are
+  never pinned.
 - Settings, Link & cluster no longer shows "unsaved changes" when you only look at it: an empty `cluster` section
   that the form opens is no change.
 - The review dialog (save, pin defaults, conversion) is one column: the diff is the only thing that scrolls, the

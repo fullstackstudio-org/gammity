@@ -177,6 +177,10 @@ impl Schema {
 
     /// Whether `child` means something next to the values in `obj` (`x-applies-when`).
     fn applies(&self, child: &Value, props: &Map<String, Value>, obj: &Map<String, Value>) -> bool {
+        // What is left out follows a profile or `epg.defaults`: not the default.
+        if child.get("x-inherits").is_some_and(|v| v == true) || !unset(obj.get("profile")) {
+            return false;
+        }
         let Some(when) = child.get("x-applies-when").and_then(Value::as_object) else {
             return true;
         };
@@ -570,4 +574,75 @@ fn pin_all_writes_settings_update_api() {
     assert_eq!(c["settings"]["update"]["api"], json!(true));
     // A section of a list entry is not created: a stream keeps the sections it has.
     assert!(c["streams"][0].get("backup").is_none() && c["streams"][0].get("processing").is_none());
+}
+
+/// Pinning writes values equal to the defaults, so nothing that runs may change: the plan of a
+/// pinned config is empty (no stream restarts, no section, no process restart).
+#[track_caller]
+fn assert_pin_changes_nothing_at_runtime(name: &str, config: &Value) {
+    if let Some(message) = pin_runtime_change(name, config) {
+        panic!("{message}");
+    }
+}
+
+fn pin_runtime_change(name: &str, config: &Value) -> Option<String> {
+    let schema = Schema {
+        root: json_schema(),
+    };
+    let mut pinned = config.clone();
+    let written = pin_all(&schema, &mut pinned);
+    let before = parse_value(config).unwrap();
+    let after = parse_value(&pinned).unwrap();
+    let d = gammity_config::diff(&before, &after);
+    let changed: Vec<String> = d
+        .streams
+        .iter()
+        .filter(|s| s.change != gammity_config::StreamChange::Unchanged)
+        .map(|s| format!("stream {} {:?}", s.id, s.change))
+        .chain(
+            d.sections
+                .iter()
+                .map(|s| format!("section {:?} {:?} {:?}", s.section, s.action, s.fields)),
+        )
+        .chain(
+            d.multiplexes
+                .iter()
+                .filter(|m| m.change != gammity_config::MuxChange::Unchanged)
+                .map(|m| format!("mux {}", m.id)),
+        )
+        .chain(
+            d.adapters
+                .iter()
+                .map(|a| format!("adapter {} {:?}", a.id, a.change)),
+        )
+        .collect();
+    if !changed.is_empty() {
+        return Some(format!(
+            "{name}: pinning {} defaults would change what runs:\n  {}",
+            written.len(),
+            changed.join("\n  ")
+        ));
+    }
+    if !gammity_config::diff::restart_required(&before.settings, &after.settings).is_empty() {
+        return Some(format!("{name}: a process restart would be needed"));
+    }
+    None
+}
+
+#[test]
+fn pinning_changes_nothing_that_runs() {
+    let problems: Vec<String> = examples()
+        .iter()
+        .filter_map(|(name, config)| pin_runtime_change(name, config))
+        .collect();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    let mut c = support::base();
+    for i in 0..30 {
+        c["streams"].as_array_mut().unwrap().push(json!({
+            "id": format!("many-{i}"),
+            "inputs": [{ "id": "i", "type": "udp", "address": "239.1.1.1", "port": 5000 + i }],
+            "outputs": [{ "id": "o", "type": "http_ts" }, { "id": "h", "type": "hls" }],
+        }));
+    }
+    assert_pin_changes_nothing_at_runtime("many streams", &c);
 }

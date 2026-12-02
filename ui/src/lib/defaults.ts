@@ -104,6 +104,9 @@ function writable(model: ShapeSource, node: Node, key: string): unknown {
  * that is not written counts as its default (`type` of an EPG source is `xmltv`).
  */
 export function appliesTo(model: ShapeSource, node: Node, props: Record<string, Node>, obj: Obj): boolean {
+  // What is left out follows something else: a profile that supplies the settings an entry does not
+  // set, or `epg.defaults` for the EPG settings of a stream. Writing the default would override that.
+  if (node['x-inherits'] || !unset(obj.profile)) return false;
   const when = node['x-applies-when'];
   if (!when) return true;
   return Object.entries(when).every(([tagKey, values]) => {
