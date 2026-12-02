@@ -5,6 +5,7 @@
 // whose tab is `?tab=`. The old `/edit` addresses redirect to the page.
 
 import { parseSettingsPath, redirectLegacy, settingsHref } from './nav';
+export { epgSourceHref, newEpgSourceHref, epgSourceOf } from './nav';
 import type { SectionKey } from './settings';
 
 /** The tabs of the Cluster page (`#/cluster/<tab>`). */

@@ -33,6 +33,13 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Changed
 
+- Settings, EPG is a table of guide sources instead of two long lists. Each row says where the guide comes from
+  (the broadcast of a stream, an XMLTV URL or an XMLTV file, with the stream name and a link to it), how it is doing
+  (updated 2 minutes ago, programmes, or the error) and what it is published as (the file name and channel id). A row
+  opens the page of that guide source: "Where the guide comes from" and, right under it, "Where it is published", where
+  the XMLTV file or link and its channel id are added, changed and removed. An export that publishes several
+  sources shows under each of them and can be edited from either. The separate list of exports is gone from Settings;
+  the config keeps `epg.exports[]`. See [docs/epg.md](docs/epg.md#the-epg-settings-in-the-dashboard).
 - The default HTTP listener (a config without `http.listeners`) and the config `gammity init` writes listen on
   `0.0.0.0:8000` instead of `127.0.0.1:8000`, like `gammity service install` already did. The default account
   still has to choose a new password at the first login; while an account has the default password and a

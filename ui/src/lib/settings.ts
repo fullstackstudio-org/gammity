@@ -51,6 +51,8 @@ export interface Section {
   blocks?: BlockKey[];
   /** Top-level config keys the blocks edit (they have no group): they still belong to this section. */
   owns?: string[];
+  /** A form section that draws its groups itself (a table and pages of its own instead of one long form). */
+  view?: 'epg';
   /** Views of a `page` section: one sub-view each, under `#/settings/<key>/<sub>`. */
   sub?: { key: string; label: string; admin?: boolean }[];
 }
@@ -136,11 +138,13 @@ export const MENU: { title: string; sections: Section[] }[] = [
         key: 'epg',
         label: 'EPG',
         title: 'EPG',
-        context: 'Where programme data comes from and which files and feeds it goes to.',
+        context: 'Where each guide comes from and what gammity publishes from it.',
         kind: 'form',
+        // Drawn by pages/EpgSettings.svelte: a table of guide sources, one page per source. The
+        // exports are edited on the page of the source they publish (`published as`), not in a list of their own.
+        view: 'epg',
         groups: [
-          { path: 'epg', title: 'Sources', only: ['sources'] },
-          { path: 'epg', title: 'Exports', only: ['exports'] },
+          { path: 'epg', title: 'Guide sources and what they are published as', only: ['sources', 'exports'] },
           { path: 'epg', title: 'Defaults', only: ['defaults'], advanced: true },
           { path: 'epg', title: 'Channel id mapping', only: ['id_map'], advanced: true },
         ],
