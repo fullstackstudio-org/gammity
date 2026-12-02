@@ -278,6 +278,10 @@ struct Inner {
     disk_free: AtomicU64,
     maint_stop: Mutex<bool>,
     maint_cv: Condvar,
+    /// Called by an I/O thread right before it parks on `work_cv`, still holding `work`
+    /// (tests: widens the window between the shutdown check and the wait).
+    #[cfg(test)]
+    park_hook: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// The DVR engine: archives, I/O threads, janitor. Shut down on drop.
@@ -307,6 +311,33 @@ impl DvrManager {
         clock: Arc<dyn Clock>,
         free: Arc<dyn FreeSpace>,
     ) -> io::Result<Self> {
+        Self::start(
+            cfg,
+            clock,
+            free,
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    /// [`DvrManager::with_providers`] whose I/O threads call `hook` right before they park
+    /// (tests).
+    #[cfg(test)]
+    fn with_park_hook(
+        cfg: DvrConfig,
+        clock: Arc<dyn Clock>,
+        free: Arc<dyn FreeSpace>,
+        hook: Arc<dyn Fn() + Send + Sync>,
+    ) -> io::Result<Self> {
+        Self::start(cfg, clock, free, Some(hook))
+    }
+
+    fn start(
+        cfg: DvrConfig,
+        clock: Arc<dyn Clock>,
+        free: Arc<dyn FreeSpace>,
+        #[cfg(test)] park_hook: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> io::Result<Self> {
         create_private_dir(&cfg.root)?;
         let inner = Arc::new(Inner {
             cfg,
@@ -321,6 +352,8 @@ impl DvrManager {
             disk_free: AtomicU64::new(u64::MAX),
             maint_stop: Mutex::new(false),
             maint_cv: Condvar::new(),
+            #[cfg(test)]
+            park_hook,
         });
         let mut threads = Vec::new();
         for i in 0..inner.cfg.io_threads.max(1) {
@@ -705,7 +738,15 @@ impl DvrManager {
         for rx in acks {
             let _ = rx.recv_timeout(Duration::from_secs(30));
         }
-        self.inner.shutdown.store(true, Ordering::Release);
+        // The flag is set under the `work` lock: an I/O thread checks it under that lock and
+        // parks atomically with releasing it, so it either sees the flag or is already parked
+        // and gets the notification. Set without the lock, the store and the notification
+        // could both land between its check and its wait, and it would sleep forever (and
+        // the join below with it).
+        {
+            let _work = lock(&self.inner.work);
+            self.inner.shutdown.store(true, Ordering::Release);
+        }
         *lock(&self.inner.maint_stop) = true;
         self.inner.maint_cv.notify_all();
         self.inner.work_cv.notify_all();
@@ -973,6 +1014,10 @@ fn io_thread(inner: &Arc<Inner>) {
                 }
                 if inner.shutdown.load(Ordering::Acquire) {
                     return;
+                }
+                #[cfg(test)]
+                if let Some(hook) = &inner.park_hook {
+                    hook();
                 }
                 w = inner
                     .work_cv

@@ -114,6 +114,7 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Fixed
 
+- DVR: stopping gammity or restarting the archive could hang forever when an archive I/O thread was going to sleep at the moment of the shutdown (a lost wake-up). The shutdown flag is now set under the work lock.
 - An RTMP listener output on a rendition of a stream transcoded itself registered its play name under the internal
   part id (`news~sd`) instead of the stream id that validation and the dashboard use.
 - An ABR ladder of an on-demand stream now wakes its on-demand variant streams with it and keeps them running while
