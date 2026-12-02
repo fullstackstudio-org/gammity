@@ -13630,7 +13630,7 @@
     },
     "TranscoderPlacement": {
       "additionalProperties": false,
-      "description": "Where a transcoder runs in a cluster (`transcoders[].placement`, AD-48): the whole ladder\non one node of `group`.",
+      "description": "Where a transcoder runs in a cluster (`transcoders[].placement`, AD-48, and\n`streams[].transcode.placement` of a stream transcoded inline, AD-75): the whole ladder on\none node of `group`. A stream transcoded inline without it runs its worker in the group of\n`placement.ingest`, with the stream's priority and no zone.",
       "properties": {
         "cpu": {
           "description": "CPU cores the scheduler counts for the transcoder. Default: an estimate per rendition\nfrom its resolution.",

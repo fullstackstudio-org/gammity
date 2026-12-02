@@ -1296,7 +1296,8 @@ this node has: `enabled`, `controller`, `is_controller`, `term`, `generation`, `
 (`assigned`, `moving`, `pending`), `node`, `generation`, `handover_from`, `since_ms` (on the controller only),
 `reported` (`running`, `starting`, `fenced`, `failed`), `pending` (`code`: `no_group`, `no_candidates`, `no_capacity`,
 `stopping`, `fencing`; `message`, `node`, `target`, `since_ms` on the controller only)), `nodes` (per node `state`,
-`draining`, `jobs`, `utilisation` 0 to 1). Without a `cluster` section `enabled: false`.
+`draining`, `jobs`, `utilisation` 0 to 1). Without a `cluster` section `enabled: false`. The jobs of a stream transcoded
+inline (`ingest:<id>~source`, `transcode:<id>~transcode`, `dvr:<id>~source#<n>`) have the stream as `subject`.
 
 `POST /api/v1/cluster/jobs/{id}/move`
 
@@ -1359,8 +1360,10 @@ Any dashboard role. Stage derivation (see [cluster.md](cluster.md#stage-derivati
 it: `placement`, `ingest` (`job`, `node`, `handover_from`, `generation`, `pending` with `code` and `message`), `dvr`
 and `transcoders` (the same per job), `deliver` (the deliver nodes), `nodes` (per node `node`, `node_state`, `stage`,
 `state` (`absent` when its catalogue lacks the stream), `on_air`, `bitrate_bps`), `hops` (`from` the ingest node, `to`,
-`stage`, `on_air`, `bitrate_bps` received), `term`, `generation`. `404 not_found` for an unknown or unplaced stream or
-without a `cluster` section.
+`stage`, `on_air`, `bitrate_bps` received), `term`, `generation`, `inline`. For a stream transcoded inline (`inline:
+true`) `ingest` and `dvr` are the jobs of its source part, `transcoders` its worker, and the hops go from the ingest
+node to the transcoding node and from there to the deliver and DVR nodes. `404 not_found` for an unknown or unplaced
+stream, an internal part id, or without a `cluster` section.
 
 ### Server, session and statistics endpoints
 

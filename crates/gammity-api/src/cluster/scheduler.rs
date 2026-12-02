@@ -35,6 +35,10 @@
 //!    the group below 50%). Exclusive jobs never move for balance, nor do ladders that want a
 //!    GPU.
 //!
+//! **Inline transcoders** (AD-75) prefer the node that runs the ingest job of their source
+//! ([`Job::near`]) among equally good candidates (same tier, room within [`NEAR_TOLERANCE`]),
+//! so a stream is not carried over the link between ingest and transcoding without need.
+//!
 //! **Transcode ladders** (AD-48, task 15.8) are placed by what a node really has: the
 //! capabilities of its probe are a constraint (a ladder that needs `hevc_nvenc` never lands on
 //! a node without it), GPU sessions and memory are counted per GPU on top of what the node
@@ -64,6 +68,12 @@ pub const AUTO_HIGH: f64 = 0.85;
 
 /// Utilisation below which `auto` rebalancing may move a job to a node.
 pub const AUTO_LOW: f64 = 0.5;
+
+/// How much less room (a share of the scarcest resource) the preferred node of a job
+/// ([`Job::near`]) may have than the best candidate and still count as equally good: the soft
+/// preference of an inline transcoder for the node that ingests its source is a tie-break,
+/// never a reason to take a clearly fuller node or a worse GPU tier.
+pub const NEAR_TOLERANCE: f64 = 0.05;
 
 /// How long a job stays where it is after it got a node, before a ladder moves for a degraded
 /// GPU (10 minutes): a ladder is not moved back and forth between two nodes whose GPUs keep
@@ -808,7 +818,28 @@ impl<'a> Round<'a> {
                 .then_with(|| a.2.cmp(&b.2))
                 .then_with(|| a.3.id.cmp(&b.3.id))
         });
+        // The soft preference of an inline transcoder (AD-75): the node of its source's ingest
+        // job goes first when it is as good as the best (the same tier, about as much room).
+        if let Some(near) = self.near_node(job)
+            && let Some(&(tier, head, _, _)) = fitting.first()
+            && let Some(at) = fitting
+                .iter()
+                .position(|f| f.3.id == near && f.0 == tier && f.1 >= head - NEAR_TOLERANCE)
+        {
+            let preferred = fitting.remove(at);
+            fitting.insert(0, preferred);
+        }
         Ok(fitting.into_iter().map(|(_, _, _, n)| n).collect())
+    }
+
+    /// The node of the job `job` prefers ([`Job::near`]): where this round put it, else where
+    /// the previous table has it.
+    fn near_node(&self, job: &Job) -> Option<&str> {
+        let near = job.near.as_deref()?;
+        self.entries
+            .get(near)
+            .or_else(|| self.previous.entries.get(near))
+            .map(|e| e.node.as_str())
     }
 
     /// The node that may still run exclusive `job` besides `target` (`None`: a node this

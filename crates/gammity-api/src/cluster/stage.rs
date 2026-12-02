@@ -38,6 +38,17 @@
 //!   that may run a multiplex of the stream (it is in the multiplex's group) pulls it all the
 //!   time too, decided from the group, so a multiplex moving to or from it does not restart it.
 //!
+//! - **inline transcoding** (AD-75): the file config is lowered first
+//!   ([`super::jobs::lowered`]), so a stream with `transcode` and `placement` is the placed
+//!   source part `<id>~source` (ingest; its own outputs are only those bound to
+//!   `rendition: "source"`), the transcoder `<id>~transcode` (its `transcode.placement`, else
+//!   the ingest group) and the rendition streams, which run like the rendition streams of a
+//!   standalone transcoder. A deliver node pulls the renditions from the transcode group and
+//!   the source part only for an output bound to the source. The archive of the stream
+//!   (`transcode.record: "output"`, the default) is the primary rendition's: recorded on the
+//!   nodes of the `dvr:<id>~source#<n>` jobs (pulled from the transcode group), or where the
+//!   stream is transcoded without `placement.dvr`, never on a node that only delivers.
+//!
 //! A placed stream that none of this applies to does not run here (the merge disables
 //! every placed stream that is not staged). Streams without `placement` are untouched,
 //! except one that a multiplex here needs as a source.
@@ -54,6 +65,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use gammity_config::effective::{is_mux_placed, is_placed, rendition_of};
+use gammity_config::inline;
 use gammity_config::model::{
     Config, DvrSync, DvrSyncFrom, DvrSyncMode, GammityInput, Input, LinkPull, OutputStage, Stream,
     StreamQuality,
@@ -149,6 +161,8 @@ pub fn derive(input: StageInput<'_>) -> StageOutput {
     if file.cluster.is_none() {
         return out;
     }
+    let lowered = super::jobs::lowered(file);
+    let file: &Config = &lowered;
     // Placed transcoders that run here, and the source streams they need here.
     let mut transcoders_here: BTreeSet<&str> = BTreeSet::new();
     for tc in file.transcoders.iter().filter(|t| t.enabled) {
@@ -196,6 +210,15 @@ pub fn derive(input: StageInput<'_>) -> StageOutput {
         }
         let mux_source = mux_sources.contains(stream.id.as_str());
         let staged = match rendition_of(file, stream) {
+            Some(tc) if inline_primary(stream, tc) => inline_rendition(
+                file,
+                stream,
+                tc,
+                own,
+                table,
+                transcoders_here.contains(tc),
+                mux_source,
+            ),
             Some(tc) => rendition(
                 file,
                 stream,
@@ -349,18 +372,22 @@ fn placed_stream(
     {
         ingest_here = true;
     }
-    let dvr_jobs: Vec<String> = table
-        .entries
-        .keys()
-        .filter(|j| {
-            j.strip_prefix("dvr:")
-                .and_then(|r| r.split_once('#'))
-                .is_some_and(|(s, _)| s == stream.id)
-        })
-        .filter(|j| runs_here(table, j, own))
-        .cloned()
-        .collect();
-    let deliver_here = members(file, &p.deliver).contains(own);
+    // The source part of a stream transcoded inline that records its output: its DVR jobs
+    // record the primary rendition (`inline_rendition`), not the source.
+    let records_elsewhere = super::jobs::is_inline_source(&stream.id) && stream.dvr.is_none();
+    let dvr_jobs: Vec<String> = if records_elsewhere {
+        Vec::new()
+    } else {
+        dvr_jobs_here(table, &stream.id, own)
+    };
+    // The source part of an inline stream is delivered only for an output bound to it
+    // (`rendition: "source"`): a deliver node does not pull the untranscoded stream otherwise.
+    let deliver_here = members(file, &p.deliver).contains(own)
+        && (!super::jobs::is_inline_source(&stream.id)
+            || stream
+                .outputs
+                .iter()
+                .any(|o| o.enabled() && o.stage() == OutputStage::Deliver));
     // Without placement.dvr the stream records where it is ingested.
     let record_here = if p.dvr.is_some() {
         !dvr_jobs.is_empty()
@@ -383,10 +410,10 @@ fn placed_stream(
         // Recording and transcoding need the stream all the time. Decided from the groups,
         // not the table, so a DVR replica or transcoder that moves to or from this node
         // does not restart the stream.
-        let may_record = p
-            .dvr
-            .as_ref()
-            .is_some_and(|d| members(file, std::slice::from_ref(&d.group)).contains(own));
+        let may_record = !records_elsewhere
+            && p.dvr
+                .as_ref()
+                .is_some_and(|d| members(file, std::slice::from_ref(&d.group)).contains(own));
         let may_transcode = file.transcoders.iter().any(|t| {
             t.enabled
                 && t.source == stream.id
@@ -458,6 +485,126 @@ fn placed_stream(
     })
 }
 
+/// The DVR jobs of placed stream `id` that run on `own` by the table, sorted.
+fn dvr_jobs_here(table: &Table, id: &str, own: &str) -> Vec<String> {
+    table
+        .entries
+        .keys()
+        .filter(|j| {
+            j.strip_prefix("dvr:")
+                .and_then(|r| r.split_once('#'))
+                .is_some_and(|(s, _)| s == id)
+        })
+        .filter(|j| runs_here(table, j, own))
+        .cloned()
+        .collect()
+}
+
+/// Whether `stream` (a rendition stream of transcoder `tc`) is the primary rendition of a
+/// stream transcoded inline: it keeps the stream's id, and `tc` is `<id>~transcode`.
+fn inline_primary(stream: &Stream, tc: &str) -> bool {
+    inline::split_part(tc)
+        .is_some_and(|(parent, part)| part == inline::TRANSCODE && parent == stream.id)
+}
+
+/// The primary rendition `stream` of the stream transcoded inline whose transcoder is `tc`, as
+/// it runs on `own`, if it runs here: like [`rendition`], and it carries the archive of the
+/// stream (`transcode.record: "output"`): recorded on the nodes of the DVR jobs of the source
+/// part (`placement.dvr`, pulled from the transcode group where the ladder does not run), else
+/// where the stream is transcoded; never on a node that only delivers it.
+#[allow(clippy::too_many_arguments)]
+fn inline_rendition(
+    file: &Config,
+    stream: &Stream,
+    tc: &str,
+    own: &str,
+    table: &Table,
+    tc_here: bool,
+    mux_source: bool,
+) -> Option<StagedStream> {
+    let transcoder = file.transcoders.iter().find(|t| t.id == tc)?;
+    let group = transcoder.placement.as_ref()?.group.clone();
+    let source = file.streams.iter().find(|s| s.id == transcoder.source)?;
+    let p = source.placement.as_ref()?;
+    let records = stream.dvr.is_some();
+    let dvr_jobs = if records && p.dvr.is_some() {
+        dvr_jobs_here(table, &source.id, own)
+    } else {
+        Vec::new()
+    };
+    let record_here = records
+        && if p.dvr.is_some() {
+            !dvr_jobs.is_empty()
+        } else {
+            tc_here
+        };
+    let deliver_here = members(file, &p.deliver).contains(own);
+    let parent = stream.id.as_str();
+    let mut s = stream.clone();
+    let mut jobs: Vec<String> = Vec::new();
+    let stage = if tc_here {
+        jobs.push(format!("transcode:{tc}"));
+        "transcode"
+    } else if deliver_here || mux_source || !dvr_jobs.is_empty() {
+        pull(&mut s, &group, "transcode");
+        s.outputs
+            .retain(|o| deliver_here && o.stage() == OutputStage::Deliver);
+        // Recording needs the stream all the time; decided from the DVR group, so a replica
+        // that moves to or from this node does not restart the stream.
+        let may_record = records
+            && p.dvr
+                .as_ref()
+                .is_some_and(|d| members(file, std::slice::from_ref(&d.group)).contains(own));
+        if mux_source || may_record || !dvr_jobs.is_empty() {
+            s.on_demand = None;
+        }
+        if dvr_jobs.is_empty() {
+            "deliver"
+        } else {
+            "dvr"
+        }
+    } else {
+        return None;
+    };
+    if !record_here {
+        s.dvr = None;
+    } else if let (Some(d), Some(dvr)) = (&p.dvr, s.dvr.as_mut())
+        && d.replicas >= 2
+        && dvr.sync.is_none()
+    {
+        // The replicas keep each other complete, as those of a placed stream do.
+        dvr.sync = Some(DvrSync {
+            from: DvrSyncFrom::Upstreams(vec![d.group.clone()]),
+            mode: DvrSyncMode::Repair,
+        });
+    }
+    jobs.extend(dvr_jobs);
+    jobs.sort();
+    let roles: Vec<&str> = [
+        (stage == "transcode", "transcode"),
+        (record_here, "dvr"),
+        (deliver_here, "deliver"),
+        (mux_source, "multiplex source"),
+    ]
+    .into_iter()
+    .filter_map(|(on, name)| on.then_some(name))
+    .collect();
+    let providers = if stage == "transcode" {
+        Vec::new()
+    } else {
+        vec![group]
+    };
+    Some(StagedStream {
+        stream: s,
+        stage: stage.to_owned(),
+        jobs,
+        origin: Origin::cluster(
+            format!("transcoding of stream \"{parent}\": {}", roles.join(", ")),
+            providers,
+        ),
+    })
+}
+
 /// A rendition stream of the placed transcoder `tc` as it runs on `own`, if it runs here.
 /// `mux_source`: a multiplex here has a service of it, so it is pulled here all the time.
 fn rendition(
@@ -469,12 +616,16 @@ fn rendition(
     mux_source: bool,
 ) -> Option<StagedStream> {
     let job = format!("transcode:{tc}");
+    let label = match inline::split_part(tc) {
+        Some((parent, _)) => format!("transcoding of stream \"{parent}\""),
+        None => format!("rendition of transcoder \"{tc}\""),
+    };
     if tc_here {
         return Some(StagedStream {
             stream: stream.clone(),
             stage: "transcode".to_owned(),
             jobs: vec![job],
-            origin: Origin::cluster(format!("rendition of transcoder \"{tc}\""), Vec::new()),
+            origin: Origin::cluster(label, Vec::new()),
         });
     }
     let transcoder = file.transcoders.iter().find(|t| t.id == tc)?;
@@ -507,10 +658,7 @@ fn rendition(
         stream: s,
         stage: "deliver".to_owned(),
         jobs: Vec::new(),
-        origin: Origin::cluster(
-            format!("rendition of transcoder \"{tc}\": {role}"),
-            vec![group],
-        ),
+        origin: Origin::cluster(format!("{label}: {role}"), vec![group]),
     })
 }
 

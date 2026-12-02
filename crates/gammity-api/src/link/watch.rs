@@ -114,7 +114,7 @@ pub(crate) async fn watch(
     Query(query): Query<WatchQuery>,
 ) -> Response {
     let link = api.link();
-    let config = api.config().config();
+    let config = link.served_now(&api);
     link.ensure_current(&config);
     if super::grants::peer(&config, &sender.0).is_none() {
         return not_found();

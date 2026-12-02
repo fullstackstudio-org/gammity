@@ -241,6 +241,9 @@ struct Inner {
     ring: Arc<LinkRing>,
     /// The config the ring was built from (compared by pointer).
     seen: Mutex<Option<Arc<Config>>>,
+    /// The file config and the config the link serves: its lowering of inline transcoding
+    /// (AD-75), the same `Arc` without it.
+    served: Mutex<Option<(Arc<Config>, Arc<Config>)>>,
     published: Mutex<Option<Published>>,
     instance: Arc<InstanceCell>,
     /// The subscriber side: upstreams, their descriptors, the `gammity` inputs (task 15L.4).
@@ -412,6 +415,7 @@ impl LinkPublisher {
                 runtime,
                 ring: Arc::new(LinkRing::default()),
                 seen: Mutex::new(None),
+                served: Mutex::new(None),
                 published: Mutex::new(None),
                 sessions: PeerSessions::default(),
                 srt: serve_srt::SrtShared::default(),
@@ -941,6 +945,31 @@ impl LinkPublisher {
             .snapshot(id)
             .map(|s| s.facts.dynamic.ranges.as_ref().clone())
             .unwrap_or_default()
+    }
+
+    /// The config the link serves and publishes for the file config `file`: `file` with inline
+    /// transcoding lowered (AD-75), so the other nodes of a cluster find the parts of a stream
+    /// (`tv~source`, `tv~sd`) they pull for their stages; the grants hide the parts from every
+    /// other peer. Lowered once per config; `file` itself without inline transcoding.
+    pub(crate) fn served(&self, file: &Arc<Config>) -> Arc<Config> {
+        let mut cache = self
+            .inner
+            .served
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((f, served)) = cache.as_ref()
+            && Arc::ptr_eq(f, file)
+        {
+            return Arc::clone(served);
+        }
+        let served = gammity_config::inline::lower(file).config;
+        *cache = Some((Arc::clone(file), Arc::clone(&served)));
+        served
+    }
+
+    /// The config the link serves now ([`LinkPublisher::served`] of the running config).
+    pub(crate) fn served_now(&self, api: &ApiState) -> Arc<Config> {
+        self.served(&api.config().config())
     }
 
     /// Makes sure the grants of the registry are those of `config` (a request after a config

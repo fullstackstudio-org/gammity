@@ -67,7 +67,6 @@ All notable changes to gammity are documented in this file. The format is based 
   `image` or looping `file` input) instead of going off air: `transcode.fallback` (`auto` by default, or `off`).
   The fallback is rendered once per rendition in the rendition's codec, size and bitrate, independently of the failed
   worker, cached in `<data_dir>/fallback/`, and the renditions return to the worker when it is back.
-
 - Everything around a stream that is transcoded itself speaks of the stream. Alert events (webhook, Slack, Telegram,
   e-mail) and WebSocket `stream.event` carry the stream plus a new `part` (`source`, a rendition id or `transcode`);
   `transcoder_down` and its kin name the stream instead of the transcoder's source and drop the internal id, there is
@@ -77,6 +76,12 @@ All notable changes to gammity are documented in this file. The format is based 
   label (a transcoder of `transcoders[]` is unchanged) and the metrics of the parts report what they really do.
   Log lines of a part are lines of the stream (`stream`), with the internal id in the new `part`. Bulk actions on a
   part answer `409 managed_by_stream`, and the parts are no channels of an XMLTV export.
+- A transcoded stream with `placement` is split across the cluster like a standalone ladder: ingest on a headend
+  node, the worker on a GPU node (`transcode.placement`, else the ingest group), delivery on edge nodes and the
+  archive on DVR nodes. Among equally good nodes the worker goes to the node that ingests the stream. Deliver nodes
+  never pull the untranscoded source unless an output is bound to it. The jobs page and `GET /cluster/streams/{id}`
+  name the stream with the stage of each job. Nodes now speak cluster protocol 1.1; while a node of an older
+  release is in the cluster, the controller refuses a shared change that adds or changes a transcoded stream.
 
 ### Fixed
 

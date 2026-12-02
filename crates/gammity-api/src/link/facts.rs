@@ -172,19 +172,23 @@ impl LinkPublisher {
     /// Reads the runtime state once and records it in the generation registry. A no-op while
     /// the server neither publishes over the link nor is a cluster node.
     pub(crate) async fn tick(&self, api: &ApiState) {
-        let config = api.config().config();
-        if !config.link.publishes() && config.cluster.is_none() {
+        let file = api.config().config();
+        if !file.link.publishes() && file.cluster.is_none() {
             return;
         }
         let now = Instant::now();
+        // The parts of streams transcoded inline too (AD-75): the other nodes of a cluster
+        // pull them by their internal ids for their stages; the grants keep them from every
+        // other peer.
         let rows: HashMap<String, StreamRow> = api
             .hub()
-            .rows()
+            .rows_with_parts()
             .into_iter()
             .map(|r| (r.id.clone(), r))
             .collect();
         let mut collector = self.inner.collector.lock().await;
         let c = &mut *collector;
+        let config = self.served(&file);
         c.fixed_for(&config);
         c.epg_revisions(api);
 

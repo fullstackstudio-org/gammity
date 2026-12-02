@@ -11,14 +11,21 @@
 //! - `mux:<multiplex>`: a multiplex with `placement` (the multiplexer and all its outputs) on
 //!   one member of `placement.group`. One that `cluster.nodes` names to one node is no job.
 //!
+//! A stream that is transcoded inline (AD-75) is lowered first ([`lowered`]): its parts are
+//! the jobs `ingest:<stream>~source`, `transcode:<stream>~transcode` and
+//! `dvr:<stream>~source#<n>`, whose `subject` is the stream itself, so the jobs page names the
+//! stream with the stage of each job.
+//!
 //! A job is **exclusive** when two copies of it would be harmful: an ingest job that reads a
 //! tuner, sends to a push output (UDP, a modulator, an SRT caller, RTMP or HTTP push) or
 //! scrambles (Simulcrypt), and a multiplex job with a push output (UDP, an SRT caller) or a
 //! Simulcrypt-scrambled service. The scheduler re-places an exclusive job only once its old
 //! node can no longer run it (AD-49).
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
+use gammity_config::inline::{self, SOURCE};
 use gammity_config::model::{
     Config, DecodeMode, Deinterlace, HwKind, Input, Multiplex, OnFull, OutputStage, Stream,
     Transcoder, Video, VideoCodec,
@@ -181,6 +188,11 @@ pub struct Job {
     /// A transcode job: what its ladder needs of the node's ffmpeg and GPUs (task 15.8).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcode: Option<TranscodeDemand>,
+    /// The job whose node this one prefers among equally good candidates: the ingest job of
+    /// the source of the transcoder of a stream that is transcoded inline (no link hop between
+    /// ingest and transcoding). A tie-break only, never at the cost of a worse fit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near: Option<String>,
 }
 
 impl Job {
@@ -199,9 +211,31 @@ impl Job {
     }
 }
 
-/// The jobs of `config`, sorted by id. Without a cluster section there are none.
+/// `config` with inline transcoding lowered (AD-75, [`gammity_config::inline::lower`]): every
+/// cluster computation (jobs, stage derivation, failed jobs, the views) reads the lowered
+/// config, so the parts of a stream that is transcoded inline are placed like the streams and
+/// transcoder they are. The shared document stays the file config; every node lowers it
+/// itself. Borrowed (nothing cloned) when nothing is transcoded inline; idempotent.
+#[must_use]
+pub fn lowered(config: &Config) -> Cow<'_, Config> {
+    match inline::lower_config(config) {
+        Some((lowered, _)) => Cow::Owned(lowered),
+        None => Cow::Borrowed(config),
+    }
+}
+
+/// Whether `id` is the source part of a stream that is transcoded inline (`<stream>~source`).
+#[must_use]
+pub fn is_inline_source(id: &str) -> bool {
+    inline::split_part(id).is_some_and(|(_, part)| part == SOURCE)
+}
+
+/// The jobs of `config` (a file config, lowered here), sorted by id. Without a cluster
+/// section there are none.
 #[must_use]
 pub fn extract(config: &Config) -> Vec<Job> {
+    let lowered = lowered(config);
+    let config: &Config = &lowered;
     let Some(cluster) = &config.cluster else {
         return Vec::new();
     };
@@ -226,7 +260,7 @@ pub fn extract(config: &Config) -> Vec<Job> {
         jobs.push(Job {
             id: format!("ingest:{}", stream.id),
             kind: JobKind::Ingest,
-            subject: stream.id.clone(),
+            subject: inline::owner_id(&stream.id).to_owned(),
             group: p.ingest.clone(),
             candidates: members(&p.ingest),
             priority: p.priority,
@@ -243,14 +277,15 @@ pub fn extract(config: &Config) -> Vec<Job> {
             spread: None,
             slow_stop: super::stage::stops_when_fenced(stream),
             transcode: None,
+            near: None,
         });
         if let Some(dvr) = &p.dvr {
-            let gb = archive_gb(stream, bitrate);
+            let gb = archive_gb(recording(config, stream), bitrate);
             for n in 1..=dvr.replicas.max(1) {
                 jobs.push(Job {
                     id: format!("dvr:{}#{n}", stream.id),
                     kind: JobKind::Dvr,
-                    subject: stream.id.clone(),
+                    subject: inline::owner_id(&stream.id).to_owned(),
                     group: dvr.group.clone(),
                     candidates: members(&dvr.group),
                     priority: p.priority,
@@ -266,6 +301,7 @@ pub fn extract(config: &Config) -> Vec<Job> {
                     spread: Some(format!("dvr:{}", stream.id)),
                     slow_stop: false,
                     transcode: None,
+                    near: None,
                 });
             }
         }
@@ -274,11 +310,12 @@ pub fn extract(config: &Config) -> Vec<Job> {
         let Some(p) = &tc.placement else {
             continue;
         };
-        let source_bitrate = config
+        let source_placement = config
             .streams
             .iter()
             .find(|s| s.id == tc.source)
-            .and_then(|s| s.placement.as_ref())
+            .and_then(|s| s.placement.as_ref());
+        let source_bitrate = source_placement
             .and_then(|p| p.bitrate_mbps)
             .filter(|b| b.is_finite() && *b > 0.0)
             .unwrap_or(DEFAULT_BITRATE_MBPS);
@@ -289,7 +326,7 @@ pub fn extract(config: &Config) -> Vec<Job> {
         jobs.push(Job {
             id: format!("transcode:{}", tc.id),
             kind: JobKind::Transcode,
-            subject: tc.id.clone(),
+            subject: inline::owner_id(&tc.id).to_owned(),
             group: p.group.clone(),
             candidates: members(&p.group),
             priority: p.priority,
@@ -311,6 +348,9 @@ pub fn extract(config: &Config) -> Vec<Job> {
                 })
                 .any(super::stage::stops_when_fenced),
             transcode: Some(ladder),
+            // Only inline transcoders: standalone ladders keep the placement they had.
+            near: (inline::split_part(&tc.id).is_some() && source_placement.is_some())
+                .then(|| format!("ingest:{}", tc.source)),
         });
     }
     for m in config.multiplexes.iter().filter(|m| m.enabled) {
@@ -354,6 +394,7 @@ fn mux_job(m: &Multiplex, members: &dyn Fn(&str) -> Vec<String>) -> Option<Job> 
         spread: None,
         slow_stop: mux_stops_slowly(m),
         transcode: None,
+        near: None,
     })
 }
 
@@ -436,6 +477,20 @@ fn rendition_reasons(config: &Config, transcoder: &str) -> Vec<String> {
                 .map(move |r| format!("rendition stream {}: {r}", s.id))
         })
         .collect()
+}
+
+/// The stream whose archive the DVR jobs of placed `stream` record: `stream` itself, but for
+/// the source part of a stream transcoded inline that records its output (the default,
+/// `transcode.record: "output"`) the primary rendition, which carries the `dvr` section.
+#[must_use]
+pub fn recording<'c>(config: &'c Config, stream: &'c Stream) -> &'c Stream {
+    if stream.dvr.is_some() || !is_inline_source(&stream.id) {
+        return stream;
+    }
+    config
+        .stream(inline::owner_id(&stream.id))
+        .filter(|s| s.dvr.is_some())
+        .unwrap_or(stream)
 }
 
 /// The archive space a recording of `stream` takes at `bitrate`, GB.
@@ -628,6 +683,92 @@ mod tests {
         assert!(!tc.stops_slowly());
         // Deterministic.
         assert_eq!(extract(&c), jobs);
+    }
+
+    /// A stream transcoded inline with two renditions, a UDP push output (primary rendition)
+    /// and an archive; `transcode_placement` is its `transcode.placement`, if any.
+    fn inline(transcode_placement: Option<&str>) -> Config {
+        let placement = transcode_placement
+            .map(|g| format!(r#", "placement": {{ "group": "{g}", "priority": 2 }}"#))
+            .unwrap_or_default();
+        config(
+            &format!(
+                r#"[
+              {{ "id": "tv", "inputs": [ {{ "id": "i", "type": "udp", "address": "239.255.0.1" }} ],
+                "outputs": [ {{ "type": "udp", "id": "mc", "address": "239.255.0.9", "port": 1234 }},
+                             {{ "type": "hls", "id": "h" }} ],
+                "dvr": {{ "retention_h": 2 }},
+                "transcode": {{ "renditions": [ {{ "id": "hd", "video": {{ "codec": "h264", "height": 720 }} }},
+                                                {{ "id": "sd", "video": {{ "codec": "h264", "height": 360 }} }} ]{placement} }},
+                "placement": {{ "ingest": "in", "dvr": {{ "group": "in" }}, "priority": 5, "zone": "z1", "bitrate_mbps": 10 }} }} ]"#
+            ),
+            "[]",
+        )
+    }
+
+    #[test]
+    fn an_inline_stream_becomes_the_jobs_of_its_parts_named_after_the_stream() {
+        let c = inline(Some("in"));
+        let jobs = extract(&c);
+        let ids: Vec<&str> = jobs.iter().map(|j| j.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "dvr:tv~source#1",
+                "ingest:tv~source",
+                "transcode:tv~transcode"
+            ]
+        );
+        // The jobs page names the stream, the kind is the stage.
+        assert!(jobs.iter().all(|j| j.subject == "tv"), "{jobs:#?}");
+        let ingest = jobs.iter().find(|j| j.id == "ingest:tv~source").unwrap();
+        // The push output is on the primary rendition: the transcode job is exclusive, the
+        // ingest of the untranscoded source is not.
+        assert!(!ingest.is_exclusive(), "{:?}", ingest.exclusive);
+        let tc = jobs
+            .iter()
+            .find(|j| j.id == "transcode:tv~transcode")
+            .unwrap();
+        assert_eq!(tc.exclusive, ["rendition stream tv: push output mc (udp)"]);
+        assert_eq!(tc.priority, 2);
+        assert_eq!(tc.near.as_deref(), Some("ingest:tv~source"));
+        assert_eq!(tc.transcode.as_ref().unwrap().renditions.len(), 2);
+        // The archive is the primary rendition's (`record: "output"`): 10 Mbit/s for 2 hours.
+        let dvr = jobs.iter().find(|j| j.id == "dvr:tv~source#1").unwrap();
+        assert!(
+            (dvr.demand.dvr_gb - 9.0).abs() < 1e-9,
+            "{}",
+            dvr.demand.dvr_gb
+        );
+        // Standalone transcoders keep no preference.
+        let standalone = config(
+            r#"[ { "id": "web", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+                   "placement": { "ingest": "in" } } ]"#,
+            r#"[ { "id": "ladder", "source": "web", "placement": { "group": "in" },
+                   "renditions": [ { "id": "hd", "video": { "codec": "h264", "height": 720 } } ] } ]"#,
+        );
+        let tc = extract(&standalone)
+            .into_iter()
+            .find(|j| j.kind == JobKind::Transcode)
+            .unwrap();
+        assert_eq!(tc.near, None);
+        assert_eq!(tc.subject, "ladder");
+    }
+
+    #[test]
+    fn an_inline_transcoder_without_placement_runs_in_the_ingest_group() {
+        let jobs = extract(&inline(None));
+        let tc = jobs
+            .iter()
+            .find(|j| j.id == "transcode:tv~transcode")
+            .unwrap();
+        // The group of `placement.ingest`, the stream's priority, no zone.
+        assert_eq!(tc.group, "in");
+        assert_eq!(tc.candidates, ["a", "b"]);
+        assert_eq!(tc.priority, 5);
+        assert_eq!(tc.zone, None);
+        let ingest = jobs.iter().find(|j| j.id == "ingest:tv~source").unwrap();
+        assert_eq!(ingest.zone.as_deref(), Some("z1"));
     }
 
     #[test]
