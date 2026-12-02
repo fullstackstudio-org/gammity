@@ -226,7 +226,7 @@ pub struct StreamRow {
     pub role: Option<String>,
 }
 
-/// Where a derived stream or part comes from (AD-72 point 7).
+/// Where a derived stream or part comes from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DerivedOrigin {
     /// What derived it: `link` (the gammity link).
@@ -863,12 +863,12 @@ pub struct InputInfo {
     /// Fetch figures of an HLS or HTTP input (segments, retries, mirrors).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub fetch: Option<FetchInfo>,
-    /// The device state of a `capture` input (AD-74).
+    /// The device state of a `capture` input.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub capture: Option<CaptureInfo>,
 }
 
-/// The state and figures of a `capture` input (AD-74): the device, what it negotiated and how
+/// The state and figures of a `capture` input: the device, what it negotiated and how
 /// the worker is doing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CaptureInfo {
@@ -1291,7 +1291,7 @@ pub struct OutputInfo {
     /// Low-latency HLS figures of a running HLS output with `low_latency`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub low_latency: Option<OutputLowLatency>,
-    /// For a push output of a placed stream in a cluster (task 15.7): whether its send gate
+    /// For a push output of a placed stream in a cluster: whether its send gate
     /// is open (`true`) or closed (`false`: the node's fence or table holds it, it sends
     /// nothing). Absent for every other output.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -1589,7 +1589,7 @@ pub struct UpdateStatus {
     pub api: ApiUpdateInfo,
 }
 
-/// `GET /system/update` `api`: updates started from the API and the dashboard (AD-73).
+/// `GET /system/update` `api`: updates started from the API and the dashboard.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ApiUpdateInfo {
     /// `settings.update.api`.
@@ -2938,7 +2938,7 @@ pub struct WriteResult {
     /// The new short revision.
     pub revision: String,
     /// Secrets the server generated because the body left them out (a new link peer
-    /// without `key`, a new cluster section without `secret`; task 18.6): shown in this
+    /// without `key`, a new cluster section without `secret`): shown in this
     /// answer only, never again by a GET.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub generated: Vec<GeneratedSecret>,
@@ -3072,7 +3072,7 @@ pub struct ChangePlan {
     /// Validation of the changed config, like `POST /config/validate`. When it is not valid
     /// there are no items and nothing could be applied.
     pub validation: ValidationResult,
-    /// What the change means for the shared config of the cluster (task 15.3); absent on a
+    /// What the change means for the shared config of the cluster; absent on a
     /// node that shares no config.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster: Option<PlanCluster>,
@@ -3864,7 +3864,7 @@ struct ApiTypes {
     source_catalogue: SourceCatalogue,
 }
 
-/// `GET /transcoding/capabilities`: the cached probe plus the live GPU table (task 13.6).
+/// `GET /transcoding/capabilities`: the cached probe plus the live GPU table.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct TranscodingCapabilities {
     /// What the probe found.

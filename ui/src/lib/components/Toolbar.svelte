@@ -69,7 +69,7 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: var(--s-2);
+    gap: var(--toolbar-gap);
   }
   .search {
     position: relative;

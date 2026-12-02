@@ -138,7 +138,7 @@ is useless at C), or whose nonce it has seen before. Answers are signed with the
 are bound to its nonce, so a process without the secret cannot pose as a node and a recorded answer cannot be
 replayed.
 
-**Domain separation.** The same transport serves the gammity link (`/link/v1/`, AD-72; between nodes too, see
+**Domain separation.** The same transport serves the gammity link (`/link/v1/`; between nodes too, see
 [Streams between nodes](#streams-between-nodes-the-cluster-on-the-link)) with the label
 `gammity/link/v1` in place of `gammity/cluster/v1`: in the key derivation and as the first line of every canonical
 string. A link signature is therefore never valid on `/cluster/v1/` and a cluster signature never on `/link/v1/`,
@@ -269,7 +269,7 @@ certificate cannot be used to speak for another. The certificate and key are rel
 listener and in the client alike; a renewed client certificate that does not chain to `ca` is refused and the
 previous one stays in use.
 
-Use a CA of its own for the cluster. The gammity link (AD-72) will verify its peers' certificates against a separate
+Use a CA of its own for the cluster. The gammity link will verify its peers' certificates against a separate
 CA, so a link peer (often another operator) can never present a certificate that a cluster listener accepts.
 
 Without `tls`, `https://` node URLs use the listener's own `tls` and the client checks the peer certificate against
@@ -359,7 +359,7 @@ term lower than the highest controller term it has seen. A controller that was c
 down long before; it learns the newer term from the others and follows. The fence alone does not stop a stale
 controller whose orders reach a node that has not yet heard of the newer term. So the controller features (shared
 configuration, placement, the balancer) must also accept an order only from the node the receiver currently believes
-is controller, or, better, let the receivers pull the controller's state with the heartbeat (AD-49) instead of the
+is controller, or, better, let the receivers pull the controller's state with the heartbeat instead of the
 controller pushing it: a node then acts only on what the controller it follows publishes.
 
 **How fast.** After a restart, the first controller is there about a second after a majority of candidates answer
@@ -447,7 +447,7 @@ local stream tagged `news` above) is replaced by the shared one with the same id
 document has none; shared entries the node does not have yet are appended. A local entry that no selector chooses
 stays.
 
-**Deviation from AD-55: `cluster.nodes` stays local.** AD-55 lists the `nodes` part of `cluster` as shared. Each node
+**`cluster.nodes` stays local.** The shared config could list the `nodes` part of `cluster` as shared, but it does not. Each node
 keeps its own `cluster.nodes` (URLs, roles and capacity of every node), because the node list decides who the
 candidates are and how a node reaches the others; distributing it through the very store that depends on it would
 let one bad edit cut the cluster off. Keep `cluster.nodes` the same on every node (it is validated against the shared
@@ -553,9 +553,9 @@ cluster, else the group).
 
 ## Placement and the scheduler
 
-A stream can say where its stages run instead of running on every node that has it (AD-48). The controller turns
-the placed streams and transcoders into **jobs** and assigns each to one node with a deterministic scheduler
-(AD-49). The assignment table is kept in memory only: a new controller rebuilds it from what the nodes report.
+A stream can say where its stages run instead of running on every node that has it. The controller turns
+the placed streams and transcoders into **jobs** and assigns each to one node with a deterministic scheduler.
+The assignment table is kept in memory only: a new controller rebuilds it from what the nodes report.
 
 ```json
 { "cluster": { "groups": [ { "id": "in", "nodes": ["n1", "n2", "n3"], "roles": ["ingest", "dvr"] },
@@ -580,7 +580,7 @@ the placed streams and transcoders into **jobs** and assigns each to one node wi
   1080p, 6 above, and 0.25 for a rendition that is copied or encoded on a GPU).
 - Changing `placement` never restarts a stream; it only changes where the controller places it.
 
-**Placed streams run only where the table says** ([Stage derivation](#stage-derivation), task 15.7): a node runs a
+**Placed streams run only where the table says** ([Stage derivation](#stage-derivation)): a node runs a
 placed stream (or transcoder) only for a job its table gives it, or to deliver it. Before a node has a table nothing
 placed runs on it.
 
@@ -699,7 +699,7 @@ timeout), and `starting` before that and while its transcoder has no demand.
 
 ### Transcode ladders
 
-A transcoder with `placement` is one job, `transcode:<id>`, for the whole ladder (AD-48, task 15.8). The scheduler
+A transcoder with `placement` is one job, `transcode:<id>`, for the whole ladder. The scheduler
 places it by what the nodes of its group really have, not by CPU alone.
 
 **What a node reports** (in its status, `capacity` and `usage`; a node only reports it once its capability probe has
@@ -708,7 +708,7 @@ run, which a node with the role `transcode` starts at once):
 - `capacity.gpus[]`: per GPU `id` (`nvidia:<index>` or a render node), `vendor`, `enabled` and `degraded`,
   `max_sessions` and `sessions` (reserved by the running workers), `memory_max_mb` and `memory_used_mb`, and the
   `encoders`, `decoders` and `filters` that passed their test on it. These are the numbers of the node's own GPU
-  manager ([transcoding.md](transcoding.md#gpu-manager-task-136)), so what the scheduler counts is what the node
+  manager ([transcoding.md](transcoding.md#gpu-manager)), so what the scheduler counts is what the node
   enforces.
 - `capacity.transcode`: the video `encoders` that work on the CPU (`libx264`, ...) and the `filters` (of `scale`,
   `overlay`, `drawtext`, `yadif`, `bwdif` and the device filters) that ffmpeg lists; `usage.transcode.cores`: the CPU
@@ -823,7 +823,7 @@ changes.
 
 ## Stage derivation
 
-Every node turns the shared config and its assignment table into the streams it runs itself (AD-48):
+Every node turns the shared config and its assignment table into the streams it runs itself:
 `effective streams = derive(shared config, table, own id, fenced in)`, a pure function applied through the normal
 diff and apply path, so a change restarts only what it changes. Streams without `placement` are untouched, and a
 server without a `cluster` section derives nothing.
@@ -979,7 +979,7 @@ from its catalogue, and the hops from the ingest node with the bitrate each cons
 
 ## Component filters
 
-Intra-cluster replication (the cluster data plane of task 15.x, which runs over the link transport) will copy a
+Intra-cluster replication (the cluster data plane, which runs over the link transport) will copy a
 stream to other nodes through a component filter, so a replica can be lighter than the origin. The setting exists
 now; it takes effect when replication is built:
 
@@ -1125,7 +1125,7 @@ case is the plain origin/edge install without groups or a scheduler:
 - **Scope: `nodes`.** `nodes` names the nodes and groups that apply the rule; a node outside it ignores the rule and
   never reads the catalogues the rule names. Without `nodes` a rule is applied by the nodes with the role `deliver`
   (validation warns when no node has it). `nodes` is only valid with a `cluster` section.
-- **Shared.** `link.mirrors` is part of `"defaults"` (AD-55): enter the rule on the controller and every node gets
+- **Shared.** `link.mirrors` is part of `"defaults"`: enter the rule on the controller and every node gets
   it; `link.peers`, `link.upstreams` and `link.srt_port` stay local. A configured stream with the id of a derived one
   wins, as without a cluster.
 - **Cost.** A recomputation is one linear pass over the catalogues of the rules' providers (5,000 streams on 64 nodes
@@ -1200,7 +1200,7 @@ what happens (applied per request, so a change takes effect on a reload):
   itself, `404` when it lacks the range). Nodes with a holder but without a `play_url` are skipped for `redirect`
   (validation warns when no node has one). The token or query of the viewer travels with the redirect, so the nodes
   must agree on the access policy (shared configuration, [Shared configuration](#shared-configuration)).
-- **`proxy` keeps the security properties of the link relay** (task 15L.8): the local policy decides before anything
+- **`proxy` keeps the security properties of the link relay**: the local policy decides before anything
   is asked of another node; only the re-rendered file name, `Range` and `If-None-Match` go upstream, with the hop
   counter one up (a request that has taken four hops is refused); the `Content-Type` and `Cache-Control` of the
   answer are set locally with `nosniff`; playlists are rewritten and any line that is not a plain segment name ends
@@ -1362,7 +1362,7 @@ other output (`http_ts`, HLS and DASH served to viewers, `icecast`, `preview`, `
 data). Multiplexes follow the same rule. Without `cluster.standby` the key has
 no effect (validation warns).
 
-The gate is the same send gate as the fence of placed streams (task 15.7): the output asks it at every flush, and in a
+The gate is the same send gate as the fence of placed streams: the output asks it at every flush, and in a
 pair it costs one atomic load. A gated output keeps its socket and its state while passive; it starts sending within
 one flush interval of the switch. Connection-based outputs (an SRT caller, an RTMP publish, an HTTP push, a
 modulator card) end their session after 250 ms of a closed gate and connect again when it opens; the hand-over waits
@@ -1404,7 +1404,7 @@ asked.
 
 ### A virtual address with keepalived
 
-gammity has no VRRP of its own (AD-57): a virtual address is keepalived's job, and it follows gammity's decision.
+gammity has no VRRP of its own: a virtual address is keepalived's job, and it follows gammity's decision.
 `gammity cluster status --exit-code --url http://127.0.0.1:<port>` reads the loopback API (with `--url` it never
 reads the config file) and exits 0 on the active node, 3 on the passive node, 4 while it decides (or without
 `cluster.standby`) and 1 when gammity does not answer. `--token-file` reads the API token from a file, so the
@@ -1529,7 +1529,7 @@ cores (a transcoder). Settings left at their default are not written, so the rev
 - Placement (see [Placement and the scheduler](#placement-and-the-scheduler)): `GET /api/v1/cluster/jobs` (every
   job with its kind, group, priority, why it is exclusive, `state` `assigned`, `moving` or `pending`, its node,
   generation, the old node of a handover, what the node reports, and why it waits; per node its jobs, draining and the
-  share of its scarcest resource; the move cause `gpu_degraded` of task 15.8 shows in the events), `POST /api/v1/cluster/nodes/{id}/drain` and `/undrain`,
+  share of its scarcest resource; the move cause `gpu_degraded` shows in the events), `POST /api/v1/cluster/nodes/{id}/drain` and `/undrain`,
   `POST /api/v1/cluster/rebalance?preview=1`, `POST /api/v1/cluster/jobs/{id}/move`; every status document carries
   `draining`, `jobs` and `assignments`, the controller's also `controller_table`; metrics (on the controller only)
   `gammity_cluster_jobs` (label `state`: `assigned`, `moving`, `no_group`, `no_candidates`, `no_capacity`,
@@ -1592,7 +1592,7 @@ processes: every node gets the same table, a job of a killed node moves (the exc
 asked on another node empties the drained node, moves are refused off the controller, and a new controller adopts the
 table without moving a job.
 
-Transcode ladders (task 15.8) are tested in the scheduler with fake node reports (`scheduler_ladder_tests.rs`, and
+Transcode ladders are tested in the scheduler with fake node reports (`scheduler_ladder_tests.rs`, and
 `ladder.rs` for the fit of one ladder on one node): GPU sessions are never exceeded across nodes, a missing encoder or
 filter is a constraint, the CPU is chosen only when no node has a GPU with room, what a running ladder holds replaces
 the estimate, a degraded GPU moves a ladder once and not again within the hold. `crates/gammity/tests/cluster_transcode.rs`

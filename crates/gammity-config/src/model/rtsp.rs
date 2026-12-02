@@ -1,4 +1,4 @@
-//! The RTSP playback server (`rtsp`, AD-69) and the `rtsp` output that registers a stream on
+//! The RTSP playback server (`rtsp`) and the `rtsp` output that registers a stream on
 //! it: players, set-top boxes and recorders open `rtsp://host:port/<name>`.
 
 use std::net::SocketAddr;
@@ -105,7 +105,7 @@ pub struct RtspOutput {
     /// docs/outputs.md.
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
-    /// The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+    /// The stage of a placed stream this output runs with: `ingest` (on the node
     /// that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
     /// Default: `deliver`. Only for streams with `placement`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -115,7 +115,7 @@ pub struct RtspOutput {
     /// rendition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rendition: Option<String>,
-    /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` serves players only
+    /// In a hot-standby pair (`cluster.standby`): `active_only` serves players only
     /// on the active node, `always` on both. Default: `always`. Without `cluster.standby` it
     /// has no effect.
     #[serde(default, skip_serializing_if = "Option::is_none")]

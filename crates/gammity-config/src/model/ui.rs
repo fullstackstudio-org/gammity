@@ -19,6 +19,12 @@ pub struct UiConfig {
     /// dashboard shows; nothing here starts, stops or restarts a stream.
     #[serde(skip_serializing_if = "is_default")]
     pub features: UiFeatures,
+    /// Show every change with its full diff in a review dialog before it is saved. Off: Save
+    /// applies at once and a message offers Undo and the details; deleting something or a
+    /// change that restarts several channels still asks first.
+    #[serde(default, skip_serializing_if = "super::defaults::is_false")]
+    #[schemars(extend("default" = false))]
+    pub review_changes: bool,
 }
 
 /// Optional parts of the dashboard that can be switched on or off.

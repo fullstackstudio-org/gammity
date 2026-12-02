@@ -1,5 +1,5 @@
 //! The shared RTMP server (`rtmp`): listeners that publishers (OBS, encoders, ffmpeg) connect
-//! to. Inputs of type `rtmp` with `mode: "listener"` register a publish name on it (AD-23).
+//! to. Inputs of type `rtmp` with `mode: "listener"` register a publish name on it.
 
 use std::net::SocketAddr;
 

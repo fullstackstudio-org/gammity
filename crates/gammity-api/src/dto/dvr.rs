@@ -1,4 +1,4 @@
-//! DVR types of the API (task 10.2): the state of the archive of a stream, its recorded ranges
+//! DVR types of the API: the state of the archive of a stream, its recorded ranges
 //! and the totals over all archives. Paths and archive file names never appear here.
 
 use schemars::JsonSchema;

@@ -26,12 +26,18 @@
     value = $bindable(null),
     takenIds = [],
     tab = $bindable('dvb'),
+    fixed = false,
+    protocols,
   }: {
     /** The chosen input, or null while nothing is chosen. */
     value?: InputConfig | null;
     /** Input ids already used in the stream, so the new input gets a free one. */
     takenIds?: string[];
     tab?: Tab;
+    /** The kind is chosen already (the Add input wizard): no tabs, only the form of `tab`. */
+    fixed?: boolean;
+    /** Network: the protocols offered (the first is preselected); default all. */
+    protocols?: string[];
   } = $props();
 
   const uid = $props.id();
@@ -57,7 +63,7 @@
   // Without a DVB adapter the picker starts on Network, unless a tab was chosen.
   let chosen = false;
   $effect(() => {
-    if (!chosen && live.adaptersLoaded && adapters.length === 0 && tab === 'dvb') tab = 'network';
+    if (!chosen && !fixed && live.adaptersLoaded && adapters.length === 0 && tab === 'dvb') tab = 'network';
   });
   let services = $state<Record<string, AdapterServicesInfo | null>>({});
   let dvbQuery = $state('');
@@ -137,7 +143,8 @@
     { value: 'rtsp', detail: 'RTSP' },
     { value: 'rtmp', detail: 'RTMP' },
   ];
-  let proto = $state('udp');
+  const offeredProtocols = $derived(protocols ? PROTOCOLS.filter((p) => protocols.includes(p.value)) : PROTOCOLS);
+  let proto = $state(untrack(() => protocols?.[0] ?? 'udp'));
   let address = $state('');
   let port = $state<number | undefined>(undefined);
   let url = $state('');
@@ -314,11 +321,13 @@
 </script>
 
 <div class="sp">
-  <div class="seg" role="tablist" aria-label="Kind of source">
-    {#each tabs as t (t.key)}
-      <button type="button" role="tab" aria-selected={tab === t.key} onclick={() => setTab(t.key)}>{t.label}</button>
-    {/each}
-  </div>
+  {#if !fixed}
+    <div class="seg" role="tablist" aria-label="Kind of source">
+      {#each tabs as t (t.key)}
+        <button type="button" role="tab" aria-selected={tab === t.key} onclick={() => setTab(t.key)}>{t.label}</button>
+      {/each}
+    </div>
+  {/if}
 
   {#if tab === 'dvb'}
     {#if adapters.length > 0}
@@ -357,10 +366,12 @@
     {/if}
   {:else if tab === 'network'}
     <div class="form">
-      <div class="f">
-        <span class="t-label">Protocol</span>
-        <SearchableSelect id="{uid}-proto" label="Protocol" options={PROTOCOLS} bind:value={proto} mono />
-      </div>
+      {#if offeredProtocols.length > 1}
+        <div class="f">
+          <span class="t-label">Protocol</span>
+          <SearchableSelect id="{uid}-proto" label="Protocol" options={offeredProtocols} bind:value={proto} mono />
+        </div>
+      {/if}
       {#if proto === 'udp'}
         <label class="f"><span class="t-label">Address</span><input class="field mono" placeholder="239.1.1.1" bind:value={address} autocomplete="off" spellcheck="false" /></label>
         <label class="f"><span class="t-label">Port</span><input class="field num" type="number" min="1" max="65535" placeholder="5000" bind:value={port} /></label>

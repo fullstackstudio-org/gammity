@@ -51,6 +51,8 @@ export function setUnauthorizedHandler(handler: () => void) {
 export interface Reply<T> {
   data: T;
   revision: string;
+  /** Config writes: the change plan of what was applied. */
+  plan?: unknown;
 }
 
 /** Paths that always go to this server, whichever server the dashboard shows. */
@@ -102,12 +104,13 @@ async function request<T>(
     error?: ApiError;
     revision?: string;
     controller?: ControllerRef;
+    plan?: unknown;
   } | null;
   if (envelope?.ok === true) {
     // A write that moved the listener this page uses: ask to reconnect (lock-out protection).
     const change = (parsed as { listener_change?: ListenerChange }).listener_change;
     if (change && sameOrigin) listenerChange.show(change);
-    return { data: envelope.data as T, revision: envelope.revision ?? '' };
+    return { data: envelope.data as T, revision: envelope.revision ?? '', plan: envelope.plan };
   }
   // A refused remote token does not end the session on this server.
   if (response.status === 401 && !path.startsWith('/auth/') && sameOrigin) onUnauthorized?.();

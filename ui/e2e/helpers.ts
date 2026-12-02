@@ -85,6 +85,16 @@ export const settingsMenu = (page: Page) => page.getByRole('navigation', { name:
 /** Opens the Advanced section of the page (or of `within`, a drawer or dialog) when it is closed. */
 export async function openAdvanced(page: Page, within?: Locator) {
   const scope = within ?? page;
+  // A screen with form sections has a "More options" per section instead of one Advanced section.
+  // Wait until the page shows one of the two before deciding which it is.
+  const adv = scope.getByRole('button', { name: /^Advanced/ });
+  await expect(adv.or(scope.locator('button[aria-expanded]').filter({ hasText: /More options/ })).first()).toBeVisible();
+  if ((await adv.count()) === 0) {
+    for (const more of await scope.locator('button[aria-expanded="false"]').filter({ hasText: /More options|Scrambling/ }).all()) {
+      if (await more.isVisible()) await more.click();
+    }
+    return;
+  }
   const head = scope.getByRole('button', { name: /^Advanced/ }).first();
   if ((await head.getAttribute('aria-expanded')) !== 'true') await head.click();
   await expect(head).toHaveAttribute('aria-expanded', 'true');

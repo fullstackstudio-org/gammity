@@ -537,7 +537,7 @@
     },
     "AudioTrack": {
       "additionalProperties": false,
-      "description": "One entry of `audio_tracks[]` (AD-63): which source track and how to encode it.",
+      "description": "One entry of `audio_tracks[]`: which source track and how to encode it.",
       "properties": {
         "audio": {
           "anyOf": [
@@ -843,7 +843,7 @@
       "description": "Per-stream overrides of `settings.failover`: every field is optional and falls back to the\nglobal value.",
       "properties": {
         "down_after_s": {
-          "description": "Seconds the active input must be unavailable without a break before the stream fails\nover.",
+          "description": "How long the input on air must be failing without a break before the stream switches\nto a backup. Empty: the global setting.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -852,7 +852,7 @@
           ]
         },
         "fail_on": {
-          "description": "Conditions that make an input unavailable.",
+          "description": "What makes an input count as failed. Empty: the global setting.",
           "items": {
             "$ref": "#/$defs/FailOn"
           },
@@ -863,7 +863,7 @@
           ]
         },
         "initial_delay_s": {
-          "description": "Seconds after an input starts before it may count as unavailable. Default per input\ntype: udp, srt and file 5, http and hls 10, dvb 120.",
+          "description": "Grace time after an input starts before it can count as failed, so a slow start is not a\nfailure. Empty: 5 s for UDP, SRT and files, 10 s for HTTP and HLS, 120 s for DVB.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -872,7 +872,7 @@
           ]
         },
         "low_bitrate_percent": {
-          "description": "`low_bitrate`: the share of the recent average bitrate, in percent, below which an\ninput counts as degraded.",
+          "description": "For \"low bit rate\": the input counts as degraded below this share of its recent\naverage bit rate. Empty: the global setting.",
           "format": "uint8",
           "maximum": 99,
           "minimum": 1,
@@ -882,7 +882,7 @@
           ]
         },
         "low_bitrate_s": {
-          "description": "`low_bitrate`: seconds the bitrate must stay below that share.",
+          "description": "For \"low bit rate\": how long the bit rate must stay below that share. Empty: the global\nsetting.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -900,10 +900,10 @@
             }
           ],
           "default": "active",
-          "description": "How the active input is chosen. Default: `active`."
+          "description": "How the stream picks the input on air. Automatic with return goes back to a better\ninput once it is healthy again; in turn moves on to the next input and stays there;\nmanual only switches when an operator does. Empty: the global setting."
         },
         "no_data_after_ms": {
-          "description": "Milliseconds without data (or without elementary-stream data) after which an input\ncounts as `no_data`, 200 to 30000. Default per input type: 2000 for network inputs\n(http, hls, srt, rtsp, rtmp) and 1000 for udp, dvb, file and stream inputs. An explicit\nvalue applies to every input.",
+          "description": "How long an input may deliver no data before it counts as failed. Empty: 2000 ms for\nnetwork inputs (HTTP, HLS, SRT, RTSP, RTMP) and 1000 ms for UDP, DVB and files.\n\n200 to 30000. An explicit value applies to every input of the stream.",
           "format": "uint32",
           "maximum": 30000,
           "minimum": 200,
@@ -921,10 +921,10 @@
               "type": "null"
             }
           ],
-          "description": "Behaviour when every input has failed."
+          "description": "What the outputs do when every input has failed: keep sending the last input, or stop.\nEmpty: the global setting."
         },
         "return_after_s": {
-          "description": "Seconds a higher priority input must be healthy without a break before the stream\nreturns to it.",
+          "description": "After a failover, go back to a higher-priority input once it has been healthy for this\nmany seconds. Empty: the global setting. 0: return immediately.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -933,7 +933,7 @@
           ]
         },
         "start_delay_s": {
-          "description": "Seconds the active input must be unavailable before standby inputs are started.",
+          "description": "How long the input on air must be failing before the backups are started. Empty: the\nglobal setting.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -942,7 +942,7 @@
           ]
         },
         "switch_max_wait_s": {
-          "description": "Seconds after which a switch happens anyway, also when the new input never delivered\na keyframe.",
+          "description": "A switch waits for a keyframe of the new input, but at most this long. Empty: the global\nsetting.",
           "format": "uint32",
           "maximum": 60,
           "minimum": 1,
@@ -952,7 +952,7 @@
           ]
         },
         "switch_settle_ms": {
-          "description": "Milliseconds the new input must deliver data before it may go on air.",
+          "description": "How long the new input must deliver data before it goes on air. Empty: the global\nsetting.",
           "format": "uint32",
           "maximum": 10000,
           "minimum": 0,
@@ -962,7 +962,7 @@
           ]
         },
         "warm_grace_s": {
-          "description": "Seconds a standby input started for a degraded input keeps running after it recovered.",
+          "description": "How long a backup started for a degraded input keeps running after the input on air\nhas recovered. Empty: the global setting.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -971,14 +971,14 @@
           ]
         },
         "warm_on_degraded": {
-          "description": "Start the standby input already while the active input is degraded (continuity\nerrors or a low bitrate), without switching.",
+          "description": "Start the backup already while the input on air has errors or a low bit rate, without\nswitching yet, so a failure that follows switches seamlessly. Empty: the global setting.",
           "type": [
             "boolean",
             "null"
           ]
         },
         "warm_standby": {
-          "description": "Keep every input running and analyzed, so a switch is instant.",
+          "description": "Keep every backup running and analyzed all the time, so a switch is instant. Costs the\nbandwidth and CPU of every input. Empty: the global setting.",
           "type": [
             "boolean",
             "null"
@@ -1009,7 +1009,7 @@
     },
     "BalancerSettings": {
       "additionalProperties": false,
-      "description": "How the balancer picks a delivery node (`cluster.balancer`, AD-52). It only acts on nodes\nwith the `balancer` role, and the settings are read per request, so a change applies live.",
+      "description": "How the balancer picks a delivery node (`cluster.balancer`). It only acts on nodes\nwith the `balancer` role, and the settings are read per request, so a change applies live.",
       "properties": {
         "max_load": {
           "default": 0.85,
@@ -1094,7 +1094,7 @@
     },
     "Burn": {
       "additionalProperties": false,
-      "description": "Text, clock or subtitles burned into the picture. gammity renders the overlay itself and\ngives it to ffmpeg as a second input (AD-62).",
+      "description": "Text, clock or subtitles burned into the picture. gammity renders the overlay itself and\ngives it to ffmpeg as a second input.",
       "properties": {
         "box": {
           "anyOf": [
@@ -1464,7 +1464,7 @@
       "type": "object"
     },
     "CasFail": {
-      "description": "What a Simulcrypt service does when no ECM can be had (CAS-AD-9).",
+      "description": "What a Simulcrypt service does when no ECM can be had.",
       "oneOf": [
         {
           "const": "closed",
@@ -1551,7 +1551,7 @@
         },
         "balancer": {
           "$ref": "#/$defs/BalancerSettings",
-          "description": "The balancer (AD-52, task 15.9): how nodes with the `balancer` role answer `/lb/`."
+          "description": "The balancer: how nodes with the `balancer` role answer `/lb/`."
         },
         "dead_after_ms": {
           "default": 4000,
@@ -1564,7 +1564,7 @@
         "dvr_fallback": {
           "$ref": "#/$defs/DvrFallback",
           "default": "redirect",
-          "description": "What a node does with a catch-up (DVR) request for a range its own archive lacks when\nanother node's archive holds it (AD-54, task 15.11): `redirect` (default) answers `302`\nto that node's `play_url`; `proxy` authorises the viewer here and relays the answer of\nthat node over the cluster link (for nodes viewers cannot reach); `off` answers `404`.\nRead per request, so a change applies live."
+          "description": "What a node does with a catch-up (DVR) request for a range its own archive lacks when\nanother node's archive holds it: `redirect` (default) answers `302`\nto that node's `play_url`; `proxy` authorises the viewer here and relays the answer of\nthat node over the cluster link (for nodes viewers cannot reach); `off` answers `404`.\nRead per request, so a change applies live."
         },
         "groups": {
           "description": "Sets of nodes that share work for some roles. A role in a group must be held by every\nmember.",
@@ -1616,7 +1616,7 @@
         },
         "scheduler": {
           "$ref": "#/$defs/SchedulerSettings",
-          "description": "The scheduler of the controller (AD-49, task 15.6): how jobs of placed streams and\ntranscoders are moved between nodes."
+          "description": "The scheduler of the controller: how jobs of placed streams and\ntranscoders are moved between nodes."
         },
         "secret": {
           "$ref": "#/$defs/Secret",
@@ -1641,7 +1641,7 @@
               "type": "null"
             }
           ],
-          "description": "The hot-standby pair (AD-56, task 15.12): two nodes run every stream warm, and the\noutputs that must not exist twice (multicast, modulators, SRT callers, RTMP and HTTP\npush, Simulcrypt) send only on the active one. Exclusive with `placement` and with the\n`controller` role. Changing it needs a restart."
+          "description": "The hot-standby pair: two nodes run every stream warm, and the\noutputs that must not exist twice (multicast, modulators, SRT callers, RTMP and HTTP\npush, Simulcrypt) send only on the active one. Exclusive with `placement` and with the\n`controller` role. Changing it needs a restart."
         },
         "sync": {
           "anyOf": [
@@ -1652,7 +1652,7 @@
               "type": "null"
             }
           ],
-          "description": "What every node shares through the controller (AD-55, task 15.3): sections and\nselectors such as `\"softcam\"`, `\"epg.sources\"`, `\"settings.failover\"`,\n`\"streams:tag=news\"`, `\"streams:id=npo-*\"` or `\"defaults\"`. Everything not listed stays\nlocal to the node. A group's `sync` wins for its members, section by section. Absent\nhere and on every group: nothing is shared."
+          "description": "What every node shares through the controller: sections and\nselectors such as `\"softcam\"`, `\"epg.sources\"`, `\"settings.failover\"`,\n`\"streams:tag=news\"`, `\"streams:id=npo-*\"` or `\"defaults\"`. Everything not listed stays\nlocal to the node. A group's `sync` wins for its members, section by section. Absent\nhere and on every group: nothing is shared."
         },
         "tls": {
           "anyOf": [
@@ -1668,7 +1668,7 @@
         "transport": {
           "$ref": "#/$defs/ClusterTransport",
           "default": "http",
-          "description": "How a node pulls a stream from another node (AD-50, task 15.13): `http` (default;\nHTTP-TS on the cluster link) or `srt` (the link's SRT transport, for lossy hops). It\nis the default for every hop; `transport_rules` override it per pair of nodes, groups\nor zones. A `gammity` input with its own `transport` other than `auto` wins over both."
+          "description": "How a node pulls a stream from another node: `http` (default;\nHTTP-TS on the cluster link) or `srt` (the link's SRT transport, for lossy hops). It\nis the default for every hop; `transport_rules` override it per pair of nodes, groups\nor zones. A `gammity` input with its own `transport` other than `auto` wins over both."
         },
         "transport_rules": {
           "description": "Transport per pair of nodes, groups or zones (at most 64). A hop between two nodes\ntakes the transport of the most specific rule that covers it (a node id counts more\nthan a group, a group more than a zone; equal: the first rule); a hop no rule covers\ntakes `transport`. Changing the rules applies live: a running pull whose transport\nchanged is restarted, the others are left alone.",
@@ -1741,7 +1741,7 @@
           "description": "Declared limits per resource; what is not declared is probed or unlimited."
         },
         "fingerprint": {
-          "description": "The SHA-256 fingerprint of the certificate the node's cluster listener presents (64\nhex digits, `:` between the bytes allowed). Filled in by joining with a join code\n(task 18.6): the cluster client accepts that certificate from any node even when the\nsystem does not trust it (a self-signed one); a certificate the system trusts is\naccepted as well, so a renewal by a trusted CA needs no change. Ignored with `tls`.",
+          "description": "The SHA-256 fingerprint of the certificate the node's cluster listener presents (64\nhex digits, `:` between the bytes allowed). Filled in by joining with a join code:\nthe cluster client accepts that certificate from any node even when the\nsystem does not trust it (a self-signed one); a certificate the system trusts is\naccepted as well, so a renewal by a trusted CA needs no change. Ignored with `tls`.",
           "type": [
             "string",
             "null"
@@ -1784,7 +1784,7 @@
       "type": "object"
     },
     "ClusterRole": {
-      "description": "What a node may do (AD-47). Roles are composable; a small setup gives one node all of\nthem.",
+      "description": "What a node may do. Roles are composable; a small setup gives one node all of\nthem.",
       "oneOf": [
         {
           "const": "controller",
@@ -1825,7 +1825,7 @@
     },
     "ClusterStandby": {
       "additionalProperties": false,
-      "description": "The hot-standby pair (`cluster.standby`, AD-56).\n\nThe two nodes exchange a heartbeat every 300 ms. At start a node waits `dead_after_ms`\nfor its peer: when the peer is active it becomes passive; when the peer does not answer\nit becomes active, but only while a majority of the `witness` targets is reachable (an\nisolated node stays passive); when both start together the higher `priority` wins, then\nthe lower node id. A node that comes back stays passive unless `preempt`. Two actives\nafter a partition heals: the one that ranks lower becomes passive at once.",
+      "description": "The hot-standby pair (`cluster.standby`).\n\nThe two nodes exchange a heartbeat every 300 ms. At start a node waits `dead_after_ms`\nfor its peer: when the peer is active it becomes passive; when the peer does not answer\nit becomes active, but only while a majority of the `witness` targets is reachable (an\nisolated node stays passive); when both start together the higher `priority` wins, then\nthe lower node id. A node that comes back stays passive unless `preempt`. Two actives\nafter a partition heals: the one that ranks lower becomes passive at once.",
       "properties": {
         "dead_after_ms": {
           "default": 1500,
@@ -1875,7 +1875,7 @@
     },
     "ClusterSync": {
       "additionalProperties": false,
-      "description": "What a cluster or a group shares through the controller (AD-55 as amended).",
+      "description": "What a cluster or a group shares through the controller.",
       "properties": {
         "exclude": {
           "description": "Parts of what `share` names that stay local: a part of a shared section\n(`\"epg.sources\"`) or entries of a shared list (`\"streams:tag=local\"`).",
@@ -4626,7 +4626,7 @@
     },
     "GammityMirror": {
       "additionalProperties": false,
-      "description": "Which facilities of the upstream's stream this server takes over (AD-72 point 7). An\nexplicit local setting of the stream always wins.",
+      "description": "Which facilities of the upstream's stream this server takes over. An\nexplicit local setting of the stream always wins.",
       "properties": {
         "dvr": {
           "$ref": "#/$defs/GammityDvrMirror",
@@ -4830,7 +4830,7 @@
     },
     "HlsEncryption": {
       "additionalProperties": false,
-      "description": "AES-128 encryption of an HLS output (AD-25): whole segments (TS, or the fMP4 media\nsegments; init and WebVTT segments stay clear), AES-128-CBC with the media sequence\nnumber as IV. The keys are derived from the secret in `<data_dir>/keys/hls.key`.",
+      "description": "AES-128 encryption of an HLS output: whole segments (TS, or the fMP4 media\nsegments; init and WebVTT segments stay clear), AES-128-CBC with the media sequence\nnumber as IV. The keys are derived from the secret in `<data_dir>/keys/hls.key`.",
       "properties": {
         "keyserver": {
           "anyOf": [
@@ -4950,7 +4950,7 @@
     },
     "HlsLowLatency": {
       "additionalProperties": false,
-      "description": "Low-latency HLS of an output (AD-28): every segment is also offered as parts of about\n`part_ms` milliseconds (`{sequence}.{part}.ts`; fMP4: one CMAF chunk per track,\n`{track}/{sequence}.{part}.m4s`), listed with `EXT-X-PART` in a version 9 playlist, so a\nplayer can stay a few parts behind the live edge.",
+      "description": "Low-latency HLS of an output: every segment is also offered as parts of about\n`part_ms` milliseconds (`{sequence}.{part}.ts`; fMP4: one CMAF chunk per track,\n`{track}/{sequence}.{part}.m4s`), listed with `EXT-X-PART` in a version 9 playlist, so a\nplayer can stay a few parts behind the live edge.",
       "properties": {
         "part_ms": {
           "default": 500,
@@ -5058,7 +5058,7 @@
     },
     "HttpPush": {
       "additionalProperties": false,
-      "description": "Push delivery of an HLS or DASH output (AD-65): every new segment and init segment, then\nthe playlists or the manifest that name them, is uploaded to `url`, and optionally\ndeleted again when it leaves the window. The output still serves the same files on its\nown play path.",
+      "description": "Push delivery of an HLS or DASH output: every new segment and init segment, then\nthe playlists or the manifest that name them, is uploaded to `url`, and optionally\ndeleted again when it leaves the window. The output still serves the same files on its\nown play path.",
       "properties": {
         "auth": {
           "$ref": "#/$defs/PushAuth",
@@ -5202,11 +5202,11 @@
             },
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "igmp_renew_s": {
@@ -5226,7 +5226,7 @@
               ]
             },
             "pnr": {
-              "description": "Program number to select from a multi-program source.",
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 1,
@@ -5244,7 +5244,7 @@
               "type": "integer"
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -5298,7 +5298,7 @@
             },
             "timeout_s": {
               "default": 5,
-              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -5346,7 +5346,7 @@
             },
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "headers": {
@@ -5357,7 +5357,7 @@
               "type": "object"
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "mirrors": {
@@ -5368,7 +5368,7 @@
               "type": "array"
             },
             "pnr": {
-              "description": "Program number to select from a multi-program source.",
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 1,
@@ -5378,7 +5378,7 @@
               ]
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -5417,7 +5417,7 @@
             },
             "timeout_s": {
               "default": 5,
-              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -5480,7 +5480,7 @@
             },
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "headers": {
@@ -5491,7 +5491,7 @@
               "type": "object"
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "live_edge_segments": {
@@ -5509,7 +5509,7 @@
               "type": "array"
             },
             "pnr": {
-              "description": "Program number to select from a multi-program source.",
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 1,
@@ -5519,7 +5519,7 @@
               ]
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -5547,7 +5547,7 @@
             },
             "timeout_s": {
               "default": 5,
-              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -5607,7 +5607,7 @@
             },
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "host": {
@@ -5618,7 +5618,7 @@
               ]
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "interface": {
@@ -5668,7 +5668,7 @@
               ]
             },
             "pnr": {
-              "description": "Program number to select from a multi-program source.",
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 1,
@@ -5685,7 +5685,7 @@
               "type": "integer"
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -5744,7 +5744,7 @@
             },
             "timeout_s": {
               "default": 5,
-              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -5793,11 +5793,11 @@
             },
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "password": {
@@ -5812,7 +5812,7 @@
               "description": "Password for Basic or Digest authentication; overrides the user info of the URL."
             },
             "pnr": {
-              "description": "Program number to select from a multi-program source.",
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 1,
@@ -5822,7 +5822,7 @@
               ]
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -5898,11 +5898,11 @@
           "properties": {
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "key": {
@@ -5930,7 +5930,7 @@
               ]
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -5951,7 +5951,7 @@
             },
             "timeout_s": {
               "default": 5,
-              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -5995,11 +5995,11 @@
             },
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "loop": {
@@ -6017,7 +6017,7 @@
               "type": "string"
             },
             "pnr": {
-              "description": "Program number to select from a multi-program source.",
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 1,
@@ -6027,7 +6027,7 @@
               ]
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6048,7 +6048,7 @@
             },
             "timeout_s": {
               "default": 5,
-              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6073,7 +6073,7 @@
           "description": "A DVB adapter.",
           "properties": {
             "adapter": {
-              "description": "Id of the adapter (`adapters[].id`) to receive from. Without `pnr` the whole\ntransponder is taken as a multi-program stream.",
+              "description": "The DVB adapter (tuner) this input receives from. Without a program number the whole\ntransponder is taken as a multi-program stream.",
               "type": "string"
             },
             "descramble": {
@@ -6089,15 +6089,15 @@
             },
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "pnr": {
-              "description": "Program number to select from a multi-program source.",
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 1,
@@ -6107,7 +6107,7 @@
               ]
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6117,7 +6117,7 @@
             },
             "timeout_s": {
               "default": 5,
-              "description": "Seconds without data before the input counts as failed.",
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6139,7 +6139,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "A local capture device: a V4L2 camera or capture card, with optional ALSA audio. Linux\nonly; encoded by a supervised ffmpeg worker (AD-74).",
+          "description": "A local capture device: a V4L2 camera or capture card, with optional ALSA audio. Linux\nonly; encoded by a supervised ffmpeg worker.",
           "properties": {
             "audio": {
               "anyOf": [
@@ -6169,7 +6169,7 @@
             },
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "format": {
@@ -6221,11 +6221,11 @@
               "description": "Hardware pipeline for the encode. Default: `auto`."
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6242,7 +6242,7 @@
             },
             "timeout_s": {
               "default": 5,
-              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6303,7 +6303,7 @@
             },
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "fps": {
@@ -6323,7 +6323,7 @@
               "type": "integer"
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "path": {
@@ -6334,7 +6334,7 @@
               ]
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6351,7 +6351,7 @@
             },
             "timeout_s": {
               "default": 5,
-              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6410,15 +6410,15 @@
             },
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "pnr": {
-              "description": "Program number to select from a multi-program source.",
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 1,
@@ -6428,7 +6428,7 @@
               ]
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6442,7 +6442,7 @@
             },
             "timeout_s": {
               "default": 5,
-              "description": "Seconds without data before the input counts as failed.",
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6468,15 +6468,15 @@
           "properties": {
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "pnr": {
-              "description": "Program number to select from a multi-program source.",
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 1,
@@ -6486,7 +6486,7 @@
               ]
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6500,7 +6500,7 @@
             },
             "timeout_s": {
               "default": 5,
-              "description": "Seconds without data before the input counts as failed. Default: 5.",
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6547,7 +6547,7 @@
             },
             "enabled": {
               "default": true,
-              "description": "Disabled inputs are ignored.",
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
               "type": "boolean"
             },
             "filter": {
@@ -6562,7 +6562,7 @@
               "type": "array"
             },
             "id": {
-              "description": "Input id, unique within the stream.",
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
               "type": "string"
             },
             "key": {
@@ -6599,7 +6599,7 @@
               ]
             },
             "pnr": {
-              "description": "Program number to select from a multi-program source.",
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 1,
@@ -6620,7 +6620,7 @@
               "description": "Inline form: the key before a rotation."
             },
             "priority": {
-              "description": "Failover priority, 1 = highest. Default: the position in the stream's input list.",
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -6776,14 +6776,14 @@
       "description": "Which languages to keep, most preferred first.",
       "properties": {
         "audio": {
-          "description": "Audio languages to keep (ISO 639-2, lowercase), most preferred first; the audio streams\nare ordered by this list. Empty keeps all audio. When no audio stream matches, all audio\nis kept.",
+          "description": "Audio languages to keep as three-letter codes (`eng`, `nld`), most preferred first; the\naudio tracks are ordered by this list. Empty: all audio is kept.\n\nISO 639-2, lowercase. When no audio stream matches, all audio is kept.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "subtitle": {
-          "description": "DVB subtitle languages to keep (ISO 639-2, lowercase), most preferred first. Empty\nkeeps all subtitles.",
+          "description": "Subtitle languages to keep as three-letter codes, most preferred first. Empty: all\nsubtitles are kept.\n\nDVB subtitles, ISO 639-2, lowercase.",
           "items": {
             "type": "string"
           },
@@ -6829,7 +6829,7 @@
           ]
         },
         "mirrors": {
-          "description": "Mirror rules (AD-72 point 8): for every stream in the catalogue of the named upstreams\nthat matches, this server derives a stream with one `gammity` input and the rule's\noutputs and policy. Derived streams are never written to this file and are read-only\nin the API; a configured stream with the same id wins.",
+          "description": "Mirror rules: for every stream in the catalogue of the named upstreams\nthat matches, this server derives a stream with one `gammity` input and the rule's\noutputs and policy. Derived streams are never written to this file and are read-only\nin the API; a configured stream with the same id wins.",
           "items": {
             "$ref": "#/$defs/LinkMirror"
           },
@@ -6864,7 +6864,7 @@
     },
     "LinkMirror": {
       "additionalProperties": false,
-      "description": "A mirror rule: whole servers without per-stream config (AD-72 point 8, AD-51). Every\nstream that one of the upstreams in `from` offers this server and that matches `include`\nand not `exclude` becomes a derived stream: one `gammity` input with every matching\nupstream of `from` (in that order, with failover), the rule's `outputs`, `play` and `dvr`,\nand the metadata of the upstream.",
+      "description": "A mirror rule: whole servers without per-stream config. Every\nstream that one of the upstreams in `from` offers this server and that matches `include`\nand not `exclude` becomes a derived stream: one `gammity` input with every matching\nupstream of `from` (in that order, with failover), the rule's `outputs`, `play` and `dvr`,\nand the metadata of the upstream.",
       "properties": {
         "dvr": {
           "anyOf": [
@@ -7075,7 +7075,7 @@
       "type": "object"
     },
     "LinkShare": {
-      "description": "What a peer may read of a stream (AD-72 point 3).",
+      "description": "What a peer may read of a stream.",
       "oneOf": [
         {
           "const": "ts",
@@ -7154,7 +7154,7 @@
     },
     "LinkUpstream": {
       "additionalProperties": false,
-      "description": "One upstream: another gammity this server pulls streams from (AD-72 point 1). The other\nside must list this server as a peer (`link.peers[]`) with the same key.",
+      "description": "One upstream: another gammity this server pulls streams from. The other\nside must list this server as a peer (`link.peers[]`) with the same key.",
       "properties": {
         "allow_plaintext": {
           "description": "Allow an `http://` URL. Requests and answers are signed either way, but over plain\nHTTP anyone on the path can read the streams.",
@@ -7295,12 +7295,12 @@
         },
         {
           "const": "cluster",
-          "description": "Node-to-node traffic of the cluster (`/cluster/v1/`, AD-45): only requests signed with\nthe cluster secret. Never part of the default roles; needs a `cluster` section.",
+          "description": "Node-to-node traffic of the cluster (`/cluster/v1/`): only requests signed with\nthe cluster secret. Never part of the default roles; needs a `cluster` section.",
           "type": "string"
         },
         {
           "const": "link",
-          "description": "The gammity link (`/link/v1/`, AD-72): only requests signed with the key of a\n`link.peers` entry. Never part of the default roles; serves nothing without peers.",
+          "description": "The gammity link (`/link/v1/`): only requests signed with the key of a\n`link.peers` entry. Never part of the default roles; serves nothing without peers.",
           "type": "string"
         },
         {
@@ -7916,7 +7916,7 @@
               "type": "null"
             }
           ],
-          "description": "In a cluster: the group whose nodes may run the multiplex; the controller's scheduler\npicks one and moves it when that node fails (AD-48). Exclusive with `cluster.nodes`\nand with a hot-standby pair (`cluster.standby`)."
+          "description": "In a cluster: the group whose nodes may run the multiplex; the controller's scheduler\npicks one and moves it when that node fails. Exclusive with `cluster.nodes`\nand with a hot-standby pair (`cluster.standby`)."
         },
         "play": {
           "anyOf": [
@@ -8062,7 +8062,7 @@
     },
     "MuxPlacement": {
       "additionalProperties": false,
-      "description": "Where a multiplex runs in a cluster (`multiplexes[].placement`, AD-48 for multiplexes):\nthe whole multiplex (its multiplexer and every output) on exactly one node of `group`,\nchosen by the controller's scheduler and moved when that node fails. A multiplex with a\npush output (`udp`, an `srt` caller) is an exclusive job: it sends only while its node\nholds the fence, so two nodes never send it at once. The streams of its services are\npulled to that node from where they run.",
+      "description": "Where a multiplex runs in a cluster (`multiplexes[].placement`):\nthe whole multiplex (its multiplexer and every output) on exactly one node of `group`,\nchosen by the controller's scheduler and moved when that node fails. A multiplex with a\npush output (`udp`, an `srt` caller) is an exclusive job: it sends only while its node\nholds the fence, so two nodes never send it at once. The streams of its services are\npulled to that node from where they run.",
       "properties": {
         "adapters": {
           "description": "Adapters (ids of `adapters[]` in a node's config, for example the card of a modulator\nthat this multiplex feeds) the node must have: only nodes that list every one of them\nmay run the multiplex.",
@@ -8332,7 +8332,7 @@
     },
     "NodeCapacity": {
       "additionalProperties": false,
-      "description": "Declared capacity of a node (AD-47). Every field is optional.",
+      "description": "Declared capacity of a node. Every field is optional.",
       "properties": {
         "cpu": {
           "description": "CPU cores available to gammity (default: the cores of the machine).",
@@ -8606,7 +8606,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "standby": {
               "anyOf": [
@@ -8617,7 +8617,7 @@
                   "type": "null"
                 }
               ],
-              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "subtitles": {
               "$ref": "#/$defs/TsSubtitles",
@@ -8721,7 +8721,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "standby": {
               "anyOf": [
@@ -8732,7 +8732,7 @@
                   "type": "null"
                 }
               ],
-              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "subtitles": {
               "$ref": "#/$defs/TsSubtitles",
@@ -8772,7 +8772,7 @@
                   "type": "null"
                 }
               ],
-              "description": "DRM (AD-67): common encryption (`cenc` or `cbcs`) of the fMP4 segments with keys from\na key provider (`drm.providers`), signalled with `EXT-X-KEY` (`SAMPLE-AES-CTR` /\n`SAMPLE-AES`) per system. Needs `container: \"fmp4\"`; cannot be combined with\n`encryption`. See docs/drm.md. Default: off."
+              "description": "DRM: common encryption (`cenc` or `cbcs`) of the fMP4 segments with keys from\na key provider (`drm.providers`), signalled with `EXT-X-KEY` (`SAMPLE-AES-CTR` /\n`SAMPLE-AES`) per system. Needs `container: \"fmp4\"`; cannot be combined with\n`encryption`. See docs/drm.md. Default: off."
             },
             "enabled": {
               "default": true,
@@ -8866,7 +8866,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "standby": {
               "anyOf": [
@@ -8877,7 +8877,7 @@
                   "type": "null"
                 }
               ],
-              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "subtitles": {
               "$ref": "#/$defs/Subtitles",
@@ -8927,7 +8927,7 @@
                   "type": "null"
                 }
               ],
-              "description": "DRM (AD-67): common encryption (`cenc` or `cbcs`) of the segments with keys from a key\nprovider (`drm.providers`), signalled with `ContentProtection` elements per system.\nSee docs/drm.md. Default: off."
+              "description": "DRM: common encryption (`cenc` or `cbcs`) of the segments with keys from a key\nprovider (`drm.providers`), signalled with `ContentProtection` elements per system.\nSee docs/drm.md. Default: off."
             },
             "enabled": {
               "default": true,
@@ -8999,7 +8999,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "standby": {
               "anyOf": [
@@ -9010,7 +9010,7 @@
                   "type": "null"
                 }
               ],
-              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "subtitles": {
               "$ref": "#/$defs/Subtitles",
@@ -9123,7 +9123,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "standby": {
               "anyOf": [
@@ -9134,7 +9134,7 @@
                   "type": "null"
                 }
               ],
-              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "type": {
               "const": "icecast",
@@ -9306,7 +9306,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "standby": {
               "anyOf": [
@@ -9317,7 +9317,7 @@
                   "type": "null"
                 }
               ],
-              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "statsout_s": {
               "description": "Log the libsrt statistics of every connection every this many seconds as one JSON\nline (log target `gammity::srt::stats`).",
@@ -9424,7 +9424,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "standby": {
               "anyOf": [
@@ -9435,7 +9435,7 @@
                   "type": "null"
                 }
               ],
-              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "type": {
               "const": "preview",
@@ -9546,7 +9546,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "standby": {
               "anyOf": [
@@ -9557,7 +9557,7 @@
                   "type": "null"
                 }
               ],
-              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "type": {
               "const": "rtmp",
@@ -9636,7 +9636,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `deliver`. Only for streams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `deliver`. Only for streams with `placement`."
             },
             "standby": {
               "anyOf": [
@@ -9647,7 +9647,7 @@
                   "type": "null"
                 }
               ],
-              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` serves players only\non the active node, `always` on both. Default: `always`. Without `cluster.standby` it\nhas no effect."
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` serves players only\non the active node, `always` on both. Default: `always`. Without `cluster.standby` it\nhas no effect."
             },
             "type": {
               "const": "rtsp",
@@ -9759,7 +9759,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "standard": {
               "$ref": "#/$defs/ModulatorStandard",
@@ -9775,7 +9775,7 @@
                   "type": "null"
                 }
               ],
-              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "symbol_rate_kbd": {
               "default": 6900,
@@ -9862,7 +9862,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "standby": {
               "anyOf": [
@@ -9873,7 +9873,7 @@
                   "type": "null"
                 }
               ],
-              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "timeout_s": {
               "default": 10,
@@ -9900,7 +9900,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Offers the stream to the peers of the gammity link (`link.peers`, AD-72). Starts no\ntask: the stream is read only while a peer pulls it.",
+          "description": "Offers the stream to the peers of the gammity link (`link.peers`). Starts no\ntask: the stream is read only while a peer pulls it.",
           "properties": {
             "enabled": {
               "default": true,
@@ -9956,7 +9956,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "transports": {
               "default": [
@@ -9984,7 +9984,7 @@
     },
     "OutputDrm": {
       "additionalProperties": false,
-      "description": "Common encryption of an HLS (fMP4) or DASH output (AD-67).",
+      "description": "Common encryption of an HLS (fMP4) or DASH output.",
       "properties": {
         "provider": {
           "description": "Id of the key provider (`drm.providers[].id`).",
@@ -10053,7 +10053,7 @@
       ]
     },
     "OutputStage": {
-      "description": "`outputs[].stage`: which stage of a placed stream an output runs with (AD-48).",
+      "description": "`outputs[].stage`: which stage of a placed stream an output runs with.",
       "oneOf": [
         {
           "const": "ingest",
@@ -10068,7 +10068,7 @@
       ]
     },
     "OutputStandby": {
-      "description": "`outputs[].standby`: whether an output sends on both nodes of a hot-standby pair\n(AD-56).",
+      "description": "`outputs[].standby`: whether an output sends on both nodes of a hot-standby pair.",
       "oneOf": [
         {
           "const": "active_only",
@@ -10499,17 +10499,17 @@
         "ca": {
           "$ref": "#/$defs/CaMode",
           "default": "auto",
-          "description": "CA signalling: `auto` strips it when the input on air has `descramble` and passes it\notherwise; `strip` removes the CA descriptors and the ECM, EMM and CAT data; `pass`\nforwards the CA descriptors, the ECM PIDs, the CAT and the EMM PIDs."
+          "description": "What happens to the encryption signalling (CA descriptors, ECM, EMM and CAT) of the\ninput. Automatic removes it when the input is descrambled here and passes it otherwise.\n\n`auto` strips it when the input on air has `descramble` and passes it otherwise; `strip`\nremoves the CA descriptors and the ECM, EMM and CAT data; `pass` forwards the CA\ndescriptors, the ECM PIDs, the CAT and the EMM PIDs."
         },
         "drop_pids": {
-          "description": "PIDs or selectors to remove. Cannot be combined with `keep_pids`.",
+          "description": "PIDs to remove from the output, by number or by kind (`teletext`, `audio#1`,\n`codec:ac3`). Empty: nothing is removed. Cannot be combined with keeping only some PIDs.",
           "items": {
             "$ref": "#/$defs/PidSelector"
           },
           "type": "array"
         },
         "keep_pids": {
-          "description": "PIDs or selectors to keep; everything else is removed.",
+          "description": "Keep only these PIDs, by number or by kind (`video`, `audio`, `pmt`); everything else\nis removed. Empty: everything is kept.",
           "items": {
             "$ref": "#/$defs/PidSelector"
           },
@@ -10518,15 +10518,15 @@
         "languages": {
           "$ref": "#/$defs/Languages",
           "default": {},
-          "description": "Languages to keep."
+          "description": "Which audio and subtitle languages the output keeps, and in which order."
         },
         "pid_layout": {
           "$ref": "#/$defs/PidLayout",
           "default": "preserve",
-          "description": "PID layout."
+          "description": "Whether the output keeps the PID numbers of the input or gets a fixed, predictable\nnumbering. Default: keep the input's PIDs."
         },
         "pid_map": {
-          "description": "Explicit PID rewrites.",
+          "description": "Give single PIDs a new number in the output, for a receiver that expects fixed PIDs.\nEmpty: no PID is renumbered.",
           "items": {
             "$ref": "#/$defs/PidMapEntry"
           },
@@ -10535,7 +10535,7 @@
         "psi": {
           "$ref": "#/$defs/Psi",
           "default": {},
-          "description": "PSI handling."
+          "description": "How the program tables (PAT, PMT, SDT and the other DVB tables) of the output are made."
         },
         "scte35": {
           "anyOf": [
@@ -10546,15 +10546,15 @@
               "type": "null"
             }
           ],
-          "description": "SCTE-35 ad cues. SCTE-35 PIDs of the input always pass through; this section enables\nmanual cue insertion (`POST /api/v1/streams/{id}/scte35`)."
+          "description": "Inserting your own SCTE-35 ad markers. The ad markers of the input always pass through;\nwithout this section no markers are added.\n\nEnables manual cue insertion (`POST /api/v1/streams/{id}/scte35`)."
         },
         "service": {
           "$ref": "#/$defs/ServiceInfo",
           "default": {},
-          "description": "Service description for the SDT."
+          "description": "The channel name, provider and service type that receivers show (written to the SDT)."
         },
         "set_onid": {
-          "description": "Output original network id.",
+          "description": "The original network id written into the output tables. Empty: the id of the input is\nkept.",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 1,
@@ -10564,7 +10564,7 @@
           ]
         },
         "set_pnr": {
-          "description": "Output program number.",
+          "description": "The program number (service id) the outgoing stream gets. Empty: the program number of\nthe input is kept.",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 1,
@@ -10574,7 +10574,7 @@
           ]
         },
         "set_tsid": {
-          "description": "Output transport stream id.",
+          "description": "The transport stream id written into the output tables. Empty: the id of the input is\nkept.",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 1,
@@ -10586,7 +10586,7 @@
         "timestamps": {
           "$ref": "#/$defs/Timestamps",
           "default": "continuous",
-          "description": "Output timestamps across input switches: `continuous` rebases PCR, PTS and DTS on a\nswitch so the timeline runs on without a jump (players and HLS see no discontinuity);\n`passthrough` keeps every input's own clock and flags a switch with the\n`discontinuity_indicator`."
+          "description": "What the clock of the output does when the stream switches to another input.\nContinuous keeps one unbroken timeline, so players and HLS see no jump.\n\n`continuous` rebases PCR, PTS and DTS on a switch so the timeline runs on without a jump\n(players and HLS see no discontinuity); `passthrough` keeps every input's own clock and\nflags a switch with the `discontinuity_indicator`."
         }
       },
       "type": "object"
@@ -10626,7 +10626,7 @@
         "cat": {
           "$ref": "#/$defs/PassDrop",
           "default": "drop",
-          "description": "CAT handling. Default: `drop`."
+          "description": "Pass the conditional access table (CAT) of the input on, or remove it. Default: removed."
         },
         "eit": {
           "anyOf": [
@@ -10638,22 +10638,22 @@
             }
           ],
           "default": "pass",
-          "description": "EIT handling of a stream without `epg`. Default: `pass`. With an `epg` section the EIT is\ngenerated from the EPG and replaces the input EIT; this setting is then ignored.",
+          "description": "Pass the programme guide (EIT) of the input on, or remove it. Default: passed on. A\nstream with its own EPG source sends that guide instead.\n\nWith an `epg` section the EIT is generated from the EPG and replaces the input EIT; this\nsetting is then ignored.",
           "x-inherits": true
         },
         "mode": {
           "$ref": "#/$defs/PsiMode",
           "default": "regenerate",
-          "description": "Regenerate or pass through."
+          "description": "Rebuild the program tables (PAT, PMT, SDT) for this stream, or pass the tables of the\ninput through unchanged. Most settings on this tab need them rebuilt."
         },
         "nit": {
           "$ref": "#/$defs/PassDrop",
           "default": "drop",
-          "description": "NIT handling. Default: `drop`."
+          "description": "Pass the network table (NIT) of the input on, or remove it. Default: removed."
         },
         "pat_interval_ms": {
           "default": 100,
-          "description": "PAT repetition interval in milliseconds.",
+          "description": "How often the PAT is repeated, in milliseconds.",
           "format": "uint32",
           "maximum": 10000,
           "minimum": 10,
@@ -10661,7 +10661,7 @@
         },
         "pmt_interval_ms": {
           "default": 100,
-          "description": "PMT repetition interval in milliseconds.",
+          "description": "How often the PMT is repeated, in milliseconds.",
           "format": "uint32",
           "maximum": 10000,
           "minimum": 10,
@@ -10669,7 +10669,7 @@
         },
         "sdt_interval_ms": {
           "default": 500,
-          "description": "SDT repetition interval in milliseconds.",
+          "description": "How often the SDT (channel name and provider) is repeated, in milliseconds.",
           "format": "uint32",
           "maximum": 10000,
           "minimum": 10,
@@ -10678,7 +10678,7 @@
         "tdt": {
           "$ref": "#/$defs/TdtMode",
           "default": "pass",
-          "description": "TDT/TOT handling. Default: `pass`."
+          "description": "The time tables (TDT, TOT) that set the clock of receivers: pass them on, remove them\nor generate them from the server clock. Default: passed on."
         },
         "tot": {
           "anyOf": [
@@ -10689,7 +10689,7 @@
               "type": "null"
             }
           ],
-          "description": "TOT generated next to the TDT, with the same interval. Needs `tdt: \"generate\"`. Without\nit only a TDT is sent. Replaces the `[tdt-tot]` country/offset of an Astra EIT helper."
+          "description": "Also send a time offset table (TOT) with the local time zone, next to a generated TDT.\nOff: only the TDT is sent.\n\nSame interval as the TDT. Needs `tdt: \"generate\"`. Replaces the `[tdt-tot]`\ncountry/offset of an Astra EIT helper."
         }
       },
       "type": "object"
@@ -11444,7 +11444,7 @@
     },
     "SchedulerSettings": {
       "additionalProperties": false,
-      "description": "The scheduler of the controller (`cluster.scheduler`, AD-49).",
+      "description": "The scheduler of the controller (`cluster.scheduler`).",
       "properties": {
         "rebalance": {
           "$ref": "#/$defs/RebalanceMode",
@@ -11547,12 +11547,12 @@
       "description": "SCTE-35 cue insertion (`processing.scte35`).",
       "properties": {
         "insert": {
-          "description": "Allow operators to insert cues through the API and the dashboard.",
+          "description": "Lets operators start and end ad breaks on this stream from the dashboard or the API.\nOff: only the ad markers of the input pass through.",
           "type": "boolean"
         },
         "pid": {
           "default": 500,
-          "description": "PID of the SCTE-35 stream cues are inserted on. When the output has no SCTE-35 stream\non this PID, one is added to the PMT (stream type `0x86`, `CUEI` registration\ndescriptor). Needs `processing.psi.mode` `regenerate`.",
+          "description": "The PID the inserted ad markers are sent on. Needs the program tables to be rebuilt.\n\nWhen the output has no SCTE-35 stream on this PID, one is added to the PMT (stream type\n`0x86`, `CUEI` registration descriptor). Needs `processing.psi.mode` `regenerate`.",
           "format": "uint16",
           "maximum": 8190,
           "minimum": 16,
@@ -11590,21 +11590,21 @@
       "description": "Service description written to the SDT.",
       "properties": {
         "name": {
-          "description": "Service name.",
+          "description": "The channel name receivers show in their channel list. Empty: the name from the input\nis kept.",
           "type": [
             "string",
             "null"
           ]
         },
         "provider": {
-          "description": "Service provider name.",
+          "description": "The provider name receivers show next to the channel. Empty: the provider from the\ninput is kept.",
           "type": [
             "string",
             "null"
           ]
         },
         "type": {
-          "description": "DVB service type (1 = digital television).",
+          "description": "The DVB service type: 1 for TV, 2 for radio, 25 for HD TV. Empty: the type from the\ninput is kept.",
           "format": "uint8",
           "maximum": 255,
           "minimum": 0,
@@ -11658,7 +11658,7 @@
               "type": "null"
             }
           ],
-          "description": "The ClearKey licence endpoint of the outputs with `drm` (AD-67): present switches it on.\nIt hands out content keys in the clear, so it is for tests and players under your\ncontrol; by default only loopback clients get keys. Default: off."
+          "description": "The ClearKey licence endpoint of the outputs with `drm`: present switches it on.\nIt hands out content keys in the clear, so it is for tests and players under your\ncontrol; by default only loopback clients get keys. Default: off."
         },
         "config_history": {
           "$ref": "#/$defs/ConfigHistorySettings",
@@ -12194,7 +12194,7 @@
               "type": "null"
             }
           ],
-          "description": "Cluster settings of this stream: the components intra-cluster replication copies to\nother nodes (task 15.x). Absent: the filter of the stream's `link` output."
+          "description": "Cluster settings of this stream: the components intra-cluster replication copies to\nother nodes. Absent: the filter of the stream's `link` output."
         },
         "description": {
           "description": "Free-form description.",
@@ -12291,7 +12291,7 @@
               "type": "null"
             }
           ],
-          "description": "Where the stages of this stream run in a cluster (AD-48): the group that ingests it,\nthe groups that deliver it and its DVR replicas. The controller's scheduler assigns\neach job to a node (task 15.6). Absent: the stream runs on every node that has it."
+          "description": "Where the stages of this stream run in a cluster: the group that ingests it,\nthe groups that deliver it and its DVR replicas. The controller's scheduler assigns\neach job to a node. Absent: the stream runs on every node that has it."
         },
         "play": {
           "anyOf": [
@@ -12342,7 +12342,7 @@
               "type": "null"
             }
           ],
-          "description": "Transcode this stream itself (AD-75): the stream keeps its id and play URLs and carries\nthe first rendition; with two or more renditions its HLS and DASH outputs become ABR\nladders. `outputs[].rendition` binds an output to one rendition or to the untranscoded\n`source`. See \"Two ways to transcode\" in docs/transcoding.md."
+          "description": "Transcode this stream itself: the stream keeps its id and play URLs and carries\nthe first rendition; with two or more renditions its HLS and DASH outputs become ABR\nladders. `outputs[].rendition` binds an output to one rendition or to the untranscoded\n`source`. See \"Two ways to transcode\" in docs/transcoding.md."
         },
         "tvg_id": {
           "description": "Channel id of the stream in M3U playlists (`tvg-id`). Default: `epg.xmltv_id`, else\nthe stream id.",
@@ -12360,14 +12360,14 @@
     },
     "StreamCluster": {
       "additionalProperties": false,
-      "description": "The per-stream cluster settings (`streams[].cluster`): the hook of intra-cluster\nreplication (task 15.x). Replication is not built yet; the setting is accepted and shown,\nand takes effect when the cluster data plane copies streams between nodes.",
+      "description": "The per-stream cluster settings (`streams[].cluster`): the hook of intra-cluster\nreplication. Replication is not built yet; the setting is accepted and shown,\nand takes effect when the cluster data plane copies streams between nodes.",
       "properties": {
         "filter": {
           "$ref": "#/$defs/ComponentFilter",
           "description": "The components replication copies to other nodes. Absent or empty: the filter of the\nstream's `link` output. A replica cannot serve what the filter removes."
         },
         "nodes": {
-          "description": "The cluster nodes that run the stream (AD-55): on any other node it is kept in the\nconfig but not started. Empty: every node that has it. A stream that a node holds\nthrough the shared config can so be limited to the nodes meant to run it.",
+          "description": "The cluster nodes that run the stream: on any other node it is kept in the\nconfig but not started. Empty: every node that has it. A stream that a node holds\nthrough the shared config can so be limited to the nodes meant to run it.",
           "items": {
             "type": "string"
           },
@@ -12470,7 +12470,7 @@
               "type": "null"
             }
           ],
-          "description": "Catch-up from another gammity over the link (AD-72 point 7). With `mode: \"proxy\"`\nevery catch-up request this archive cannot answer itself is authorised here and\nrelayed from the upstream: with `enabled: false` the stream keeps no archive at all,\nwith `enabled: true` it records and only the ranges it lacks come from the upstream.\nCannot be combined with `encryption` in `proxy` mode (use `mirror`)."
+          "description": "Catch-up from another gammity over the link. With `mode: \"proxy\"`\nevery catch-up request this archive cannot answer itself is authorised here and\nrelayed from the upstream: with `enabled: false` the stream keeps no archive at all,\nwith `enabled: true` it records and only the ranges it lacks come from the upstream.\nCannot be combined with `encryption` in `proxy` mode (use `mirror`)."
         }
       },
       "type": "object"
@@ -12566,7 +12566,7 @@
     },
     "StreamPlacement": {
       "additionalProperties": false,
-      "description": "Where the stages of a stream run in a cluster (`streams[].placement`, AD-48). The\ncontroller's scheduler places the ingest stage on one node of the `ingest` group and each\nDVR replica on a node of the DVR group (task 15.6). Without `placement` a stream runs on\nevery node that has it in its config, as without a cluster.",
+      "description": "Where the stages of a stream run in a cluster (`streams[].placement`). The\ncontroller's scheduler places the ingest stage on one node of the `ingest` group and each\nDVR replica on a node of the DVR group. Without `placement` a stream runs on\nevery node that has it in its config, as without a cluster.",
       "properties": {
         "bitrate_mbps": {
           "default": 8,
@@ -12748,7 +12748,7 @@
     },
     "StreamTranscode": {
       "additionalProperties": false,
-      "description": "Inline transcoding of a stream (`streams[].transcode`, AD-75): the stream itself is\nconverted. The operator keeps one stream (one id, the same play URLs); the first\nrendition is what the stream carries, and with two or more renditions its HLS and\nDASH outputs become ABR ladders. See \"Two ways to transcode\" in docs/transcoding.md.",
+      "description": "Inline transcoding of a stream (`streams[].transcode`): the stream itself is\nconverted. The operator keeps one stream (one id, the same play URLs); the first\nrendition is what the stream carries, and with two or more renditions its HLS and\nDASH outputs become ABR ladders. See \"Two ways to transcode\" in docs/transcoding.md.",
       "properties": {
         "audio": {
           "anyOf": [
@@ -12851,7 +12851,7 @@
         "fallback": {
           "$ref": "#/$defs/TranscodeFallback",
           "default": "auto",
-          "description": "When the transcoder stops, viewers get the stream's slate or fallback video instead\nof nothing. `auto` sends the stream's fallback (its lowest-priority `image` or\nlooping `file` input), rendered once per rendition in the rendition's codec, size\nand bitrate, without the failed worker (AD-75a); `off` lets the stream go down. A\nstream without such an input goes down either way. Default: `auto`."
+          "description": "When the transcoder stops, viewers get the stream's slate or fallback video instead\nof nothing. `auto` sends the stream's fallback (its lowest-priority `image` or\nlooping `file` input), rendered once per rendition in the rendition's codec, size\nand bitrate, without the failed worker; `off` lets the stream go down. A\nstream without such an input goes down either way. Default: `auto`."
         },
         "fps": {
           "anyOf": [
@@ -13535,7 +13535,7 @@
       ]
     },
     "TranscodeFallback": {
-      "description": "What a stream that is transcoded inline sends while its transcoder is down\n(`streams[].transcode.fallback`, AD-75a).",
+      "description": "What a stream that is transcoded inline sends while its transcoder is down\n(`streams[].transcode.fallback`).",
       "oneOf": [
         {
           "const": "auto",
@@ -13773,7 +13773,7 @@
     },
     "Transcoder": {
       "additionalProperties": false,
-      "description": "A transcoder: one ffmpeg process that decodes a stream once and encodes all its\nrenditions (AD-34). Each rendition becomes a normal stream through a `transcode`\ninput.",
+      "description": "A transcoder: one ffmpeg process that decodes a stream once and encodes all its\nrenditions. Each rendition becomes a normal stream through a `transcode`\ninput.",
       "properties": {
         "audio": {
           "anyOf": [
@@ -13960,7 +13960,7 @@
               "type": "null"
             }
           ],
-          "description": "Where the transcoder runs in a cluster (AD-48): one node of a group that shares\nthe role `transcode`, chosen by the controller's scheduler (task 15.6)."
+          "description": "Where the transcoder runs in a cluster: one node of a group that shares\nthe role `transcode`, chosen by the controller's scheduler."
         },
         "profile": {
           "description": "Id of a `transcode_profiles[]` entry that supplies every field this transcoder\ndoes not set itself.",
@@ -14001,7 +14001,7 @@
     },
     "TranscoderPlacement": {
       "additionalProperties": false,
-      "description": "Where a transcoder runs in a cluster (`transcoders[].placement`, AD-48, and\n`streams[].transcode.placement` of a stream transcoded inline, AD-75): the whole ladder on\none node of `group`. A stream transcoded inline without it runs its worker in the group of\n`placement.ingest`, with the stream's priority and no zone.",
+      "description": "Where a transcoder runs in a cluster (`transcoders[].placement` and\n`streams[].transcode.placement` of a stream transcoded inline): the whole ladder on\none node of `group`. A stream transcoded inline without it runs its worker in the group of\n`placement.ingest`, with the stream's priority and no zone.",
       "properties": {
         "cpu": {
           "description": "CPU cores the scheduler counts for the transcoder. Default: an estimate per rendition\nfrom its resolution.",
@@ -14484,6 +14484,11 @@
           "$ref": "#/$defs/UiFeatures",
           "description": "Optional dashboard features that are hidden until switched on. They only change what the\ndashboard shows; nothing here starts, stops or restarts a stream."
         },
+        "review_changes": {
+          "default": false,
+          "description": "Show every change with its full diff in a review dialog before it is saved. Off: Save\napplies at once and a message offers Undo and the details; deleting something or a\nchange that restarts several channels still asks first.",
+          "type": "boolean"
+        },
         "servers": {
           "description": "Other gammity instances the dashboard can switch to (server switcher in the top bar)\nand that the \"All servers\" page summarises. Each remote server must list the origin of\nthis dashboard in its `http.cors_origins`.",
           "items": {
@@ -14630,7 +14635,7 @@
     },
     "UpdateSettings": {
       "additionalProperties": false,
-      "description": "`settings.update`: updates started from the API (AD-73).",
+      "description": "`settings.update`: updates started from the API.",
       "properties": {
         "api": {
           "default": true,
@@ -14769,7 +14774,7 @@
         },
         {
           "const": "av1",
-          "description": "AV1 (needs a chain that can carry it, AD-64).",
+          "description": "AV1 (needs a chain that can carry it).",
           "type": "string"
         }
       ]
@@ -14853,7 +14858,7 @@
           "type": "object"
         },
         "extra_args": {
-          "description": "Extra ffmpeg arguments for this output stream, one list item per argument (never a shell\nstring): an option such as `-bf`, then its value `0`. Only the tuning options of the\nallow-list are accepted (see docs/transcoding.md), each with exactly the value it takes.\ngammity adds the stream specifier (`-bf:v`) and places them after its own options;\n`-x264-params`, `-x265-params`, `-svtav1-params` and `-flags` are merged into gammity's\nown. Options that move keyframes or timestamps are refused (AD-36): set `gop_s`. At most\n32 items of at most 256 printable ASCII characters.",
+          "description": "Extra ffmpeg arguments for this output stream, one list item per argument (never a shell\nstring): an option such as `-bf`, then its value `0`. Only the tuning options of the\nallow-list are accepted (see docs/transcoding.md), each with exactly the value it takes.\ngammity adds the stream specifier (`-bf:v`) and places them after its own options;\n`-x264-params`, `-x265-params`, `-svtav1-params` and `-flags` are merged into gammity's\nown. Options that move keyframes or timestamps are refused: set `gop_s`. At most\n32 items of at most 256 printable ASCII characters.",
           "items": {
             "type": "string"
           },
@@ -15274,7 +15279,7 @@
           "type": "null"
         }
       ],
-      "description": "The cluster this node belongs to (AD-44..AD-47). Without it gammity is a single\nserver."
+      "description": "The cluster this node belongs to. Without it gammity is a single\nserver."
     },
     "descramble": {
       "anyOf": [
@@ -15289,7 +15294,7 @@
     },
     "drm": {
       "$ref": "#/$defs/DrmConfig",
-      "description": "DRM (AD-67): the key providers that HLS (fMP4) and DASH outputs with `drm` take their\nkeys from. See docs/drm.md."
+      "description": "DRM: the key providers that HLS (fMP4) and DASH outputs with `drm` take their\nkeys from. See docs/drm.md."
     },
     "epg": {
       "$ref": "#/$defs/EpgConfig",
@@ -15303,7 +15308,7 @@
     },
     "link": {
       "$ref": "#/$defs/Link",
-      "description": "The gammity link (AD-72): which peers may read which streams of this server over\n`/link/v1/`. Without peers nothing is offered."
+      "description": "The gammity link: which peers may read which streams of this server over\n`/link/v1/`. Without peers nothing is offered."
     },
     "logging": {
       "$ref": "#/$defs/Logging",

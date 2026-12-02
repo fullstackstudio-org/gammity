@@ -315,7 +315,7 @@ outside 100..899, a page or PID used twice, and invalid PIDs and languages.
 ## Burning subtitles into transcoded video
 
 A transcoder can draw the subtitles of its source into the picture of its renditions (`burn[]` of type
-`subtitles`, see [transcoding.md](transcoding.md#overlays-logo-text-clock-and-subtitles-task-137)):
+`subtitles`, see [transcoding.md](transcoding.md#overlays-logo-text-clock-and-subtitles)):
 
 ```json
 { "type": "subtitles", "track": "nld", "size": 44, "position": "bottom", "offset": { "x": 0, "y": 40 },

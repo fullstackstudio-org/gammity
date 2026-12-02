@@ -22,6 +22,34 @@ Advanced area. Radii are 6 px (controls), 8 px (panels) and 12 px (dialogs); onl
 The shared components are in `ui/src/lib/components` and `ui/src/lib/form`. A page of stories for all of them is at
 `#/dev/components` (administrators only, not linked from the menu).
 
+### Form sections
+
+Settings screens are being moved to one form design; the Processing and Inputs tabs of a stream use it first.
+
+- **Space.** One roomy layout scale for every page, as tokens in `app.css`: a 40 px page gutter (28 px on a
+  laptop, 16 px on a phone), 32 px between the blocks of a page (header, tabs, toolbars, tables, sections), 12 px
+  inside toolbars and filter bars, table rows of about 48 px and 40 px around each form section.
+- **Sections.** A screen is a list of sections (`FormSection` in `ui/src/lib/form`). Each has a title, one sentence
+  that says what the group controls, and its fields. Sections are separated by about 36 px of space and a hairline,
+  never by a box. When the section is wide enough (a page, not a drawer) the title and sentence sit in a left column of
+  about a third and the fields on the right; narrower, they stack.
+- **Fields.** Labels are plain words from the operator's side ("Program number", not the config key); they live in
+  `ui/src/lib/form/labels.ts` by config path, together with the words of enum options ("Rebuild for this stream"). The
+  line under a field is the first paragraph of the schema description and always says what the setting does and what
+  empty or off means; later paragraphs of a doc comment are the technical reference and are not shown. The default (or,
+  for a per-stream override, the global value: "Global: 10 s") is small on the right of the label. Numbers keep a
+  sensible width and name their unit as a suffix.
+- **More options.** The settings few people change sit under the section's own "More options", which says how many of
+  them are set and opens by itself when one has a problem. There is no single Advanced bucket at the bottom.
+- **Drawers.** A form drawer (an input) is about 720 px wide (45 % of a wide screen, the full width of a phone), with
+  the live state as a grid of label-over-value facts at the top and its one action in the title row.
+- **Guided flows.** Adding something is a short wizard (`WizardDialog`): "What kind?" as large illustrated choices
+  (`ChoiceCards`), then only the essential fields of that kind, then a check step with a generated name. Everything
+  else waits in the item's drawer; no step needs a tab switch.
+- **Delete.** Every list row and every detail panel has a visible Remove or Delete, with a confirmation in place.
+- **Illustrations.** One flat line set in the dashboard palette (`ui/src/assets/illustrations`, `lib/illustrations/art.ts`),
+  decorative, used on choice cards, empty states and finished steps.
+
 ![The overview](images/dashboard/overview.png)
 
 ## Navigation
@@ -80,10 +108,17 @@ One name per thing, the same in the rail, the tab, the page title, the breadcrum
 
 Status is always a shape and a word, never colour alone.
 
-## Every change goes through the review dialog
+## Saving: at once with Undo, or through the review dialog
 
-Nothing is written to the config file straight from a form field. A **Save** (on a stream, multiplex, adapter or
-transcoder page, in Settings, in a bulk edit or in the new stream wizard) first opens the **review dialog**: the diff of
+Nothing is written to the config file straight from a form field: changes collect in the page and **Save** writes them.
+By default (Settings > General, **Saving changes**: `ui.review_changes` off) Save on a stream page applies the change at
+once and a message says what happened ("Saved, MTV restarts") with **Undo** (administrators: it restores the previous
+config version) and **Details** (the diff of what was written). A change that needs a decision still asks first, in a
+short plain sentence instead of the diff: a rename, or a change that restarts other channels or the whole server.
+Deleting something always asks.
+
+With **Saving changes** on, every Save (on a stream, multiplex, adapter or transcoder page, in Settings, in a bulk edit or
+in the new stream wizard) first opens the **review dialog**: the diff of
 what changes and, when the server can say so, what saving does to the running channels. The confirm button names the
 impact ("Save and restart 3 channels"; the dialog says "Nothing restarts or reconnects" for a change that applies while
 everything runs). A change the server refuses (an invalid value, two outputs to the same UDP destination) is shown in

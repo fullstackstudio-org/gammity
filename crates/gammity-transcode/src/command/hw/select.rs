@@ -263,7 +263,7 @@ fn cpu_reason(
 ) -> Option<String> {
     let Some(encoder) = family.encoder(v.codec) else {
         return Some(match v.codec {
-            VideoCodec::Av1 => "AV1 hardware encoders are not enabled yet (task 13.10)".into(),
+            VideoCodec::Av1 => "AV1 hardware encoders are not enabled yet".into(),
             _ => format!("{} has no {:?} encoder", family.as_str(), v.codec),
         });
     };

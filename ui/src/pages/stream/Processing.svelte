@@ -1,118 +1,251 @@
 <script lang="ts">
   // Processing of one stream: what happens to the transport stream between the input and the
-  // outputs. Key settings are the program number, how PSI is made, the languages and the PIDs kept
-  // or dropped; everything else (tables, service names, PID layout and mapping, SCTE-35,
-  // timestamps, Simulcrypt scrambling) is the one Advanced section of the tab.
-  import { labelOf } from '../../lib/schema';
+  // outputs, as form sections (form/FormSection.svelte): the service receivers see, the audio and
+  // subtitle languages, the PIDs, the program tables, ad markers, the timeline across input
+  // switches and encryption. Each section shows the settings people change and keeps the rest
+  // under its own "More options".
+  import { live } from '../../lib/live.svelte';
   import { processingLines } from '../../lib/streamcfg';
   import { hasValue } from '../../lib/streamkeys';
   import Field from '../../lib/form/Field.svelte';
-  import AdvancedSection from '../../lib/components/AdvancedSection.svelte';
-  import KeySettings from '../../lib/components/KeySettings.svelte';
+  import FormSection from '../../lib/form/FormSection.svelte';
   import ScramblePanel from '../../lib/components/ScramblePanel.svelte';
   import SettingsBoundary from './SettingsBoundary.svelte';
+  import type { Node } from '../../lib/schema';
   import type { StreamState } from './state.svelte';
 
   let { st }: { st: StreamState } = $props();
   const s = $derived(st.s);
   const detail = $derived(st.detail);
 
-  /** What the tab shows at once, in this order. */
-  const KEY = ['set_pnr', 'languages'];
+  // The objects the fields bind into exist in the draft (empty ones are pruned on save).
   $effect.pre(() => {
     if (!s.loaded || !s.draft) return;
-    if (s.draft.processing === undefined || s.draft.processing === null) s.draft.processing = {};
-    else if (s.draft.processing.psi === undefined || s.draft.processing.psi === null) s.draft.processing.psi = {};
+    if (s.draft.processing === undefined || s.draft.processing === null) {
+      s.draft.processing = {};
+      return;
+    }
+    const p = s.draft.processing;
+    if (p.psi === undefined || p.psi === null) p.psi = {};
+    if (p.service === undefined || p.service === null) p.service = {};
+    if (p.languages === undefined || p.languages === null) p.languages = {};
   });
-  const procProps = $derived(s.ctx && s.props.processing ? (s.ctx.model.shape(s.props.processing).node.properties ?? {}) : {});
-  const psiNode = $derived(procProps.psi && s.ctx ? s.ctx.model.shape(procProps.psi).node : undefined);
-  const advanced = $derived(Object.keys(procProps).filter((k) => !KEY.includes(k)));
-  const changed = $derived(
-    advanced.filter((k) => k !== 'psi' && hasValue(s.draft?.processing?.[k])).length + (hasValue(s.draft?.scramble) ? 1 : 0),
-  );
-  const matches = (key: string, q: string) => q === '' || key.includes(q) || labelOf(key).toLowerCase().includes(q);
+
+  const model = $derived(s.ctx?.model);
+  const propsOf = (node: Node | undefined): Record<string, Node> => (model && node ? (model.shape(node).node.properties ?? {}) : {});
+  const proc = $derived(propsOf(s.props.processing));
+  const psi = $derived(propsOf(proc.psi));
+  const service = $derived(propsOf(proc.service));
+  const languages = $derived(propsOf(proc.languages));
+  const scte35 = $derived(propsOf(proc.scte35));
+
+  const p = $derived(s.draft?.processing);
+  /** How many of these settings hold a value other than their default. */
+  function setCount(obj: Record<string, unknown> | undefined, props: Record<string, Node>, keys: string[]): number {
+    if (!obj || !model) return 0;
+    return keys.filter((k) => hasValue(obj[k]) && props[k] && JSON.stringify(obj[k]) !== JSON.stringify(model.shape(props[k]).node.default)).length;
+  }
+  const problems = (...paths: string[]) => paths.reduce((n, at) => n + (s.ctx?.under(at) ?? 0), 0);
+
+  const PSI_MORE = ['nit', 'eit', 'cat', 'tdt', 'tot', 'pat_interval_ms', 'pmt_interval_ms', 'sdt_interval_ms'];
+  const psiMore = $derived(PSI_MORE.filter((k) => psi[k]));
+
   const summary = $derived(processingLines(st.cfg).join(' · '));
   const transcoded = $derived(
     ((s.draft?.inputs ?? []) as { type?: string; transcoder?: string }[]).filter((i) => i?.type === 'transcode' && i.transcoder).map((i) => i.transcoder as string),
   );
+  const regenerate = $derived((p?.psi?.mode ?? 'regenerate') === 'regenerate');
+
+  // Ad markers: on means "operators may insert cues on this stream" (`scte35.insert`).
+  const inserting = $derived(p?.scte35?.insert === true);
+  function setInserting(on: boolean) {
+    if (on) s.draft.processing.scte35 = { ...(p?.scte35 ?? {}), insert: true };
+    else s.draft.processing.scte35 = undefined;
+  }
+  const adBreaksGlobal = $derived(((live.configRaw as { settings?: { manual_ad_breaks?: boolean } } | null)?.settings?.manual_ad_breaks ?? false) === true);
 </script>
 
 <SettingsBoundary {s}>
-  {#if s.draft.processing?.psi}
-  <section aria-label="Processing">
-    <h2 class="t-section">Processing</h2>
-    <p class="t-meta">What happens to the transport stream between the input and the outputs.{summary ? ` Now: ${summary}.` : ''}</p>
-    {#if transcoded.length > 0}
+  {#if p?.psi && p.service && p.languages}
+    <header class="tab-head">
+      <h2 class="t-section">Processing</h2>
       <p class="t-meta">
-        Transcoded by
-        {#each transcoded as t, i (t)}<a href="#/transcoders/{encodeURIComponent(t)}">{t}</a>{i < transcoded.length - 1 ? ', ' : ''}{/each}.
+        What happens to the stream between the input and the outputs.{summary ? ` Now: ${summary}.` : ''}
+        {#if transcoded.length > 0}
+          Transcoded by
+          {#each transcoded as t, i (t)}<a href="#/transcoders/{encodeURIComponent(t)}">{t}</a>{i < transcoded.length - 1 ? ', ' : ''}{/each}.
+        {/if}
       </p>
-    {/if}
-  </section>
+    </header>
 
-  <KeySettings columns={3}>
-    <div data-setting="processing.set_pnr">
-      <Field node={procProps.set_pnr} bind:value={s.draft.processing.set_pnr} path="processing.set_pnr" label="Program number" />
-    </div>
-    {#if psiNode?.properties?.mode}
-      <div data-setting="processing.psi">
-        <Field node={psiNode.properties.mode} bind:value={s.draft.processing.psi.mode} path="processing.psi.mode" label="PSI tables" />
-      </div>
-    {/if}
-    <div class="wide" data-setting="processing.languages">
-      <Field node={procProps.languages} bind:value={s.draft.processing.languages} path="processing.languages" label="Languages to keep" />
-    </div>
-  </KeySettings>
+    <div class="fs-list">
+      <FormSection
+        title="Service"
+        intro="The channel as receivers and set-top boxes see it: its program number, name and provider."
+        moreChanged={setCount(p, proc, ['set_tsid', 'set_onid']) + setCount(p.service, service, ['type'])}
+        moreProblems={problems('processing.set_tsid', 'processing.set_onid', 'processing.service.type')}
+        moreKey="proc-service"
+      >
+        <div class="fs-grid">
+          <div data-setting="processing.set_pnr">
+            <Field node={proc.set_pnr} bind:value={s.draft.processing.set_pnr} path="processing.set_pnr" />
+          </div>
+          <div data-setting="processing.service">
+            <Field node={service.name} bind:value={s.draft.processing.service.name} path="processing.service.name" />
+          </div>
+          <div>
+            <Field node={service.provider} bind:value={s.draft.processing.service.provider} path="processing.service.provider" />
+          </div>
+        </div>
+        {#snippet more()}
+          <div class="fs-grid">
+            <div><Field node={service.type} bind:value={s.draft.processing.service.type} path="processing.service.type" /></div>
+            <div data-setting="processing.set_tsid"><Field node={proc.set_tsid} bind:value={s.draft.processing.set_tsid} path="processing.set_tsid" /></div>
+            <div data-setting="processing.set_onid"><Field node={proc.set_onid} bind:value={s.draft.processing.set_onid} path="processing.set_onid" /></div>
+          </div>
+        {/snippet}
+      </FormSection>
 
-  <AdvancedSection storageKey="stream-processing" {changed} filterable>
-    {#snippet children(q)}
-      <div class="fgrid">
-        {#each advanced as key (key)}
-          {#if matches(key, q)}
-            <div data-setting="processing.{key}" class:wide={['pid_map', 'service', 'scte35', 'psi', 'keep_pids', 'drop_pids'].includes(key)}>
-              <Field node={procProps[key]} bind:value={s.draft.processing[key]} path="processing.{key}" skip={key === 'psi' ? ['mode'] : []} />
+      <FormSection title="Audio and subtitles" intro="Which languages the output keeps, and in which order players list them. Leave a list empty to keep everything.">
+        <div class="fs-grid" data-setting="processing.languages">
+          <div class="fs-wide"><Field node={languages.audio} bind:value={s.draft.processing.languages.audio} path="processing.languages.audio" /></div>
+          <div class="fs-wide"><Field node={languages.subtitle} bind:value={s.draft.processing.languages.subtitle} path="processing.languages.subtitle" /></div>
+        </div>
+      </FormSection>
+
+      <FormSection
+        title="PIDs"
+        intro="Which elementary streams (video, audio, subtitles, data) go out, and under which PID numbers."
+        moreChanged={setCount(p, proc, ['pid_layout', 'pid_map'])}
+        moreProblems={problems('processing.pid_layout', 'processing.pid_map')}
+        moreKey="proc-pids"
+      >
+        <div class="fs-grid">
+          <div class="fs-wide" data-setting="processing.keep_pids">
+            <Field node={proc.keep_pids} bind:value={s.draft.processing.keep_pids} path="processing.keep_pids" />
+          </div>
+          <div class="fs-wide" data-setting="processing.drop_pids">
+            <Field node={proc.drop_pids} bind:value={s.draft.processing.drop_pids} path="processing.drop_pids" />
+          </div>
+        </div>
+        {#snippet more()}
+          <div class="fs-grid">
+            <div data-setting="processing.pid_layout"><Field node={proc.pid_layout} bind:value={s.draft.processing.pid_layout} path="processing.pid_layout" /></div>
+            <div class="fs-wide" data-setting="processing.pid_map"><Field node={proc.pid_map} bind:value={s.draft.processing.pid_map} path="processing.pid_map" /></div>
+          </div>
+        {/snippet}
+      </FormSection>
+
+      <FormSection
+        title="Program tables"
+        intro="The tables (PSI) that tell a receiver what is in the stream: programs, channel names, guide and time."
+        moreChanged={setCount(p.psi, psi, psiMore)}
+        moreProblems={psiMore.reduce((n, k) => n + problems(`processing.psi.${k}`), 0)}
+        moreKey="proc-psi"
+      >
+        <div class="fs-grid" data-setting="processing.psi">
+          <div><Field node={psi.mode} bind:value={s.draft.processing.psi.mode} path="processing.psi.mode" /></div>
+        </div>
+        {#snippet more()}
+          <div class="fs-grid">
+            {#each psiMore as key (key)}
+              <div class:fs-wide={key === 'tot'}><Field node={psi[key]} bind:value={s.draft.processing.psi[key]} path="processing.psi.{key}" /></div>
+            {/each}
+          </div>
+        {/snippet}
+      </FormSection>
+
+      <FormSection title="Ad markers (SCTE-35)" intro="Ad markers in the input always pass through to the outputs. Here you choose whether operators may also start their own ad breaks.">
+        <div class="fs-grid" data-setting="processing.scte35">
+          <div class="fs-wide f-toggle">
+            <label class="toggle">
+              <input type="checkbox" checked={inserting} disabled={!s.editable} onchange={(e) => setInserting(e.currentTarget.checked)} />
+              <span>Let operators insert ad breaks</span>
+            </label>
+            <p class="help">
+              Adds "Ad break now" and "Return now" to the stream page, which send SCTE-35 markers so a downstream system can insert or skip ads. Off: only the markers of the input go out.
+              {#if inserting && !adBreaksGlobal}<br /><span class="warn">Manual ad breaks are off for this server: turn them on in <a href="#/settings/defaults">Stream defaults</a> as well.</span>{/if}
+              {#if inserting && !regenerate}<br /><span class="warn">Needs the program tables rebuilt (Program tables, above).</span>{/if}
+            </p>
+          </div>
+          {#if inserting && scte35.pid}
+            <div><Field node={scte35.pid} bind:value={s.draft.processing.scte35.pid} path="processing.scte35.pid" /></div>
+          {/if}
+        </div>
+      </FormSection>
+
+      <FormSection title="Timestamps" intro="What the clock of the output does when the stream fails over to another input.">
+        <div class="fs-grid" data-setting="processing.timestamps">
+          <div><Field node={proc.timestamps} bind:value={s.draft.processing.timestamps} path="processing.timestamps" /></div>
+        </div>
+      </FormSection>
+
+      <FormSection
+        title="Encryption"
+        intro="Conditional access: what happens to the encryption information of the input, and whether gammity scrambles the output itself."
+        moreLabel="Scrambling"
+        moreChanged={hasValue(s.draft?.scramble) ? 1 : 0}
+        moreProblems={problems('scramble')}
+        moreKey="proc-scramble"
+      >
+        <div class="fs-grid" data-setting="processing.ca">
+          <div><Field node={proc.ca} bind:value={s.draft.processing.ca} path="processing.ca" /></div>
+        </div>
+        {#snippet more()}
+          {#if s.props.scramble}
+            <div class="scramble" data-setting="scramble">
+              <p class="help">Scramble this stream with one or more CA systems (DVB Simulcrypt). Every output is then scrambled, so HLS, DASH and preview outputs are not possible.</p>
+              {#if detail?.scramble}<ScramblePanel s={detail.scramble} title="Simulcrypt scrambling" />{/if}
+              <Field node={s.props.scramble} bind:value={s.draft.scramble} path="scramble" label="Scramble with Simulcrypt" />
             </div>
           {/if}
-        {/each}
-      </div>
-      {#if s.props.scramble && matches('scramble', q)}
-        <div class="grp" data-setting="scramble">
-          <h3>Scrambling</h3>
-          <p class="t-meta">Scramble this stream with one or more CA systems. Every output of the stream is scrambled, so HLS, DASH and preview outputs are not possible while this is set.</p>
-          {#if detail?.scramble}<ScramblePanel s={detail.scramble} title="Simulcrypt scrambling" />{/if}
-          <Field node={s.props.scramble} bind:value={s.draft.scramble} path="scramble" label="Simulcrypt scrambling" />
-        </div>
-      {/if}
-    {/snippet}
-  </AdvancedSection>
+        {/snippet}
+      </FormSection>
+    </div>
   {/if}
 </SettingsBoundary>
 
 <style>
-  h2 {
+  .tab-head h2 {
     margin: 0 0 var(--s-1);
   }
-  p {
+  .tab-head p {
     margin: 0;
   }
-  .fgrid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-    gap: var(--s-4);
-    align-items: start;
+  .f-toggle {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
-  .wide {
-    grid-column: 1 / -1;
+  .toggle {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: 10px;
+    font-weight: 500;
+    line-height: 20px;
+    cursor: pointer;
+    width: fit-content;
   }
-  .grp {
+  .toggle input {
+    margin: 3px 0 0;
+  }
+  .help {
+    margin: 0;
+    padding-left: 23px;
+    max-width: 62ch;
+    font-size: var(--t-meta);
+    line-height: 18px;
+    color: var(--ink-3);
+  }
+  .scramble .help {
+    padding-left: 0;
+  }
+  .warn {
+    color: var(--warn);
+  }
+  .scramble {
     display: flex;
     flex-direction: column;
     gap: var(--s-3);
-    padding-top: var(--s-3);
-    border-top: 1px solid var(--line);
-  }
-  .grp h3 {
-    margin: 0;
-    font-size: var(--t-body);
   }
 </style>

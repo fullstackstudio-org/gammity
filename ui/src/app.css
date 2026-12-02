@@ -62,6 +62,18 @@
   --s-5: 24px;
   --s-6: 32px;
   --s-7: 48px;
+  /*
+    Layout spacing: one roomy scale every page uses, so nothing sits close together. Page gutter
+    and the space between the blocks of a page (header, tabs, toolbars, tables, sections), the
+    gap inside toolbars and filter bars, and the height of table rows.
+  */
+  --page-pad-x: 40px;
+  --page-pad-top: 32px;
+  --page-gap: 32px;
+  --toolbar-gap: 12px;
+  --row-pad-y: 12px;
+  /* The vertical space above and below a form section (form/FormSection.svelte). */
+  --fs-space: 40px;
 
   /* Radius (2.5). */
   --r-control: 6px;
@@ -243,15 +255,23 @@ a {
 .pg {
   display: flex;
   flex-direction: column;
-  gap: var(--s-5);
-  padding: var(--s-5) var(--s-5) 0;
+  gap: var(--page-gap);
+  padding: var(--page-pad-top) var(--page-pad-x) 0;
 }
 .pg.stale {
   opacity: 0.8;
 }
+@media (max-width: 1100px) {
+  :root {
+    --page-pad-x: 28px;
+  }
+}
 @media (max-width: 640px) {
-  .pg {
-    padding: var(--s-4) var(--s-4) 0;
+  :root {
+    --page-pad-x: 16px;
+    --page-pad-top: 20px;
+    --page-gap: 24px;
+    --fs-space: 32px;
   }
 }
 
@@ -307,6 +327,46 @@ a {
 }
 .section + .section {
   margin-top: var(--s-6);
+}
+
+/*
+  Form sections (form/FormSection.svelte, docs/dashboard.md "Form sections"): a settings screen is
+  a list of sections (.fs-list), each a title, one sentence and its fields, separated by space
+  and a hairline. Fields sit in .fs-grid; .fs-wide takes the whole row, .fs-narrow keeps a
+  number or a short code at a sensible width.
+*/
+.fs-list {
+  display: flex;
+  flex-direction: column;
+}
+.fs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+  gap: var(--s-5) var(--s-5);
+  align-items: start;
+}
+.fs-wide {
+  grid-column: 1 / -1;
+}
+/* A field that says what something is: the label above, the value under it (status grids). */
+.fs-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.fs-kv > dt,
+.fs-kv > .k {
+  font-size: var(--t-meta);
+  color: var(--ink-3);
+}
+.fs-kv > dd,
+.fs-kv > .v {
+  margin: 0;
+  font-size: var(--t-body);
+  font-weight: 500;
+  color: var(--ink);
+  overflow-wrap: anywhere;
 }
 
 /* A grouping surface by tone, not by box: key settings, Advanced, code blocks. */
@@ -550,7 +610,7 @@ a {
   font-weight: 500;
   text-align: left;
   white-space: nowrap;
-  padding: 8px var(--s-3);
+  padding: 10px var(--s-3);
   border-bottom: 1px solid var(--line-strong);
 }
 .tbl th button {
@@ -572,7 +632,7 @@ a {
   text-align: right;
 }
 .tbl td {
-  padding: 8px var(--s-3);
+  padding: var(--row-pad-y) var(--s-3);
   border-bottom: 1px solid var(--line);
   vertical-align: middle;
 }

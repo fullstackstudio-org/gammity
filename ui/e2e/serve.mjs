@@ -81,7 +81,8 @@ const config = {
   // DVR: keep little free space on the (laptop) disk of the test run; one stream records.
   settings: { dvr: { min_free_gb: 1 } },
   api_tokens: [mirrorEntry],
-  ui: { servers: [{ name: 'mirror', url: `http://localhost:${port}`, token: mirrorToken }] },
+  // The review dialog on every save is what most specs walk through; ux-pilot.spec.ts turns it off.
+  ui: { review_changes: true, servers: [{ name: 'mirror', url: `http://localhost:${port}`, token: mirrorToken }] },
   users: [
     { name: 'admin', password_hash: hash, role: 'admin' },
     { name: 'operator', password_hash: hash, role: 'operator' },

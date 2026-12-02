@@ -1,0 +1,121 @@
+// Plain-language labels of settings, written from the operator's side ("Program number", not
+// "Set pnr"). The help line under a field comes from the schema description (the first paragraph
+// of the Rust doc comment); these maps only name things. Keys are config paths without list
+// indexes (`processing.psi.mode`, `inputs.pnr`). Extend them screen by screen as the form design
+// rolls out (docs/dashboard.md, "Form sections").
+//
+// No imports: unit tests load this file directly.
+
+/** Field labels by path (list indexes removed). */
+export const FIELD_LABELS: Record<string, string> = {
+  // Processing of a stream.
+  'processing.set_pnr': 'Program number',
+  'processing.set_tsid': 'Transport stream ID',
+  'processing.set_onid': 'Original network ID',
+  'processing.service.name': 'Channel name',
+  'processing.service.provider': 'Provider name',
+  'processing.service.type': 'Service type',
+  'processing.languages.audio': 'Audio languages to keep',
+  'processing.languages.subtitle': 'Subtitle languages to keep',
+  'processing.keep_pids': 'Keep only these PIDs',
+  'processing.drop_pids': 'Remove these PIDs',
+  'processing.pid_layout': 'PID numbering',
+  'processing.pid_map': 'Renumber PIDs',
+  'processing.pid_map.from': 'PID',
+  'processing.pid_map.to': 'New PID',
+  'processing.psi.mode': 'Program tables',
+  'processing.psi.nit': 'Network table (NIT)',
+  'processing.psi.eit': 'Programme guide (EIT)',
+  'processing.psi.cat': 'Conditional access table (CAT)',
+  'processing.psi.tdt': 'Time tables (TDT, TOT)',
+  'processing.psi.tot': 'Send the local time zone (TOT)',
+  'processing.psi.tot.country': 'Country code',
+  'processing.psi.tot.region_id': 'Region',
+  'processing.psi.tot.offset': 'Time offset',
+  'processing.psi.tot.timezone': 'Time zone',
+  'processing.psi.pat_interval_ms': 'PAT repeat interval',
+  'processing.psi.pmt_interval_ms': 'PMT repeat interval',
+  'processing.psi.sdt_interval_ms': 'SDT repeat interval',
+  'processing.ca': 'Encryption signalling',
+  'processing.scte35.pid': 'Ad marker PID',
+  'processing.timestamps': 'Timeline across input switches',
+  // The settings every input type shares (the input drawer).
+  'inputs.pnr': 'Program number',
+  'inputs.priority': 'Priority',
+  'inputs.timeout_s': 'No data timeout',
+  'inputs.adapter': 'Adapter',
+  // Failover of a stream.
+  'backup.mode': 'How the input on air is chosen',
+  'backup.down_after_s': 'Fail over after',
+  'backup.return_after_s': 'Return after (seconds healthy)',
+  'backup.no_data_after_ms': 'No data counts as failed after',
+  'backup.initial_delay_s': 'Grace time after an input starts',
+  'backup.start_delay_s': 'Start the backups after',
+  'backup.on_all_failed': 'When every input has failed',
+  'backup.warm_standby': 'Keep every backup running',
+  'backup.warm_on_degraded': 'Start a backup when the input on air degrades',
+  'backup.warm_grace_s': 'Keep that backup running for',
+  'backup.low_bitrate_percent': 'Low bit rate threshold',
+  'backup.low_bitrate_s': 'Low bit rate for at least',
+  'backup.switch_settle_ms': 'New input must deliver data for',
+  'backup.switch_max_wait_s': 'Wait for a keyframe at most',
+};
+
+/** Option labels of enum settings by path: the stored value stays, the person reads words. */
+export const ENUM_LABELS: Record<string, Record<string, string>> = {
+  'processing.psi.mode': { regenerate: 'Rebuild for this stream', passthrough: 'Pass through from the input' },
+  'processing.psi.nit': { pass: 'Pass on', drop: 'Remove' },
+  'processing.psi.eit': { pass: 'Pass on', drop: 'Remove' },
+  'processing.psi.cat': { pass: 'Pass on', drop: 'Remove' },
+  'processing.psi.tdt': { pass: 'Pass on', drop: 'Remove', generate: 'Generate from the server clock' },
+  'processing.pid_layout': { preserve: 'Keep the PIDs of the input', normalize: 'Fixed numbering' },
+  'processing.ca': { auto: 'Automatic', strip: 'Remove', pass: 'Pass on' },
+  'processing.timestamps': { continuous: 'Continuous', passthrough: 'Each input keeps its own clock' },
+  'backup.mode': { active: 'Automatic, with return', passive: 'Automatic, in turn', disabled: 'Manual only' },
+  'backup.on_all_failed': { keep_last: 'Keep sending the last input', stop: 'Stop the outputs' },
+};
+
+/** Placeholders of list fields by path. */
+export const PLACEHOLDERS: Record<string, string> = {
+  'processing.languages.audio': 'Add a language, for example eng',
+  'processing.languages.subtitle': 'Add a language, for example eng',
+};
+
+/** The path without list indexes: `inputs[2].pnr` is `inputs.pnr`. */
+export const plainPath = (path: string) => path.replace(/\[\d+\]/g, '');
+
+export const fieldLabel = (path: string): string | undefined => FIELD_LABELS[plainPath(path)];
+export const enumLabel = (path: string, value: string): string | undefined => ENUM_LABELS[plainPath(path)]?.[value];
+export const placeholderOf = (path: string): string | undefined => PLACEHOLDERS[plainPath(path)];
+
+/**
+ * The unit of a numeric setting from its key (`return_after_s` is in seconds), shown as a suffix
+ * in the field; undefined when the key names no unit.
+ */
+export function unitOf(key: string): string | undefined {
+  const units: [RegExp, string][] = [
+    [/_ms$/, 'ms'],
+    [/_s$/, 's'],
+    [/_percent$/, '%'],
+    [/_kbps$/, 'kbit/s'],
+    [/_mhz$/, 'MHz'],
+    [/_db$/, 'dB'],
+    [/_kb$/, 'KiB'],
+    [/_gb$/, 'GB'],
+    [/_h$/, 'h'],
+  ];
+  return units.find(([re]) => re.test(key))?.[1];
+}
+
+/**
+ * The help line of a field in a form section: the first paragraph of the schema description, up
+ * to about two sentences. The later paragraphs of a doc comment are the technical reference.
+ */
+export function helpOf(description: string | undefined): string {
+  if (!description) return '';
+  const para = description.split(/\n\s*\n/)[0].replace(/`/g, '').replace(/\s*\n\s*/g, ' ').trim();
+  if (para.length <= 320) return para;
+  const cut = para.slice(0, 320);
+  const end = cut.lastIndexOf('. ');
+  return end > 80 ? cut.slice(0, end + 1) : `${cut.trimEnd()}…`;
+}

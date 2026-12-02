@@ -19,6 +19,8 @@ import { describePath } from './pathlabel';
 import { loadSchema, prune, validate, type Issue, type Node, type SchemaModel } from './schema';
 import { clearStoredSecrets, clone, mergeStream, stableJson } from './streamedit';
 import { toasts } from './toast.svelte';
+import { auth } from './auth.svelte';
+import { fetchPlan, interruptedStreams, type Plan } from './plan';
 import { tick } from 'svelte';
 
 type Obj = Record<string, unknown>;
@@ -116,6 +118,14 @@ export class EditSession {
   attempted = $state(false);
   saving = $state(false);
   reviewing = $state(false);
+  /**
+   * Review is off (`ui.review_changes`) but the change is destructive or has a wide impact: a
+   * short plain confirmation instead of the diff.
+   */
+  confirming = $state<{ title: string; text: string; label: string } | null>(null);
+  /** The last change saved without review, for its Details (the diff of what was written). */
+  lastChange = $state<{ before: string; after: string } | null>(null);
+  showLast = $state(false);
   serverIssues = $state.raw<Issue[]>([]);
   general = $state<string | null>(null);
   conflict = $state<{ revision: string | null } | null>(null);
@@ -356,7 +366,80 @@ export class EditSession {
       toasts.show('warn', `Some settings need attention before the ${this.kind.noun} can be saved.`);
       return;
     }
-    this.reviewing = true;
+    if (this.reviewOn) this.reviewing = true;
+    else void this.quickSave();
+  }
+
+  /** Whether every change is shown in the review dialog first (`ui.review_changes`, default off). */
+  get reviewOn(): boolean {
+    return (live.configRaw as { ui?: { review_changes?: boolean } } | null)?.ui?.review_changes === true;
+  }
+
+  /**
+   * Save without the review dialog: ask the server what the change does first. Problems open the
+   * review (it lists them); a rename, or a change that restarts other channels or the whole
+   * server, gets a short confirmation; everything else is saved at once.
+   */
+  private async quickSave() {
+    const plan = this.planPath ? await fetchPlan(this.planPath, this.planBody()) : null;
+    if (plan?.validation?.valid === false) {
+      this.reviewing = true;
+      return;
+    }
+    const high = this.highImpact(plan);
+    if (high) {
+      this.confirming = high;
+      return;
+    }
+    await this.save();
+  }
+
+  /** The confirmation a change needs when review is off; null when it can be saved at once. */
+  private highImpact(plan: Plan | null): { title: string; text: string; label: string } | null {
+    const noun = this.kind.noun;
+    if (this.renamed) {
+      return {
+        title: `Rename ${this.id} to ${String(this.mine.id)}?`,
+        text: `Viewers on the old address are disconnected and its play URLs stop working. Multiplexes, other streams and EPG mappings that name this ${noun} follow the new name.`,
+        label: 'Rename',
+      };
+    }
+    if (!plan) return null;
+    if (plan.severity === 'process_restart') {
+      return { title: 'Restart gammity?', text: 'This change only takes effect after gammity restarts: every channel stops for a moment.', label: 'Save and restart gammity' };
+    }
+    const others = interruptedStreams(plan).filter((id) => id !== this.id && id !== this.mine.id);
+    if (plan.severity === 'global' || others.length > 0) {
+      const n = interruptedStreams(plan).length;
+      const names = interruptedStreams(plan).slice(0, 5).join(', ');
+      return {
+        title: `Restart ${n} ${n === 1 ? 'channel' : 'channels'}?`,
+        text: n > 0 ? `Saving restarts ${names}${n > 5 ? ` and ${n - 5} more` : ''}. Viewers of those channels get a short interruption.` : 'This change affects every channel.',
+        label: n > 0 ? `Save and restart ${n}` : 'Save',
+      };
+    }
+    return null;
+  }
+
+  /** The words of a saved change for its message: "MTV restarts", "no channel restarts". */
+  private impactWords(plan: Plan | null): string {
+    if (!plan) return '';
+    const ids = interruptedStreams(plan);
+    if (ids.length === 0) return ', nothing restarts';
+    const name = (id: string) => live.rows[id]?.name || id;
+    return ids.length === 1 ? `, ${name(ids[0])} restarts` : `, ${ids.length} channels restart`;
+  }
+
+  /** Puts back the version from before the last save (Undo of the message after a save). */
+  private async undo(before: string, after: string) {
+    try {
+      await api.change('POST', `/config/history/${encodeURIComponent(before)}/restore`, after);
+      toasts.show('ok', 'Change undone.');
+      await this.load(true);
+    } catch (e) {
+      if (e instanceof ApiFailure && e.status === 409) toasts.show('bad', 'Not undone: the config changed again since. Use Config versions to go back.');
+      else toasts.show('bad', `Not undone: ${errorText(e)}`);
+    }
   }
 
   async save() {
@@ -379,9 +462,12 @@ export class EditSession {
     const { noun, base } = this.kind;
     const mine = this.mine;
     const body = this.body();
+    const quick = !this.reviewOn;
+    const diff = { before: this.before, after: this.after };
+    this.confirming = null;
     try {
       const rev = this.revision;
-      let reply: { data: { id?: string; revision: string } };
+      let reply: { data: { id?: string; revision: string }; plan?: unknown };
       if (this.mode === 'new') {
         reply = await api.change('POST', base, rev, body);
       } else if (this.renamed) {
@@ -393,7 +479,24 @@ export class EditSession {
       }
       const newId = reply.data.id ?? (mine.id as string);
       const cap = noun.charAt(0).toUpperCase() + noun.slice(1);
-      toasts.show('ok', this.mode === 'new' ? `${cap} ${newId} created.` : this.renamed ? `${cap} renamed to ${newId}.` : `${cap} ${newId} saved.`);
+      if (quick && this.mode !== 'new') {
+        // No review before: say what happened, with Undo (administrators: config versions) and the diff.
+        const plan = (reply.plan ?? null) as Plan | null;
+        const after = reply.data.revision;
+        this.lastChange = diff;
+        const actions: { label: string; run: () => void }[] = [
+          {
+            label: 'Details',
+            run: () => {
+              this.showLast = true;
+            },
+          },
+        ];
+        if (auth.canAdmin && rev) actions.unshift({ label: 'Undo', run: () => void this.undo(rev, after) });
+        toasts.show('ok', `Saved${this.impactWords(plan)}.`, 12000, actions);
+      } else {
+        toasts.show('ok', this.mode === 'new' ? `${cap} ${newId} created.` : this.renamed ? `${cap} renamed to ${newId}.` : `${cap} ${newId} saved.`);
+      }
       this.baseObj = mine;
       if (this.ctx) this.ctx.pendingSources = [];
       this.revision = reply.data.revision;

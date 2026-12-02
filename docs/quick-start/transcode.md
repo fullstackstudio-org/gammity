@@ -74,5 +74,5 @@ losing the settings, set `"enabled": false` in `transcode`, or use the switch on
 - A slate while the transcoder is down, the archive, outputs per rendition, clusters and the limits:
   [Transcoding](../transcoding.md#two-ways-to-transcode).
 - Hardware encoding on a GPU and what it needs: [Hardware requirements](hardware.md) and
-  [Transcoding](../transcoding.md#gpu-manager-task-136).
+  [Transcoding](../transcoding.md#gpu-manager).
 - Making separate streams per rendition instead, and moving between the two: [Transcoding](../transcoding.md#separate-rendition-streams).

@@ -17,7 +17,16 @@
   type Obj = Record<string, unknown>;
   type Mode = 'none' | 'picture' | 'video';
 
-  let { s, streamId }: { s: EditSession; streamId: string } = $props();
+  let {
+    s,
+    streamId,
+    bare = false,
+  }: {
+    s: EditSession;
+    streamId: string;
+    /** Inside a form section, which gives the heading and the explanation: no box, no heading. */
+    bare?: boolean;
+  } = $props();
 
   const items = $derived((s.draft?.inputs ?? []) as Obj[]);
   const last = $derived(items.length > 0 ? items[items.length - 1] : undefined);
@@ -67,15 +76,15 @@
   }
 </script>
 
-<section class="fb sunk" aria-label="Fallback">
+<section class="fb" class:sunk={!bare} class:bare aria-label="Fallback">
   <div class="top">
-    <h2>Fallback</h2>
+    {#if !bare}<h2>Fallback</h2>{/if}
     <div class="seg" role="group" aria-label="Fallback">
       <button type="button" aria-pressed={mode === 'none'} disabled={!s.editable} onclick={() => choose('none')}>None</button>
       <button type="button" aria-pressed={mode === 'picture'} disabled={!s.editable} onclick={() => choose('picture')}>Picture</button>
       <button type="button" aria-pressed={mode === 'video'} disabled={!s.editable} onclick={() => choose('video')}>Video</button>
     </div>
-    <span class="t-meta">Shown when every other input fails; it is the last input of the list.</span>
+    {#if !bare}<span class="t-meta">Shown when every other input fails; it is the last input of the list.</span>{/if}
   </div>
 
   {#if rendition && mode !== 'none'}
@@ -126,6 +135,9 @@
     flex-direction: column;
     gap: var(--s-3);
     padding: var(--s-4);
+  }
+  .fb.bare {
+    padding: 0;
   }
   .top {
     display: flex;

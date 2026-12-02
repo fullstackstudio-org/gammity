@@ -44,7 +44,7 @@ channels.
 
 ## EIT generation
 
-A stream with an `epg` section gets an EIT generated from one channel of an EPG source (AD-12). The generated
+A stream with an `epg` section gets an EIT generated from one channel of an EPG source. The generated
 EIT replaces the EIT of the input (`processing.psi.eit` is ignored for such a stream). Generation needs
 `processing.psi.mode: "regenerate"` (the default); in `passthrough` mode the input passes unchanged.
 

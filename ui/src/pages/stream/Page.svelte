@@ -159,6 +159,6 @@
   .pg {
     display: flex;
     flex-direction: column;
-    gap: var(--s-5);
+    gap: var(--page-gap);
   }
 </style>

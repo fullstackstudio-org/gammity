@@ -705,7 +705,7 @@ against `settings.data_dir`.
 
 When the stream is transcoded, put the slate on the transcoder's **source** stream: it then goes through the
 transcoder and the renditions keep their codec, size, PIDs and ladder (silence fills the audio tracks the slate
-lacks); see [transcoding.md](transcoding.md#fallback-picture-and-video-through-the-transcoder-task-1312). A slate on
+lacks); see [transcoding.md](transcoding.md#fallback-picture-and-video-through-the-transcoder). A slate on
 a rendition stream bypasses the transcoder (the validation warns).
 
 | Key | Default | Meaning |
@@ -813,7 +813,7 @@ What it looks at:
 - **Network.** The socket buffers (`rmem_max`, `rmem_default`, `wmem_max`, `wmem_default`), `udp_mem` against the RAM, the
   input queue and softirq budget, UDP datagrams dropped on full buffers (the counter since boot; a counter that rose
   since the last report on the page is a *Problem*), NIC link speed and duplex, NIC ring sizes against the card's
-  maximum, TCP congestion control, and what [`gammity doctor net`](perf.md#tuning-guide-gammity-doctor-net-task-173)
+  maximum, TCP congestion control, and what [`gammity doctor net`](perf.md#tuning-guide-gammity-doctor-net)
   reports about packet drops in the input queues, interface counters, queues, qdiscs, the multicast route, the reverse
   path filter and the IGMP version. The page and the command share one implementation, so they say the same.
 - **System.** The open-files limit of the running gammity process, the kernel file limits, time synchronisation
@@ -937,7 +937,7 @@ One JSON object per event is posted (`Content-Type: application/json`):
 | `rtmp_publish_start`, `rtmp_publish_end` | a publisher connected to or left an RTMP listener input (only when listed in `events`) | `input`, `reason` |
 | `dvr_disk_full`, `dvr_recording` | the DVR archive of a stream stopped recording because the disk is full, and records again (only when listed in `events`; see [dvr.md](dvr.md)) | `reason` |
 | `transcoder_down`, `transcoder_up`, `transcoder_slow` | a transcoder lost its ffmpeg worker, delivers (again), or ran below 0.95x real time for 30 s; the stream is the transcoder's source, or the stream itself for a stream that is transcoded itself, with `part` `transcode` (see [transcoding.md](transcoding.md)) | `input` (the transcoder; absent for a stream that is transcoded itself), `part`, `reason` |
-| `gpu_degraded` | a transcoder's worker died with a device error and the GPU is avoided for 5 minutes; the stream is the transcoder's source (see [transcoding.md](transcoding.md#gpu-manager-task-136)) | `input` (the transcoder), `reason` (device and error) |
+| `gpu_degraded` | a transcoder's worker died with a device error and the GPU is avoided for 5 minutes; the stream is the transcoder's source (see [transcoding.md](transcoding.md#gpu-manager)) | `input` (the transcoder), `reason` (device and error) |
 | `link_peer_refused` | a request of a gammity link peer was refused (unknown peer, bad signature, address not allowed, stale, replay); at most one per peer and minute; the stream is empty (opt-in; see [link.md](link.md)) | `input` (the configured peer id, or `unknown`), `reason` (why and from which address) |
 | `input_stalled`, `mirror_down`, `buffer_underrun` | a stable input delivered nothing for longer than its `hold_s`; a mirror of an HLS or HTTP input failed twice in a row and is skipped for a while; the delay buffer of a stable input ran dry (see [inputs.md](inputs.md#unstable-internet-sources)) | `input`, `reason` |
 | `cluster_controller_changed` | the cluster controller changed: another node won the election, or there has been no controller for a whole lease (a handover is reported once, with the new controller); the stream is empty (see [cluster.md](cluster.md)) | `input` (the new controller, absent when there is none), `from` (the previous one), `reason` |
@@ -1250,5 +1250,5 @@ NIC queues, RPS and interrupt spread, the qdisc of every interface (is there an 
 route, `rp_filter`, the IGMP version, CPU governor, clock source and the open-files limit. Each finding has a severity,
 the recommended value, the reason and the command that fixes it. It never changes anything and works without root.
 Exit code 2 when a critical item fails (`--strict`: 1 for warnings). The guide to the checks and to when `fq`,
-busy polling and larger rings help is in [perf.md](perf.md#tuning-guide-gammity-doctor-net-task-173). The script
+busy polling and larger rings help is in [perf.md](perf.md#tuning-guide-gammity-doctor-net). The script
 `packaging/tune.sh` applies the recommended values and can undo them again: [System tune](quick-start/tune.md).

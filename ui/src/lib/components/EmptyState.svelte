@@ -19,6 +19,7 @@
     title,
     text,
     art,
+    image,
     children,
   }: {
     /** The sentence: what is missing ("No streams yet."). */
@@ -26,13 +27,17 @@
     /** One more line when the sentence alone is not enough. */
     text?: string;
     art?: Art;
+    /** A raster illustration (lib/illustrations/art.ts) instead of a drawn one; decorative. */
+    image?: string;
     /** The action (a primary button or link). */
     children?: Snippet;
   } = $props();
 </script>
 
 <div class="empty">
-  {#if art}
+  {#if image}
+    <div class="art"><img src={image} alt="" width="140" height="140" /></div>
+  {:else if art}
     <div class="art">
       {#if art === 'streams'}<NoStreams />
       {:else if art === 'adapters'}<NoAdapters />
@@ -59,6 +64,10 @@
   }
   .art {
     margin-bottom: var(--s-2);
+  }
+  .art img {
+    display: block;
+    mix-blend-mode: multiply;
   }
   .title {
     margin: 0;

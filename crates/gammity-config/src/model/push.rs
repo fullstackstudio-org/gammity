@@ -1,4 +1,4 @@
-//! HTTP push (task 16.7): gammity uploads its HLS or DASH output, or a transport stream, to a
+//! HTTP push: gammity uploads its HLS or DASH output, or a transport stream, to a
 //! server it does not run (an origin, a CDN ingest, an S3-compatible object store).
 
 use std::collections::BTreeMap;
@@ -83,7 +83,7 @@ impl PushAuth {
     }
 }
 
-/// Push delivery of an HLS or DASH output (AD-65): every new segment and init segment, then
+/// Push delivery of an HLS or DASH output: every new segment and init segment, then
 /// the playlists or the manifest that name them, is uploaded to `url`, and optionally
 /// deleted again when it leaves the window. The output still serves the same files on its
 /// own play path.
@@ -152,7 +152,7 @@ pub struct HttpPushOutput {
     /// docs/outputs.md.
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
-    /// The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+    /// The stage of a placed stream this output runs with: `ingest` (on the node
     /// that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
     /// Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
     /// `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
@@ -164,7 +164,7 @@ pub struct HttpPushOutput {
     /// ladder for `hls` and `dash`, the primary (first) rendition for the other types.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rendition: Option<String>,
-    /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+    /// In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
     /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
     /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
     /// `always` for the others. Without `cluster.standby` it has no effect.

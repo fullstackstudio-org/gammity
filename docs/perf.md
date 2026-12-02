@@ -243,7 +243,7 @@ Measured 2026-11-30.
 | 2 (default) | 90 s, 18 GB | 0 | 17.3 s (drained at 107.3 s) | 168 MB/s | 188 % of one core |
 | 4           | 60 s, 12 GB | 0 | 0.6 s                        | 198 MB/s | 220 % of one core |
 
-The cost is almost all the SHA-256 of the data file (the `.sum` sidecar of a sealed extent, AD-17), computed while
+The cost is almost all the SHA-256 of the data file (the `.sum` sidecar of a sealed extent), computed while
 writing: `bench_write_path_costs` measures SHA-256 at 96 MiB/s per core on this CPU, against 1.5 GiB/s for CRC-32 and
 2.5 GiB/s for the copy that coalesces the cutter's small parts into 1 MiB writes. 200 MB/s therefore needs about 2.1
 cores for hashing alone, so with the default of two I/O threads this VM sustains about 165 MB/s (about 165 archives at
@@ -251,7 +251,7 @@ cores for hashing alone, so with the default of two I/O threads this VM sustains
 SHA extensions (Intel since Ice Lake / Goldmont, AMD since Zen) hashes at well over 1 GB/s per core, where two threads
 are plenty. On older hardware raise `io_threads` (4 kept up here with no backlog).
 
-## UDP offload and kernel pacing (task 17.1)
+## UDP offload and kernel pacing
 
 Benchmark: `scripts/udp-pacing-bench.sh` (root, Linux). One gammity process with one looped 5 Mbit/s H.264 file
 and N UDP outputs with `cbr_kbps: 8000` to 239.255.171.1..N, sent through a test interface in a private network
@@ -314,7 +314,7 @@ in any run, so no loss and no reordering):
 - Against the acceptance targets of the task: send system calls -82 % (dummy) and -73 % (veth) at no more CPU,
   and at 20 outputs kernel pacing is at about 40 % of the user-space pacer's thread CPU with better PCR timing and
   no reordering. "With batching alone" (without `txtime`) the CBR path cannot send fewer system calls than before:
-  the user-space pacer already batched with `sendmmsg` since task 6.3, and a paced flow only has one datagram due
+  the user-space pacer already batched with `sendmmsg` since an earlier release, and a paced flow only has one datagram due
   per wake-up (1.00 datagrams per call above), so the reduction comes from kernel pacing.
 - For many high-bitrate CBR outputs on one host, larger datagrams per wake-up are only possible with kernel
   pacing; a faster CPU (the per-datagram kernel cost scales with it) or fewer, larger datagrams
@@ -351,7 +351,7 @@ gammity process, 100 % = one core.
 A `perf` profile of 100 UDP relays and of 500 HTTP-TS clients showed the same pattern: most of the CPU (61 % and
 72 %) is kernel time in the send path, and it scales with the number of system calls and wake-ups, not with the
 bytes. Per-packet work in user space was small (the analyzer about 2 %, the stream stages below 1 % each), and
-`recvmmsg`/`sendmmsg` batching (task 17.1) was already in place. What was left:
+`recvmmsg`/`sendmmsg` batching was already in place. What was left:
 
 - **UDP relay**: every datagram woke its input, its stream task and its output. `recvmmsg` was called about twice
   per datagram (one read with one datagram, one read that found the socket empty: 95 000 to 107 000 calls per
@@ -445,7 +445,7 @@ carry over, HTTP-TS lands within about 1.5x of Astra and the UDP gap shrinks fro
 
 ### What did not help or was not done
 
-- **TCP zero-copy (`MSG_ZEROCOPY`)** for HTTP-TS (task 17.2): after the fan-out, copying the payload into the kernel
+- **TCP zero-copy (`MSG_ZEROCOPY`)** for HTTP-TS: after the fan-out, copying the payload into the kernel
   is 3.7 % of the process CPU at 1000 clients, below the 15 % the task asks for; dropped without a prototype, see
   [decisions/tcp-zerocopy.md](decisions/tcp-zerocopy.md).
 - **Avoiding the empty `recvmmsg` at the end of a read**: with the read window it is one call per window per input
@@ -472,7 +472,7 @@ python3 bench/bench.py http --clients 100,500,1000 --tools gammity --window 30
 # the same with "settings": {"udp_read_ms": 0, "http_flush_ms": 0} for the old behaviour
 ```
 
-## Tuning guide: `gammity doctor net` (task 17.3)
+## Tuning guide: `gammity doctor net`
 
 `gammity doctor net` looks at the host the datapath runs on and tells you which settings hold delivery back. It is
 read-only (it never changes a setting), works without root (what it cannot read is reported as `skipped`, with the
@@ -519,7 +519,7 @@ own (the packaged unit sets `LimitNOFILE=1048576`); read it with `grep 'open fil
 
 ### When does what help
 
-The numbers are from the UDP measurements of task 17.1 above (8 vCPU Xeon VM, shared and heavily loaded, 8 Mbit/s CBR
+The numbers are from the UDP measurements above (8 vCPU Xeon VM, shared and heavily loaded, 8 Mbit/s CBR
 outputs); the other levers have not been benchmarked in this repository, so only the mechanism is described.
 
 - **Socket buffers (`rmem_max`, `wmem_max`) and `netdev_max_backlog`.** Free to raise, cost memory only when used.
@@ -545,7 +545,7 @@ outputs); the other levers have not been benchmarked in this repository, so only
 Reading a report: fix the `critical` and `warning` items that match what the host does (multicast items for multicast
 ingest, `qdisc.interfaces` only if you use `txtime`), run it again under load, and compare the counters.
 
-## Software transcoding density (task 13.8)
+## Software transcoding density
 
 How many renditions one core encodes in real time with libx264, measured through the real binary on
 2026-11-30 with `scripts/transcode-density.sh <720|1080> <count>`: `count` transcoders read one looping source

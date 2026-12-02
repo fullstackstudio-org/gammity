@@ -36,7 +36,7 @@ pub enum Input {
     /// A DVB adapter.
     Dvb(DvbInput),
     /// A local capture device: a V4L2 camera or capture card, with optional ALSA audio. Linux
-    /// only; encoded by a supervised ffmpeg worker (AD-74).
+    /// only; encoded by a supervised ffmpeg worker.
     Capture(CaptureInput),
     /// A still image (PNG or JPEG) turned into a low-bitrate TS: a "no signal" slate.
     Image(ImageInput),
@@ -46,7 +46,7 @@ pub enum Input {
     Transcode(TranscodeInput),
     /// A stream of another gammity, pulled over the signed gammity link (`link.upstreams`).
     Gammity(GammityInput),
-    /// Internal (AD-75a): the fallback of one rendition of a stream that is transcoded
+    /// Internal: the fallback of one rendition of a stream that is transcoded
     /// inline, rendered independently of the transcoder. Only the lowering makes it; a config
     /// file cannot name it.
     #[serde(skip_deserializing)]
@@ -250,21 +250,24 @@ impl Input {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::url_options::url_shorthand_schema)]
 pub struct UdpInput {
-    /// Input id, unique within the stream.
+    /// A short name for this input, unique within the stream. Logs, alerts and the failover
+    /// history use it.
     pub id: String,
-    /// Disabled inputs are ignored.
+    /// Use this input. Off: the input is kept in the list but never started or switched to.
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
-    /// Program number to select from a multi-program source.
+    /// The program (service) to take from a source that carries several. Empty: the source
+    /// is taken as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65535))]
     pub pnr: Option<u16>,
-    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    /// The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+    /// in the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub priority: Option<u32>,
-    /// Seconds without data before the input counts as failed. Default: 5.
+    /// How long the input may deliver no data before it counts as failed. Default: 5 s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     #[schemars(extend("default" = 5))]
@@ -312,21 +315,24 @@ pub struct UdpInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HttpInput {
-    /// Input id, unique within the stream.
+    /// A short name for this input, unique within the stream. Logs, alerts and the failover
+    /// history use it.
     pub id: String,
-    /// Disabled inputs are ignored.
+    /// Use this input. Off: the input is kept in the list but never started or switched to.
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
-    /// Program number to select from a multi-program source.
+    /// The program (service) to take from a source that carries several. Empty: the source
+    /// is taken as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65535))]
     pub pnr: Option<u16>,
-    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    /// The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+    /// in the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub priority: Option<u32>,
-    /// Seconds without data before the input counts as failed. Default: 5.
+    /// How long the input may deliver no data before it counts as failed. Default: 5 s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     #[schemars(extend("default" = 5))]
@@ -427,21 +433,24 @@ impl Default for HlsVariant {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HlsInput {
-    /// Input id, unique within the stream.
+    /// A short name for this input, unique within the stream. Logs, alerts and the failover
+    /// history use it.
     pub id: String,
-    /// Disabled inputs are ignored.
+    /// Use this input. Off: the input is kept in the list but never started or switched to.
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
-    /// Program number to select from a multi-program source.
+    /// The program (service) to take from a source that carries several. Empty: the source
+    /// is taken as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65535))]
     pub pnr: Option<u16>,
-    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    /// The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+    /// in the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub priority: Option<u32>,
-    /// Seconds without data before the input counts as failed. Default: 5.
+    /// How long the input may deliver no data before it counts as failed. Default: 5 s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     #[schemars(extend("default" = 5))]
@@ -597,21 +606,24 @@ pub enum SrtMode {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::url_options::url_shorthand_schema)]
 pub struct SrtInput {
-    /// Input id, unique within the stream.
+    /// A short name for this input, unique within the stream. Logs, alerts and the failover
+    /// history use it.
     pub id: String,
-    /// Disabled inputs are ignored.
+    /// Use this input. Off: the input is kept in the list but never started or switched to.
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
-    /// Program number to select from a multi-program source.
+    /// The program (service) to take from a source that carries several. Empty: the source
+    /// is taken as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65535))]
     pub pnr: Option<u16>,
-    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    /// The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+    /// in the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub priority: Option<u32>,
-    /// Seconds without data before the input counts as failed. Default: 5.
+    /// How long the input may deliver no data before it counts as failed. Default: 5 s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     #[schemars(extend("default" = 5))]
@@ -697,17 +709,19 @@ pub enum RtmpMode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RtmpInput {
-    /// Input id, unique within the stream.
+    /// A short name for this input, unique within the stream. Logs, alerts and the failover
+    /// history use it.
     pub id: String,
-    /// Disabled inputs are ignored.
+    /// Use this input. Off: the input is kept in the list but never started or switched to.
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
-    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    /// The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+    /// in the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub priority: Option<u32>,
-    /// Seconds without data before the input counts as failed. Default: 5.
+    /// How long the input may deliver no data before it counts as failed. Default: 5 s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     #[schemars(extend("default" = 5))]
@@ -772,17 +786,20 @@ pub enum RtspTracks {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RtspInput {
-    /// Input id, unique within the stream.
+    /// A short name for this input, unique within the stream. Logs, alerts and the failover
+    /// history use it.
     pub id: String,
-    /// Disabled inputs are ignored.
+    /// Use this input. Off: the input is kept in the list but never started or switched to.
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
-    /// Program number to select from a multi-program source.
+    /// The program (service) to take from a source that carries several. Empty: the source
+    /// is taken as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65535))]
     pub pnr: Option<u16>,
-    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    /// The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+    /// in the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub priority: Option<u32>,
@@ -850,21 +867,24 @@ pub enum FilePace {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FileInput {
-    /// Input id, unique within the stream.
+    /// A short name for this input, unique within the stream. Logs, alerts and the failover
+    /// history use it.
     pub id: String,
-    /// Disabled inputs are ignored.
+    /// Use this input. Off: the input is kept in the list but never started or switched to.
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
-    /// Program number to select from a multi-program source.
+    /// The program (service) to take from a source that carries several. Empty: the source
+    /// is taken as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65535))]
     pub pnr: Option<u16>,
-    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    /// The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+    /// in the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub priority: Option<u32>,
-    /// Seconds without data before the input counts as failed. Default: 5.
+    /// How long the input may deliver no data before it counts as failed. Default: 5 s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     #[schemars(extend("default" = 5))]
@@ -897,26 +917,29 @@ pub struct FileInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DvbInput {
-    /// Input id, unique within the stream.
+    /// A short name for this input, unique within the stream. Logs, alerts and the failover
+    /// history use it.
     pub id: String,
-    /// Disabled inputs are ignored.
+    /// Use this input. Off: the input is kept in the list but never started or switched to.
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
-    /// Program number to select from a multi-program source.
+    /// The program (service) to take from a source that carries several. Empty: the source
+    /// is taken as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65535))]
     pub pnr: Option<u16>,
-    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    /// The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+    /// in the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub priority: Option<u32>,
-    /// Seconds without data before the input counts as failed.
+    /// How long the input may deliver no data before it counts as failed. Default: 5 s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     #[schemars(extend("default" = 5))]
     pub timeout_s: Option<u32>,
-    /// Id of the adapter (`adapters[].id`) to receive from. Without `pnr` the whole
+    /// The DVB adapter (tuner) this input receives from. Without a program number the whole
     /// transponder is taken as a multi-program stream.
     pub adapter: String,
     /// Descramble this input. Descrambling is only lawful for content you hold the rights to
@@ -943,17 +966,19 @@ pub enum ImageAudioCodec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImageInput {
-    /// Input id, unique within the stream.
+    /// A short name for this input, unique within the stream. Logs, alerts and the failover
+    /// history use it.
     pub id: String,
-    /// Disabled inputs are ignored.
+    /// Use this input. Off: the input is kept in the list but never started or switched to.
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
-    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    /// The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+    /// in the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub priority: Option<u32>,
-    /// Seconds without data before the input counts as failed. Default: 5.
+    /// How long the input may deliver no data before it counts as failed. Default: 5 s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     #[schemars(extend("default" = 5))]
@@ -1014,21 +1039,24 @@ pub struct ImageInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StreamInput {
-    /// Input id, unique within the stream.
+    /// A short name for this input, unique within the stream. Logs, alerts and the failover
+    /// history use it.
     pub id: String,
-    /// Disabled inputs are ignored.
+    /// Use this input. Off: the input is kept in the list but never started or switched to.
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
-    /// Program number to select from a multi-program source.
+    /// The program (service) to take from a source that carries several. Empty: the source
+    /// is taken as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65535))]
     pub pnr: Option<u16>,
-    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    /// The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+    /// in the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub priority: Option<u32>,
-    /// Seconds without data before the input counts as failed.
+    /// How long the input may deliver no data before it counts as failed. Default: 5 s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     #[schemars(extend("default" = 5))]
@@ -1041,26 +1069,29 @@ pub struct StreamInput {
     pub descramble: Option<Descramble>,
 }
 
-/// One rendition of a transcoder as an input (AD-35). The rendition becomes an ordinary stream:
+/// One rendition of a transcoder as an input. The rendition becomes an ordinary stream:
 /// analyzer, failover, outputs and access work as for any other input.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TranscodeInput {
-    /// Input id, unique within the stream.
+    /// A short name for this input, unique within the stream. Logs, alerts and the failover
+    /// history use it.
     pub id: String,
-    /// Disabled inputs are ignored.
+    /// Use this input. Off: the input is kept in the list but never started or switched to.
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
-    /// Program number to select from a multi-program source.
+    /// The program (service) to take from a source that carries several. Empty: the source
+    /// is taken as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65535))]
     pub pnr: Option<u16>,
-    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    /// The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+    /// in the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub priority: Option<u32>,
-    /// Seconds without data before the input counts as failed. Default: 5.
+    /// How long the input may deliver no data before it counts as failed. Default: 5 s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     #[schemars(extend("default" = 5))]
@@ -1071,15 +1102,16 @@ pub struct TranscodeInput {
     pub rendition: String,
 }
 
-/// The fallback of one rendition of a stream transcoded inline (AD-75a, internal: made by the
+/// The fallback of one rendition of a stream transcoded inline (internal: made by the
 /// lowering only). The transcoder's manager renders `source` once in the rendition's codec,
 /// size, GOP, PIDs and bitrate, without the live worker, and the input plays that loop.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FallbackInput {
-    /// Input id, unique within the stream.
+    /// A short name for this input, unique within the stream. Logs, alerts and the failover
+    /// history use it.
     pub id: String,
-    /// Disabled inputs are ignored.
+    /// Use this input. Off: the input is kept in the list but never started or switched to.
     pub enabled: bool,
     /// Failover priority (after the transcoder's rendition).
     pub priority: Option<u32>,
@@ -1091,7 +1123,7 @@ pub struct FallbackInput {
     pub source: FallbackSource,
 }
 
-/// The input a fallback is rendered from (AD-75a).
+/// The input a fallback is rendered from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FallbackSource {
@@ -1134,7 +1166,7 @@ impl CaptureFormat {
     }
 }
 
-/// A local capture device (AD-74): a V4L2 video device (USB webcam, HDMI-to-USB capture
+/// A local capture device: a V4L2 video device (USB webcam, HDMI-to-USB capture
 /// stick, PCIe capture card) with an optional ALSA audio device. The picture and sound are
 /// encoded (or passed through for an H.264 device) by a supervised ffmpeg worker that only
 /// runs while the stream has demand; its output is the input of the stream.
@@ -1143,17 +1175,19 @@ impl CaptureFormat {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CaptureInput {
-    /// Input id, unique within the stream.
+    /// A short name for this input, unique within the stream. Logs, alerts and the failover
+    /// history use it.
     pub id: String,
-    /// Disabled inputs are ignored.
+    /// Use this input. Off: the input is kept in the list but never started or switched to.
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
-    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    /// The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+    /// in the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub priority: Option<u32>,
-    /// Seconds without data before the input counts as failed. Default: 5.
+    /// How long the input may deliver no data before it counts as failed. Default: 5 s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     #[schemars(extend("default" = 5))]
@@ -1296,7 +1330,7 @@ pub enum GammityDvrMirror {
     Off,
 }
 
-/// Which facilities of the upstream's stream this server takes over (AD-72 point 7). An
+/// Which facilities of the upstream's stream this server takes over. An
 /// explicit local setting of the stream always wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1331,24 +1365,27 @@ impl Default for GammityMirror {
     }
 }
 
-/// A stream of another gammity, pulled over the signed gammity link (AD-72). Either names the
+/// A stream of another gammity, pulled over the signed gammity link. Either names the
 /// upstreams in `from` (`link.upstreams[]`, tried in the given order, with failover), or is
 /// given the one upstream inline with `url`, `peer` and `key`. The facilities of the stream
 /// (guide, preview, catch-up) follow with a later version.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GammityInput {
-    /// Input id, unique within the stream.
+    /// A short name for this input, unique within the stream. Logs, alerts and the failover
+    /// history use it.
     pub id: String,
-    /// Disabled inputs are ignored.
+    /// Use this input. Off: the input is kept in the list but never started or switched to.
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
-    /// Program number to select from a multi-program source.
+    /// The program (service) to take from a source that carries several. Empty: the source
+    /// is taken as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65535))]
     pub pnr: Option<u16>,
-    /// Failover priority, 1 = highest. Default: the position in the stream's input list.
+    /// The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+    /// in the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub priority: Option<u32>,

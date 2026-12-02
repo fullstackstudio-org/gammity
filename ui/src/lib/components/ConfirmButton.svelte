@@ -14,6 +14,7 @@
     small = false,
     title,
     icon,
+    ariaLabel,
     onconfirm,
     dialog = false,
     detail,
@@ -27,6 +28,8 @@
     small?: boolean;
     title?: string;
     icon?: Snippet;
+    /** Accessible name when the visible label alone is not enough ("Remove input backup"). */
+    ariaLabel?: string;
     onconfirm: () => void;
     /** Ask in a popup dialog rather than in place. */
     dialog?: boolean;
@@ -93,6 +96,7 @@
     class:danger
     class:small
     {title}
+    aria-label={ariaLabel}
     disabled={disabled || busy}
     onclick={ask}
   >

@@ -66,7 +66,7 @@ pub struct Stream {
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<Processing>)]
     pub processing: Processing,
-    /// Transcode this stream itself (AD-75): the stream keeps its id and play URLs and carries
+    /// Transcode this stream itself: the stream keeps its id and play URLs and carries
     /// the first rendition; with two or more renditions its HLS and DASH outputs become ABR
     /// ladders. `outputs[].rendition` binds an output to one rendition or to the untranscoded
     /// `source`. See "Two ways to transcode" in docs/transcoding.md.
@@ -98,18 +98,18 @@ pub struct Stream {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play: Option<PlayPolicy>,
     /// Cluster settings of this stream: the components intra-cluster replication copies to
-    /// other nodes (task 15.x). Absent: the filter of the stream's `link` output.
+    /// other nodes. Absent: the filter of the stream's `link` output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster: Option<super::StreamCluster>,
-    /// Where the stages of this stream run in a cluster (AD-48): the group that ingests it,
+    /// Where the stages of this stream run in a cluster: the group that ingests it,
     /// the groups that deliver it and its DVR replicas. The controller's scheduler assigns
-    /// each job to a node (task 15.6). Absent: the stream runs on every node that has it.
+    /// each job to a node. Absent: the stream runs on every node that has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<super::StreamPlacement>,
 }
 
 impl Stream {
-    /// The `transcode` section when it is enabled (the stream is transcoded inline, AD-75).
+    /// The `transcode` section when it is enabled (the stream is transcoded inline).
     #[must_use]
     pub fn inline_transcode(&self) -> Option<&super::StreamTranscode> {
         self.transcode.as_ref().filter(|t| t.enabled)
@@ -124,8 +124,8 @@ impl Stream {
         })
     }
 
-    /// The component filter intra-cluster replication applies to this stream (the config hook
-    /// of task 15.x): `cluster.filter` when set, else the filter of the enabled `link` output,
+    /// The component filter intra-cluster replication applies to this stream (the config hook):
+    /// `cluster.filter` when set, else the filter of the enabled `link` output,
     /// else none. A replica cannot serve a component this filter removes.
     #[must_use]
     pub fn replication_filter(&self) -> Option<&super::ComponentFilter> {
@@ -205,65 +205,73 @@ pub enum FailOn {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct Backup {
-    /// How the active input is chosen. Default: `active`.
+    /// How the stream picks the input on air. Automatic with return goes back to a better
+    /// input once it is healthy again; in turn moves on to the next input and stays there;
+    /// manual only switches when an operator does. Empty: the global setting.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = "active"))]
     pub mode: Option<BackupMode>,
-    /// Seconds the active input must be unavailable without a break before the stream fails
-    /// over.
+    /// How long the input on air must be failing without a break before the stream switches
+    /// to a backup. Empty: the global setting.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub down_after_s: Option<u32>,
-    /// Seconds a higher priority input must be healthy without a break before the stream
-    /// returns to it.
+    /// After a failover, go back to a higher-priority input once it has been healthy for this
+    /// many seconds. Empty: the global setting. 0: return immediately.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub return_after_s: Option<u32>,
-    /// Milliseconds without data (or without elementary-stream data) after which an input
-    /// counts as `no_data`, 200 to 30000. Default per input type: 2000 for network inputs
-    /// (http, hls, srt, rtsp, rtmp) and 1000 for udp, dvb, file and stream inputs. An explicit
-    /// value applies to every input.
+    /// How long an input may deliver no data before it counts as failed. Empty: 2000 ms for
+    /// network inputs (HTTP, HLS, SRT, RTSP, RTMP) and 1000 ms for UDP, DVB and files.
+    ///
+    /// 200 to 30000. An explicit value applies to every input of the stream.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 200, max = 30000))]
     pub no_data_after_ms: Option<u32>,
-    /// Seconds after an input starts before it may count as unavailable. Default per input
-    /// type: udp, srt and file 5, http and hls 10, dvb 120.
+    /// Grace time after an input starts before it can count as failed, so a slow start is not a
+    /// failure. Empty: 5 s for UDP, SRT and files, 10 s for HTTP and HLS, 120 s for DVB.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub initial_delay_s: Option<u32>,
-    /// Seconds the active input must be unavailable before standby inputs are started.
+    /// How long the input on air must be failing before the backups are started. Empty: the
+    /// global setting.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_delay_s: Option<u32>,
-    /// Behaviour when every input has failed.
+    /// What the outputs do when every input has failed: keep sending the last input, or stop.
+    /// Empty: the global setting.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_all_failed: Option<OnAllFailed>,
-    /// Keep every input running and analyzed, so a switch is instant.
+    /// Keep every backup running and analyzed all the time, so a switch is instant. Costs the
+    /// bandwidth and CPU of every input. Empty: the global setting.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warm_standby: Option<bool>,
-    /// Conditions that make an input unavailable.
+    /// What makes an input count as failed. Empty: the global setting.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
     pub fail_on: Option<Vec<FailOn>>,
-    /// Start the standby input already while the active input is degraded (continuity
-    /// errors or a low bitrate), without switching.
+    /// Start the backup already while the input on air has errors or a low bit rate, without
+    /// switching yet, so a failure that follows switches seamlessly. Empty: the global setting.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warm_on_degraded: Option<bool>,
-    /// Seconds a standby input started for a degraded input keeps running after it recovered.
+    /// How long a backup started for a degraded input keeps running after the input on air
+    /// has recovered. Empty: the global setting.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warm_grace_s: Option<u32>,
-    /// `low_bitrate`: the share of the recent average bitrate, in percent, below which an
-    /// input counts as degraded.
+    /// For "low bit rate": the input counts as degraded below this share of its recent
+    /// average bit rate. Empty: the global setting.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 99))]
     pub low_bitrate_percent: Option<u8>,
-    /// `low_bitrate`: seconds the bitrate must stay below that share.
+    /// For "low bit rate": how long the bit rate must stay below that share. Empty: the global
+    /// setting.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub low_bitrate_s: Option<u32>,
-    /// Milliseconds the new input must deliver data before it may go on air.
+    /// How long the new input must deliver data before it goes on air. Empty: the global
+    /// setting.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(max = 10000))]
     pub switch_settle_ms: Option<u32>,
-    /// Seconds after which a switch happens anyway, also when the new input never delivered
-    /// a keyframe.
+    /// A switch waits for a keyframe of the new input, but at most this long. Empty: the global
+    /// setting.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 60))]
     pub switch_max_wait_s: Option<u32>,
@@ -531,45 +539,53 @@ pub fn parse_fixed_offset(s: &str) -> Option<i32> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct Psi {
-    /// Regenerate or pass through.
+    /// Rebuild the program tables (PAT, PMT, SDT) for this stream, or pass the tables of the
+    /// input through unchanged. Most settings on this tab need them rebuilt.
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<PsiMode>)]
     pub mode: PsiMode,
-    /// PAT repetition interval in milliseconds.
+    /// How often the PAT is repeated, in milliseconds.
     #[serde(skip_serializing_if = "d::pat_interval_ms::is")]
     #[schemars(transform = d::pat_interval_ms::schema)]
     #[schemars(range(min = 10, max = 10000))]
     pub pat_interval_ms: u32,
-    /// PMT repetition interval in milliseconds.
+    /// How often the PMT is repeated, in milliseconds.
     #[serde(skip_serializing_if = "d::pmt_interval_ms::is")]
     #[schemars(transform = d::pmt_interval_ms::schema)]
     #[schemars(range(min = 10, max = 10000))]
     pub pmt_interval_ms: u32,
-    /// SDT repetition interval in milliseconds.
+    /// How often the SDT (channel name and provider) is repeated, in milliseconds.
     #[serde(skip_serializing_if = "d::sdt_interval_ms::is")]
     #[schemars(transform = d::sdt_interval_ms::schema)]
     #[schemars(range(min = 10, max = 10000))]
     pub sdt_interval_ms: u32,
-    /// NIT handling. Default: `drop`.
+    /// Pass the network table (NIT) of the input on, or remove it. Default: removed.
     #[serde(skip_serializing_if = "is_nit_default")]
     #[schemars(extend("default" = "drop"))]
     pub nit: PassDrop,
-    /// EIT handling of a stream without `epg`. Default: `pass`. With an `epg` section the EIT is
-    /// generated from the EPG and replaces the input EIT; this setting is then ignored.
+    /// Pass the programme guide (EIT) of the input on, or remove it. Default: passed on. A
+    /// stream with its own EPG source sends that guide instead.
+    ///
+    /// With an `epg` section the EIT is generated from the EPG and replaces the input EIT; this
+    /// setting is then ignored.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = "pass"))]
     #[schemars(extend("x-inherits" = true))]
     pub eit: Option<PassDrop>,
-    /// CAT handling. Default: `drop`.
+    /// Pass the conditional access table (CAT) of the input on, or remove it. Default: removed.
     #[serde(skip_serializing_if = "is_nit_default")]
     #[schemars(extend("default" = "drop"))]
     pub cat: PassDrop,
-    /// TDT/TOT handling. Default: `pass`.
+    /// The time tables (TDT, TOT) that set the clock of receivers: pass them on, remove them
+    /// or generate them from the server clock. Default: passed on.
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<TdtMode>)]
     pub tdt: TdtMode,
-    /// TOT generated next to the TDT, with the same interval. Needs `tdt: "generate"`. Without
-    /// it only a TDT is sent. Replaces the `[tdt-tot]` country/offset of an Astra EIT helper.
+    /// Also send a time offset table (TOT) with the local time zone, next to a generated TDT.
+    /// Off: only the TDT is sent.
+    ///
+    /// Same interval as the TDT. Needs `tdt: "generate"`. Replaces the `[tdt-tot]`
+    /// country/offset of an Astra EIT helper.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tot: Option<StreamTot>,
 }
@@ -611,13 +627,16 @@ impl Psi {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct ServiceInfo {
-    /// Service name.
+    /// The channel name receivers show in their channel list. Empty: the name from the input
+    /// is kept.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// Service provider name.
+    /// The provider name receivers show next to the channel. Empty: the provider from the
+    /// input is kept.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    /// DVB service type (1 = digital television).
+    /// The DVB service type: 1 for TV, 2 for radio, 25 for HD TV. Empty: the type from the
+    /// input is kept.
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub service_type: Option<u8>,
 }
@@ -648,13 +667,16 @@ pub struct PidMapEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct Languages {
-    /// Audio languages to keep (ISO 639-2, lowercase), most preferred first; the audio streams
-    /// are ordered by this list. Empty keeps all audio. When no audio stream matches, all audio
-    /// is kept.
+    /// Audio languages to keep as three-letter codes (`eng`, `nld`), most preferred first; the
+    /// audio tracks are ordered by this list. Empty: all audio is kept.
+    ///
+    /// ISO 639-2, lowercase. When no audio stream matches, all audio is kept.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub audio: Vec<String>,
-    /// DVB subtitle languages to keep (ISO 639-2, lowercase), most preferred first. Empty
-    /// keeps all subtitles.
+    /// Subtitle languages to keep as three-letter codes, most preferred first. Empty: all
+    /// subtitles are kept.
+    ///
+    /// DVB subtitles, ISO 639-2, lowercase.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub subtitle: Vec<String>,
 }
@@ -663,57 +685,71 @@ pub struct Languages {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct Processing {
-    /// PSI handling.
+    /// How the program tables (PAT, PMT, SDT and the other DVB tables) of the output are made.
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<Psi>)]
     pub psi: Psi,
-    /// Output program number.
+    /// The program number (service id) the outgoing stream gets. Empty: the program number of
+    /// the input is kept.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65535))]
     pub set_pnr: Option<u16>,
-    /// Output transport stream id.
+    /// The transport stream id written into the output tables. Empty: the id of the input is
+    /// kept.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65535))]
     pub set_tsid: Option<u16>,
-    /// Output original network id.
+    /// The original network id written into the output tables. Empty: the id of the input is
+    /// kept.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 65535))]
     pub set_onid: Option<u16>,
-    /// Service description for the SDT.
+    /// The channel name, provider and service type that receivers show (written to the SDT).
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<ServiceInfo>)]
     pub service: ServiceInfo,
-    /// PID layout.
+    /// Whether the output keeps the PID numbers of the input or gets a fixed, predictable
+    /// numbering. Default: keep the input's PIDs.
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<PidLayout>)]
     pub pid_layout: PidLayout,
-    /// Explicit PID rewrites.
+    /// Give single PIDs a new number in the output, for a receiver that expects fixed PIDs.
+    /// Empty: no PID is renumbered.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pid_map: Vec<PidMapEntry>,
-    /// PIDs or selectors to remove. Cannot be combined with `keep_pids`.
+    /// PIDs to remove from the output, by number or by kind (`teletext`, `audio#1`,
+    /// `codec:ac3`). Empty: nothing is removed. Cannot be combined with keeping only some PIDs.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub drop_pids: Vec<PidSelector>,
-    /// PIDs or selectors to keep; everything else is removed.
+    /// Keep only these PIDs, by number or by kind (`video`, `audio`, `pmt`); everything else
+    /// is removed. Empty: everything is kept.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub keep_pids: Vec<PidSelector>,
-    /// Languages to keep.
+    /// Which audio and subtitle languages the output keeps, and in which order.
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<Languages>)]
     pub languages: Languages,
-    /// CA signalling: `auto` strips it when the input on air has `descramble` and passes it
-    /// otherwise; `strip` removes the CA descriptors and the ECM, EMM and CAT data; `pass`
-    /// forwards the CA descriptors, the ECM PIDs, the CAT and the EMM PIDs.
+    /// What happens to the encryption signalling (CA descriptors, ECM, EMM and CAT) of the
+    /// input. Automatic removes it when the input is descrambled here and passes it otherwise.
+    ///
+    /// `auto` strips it when the input on air has `descramble` and passes it otherwise; `strip`
+    /// removes the CA descriptors and the ECM, EMM and CAT data; `pass` forwards the CA
+    /// descriptors, the ECM PIDs, the CAT and the EMM PIDs.
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<CaMode>)]
     pub ca: CaMode,
-    /// SCTE-35 ad cues. SCTE-35 PIDs of the input always pass through; this section enables
-    /// manual cue insertion (`POST /api/v1/streams/{id}/scte35`).
+    /// Inserting your own SCTE-35 ad markers. The ad markers of the input always pass through;
+    /// without this section no markers are added.
+    ///
+    /// Enables manual cue insertion (`POST /api/v1/streams/{id}/scte35`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scte35: Option<Scte35>,
-    /// Output timestamps across input switches: `continuous` rebases PCR, PTS and DTS on a
-    /// switch so the timeline runs on without a jump (players and HLS see no discontinuity);
-    /// `passthrough` keeps every input's own clock and flags a switch with the
-    /// `discontinuity_indicator`.
+    /// What the clock of the output does when the stream switches to another input.
+    /// Continuous keeps one unbroken timeline, so players and HLS see no jump.
+    ///
+    /// `continuous` rebases PCR, PTS and DTS on a switch so the timeline runs on without a jump
+    /// (players and HLS see no discontinuity); `passthrough` keeps every input's own clock and
+    /// flags a switch with the `discontinuity_indicator`.
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<Timestamps>)]
     pub timestamps: Timestamps,
@@ -734,9 +770,10 @@ pub enum Timestamps {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Scte35 {
-    /// PID of the SCTE-35 stream cues are inserted on. When the output has no SCTE-35 stream
-    /// on this PID, one is added to the PMT (stream type `0x86`, `CUEI` registration
-    /// descriptor). Needs `processing.psi.mode` `regenerate`.
+    /// The PID the inserted ad markers are sent on. Needs the program tables to be rebuilt.
+    ///
+    /// When the output has no SCTE-35 stream on this PID, one is added to the PMT (stream type
+    /// `0x86`, `CUEI` registration descriptor). Needs `processing.psi.mode` `regenerate`.
     #[serde(
         default = "d::scte35_pid::get",
         skip_serializing_if = "d::scte35_pid::is"
@@ -744,7 +781,8 @@ pub struct Scte35 {
     #[schemars(transform = d::scte35_pid::schema)]
     #[schemars(range(min = 16, max = 8190))]
     pub pid: u16,
-    /// Allow operators to insert cues through the API and the dashboard.
+    /// Lets operators start and end ad breaks on this stream from the dashboard or the API.
+    /// Off: only the ad markers of the input pass through.
     #[serde(default, skip_serializing_if = "d::is_false")]
     pub insert: bool,
 }

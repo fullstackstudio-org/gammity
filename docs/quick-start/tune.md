@@ -14,7 +14,7 @@ continuity errors on a stream whose source is healthy.
   general "hardening".
 
 It complements `gammity doctor net`, which only reads the same things and tells you what holds delivery back
-([Performance: tuning guide](../perf.md#tuning-guide-gammity-doctor-net-task-173)). `check` runs it for you when
+([Performance: tuning guide](../perf.md#tuning-guide-gammity-doctor-net)). `check` runs it for you when
 gammity is installed.
 
 ## Get the script

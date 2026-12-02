@@ -151,7 +151,7 @@ The validation warns about a filter on a peer (or a `link` output) whose share i
 stream records; take those shares away when the filtered components must not reach the peer at all.
 `service.tracks` leaves out the tracks a filter removes. `epg.eit_in_ts` is false when the filter removes either EIT
 kind and `epg.tot_in_ts` when it removes both time tables (a filter only ever clears these flags). A subscriber that
-mirrors the guide ([the guide](#the-guide-the-epg-of-a-linked-stream), task 15L.6) then generates the whole EIT
+mirrors the guide ([the guide](#the-guide-the-epg-of-a-linked-stream)) then generates the whole EIT
 itself from the guide, so EIT that the publisher filters away comes back at the edge, generated there. The same
 happens when the subscriber's own filter (on its `gammity` input or mirror rule) refuses either EIT kind: what
 arrives is incomplete, so the edge generates the whole EIT from the mirrored guide. Without a mirrored guide (no

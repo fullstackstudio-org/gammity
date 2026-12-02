@@ -75,6 +75,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
         kind: 'form',
         groups: [
           { path: 'settings', title: 'Server', only: ['config_writable', 'data_dir'] },
+          { path: 'ui', title: 'Saving changes', only: ['review_changes'] },
           { path: 'settings', title: 'Preview', only: ['preview_concurrency'], advanced: true },
         ],
       },

@@ -1379,7 +1379,7 @@
       "type": "object"
     },
     "ApiUpdateInfo": {
-      "description": "`GET /system/update` `api`: updates started from the API and the dashboard (AD-73).",
+      "description": "`GET /system/update` `api`: updates started from the API and the dashboard.",
       "properties": {
         "enabled": {
           "description": "`settings.update.api`.",
@@ -1415,7 +1415,7 @@
       "type": "object"
     },
     "AssignmentsRef": {
-      "description": "An assignment table (task 15.6): `(term, generation)` orders tables; in\n`controller_table` also how long ago the controller last heard from each node (the nodes\nfence their exclusive jobs with it, AD-49).",
+      "description": "An assignment table: `(term, generation)` orders tables; in\n`controller_table` also how long ago the controller last heard from each node (the nodes\nfence their exclusive jobs with it).",
       "properties": {
         "generation": {
           "default": 0,
@@ -1498,7 +1498,7 @@
         },
         {
           "const": "cluster",
-          "description": "The shared config of the cluster, applied on this node (AD-55); `actor_name` is\n`cluster:<controller id>`, the original actor is in `detail`.",
+          "description": "The shared config of the cluster, applied on this node; `actor_name` is\n`cluster:<controller id>`, the original actor is in `detail`.",
           "type": "string"
         }
       ]
@@ -1686,7 +1686,7 @@
       "type": "object"
     },
     "Av1TsMux": {
-      "description": "Whether AV1 can be muxed into MPEG-TS (AD-64).",
+      "description": "Whether AV1 can be muxed into MPEG-TS.",
       "properties": {
         "detail": {
           "description": "Why it is unsupported or untested.",
@@ -2313,7 +2313,7 @@
       "type": "object"
     },
     "CaptureInfo": {
-      "description": "The state and figures of a `capture` input (AD-74): the device, what it negotiated and how\nthe worker is doing.",
+      "description": "The state and figures of a `capture` input: the device, what it negotiated and how\nthe worker is doing.",
       "properties": {
         "audio": {
           "anyOf": [
@@ -2678,7 +2678,7 @@
               "type": "null"
             }
           ],
-          "description": "What the change means for the shared config of the cluster (task 15.3); absent on a\nnode that shares no config."
+          "description": "What the change means for the shared config of the cluster; absent on a\nnode that shares no config."
         },
         "items": {
           "description": "What happens, most severe first.",
@@ -2888,7 +2888,7 @@
       ]
     },
     "ClusterBalancer": {
-      "description": "`GET /api/v1/cluster/balancer` (task 15.9, AD-52): how the balancer of this node weighs the\ndelivery nodes now, its counters and the last decisions.",
+      "description": "`GET /api/v1/cluster/balancer`: how the balancer of this node weighs the\ndelivery nodes now, its counters and the last decisions.",
       "properties": {
         "counters": {
           "description": "Redirects counted per target node (`none` when nothing could serve) and reason.",
@@ -3055,7 +3055,7 @@
       "type": "object"
     },
     "ClusterDvr": {
-      "description": "`GET /api/v1/cluster/dvr` (task 15.10): per stream with an archive anywhere in the cluster,\nwhat every node holds and how the copies stand, from this node's own table and the range\ntables fetched from the others (never a request to a peer).",
+      "description": "`GET /api/v1/cluster/dvr`: per stream with an archive anywhere in the cluster,\nwhat every node holds and how the copies stand, from this node's own table and the range\ntables fetched from the others (never a request to a peer).",
       "properties": {
         "enabled": {
           "description": "Whether this node has a `cluster` section.",
@@ -3386,7 +3386,7 @@
       "type": "object"
     },
     "ClusterJobs": {
-      "description": "`GET /api/v1/cluster/jobs` (task 15.6): the jobs of the placed streams and transcoders\nand where they run, from the assignment table this node has (the controller's own, else\nthe last one fetched from it).",
+      "description": "`GET /api/v1/cluster/jobs`: the jobs of the placed streams and transcoders\nand where they run, from the assignment table this node has (the controller's own, else\nthe last one fetched from it).",
       "properties": {
         "controller": {
           "description": "The controller this node knows of.",
@@ -3446,7 +3446,7 @@
       "type": "object"
     },
     "ClusterLive": {
-      "description": "What the `cluster` WebSocket topic carries (task 15.14, AD-58): the answers of\n`GET /cluster`, `/cluster/jobs`, `/cluster/dvr` and `/cluster/balancer` in one message, so\nthe dashboard updates every view from one \"latest wins\" state.",
+      "description": "What the `cluster` WebSocket topic carries: the answers of\n`GET /cluster`, `/cluster/jobs`, `/cluster/dvr` and `/cluster/balancer` in one message, so\nthe dashboard updates every view from one \"latest wins\" state.",
       "properties": {
         "balancer": {
           "anyOf": [
@@ -3671,7 +3671,7 @@
               "type": "null"
             }
           ],
-          "description": "The controller election as this node sees it (task 15.2)."
+          "description": "The controller election as this node sees it."
         },
         "enabled": {
           "description": "Whether this node has a `cluster` section.",
@@ -3711,7 +3711,7 @@
               "type": "null"
             }
           ],
-          "description": "The hot-standby pair (task 15.12), when `cluster.standby` is set."
+          "description": "The hot-standby pair, when `cluster.standby` is set."
         },
         "states": {
           "description": "Nodes per state.",
@@ -3731,7 +3731,7 @@
       "type": "object"
     },
     "ClusterRole": {
-      "description": "What a node may do (AD-47). Roles are composable; a small setup gives one node all of\nthem.",
+      "description": "What a node may do. Roles are composable; a small setup gives one node all of\nthem.",
       "oneOf": [
         {
           "const": "controller",
@@ -4440,7 +4440,7 @@
       "type": "object"
     },
     "DerivedOrigin": {
-      "description": "Where a derived stream or part comes from (AD-72 point 7).",
+      "description": "Where a derived stream or part comes from.",
       "properties": {
         "origin": {
           "description": "What derived it: `link` (the gammity link).",
@@ -7618,7 +7618,7 @@
       "type": "object"
     },
     "GpuReport": {
-      "description": "One GPU of a node: its limits, what is reserved on it and what it can run (task 15.8).",
+      "description": "One GPU of a node: its limits, what is reserved on it and what it can run.",
       "properties": {
         "decoders": {
           "default": [],
@@ -8265,7 +8265,7 @@
               "type": "null"
             }
           ],
-          "description": "The device state of a `capture` input (AD-74)."
+          "description": "The device state of a `capture` input."
         },
         "descramble": {
           "anyOf": [
@@ -8479,7 +8479,7 @@
       "type": "object"
     },
     "JobReport": {
-      "description": "A job a node runs: one assigned to it by the controller's table (task 15.6).",
+      "description": "A job a node runs: one assigned to it by the controller's table.",
       "properties": {
         "cpu_cores": {
           "description": "A transcode job: the CPU cores its worker takes right now.",
@@ -8915,7 +8915,7 @@
       "type": "object"
     },
     "LinkFilterBlock": {
-      "description": "What the publisher removes from the transport stream it sends this peer (task 15L.13): the\nfilter of the stream's `link` output and the peer's own, by type. It applies to the live\ntransport stream (`/ts`) only: the archive (`dvr`, `dvr_mirror`) is served unfiltered.",
+      "description": "What the publisher removes from the transport stream it sends this peer: the\nfilter of the stream's `link` output and the peer's own, by type. It applies to the live\ntransport stream (`/ts`) only: the archive (`dvr`, `dvr_mirror`) is served unfiltered.",
       "properties": {
         "removed_tables": {
           "default": [],
@@ -9040,7 +9040,7 @@
         },
         "cluster_hop": {
           "default": false,
-          "description": "The provider is another node of this server's cluster (a stage hop; task 15.4).",
+          "description": "The provider is another node of this server's cluster (a stage hop).",
           "type": "boolean"
         },
         "generation": {
@@ -9307,7 +9307,7 @@
         },
         "rotating": {
           "default": false,
-          "description": "A key rotation is under way: the peer's key before it is still accepted until the\npeer signs with the new one (task 18.6).",
+          "description": "A key rotation is under way: the peer's key before it is still accepted until the\npeer signs with the new one.",
           "type": "boolean"
         },
         "sessions": {
@@ -9947,7 +9947,7 @@
         },
         "cluster_node": {
           "default": false,
-          "description": "The upstream is another node of this server's cluster (implicit, keys from the\ncluster secret; task 15.4).",
+          "description": "The upstream is another node of this server's cluster (implicit, keys from the\ncluster secret).",
           "type": "boolean"
         },
         "descriptor_fetches": {
@@ -9996,7 +9996,7 @@
         },
         "rotating": {
           "default": false,
-          "description": "A key rotation is under way: the key before it is kept until the upstream confirmed\nthe new one (task 18.6).",
+          "description": "A key rotation is under way: the key before it is kept until the upstream confirmed\nthe new one.",
           "type": "boolean"
         },
         "share": {
@@ -12103,7 +12103,7 @@
       "type": "object"
     },
     "NodeResources": {
-      "description": "An amount per resource (AD-47), as capacity or as usage. Absent values are unknown or\nunlimited.",
+      "description": "An amount per resource, as capacity or as usage. Absent values are unknown or\nunlimited.",
       "properties": {
         "cpu": {
           "description": "CPU cores.",
@@ -12123,7 +12123,7 @@
         },
         "gpus": {
           "default": [],
-          "description": "GPUs, with their limits, what is reserved on them and what they can run (task 15.8).\nOnly in `capacity`; `usage.gpus` stays empty.",
+          "description": "GPUs, with their limits, what is reserved on them and what they can run.\nOnly in `capacity`; `usage.gpus` stays empty.",
           "items": {
             "$ref": "#/$defs/GpuReport"
           },
@@ -12163,7 +12163,7 @@
               "type": "null"
             }
           ],
-          "description": "What this node's ffmpeg can do and the cores its transcoders take (task 15.8)."
+          "description": "What this node's ffmpeg can do and the cores its transcoders take."
         },
         "tuners": {
           "default": [],
@@ -12177,7 +12177,7 @@
       "type": "object"
     },
     "NodeState": {
-      "description": "State of a node as seen from this node (AD-46).",
+      "description": "State of a node as seen from this node.",
       "oneOf": [
         {
           "const": "up",
@@ -12223,7 +12223,7 @@
               "type": "null"
             }
           ],
-          "description": "The assignment table the node's `jobs` were read from (task 15.6), from the same\nsnapshot."
+          "description": "The assignment table the node's `jobs` were read from, from the same\nsnapshot."
         },
         "capacity": {
           "$ref": "#/$defs/NodeResources",
@@ -12342,7 +12342,7 @@
             "enabled": false,
             "out_of_sync": false
           },
-          "description": "The shared config of the cluster on this node (task 15.3)."
+          "description": "The shared config of the cluster on this node."
         },
         "uptime_s": {
           "default": 0,
@@ -12731,7 +12731,7 @@
           "type": "integer"
         },
         "gate_open": {
-          "description": "For a push output of a placed stream in a cluster (task 15.7): whether its send gate\nis open (`true`) or closed (`false`: the node's fence or table holds it, it sends\nnothing). Absent for every other output.",
+          "description": "For a push output of a placed stream in a cluster: whether its send gate\nis open (`true`) or closed (`false`: the node's fence or table holds it, it sends\nnothing). Absent for every other output.",
           "type": [
             "boolean",
             "null"
@@ -15345,7 +15345,7 @@
       "type": "object"
     },
     "ScrambleInfo": {
-      "description": "The Simulcrypt scrambling of a stream (`scramble` in the stream status) or a multiplex\nservice (`scramble` in the service rows). Counters, states and PIDs only (CAS-AD-10).",
+      "description": "The Simulcrypt scrambling of a stream (`scramble` in the stream status) or a multiplex\nservice (`scramble` in the service rows). Counters, states and PIDs only.",
       "properties": {
         "cas": {
           "description": "The CA systems.",
@@ -17020,7 +17020,7 @@
       "type": "object"
     },
     "SharedSync": {
-      "description": "The shared config of the cluster as one node has it (AD-55, task 15.3).",
+      "description": "The shared config of the cluster as one node has it.",
       "properties": {
         "applied": {
           "anyOf": [
@@ -17349,7 +17349,7 @@
       "type": "object"
     },
     "SourceCatalogue": {
-      "description": "`GET /sources?kind=gammity&q=`: the streams this server can pull from other gammity\nservers, the other nodes of its cluster and its link upstreams together (task 15.4), for\nthe new-stream wizard. Names streams and providers only: no URL, address or key.",
+      "description": "`GET /sources?kind=gammity&q=`: the streams this server can pull from other gammity\nservers, the other nodes of its cluster and its link upstreams together, for\nthe new-stream wizard. Names streams and providers only: no URL, address or key.",
       "properties": {
         "kind": {
           "description": "The kind of source (`gammity`).",
@@ -17736,7 +17736,7 @@
       "type": "object"
     },
     "StandbyRole": {
-      "description": "The role of a node of a hot-standby pair (AD-56).",
+      "description": "The role of a node of a hot-standby pair.",
       "oneOf": [
         {
           "const": "init",
@@ -17756,7 +17756,7 @@
       ]
     },
     "StandbyView": {
-      "description": "`GET /api/v1/cluster/standby`: the hot-standby pair as this node sees it (task 15.12).",
+      "description": "`GET /api/v1/cluster/standby`: the hot-standby pair as this node sees it.",
       "properties": {
         "dead_after_ms": {
           "description": "`cluster.standby.dead_after_ms`.",
@@ -19822,7 +19822,7 @@
       "type": "object"
     },
     "TranscodeReport": {
-      "description": "The transcoding part of a node's status (AD-48, task 15.8): the capability set of the\nprobe, as the scheduler constrains placement with it, and the software cores in use.",
+      "description": "The transcoding part of a node's status: the capability set of the\nprobe, as the scheduler constrains placement with it, and the software cores in use.",
       "properties": {
         "cores": {
           "description": "In `usage`: the CPU cores the transcoder workers take (software renditions by\nresolution, a base per worker).",
@@ -19852,7 +19852,7 @@
       "type": "object"
     },
     "TranscodingCapabilities": {
-      "description": "`GET /transcoding/capabilities`: the cached probe plus the live GPU table (task 13.6).",
+      "description": "`GET /transcoding/capabilities`: the cached probe plus the live GPU table.",
       "properties": {
         "av1_ts": {
           "$ref": "#/$defs/Av1TsMux",
@@ -19867,7 +19867,7 @@
         },
         "device_tests": {
           "default": [],
-          "description": "Decode and filter tests per device (task 13.5).",
+          "description": "Decode and filter tests per device.",
           "items": {
             "$ref": "#/$defs/DeviceTest"
           },
@@ -20928,7 +20928,7 @@
       "description": "Data of a successful `PUT /config`.",
       "properties": {
         "generated": {
-          "description": "Secrets the server generated because the body left them out (a new link peer\nwithout `key`, a new cluster section without `secret`; task 18.6): shown in this\nanswer only, never again by a GET.",
+          "description": "Secrets the server generated because the body left them out (a new link peer\nwithout `key`, a new cluster section without `secret`): shown in this\nanswer only, never again by a GET.",
           "items": {
             "$ref": "#/$defs/GeneratedSecret"
           },

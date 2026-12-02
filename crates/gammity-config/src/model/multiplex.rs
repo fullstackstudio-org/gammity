@@ -104,7 +104,7 @@ pub struct Multiplex {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster: Option<super::StreamCluster>,
     /// In a cluster: the group whose nodes may run the multiplex; the controller's scheduler
-    /// picks one and moves it when that node fails (AD-48). Exclusive with `cluster.nodes`
+    /// picks one and moves it when that node fails. Exclusive with `cluster.nodes`
     /// and with a hot-standby pair (`cluster.standby`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<super::MuxPlacement>,
