@@ -116,3 +116,8 @@ rendition to its outputs, and every output can pick another picture with `rendit
 
 The Outputs tab of the stream has a **Rendition** choice per output and shows the address each gets
 ([dashboard.md](dashboard.md#the-stream-page)).
+
+## Stream info JSON
+
+`/{stream}/media_info.json` and `/{stream}/recording_status.json` describe the tracks and the archive of a stream in
+Flussonic's shape; see [stream-info-json.md](stream-info-json.md).

@@ -5,7 +5,8 @@
 //!
 //! - `tracks=a2v1`: a list of selectors, each a letter and a number counted from 1 in the order
 //!   of the programme's PMT (the Flussonic convention): `v1` the first video stream, `a2` the
-//!   second audio stream, `t1` the first text stream (DVB subtitles and teletext). Selectors may
+//!   second audio stream, `t1` the first text stream (DVB subtitles and teletext together), `l1`
+//!   the first DVB subtitle stream (the name `media_info.json` gives it). Selectors may
 //!   be separated by `,`, `-` or `_`. Only what is named is delivered: `tracks=a2` is the second
 //!   audio stream alone.
 //! - `alang=nld,eng`: audio streams by language (ISO 639-2, three letters), added to what
@@ -53,6 +54,8 @@ enum Kind {
     Video,
     Audio,
     Text,
+    /// DVB subtitles only (`l1`, the Flussonic name of a subtitle track in `media_info.json`).
+    Subtitle,
 }
 
 /// A malformed `tracks` or `alang` parameter.
@@ -103,6 +106,7 @@ impl TrackSelection {
                 Kind::Video => 'v',
                 Kind::Audio => 'a',
                 Kind::Text => 't',
+                Kind::Subtitle => 'l',
             });
             out.push_str(&(n + 1).to_string());
         }
@@ -135,6 +139,7 @@ impl TrackSelection {
                 Kind::Video => PidRef::VideoIndex(*n),
                 Kind::Audio => PidRef::AudioIndex(*n),
                 Kind::Text => PidRef::TextIndex(*n),
+                Kind::Subtitle => PidRef::SubtitleIndex(*n),
             })
             .collect();
         refs.extend(self.langs.iter().map(|l| PidRef::AudioLang(*l)));
@@ -172,7 +177,12 @@ pub fn parse(tracks: Option<&str>, alang: Option<&str>) -> Result<TrackSelection
                 'v' => Kind::Video,
                 'a' => Kind::Audio,
                 't' => Kind::Text,
-                _ => return Err(TrackError::Syntax("tracks takes v, a and t with a number")),
+                'l' => Kind::Subtitle,
+                _ => {
+                    return Err(TrackError::Syntax(
+                        "tracks takes v, a, t and l with a number",
+                    ));
+                }
             };
             let mut digits = String::new();
             while let Some(d) = chars.next_if(char::is_ascii_digit) {
@@ -361,6 +371,15 @@ mod tests {
         assert_eq!(s.items, [(Kind::Audio, 1), (Kind::Video, 0)]);
         let s = parse(Some("V1,A12-t3_a2"), None).unwrap();
         assert_eq!(s.canonical(), "v1a12t3a2");
+    }
+
+    #[test]
+    fn l_selects_dvb_subtitles_only() {
+        let s = parse(Some("v1l2"), None).unwrap();
+        assert_eq!(s.canonical(), "v1l2");
+        assert_eq!(s.items, [(Kind::Video, 0), (Kind::Subtitle, 1)]);
+        assert!(s.filter().is_some());
+        assert!(parse(Some("l0"), None).is_err());
     }
 
     #[test]

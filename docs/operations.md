@@ -672,7 +672,7 @@ https://tv.example.net/embed/news?tracks=a2           the player, with the secon
 
 - `tracks` is a list of selectors, a letter and a number counted from 1 in the order of the PMT
   (the Flussonic convention): `v1` the first video stream, `a2` the second audio stream, `t1` the first text
-  stream (DVB subtitles and teletext). Separators (`,`, `-`, `_`) are optional: `a2v1` and `v1,a2` are the same.
+  stream (DVB subtitles and teletext together), `l1` the first DVB subtitle stream (teletext not counted). Separators (`,`, `-`, `_`) are optional: `a2v1` and `v1,a2` are the same.
   Values are percent-decoded, so `tracks=a2%2Cv1` (what `URLSearchParams` writes for a comma) reads the same.
 - **The index counts over the PMT the output sends**: on an HTTP-TS or HLS output with its own `filter`, `a1` is the
   first audio stream that is left after that filter (the selection is applied to what the output delivers). The

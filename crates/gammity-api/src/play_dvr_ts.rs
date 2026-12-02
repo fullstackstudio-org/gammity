@@ -611,6 +611,53 @@ impl DvrPlay {
 /// Why the catch-up stream of a link peer ended: the peer lost its grant.
 const REASON_GRANT_REVOKED: &str = "grant_revoked";
 
+/// How `recording_status.json` is rendered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StatusShape {
+    /// gammity's own: `{"stream", "state", "ranges": [{"from", "duration"}]}`.
+    Gammity,
+    /// Flussonic's: `{"<stream>": {"from", "to"}}`, or `{"<stream>": {}}` without data.
+    Flussonic,
+}
+
+/// `recording_status.json` in Flussonic's shape: `{"<stream>": {"from": <unix>, "to": <unix>}}`
+/// with the start of the oldest and the end of the newest recorded range in Unix seconds (the
+/// span of the archive, holes inside it are not told), or `{"<stream>": {}}` for an archive
+/// without data. `ranges` are `(start_ms, end_ms)` pairs in any order.
+pub(crate) fn flussonic_status_body(stream: &str, ranges: &[(i64, i64)]) -> String {
+    let span = ranges
+        .iter()
+        .map(|r| r.0)
+        .min()
+        .zip(ranges.iter().map(|r| r.1).max());
+    let inner = match span {
+        Some((start_ms, end_ms)) => serde_json::json!({
+            "from": start_ms.div_euclid(1000),
+            "to": (end_ms + 999).div_euclid(1000),
+        }),
+        None => serde_json::json!({}),
+    };
+    serde_json::json!({ stream: inner }).to_string()
+}
+
+/// A JSON answer that no cache may keep.
+pub(crate) fn json_response(body: String, head: bool) -> Response {
+    let len = body.len();
+    let mut r = Response::new(if head {
+        Body::empty()
+    } else {
+        Body::from(body)
+    });
+    let h = r.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    r
+}
+
 /// `recording_status.json`: the state of the archive and its recorded ranges (merged),
 /// as `{"stream", "state", "ranges": [{"from", "duration"}]}` with Unix seconds.
 ///
@@ -623,6 +670,7 @@ pub(super) async fn status(
     state: Option<ArchiveState>,
     remote: Option<crate::link::dvr_proxy::RemoteArchive>,
     head: bool,
+    shape: StatusShape,
 ) -> io::Result<Response> {
     let local: Vec<(i64, i64)> = match reader {
         Some(r) => r
@@ -646,6 +694,9 @@ pub(super) async fn status(
             (crate::link::dvr_proxy::merge(all), state)
         }
     };
+    if shape == StatusShape::Flussonic {
+        return Ok(json_response(flussonic_status_body(stream, &ranges), head));
+    }
     let ranges: Vec<serde_json::Value> = ranges
         .iter()
         .map(|(start_ms, end_ms)| {
@@ -660,18 +711,5 @@ pub(super) async fn status(
         "ranges": ranges,
     })
     .to_string();
-    let len = body.len();
-    let mut r = Response::new(if head {
-        Body::empty()
-    } else {
-        Body::from(body)
-    });
-    let h = r.headers_mut();
-    h.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
-    Ok(r)
+    Ok(json_response(body, head))
 }

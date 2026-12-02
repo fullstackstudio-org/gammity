@@ -1558,6 +1558,20 @@ async fn fallback(State(state): State<AppState>, request: Request) -> Response {
         {
             return response;
         }
+        // Last of the play routes: the Flussonic JSON of a stream (`media_info.json`, and
+        // `recording_status.json` of a stream without an archive).
+        if let Some(response) = play::serve_flussonic(
+            play,
+            state.shared.as_ref(),
+            &parts.method,
+            &parts.uri,
+            &parts.headers,
+            peer,
+        )
+        .await
+        {
+            return response;
+        }
     }
     if !state.ui {
         return (StatusCode::NOT_FOUND, "not found\n").into_response();

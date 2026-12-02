@@ -48,10 +48,14 @@ pub(crate) use dvr::{DvrFile, parse_file as dvr_parse_file};
 mod embed;
 #[path = "play_epg.rs"]
 mod epg;
+#[path = "play_flussonic.rs"]
+mod flussonic;
 #[path = "play_hls.rs"]
 mod hls;
 #[path = "play_icecast.rs"]
 mod icecast;
+#[path = "play_media_sample.rs"]
+mod media_sample;
 #[path = "play_preview.rs"]
 mod preview;
 
@@ -79,6 +83,9 @@ pub struct PlayState {
     cors_origin: Arc<arc_swap::ArcSwapOption<HeaderValue>>,
     /// The DVR catch-up routes (`/dvr/{stream}/...`), see [`PlayState::with_dvr`].
     dvr: Option<Arc<dvr::DvrPlay>>,
+    /// The samples of the media of the streams for `/{stream}/media_info.json`, see
+    /// [`mod@flussonic`]. Shared by all clones.
+    media: Arc<media_sample::MediaCache>,
     /// Asked once before a play path answers `404`, see [`PlayState::with_miss`].
     miss: Option<Arc<dyn PlayMiss>>,
     /// The streams a passive node of a hot-standby pair does not serve (task 15.12), see
@@ -103,6 +110,7 @@ impl PlayState {
                 HeaderValue::from_static("*"),
             )),
             dvr: None,
+            media: Arc::default(),
             miss: None,
             standby: Arc::new(std::sync::OnceLock::new()),
         }
@@ -223,6 +231,22 @@ pub(crate) async fn serve(
         return serve_once(state, method, uri, headers, peer).await;
     }
     answer
+}
+
+/// Serves the Flussonic-shaped JSON files `/{stream}/media_info.json` and
+/// `/{stream}/recording_status.json` of a stream without an archive (see [`mod@flussonic`]).
+/// Called after [`serve`] found nothing, so no other play route is shadowed; `api` is the API
+/// state of the router, which `media_info.json` needs for the analysis of the stream. `None`
+/// when `uri` is none of these files, the stream does not exist or `flussonic_urls` is off.
+pub(crate) async fn serve_flussonic(
+    state: &PlayState,
+    api: Option<&crate::ApiState>,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+) -> Option<Response> {
+    flussonic::serve(state, api, method, uri, headers, peer).await
 }
 
 /// Whether a `POST` to `path` may be a ClearKey licence request (`{base}/clearkey` of an HLS

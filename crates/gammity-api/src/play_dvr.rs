@@ -106,6 +106,8 @@ const CHUNK: usize = 256 * 1024;
 #[path = "play_dvr_ts.rs"]
 mod ts;
 
+pub(super) use self::ts::{flussonic_status_body, json_response};
+
 #[path = "play_dvr_proxy.rs"]
 pub(crate) mod proxy;
 
@@ -193,8 +195,12 @@ pub enum DvrFile {
         /// The download form (`archive-...ts`) instead of the playlist.
         ts: bool,
     },
-    /// `recording_status.json`.
+    /// `recording_status.json` below `/dvr/{stream}/`: the state and the recorded ranges.
     Status,
+    /// `recording_status.json` at the Flussonic alias `/{stream}/`: the same data in
+    /// Flussonic's shape (`{"{stream}": {"from": .., "to": ..}}`), see `status_flussonic`.
+    /// Only [`parse_path`] makes it; link peers always get [`DvrFile::Status`].
+    StatusFlussonic,
     /// Thumbnails: `{unix}-preview.jpg`, `{unix}-preview.mp4`, `preview.mp4` and
     /// `thumbnails-{from}-{duration}.vtt` (see the `thumbs` module).
     Thumb(ThumbFile),
@@ -545,7 +551,7 @@ pub(crate) fn parse_track_file(name: &str) -> Option<TrackFile> {
 
 /// A stream id as it may appear in an archive path: `^[a-z0-9][a-z0-9_-]{0,63}$` (the config's
 /// id rule).
-fn stream_id_ok(id: &str) -> bool {
+pub(super) fn stream_id_ok(id: &str) -> bool {
     let mut bytes = id.bytes();
     matches!(bytes.next(), Some(b) if b.is_ascii_lowercase() || b.is_ascii_digit())
         && id.len() <= MAX_STREAM_ID
@@ -575,9 +581,14 @@ pub fn parse_path(path: &str, flussonic: bool) -> Option<DvrPath<'_>> {
     if !stream_id_ok(stream) {
         return None;
     }
+    let file = match parse_file(file)? {
+        // The alias answers in Flussonic's shape, the canonical path keeps gammity's own.
+        DvrFile::Status if !canonical => DvrFile::StatusFlussonic,
+        other => other,
+    };
     Some(DvrPath {
         stream,
-        file: parse_file(file)?,
+        file,
         canonical,
     })
 }
@@ -682,6 +693,11 @@ impl DvrPlay {
     /// inline stream that records its source, the section of the source part).
     pub(crate) fn has_archive(&self, stream: &str) -> bool {
         archive_stream(&self.config.effective_state(), stream).is_some_and(|(_, d)| d.serves())
+    }
+
+    /// The config the routes read.
+    pub(super) fn config(&self) -> &ConfigStore {
+        &self.config
     }
 
     /// The catch-up relay, set once.
@@ -930,7 +946,10 @@ impl DvrPlay {
         use gammity_config::model::DvrFallback;
         if matches!(
             file,
-            DvrFile::Key { .. } | DvrFile::Status | DvrFile::Programme { .. }
+            DvrFile::Key { .. }
+                | DvrFile::Status
+                | DvrFile::StatusFlussonic
+                | DvrFile::Programme { .. }
         ) {
             return Ok(Fallback::Local);
         }
@@ -1294,7 +1313,7 @@ async fn serve_file(
         return r;
     }
     let reader = manager.as_ref().and_then(|m| m.reader(&stream.id));
-    if file == DvrFile::Status {
+    if matches!(file, DvrFile::Status | DvrFile::StatusFlussonic) {
         let mut remote = relay.map(|r| r.remote(&stream.id));
         // The ranges of the other nodes of a cluster that answer catch-up for this node.
         if mode == Mode::Viewer
@@ -1309,12 +1328,24 @@ async fn serve_file(
             }
         }
         let local_state = manager.as_ref().and_then(|m| m.state(&stream.id));
-        return ts::status(&stream.id, reader.as_ref(), local_state, remote, head)
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!(stream = %stream.id, error = %e, "reading the DVR archive failed");
-                plain(StatusCode::INTERNAL_SERVER_ERROR, "archive read failed\n")
-            });
+        let shape = if file == DvrFile::StatusFlussonic {
+            ts::StatusShape::Flussonic
+        } else {
+            ts::StatusShape::Gammity
+        };
+        return ts::status(
+            &stream.id,
+            reader.as_ref(),
+            local_state,
+            remote,
+            head,
+            shape,
+        )
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(stream = %stream.id, error = %e, "reading the DVR archive failed");
+            plain(StatusCode::INTERNAL_SERVER_ERROR, "archive read failed\n")
+        });
     }
     if let Some((at_s, ts)) = programme {
         // The ranges of the local archive and, for a stream that relays from link upstreams,
@@ -1492,7 +1523,8 @@ async fn serve_file(
         | DvrFile::Init { .. }
         | DvrFile::Fragment { .. }
         | DvrFile::Programme { .. }
-        | DvrFile::Status => Ok(plain(StatusCode::NOT_FOUND, "no such file\n")),
+        | DvrFile::Status
+        | DvrFile::StatusFlussonic => Ok(plain(StatusCode::NOT_FOUND, "no such file\n")),
     };
     result.unwrap_or_else(|e| {
         tracing::warn!(stream = %stream.id, error = %e, "reading the DVR archive failed");
@@ -2026,7 +2058,7 @@ mod tests {
         let p = parse_path("/news/recording_status.json", true).unwrap();
         assert_eq!(
             (p.stream, p.file, p.canonical),
-            ("news", DvrFile::Status, false)
+            ("news", DvrFile::StatusFlussonic, false)
         );
         assert_eq!(parse_path("/news/recording_status.json", false), None);
         let p = parse_path("/dvr/news/archive-1796040000-60.ts", false).unwrap();
@@ -2276,6 +2308,14 @@ mod tests {
         let p = parse_path("/dvr/x/1796040000123.ts", true).unwrap();
         assert!(p.canonical);
         assert_eq!(p.stream, "x");
+        // `recording_status.json`: gammity's shape below `/dvr/`, Flussonic's at the alias.
+        let p = parse_path("/dvr/news/recording_status.json", true).unwrap();
+        assert_eq!(p.file, DvrFile::Status);
+        let p = parse_path("/news/recording_status.json", true).unwrap();
+        assert_eq!(p.file, DvrFile::StatusFlussonic);
+        assert!(!p.canonical);
+        // A link peer's file name parser never makes the Flussonic form.
+        assert_eq!(parse_file("recording_status.json"), Some(DvrFile::Status));
     }
 
     #[test]

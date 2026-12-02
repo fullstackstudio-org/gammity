@@ -281,7 +281,8 @@ pub struct DvrSettings {
     pub on_full: DvrOnFull,
     /// Also answer the catch-up URLs in the Flussonic layout, `/{stream}/<file>` next to
     /// `/dvr/{stream}/<file>`. Only the exact DVR file names match there, so no other path is
-    /// shadowed. Takes effect at once (no restart).
+    /// shadowed. This also switches the Flussonic-shaped `/{stream}/media_info.json` and
+    /// `/{stream}/recording_status.json` of every stream. Takes effect at once (no restart).
     #[serde(skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub flussonic_urls: bool,

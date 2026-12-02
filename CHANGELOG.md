@@ -9,6 +9,16 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Flussonic-compatible per-stream JSON, for middleware that polls Flussonic: `/{stream}/media_info.json` (title from
+  the SDT service name, `program_id`, SDT `provider`, and `tracks[]` with codec, bit rate, language, picture size,
+  profile, level, frame rate, GOP, sample rate and channels; fields gammity cannot know are left out) and
+  `/{stream}/recording_status.json` in Flussonic's shape (`{"news": {"from": .., "to": ..}}`, `{"news": {}}` without
+  archive or data). Both follow `settings.dvr.flussonic_urls`, the access rules of a play request of the stream and
+  never shadow another route. `media_info.json` reads the live analysis plus a short cached sample of the stream
+  (at most once every five minutes) and, for an inline-transcoded stream, answers for the primary rendition.
+  `/dvr/{stream}/recording_status.json` keeps its own shape; **the alias `/{stream}/recording_status.json` of a
+  stream with an archive changed from that shape to Flussonic's.** `?tracks=` takes `l1` (the first DVB subtitle
+  stream), the track id `media_info.json` gives to subtitles.
 - Embeddable player: `/embed/{stream}` (also `/{stream}/embed.html`) is a small light page with a `<video>` that
   plays a stream's HLS output in a browser, for an `<iframe>` on any site. It takes `token`, `tracks`/`alang`,
   `from` (plays the archive from that moment, with a seek bar), `mode=realtime` (WebRTC when the stream offers

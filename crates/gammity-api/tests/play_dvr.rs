@@ -90,7 +90,8 @@ const CONFIG: &str = r#"{
   "settings": { "dvr": { "max_exports": 2 } },
   "auth": { "backends": [{ "type": "static", "id": "list", "tokens": [
       { "token": "tok-locked", "streams": ["locked"] },
-      { "token": "tok-tok", "streams": ["tok"] } ] }] },
+      { "token": "tok-tok", "streams": ["tok"] },
+      { "token": "tok-plainlocked", "streams": ["plainlocked"] } ] }] },
   "streams": [
     { "id": "news", "dvr": { "retention_h": 1, "max_clip_h": 1, "max_event_h": 1 },
       "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5000 }] },
@@ -110,7 +111,10 @@ const CONFIG: &str = r#"{
     { "id": "big", "dvr": { "retention_h": 1 },
       "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5006 }] },
     { "id": "plain",
-      "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5005 }] }
+      "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5005 }] },
+    { "id": "plainlocked",
+      "play": { "backend": "list" },
+      "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5007 }] }
   ]
 }"#;
 
@@ -896,9 +900,7 @@ async fn recording_status_lists_the_merged_ranges_and_the_state() {
     assert_eq!(ranges[0]["duration"], 120);
     assert_eq!(ranges[1]["from"], f.after_hole / 1000);
     assert_eq!(ranges[1]["duration"], 26 * 6);
-    // The alias, HEAD, and a stream without an archive.
-    let alias = get(f.addr, "/news/recording_status.json").await;
-    assert_eq!(alias.body, r.body);
+    // HEAD, and a stream without an archive under /dvr/.
     let h = request(f.addr, "HEAD", "/dvr/news/recording_status.json", "h/1").await;
     assert_eq!(h.status, 200);
     assert_eq!(
@@ -910,12 +912,91 @@ async fn recording_status_lists_the_merged_ranges_and_the_state() {
         get(f.addr, "/dvr/plain/recording_status.json").await.status,
         404
     );
+    // The Flussonic alias answers Flussonic's shape: the span of the archive, holes inside it
+    // are not told.
+    let alias = get(f.addr, "/news/recording_status.json").await;
+    assert_eq!(alias.status, 200, "{}", alias.text());
+    assert_eq!(alias.header("content-type"), Some("application/json"));
+    assert_eq!(alias.header("cache-control"), Some("no-store"));
+    let last_end = ranges[1]["from"].as_i64().unwrap() + ranges[1]["duration"].as_i64().unwrap();
+    let a: serde_json::Value = serde_json::from_slice(&alias.body).unwrap();
+    assert_eq!(
+        a,
+        serde_json::json!({ "news": { "from": f.t0 / 1000, "to": last_end } })
+    );
+    let h = request(f.addr, "HEAD", "/news/recording_status.json", "h/1").await;
+    assert_eq!(h.status, 200);
+    assert_eq!(
+        h.header("content-length"),
+        Some(alias.body.len().to_string().as_str())
+    );
+    assert!(h.body.is_empty());
+    // A stream without an archive answers an empty object, not a 404.
+    let plain = get(f.addr, "/plain/recording_status.json").await;
+    assert_eq!(plain.status, 200, "{}", plain.text());
+    assert_eq!(plain.header("content-type"), Some("application/json"));
+    assert_eq!(plain.text(), r#"{"plain":{}}"#);
+    let h = request(f.addr, "HEAD", "/plain/recording_status.json", "h/1").await;
+    assert_eq!(h.status, 200);
+    assert_eq!(h.header("content-length"), Some("12"));
+    assert!(h.body.is_empty());
+    // An unknown stream is nobody's: not answered with JSON of this shape.
+    let none = get(f.addr, "/nosuchstream/recording_status.json").await;
+    assert!(!none.text().contains("nosuchstream"), "{}", none.text());
     // An archive that has no data yet: no ranges.
     let r = get(f.addr, "/dvr/big/recording_status.json").await;
     assert_eq!(r.status, 200);
     let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
     assert_eq!(v["ranges"].as_array().unwrap().len(), 0);
     assert_eq!(v["state"], "none");
+    // In Flussonic's shape that is an empty object.
+    let r = get(f.addr, "/big/recording_status.json").await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.text(), r#"{"big":{}}"#);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_flussonic_status_is_admitted_like_the_archive() {
+    let f = fixture("dvr-status-access").await;
+    // With an archive: `dvr.play` (here the stream's own policy) decides, as for HLS.
+    let r = get(f.addr, "/locked/recording_status.json").await;
+    assert_eq!(r.status, 401, "{}", r.text());
+    let r = request(f.addr, "HEAD", "/locked/recording_status.json", "h/1").await;
+    assert_eq!(r.status, 401);
+    let r = get(f.addr, "/locked/recording_status.json?token=tok-locked").await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+    assert!(v["locked"]["from"].is_i64(), "{v}");
+    // A token of another stream is refused like for HLS.
+    let r = get(f.addr, "/locked/recording_status.json?token=tok-tok").await;
+    assert_eq!(r.status, 403, "{}", r.text());
+    // `dvr.play` with `require: none` opens the archive of a locked stream.
+    assert_eq!(get(f.addr, "/open/recording_status.json").await.status, 200);
+    // Without an archive the stream's policy applies all the same.
+    let r = get(f.addr, "/plainlocked/recording_status.json").await;
+    assert_eq!(r.status, 401, "{}", r.text());
+    let r = get(
+        f.addr,
+        "/plainlocked/recording_status.json?token=tok-plainlocked",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(r.text(), r#"{"plainlocked":{}}"#);
+    let r = get(
+        f.addr,
+        "/plainlocked/recording_status.json?token=tok-locked",
+    )
+    .await;
+    assert_eq!(r.status, 403, "{}", r.text());
+    // The same refusal as a refused HLS client of the stream.
+    let hls = get(f.addr, "/dvr/locked/index-1796040000-60.m3u8").await;
+    assert_eq!(hls.status, 401);
+    // Other methods.
+    let r = request(f.addr, "POST", "/plain/recording_status.json", "p/1").await;
+    assert_eq!(r.status, 405, "{}", r.text());
+    assert_eq!(r.header("allow"), Some("GET, HEAD, OPTIONS"));
+    let r = request(f.addr, "OPTIONS", "/plain/recording_status.json", "o/1").await;
+    assert_eq!(r.status, 204);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
