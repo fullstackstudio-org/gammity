@@ -4570,9 +4570,16 @@ export interface UiConfig {
 
 /** Optional parts of the dashboard that can be switched on or off. */
 export interface UiFeatures {
+  /** Show the Mosaic page: a wall of live preview pictures of every stream. Off by default;
+   * the overview already shows the channels with their pictures. */
+  mosaic?: boolean;
   /** Show the Multiplexes tab under Streams. On by default. The tab stays visible while the
    * config already has a multiplex, so turning this off never hides existing ones. */
   multiplexes?: boolean;
+  /** Show tags and categories of streams in the dashboard: the fields on a stream, the
+   * filters and the columns of the stream list. On by default. Turning it off only hides
+   * them in the dashboard; tags and categories in the config keep working. */
+  tags?: boolean;
   /** Show the Transcoders tab under Streams, for shared transcoders that several streams use.
    * Off by default. Transcoding inside a stream works without it, and the tab stays visible
    * while the config already has a shared transcoder, so existing setups lose nothing. */

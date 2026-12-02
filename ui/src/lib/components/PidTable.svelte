@@ -22,7 +22,7 @@
       <th class="r">CC errors</th>
       <th class="r" title="PES start code and length errors">PES errors</th>
       {#if hasPcr}<th title="PCR interval (max / average) and jitter over the last second">PCR</th>{/if}
-      <th>Scrambled</th>
+      <th><span class="sr">Scrambled</span></th>
     </tr>
   </thead>
   <tbody>

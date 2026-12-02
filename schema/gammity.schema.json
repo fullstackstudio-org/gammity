@@ -14469,9 +14469,19 @@
       "additionalProperties": false,
       "description": "Optional parts of the dashboard that can be switched on or off.",
       "properties": {
+        "mosaic": {
+          "default": false,
+          "description": "Show the Mosaic page: a wall of live preview pictures of every stream. Off by default;\nthe overview already shows the channels with their pictures.",
+          "type": "boolean"
+        },
         "multiplexes": {
           "default": true,
           "description": "Show the Multiplexes tab under Streams. On by default. The tab stays visible while the\nconfig already has a multiplex, so turning this off never hides existing ones.",
+          "type": "boolean"
+        },
+        "tags": {
+          "default": true,
+          "description": "Show tags and categories of streams in the dashboard: the fields on a stream, the\nfilters and the columns of the stream list. On by default. Turning it off only hides\nthem in the dashboard; tags and categories in the config keep working.",
           "type": "boolean"
         },
         "transcoders": {

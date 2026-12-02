@@ -11,6 +11,7 @@
   import { auth } from '../lib/auth.svelte';
   import { bitrate, capital, duration, int } from '../lib/format';
   import { live } from '../lib/live.svelte';
+  import { featureOn } from '../lib/nav';
   import { prefs, type TileSize } from '../lib/prefs.svelte';
   import { bulkStreamsHref, newStreamHref, streamHref } from '../lib/router.svelte';
   import { inputWords, kindWord } from '../lib/streaminput';
@@ -233,6 +234,9 @@
     const done = results.filter((r) => r.ok).length;
     if (done > 0) toasts.show(done === results.length ? 'ok' : 'warn', `${countOf(done, 'stream')} restarted.`);
   }
+
+  /** Tags and categories are shown unless switched off on Settings > Features. */
+  const tagsOn = $derived(featureOn(live.configRaw, 'tags'));
 
   // Tags and category: a small dialog for the value, then the same review as the other changes.
   let tagsOpen = $state(false);
@@ -532,7 +536,7 @@
           </button>
         {/if}
       {/if}
-      <a class="btn" href="#/mosaic" title="The mosaic wall of all streams"><Icon name="expand" size={15} /> Mosaic</a>
+      {#if featureOn(live.configRaw, 'mosaic')}<a class="btn" href="#/mosaic" title="The mosaic wall of all streams"><Icon name="expand" size={15} /> Mosaic</a>{/if}
     {/snippet}
     {#snippet primary()}
       {#if live.canEditConfig}
@@ -563,8 +567,10 @@
       {:else}
         <button type="button" class="btn small" disabled title="Only administrators change the config">Edit…</button>
       {/if}
+      {#if tagsOn}
       <button type="button" class="btn small" disabled={!canConfig} title={canConfig ? undefined : 'Only administrators change the config'} onclick={() => (tagsOpen = true)}>Tags…</button>
       <button type="button" class="btn small" disabled={!canConfig} title={canConfig ? undefined : 'Only administrators change the config'} onclick={() => (categoryOpen = true)}>Category…</button>
+      {/if}
       <button type="button" class="btn small" onclick={exportSelected}>Export JSON</button>
       <button type="button" class="btn small danger" disabled={!canConfig} title={canConfig ? undefined : 'Only administrators change the config'} onclick={deleteStreams}>Delete…</button>
     </BulkBar>
@@ -605,7 +611,7 @@
                 <button type="button" onclick={() => sortBy('sessions')} title="Sort by viewers">Output <span class="dir" aria-hidden="true">{sortKey === 'sessions' ? (sortDir === 1 ? '▲' : '▼') : ''}</span></button>
               </th>
             {/if}
-            {#if cols.cat}<th class="d-cat">Category</th>{/if}
+            {#if cols.cat && tagsOn}<th class="d-cat">Category</th>{/if}
             <th class="act r"><span class="sr-only">Actions</span></th>
           </tr>
         </thead>
@@ -631,7 +637,7 @@
                     <a href={streamHref(s.id)} class="name" title={s.id} onclick={(e) => e.stopPropagation()}>{s.name}</a>
                     {#if s.origin}<span class="tag derived" title="Derived by {s.origin.reason} of the gammity link (read-only)">from link</span>{/if}
                   </span>
-                  <span class="meta">{modeOf(cfg)}{#if s.tags.length > 0}<span class="tags">{#each s.tags.slice(0, 3) as tag (tag)}<span class="tag">{tag}</span>{/each}{#if s.tags.length > 3}<span class="t-meta" title={s.tags.slice(3).join(', ')}>+{s.tags.length - 3}</span>{/if}</span>{/if}</span>
+                  <span class="meta">{modeOf(cfg)}{#if tagsOn && s.tags.length > 0}<span class="tags">{#each s.tags.slice(0, 3) as tag (tag)}<span class="tag">{tag}</span>{/each}{#if s.tags.length > 3}<span class="t-meta" title={s.tags.slice(3).join(', ')}>+{s.tags.length - 3}</span>{/if}</span>{/if}</span>
                   <span class="state k-{key}">
                     <Lamp state={markOf(s)} size={9} />
                     <strong>{STATUS_WORD[key]}</strong>
@@ -763,7 +769,7 @@
                   </div>
                 </td>
               {/if}
-              {#if cols.cat}<td class="d-cat">{#if s.category}{s.category}{:else}<span class="muted">None</span>{/if}</td>{/if}
+              {#if cols.cat && tagsOn}<td class="d-cat">{#if s.category}{s.category}{:else}<span class="muted">None</span>{/if}</td>{/if}
               <td class="act r" onclick={(e) => e.stopPropagation()}>
                 <div class="acts">
                   {#if auth.canOperate}
@@ -818,7 +824,7 @@
             </th>
             <th class="c-input">Input</th>
             <th class="c-status">Status</th>
-            {#if cols.cat}<th class="c-cat">Category</th>{/if}
+            {#if cols.cat && tagsOn}<th class="c-cat">Category</th>{/if}
             {#if cols.proc}<th class="c-proc">Processing</th>{/if}
             {#if cols.out}<th class="c-outs">Outputs</th>{/if}
             {#if cols.dvr}<th class="c-dvr">DVR</th>{/if}
@@ -880,7 +886,7 @@
                   <span class="why k-{key}" title={why}><strong class="narrow">{STATUS_WORD[key]}</strong> {why}</span>
                 {/if}
               </td>
-              {#if cols.cat}<td class="c-cat t-small">{s.category ?? ''}</td>{/if}
+              {#if cols.cat && tagsOn}<td class="c-cat t-small">{s.category ?? ''}</td>{/if}
               {#if cols.proc}<td class="c-proc t-small" title={processingLines(live.streamConfig[s.id]).join(', ')}>{processingLines(live.streamConfig[s.id]).join(', ')}</td>{/if}
               {#if cols.out}<td class="c-outs t-small">{outputKinds(s.id)}{#if s.outputs_total > 0}<span class="num"> · {s.outputs_running}/{s.outputs_total} running</span>{/if}</td>{/if}
               {#if cols.dvr}<td class="c-dvr"><DvrBadge dvr={s.dvr} now={live.now} /></td>{/if}

@@ -36,6 +36,17 @@ pub struct UiFeatures {
     #[serde(skip_serializing_if = "d::is_false")]
     #[schemars(extend("default" = false))]
     pub transcoders: bool,
+    /// Show the Mosaic page: a wall of live preview pictures of every stream. Off by default;
+    /// the overview already shows the channels with their pictures.
+    #[serde(skip_serializing_if = "d::is_false")]
+    #[schemars(extend("default" = false))]
+    pub mosaic: bool,
+    /// Show tags and categories of streams in the dashboard: the fields on a stream, the
+    /// filters and the columns of the stream list. On by default. Turning it off only hides
+    /// them in the dashboard; tags and categories in the config keep working.
+    #[serde(skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub tags: bool,
 }
 
 impl Default for UiFeatures {
@@ -43,6 +54,8 @@ impl Default for UiFeatures {
         Self {
             multiplexes: true,
             transcoders: false,
+            mosaic: false,
+            tags: true,
         }
     }
 }

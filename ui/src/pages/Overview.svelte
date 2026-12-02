@@ -8,6 +8,7 @@
   import { auth } from '../lib/auth.svelte';
   import { bitrate, bitrateParts, bytes, capital, duration, int, percent } from '../lib/format';
   import { live } from '../lib/live.svelte';
+  import { featureOn } from '../lib/nav';
   import { prefs } from '../lib/prefs.svelte';
   import { adapterHref, muxHref, settingsHref, streamHref } from '../lib/router.svelte';
   import { restartStream } from '../lib/streamactions';
@@ -345,7 +346,7 @@
             <button type="button" aria-pressed={filter === 'problems'} onclick={() => pickFilter('problems')}>Problems <span class="num">{int(problemCount)}</span></button>
           </div>
         {/if}
-        {#if tags.length > 0}
+        {#if tags.length > 0 && featureOn(live.configRaw, 'tags')}
           <label class="tagpick">
             <span class="sr-only">Tag</span>
             <select
@@ -357,7 +358,7 @@
             </select>
           </label>
         {/if}
-        <a class="more t-small" href="#/mosaic">Open mosaic</a>
+        {#if featureOn(live.configRaw, 'mosaic')}<a class="more t-small" href="#/mosaic">Open mosaic</a>{/if}
       </div>
     </div>
     {#if wallShown.length > 0}

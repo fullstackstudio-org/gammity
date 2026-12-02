@@ -266,13 +266,13 @@ export const MENU: { title: string; sections: Section[] }[] = [
         key: 'features',
         label: 'Features',
         title: 'Features',
-        context: 'Optional parts of the dashboard. They are hidden until you switch them on.',
+        context: 'Parts of the dashboard you can show or hide. Switching one only changes what the dashboard shows; no stream is touched.',
         kind: 'form',
         groups: [
           {
             path: 'ui',
-            title: 'Optional tabs',
-            intro: 'Multiplexes shows the Multiplexes tab under Streams (on by default). Transcoders adds the Transcoders tab, for shared transcoders that several streams use; transcoding inside a stream keeps working without it. A tab always shows while the config has a multiplex or a shared transcoder. Switching one only changes what the dashboard shows; no stream is touched.',
+            title: 'Dashboard features',
+            intro: 'Multiplexes and Transcoders are tabs under Streams; a tab always shows while the config has a multiplex or a shared transcoder. Mosaic is a page with a live picture of every stream. Tags and categories are the labels you give streams to group and filter them.',
             only: ['features'],
           },
         ],

@@ -2,7 +2,7 @@
 // an existing shared transcoder, and always present while its own page is open.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { multiplexesTabShown, streamsTabs, transcodersTabShown } from '../src/lib/nav.ts';
+import { featureOn, multiplexesTabShown, streamsTabs, transcodersTabShown } from '../src/lib/nav.ts';
 
 test('the tab is hidden by default and for a server that does not know ui.features', () => {
   assert.equal(transcodersTabShown(null), false);
@@ -34,4 +34,11 @@ test('the Multiplexes tab is on by default, off by the switch, and kept by exist
   const keys = (path: string, mux: boolean) => streamsTabs(path, false, mux).map((t) => t.key);
   assert.deepEqual(keys('/streams', false), ['streams', 'media']);
   assert.deepEqual(keys('/multiplexes', false), ['streams', 'multiplexes', 'media']);
+});
+
+test('featureOn: mosaic is off and tags are on by default', () => {
+  assert.equal(featureOn(null, 'mosaic'), false);
+  assert.equal(featureOn({ ui: {} }, 'tags'), true);
+  assert.equal(featureOn({ ui: { features: { mosaic: true } } }, 'mosaic'), true);
+  assert.equal(featureOn({ ui: { features: { tags: false } } }, 'tags'), false);
 });

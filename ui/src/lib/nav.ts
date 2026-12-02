@@ -19,6 +19,8 @@ export interface RailItem {
   cluster?: boolean;
   /** Sits at the bottom of the rail, above Help and the user. */
   bottom?: boolean;
+  /** Listed only while this `ui.features` switch is on (see `featureOn`). */
+  feature?: 'mosaic';
 }
 
 export const RAIL: RailItem[] = [
@@ -27,7 +29,7 @@ export const RAIL: RailItem[] = [
   { key: 'dvb', label: 'DVB', icon: 'adapter', href: '#/adapters', paths: ['/adapters'] },
   { key: 'sessions', label: 'Sessions', icon: 'sessions', href: '#/sessions', paths: ['/sessions'] },
   { key: 'epg', label: 'EPG', icon: 'epg', href: '#/epg', paths: ['/epg'] },
-  { key: 'mosaic', label: 'Mosaic', icon: 'grid', href: '#/mosaic', paths: ['/mosaic'] },
+  { key: 'mosaic', label: 'Mosaic', icon: 'grid', href: '#/mosaic', paths: ['/mosaic'], feature: 'mosaic' },
   { key: 'logs', label: 'Logs', icon: 'logs', href: '#/logs', paths: ['/logs'] },
   { key: 'cluster', label: 'Cluster', icon: 'cluster', href: '#/cluster', paths: ['/cluster'], cluster: true },
   { key: 'servers', label: 'Servers', icon: 'system', href: '#/servers', paths: ['/servers'], servers: true },
@@ -36,6 +38,19 @@ export const RAIL: RailItem[] = [
 
 export function railOf(path: string): RailKey | null {
   return RAIL.find((r) => r.paths.includes(path))?.key ?? null;
+}
+
+type Features = { mosaic?: boolean; tags?: boolean };
+
+/**
+ * Whether an optional dashboard part of `ui.features` is on. Mosaic is off unless switched on;
+ * tags and categories are on unless switched off. A config that has not loaded yet counts as the
+ * default.
+ */
+export function featureOn(config: unknown, name: keyof Features): boolean {
+  const f = (config as { ui?: { features?: Features } } | null | undefined)?.ui?.features;
+  if (name === 'mosaic') return f?.mosaic === true;
+  return f?.tags !== false;
 }
 
 export interface NavTab {

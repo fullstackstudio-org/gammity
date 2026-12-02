@@ -1,12 +1,16 @@
 <script lang="ts">
   import type { PidRow } from '../api-types';
   import { bitrate, hex, int } from '../format';
-  import { hexByte, kindColor, kindName } from '../pidkind';
+  import { hexByte, kindName } from '../pidkind';
 
   let { row, total, hasPcr }: { row: PidRow; total: number; hasPcr: boolean } = $props();
 
   const pesErrors = $derived(row.pes_start_errors + row.pes_length_errors);
   const share = $derived(Math.min(100, (row.bitrate_bps / Math.max(total, 1)) * 100));
+  /** Media tracks stand out; tables, null packets and unknown PIDs are quieter. */
+  const media = $derived(row.kind === 'video' || row.kind === 'audio' || row.kind === 'subtitle' || row.kind === 'teletext');
+  const chip = $derived(row.kind === 'video' ? 'video' : row.kind === 'audio' ? 'audio' : 'data');
+  const codecTitle = $derived(row.stream_type != null ? `Stream type ${hexByte(row.stream_type)}` : undefined);
 
   /** Microseconds as milliseconds with one decimal. */
   function ms(us: number): string {
@@ -14,22 +18,17 @@
   }
 </script>
 
-<tr>
-  <td class="mono nowrap">{hex(row.pid)} <span class="muted">({row.pid})</span></td>
-  <td class="type">
-    <span class="nowrap"><span class="dot" style:background={kindColor[row.kind]}></span>{kindName[row.kind]}</span>
-    <div class="t-small">{row.label}{row.program != null ? `, program ${row.program}` : ''}</div>
+<tr class:quiet={!media}>
+  <td class="pid nowrap"><span class="num dec">{row.pid}</span> <span class="mono muted">{hex(row.pid)}</span></td>
+  <td class="type nowrap">
+    <span class="chip {chip}">{kindName[row.kind]}</span>
+    {#if !media && row.label}<span class="muted lbl">{row.label}</span>{/if}
   </td>
-  <td>
-    {row.codec ?? '-'}
-    {#if row.stream_type != null && !row.codec?.startsWith('type ')}
-      <div class="t-small mono">type {hexByte(row.stream_type)}</div>
-    {/if}
-  </td>
-  <td>{row.language ?? '-'}</td>
-  <td class="r num">{row.pid === 0x1fff ? '' : bitrate(row.bitrate_bps)}</td>
+  <td class="nowrap" title={codecTitle}>{row.codec && !row.codec.startsWith('type ') ? row.codec : media ? (row.codec ?? '-') : ''}</td>
+  <td>{row.language ?? ''}</td>
+  <td class="r num nowrap">{row.pid === 0x1fff ? '' : bitrate(row.bitrate_bps)}</td>
   <td class="bar">
-    <span class="track"><span style:width="{share}%" style:background={kindColor[row.kind]}></span></span>
+    <span class="track"><span class={chip} style:width="{share}%"></span></span>
   </td>
   <td class="r num" class:bad={row.cc_errors > 0} class:muted={row.cc_errors === 0}>{int(row.cc_errors)}</td>
   <td
@@ -41,18 +40,32 @@
   {#if hasPcr}
     <td class="pcr num">
       {#if row.pcr}
-        <span class:warn={row.pcr.interval_max_us > 40_000}>{ms(row.pcr.interval_max_us)}</span>
-        <span class="muted">/ {ms(row.pcr.interval_avg_us)}</span>
-        <div class="t-small">
-          jitter {ms(row.pcr.jitter_us)}{#if row.pcr.discontinuities > 0}, <span class="bad">{int(row.pcr.discontinuities)} jumps</span>{/if}
-        </div>
+        <span class:warn={row.pcr.interval_max_us > 40_000} title="Longest PCR interval / average">{ms(row.pcr.interval_max_us)} <span class="muted">/ {ms(row.pcr.interval_avg_us)}</span></span>
+        <span class="muted">· jitter {ms(row.pcr.jitter_us)}</span>
+        {#if row.pcr.discontinuities > 0}<span class="bad"> · {int(row.pcr.discontinuities)} jumps</span>{/if}
       {/if}
     </td>
   {/if}
-  <td>{#if row.scrambled}<span class="warn">Yes</span>{:else}<span class="muted">No</span>{/if}</td>
+  <td>{#if row.scrambled}<span class="warn">Scrambled</span>{/if}</td>
 </tr>
 
 <style>
+  td {
+    padding-top: 14px !important;
+    padding-bottom: 14px !important;
+    vertical-align: middle;
+  }
+  .quiet td {
+    color: var(--ink-2);
+  }
+  .dec {
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .quiet .dec {
+    font-weight: 500;
+    color: var(--ink-2);
+  }
   .muted {
     color: var(--muted);
   }
@@ -64,30 +77,52 @@
     color: var(--caution);
     font-weight: 600;
   }
-  .type {
-    min-width: 11rem;
-  }
   .nowrap,
   .pcr {
     white-space: nowrap;
   }
-  .dot {
+  .lbl {
+    margin-left: 8px;
+  }
+  .chip {
     display: inline-block;
-    width: 9px;
-    height: 9px;
-    margin-right: 7px;
-    border-radius: 50%;
+    min-width: 64px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: var(--t-small);
+    font-weight: 600;
+    text-align: center;
+  }
+  .chip.video {
+    background: #e6effa;
+    color: #1f4f8a;
+  }
+  .chip.audio {
+    background: #e7f4ec;
+    color: #1d6b40;
+  }
+  .chip.data {
+    background: var(--sunk, #f2f4f7);
+    color: var(--ink, #111);
   }
   .track {
     display: block;
     height: 6px;
     border-radius: 3px;
     background: var(--surface-2);
-    border: 1px solid var(--line);
     overflow: hidden;
   }
   .track span {
     display: block;
     height: 100%;
+  }
+  .track .video {
+    background: #3b6fb6;
+  }
+  .track .audio {
+    background: #2f8a57;
+  }
+  .track .data {
+    background: #9aa3ad;
   }
 </style>

@@ -13,7 +13,6 @@
   import Chart from '../../lib/components/Chart.svelte';
   import LogView from '../../lib/components/LogView.svelte';
   import PidTable from '../../lib/components/PidTable.svelte';
-  import PsiTreeView from '../../lib/components/PsiTreeView.svelte';
   import Scte35Cues from '../../lib/components/Scte35Cues.svelte';
   import DebugTools from './DebugTools.svelte';
   import type { StreamState } from './state.svelte';
@@ -183,19 +182,7 @@
       </div>
     {/if}
 
-    <div class="split">
-      <div class="scroll tracks"><PidTable pids={analyzer.pids} total={pidTotal} /></div>
-      <div class="psibox">
-        <h3 class="t-label">PSI/SI tree</h3>
-        {#if tree}
-          <PsiTreeView {tree} time_ms={analyzer.stream_time_ms} />
-        {:else if tree === null}
-          <p class="muted">The tree was cleared: this side stopped.</p>
-        {:else}
-          <p class="muted">No tables received yet.</p>
-        {/if}
-      </div>
-    </div>
+    <div class="scroll tracks"><PidTable pids={analyzer.pids} total={pidTotal} /></div>
   {/if}
 
   {#if source === 'out'}<Scte35Cues streamId={st.id} events={st.events} />{/if}
@@ -298,15 +285,7 @@
     white-space: nowrap;
     font-style: italic;
   }
-  .split {
-    display: grid;
-    grid-template-columns: minmax(0, 7fr) minmax(0, 4fr);
-    gap: var(--s-5);
-  }
   .scroll {
-    overflow-x: auto;
-  }
-  .psibox {
     overflow-x: auto;
   }
   h3 {
@@ -318,7 +297,6 @@
     gap: var(--s-5);
   }
   @media (max-width: 1100px) {
-    .split,
     .charts {
       grid-template-columns: minmax(0, 1fr);
     }

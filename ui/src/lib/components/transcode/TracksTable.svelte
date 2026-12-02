@@ -119,10 +119,6 @@
       delete t.pid;
     }
   }
-  const copyDrop = [
-    { value: 'copy', label: 'Copy' },
-    { value: 'drop', label: 'Drop' },
-  ];
   const editIndex = $derived(editing ? Number(editing.slice(1)) : -1);
 </script>
 
@@ -184,20 +180,6 @@
         {/each}
       {/if}
 
-      <tr data-track="subtitles">
-        <td class="kind"><span class="chip data">Subtitles</span></td>
-        <td class="t-meta">Teletext and DVB subtitles</td>
-        <td colspan="2" class="segcell">
-          <Segmented label="Subtitles" value={entry.subtitles ?? 'copy'} options={copyDrop} {disabled} onchange={(v) => (entry.subtitles = v === 'copy' ? undefined : v)} />
-        </td>
-      </tr>
-      <tr data-track="data">
-        <td class="kind"><span class="chip data">Data</span></td>
-        <td class="t-meta">SCTE-35 and other data</td>
-        <td colspan="2" class="segcell">
-          <Segmented label="Data" value={entry.data ?? 'copy'} options={copyDrop} {disabled} onchange={(v) => (entry.data = v === 'copy' ? undefined : v)} />
-        </td>
-      </tr>
     </tbody>
   </table>
 
@@ -333,10 +315,6 @@
     background: #e7f4ec;
     color: #1d6b40;
   }
-  .chip.data {
-    background: var(--sunk);
-    color: var(--ink);
-  }
   .id {
     margin-left: 6px;
   }
@@ -378,13 +356,6 @@
     flex-direction: column;
     gap: 6px;
     max-width: 360px;
-  }
-  .segcell :global(.lab) {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
   }
   .icon.danger {
     color: var(--ink-2);
