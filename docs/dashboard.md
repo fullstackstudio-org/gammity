@@ -214,12 +214,15 @@ and only its **Create stream** button saves.
 ## The stream page
 
 Tabs: **Overview, Inputs, Outputs, Processing, Transcoding, Analysis, Sessions** (and **Archive** for a stream that records). The header holds the breadcrumb, the id and tags,
-the status ("On air for 2 h 14 min"), the bit rate, viewers and CC errors per minute, what is on now and next when the
+the status ("On air for 2 h 14 min"), the class of the picture (SD, HD, FHD or UHD), the bit rate out and in, how far back
+the archive reaches ("DVR 3 days", for a stream that records), viewers and CC errors per minute, what is on now and next when the
 stream has a guide, and the actions **Restart**, **Preview** (the picture and the play addresses) and a menu
 (Duplicate, Turn off, Rename ID, Delete). The footer is always there: **Delete stream** at the left and **Save**,
 which stays grey until something changed and opens the review dialog.
 
-**Overview** shows the pipeline (inputs, what processing does, outputs, each with its state and bit rate), the stream's
+**Overview** shows the pipeline (inputs, what processing does, outputs, each with its state and bit rate),
+**Input media info** and **Output media info** (the tracks the active input delivers and the tracks the stream sends,
+see [stream-media-info.md](stream-media-info.md)), the stream's
 events (input switches, failover, restarts), the bit rate of the last 10 minutes with a small preview picture, and the
 **Key settings**: name, category, tags, EPG channel, Always on or On demand, and the id with a Rename action. The
 **Advanced** area under it holds the description, the idle timeout of an on-demand stream, the guide, recording

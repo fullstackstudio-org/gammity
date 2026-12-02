@@ -8322,6 +8322,39 @@
       ],
       "type": "object"
     },
+    "InputMedia": {
+      "description": "What the active input delivers, before processing.",
+      "properties": {
+        "input": {
+          "description": "The input on air; absent while no input runs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "program": {
+          "description": "The programme the tracks belong to (the one the output carries, else the first).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tracks": {
+          "description": "Tracks in the order of the PMT.",
+          "items": {
+            "$ref": "#/$defs/MediaTrack"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tracks"
+      ],
+      "type": "object"
+    },
     "InputRef": {
       "description": "A reference to one input of a stream.",
       "properties": {
@@ -10255,6 +10288,211 @@
         "auth_enabled"
       ],
       "type": "object"
+    },
+    "MediaRendition": {
+      "description": "One rendition of a stream that is transcoded inline.",
+      "properties": {
+        "bitrate_bps": {
+          "description": "Bit rate of the whole rendition, bits per second.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "Rendition id.",
+          "type": "string"
+        },
+        "primary": {
+          "description": "The primary rendition is the stream itself: its tracks are the output tracks.",
+          "type": "boolean"
+        },
+        "video": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MediaTrack"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its video track (`id` is `v1` within the rendition); absent while nothing runs."
+        }
+      },
+      "required": [
+        "id",
+        "primary",
+        "bitrate_bps"
+      ],
+      "type": "object"
+    },
+    "MediaTrack": {
+      "description": "One elementary stream of the programme. Fields gammity does not know (it has not seen enough\nof the stream yet, or the codec does not tell) are left out, never guessed.",
+      "properties": {
+        "bitrate_bps": {
+          "description": "Bit rate of the PID over the last second or so, bits per second.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "captions": {
+          "description": "Video: closed captions seen in the picture (`CC1`..`CC4`, `CEA-708`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "channels": {
+          "description": "Audio: number of channels.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "codec": {
+          "description": "Short codec name: `h264`, `hevc`, `mpeg2video`, `mpeg1video`, `mpeg4`, `aac`, `ac3`,\n`eac3`, `dts`, `opus`, `mp1`, `mp2`, `mp3`, `subtitle`, `teletext`.",
+          "type": "string"
+        },
+        "fps": {
+          "description": "Video: pictures per second.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gop": {
+          "description": "Video: mean pictures between keyframes.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "height": {
+          "description": "Video: picture height in pixels.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The track id: a letter (`v`, `a`, `l`, `t`) and the number of the stream among those of\nits kind, counted from 1 in PMT order. These are the selectors of `?tracks=` of a play\nrequest and the `track_id` of `/{stream}/media_info.json`.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/MediaTrackKind",
+          "description": "What the track carries."
+        },
+        "language": {
+          "description": "ISO 639-2 language from the descriptors.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "level": {
+          "description": "Video: level (`4.1`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pid": {
+          "description": "The PID in this side's transport stream.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pix_fmt": {
+          "description": "Video: pixel format in ffmpeg's name (`yuv420p`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "profile": {
+          "description": "Video: profile name (`Main`, `High`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "progressive": {
+          "description": "Video: `true` for progressive pictures, `false` for interlaced ones; absent when the\ncodec header does not tell (HEVC, MPEG-4 part 2).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "sample_rate": {
+          "description": "Audio: sampling rate in Hz.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "source_pid": {
+          "description": "Output side only: the PID the matching track has at the input, when it differs (PID\nremapping, transcoding). Absent when the PIDs are equal or no input track matches.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "width": {
+          "description": "Video: picture width in pixels.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "codec",
+        "pid",
+        "bitrate_bps"
+      ],
+      "type": "object"
+    },
+    "MediaTrackKind": {
+      "description": "What a track carries.",
+      "oneOf": [
+        {
+          "const": "video",
+          "description": "A video stream (`v1`).",
+          "type": "string"
+        },
+        {
+          "const": "audio",
+          "description": "An audio stream (`a1`).",
+          "type": "string"
+        },
+        {
+          "const": "subtitle",
+          "description": "A DVB subtitle stream (`l1`).",
+          "type": "string"
+        },
+        {
+          "const": "teletext",
+          "description": "A teletext stream (`t1`).",
+          "type": "string"
+        }
+      ]
     },
     "MirrorInfo": {
       "description": "One URL (the main URL or a mirror) of an input.",
@@ -12269,6 +12507,39 @@
       "required": [
         "part_target_ms",
         "latency_ms"
+      ],
+      "type": "object"
+    },
+    "OutputMedia": {
+      "description": "What the stream sends to viewers, after processing (for a stream transcoded inline: the\nprimary rendition).",
+      "properties": {
+        "program": {
+          "description": "The programme the tracks belong to.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "renditions": {
+          "description": "The renditions of a stream that is transcoded inline, primary first; empty otherwise.",
+          "items": {
+            "$ref": "#/$defs/MediaRendition"
+          },
+          "type": "array"
+        },
+        "tracks": {
+          "description": "Tracks in the order of the PMT.",
+          "items": {
+            "$ref": "#/$defs/MediaTrack"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tracks"
       ],
       "type": "object"
     },
@@ -17630,6 +17901,34 @@
       ],
       "type": "object"
     },
+    "StreamMedia": {
+      "description": "`GET /streams/{id}/media`.",
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/InputMedia",
+          "description": "What the active input delivers."
+        },
+        "output": {
+          "$ref": "#/$defs/OutputMedia",
+          "description": "What the stream sends."
+        },
+        "running": {
+          "description": "The stream runs on this node; without it both sides are empty.",
+          "type": "boolean"
+        },
+        "stream": {
+          "description": "Stream id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stream",
+        "running",
+        "input",
+        "output"
+      ],
+      "type": "object"
+    },
     "StreamPartInfo": {
       "description": "A part of a stream that is transcoded inline (`parts` of `GET /streams/{id}/status`).",
       "properties": {
@@ -20534,6 +20833,9 @@
     "stream_ecm": {
       "$ref": "#/$defs/StreamEcm"
     },
+    "stream_media": {
+      "$ref": "#/$defs/StreamMedia"
+    },
     "stream_quality": {
       "$ref": "#/$defs/StreamQualityReport"
     },
@@ -20600,6 +20902,7 @@
     "stream_status",
     "psi",
     "pids",
+    "stream_media",
     "stream_quality",
     "session",
     "system",

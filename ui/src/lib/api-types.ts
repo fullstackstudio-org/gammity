@@ -2618,6 +2618,16 @@ export interface InputInfo {
   target?: string | null;
 }
 
+/** What the active input delivers, before processing. */
+export interface InputMedia {
+  /** The input on air; absent while no input runs. */
+  input?: string | null;
+  /** The programme the tracks belong to (the one the output carries, else the first). */
+  program?: number | null;
+  /** Tracks in the order of the PMT. */
+  tracks: MediaTrack[];
+}
+
 /** A reference to one input of a stream. */
 export interface InputRef {
   /** Input id. */
@@ -3292,6 +3302,67 @@ export interface MeInfo {
   user?: string | null;
 }
 
+/** One rendition of a stream that is transcoded inline. */
+export interface MediaRendition {
+  /** Bit rate of the whole rendition, bits per second. */
+  bitrate_bps: number;
+  /** Rendition id. */
+  id: string;
+  /** The primary rendition is the stream itself: its tracks are the output tracks. */
+  primary: boolean;
+  /** Its video track (`id` is `v1` within the rendition); absent while nothing runs. */
+  video?: MediaTrack | null;
+}
+
+/** One elementary stream of the programme. Fields gammity does not know (it has not seen enough
+ * of the stream yet, or the codec does not tell) are left out, never guessed. */
+export interface MediaTrack {
+  /** Bit rate of the PID over the last second or so, bits per second. */
+  bitrate_bps: number;
+  /** Video: closed captions seen in the picture (`CC1`..`CC4`, `CEA-708`). */
+  captions?: string[];
+  /** Audio: number of channels. */
+  channels?: number | null;
+  /** Short codec name: `h264`, `hevc`, `mpeg2video`, `mpeg1video`, `mpeg4`, `aac`, `ac3`,
+   * `eac3`, `dts`, `opus`, `mp1`, `mp2`, `mp3`, `subtitle`, `teletext`. */
+  codec: string;
+  /** Video: pictures per second. */
+  fps?: number | null;
+  /** Video: mean pictures between keyframes. */
+  gop?: number | null;
+  /** Video: picture height in pixels. */
+  height?: number | null;
+  /** The track id: a letter (`v`, `a`, `l`, `t`) and the number of the stream among those of
+   * its kind, counted from 1 in PMT order. These are the selectors of `?tracks=` of a play
+   * request and the `track_id` of `/{stream}/media_info.json`. */
+  id: string;
+  /** What the track carries. */
+  kind: MediaTrackKind;
+  /** ISO 639-2 language from the descriptors. */
+  language?: string | null;
+  /** Video: level (`4.1`). */
+  level?: string | null;
+  /** The PID in this side's transport stream. */
+  pid: number;
+  /** Video: pixel format in ffmpeg's name (`yuv420p`). */
+  pix_fmt?: string | null;
+  /** Video: profile name (`Main`, `High`). */
+  profile?: string | null;
+  /** Video: `true` for progressive pictures, `false` for interlaced ones; absent when the
+   * codec header does not tell (HEVC, MPEG-4 part 2). */
+  progressive?: boolean | null;
+  /** Audio: sampling rate in Hz. */
+  sample_rate?: number | null;
+  /** Output side only: the PID the matching track has at the input, when it differs (PID
+   * remapping, transcoding). Absent when the PIDs are equal or no input track matches. */
+  source_pid?: number | null;
+  /** Video: picture width in pixels. */
+  width?: number | null;
+}
+
+/** What a track carries. */
+export type MediaTrackKind = "video" | "audio" | "subtitle" | "teletext";
+
 /** One URL (the main URL or a mirror) of an input. */
 export interface MirrorInfo {
   /** The last request went here. */
@@ -3927,6 +3998,17 @@ export interface OutputLowLatency {
    * length, or the longest listed part when that is longer (a part ends at the first
    * frame at or after the target). */
   part_target_ms: number;
+}
+
+/** What the stream sends to viewers, after processing (for a stream transcoded inline: the
+ * primary rendition). */
+export interface OutputMedia {
+  /** The programme the tracks belong to. */
+  program?: number | null;
+  /** The renditions of a stream that is transcoded inline, primary first; empty otherwise. */
+  renditions?: MediaRendition[];
+  /** Tracks in the order of the PMT. */
+  tracks: MediaTrack[];
 }
 
 /** The state of an HTTP push, in the stream detail. */
@@ -5506,6 +5588,18 @@ export interface StreamEventInfo {
   stream: string;
   /** For an `input_switch`: how it went. */
   switch?: SwitchMeasured | null;
+}
+
+/** `GET /streams/{id}/media`. */
+export interface StreamMedia {
+  /** What the active input delivers. */
+  input: InputMedia;
+  /** What the stream sends. */
+  output: OutputMedia;
+  /** The stream runs on this node; without it both sides are empty. */
+  running: boolean;
+  /** Stream id. */
+  stream: string;
 }
 
 /** A part of a stream that is transcoded inline (`parts` of `GET /streams/{id}/status`). */

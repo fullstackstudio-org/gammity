@@ -549,6 +549,52 @@ are installed). DVB subtitle tracks also carry `composition_page` and `ocr`: `st
 | --- | --- | --- | --- |
 | `input` | string (query) | no | An input id. Default: the outgoing stream. `404 stream_not_found` or `404 input_not_found`. |
 
+```endpoint
+GET /api/v1/streams/{id}/media
+```
+
+Any dashboard role. The tracks the active input delivers (`input`) and the tracks the stream sends (`output`), the
+data behind the "Input media info" and "Output media info" panels of the Overview (see
+[stream-media-info.md](stream-media-info.md)). A track has the id of track selection: `v`, `a`, `l` or `t` and the
+number among the streams of that kind, counted from 1 in PMT order, the same as `?tracks=` and the `track_id` of
+`/{stream}/media_info.json`. Tracks come video first, then audio, DVB subtitles and teletext.
+
+```json
+{ "ok": true, "data": {
+  "stream": "news", "running": true,
+  "input": { "input": "main", "program": 1, "tracks": [
+    { "id": "v1", "kind": "video", "codec": "mpeg2video", "pid": 2671, "bitrate_bps": 3900000,
+      "width": 1024, "height": 576, "fps": 25.0, "progressive": false },
+    { "id": "a1", "kind": "audio", "codec": "ac3", "pid": 2672, "bitrate_bps": 128000,
+      "language": "fra", "channels": 2, "sample_rate": 48000 },
+    { "id": "l1", "kind": "subtitle", "codec": "subtitle", "pid": 2677, "bitrate_bps": 12000, "language": "fra" } ] },
+  "output": { "program": 1, "tracks": [
+    { "id": "v1", "kind": "video", "codec": "h264", "pid": 256, "source_pid": 2671, "bitrate_bps": 4057000,
+      "width": 1280, "height": 720, "fps": 25.0, "progressive": true, "profile": "Main", "level": "4.1" } ],
+    "renditions": [
+      { "id": "hd", "primary": true, "bitrate_bps": 4364000, "video": { "id": "v1", "codec": "h264", "pid": 256, "bitrate_bps": 4057000, "width": 1280, "height": 720 } },
+      { "id": "sd", "primary": false, "bitrate_bps": 900000, "video": { "id": "v1", "codec": "h264", "pid": 256, "bitrate_bps": 800000, "width": 640, "height": 360 } } ] } } }
+```
+
+- `input` is the input on air; the tracks are those of its programme (the one the output carries, else the first). Its
+  analyzer sees the stream before processing, so the PIDs are the input's own. While no input runs `input.input` is
+  absent and `input.tracks` is empty.
+- `output` is what viewers get after processing (PID remapping, filters, SI rewriting); for a stream that is
+  transcoded inline it is the primary rendition. `source_pid` names the PID the track had at the input, only when it
+  differs. `renditions` lists every rendition of an inline-transcoded stream, primary first, each with its bit rate and
+  its video track, and is absent otherwise.
+- Per track: `codec` (`h264`, `hevc`, `mpeg2video`, `mpeg1video`, `mpeg4`, `aac`, `ac3`, `eac3`, `dts`, `opus`, `mp1`,
+  `mp2`, `mp3`, `subtitle`, `teletext`), `pid`, `bitrate_bps` and `language`; video adds `width`, `height`, `fps`,
+  `progressive` (`false` is interlaced), `profile`, `level`, `pix_fmt`, `gop` and `captions`; audio adds `channels` and
+  `sample_rate`. A field gammity does not know is left out: the picture and audio properties come from the cached
+  media sample of `media_info.json` (a request never reads more than one sample, and a complete sample is kept for
+  five minutes), and `progressive` is not told by HEVC or MPEG-4 part 2 headers.
+- The input's media properties come from the sampled stream (which sees the stream after processing): a track gets
+  those of the track with the same PID, else of the track at the same place among its kind when both sides have
+  equally many.
+- `running` is false when the stream does not run on this node (off, or running on another node of a cluster); both
+  sides are then empty. `404 stream_not_found` for an id the config does not have.
+
 `GET /api/v1/streams/{id}/scte35`
 
 Any dashboard role. The latest SCTE-35 cues of the outgoing stream (newest first), counts per command, and whether

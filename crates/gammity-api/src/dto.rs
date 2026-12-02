@@ -14,6 +14,7 @@ mod drm;
 mod dvr;
 mod link;
 mod link_wire;
+mod media;
 mod monitoring;
 mod mux;
 mod rtmp;
@@ -27,6 +28,7 @@ pub use drm::*;
 pub use dvr::*;
 pub use link::*;
 pub use link_wire::*;
+pub use media::*;
 pub use monitoring::*;
 pub use mux::*;
 pub use rtmp::*;
@@ -3720,6 +3722,7 @@ struct ApiTypes {
     stream_status: StreamStatus,
     psi: PsiResponse,
     pids: PidsResponse,
+    stream_media: StreamMedia,
     stream_quality: StreamQualityReport,
     session: SessionInfo,
     system: SystemInfo,

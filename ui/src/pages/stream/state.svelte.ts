@@ -8,6 +8,7 @@ import type { ChartSeries } from '../../lib/components/Chart.svelte';
 import type { EditSession } from '../../lib/editsession.svelte';
 import { bitrate, int } from '../../lib/format';
 import { DETAIL_KEEP, live } from '../../lib/live.svelte';
+import { MediaFeed } from '../../lib/mediafeed.svelte';
 import { usedIn } from '../../lib/muxcfg';
 import { playUrls } from '../../lib/playurls';
 import { toasts } from '../../lib/toast.svelte';
@@ -56,6 +57,8 @@ export const BAD_EVENTS = new Set(['all_failed', 'input_down', 'bad_key', 'cam_d
 export class StreamState {
   readonly id!: string;
   readonly s!: EditSession;
+  /** The tracks in and out; read while the Overview is open, kept for the header. */
+  readonly media!: MediaFeed;
   /** The first load over REST; replaced by the live detail as soon as it arrives. */
   loaded = $state<StreamStatus | null>(null);
   failure = $state<string | null>(null);
@@ -100,6 +103,7 @@ export class StreamState {
   constructor(id: string, s: EditSession) {
     this.id = id;
     this.s = s;
+    this.media = new MediaFeed(id);
     // Read the stream, and keep the topic open while the page is.
     $effect(() => {
       void this.reload;

@@ -58,7 +58,7 @@ pub(super) struct VideoSample {
     pub pix_fmt: Option<String>,
     /// Sample aspect ratio.
     pub sar: Option<(u16, u16)>,
-    /// The picture is progressive (H.264 only; other codecs do not tell).
+    /// The picture is progressive (H.264 and MPEG-2; other codecs do not tell).
     pub progressive: Option<bool>,
     /// `max_num_ref_frames` (H.264 only).
     pub num_ref_frames: Option<u32>,
@@ -358,6 +358,16 @@ impl VideoState {
                     }
                     i += 4;
                 }
+                // Sequence extension (extension id 1): progressive_sequence is the bit after the
+                // eight bits of profile and level. Only the extension of the first sequence.
+                0xB5 if self.out.progressive.is_none() => {
+                    if let Some(h) = scan.get(i + 4..i + 6)
+                        && h[0] >> 4 == 1
+                    {
+                        self.out.progressive = Some(h[1] & 0x08 != 0);
+                    }
+                    i += 4;
+                }
                 0x00 => {
                     if let Some(h) = scan.get(i + 4..i + 6) {
                         // temporal_reference (10 bits), picture_coding_type (3 bits).
@@ -635,6 +645,19 @@ mod tests {
         assert_eq!(ac3.frame_samples, 1536);
         assert!(ac3.sample_rate >= 32000 && ac3.channels >= 1);
         assert_eq!(s.audio[&0xFB2].frame_samples % 256, 0);
+    }
+
+    #[test]
+    fn mpeg2_sequence_extension_tells_the_scan_type() {
+        let file = include_bytes!("../../../tests/fixtures/mpeg2_mp2_spts.ts");
+        let targets = Targets {
+            video: Some((0x210, Codec::Mpeg2Video)),
+            audio: vec![(0x211, Codec::Mpeg2Audio)],
+        };
+        let (_, v) = sample_of(file, &targets).video.unwrap();
+        assert!(v.width.is_some() && v.height.is_some(), "{v:?}");
+        // ffmpeg's mpeg2video encoder writes a progressive sequence for a progressive source.
+        assert_eq!(v.progressive, Some(true), "{v:?}");
     }
 
     #[test]
