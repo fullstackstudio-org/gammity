@@ -6,7 +6,7 @@
 
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
-import { configInFile, login, reviewAndSave } from './helpers';
+import { configInFile, login, reviewAndSave, streamsInFile } from './helpers';
 
 const PASSWORD = 'e2e-password-1';
 const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
@@ -60,8 +60,10 @@ test('the table says where each guide comes from and what it is published as', a
   await expect(page.getByText(/^3 guide sources · 1 published · \d errors?$/)).toBeVisible();
   const demo = row(page, 'demo-guide');
   await expect(demo).toContainText('EIT');
-  await expect(demo).toContainText('From the broadcast of stream Demo channel, service 1');
-  await expect(demo.getByRole('link', { name: 'Demo channel', exact: true }).nth(1)).toHaveAttribute('href', /#\/streams\/demo$/);
+  // stream-detail.spec.ts renames the demo stream earlier in the run: read its current name.
+  const demoName = (streamsInFile().find((s) => s.id === 'demo') as unknown as { name: string }).name;
+  await expect(demo).toContainText(`From the broadcast of stream ${demoName}, service 1`);
+  await expect(demo.getByRole('link', { name: demoName, exact: true }).nth(1)).toHaveAttribute('href', /#\/streams\/demo$/);
   await expect(demo).toContainText('gammity-e2e-demo.xml');
   await expect(demo).toContainText('a07j');
   await expect(row(page, 'second-guide')).toContainText('Not published');
