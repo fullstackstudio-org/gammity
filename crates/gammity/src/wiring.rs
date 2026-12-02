@@ -25,7 +25,7 @@ use gammity_core::stream::backup::{
 };
 use gammity_core::stream::stages::{
     CaMode, EitPolicy, Lang, Languages, LiveEit, LiveService, PidLayout, PidRef, ServiceSpec,
-    SiPolicy, SiTables, TdtPolicy, Timestamps, codec_by_name,
+    SiPolicy, SiTables, TdtPolicy, Timestamps,
 };
 use gammity_core::time_offset::{TotOffset, TotSpec};
 use gammity_core::{
@@ -76,6 +76,8 @@ pub struct WiringCtx<'a> {
     /// `link.upstreams` of the config being applied (they are part of the identity of a
     /// `gammity` input).
     pub link_upstreams: &'a [gammity_config::model::LinkUpstream],
+    /// `settings.service`: the service description every stream inherits.
+    pub service_defaults: &'a gammity_config::model::ServiceDefaults,
     /// For a placed stream in a cluster (task 15.7): the gates its push outputs send
     /// through. `None` for every other stream: its outputs are never gated.
     pub gates: Option<&'a gammity_core::gate::Gates>,
@@ -621,7 +623,9 @@ pub fn build_stream(
         processing.ca = CaMode::Strip;
     }
     unsupported_stream_fields(stream, &base, &mut warnings);
-    analyzers.service.set(service_spec(stream));
+    analyzers
+        .service
+        .set(service_spec(stream, ctx.service_defaults));
     analyzers.backup.set_policy(backup_policy(
         stream,
         ctx.failover,
@@ -869,13 +873,16 @@ pub fn inline_part_name(config: &gammity_config::Config, stream: &Stream) -> Opt
 }
 
 /// The SDT service settings of a stream: `processing.service`, with the stream's display name
-/// as the fallback name.
+/// as the fallback name and `settings.service.provider` as the default provider.
 #[must_use]
-pub fn service_spec(stream: &Stream) -> ServiceSpec {
+pub fn service_spec(
+    stream: &Stream,
+    defaults: &gammity_config::model::ServiceDefaults,
+) -> ServiceSpec {
     let service = &stream.processing.service;
     ServiceSpec {
         name: service.name.clone(),
-        provider: service.provider.clone(),
+        provider: service.provider_or(defaults).map(str::to_owned),
         service_type: service.service_type,
         fallback_name: stream.name.clone().unwrap_or_else(|| stream.id.clone()),
         scrambled: stream.scramble.is_some(),
@@ -890,21 +897,7 @@ fn lang(code: &str) -> Option<Lang> {
 /// Maps a config PID selector onto the core's [`PidRef`]; `None` for a codec or language the
 /// core does not know (cannot happen for a validated config).
 fn pid_ref(sel: &PidSelector) -> Option<PidRef> {
-    Some(match sel {
-        PidSelector::Pid(pid) => PidRef::Pid(*pid),
-        PidSelector::Pmt => PidRef::Pmt,
-        PidSelector::Pcr => PidRef::Pcr,
-        PidSelector::Video => PidRef::Video,
-        PidSelector::Audio => PidRef::Audio,
-        PidSelector::AudioLang(l) => PidRef::AudioLang(lang(l)?),
-        PidSelector::AudioIndex(n) => PidRef::AudioIndex(*n),
-        PidSelector::Subtitle => PidRef::Subtitle,
-        PidSelector::SubtitleLang(l) => PidRef::SubtitleLang(lang(l)?),
-        PidSelector::Teletext => PidRef::Teletext,
-        PidSelector::Scte35 => PidRef::Scte35,
-        PidSelector::Data => PidRef::Data,
-        PidSelector::Codec(name) => PidRef::Codec(codec_by_name(name)?),
-    })
+    gammity_output::filter::pid_ref(sel)
 }
 
 fn si_policy(p: PassDrop) -> SiPolicy {
@@ -1063,7 +1056,8 @@ mod tests {
                  "processing": {
                     "psi": { "pat_interval_ms": 200, "nit": "pass", "tdt": "generate" },
                     "drop_pids": [300, "teletext", "codec:ac3"],
-                    "pid_map": [{ "from": 256, "to": 512 }, { "from": "audio#1", "to": 513 }],
+                    "pid_map": [{ "from": 256, "to": 512 }, { "from": "audio#1", "to": 513 },
+                                { "from": "audio:mp2a:de#1", "to": 514 }],
                     "set_pnr": 9, "set_tsid": 5, "set_onid": 6,
                     "pid_layout": "normalize",
                     "languages": { "audio": ["nld", "eng"], "subtitle": ["nld"] }
@@ -1078,7 +1072,7 @@ mod tests {
             vec![
                 PidRef::Pid(300),
                 PidRef::Teletext,
-                PidRef::Codec(codec_by_name("ac3").expect("ac3"))
+                PidRef::Codec(gammity_core::stream::stages::codec_by_name("ac3").expect("ac3"))
             ]
         );
         assert_eq!(
@@ -1091,6 +1085,15 @@ mod tests {
                 PidMapping {
                     from: PidRef::AudioIndex(1),
                     to: 513
+                },
+                PidMapping {
+                    from: PidRef::Select(gammity_core::stream::stages::StreamSelect {
+                        kind: gammity_core::stream::stages::SelectKind::Audio,
+                        codec: Some(gammity_ts::Codec::Mpeg2Audio),
+                        lang: Some(*b"deu"),
+                        index: Some(1),
+                    }),
+                    to: 514
                 }
             ]
         );
@@ -1109,7 +1112,7 @@ mod tests {
         // With an `epg` section the EIT is generated.
         let with_epg = processing_spec(&s.processing, None, true, "streams[a]", &mut warnings);
         assert_eq!(with_epg.tables.eit, EitPolicy::Generate);
-        let service = service_spec(&s);
+        let service = service_spec(&s, &gammity_config::model::ServiceDefaults::default());
         assert_eq!(service.name, None);
         assert_eq!(service.fallback_name, "Display");
     }
@@ -1117,7 +1120,10 @@ mod tests {
     #[test]
     fn every_config_codec_name_is_known_to_the_core() {
         for name in gammity_config::model::CODEC_NAMES {
-            assert!(codec_by_name(name).is_some(), "{name}");
+            assert!(
+                gammity_core::stream::stages::codec_by_name(name).is_some(),
+                "{name}"
+            );
         }
         assert_eq!(
             gammity_config::model::CODEC_NAMES.len(),
@@ -1146,6 +1152,7 @@ mod tests {
             transcode: None,
             link: None,
             link_upstreams: &[],
+            service_defaults: &gammity_config::model::ServiceDefaults::default(),
             gates: None,
             standby: None,
         };
@@ -1185,6 +1192,7 @@ mod tests {
             transcode: None,
             link: None,
             link_upstreams: &[],
+            service_defaults: &gammity_config::model::ServiceDefaults::default(),
             gates: None,
             standby: None,
         };
@@ -1260,6 +1268,7 @@ mod tests {
             transcode: None,
             link: None,
             link_upstreams: &[],
+            service_defaults: &gammity_config::model::ServiceDefaults::default(),
             gates: None,
             standby: None,
         };
@@ -1313,6 +1322,7 @@ mod tests {
                 transcode: None,
                 link: None,
                 link_upstreams: &[],
+                service_defaults: &gammity_config::model::ServiceDefaults::default(),
                 gates: None,
                 standby: None,
             };
@@ -1475,6 +1485,7 @@ mod tests {
             transcode: None,
             link: None,
             link_upstreams: &[],
+            service_defaults: &gammity_config::model::ServiceDefaults::default(),
             gates: None,
             standby: None,
         };

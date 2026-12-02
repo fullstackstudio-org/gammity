@@ -1964,8 +1964,8 @@
       ]
     },
     "Component": {
-      "description": "A component by type: `video`, `audio`, `audio:<lang>`, `audio#<n>` (counted from 0), `subtitle`, `subtitle:<lang>`, `teletext`, `scte35`, `data` (other private streams), `codec:<name>`, or a table kind: `eit` (both kinds), `eit_pf`, `eit_schedule`, `sdt`, `nit`, `tdt`, `tot`, `ca` (CAT, ECM/EMM PIDs and CA descriptors; `cat` is another name).",
-      "pattern": "^(video|audio|subtitle|teletext|scte35|data|eit|eit_pf|eit_schedule|sdt|nit|tdt|tot|ca|cat|audio:[a-z]{3}|subtitle:[a-z]{3}|audio#[0-9]+|codec:(mpeg1video|mpeg2video|mpeg4video|h264|hevc|mp1|mp2|aac|aac_latm|ac3|eac3|dts|dvb_subtitle|teletext))$",
+      "description": "A component by type: an elementary stream selector (`video`, `audio`, `subtitle`, `teletext`, `scte35`, `data` (other private streams), optionally followed by `:<codec>`, `:<language>` and `#<position>` counted from 0, like `audio:nld`, `audio:aac:nld` or `audio#1`; or `codec:<name>`), or a table kind: `eit` (both kinds), `eit_pf`, `eit_schedule`, `sdt`, `nit`, `tdt`, `tot`, `ca` (CAT, ECM/EMM PIDs and CA descriptors; `cat` is another name).",
+      "pattern": "^(eit|eit_pf|eit_schedule|sdt|nit|tdt|tot|ca|cat|[Cc][Oo][Dd][Ee][Cc]:[A-Za-z0-9_.-]+|([Vv]ideo|[Aa]udio|[Ss]ubtitle|[Tt]eletext|[Dd]ata|[Ss][Cc][Tt][Ee]35)(:[A-Za-z0-9_.-]+){0,2}(#[0-9]+)?)$",
       "type": "string"
     },
     "ComponentFilter": {
@@ -10192,11 +10192,11 @@
           "type": "integer"
         },
         {
-          "pattern": "^(pmt|pcr|video|audio|subtitle|teletext|scte35|data|audio:[a-z]{3}|subtitle:[a-z]{3}|audio#[0-9]+|codec:(mpeg1video|mpeg2video|mpeg4video|h264|hevc|mp1|mp2|aac|aac_latm|ac3|eac3|dts|dvb_subtitle|teletext))$",
+          "pattern": "^([Pp][Mm][Tt]|[Pp][Cc][Rr]|[0-9]+|[Cc][Oo][Dd][Ee][Cc]:[A-Za-z0-9_.-]+|([Vv]ideo|[Aa]udio|[Ss]ubtitle|[Tt]eletext|[Dd]ata|[Ss][Cc][Tt][Ee]35)(:[A-Za-z0-9_.-]+){0,2}(#[0-9]+)?)$",
           "type": "string"
         }
       ],
-      "description": "A PID number (0..=8190) or a selector: `pmt`, `pcr`, `video`, `audio`, `audio:<lang>`, `audio#<n>` (counted from 0), `subtitle`, `subtitle:<lang>`, `teletext`, `scte35`, `data` (other private streams), `codec:<name>` (mpeg1video, mpeg2video, mpeg4video, h264, hevc, mp1, mp2, aac, aac_latm, ac3, eac3, dts, dvb_subtitle, teletext). Languages are ISO 639-2 codes in lowercase."
+      "description": "A PID number (0..=8190) or a selector: `pmt`, `pcr`, `codec:<codec>`, or a kind (`video`, `audio`, `subtitle`, `teletext`, `data`, `scte35`) optionally followed by `:<codec>`, `:<language>` and `#<position>`, for example `audio:aac:nld`, `audio:mp2`, `video#0` or `audio:nld#1`. Codecs: mpeg1video, mpeg2video, mpeg4video, h264 (alias avc, mp4), hevc (alias h265), mp1, mp2 (alias mp2a), aac (alias mp4a), aac_latm, ac3, eac3, dts, dvb_subtitle, teletext. Languages are ISO 639-2 codes (nld, eng, deu); ISO 639-1 codes (nl, en, de) are normalised to them. The position counts the streams that match the rest, from 0. In drop_pids and keep_pids a selector matches every stream that satisfies all its parts; in pid_map the first one (PMT order) is mapped."
     },
     "Pilot": {
       "description": "Pilot symbols.",
@@ -11565,6 +11565,20 @@
       "description": "A secret value. Either a literal or a reference `${env:NAME}` to an environment variable that is resolved when the value is used.",
       "type": "string"
     },
+    "ServiceDefaults": {
+      "additionalProperties": false,
+      "description": "`settings.service`: the service description every stream inherits.",
+      "properties": {
+        "provider": {
+          "description": "Service provider name written to the SDT of every stream that does not set\n`processing.service.provider`. Default: none (the provider of the input passes\nthrough). Also the default provider of multiplex services, after the multiplex's own\n`provider`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "ServiceEit": {
       "description": "How the EIT of a service is produced.",
       "oneOf": [
@@ -11597,11 +11611,12 @@
           ]
         },
         "provider": {
-          "description": "The provider name receivers show next to the channel. Empty: the provider from the\ninput is kept.",
+          "description": "The provider name receivers show next to the channel. Empty: `settings.service.provider`,\nand without that the provider from the input is kept.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-inherits": true
         },
         "type": {
           "description": "The DVB service type: 1 for TV, 2 for radio, 25 for HD TV. Empty: the type from the\ninput is kept.",
@@ -11752,6 +11767,11 @@
           "$ref": "#/$defs/QualityDefaults",
           "default": {},
           "description": "Picture and audio quality monitoring defaults (black, frozen picture, silence,\nloudness); `streams[].quality` overrides them per stream. Needs ffmpeg. Applies live:\nonly the monitors restart, never the streams. See `docs/quality.md`."
+        },
+        "service": {
+          "$ref": "#/$defs/ServiceDefaults",
+          "default": {},
+          "description": "Defaults for the SDT service description of every stream (a stream's own\n`processing.service` wins). Applies live: the SDT of the running streams gets a new\nversion, nothing restarts."
         },
         "sessions": {
           "$ref": "#/$defs/SessionStats",

@@ -49,7 +49,10 @@ pub use carousel::{Carousel, CarouselError, PsiCarousel, PsiVersionStore, TableK
 pub use cc_fix::CcFix;
 pub use eit_feed::{EitFeed, LiveEit, SiPart, SiTable};
 pub use filter_remap::{FilterRemap, PidAction, PidTable};
-pub use layout::{CODEC_NAMES, Lang, Languages, PidLayout, PidRef, codec_by_name};
+pub use layout::{
+    CODEC_NAMES, Lang, Languages, PidLayout, PidRef, SelectKind, StreamSelect, canonical_lang,
+    codec_by_name, lang_eq, select_pids,
+};
 pub use psi_builder::{InputService, LiveService, PmtHook, ServiceSpec};
 pub use select::ProgramSelector;
 pub use timeline::Timeline;

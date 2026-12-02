@@ -108,7 +108,10 @@ pub use output::{
     SrtOutput, SubtitleConfig, SubtitleFormat, SubtitleInsert, SubtitleMode, SubtitleTrack,
     SubtitleTracks, Subtitles, TsSubtitles, UdpOutput, check_packetfilter, parse_hhmm,
 };
-pub use pid::{CODEC_NAMES, MAX_PID, PidSelector};
+pub use pid::{
+    CODEC_NAMES, CODECS, ISO_639_1, MAX_PID, PidSelector, SELECTOR_PATTERN, SelectKind,
+    StreamSelect, codec_canonical, normalize_lang,
+};
 pub use push::{HttpPush, HttpPushOutput, PushAuth, PushMethod};
 pub use quality::{
     AudioCheck, BlackCheck, EffectiveQuality, FreezeCheck, LoudnessCheck, QualityDefaults,
@@ -118,8 +121,9 @@ pub use rtmp::{RtmpConfig, RtmpListener};
 pub use rtsp::{RtspConfig, RtspListener, RtspOutput};
 pub use settings::{
     AuditSettings, ConfigHistorySettings, HttpConfig, Listener, ListenerRole, LogFile, LogFormat,
-    LogLevel, Logging, MediaSettings, NetSettings, Playlist, PlaylistOutput, SessionStats,
-    Settings, SubtitleSettings, Syslog, SyslogFacility, SyslogTarget, Tls, UpdateSettings,
+    LogLevel, Logging, MediaSettings, NetSettings, Playlist, PlaylistOutput, ServiceDefaults,
+    SessionStats, Settings, SubtitleSettings, Syslog, SyslogFacility, SyslogTarget, Tls,
+    UpdateSettings,
 };
 pub use stream::{
     Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,

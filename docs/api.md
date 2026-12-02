@@ -550,6 +550,46 @@ are installed). DVB subtitle tracks also carry `composition_page` and `ocr`: `st
 | `input` | string (query) | no | An input id. Default: the outgoing stream. `404 stream_not_found` or `404 input_not_found`. |
 
 ```endpoint
+GET /api/v1/streams/{id}/pids/select
+```
+
+Any dashboard role. The elementary streams of the program an input delivers, described in the vocabulary of
+[PID selectors](pid-selectors.md), and which of them a selector picks: the live side of the PID map builder.
+Selectors in `processing.drop_pids`, `keep_pids` and `pid_map[].from` resolve against this program (the input, before
+any filtering or remapping), so the input on air is read unless `input` names another one.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `select` | string (query) | no | A PID selector, for example `audio:aac:nld` or `video#0`. `400 invalid_selector` with the reason when it does not parse. |
+| `input` | string (query) | no | An input id. Default: the input on air. `404 input_not_found`. |
+| `part` | string (query) | no | A part of a stream that is transcoded inline (`?input=` then names an input of that part). |
+
+The answer: `stream`, `input` (absent while no input runs), `program`, `pmt_pid` and `pcr_pid` (absent until a PMT
+arrived), `streams` (PMT order), `select` (the selector in its canonical spelling: `audio:aac:nl` comes back as
+`audio:aac:nld`), `matched` (every PID the selector matches: what `drop_pids` drops and `keep_pids` keeps) and
+`resolved` (the PID a `pid_map` entry with this selector maps: the first match; absent when nothing matches, and the
+entry is then inactive). A stream row has `pid`, `kind` (`video`, `audio`, `subtitle`, `teletext`, `data`,
+`scte35`), `codec` (the selector codec name, absent for a codec selectors cannot name), `stream_type`, `language`,
+`position` (among the streams of its kind, counted from 0), `bitrate_bps`, `selector` (the shortest selector that
+picks exactly this stream, like `audio:eac3` or `audio:mp2#1`) and `matched`.
+
+```json tab="json"
+{ "stream": "news", "input": "main", "program": 8193, "pmt_pid": 4000, "pcr_pid": 4016,
+  "streams": [
+    { "pid": 4016, "kind": "video", "codec": "hevc", "stream_type": 36, "position": 0, "bitrate_bps": 912000,
+      "selector": "video", "matched": false },
+    { "pid": 4017, "kind": "audio", "codec": "ac3", "stream_type": 6, "language": "eng", "position": 0,
+      "bitrate_bps": 196000, "selector": "audio:ac3", "matched": false },
+    { "pid": 4018, "kind": "audio", "codec": "eac3", "stream_type": 6, "language": "deu", "position": 1,
+      "bitrate_bps": 196000, "selector": "audio:eac3", "matched": true } ],
+  "select": "audio:eac3:deu", "matched": [4018], "resolved": 4018 }
+```
+```bash tab="cURL"
+curl -G https://gammity.example:8000/api/v1/streams/news/pids/select \
+  -H "Authorization: Bearer $TOKEN" --data-urlencode "select=audio:eac3:de"
+```
+
+```endpoint
 GET /api/v1/streams/{id}/media
 ```
 

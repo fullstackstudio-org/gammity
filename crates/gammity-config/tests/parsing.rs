@@ -99,13 +99,45 @@ fn unknown_type_value() {
 }
 
 #[test]
+fn compound_pid_selectors_parse_and_explain_mistakes() {
+    let mut c = base();
+    c["streams"][0]["processing"] = json!({
+        "pid_map": [
+            { "from": "audio:aac:nl", "to": 600 },
+            { "from": "video#0", "to": 601 },
+            { "from": 256, "to": 602 }
+        ],
+        "drop_pids": ["audio:mp2a:deu"]
+    });
+    let loaded = load_str(&c.to_string()).expect("valid config").config;
+    let p = &loaded.streams[0].processing;
+    let from: Vec<String> = p.pid_map.iter().map(|e| e.from.to_string()).collect();
+    assert_eq!(from, ["audio:aac:nld", "video#0", "256"]);
+    assert_eq!(p.drop_pids[0].to_string(), "audio:mp2:deu");
+
+    for (sel, why) in [
+        ("audio:aac:mp2", "two codecs"),
+        ("video:aac", "aac belongs to audio, not video"),
+        ("audio#one", "counted from 0"),
+        ("audio:zz", "three-letter ISO 639-2"),
+        ("sound", "unknown kind"),
+    ] {
+        let mut c = base();
+        c["streams"][0]["processing"] = json!({ "pid_map": [{ "from": sel, "to": 600 }] });
+        let (path, message) = parse_error(&c);
+        assert_eq!(path, "streams[0].processing.pid_map[0].from", "{sel}");
+        assert!(message.contains(why), "{sel}: {message}");
+    }
+}
+
+#[test]
 fn bad_values_of_custom_types() {
     let mut c = base();
     c["http"]["trusted_proxies"] = json!(["10.0.0.0/33"]);
     assert_eq!(parse_error(&c).0, "http.trusted_proxies[0]");
 
     let mut c = base();
-    c["streams"][0]["processing"] = json!({ "drop_pids": ["video", "audio:nl"] });
+    c["streams"][0]["processing"] = json!({ "drop_pids": ["video", "audio:xx"] });
     assert_eq!(parse_error(&c).0, "streams[0].processing.drop_pids[1]");
 
     let mut c = base();

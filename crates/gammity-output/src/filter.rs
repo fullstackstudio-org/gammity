@@ -4,19 +4,25 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-use gammity_config::model::{self as cfg, Component, PidSelector, TableKind};
-use gammity_core::stream::stages::layout::{PidRef, codec_by_name};
+use gammity_config::model::{self as cfg, Component, PidSelector, SelectKind, TableKind};
+use gammity_core::stream::stages::layout::{
+    PidRef, SelectKind as CoreKind, StreamSelect, codec_by_name,
+};
 use gammity_core::{ComponentFilter, FilterRule, FilterTable};
 
 fn lang(code: &str) -> Option<[u8; 3]> {
     code.as_bytes().try_into().ok()
 }
 
-/// The core form of a role selector; `None` for a literal PID, `pmt`, `pcr` or a codec or
-/// language the core does not know (refused when the config is read).
-fn stream_ref(sel: &PidSelector) -> Option<PidRef> {
+/// The core form of a config PID selector; `None` for a codec or language the core does not
+/// know (refused when the config is read). Shared by `processing` (drop/keep/pid_map), the
+/// component filters and the API's selector preview.
+#[must_use]
+pub fn pid_ref(sel: &PidSelector) -> Option<PidRef> {
     Some(match sel {
-        PidSelector::Pid(_) | PidSelector::Pmt | PidSelector::Pcr => return None,
+        PidSelector::Pid(pid) => PidRef::Pid(*pid),
+        PidSelector::Pmt => PidRef::Pmt,
+        PidSelector::Pcr => PidRef::Pcr,
         PidSelector::Video => PidRef::Video,
         PidSelector::Audio => PidRef::Audio,
         PidSelector::AudioLang(l) => PidRef::AudioLang(lang(l)?),
@@ -27,7 +33,35 @@ fn stream_ref(sel: &PidSelector) -> Option<PidRef> {
         PidSelector::Scte35 => PidRef::Scte35,
         PidSelector::Data => PidRef::Data,
         PidSelector::Codec(name) => PidRef::Codec(codec_by_name(name)?),
+        PidSelector::Select(s) => PidRef::Select(StreamSelect {
+            kind: match s.kind {
+                SelectKind::Video => CoreKind::Video,
+                SelectKind::Audio => CoreKind::Audio,
+                SelectKind::Subtitle => CoreKind::Subtitle,
+                SelectKind::Teletext => CoreKind::Teletext,
+                SelectKind::Data => CoreKind::Data,
+                SelectKind::Scte35 => CoreKind::Scte35,
+            },
+            codec: match &s.codec {
+                Some(name) => Some(codec_by_name(name)?),
+                None => None,
+            },
+            lang: match &s.lang {
+                Some(l) => Some(lang(l)?),
+                None => None,
+            },
+            index: s.index,
+        }),
     })
+}
+
+/// The core form of a role selector; `None` for a literal PID, `pmt`, `pcr` or a codec or
+/// language the core does not know (refused when the config is read).
+fn stream_ref(sel: &PidSelector) -> Option<PidRef> {
+    match sel {
+        PidSelector::Pid(_) | PidSelector::Pmt | PidSelector::Pcr => None,
+        other => pid_ref(other),
+    }
 }
 
 fn table(t: TableKind) -> FilterTable {

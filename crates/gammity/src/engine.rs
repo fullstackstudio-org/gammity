@@ -799,6 +799,7 @@ impl Engine {
             transcode: Some(&self.transcoders),
             link: self.link.as_ref(),
             link_upstreams: &config.link.upstreams,
+            service_defaults: &config.settings.service,
             gates: self
                 .gates
                 .as_deref()

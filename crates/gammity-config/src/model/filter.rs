@@ -93,7 +93,7 @@ impl Component {
     }
 }
 
-const COMPONENT_HELP: &str = "use video, audio, audio:<lang>, audio#<n>, subtitle, subtitle:<lang>, teletext, scte35, data, codec:<name>, eit, eit_pf, eit_schedule, sdt, nit, tdt, tot or ca";
+const COMPONENT_HELP: &str = "use video, audio, subtitle, teletext, scte35 or data (optionally with :<codec>, :<lang> and #<n>, like audio:aac:nld), codec:<name>, eit, eit_pf, eit_schedule, sdt, nit, tdt, tot or ca";
 
 impl FromStr for Component {
     type Err = String;
@@ -166,9 +166,9 @@ impl JsonSchema for Component {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "A component by type: `video`, `audio`, `audio:<lang>`, `audio#<n>` (counted from 0), `subtitle`, `subtitle:<lang>`, `teletext`, `scte35`, `data` (other private streams), `codec:<name>`, or a table kind: `eit` (both kinds), `eit_pf`, `eit_schedule`, `sdt`, `nit`, `tdt`, `tot`, `ca` (CAT, ECM/EMM PIDs and CA descriptors; `cat` is another name).",
+            "description": "A component by type: an elementary stream selector (`video`, `audio`, `subtitle`, `teletext`, `scte35`, `data` (other private streams), optionally followed by `:<codec>`, `:<language>` and `#<position>` counted from 0, like `audio:nld`, `audio:aac:nld` or `audio#1`; or `codec:<name>`), or a table kind: `eit` (both kinds), `eit_pf`, `eit_schedule`, `sdt`, `nit`, `tdt`, `tot`, `ca` (CAT, ECM/EMM PIDs and CA descriptors; `cat` is another name).",
             "type": "string",
-            "pattern": "^(video|audio|subtitle|teletext|scte35|data|eit|eit_pf|eit_schedule|sdt|nit|tdt|tot|ca|cat|audio:[a-z]{3}|subtitle:[a-z]{3}|audio#[0-9]+|codec:(mpeg1video|mpeg2video|mpeg4video|h264|hevc|mp1|mp2|aac|aac_latm|ac3|eac3|dts|dvb_subtitle|teletext))$"
+            "pattern": "^(eit|eit_pf|eit_schedule|sdt|nit|tdt|tot|ca|cat|[Cc][Oo][Dd][Ee][Cc]:[A-Za-z0-9_.-]+|([Vv]ideo|[Aa]udio|[Ss]ubtitle|[Tt]eletext|[Dd]ata|[Ss][Cc][Tt][Ee]35)(:[A-Za-z0-9_.-]+){0,2}(#[0-9]+)?)$"
         })
     }
 }
@@ -276,7 +276,7 @@ mod tests {
             serde_json::json!("pmt"),
             serde_json::json!("pcr"),
             serde_json::json!("epg"),
-            serde_json::json!("audio:nl"),
+            serde_json::json!("audio:xx"),
             serde_json::json!(true),
         ] {
             assert!(

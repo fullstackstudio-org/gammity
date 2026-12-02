@@ -624,7 +624,7 @@ export type ClusterTransport = "http" | "srt";
 /** Terrestrial code rate. */
 export type CodeRate = "1/2" | "2/3" | "3/4" | "5/6" | "7/8";
 
-/** A component by type: `video`, `audio`, `audio:<lang>`, `audio#<n>` (counted from 0), `subtitle`, `subtitle:<lang>`, `teletext`, `scte35`, `data` (other private streams), `codec:<name>`, or a table kind: `eit` (both kinds), `eit_pf`, `eit_schedule`, `sdt`, `nit`, `tdt`, `tot`, `ca` (CAT, ECM/EMM PIDs and CA descriptors; `cat` is another name). */
+/** A component by type: an elementary stream selector (`video`, `audio`, `subtitle`, `teletext`, `scte35`, `data` (other private streams), optionally followed by `:<codec>`, `:<language>` and `#<position>` counted from 0, like `audio:nld`, `audio:aac:nld` or `audio#1`; or `codec:<name>`), or a table kind: `eit` (both kinds), `eit_pf`, `eit_schedule`, `sdt`, `nit`, `tdt`, `tot`, `ca` (CAT, ECM/EMM PIDs and CA descriptors; `cat` is another name). */
 export type Component = string;
 
 /** Which components pass: `{ "drop": [...] }` removes the listed components, `{ "keep": [...] }`
@@ -3297,7 +3297,7 @@ export interface PidMapEntry {
 /** How output PIDs are assigned. */
 export type PidMode = "auto" | "preserve";
 
-/** A PID number (0..=8190) or a selector: `pmt`, `pcr`, `video`, `audio`, `audio:<lang>`, `audio#<n>` (counted from 0), `subtitle`, `subtitle:<lang>`, `teletext`, `scte35`, `data` (other private streams), `codec:<name>` (mpeg1video, mpeg2video, mpeg4video, h264, hevc, mp1, mp2, aac, aac_latm, ac3, eac3, dts, dvb_subtitle, teletext). Languages are ISO 639-2 codes in lowercase. */
+/** A PID number (0..=8190) or a selector: `pmt`, `pcr`, `codec:<codec>`, or a kind (`video`, `audio`, `subtitle`, `teletext`, `data`, `scte35`) optionally followed by `:<codec>`, `:<language>` and `#<position>`, for example `audio:aac:nld`, `audio:mp2`, `video#0` or `audio:nld#1`. Codecs: mpeg1video, mpeg2video, mpeg4video, h264 (alias avc, mp4), hevc (alias h265), mp1, mp2 (alias mp2a), aac (alias mp4a), aac_latm, ac3, eac3, dts, dvb_subtitle, teletext. Languages are ISO 639-2 codes (nld, eng, deu); ISO 639-1 codes (nl, en, de) are normalised to them. The position counts the streams that match the rest, from 0. In drop_pids and keep_pids a selector matches every stream that satisfies all its parts; in pid_map the first one (PMT order) is mapped. */
 export type PidSelector = number | string;
 
 /** Pilot symbols. */
@@ -3707,6 +3707,15 @@ export interface Scte35 {
 /** A secret value. Either a literal or a reference `${env:NAME}` to an environment variable that is resolved when the value is used. */
 export type Secret = string;
 
+/** `settings.service`: the service description every stream inherits. */
+export interface ServiceDefaults {
+  /** Service provider name written to the SDT of every stream that does not set
+   * `processing.service.provider`. Default: none (the provider of the input passes
+   * through). Also the default provider of multiplex services, after the multiplex's own
+   * `provider`. */
+  provider?: string | null;
+}
+
 /** How the EIT of a service is produced. */
 export type ServiceEit = "auto" | "pass" | "off";
 
@@ -3715,8 +3724,8 @@ export interface ServiceInfo {
   /** The channel name receivers show in their channel list. Empty: the name from the input
    * is kept. */
   name?: string | null;
-  /** The provider name receivers show next to the channel. Empty: the provider from the
-   * input is kept. */
+  /** The provider name receivers show next to the channel. Empty: `settings.service.provider`,
+   * and without that the provider from the input is kept. */
   provider?: string | null;
   /** The DVB service type: 1 for TV, 2 for radio, 25 for HD TV. Empty: the type from the
    * input is kept. */
@@ -3800,6 +3809,10 @@ export interface Settings {
    * loudness); `streams[].quality` overrides them per stream. Needs ffmpeg. Applies live:
    * only the monitors restart, never the streams. See `docs/quality.md`. */
   quality?: QualityDefaults;
+  /** Defaults for the SDT service description of every stream (a stream's own
+   * `processing.service` wins). Applies live: the SDT of the running streams gets a new
+   * version, nothing restarts. */
+  service?: ServiceDefaults;
   /** Per-session viewing statistics: one record per finished client session, kept as JSON
    * Lines files under `data_dir/sessions/`. Applies live. */
   sessions?: SessionStats;

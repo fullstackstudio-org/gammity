@@ -50,6 +50,10 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     ("StreamQuality.video", "follows `settings.quality.video`"),
     (
+        "ServiceInfo.provider",
+        "follows `settings.service.provider`, else the input's provider",
+    ),
+    (
         "User.must_change_password",
         "the text names the `admin` account, not a default value",
     ),

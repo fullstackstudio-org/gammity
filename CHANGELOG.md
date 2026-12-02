@@ -16,6 +16,20 @@ All notable changes to gammity are documented in this file. The format is based 
   Transcoding inside a stream is not affected. A second switch, `ui.features.multiplexes` (default on, stored only when
   off), hides the Multiplexes tab the same way: it stays visible while the config has a multiplex. Both are
   dashboard-only settings; changing them restarts nothing.
+- Compound PID selectors, with their own docs page [docs/pid-selectors.md](docs/pid-selectors.md): a kind (`video`,
+  `audio`, `subtitle`, `teletext`, `data`, `scte35`) followed by an optional codec, language and position, like
+  `audio:aac:nld`, `audio:mp2:deu`, `video:h264:eng`, `video#0` or `audio:nld#1`. In `drop_pids` and `keep_pids` a
+  selector matches every stream that has all its parts; in `pid_map[].from` it maps the first match (PMT order), is
+  inactive with a warning while nothing matches, and follows the track to another PID on every new PMT. ISO 639-1
+  languages (`nl`, `en`, `de`) are stored as ISO 639-2 (`nld`, `eng`, `deu`), codec aliases (`mp2a`, `mp4`/`avc`,
+  `h265`, `mp4a`, ...) as the canonical name, and bibliographic language codes match their terminology form (`dut` is
+  `nld`, `ger` is `deu`), also in `processing.languages` and the component filters. Earlier selector forms keep their
+  meaning and spelling; only `audio:<codec>` (formerly read as a language code) now selects the codec.
+- `GET /api/v1/streams/{id}/pids/select[?select=...]`: the elementary streams of the input program in selector terms
+  (PID, kind, codec, language, position, bitrate and the shortest selector per stream) and what a selector matches
+  and resolves to, for the PID map builder.
+- `settings.service.provider`: one SDT provider name for every stream without a `processing.service.provider` of its
+  own; applied live (new SDT version, no restart).
 - TLS certificates for the HTTP listeners, with their own docs page [docs/tls.md](docs/tls.md):
   - Upload in the dashboard (Settings, TLS) and through `POST /api/v1/tls/inspect` and `/tls/upload`: any number of
     files at once, each file and PEM block recognised (leaf, intermediates, full chain, root, PKCS#1, PKCS#8 and SEC1

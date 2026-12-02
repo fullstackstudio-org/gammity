@@ -20,8 +20,9 @@
 //! Global sections: `users`, `api_tokens`, `auth`, `logging`, `epg` and `monitoring` are applied
 //! `http` rebinds listeners; `settings.flush_ms` restarts every running stream (it is a
 //! datapath tunable); `settings.failover` is applied live (the failover controllers of the
-//! running streams get the new values); `settings.threads` and the bus sizes need a process
-//! restart.
+//! running streams get the new values); `settings.service` is applied live (the streams that
+//! inherit its provider are [`StreamChange::UpdateMeta`]); `settings.threads` and the bus sizes
+//! need a process restart.
 //!
 //! A changed `dvr` section of a stream restarts only its recorder (an output with the reserved id
 //! `dvr`, [`StreamChange::ReconcileOutputs`]); `settings.dvr` needs a process restart.
@@ -402,6 +403,13 @@ pub fn diff(old: &Config, new: &Config) -> ConfigDiff {
                 {
                     // Its encrypting outputs take the new keys when they restart.
                     StreamChange::ReconcileOutputs
+                } else if change == StreamChange::Unchanged
+                    && o.processing.service.provider_or(&old.settings.service)
+                        != n.processing.service.provider_or(&new.settings.service)
+                {
+                    // A new `settings.service.provider` reaches the SDT of the streams that
+                    // inherit it live, like a provider of their own.
+                    StreamChange::UpdateMeta
                 } else {
                     change
                 }
@@ -1017,6 +1025,8 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
         "known_clients",
         &mut live,
     );
+    // The streams that inherit it update their SDT live (see `diff`).
+    field(old.service != new.service, "service", &mut live);
     for (action, fields) in [
         (SectionAction::ProcessRestartRequired, process),
         (SectionAction::RestartStreams, streams),
@@ -1069,6 +1079,38 @@ mod tests {
             .iter()
             .map(|s| (s.id.as_str(), s.change))
             .collect()
+    }
+
+    #[test]
+    fn global_service_provider_updates_the_streams_that_inherit_it() {
+        let streams = format!(
+            "{}, {}",
+            stream("a", ""),
+            stream(
+                "b",
+                r#", "processing": { "service": { "provider": "Own" } }"#
+            )
+        );
+        let with = |provider: &str| {
+            config(
+                &streams,
+                &format!(r#""settings": {{ "service": {{ "provider": "{provider}" }} }},"#),
+            )
+        };
+        let d = diff(&with("One"), &with("Two"));
+        assert_eq!(
+            changes(&d),
+            vec![
+                ("a", StreamChange::UpdateMeta),
+                ("b", StreamChange::Unchanged)
+            ]
+        );
+        assert_eq!(d.sections.len(), 1);
+        assert_eq!(d.sections[0].action, SectionAction::Live);
+        assert_eq!(d.sections[0].fields, vec!["settings.service"]);
+        // Setting it for the first time is a change for the inheriting stream as well.
+        let d = diff(&config(&streams, ""), &with("One"));
+        assert_eq!(d.stream("a"), Some(StreamChange::UpdateMeta));
     }
 
     #[test]

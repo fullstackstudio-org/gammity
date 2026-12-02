@@ -81,7 +81,11 @@ impl EngineSources {
                             .clone()
                             .or_else(|| s.name.clone())
                             .or_else(|| crate::wiring::inline_part_name(config, s)),
-                        provider: s.processing.service.provider.clone(),
+                        provider: s
+                            .processing
+                            .service
+                            .provider_or(&config.settings.service)
+                            .map(str::to_owned),
                     },
                 )
             })

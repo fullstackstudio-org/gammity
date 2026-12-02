@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use gammity_config::model::{
     Component, ComponentFilter, Config, EpgCharset, LinkShare, LinkTransport, Output, PidSelector,
-    PreviewMode, PreviewSource, PsiMode, Stream, StreamEpg, TableKind, TdtMode,
+    PreviewMode, PreviewSource, PsiMode, SelectKind, Stream, StreamEpg, TableKind, TdtMode,
 };
 
 use super::grants::{self, ShareSet};
@@ -555,16 +555,10 @@ pub fn apply_filter(d: &mut LinkDescriptor, filters: &[&ComponentFilter]) {
         .map(|t| t.as_str().to_owned())
         .collect();
     if let Some(service) = &mut d.service {
-        let audio_index = |tracks: &[LinkTrack], i: usize| {
-            tracks
-                .get(..i)
-                .map_or(0, |b| b.iter().filter(|t| t.kind == "audio").count())
-        };
         let all = service.tracks.clone();
         let mut kept = Vec::new();
         for (i, t) in all.iter().enumerate() {
-            let n = audio_index(&all, i);
-            if filters.iter().all(|f| track_passes(f, t, n)) {
+            if filters.iter().all(|f| track_passes(f, &all, i)) {
                 kept.push(t.clone());
             }
         }
@@ -595,33 +589,57 @@ pub fn apply_filter(d: &mut LinkDescriptor, filters: &[&ComponentFilter]) {
     });
 }
 
-/// Whether a descriptor track passes `f` (`audio_n`: how many audio tracks come before it).
-fn track_passes(f: &ComponentFilter, t: &LinkTrack, audio_n: usize) -> bool {
-    let named = |list: &[Component]| list.iter().any(|c| track_matches(c, t, audio_n));
+/// Whether track `i` of `all` passes `f`.
+fn track_passes(f: &ComponentFilter, all: &[LinkTrack], i: usize) -> bool {
+    let named = |list: &[Component]| list.iter().any(|c| track_matches(c, all, i));
     !named(&f.drop) && (f.keep.is_empty() || named(&f.keep))
 }
 
-fn track_matches(c: &Component, t: &LinkTrack, audio_n: usize) -> bool {
+/// Whether track `i` of `all` is one a component selects.
+fn track_matches(c: &Component, all: &[LinkTrack], i: usize) -> bool {
     let Component::Es(sel) = c else {
         return false;
     };
-    let lang = t.language.as_deref();
-    match sel {
-        PidSelector::Video => t.kind == "video",
-        PidSelector::Audio => t.kind == "audio",
-        PidSelector::AudioLang(l) => t.kind == "audio" && lang == Some(l.as_str()),
-        PidSelector::AudioIndex(n) => {
-            t.kind == "audio" && usize::try_from(*n).is_ok_and(|n| n == audio_n)
+    let Some(t) = all.get(i) else {
+        return false;
+    };
+    if let PidSelector::Codec(name) = sel {
+        return codec_id(name) == t.codec;
+    }
+    // The descriptor lists video, audio, subtitle and teletext tracks only (see
+    // `facts::service_of`): SCTE-35 and other data streams are never tracks, so those
+    // selectors have nothing to narrow. A PID number, `pmt` and `pcr` name no track.
+    let Some(s) = sel.as_select() else {
+        return false;
+    };
+    let kind = match s.kind {
+        SelectKind::Video => "video",
+        SelectKind::Audio => "audio",
+        SelectKind::Subtitle => "subtitle",
+        SelectKind::Teletext => "teletext",
+        SelectKind::Data | SelectKind::Scte35 => return false,
+    };
+    let parts = |t: &LinkTrack| {
+        t.kind == kind
+            && s.codec.as_deref().is_none_or(|c| codec_id(c) == t.codec)
+            && s.lang.as_deref().is_none_or(|l| {
+                let want: Option<[u8; 3]> = l.as_bytes().try_into().ok();
+                let have: Option<[u8; 3]> =
+                    t.language.as_deref().and_then(|x| x.as_bytes().try_into().ok());
+                matches!((want, have), (Some(w), Some(h)) if gammity_core::stream::stages::lang_eq(w, h))
+            })
+    };
+    if !parts(t) {
+        return false;
+    }
+    match s.index {
+        // The position counts the tracks before this one that match the other parts.
+        Some(n) => {
+            all.get(..i)
+                .map_or(0, |before| before.iter().filter(|b| parts(b)).count())
+                == usize::try_from(n).unwrap_or(usize::MAX)
         }
-        PidSelector::Subtitle => t.kind == "subtitle",
-        PidSelector::SubtitleLang(l) => t.kind == "subtitle" && lang == Some(l.as_str()),
-        PidSelector::Teletext => t.kind == "teletext",
-        PidSelector::Codec(name) => codec_id(name) == t.codec,
-        // The descriptor lists video, audio, subtitle and teletext tracks only (see
-        // `facts::service_of`): SCTE-35 and other data streams are never tracks, so these
-        // selectors have nothing to narrow.
-        PidSelector::Scte35 | PidSelector::Data => false,
-        PidSelector::Pid(_) | PidSelector::Pmt | PidSelector::Pcr => false,
+        None => true,
     }
 }
 
@@ -769,6 +787,39 @@ mod tests {
         let mut k = build(&facts(), 418, 77, ShareSet::all(), "inst");
         apply_filter(&mut k, &[&keep]);
         assert_eq!(k.service.as_ref().unwrap().tracks.len(), 1);
+    }
+
+    #[test]
+    fn compound_selectors_narrow_tracks_by_every_part() {
+        let track = |kind: &str, codec: &str, lang: Option<&str>| LinkTrack {
+            kind: kind.to_owned(),
+            codec: codec.to_owned(),
+            width: None,
+            height: None,
+            fps: None,
+            language: lang.map(str::to_owned),
+        };
+        let all = vec![
+            track("video", "h264", None),
+            track("audio", "aac", Some("dut")),
+            track("audio", "mp2", Some("nld")),
+            track("audio", "aac", Some("eng")),
+        ];
+        let picks = |sel: &str| -> Vec<usize> {
+            let c: Component = sel.parse().unwrap();
+            (0..all.len())
+                .filter(|&i| track_matches(&c, &all, i))
+                .collect()
+        };
+        assert_eq!(picks("audio:aac"), vec![1, 3]);
+        // `dut` on the track equals `nld` in the selector.
+        assert_eq!(picks("audio:aac:nld"), vec![1]);
+        assert_eq!(picks("audio:nld"), vec![1, 2]);
+        assert_eq!(picks("audio:nld#1"), vec![2]);
+        assert_eq!(picks("audio:aac#1"), vec![3]);
+        assert_eq!(picks("audio#2"), vec![3]);
+        assert_eq!(picks("video#0"), vec![0]);
+        assert_eq!(picks("video:hevc"), Vec::<usize>::new());
     }
 
     /// The transports a stream offers, for a config with `link` and a `link` output with

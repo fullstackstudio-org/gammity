@@ -787,6 +787,69 @@ pub struct PidsResponse {
     pub analyzer: AnalyzerInfo,
 }
 
+/// `GET /streams/{id}/pids/select`: the elementary streams of the program an input delivers,
+/// in the vocabulary of PID selectors, and which of them a selector picks. Selectors in
+/// `processing.drop_pids`, `keep_pids` and `pid_map[].from` resolve against exactly this
+/// program.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PidSelectResponse {
+    /// Stream id.
+    pub stream: String,
+    /// The input whose program is shown (the one on air unless `?input=` names one); absent
+    /// while no input runs.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub input: Option<String>,
+    /// Program number; absent until a PMT was received.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub program: Option<u16>,
+    /// PMT PID of the program (what `pmt` selects).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub pmt_pid: Option<u16>,
+    /// PCR PID of the program (what `pcr` selects).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub pcr_pid: Option<u16>,
+    /// The elementary streams in PMT order.
+    pub streams: Vec<SelectablePid>,
+    /// `?select=` in its canonical spelling (`audio:aac:nl` becomes `audio:aac:nld`).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub select: Option<String>,
+    /// The PIDs the selector matches, in PMT order: what `drop_pids` drops and `keep_pids`
+    /// keeps. Empty without `?select=`.
+    pub matched: Vec<u16>,
+    /// The PID a `pid_map` entry with this selector as `from` maps: the first match. Absent
+    /// when nothing matches (the entry is then inactive).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub resolved: Option<u16>,
+}
+
+/// One elementary stream of [`PidSelectResponse`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SelectablePid {
+    /// The input PID.
+    pub pid: u16,
+    /// Selector kind: `video`, `audio`, `subtitle`, `teletext`, `data` or `scte35`.
+    pub kind: String,
+    /// Selector codec name (`h264`, `aac`, `mp2`, ...); absent for a codec selectors cannot
+    /// name.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub codec: Option<String>,
+    /// The PMT `stream_type`.
+    pub stream_type: u8,
+    /// ISO 639 language from the PMT, as the PMT carries it (lowercase).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub language: Option<String>,
+    /// Position among the streams of the same kind, counted from 0 (`audio#1` is the second
+    /// audio stream).
+    pub position: u32,
+    /// Bitrate over the last second, bits per second.
+    pub bitrate_bps: u64,
+    /// The shortest compound selector that picks exactly this stream (kind, then codec, then
+    /// language, then position as needed), for example `audio:eac3` or `audio:mp2:nld#1`.
+    pub selector: String,
+    /// Whether `?select=` matches this stream.
+    pub matched: bool,
+}
+
 /// `stream.detail`: the numbers of one stream, once per second to clients subscribed to
 /// `stream:<id>`. The analyzers carry no PSI model here; that comes with `stream.psi`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -3748,6 +3811,7 @@ struct ApiTypes {
     stream_status: StreamStatus,
     psi: PsiResponse,
     pids: PidsResponse,
+    pid_select: PidSelectResponse,
     stream_media: StreamMedia,
     stream_quality: StreamQualityReport,
     session: SessionInfo,
