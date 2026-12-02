@@ -19,10 +19,13 @@ ways share.
 > ([Adaptive bitrate](#adaptive-bitrate-task-139), task 13.9).
 > The software encoders run end to end on real media for a stream that is transcoded itself (see
 > [testing.md](testing.md#transcoding-a-stream-itself-testsinline_transcode_e2ers)).
-> **Every hardware family is untested on real hardware**: the command lines are checked against the option tables
-> of the ffmpeg 8.0 filters and encoders and against fake probe scripts, and the VAAPI failure path ran on a render
-> node without a working driver, but no GPU has encoded a frame for gammity yet. A family loses this label when a
-> confirmed run is recorded in [testing.md](testing.md#hardware-transcoding-on-real-gpus).
+> **NVENC/CUDA ran on real hardware** (two GeForce GTX 1080 Ti): H.264 ladders with CUDA decode, `bwdif_cuda` and
+> `scale_cuda`, the session limit with `on_full`, and a stream transcoded itself at speed 1.0 for 30 min (see
+> [testing.md](testing.md#transcoding-a-stream-itself-testsinline_transcode_e2ers)). HEVC on NVENC, CUDA decode of
+> other source codecs and **every other hardware family are untested on real hardware**: the command lines are
+> checked against the option tables of the ffmpeg 8.0 filters and encoders and against fake probe scripts, and the
+> VAAPI failure path ran on a render node without a working driver. A family loses this label when a confirmed run
+> is recorded in [testing.md](testing.md#hardware-transcoding-on-real-gpus).
 
 Without ffmpeg (or without a hardware device) nothing else stops: the transcoder is `unavailable` and every
 other stream keeps running. ffmpeg installed later is found within a minute, or at once by
