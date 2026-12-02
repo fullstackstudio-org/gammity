@@ -13,6 +13,7 @@
   import { toasts } from '../lib/toast.svelte';
   import { shortRevision } from '../lib/format';
   import { pinDefaults } from '../lib/defaults';
+  import { knownClientIssues } from '../lib/clients';
   import { emptySecretRows, loadSchema, prune, validate, type Issue, type Node, type SchemaModel } from '../lib/schema';
   import { keysFor, managedKeys, type Group, type Section } from '../lib/settings';
   import { settingsGuard } from '../lib/settingsguard.svelte';
@@ -102,9 +103,15 @@
       out.push(...validate(m, node, mine[key], [key]));
       out.push(...emptySecretRows(m, node, draft[key], [key]));
     }
+    out.push(...clientListIssues);
     return out;
   });
-  const shown = $derived<Issue[]>(attempted ? [...clientIssues, ...serverIssues] : serverIssues);
+  // The known clients are checked while typing (an address that is not one, a name used twice),
+  // not only after a first attempt to save.
+  const clientListIssues = $derived<Issue[]>(
+    keys.includes('settings') ? knownClientIssues((mine.settings as Obj | undefined)?.known_clients) : [],
+  );
+  const shown = $derived<Issue[]>(attempted ? [...clientIssues, ...serverIssues] : [...clientListIssues, ...serverIssues]);
 
   $effect(() => {
     if (ctx) {

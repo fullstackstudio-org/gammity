@@ -91,8 +91,9 @@ pub use runtime::{
     InputRuntime, OutputProblem, RuntimeRegistry, SelectInputError, StreamRuntime, StreamStatus,
 };
 pub use session::{
-    NewSession, Session, SessionEnd, SessionError, SessionGuard, SessionId, SessionObserver,
-    SessionProtocol, SessionRegistry, SessionSnapshot,
+    KnownClients, MAX_CLAIMED_CLIENT, NewSession, Session, SessionEnd, SessionError, SessionGuard,
+    SessionId, SessionObserver, SessionProtocol, SessionRegistry, SessionSnapshot, claimed_client,
+    client_application,
 };
 pub use source::{
     AirState, Demand, ProviderChoice, ProviderResolver, ProviderState, PullHint, Source, SourceCtx,

@@ -7,6 +7,20 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Added
+
+- Known clients: `settings.known_clients` names the machines that pull streams by IP address or CIDR (IPv4 and
+  IPv6, first match wins), so sessions show "transcoder80" or "DVR server" without any change on the consumer. The name
+  is the `client` of every session (`GET /sessions` with a `?client=` filter, WebSocket snapshots and updates, stream
+  status, session records, the CSV as the last columns, `session_start` and `session_end` webhooks) and
+  `group_by=client` with `streams` and `avg_bitrate_bps` per group in the session statistics. Changing the list relabels
+  open sessions and restarts nothing. The dashboard has a Known clients section under Settings, Access, and a Client
+  column and filter in Sessions. See [docs/known-clients.md](docs/known-clients.md).
+- A name a client gives itself, for callers that all arrive from one NAT address: the `u` field of an SRT stream id
+  (`#!::u=transcoder99`) or a `client` query parameter becomes `client_claimed`, shown as "(claimed)" after the known
+  client and the user. The `a` field of an SRT stream id is shown as `client_app` (Flussonic sends `v26.11-0-release`).
+  Both are informational: they never admit or refuse a client.
+
 ## [0.7.0] - 2026-12-02
 
 ### Added

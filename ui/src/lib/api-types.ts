@@ -4931,6 +4931,18 @@ export interface SessionInfo {
   bitrate_bps: number;
   /** Bytes delivered. */
   bytes_sent: number;
+  /** Name of the known client the address belongs to (`settings.known_clients`), for
+   * example `transcoder80`. Absent for an address that is not listed. Follows the config
+   * live: changing the list relabels sessions that are already open. */
+  client?: string | null;
+  /** The application the caller names, as sent: the `a` field of an SRT stream id (Flussonic
+   * sends `v26.11-0-release`). Informational only. */
+  client_app?: string | null;
+  /** The name the client gives itself, when it does: the `u` field of an SRT stream id
+   * (`#!::u=transcoder99`) or a `client` query parameter. Never checked: anybody can claim
+   * any name, it plays no part in access, and the dashboard shows it as "claimed". The
+   * admitted user is left out when it is the same name. */
+  client_claimed?: string | null;
   /** Chunks dropped. */
   dropped_chunks: number;
   /** Session id. */
@@ -4976,6 +4988,14 @@ export interface SessionParam {
 export interface SessionRecord {
   /** Bytes delivered to the client. */
   bytes: number;
+  /** Name of the known client the address belonged to when the session ended
+   * (`settings.known_clients`). Absent for an address that is not listed. */
+  client?: string | null;
+  /** The application the caller named (SRT stream id `a`); informational only. */
+  client_app?: string | null;
+  /** The name the client gave itself (SRT stream id `u`, `client` query parameter); never
+   * checked, see `SessionInfo`. */
+  client_claimed?: string | null;
   /** Seconds between start and end. */
   duration_s: number;
   /** Why the session ended: `client_closed`, `stream_stopped`, `access_revoked`, `timeout`,
@@ -5737,10 +5757,15 @@ export interface SubtitleTrackRow {
 
 /** One row of `GET /stats/summary`: the numbers of one group. */
 export interface SummaryRow {
+  /** Average delivery rate over the watch time, in bits per second (0 without watch time). */
+  avg_bitrate_bps: number;
   /** Average watch time of a session, in seconds. */
   avg_watch_seconds: number;
   /** Bytes delivered. */
   bytes: number;
+  /** Known client name (empty for sessions from an address that is not listed); present when
+   * grouped by `client`. */
+  client?: string | null;
   /** UTC day (`YYYY-MM-DD`) the sessions ended on; present when grouped by `day`. */
   day?: string | null;
   /** The most sessions that were open at the same moment, from the records. */
@@ -5751,6 +5776,8 @@ export interface SummaryRow {
   sessions: number;
   /** Stream id; present when grouped by `stream`. */
   stream?: string | null;
+  /** Distinct streams the sessions of the group watched. */
+  streams: number;
   /** Distinct users (sessions without a user are not counted). */
   unique_users: number;
   /** User or token name (empty for sessions without one); present when grouped by `user`. */
@@ -5761,6 +5788,8 @@ export interface SummaryRow {
 
 /** The numbers over every selected session, without grouping. */
 export interface SummaryTotals {
+  /** Average delivery rate over the watch time, in bits per second (0 without watch time). */
+  avg_bitrate_bps: number;
   /** Average watch time of a session, in seconds. */
   avg_watch_seconds: number;
   /** Bytes delivered. */
@@ -5769,6 +5798,8 @@ export interface SummaryTotals {
   peak_concurrent: number;
   /** Sessions. */
   sessions: number;
+  /** Distinct streams watched. */
+  streams: number;
   /** Distinct users. */
   unique_users: number;
   /** Total watch time in seconds. */

@@ -6633,6 +6633,35 @@
       ],
       "type": "string"
     },
+    "KnownClient": {
+      "additionalProperties": false,
+      "description": "A machine (or group of machines) that pulls streams from this server, named by its IP\naddresses. Sessions whose client address falls inside one of the `match` entries show the\nname next to (and in the lists, instead of) the bare address, so \"who fetches what\" is\nreadable without any change on the consumer side. The client address is the one every\nsession already carries: the TCP peer, or the `X-Forwarded-For` address when the peer is in\n`http.trusted_proxies`.\n\nEntries are tried in the order of the list and the first one that matches names the client,\nso a narrow entry can sit above a wider network. Changing the list relabels open sessions\nat once and restarts nothing. See `docs/known-clients.md`.",
+      "properties": {
+        "description": {
+          "description": "Free text for the operators, shown in the settings only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "match": {
+          "description": "IPv4 or IPv6 addresses and networks in CIDR notation (`172.30.8.20`,\n`192.168.30.0/28`, `2001:db8::/48`) that belong to this client. A bare address means a\nsingle host. An IPv4-mapped IPv6 client address (`::ffff:192.0.2.7`) is matched as\nthe IPv4 address it carries.",
+          "items": {
+            "$ref": "#/$defs/Cidr"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "Display name, unique within `settings.known_clients` (for example `transcoder80` or\n`DVR server`). At most 64 characters of single-line text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "match"
+      ],
+      "type": "object"
+    },
     "Languages": {
       "additionalProperties": false,
       "description": "Which languages to keep, most preferred first.",
@@ -11533,6 +11562,13 @@
           "maximum": 100,
           "minimum": 0,
           "type": "integer"
+        },
+        "known_clients": {
+          "description": "Names for the machines that pull streams, by IP address or network: sessions from a\nlisted address show the name (API field `client`, the dashboard, the session records\nand statistics) without any change on the consumer side. The first matching entry\nwins. Changes relabel open sessions at once and restart nothing. Default: none. See\n`docs/known-clients.md`.",
+          "items": {
+            "$ref": "#/$defs/KnownClient"
+          },
+          "type": "array"
         },
         "manual_ad_breaks": {
           "default": false,

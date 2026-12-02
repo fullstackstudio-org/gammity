@@ -7,7 +7,7 @@
 use crate::dto::SessionRecord;
 
 /// The columns, in order.
-pub const COLUMNS: [&str; 14] = [
+pub const COLUMNS: [&str; 17] = [
     "id",
     "stream",
     "stream_name",
@@ -22,6 +22,9 @@ pub const COLUMNS: [&str; 14] = [
     "bytes",
     "end_reason",
     "rendition",
+    "client",
+    "client_claimed",
+    "client_app",
 ];
 
 /// Whether a spreadsheet would read the text as a formula.
@@ -71,7 +74,7 @@ pub fn row(r: &SessionRecord) -> String {
     let mut out = String::with_capacity(256);
     let duration = r.duration_s.to_string();
     let bytes = r.bytes.to_string();
-    let fields: [&str; 14] = [
+    let fields: [&str; 17] = [
         &r.id,
         &r.stream,
         r.stream_name.as_deref().unwrap_or(""),
@@ -86,6 +89,9 @@ pub fn row(r: &SessionRecord) -> String {
         &bytes,
         &r.end_reason,
         r.rendition.as_deref().unwrap_or(""),
+        r.client.as_deref().unwrap_or(""),
+        r.client_claimed.as_deref().unwrap_or(""),
+        r.client_app.as_deref().unwrap_or(""),
     ];
     for (i, f) in fields.iter().enumerate() {
         if i > 0 {
@@ -150,12 +156,18 @@ mod tests {
         assert!(line.contains("\"'=evil\""));
         assert!(line.contains("\"Player, \"\"v2\"\"\""));
         assert!(line.contains("\"News, live\""));
-        assert!(line.ends_with(",90,1000,client_closed,\r\n"));
         assert_eq!(header().matches(',').count(), COLUMNS.len() - 1);
         assert!(header().starts_with("id,stream,stream_name"));
-        assert!(header().ends_with(",end_reason,rendition\r\n"));
-        // The rendition of a session on a part of an inline stream is the last column.
+        // Columns are only ever appended, so readers that go by position keep working.
+        assert!(header().ends_with(",end_reason,rendition,client,client_claimed,client_app\r\n"));
+        assert!(line.ends_with(",90,1000,client_closed,,,,\r\n"));
+        // The rendition of a session on a part of an inline stream comes before the client.
         r.rendition = Some("sd".into());
-        assert!(row(&r).ends_with(",90,1000,client_closed,sd\r\n"));
+        r.client = Some("DVR server, main".into());
+        r.client_claimed = Some("transcoder99".into());
+        r.client_app = Some("v26.11-0-release".into());
+        assert!(row(&r).ends_with(
+            ",90,1000,client_closed,sd,\"DVR server, main\",transcoder99,v26.11-0-release\r\n"
+        ));
     }
 }

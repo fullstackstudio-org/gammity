@@ -1010,6 +1010,12 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
         "clearkey_licence",
         &mut live,
     );
+    // Metadata only: the sessions are relabelled, nothing restarts.
+    field(
+        old.known_clients != new.known_clients,
+        "known_clients",
+        &mut live,
+    );
     for (action, fields) in [
         (SectionAction::ProcessRestartRequired, process),
         (SectionAction::RestartStreams, streams),

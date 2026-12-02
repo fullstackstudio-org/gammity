@@ -375,10 +375,11 @@ fn sessions_on_a_rendition_are_the_streams_with_the_rendition() {
     assert_eq!(rows[0]["sessions"], 2);
     let csv = dechunk(&n.get("/api/v1/stats/export.csv").unwrap().body);
     let header = csv.lines().next().unwrap();
-    assert!(header.ends_with(",end_reason,rendition"), "{header}");
+    // New columns are only ever appended after `rendition` (known clients came later).
+    assert!(header.contains(",end_reason,rendition,"), "{header}");
     assert!(!csv.contains('~'), "{csv}");
     assert_eq!(
-        csv.lines().filter(|l| l.ends_with(",sd")).count(),
+        csv.lines().filter(|l| l.contains(",sd,")).count(),
         1,
         "{csv}"
     );

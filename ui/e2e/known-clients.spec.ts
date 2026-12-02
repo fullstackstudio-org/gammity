@@ -1,0 +1,138 @@
+// Known clients: naming the machines that pull streams. The Settings section (a calm form with the
+// addresses checked while typing) and the Client column of the sessions list, against a real
+// `gammity run`. A viewer on loopback stands in for the machine.
+import { expect, test, type Page } from '@playwright/test';
+import { writeFileSync } from 'node:fs';
+import http from 'node:http';
+import { CONFIG, configInFile, login, reviewAndSave } from './helpers';
+import { pick } from './pick';
+
+const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
+
+/** A client that keeps pulling the `demo` stream until it is destroyed. */
+function viewer(query = ''): Promise<http.ClientRequest> {
+  return new Promise((resolve) => {
+    const request = http.get(`http://127.0.0.1:${port}/play/demo${query}`, (res) => {
+      res.on('data', () => undefined);
+      res.on('error', () => undefined);
+      resolve(request);
+    });
+    request.on('error', () => undefined);
+  });
+}
+
+const section = (page: Page) => page.getByRole('region', { name: 'Known clients', exact: true });
+
+/** Types an address into the Match field of a known client row and confirms it with Enter. */
+async function addAddress(page: Page, row: ReturnType<typeof section>, text: string) {
+  const field = row.getByLabel(/^Match/).first();
+  await field.fill(text);
+  await field.press('Enter');
+}
+
+test('known clients: the settings section checks while typing and saves the list', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/settings/access');
+  const known = section(page);
+  await expect(known).toBeVisible();
+
+  await known.getByRole('button', { name: 'Add known client' }).click();
+  const first = known.getByRole('region', { name: 'known client 1' });
+  await first.getByLabel(/^Name/).fill('transcoder80');
+  // A mistake is named at once, at the list of addresses it is in.
+  await addAddress(page, first, '172.30.8');
+  await expect(first.getByText('"172.30.8" is not an IP address or network.')).toBeVisible();
+  await page.screenshot({ path: 'e2e/.run/known-clients-invalid.png', fullPage: true });
+  await first.getByRole('button', { name: 'Remove 172.30.8' }).click();
+  await addAddress(page, first, '127.0.0.1');
+  await expect(first.getByText(/is not an IP address/)).toHaveCount(0);
+
+  // A second entry with the same name is refused at its name.
+  await known.getByRole('button', { name: 'Add known client' }).click();
+  const second = known.getByRole('region', { name: 'known client 2' });
+  await second.getByLabel(/^Name/).fill('transcoder80');
+  await addAddress(page, second, '192.168.30.0/28');
+  await expect(second.getByText('is already used by the client above')).toBeVisible();
+  await second.getByLabel(/^Name/).fill('DVR server');
+  await addAddress(page, second, '2001:db8::/48');
+  await expect(second.getByText(/already used/)).toHaveCount(0);
+  await page.screenshot({ path: 'e2e/.run/known-clients-settings.png', fullPage: true });
+
+  await reviewAndSave(page);
+  await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
+  await expect
+    .poll(() => configInFile().settings?.known_clients)
+    .toEqual([
+      { name: 'transcoder80', match: ['127.0.0.1'] },
+      { name: 'DVR server', match: ['192.168.30.0/28', '2001:db8::/48'] },
+    ]);
+});
+
+test('known clients: the sessions list names the machine, filters on it and follows a rename', async ({ page }) => {
+  const request = await viewer();
+  try {
+    await login(page, 'operator');
+    await page.goto('/#/sessions');
+    const rows = page.locator('tbody tr').filter({ hasText: 'Demo channel' });
+    await expect(page.getByRole('columnheader', { name: 'Client' })).toBeVisible();
+    await expect(rows).toHaveCount(1, { timeout: 20_000 });
+    // The Client column shows the known name; the address stays in its own column.
+    await expect(rows.locator('td.c-client')).toHaveText('transcoder80');
+    await expect(rows.locator('td.c-addr')).toContainText('127.0.0.1');
+    await page.screenshot({ path: 'e2e/.run/known-clients-sessions.png', fullPage: true });
+
+    // The filter lists the known clients that have sessions, and narrows by name.
+    await page.getByRole('button', { name: /^Filters/ }).click();
+    await pick(page, page.getByRole('combobox', { name: 'Client' }), 'transcoder80');
+    await expect(rows).toHaveCount(1);
+    await page.getByRole('combobox', { name: 'Client' }).click();
+    await page.getByRole('listbox').getByRole('option', { name: /All clients/ }).click();
+
+    // The search finds it by name too.
+    await page.getByRole('searchbox', { name: 'Search sessions' }).fill('transcoder80');
+    await expect(rows).toHaveCount(1);
+    await page.getByRole('searchbox', { name: 'Search sessions' }).fill('nobody');
+    await expect(rows).toHaveCount(0);
+    await page.getByRole('searchbox', { name: 'Search sessions' }).fill('');
+
+    // The stream's own Sessions tab has the column too.
+    await page.goto('/#/streams/demo/sessions');
+    await expect(page.locator('tbody tr td.c-client').first()).toHaveText('transcoder80', { timeout: 20_000 });
+
+    // A new name in the config file relabels the open session; nothing restarts.
+    const config = configInFile();
+    config.settings.known_clients[0].name = 'transcoder81';
+    writeFileSync(CONFIG, `${JSON.stringify(config, null, 2)}\n`);
+    await expect(page.locator('tbody tr td.c-client').first()).toHaveText('transcoder81', { timeout: 20_000 });
+    const sessions = await page.evaluate(async () => (await (await fetch('/api/v1/sessions?client=transcoder81')).json()).data);
+    expect(sessions).toHaveLength(1);
+    // The stream kept running: still the one viewer of the same session.
+    await expect(page.locator('tbody tr')).toHaveCount(1);
+  } finally {
+    request.destroy();
+  }
+});
+
+test('known clients: take the list away again', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/settings/access');
+  const known = section(page);
+  await known.getByRole('button', { name: 'Remove known client 2' }).click();
+  await known.getByRole('button', { name: 'Remove known client 1' }).click();
+  await reviewAndSave(page);
+  await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
+  await expect.poll(() => configInFile().settings?.known_clients).toBeUndefined();
+});
+
+test('known clients: a name the client claims shows as claimed, below known clients and users', async ({ page }) => {
+  const request = await viewer('?client=transcoder99');
+  try {
+    await login(page, 'operator');
+    await page.goto('/#/sessions');
+    const cell = page.locator('tbody tr').filter({ hasText: 'Demo channel' }).locator('td.c-client');
+    await expect(cell).toHaveText('transcoder99 (claimed)', { timeout: 20_000 });
+    await page.screenshot({ path: 'e2e/.run/known-clients-claimed.png', fullPage: true });
+  } finally {
+    request.destroy();
+  }
+});

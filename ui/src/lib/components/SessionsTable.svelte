@@ -11,6 +11,7 @@
   import SelectCheck from './SelectCheck.svelte';
   import { api, errorText } from '../api';
   import { auth } from '../auth.svelte';
+  import { clientCounts, clientLabel, isClient } from '../clients';
   import { bitrate, bytes, dateTime, duration, int } from '../format';
   import { live } from '../live.svelte';
   import { streamHref } from '../router.svelte';
@@ -25,6 +26,7 @@
   let streamFilter = $state('');
   let protocolFilter = $state('');
   let userFilter = $state<string | undefined>(undefined);
+  let clientFilter = $state<string | undefined>(undefined);
   let grouped = $state(false);
 
   const PROTOCOLS: Record<string, string> = { http_ts: 'HTTP-TS', hls: 'HLS', dash: 'DASH', srt: 'SRT', icecast: 'Radio' };
@@ -53,7 +55,10 @@
       s.ip ?? s.remote ?? '',
       s.user_agent ?? '',
       s.peer_info ?? '',
+      s.client_app ?? '',
       s.user ?? '',
+      s.client ?? '',
+      s.client_claimed ?? '',
     ]
       .join(' ')
       .toLowerCase()
@@ -67,6 +72,7 @@
         (!streamFilter || s.stream === streamFilter) &&
         (!protocolFilter || s.protocol === protocolFilter) &&
         (!userFilter || s.user === userFilter) &&
+        (!clientFilter || isClient(s, clientFilter)) &&
         matches(s, q),
     );
   });
@@ -88,14 +94,21 @@
 
   const totalBytes = $derived(visible.reduce((sum, s) => sum + s.bytes_sent, 0));
   const totalRate = $derived(visible.reduce((sum, s) => sum + s.bitrate_bps, 0));
-  const filtering = $derived(search.trim() !== '' || streamFilter !== '' || protocolFilter !== '' || !!userFilter);
-  const activeFilters = $derived((streamFilter !== '' ? 1 : 0) + (protocolFilter !== '' ? 1 : 0) + (userFilter ? 1 : 0));
-  const columns = $derived((streamId ? 8 : 9) + (auth.canOperate ? 1 : 0));
+  const filtering = $derived(search.trim() !== '' || streamFilter !== '' || protocolFilter !== '' || !!userFilter || !!clientFilter);
+  const activeFilters = $derived((streamFilter !== '' ? 1 : 0) + (protocolFilter !== '' ? 1 : 0) + (userFilter ? 1 : 0) + (clientFilter ? 1 : 0));
+  const columns = $derived((streamId ? 9 : 10) + (auth.canOperate ? 1 : 0));
 
   const streamChoices = $derived(streamCounts.map(([id, n]) => ({ value: id, detail: `${names[id] ?? id}, ${countOf(n, 'session')}` })));
   const userChoices = $derived(
     countBy(scoped.filter((s) => s.user), (s) => s.user ?? '').map(([user, n]) => ({ value: user, detail: countOf(n, 'session') })),
   );
+
+  /** The client names (known clients, and names clients claim) that have sessions in this scope, for the filter. */
+  const clientChoices = $derived(clientCounts(scoped).map(([name, n]) => ({ value: name, detail: countOf(n, 'session') })));
+  // A client that has no sessions any more cannot be filtered on: the filter lets go of it.
+  $effect(() => {
+    if (clientFilter && !clientChoices.some((c) => c.value === clientFilter)) clientFilter = undefined;
+  });
 
   // ---- bulk: disconnect what is ticked ------------------------------------------------------
   const sel = new Selection();
@@ -133,6 +146,7 @@
     streamFilter = '';
     protocolFilter = '';
     userFilter = undefined;
+    clientFilter = undefined;
   }
 
   async function close(s: SessionInfo) {
@@ -155,7 +169,7 @@
 <div class="sessions" class:stale={live.stale}>
   <Toolbar
     bind:query={search}
-    placeholder={streamId ? 'Search IP, player or user' : 'Search stream, IP, player or user'}
+    placeholder={streamId ? 'Search client, IP, player or user' : 'Search stream, client, IP, player or user'}
     searchLabel="Search sessions"
     {activeFilters}
   >
@@ -173,6 +187,12 @@
             placeholder="All streams"
             mono
           />
+        </div>
+      {/if}
+      {#if clientChoices.length > 0}
+        <div class="f">
+          <span class="t-label">Client</span>
+          <SearchableSelect id="sessions-client" label="Client" options={clientChoices} bind:value={clientFilter} clearable noneLabel="All clients" placeholder="All clients" />
         </div>
       {/if}
       <div class="f">
@@ -223,6 +243,7 @@
             {#if auth.canOperate}<th class="chk"><SelectCheck selection={sel} {order} label="Select all listed sessions" /></th>{/if}
             {#if !streamId}<th class="c-stream">Stream</th>{/if}
             <th class="c-proto">Protocol</th>
+            <th class="c-client">Client</th>
             <th class="c-addr">Address</th>
             <th class="c-user">User</th>
             <th class="c-ua">Player</th>
@@ -245,6 +266,7 @@
               </tr>
             {:else}
               {@const s = row.s}
+              {@const who = clientLabel(s)}
               <tr>
                 {#if auth.canOperate}
                   <td class="chk"><SelectCheck selection={sel} {order} id={String(s.id)} label="Select session {s.id}" /></td>
@@ -255,11 +277,14 @@
                   </td>
                 {/if}
                 <td class="c-proto"><span class="tag kind" title="Output {s.output}">{protocolName(s.protocol)}</span>{#if s.rendition}<span class="t-meta" title="This client watches the {s.rendition} rendition"> {s.rendition}</span>{/if}</td>
+                <td class="c-client" title={who.kind === 'client' ? `Known client ${who.text}` : who.kind === 'user' ? 'The user or token name' : who.kind === 'claimed' ? 'The name the client gives itself. It is not checked: anybody can claim any name.' : 'Not a known client'}>
+                  <span class="who {who.kind}">{who.text}</span>{#if who.kind === 'claimed'}{' '}<span class="t-meta">(claimed)</span>{/if}
+                </td>
                 <td class="c-addr mono" title={[queryText(s) ? `Request parameters: ${queryText(s)}` : '', hasToken(s) ? 'The request carried a token (its value is never shown)' : ''].filter(Boolean).join('. ')}>
                   {s.ip ?? s.remote ?? '-'}{#if hasToken(s)}<span class="t-meta"> token</span>{/if}
                 </td>
                 <td class="c-user">{s.user ?? ''}</td>
-                <td class="c-ua" title={s.user_agent ?? s.peer_info ?? ''}>{s.user_agent ?? s.peer_info ?? ''}</td>
+                <td class="c-ua" title={s.user_agent ?? s.peer_info ?? ''}>{s.user_agent ?? s.client_app ?? s.peer_info ?? ''}</td>
                 <td class="c-dur r num" title="Since {dateTime(s.started_at_ms)}">{duration(age(s))}</td>
                 <td class="c-rate r num">{s.bitrate_bps > 0 ? bitrate(s.bitrate_bps) : '-'}</td>
                 <td class="c-sent r num">{bytes(s.bytes_sent)}</td>
@@ -338,6 +363,23 @@
   .c-proto {
     width: 92px;
   }
+  .c-client {
+    width: 190px;
+  }
+  .who.client {
+    font-weight: 500;
+    color: var(--ink);
+  }
+  .who.user,
+  .who.claimed,
+  .who.ip,
+  .who.none {
+    color: var(--ink-2);
+  }
+  .who.ip {
+    font-family: var(--mono, ui-monospace, monospace);
+    font-size: var(--t-meta);
+  }
   .c-addr {
     width: 190px;
   }
@@ -396,6 +438,7 @@
       grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto;
       grid-template-areas:
         'chk stream stream act'
+        'chk client client client'
         'chk addr addr addr'
         'chk proto dur rate';
       align-items: center;
@@ -426,6 +469,10 @@
     }
     .tbl .c-stream {
       grid-area: stream;
+    }
+    .tbl .c-client {
+      grid-area: client;
+      width: auto;
     }
     .tbl .c-addr {
       grid-area: addr;

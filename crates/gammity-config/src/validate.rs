@@ -24,6 +24,7 @@ use crate::{
 
 mod adapters;
 mod cas;
+mod clients;
 mod cluster;
 mod drm;
 mod dvr;
@@ -405,6 +406,7 @@ impl Validator {
         self.streams(c);
         self.multiplexes(c);
         self.ui(c);
+        self.known_clients(c);
         self.outputs_across_streams(c);
         self.cas_systems(c);
         self.scrambles(c);
