@@ -4012,11 +4012,11 @@ export interface StreamTranscode {
   device?: string | null;
   /** `false` keeps the section but runs the stream untranscoded. Default: true. */
   enabled?: boolean;
-  /** What viewers get while the transcoder is down (AD-75a): `auto` sends the stream's
-   * fallback (its lowest-priority `image` or looping `file` input), rendered once per
-   * rendition in the rendition's codec, size and bitrate, without the failed worker;
-   * `off` lets the stream go down. A stream without such an input goes down either
-   * way. Default: `auto`. */
+  /** When the transcoder stops, viewers get the stream's slate or fallback video instead
+   * of nothing. `auto` sends the stream's fallback (its lowest-priority `image` or
+   * looping `file` input), rendered once per rendition in the rendition's codec, size
+   * and bitrate, without the failed worker (AD-75a); `off` lets the stream go down. A
+   * stream without such an input goes down either way. Default: `auto`. */
   fallback?: TranscodeFallback;
   /** Frame rate for every rendition that does not set its own. */
   fps?: Fps | null;

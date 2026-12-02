@@ -6,12 +6,14 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { defaultHint } from '../src/lib/defaults.ts';
 import { playUrls } from '../src/lib/playurls.ts';
 import {
   analysisSources,
   archiveRecords,
   badgeText,
   capacityOf,
+  fallbackOf,
   hasLiveText,
   isSlow,
   partIdOf,
@@ -340,4 +342,50 @@ test('the pinned defaults of a switch-on are settings the schema has, with a def
     assert.ok(key in props, `${key} is a setting of the transcode section`);
     assert.notEqual(props[key].default, undefined, `${key} has a default to pin`);
   }
+});
+
+test('the fallback setting: auto by default, a one-line hint, drawn under Advanced of the stream', () => {
+  const schema = JSON.parse(readFileSync(join(root, 'schema/gammity.schema.json'), 'utf8')) as { $defs: Record<string, Obj> };
+  const prop = schema.$defs.StreamTranscode.properties.fallback as Obj;
+  assert.equal(prop.default, 'auto');
+  const values = (schema.$defs.TranscodeFallback.oneOf as Obj[]).map((v) => v.const);
+  assert.deepEqual(values, ['auto', 'off']);
+  // The form shows "Default: auto" small next to the field while it is empty or differs.
+  const shape = { kind: 'enum', node: { ...schema.$defs.TranscodeFallback, ...prop } } as Parameters<typeof defaultHint>[0];
+  assert.equal(defaultHint(shape, 'fallback', undefined), 'Default: auto');
+  assert.equal(defaultHint(shape, 'fallback', 'off'), 'Default: auto');
+  assert.equal(defaultHint(shape, 'fallback', 'auto'), undefined);
+  // The hint is the first sentence of the description (the cut hintOf in lib/schema.ts makes).
+  const flat = String(prop.description).replace(/`/g, '').replace(/\s*\n\s*/g, ' ').trim();
+  const hint = flat.slice(0, flat.search(/[.!?](\s|$)/) + 1);
+  assert.equal(hint, "When the transcoder stops, viewers get the stream's slate or fallback video instead of nothing.");
+  // Only the Transcoding tab of a stream draws it, in the Advanced section.
+  const form = readFileSync(join(root, 'ui/src/lib/components/transcode/TranscoderForm.svelte'), 'utf8');
+  const at = form.indexOf('<summary class="panel-head">Advanced</summary>');
+  assert.ok(at > 0);
+  assert.match(form.slice(at), /\{#if inline && nodes\.fallback\}[\s\S]*?path="\{base\}\.fallback"/);
+  assert.ok(form.indexOf('path="{base}.fallback"') > at);
+});
+
+test('the fallback of a rendition in the renditions table', () => {
+  const worker = {
+    renditions: [
+      { id: 'hd', fallback: { state: 'ready' } },
+      { id: 'sd', fallback: { state: 'failed', error: 'ffmpeg exited with 1' } },
+      { id: 'ld', fallback: { state: 'rendering' } },
+      { id: 'xs', fallback: { state: 'waiting' } },
+      { id: 'copy' },
+    ],
+  };
+  assert.deepEqual(fallbackOf(worker, 'hd'), { label: 'Fallback ready', tone: 'ok' });
+  assert.deepEqual(fallbackOf(worker, 'sd'), { label: 'Fallback failed', tone: 'bad', error: 'ffmpeg exited with 1' });
+  assert.equal(fallbackOf(worker, 'ld')?.tone, 'warn');
+  assert.equal(fallbackOf(worker, 'xs')?.tone, 'muted');
+  // No fallback (video copied, `fallback: "off"`, no slate input), unknown rendition, no worker.
+  assert.equal(fallbackOf(worker, 'copy'), null);
+  assert.equal(fallbackOf(worker, 'nope'), null);
+  assert.equal(fallbackOf(null, 'hd'), null);
+  // The table reads it from the worker's status.
+  const tab = readFileSync(join(root, 'ui/src/pages/stream/Transcoding.svelte'), 'utf8');
+  assert.match(tab, /fallbackOf\(worker, r\.id\)/);
 });

@@ -66,7 +66,9 @@ All notable changes to gammity are documented in this file. The format is based 
 - While the transcoder of such a stream is down, every rendition sends the stream's fallback (its lowest-priority
   `image` or looping `file` input) instead of going off air: `transcode.fallback` (`auto` by default, or `off`).
   The fallback is rendered once per rendition in the rendition's codec, size and bitrate, independently of the failed
-  worker, cached in `<data_dir>/fallback/`, and the renditions return to the worker when it is back.
+  worker, cached in `<data_dir>/fallback/`, and the renditions return to the worker when it is back. The setting is
+  under Advanced on the stream's Transcoding tab, and its renditions table shows whether each fallback is ready or why
+  its render failed.
 - Everything around a stream that is transcoded itself speaks of the stream. Alert events (webhook, Slack, Telegram,
   e-mail) and WebSocket `stream.event` carry the stream plus a new `part` (`source`, a rendition id or `transcode`);
   `transcoder_down` and its kin name the stream instead of the transcoder's source and drop the internal id, there is

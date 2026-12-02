@@ -925,11 +925,11 @@ transcode_params! {
         /// `placement.ingest`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub placement: Option<super::TranscoderPlacement>,
-        /// What viewers get while the transcoder is down (AD-75a): `auto` sends the stream's
-        /// fallback (its lowest-priority `image` or looping `file` input), rendered once per
-        /// rendition in the rendition's codec, size and bitrate, without the failed worker;
-        /// `off` lets the stream go down. A stream without such an input goes down either
-        /// way. Default: `auto`.
+        /// When the transcoder stops, viewers get the stream's slate or fallback video instead
+        /// of nothing. `auto` sends the stream's fallback (its lowest-priority `image` or
+        /// looping `file` input), rendered once per rendition in the rendition's codec, size
+        /// and bitrate, without the failed worker (AD-75a); `off` lets the stream go down. A
+        /// stream without such an input goes down either way. Default: `auto`.
         #[serde(default, skip_serializing_if = "d::is_default")]
         #[schemars(extend("default" = "auto"))]
         pub fallback: TranscodeFallback,

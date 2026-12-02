@@ -26,6 +26,7 @@
     INLINE_PRESETS,
     LADDER_RUNGS,
     capacityOf,
+    fallbackOf,
     hasLiveText,
     isSlow,
     partState,
@@ -316,6 +317,7 @@
             {#each rows as r (r.id)}
               {@const p = partState(r.live?.state)}
               {@const speed = r.live?.speed}
+              {@const fb = saved ? fallbackOf(worker, r.id) : null}
               <tr data-rendition={r.id}>
                 <td><span class="tag kind">{r.id}</span>{#if r.live?.primary || (!r.live && r.id === ids[0])}<span class="t-meta"> first</span>{/if}</td>
                 <td class="t-small">{r.cfg ? renditionSummary(r.cfg) : '-'}</td>
@@ -331,6 +333,9 @@
                 <td class="t-small">
                   {#if r.live?.last_error}<span class="bad">{r.live.last_error}</span>{/if}
                   {r.live?.notes.join('; ') ?? ''}
+                  {#if fb}
+                    <span class="fallback" data-fallback={fb.tone}><span class="pill {fb.tone}">{fb.label}</span>{#if fb.error}<span class="bad"> {fb.error}</span>{/if}</span>
+                  {/if}
                 </td>
               </tr>
             {:else}
@@ -547,6 +552,10 @@
   }
   .bad {
     color: var(--alarm);
+  }
+  .fallback {
+    display: block;
+    margin-top: 2px;
   }
   .scroll {
     overflow-x: auto;

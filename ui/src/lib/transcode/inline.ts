@@ -440,6 +440,27 @@ export function partState(state: string | undefined): { label: string; tone: Ton
   return PART_STATE[state ?? ''] ?? { label: state ?? '-', tone: toneOf(state) };
 }
 
+const FALLBACK_STATE: Record<string, { label: string; tone: Tone }> = {
+  waiting: { label: 'Fallback waits for the first run', tone: 'muted' },
+  rendering: { label: 'Fallback rendering', tone: 'warn' },
+  ready: { label: 'Fallback ready', tone: 'ok' },
+  failed: { label: 'Fallback failed', tone: 'bad' },
+};
+
+/**
+ * The fallback of one rendition as the renditions table shows it, from the worker's status
+ * (`renditions[].fallback` of `GET /transcoders/{id}`); `null` when the rendition has none.
+ */
+export function fallbackOf(
+  worker: { renditions?: { id: string; fallback?: { state: string; error?: string | null } | null }[] } | null | undefined,
+  rendition: string,
+): { label: string; tone: Tone; error?: string } | null {
+  const f = worker?.renditions?.find((r) => r.id === rendition)?.fallback;
+  if (!f) return null;
+  const meta = FALLBACK_STATE[f.state] ?? { label: `Fallback ${f.state}`, tone: toneOf(f.state) };
+  return f.error ? { ...meta, error: f.error } : meta;
+}
+
 /** Where a rendition is encoded: `CPU`, `nvenc on nvidia:0`; `-` while nothing runs. */
 export function pipelineOf(r: { encoder?: string | null; hw?: string | null; device?: string | null }): string {
   if (!r.encoder && !r.hw) return '-';

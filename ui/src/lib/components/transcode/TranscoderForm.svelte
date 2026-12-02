@@ -86,7 +86,7 @@
     s.shown.filter((i) => i.path.startsWith(`${base}.`) && !i.path.startsWith(`${base}.renditions`) && !i.path.startsWith(`${base}.logo`) && !hasControl(i.path)),
   );
   const clustered = $derived(!!(live.configRaw as { cluster?: unknown } | null)?.cluster);
-  const KNOWN = ['id', 'record', 'placement', 'source', 'profile', 'enabled', 'description', 'hw', 'device', 'decode', 'deinterlace', 'deinterlace_rate', 'gop_s', 'gop_frames', 'fps', 'on_full', 'open_gop', 'crop', 'audio', 'audio_tracks', 'subtitles', 'data', 'burn'];
+  const KNOWN = ['id', 'record', 'placement', 'source', 'profile', 'enabled', 'description', 'hw', 'device', 'decode', 'deinterlace', 'deinterlace_rate', 'gop_s', 'gop_frames', 'fps', 'on_full', 'open_gop', 'crop', 'audio', 'audio_tracks', 'subtitles', 'data', 'burn', 'fallback'];
   function hasControl(path: string): boolean {
     const key = path.slice(base.length + 1).split(/[.[]/)[0];
     return KNOWN.includes(key);
@@ -135,7 +135,7 @@
   const renditionCount = $derived((entry.renditions as Obj[] | undefined)?.length ?? 0);
   const advancedOpen = $derived(
     inline
-      ? under(`${base}.crop`) + under(`${base}.open_gop`) + under(`${base}.gop_frames`) + under(`${base}.gop_s`) + under(`${base}.fps`) + under(`${base}.record`) + under(`${base}.logo`) + under(`${base}.burn`) > 0
+      ? under(`${base}.crop`) + under(`${base}.open_gop`) + under(`${base}.gop_frames`) + under(`${base}.gop_s`) + under(`${base}.fps`) + under(`${base}.record`) + under(`${base}.logo`) + under(`${base}.burn`) + under(`${base}.fallback`) > 0
       :     ['decode', 'deinterlace_rate', 'gop_frames', 'on_full', 'open_gop', 'crop', ...(inline ? ['deinterlace', 'gop_s', 'fps', 'record', 'logo', 'burn', 'placement'] : [])].some((k) => entry[k] !== undefined && entry[k] !== null) ||
       under(`${base}.crop`) + under(`${base}.open_gop`) + under(`${base}.gop_frames`) + under(`${base}.record`) > 0,
   );
@@ -293,6 +293,11 @@
           <Field node={nodes.crop} bind:value={entry.crop} path="{base}.crop" />
           {#if inline && nodes.record}
             <Field node={nodes.record} bind:value={entry.record} path="{base}.record" label="What the archive records" />
+          {/if}
+          {#if inline && nodes.fallback}
+            <div data-setting="transcode.fallback">
+              <Field node={nodes.fallback} bind:value={entry.fallback} path="{base}.fallback" label="Fallback when the transcoder stops" />
+            </div>
           {/if}
         </div>
         {#if inline}

@@ -33,6 +33,15 @@ export interface TcRendition {
   last_output_ms?: number | null;
   encoder?: string | null;
   notes: string[];
+  /** The fallback of a rendition of a stream that is transcoded itself (AD-75a); absent without one. */
+  fallback?: TcFallback | null;
+}
+
+/** What plays on a rendition while the worker is down: `waiting` until a worker ran once. */
+export interface TcFallback {
+  state: 'waiting' | 'rendering' | 'ready' | 'failed' | string;
+  /** Why the last render failed. */
+  error?: string | null;
 }
 
 export interface TcLogLine {
