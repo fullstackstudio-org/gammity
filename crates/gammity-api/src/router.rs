@@ -1304,7 +1304,9 @@ async fn select_input(
 
 async fn list_sessions(State(api): State<ApiState>) -> Response {
     let snapshots = api.runtime().session_registry().snapshots();
-    let sessions: Vec<SessionInfo> = api.hub().session_infos(&snapshots);
+    let mut sessions: Vec<SessionInfo> = api.hub().session_infos(&snapshots);
+    // Sessions on a part of a stream that is transcoded inline are listed under the stream.
+    crate::stats_hub::attribute_sessions(&mut sessions, &crate::inline_facade::Facade::of(&api));
     ok(&api, &sessions)
 }
 

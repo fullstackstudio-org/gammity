@@ -1195,8 +1195,13 @@ pub struct SelectInputRequest {
 /// down or come back, all inputs failed, manual selections, SCTE-35 cues.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StreamEventInfo {
-    /// Stream id.
+    /// Stream id. For a stream that is transcoded inline this is the stream, never one of its
+    /// internal parts (see `part`).
     pub stream: String,
+    /// Only for a stream that is transcoded inline: the part the event is about, `source`
+    /// (before the transcoder), a rendition id, or `transcode` (the transcoder).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub part: Option<String>,
     /// `input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or
     /// `scte35`; for descrambling inputs also `bad_key`, `cw_timeout`, `cam_down`,
     /// `softcam_failover` and `softcam_recovered`; for quality monitoring `black_start`, `black_end`, `freeze_start`,
@@ -1375,8 +1380,13 @@ pub struct SessionParam {
 pub struct SessionInfo {
     /// Session id.
     pub id: u64,
-    /// Stream being watched.
+    /// Stream being watched. For a stream that is transcoded inline this is the stream, also
+    /// when the client watches one of its other renditions (see `rendition`).
     pub stream: String,
+    /// Only for a stream that is transcoded inline: the part the client watches when it is
+    /// not the stream's own (primary) rendition, a rendition id or `source`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub rendition: Option<String>,
     /// Output serving the client.
     pub output: String,
     /// How the client receives the stream: `http_ts`, `hls`, `dash`, `srt` or `rtmp`.
@@ -1675,9 +1685,14 @@ pub struct LogLine {
     pub level: LogLevel,
     /// Module path of the log call.
     pub target: String,
-    /// Stream the line belongs to, when it has a `stream` field.
+    /// Stream the line belongs to, when it has a `stream` field. For a part of a stream that
+    /// is transcoded inline this is the stream the operator knows (see `part`).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub stream: Option<String>,
+    /// Only for a part of a stream that is transcoded inline: the internal id the line was
+    /// logged with (`tv~source`, `tv~sd`), which is the truth for the engine.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub part: Option<String>,
     /// The message with its fields (`key=value`).
     pub message: String,
 }

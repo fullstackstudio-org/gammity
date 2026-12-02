@@ -3827,7 +3827,7 @@
               "type": "integer"
             },
             "template": {
-              "description": "Template of the request body, with `{{field}}` placeholders (`event`, `stream`,\n`stream_name`, `input`, `from`, `reason`, `value`, `time`, `host`, `version`, `url`).\nWithout it the standard JSON object is posted. In a JSON `content_type` the values are\nescaped as JSON string contents.",
+              "description": "Template of the request body, with `{{field}}` placeholders (`event`, `stream`,\n`stream_name`, `part`, `input`, `from`, `reason`, `value`, `time`, `host`, `version`, `url`).\nWithout it the standard JSON object is posted. In a JSON `content_type` the values are\nescaped as JSON string contents.",
               "type": [
                 "string",
                 "null"

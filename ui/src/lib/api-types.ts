@@ -3217,7 +3217,11 @@ export interface LogLine {
   level: LogLevel;
   /** The message with its fields (`key=value`). */
   message: string;
-  /** Stream the line belongs to, when it has a `stream` field. */
+  /** Only for a part of a stream that is transcoded inline: the internal id the line was
+   * logged with (`tv~source`, `tv~sd`), which is the truth for the engine. */
+  part?: string | null;
+  /** Stream the line belongs to, when it has a `stream` field. For a part of a stream that
+   * is transcoded inline this is the stream the operator knows (see `part`). */
   stream?: string | null;
   /** Module path of the log call. */
   target: string;
@@ -4945,9 +4949,13 @@ export interface SessionInfo {
   query?: SessionParam[];
   /** Client address, without the port when it is not known (behind a trusted proxy). */
   remote?: string | null;
+  /** Only for a stream that is transcoded inline: the part the client watches when it is
+   * not the stream's own (primary) rendition, a rendition id or `source`. */
+  rendition?: string | null;
   /** Start time, Unix milliseconds. */
   started_at_ms: number;
-  /** Stream being watched. */
+  /** Stream being watched. For a stream that is transcoded inline this is the stream, also
+   * when the client watches one of its other renditions (see `rendition`). */
   stream: string;
   /** Authenticated user, if known. */
   user?: string | null;
@@ -4985,9 +4993,13 @@ export interface SessionRecord {
   output: string;
   /** `http_ts`, `hls`, `dash`, `srt` or `rtmp`. */
   protocol: string;
+  /** Only for a stream that is transcoded inline: the part the client watched when it is
+   * not the stream's own (primary) rendition, a rendition id or `source`. */
+  rendition?: string | null;
   /** Start, RFC 3339 in UTC with milliseconds. */
   started_at: string;
-  /** Stream id. */
+  /** Stream id. For a stream that is transcoded inline this is the stream, also when the
+   * client watched one of its other renditions (see `rendition`). */
   stream: string;
   /** Display name of the stream when the session ended. */
   stream_name?: string | null;
@@ -5460,11 +5472,15 @@ export interface StreamEventInfo {
    * `loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and
    * `rtmp_publish_end`. */
   kind: string;
+  /** Only for a stream that is transcoded inline: the part the event is about, `source`
+   * (before the transcoder), a rendition id, or `transcode` (the transcoder). */
+  part?: string | null;
   /** Why, for people. */
   reason: string;
   /** The cue of a `scte35` event. */
   scte35?: Scte35CueInfo | null;
-  /** Stream id. */
+  /** Stream id. For a stream that is transcoded inline this is the stream, never one of its
+   * internal parts (see `part`). */
   stream: string;
   /** For an `input_switch`: how it went. */
   switch?: SwitchMeasured | null;

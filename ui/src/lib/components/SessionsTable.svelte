@@ -254,7 +254,7 @@
                     <a href={streamHref(s.stream)} class="sname narrow" title={s.stream}>{names[s.stream] ?? s.stream}</a>
                   </td>
                 {/if}
-                <td class="c-proto"><span class="tag kind" title="Output {s.output}">{protocolName(s.protocol)}</span></td>
+                <td class="c-proto"><span class="tag kind" title="Output {s.output}">{protocolName(s.protocol)}</span>{#if s.rendition}<span class="t-meta" title="This client watches the {s.rendition} rendition"> {s.rendition}</span>{/if}</td>
                 <td class="c-addr mono" title={[queryText(s) ? `Request parameters: ${queryText(s)}` : '', hasToken(s) ? 'The request carried a token (its value is never shown)' : ''].filter(Boolean).join('. ')}>
                   {s.ip ?? s.remote ?? '-'}{#if hasToken(s)}<span class="t-meta"> token</span>{/if}
                 </td>

@@ -12,8 +12,8 @@ use gammity_core::{RuntimeRegistry, StreamId};
 use gammity_transcode::{TranscoderManager, TranscoderState, TranscoderStatus};
 
 use crate::dto::{
-    InlineRenditionStatus, OutputInfo, StreamPartInfo, StreamRow, StreamState, StreamStatus,
-    StreamTranscodeBadge,
+    InlineRenditionStatus, OutputInfo, SessionInfo, StreamPartInfo, StreamRow, StreamState,
+    StreamStatus, StreamTranscodeBadge,
 };
 use crate::inline_facade::{Facade, Facet, PartRef};
 
@@ -69,6 +69,21 @@ fn own_outputs(
 
 fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// Lists the sessions on the hidden parts of an inline stream (the source part, a rendition
+/// other than the primary one) under the stream, with the part in `rendition`: the operator
+/// has one stream, and its sessions say which rendition each client watches.
+pub(crate) fn attribute_sessions(sessions: &mut [SessionInfo], facade: &Facade) {
+    if facade.map().is_empty() {
+        return;
+    }
+    for s in sessions {
+        if let Some((parent, part)) = facade.session_scope(&s.stream) {
+            s.stream = parent;
+            s.rendition = Some(part);
+        }
+    }
 }
 
 /// The badge of a transcoder status.
@@ -269,7 +284,9 @@ pub(crate) fn compose_status(
                     ..o
                 }),
         );
-        primary.sessions.extend(st.sessions.iter().cloned());
+        let mut sessions = st.sessions.clone();
+        attribute_sessions(&mut sessions, facade);
+        primary.sessions.extend(sessions);
     }
     let mut parts = parts(s, facade, &part_rows);
     if let Some(p) = parts.iter_mut().find(|p| p.primary) {
@@ -277,7 +294,7 @@ pub(crate) fn compose_status(
             primary
                 .sessions
                 .iter()
-                .filter(|x| x.stream == s.parent)
+                .filter(|x| x.stream == s.parent && x.rendition.is_none())
                 .count(),
         );
     }

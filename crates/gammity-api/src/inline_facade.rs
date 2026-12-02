@@ -21,7 +21,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use axum::response::Response;
 use gammity_config::effective::Effective;
-use gammity_config::inline::{InlineMap, InlineStream, Role, SOURCE, TRANSCODE};
+use gammity_config::inline::{INPUT_ID, InlineMap, InlineStream, Role, SOURCE, TRANSCODE};
 use gammity_config::model::Config;
 
 use crate::ApiState;
@@ -80,6 +80,23 @@ impl PartRef<'_> {
             Self::Transcoder => "transcoder",
         }
     }
+}
+
+/// An event as told to the operator: see [`Facade::event_scope`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EventScope {
+    /// The parent stream.
+    pub(crate) stream: String,
+    /// `source`, a rendition id or `transcode`.
+    pub(crate) part: String,
+    /// The event's `input` was the (internal) id of the transcoder: it is dropped, the part
+    /// says it.
+    pub(crate) drop_input: bool,
+    /// The event is about the generated `transcode` input of a rendition (it switched to it
+    /// when the stream started, or the transcoder stopped delivering): nobody configured that
+    /// input, and the transcoder's own events and the state of the stream say what happened,
+    /// so the event is not told at all.
+    pub(crate) internal: bool,
 }
 
 /// Why `?part=` names nothing.
@@ -148,6 +165,52 @@ impl Facade {
     /// The parent of a hidden part, else `id` itself.
     pub(crate) fn parent_or_self<'a>(&'a self, id: &'a str) -> &'a str {
         self.owner(id).map_or(id, |(p, _)| p)
+    }
+
+    /// The parent stream and part name of internal id `id` as events carry them: the stream
+    /// the operator knows, and `source`, a rendition id or `transcode` (`None` for a stream
+    /// that is not transcoded inline). The primary rendition is a part named after its
+    /// rendition id.
+    pub(crate) fn scope(&self, id: &str) -> Option<(String, String)> {
+        let (parent, part) = self.owner(id)?;
+        Some((parent.to_owned(), part.name().to_owned()))
+    }
+
+    /// How an event of lowered stream `stream` (with `input`, which for the events of a
+    /// transcoder is the transcoder's id) is told to the operator: of the parent stream, with
+    /// the part it is about. `None` when nothing is to change (the stream is not part of an
+    /// inline stream and `input` is not an inline transcoder).
+    pub(crate) fn event_scope(&self, stream: &str, input: Option<&str>) -> Option<EventScope> {
+        if self.map().is_empty() {
+            return None;
+        }
+        if let Some((parent, PartRef::Transcoder)) = input.and_then(|i| self.owner(i)) {
+            return Some(EventScope {
+                stream: parent.to_owned(),
+                part: TRANSCODE.to_owned(),
+                drop_input: true,
+                internal: false,
+            });
+        }
+        let (parent, part) = self.owner(stream)?;
+        let internal = matches!(part, PartRef::Rendition { .. }) && input == Some(INPUT_ID);
+        Some(EventScope {
+            stream: parent.to_owned(),
+            part: part.name().to_owned(),
+            drop_input: false,
+            internal,
+        })
+    }
+
+    /// Like [`Facade::scope`] for a client session: only a session on a hidden part (the
+    /// source part or a rendition other than the primary one) is attributed to its parent
+    /// with the part; a session on the stream itself has no part.
+    pub(crate) fn session_scope(&self, id: &str) -> Option<(String, String)> {
+        if self.is_hidden(id) {
+            self.scope(id)
+        } else {
+            None
+        }
     }
 
     /// The internal id that serves `facet` of stream `id`; `id` itself for a stream that is
@@ -350,6 +413,49 @@ mod tests {
         assert!(f.managed_conflict("plain").is_none());
         assert_eq!(f.parent_or_self("tv~source"), "tv");
         assert_eq!(f.parent_or_self("plain"), "plain");
+    }
+
+    #[test]
+    fn events_and_sessions_are_told_of_the_parent() {
+        let f = inline_config("output");
+        let scope = |stream: &str, input: Option<&str>| f.event_scope(stream, input);
+        let of = |stream: &str, part: &str, drop_input: bool| {
+            Some(EventScope {
+                stream: stream.to_owned(),
+                part: part.to_owned(),
+                drop_input,
+                internal: false,
+            })
+        };
+        assert_eq!(scope("tv~source", Some("a")), of("tv", "source", false));
+        assert_eq!(scope("tv~sd", None), of("tv", "sd", false));
+        // The primary rendition is the stream itself, a part named after its rendition.
+        assert_eq!(scope("tv", None), of("tv", "hd", false));
+        // The events of a transcoder name it in `input`.
+        assert_eq!(
+            scope("tv~source", Some("tv~transcode")),
+            of("tv", "transcode", true)
+        );
+        // An event about the generated input of a rendition is not told.
+        assert!(scope("tv", Some("transcode")).unwrap().internal);
+        assert!(scope("tv~sd", Some("transcode")).unwrap().internal);
+        assert!(!scope("tv~source", Some("transcode")).unwrap().internal);
+        // Other streams, and standalone transcoders, are left alone.
+        assert_eq!(scope("plain", None), None);
+        assert_eq!(scope("plain", Some("ladder")), None);
+        assert_eq!(scope("", None), None);
+
+        // Only a session on a hidden part is attributed to its parent.
+        assert_eq!(
+            f.session_scope("tv~sd"),
+            Some(("tv".to_owned(), "sd".to_owned()))
+        );
+        assert_eq!(
+            f.session_scope("tv~source"),
+            Some(("tv".to_owned(), "source".to_owned()))
+        );
+        assert_eq!(f.session_scope("tv"), None);
+        assert_eq!(f.session_scope("plain"), None);
     }
 
     #[test]

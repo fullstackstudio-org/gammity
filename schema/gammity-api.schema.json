@@ -10072,8 +10072,15 @@
           "description": "The message with its fields (`key=value`).",
           "type": "string"
         },
+        "part": {
+          "description": "Only for a part of a stream that is transcoded inline: the internal id the line was\nlogged with (`tv~source`, `tv~sd`), which is the truth for the engine.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "stream": {
-          "description": "Stream the line belongs to, when it has a `stream` field.",
+          "description": "Stream the line belongs to, when it has a `stream` field. For a part of a stream that\nis transcoded inline this is the stream the operator knows (see `part`).",
           "type": [
             "string",
             "null"
@@ -15995,6 +16002,13 @@
             "null"
           ]
         },
+        "rendition": {
+          "description": "Only for a stream that is transcoded inline: the part the client watches when it is\nnot the stream's own (primary) rendition, a rendition id or `source`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "started_at_ms": {
           "description": "Start time, Unix milliseconds.",
           "format": "uint64",
@@ -16002,7 +16016,7 @@
           "type": "integer"
         },
         "stream": {
-          "description": "Stream being watched.",
+          "description": "Stream being watched. For a stream that is transcoded inline this is the stream, also\nwhen the client watches one of its other renditions (see `rendition`).",
           "type": "string"
         },
         "user": {
@@ -16094,12 +16108,19 @@
           "description": "`http_ts`, `hls`, `dash`, `srt` or `rtmp`.",
           "type": "string"
         },
+        "rendition": {
+          "description": "Only for a stream that is transcoded inline: the part the client watched when it is\nnot the stream's own (primary) rendition, a rendition id or `source`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "started_at": {
           "description": "Start, RFC 3339 in UTC with milliseconds.",
           "type": "string"
         },
         "stream": {
-          "description": "Stream id.",
+          "description": "Stream id. For a stream that is transcoded inline this is the stream, also when the\nclient watched one of its other renditions (see `rendition`).",
           "type": "string"
         },
         "stream_name": {
@@ -17518,6 +17539,13 @@
           "description": "`input_switch`, `input_down`, `input_up`, `all_failed`, `stopped`, `manual` or\n`scte35`; for descrambling inputs also `bad_key`, `cw_timeout`, `cam_down`,\n`softcam_failover` and `softcam_recovered`; for quality monitoring `black_start`, `black_end`, `freeze_start`,\n`freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range` and\n`loudness_in_range`; for RTMP listener inputs `rtmp_publish_start` and\n`rtmp_publish_end`.",
           "type": "string"
         },
+        "part": {
+          "description": "Only for a stream that is transcoded inline: the part the event is about, `source`\n(before the transcoder), a rendition id, or `transcode` (the transcoder).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "reason": {
           "description": "Why, for people.",
           "type": "string"
@@ -17534,7 +17562,7 @@
           "description": "The cue of a `scte35` event."
         },
         "stream": {
-          "description": "Stream id.",
+          "description": "Stream id. For a stream that is transcoded inline this is the stream, never one of its\ninternal parts (see `part`).",
           "type": "string"
         },
         "switch": {

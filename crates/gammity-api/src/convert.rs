@@ -568,6 +568,7 @@ pub fn session_info(s: &SessionSnapshot, bitrate_bps: u64) -> SessionInfo {
     SessionInfo {
         id: s.id.get(),
         stream: s.stream.to_string(),
+        rendition: None,
         output: s.output.to_string(),
         protocol: s.protocol.to_string(),
         // The port of a client behind a trusted proxy is unknown (0): show the address only.
@@ -756,6 +757,7 @@ pub(crate) fn empty_backup() -> dto::BackupInfo {
 pub(crate) fn stream_event(e: &gammity_core::StreamEvent) -> dto::StreamEventInfo {
     dto::StreamEventInfo {
         stream: e.stream.to_string(),
+        part: None,
         kind: e.kind.as_str().to_owned(),
         input: e.input.clone(),
         from: e.from.clone(),
@@ -764,6 +766,27 @@ pub(crate) fn stream_event(e: &gammity_core::StreamEvent) -> dto::StreamEventInf
         scte35: None,
         switch: e.switch.as_ref().map(switch_measured),
     }
+}
+
+/// `info` told in the words of the operator (AD-75): the event of a part of a stream that is
+/// transcoded inline is of the stream, with the part it is about; the internal id of an
+/// inline transcoder in `input` is replaced by the part `transcode`. `None` for an event about
+/// the generated input of a rendition, which is not told.
+pub(crate) fn scope_event(
+    mut info: dto::StreamEventInfo,
+    facade: &crate::inline_facade::Facade,
+) -> Option<dto::StreamEventInfo> {
+    if let Some(scope) = facade.event_scope(&info.stream, info.input.as_deref()) {
+        if scope.internal {
+            return None;
+        }
+        info.stream = scope.stream;
+        info.part = Some(scope.part);
+        if scope.drop_input {
+            info.input = None;
+        }
+    }
+    Some(info)
 }
 
 #[cfg(test)]

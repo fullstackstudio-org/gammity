@@ -1518,7 +1518,7 @@ Any dashboard role. Lines from the ring buffer (`logging.ring_size`).
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `stream` | string (query) | no | Only lines of this stream. |
+| `stream` | string (query) | no | Only lines of this stream. For a stream that is transcoded itself this also finds the lines of its parts; the internal id of a part (`tv~sd`) finds the lines of that part. |
 | `level` | string (query) | no | `error`, `warn`, `info`, `debug` or `trace`. |
 | `limit` | integer (query) | no | 1 to 5000, default 200. |
 
@@ -1526,6 +1526,11 @@ Any dashboard role. Lines from the ring buffer (`logging.ring_size`).
 curl -H "Authorization: Bearer $TOKEN" \
   "https://gammity.example:8000/api/v1/logs?level=warn&limit=50"
 ```
+
+A line has `stream` when it was logged for a stream. A line of a part of a stream that is transcoded itself
+(`tv~source`, `tv~sd`, or its transcoder `tv~transcode`) is a line of the stream: `stream` is the stream (`tv`) and
+`part` keeps the internal id the engine logged it with, which is the truth for the engine and for the log on standard
+output (that log is not changed).
 
 `GET /api/v1/health`
 
@@ -1833,6 +1838,9 @@ plan](#change-plans). Nothing is written (see "Dry run" below).
   admin cannot be disabled or deleted (409 `last_admin`). The answer is `{ ok, data: { action, ids, count,
   revision }, revision, plan }`, the plan being that of the whole change. A read-only config answers 403
   `config_read_only`.
+- **Parts of a stream that is transcoded itself** (`tv~source`, `tv~sd`) are not streams of the config: an id like that
+  in `ids` answers `409 managed_by_stream`, naming the stream, and nothing is changed. Name the stream (`tv`) instead.
+  Bulk edit works on the stream's own settings, including its `transcode` section; the plan reports the stream.
 - **Dry run.** `POST /bulk/{entity}/plan` takes the same body (the revision is optional) and answers with the
   [change plan](#change-plans) of the change; nothing is written. The dashboard shows it in the review before it saves.
 - **Sessions** (`POST /bulk/sessions`, `{ "action": "disconnect", "ids": [12, "13"] }`; ids are the numbers of
@@ -2028,7 +2036,7 @@ Besides these topics, `stream:<id>` brings the detail of one stream and `multipl
 (at most four of each per connection).
 Server to client: `hello`, `streams.snapshot`, `streams.update` (1 Hz, full rows of changed streams plus
 `removed`), `sessions.snapshot` and `sessions.update` (topic `sessions`, see below), `stream.event` (topic `streams`: `input_switch` with `from`, `input` and `reason`, `input_down`,
-`input_up`, `all_failed`, `stopped`, `manual`, and the quality events of [Quality monitoring](#quality-monitoring)), `system.stats` (1 Hz), `log` (batched, max 10 Hz, with `dropped`),
+`input_up`, `all_failed`, `stopped`, `manual`, and the quality events of [Quality monitoring](#quality-monitoring); for a stream that is [transcoded itself](transcoding.md) `stream` is the stream and `part` says which part the event is about: `source`, a rendition id or `transcode`, see [alerts](alerts.md#streams-that-are-transcoded-themselves)), `system.stats` (1 Hz), `log` (batched, max 10 Hz, with `dropped`),
 `stream.preview` (topic `streams`, a new preview picture: `stream`, `etag`, `time_ms`),
 `history.tick` (1 per minute, only with topic `history`), `adapters.snapshot`, `adapters.update`, `adapter.detail`,
 `adapter.event` and `adapter.scan` (topics `adapters` and `adapter:<id>`, see below), `cas.snapshot` and `cas.update`
@@ -2505,7 +2513,11 @@ A session is one connected client: a viewer of an HTTP-TS output now, HLS, DASH 
 `SessionInfo` has the stream and output, the `protocol` (`http_ts`, `hls`, `dash`, `srt`, `icecast`, `rtmp`), the client `ip`
 (`remote` adds the port when it is known), the `user_agent` (HTTP) or `peer_info` (SRT stream id and peer version),
 the `user` (from the access decision), the request `query` parameters, `started_at_ms`, `age_s`, `bytes_sent` and
-`bitrate_bps` (the bytes of the last second, computed by the `StatsHub`).
+`bitrate_bps` (the bytes of the last second, computed by the `StatsHub`). For a stream that is
+[transcoded itself](transcoding.md) `stream` is always the stream, never an internal part: a client of another
+rendition has `rendition` (its id, or `source`), a client of the stream's first rendition has none. The same goes for
+`sessions.snapshot` and `sessions.update`, the sessions in the status of the stream, the records of
+`GET /stats/sessions` and the CSV (last column `rendition`).
 
 Subscribing to `sessions` sends a `sessions.snapshot` (`seq`, all sessions, oldest first). After that, once a second
 and only when something changed, a `sessions.update` follows with `added` (new sessions), `updated` (sessions whose

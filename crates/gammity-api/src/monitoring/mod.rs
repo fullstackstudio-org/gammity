@@ -27,6 +27,8 @@ mod zabbix;
 #[cfg(test)]
 mod email_tests;
 #[cfg(test)]
+mod inline_tests;
+#[cfg(test)]
 mod log_tests;
 #[cfg(test)]
 mod pipeline_tests;

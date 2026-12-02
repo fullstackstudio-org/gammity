@@ -36,7 +36,7 @@
 //! Two channels that end up with the same output id cannot both be exported: the first (in
 //! source order) wins and the export reports a warning naming both.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -135,6 +135,17 @@ impl ExportSpec {
     /// The spec of `export` in `config`.
     #[must_use]
     pub fn from_config(config: &Config, export: &EpgExport) -> Self {
+        Self::from_config_excluding(config, export, &HashSet::new())
+    }
+
+    /// Like [`ExportSpec::from_config`], without the streams in `hidden`: the internal parts
+    /// of streams that are transcoded inline are no channels of their own (AD-75).
+    #[must_use]
+    pub fn from_config_excluding(
+        config: &Config,
+        export: &EpgExport,
+        hidden: &HashSet<String>,
+    ) -> Self {
         let sources = if export.sources.is_empty() {
             config.epg.sources.iter().map(|s| s.id.clone()).collect()
         } else {
@@ -143,6 +154,7 @@ impl ExportSpec {
         let streams = config
             .streams
             .iter()
+            .filter(|s| !hidden.contains(&s.id))
             .filter_map(|s| {
                 let epg = s.epg.as_ref()?;
                 Some(StreamLink {
@@ -774,6 +786,12 @@ impl ExportManager {
     /// changed ones are told their new settings (no restart, no effect on anything else).
     /// Must be called inside the runtime.
     pub fn apply(&self, config: &Config) {
+        self.apply_excluding(config, &HashSet::new());
+    }
+
+    /// Like [`ExportManager::apply`], with the streams in `hidden` left out of the channel
+    /// lists of the exports (the internal parts of streams that are transcoded inline).
+    pub fn apply_excluding(&self, config: &Config, hidden: &HashSet<String>) {
         let inner = &self.inner;
         let mut tasks = inner.tasks.lock().unwrap_or_else(PoisonError::into_inner);
         let wanted: Vec<&str> = config.epg.exports.iter().map(|e| e.id.as_str()).collect();
@@ -789,7 +807,7 @@ impl ExportManager {
             inner.write().remove(&id);
         }
         for (position, export) in config.epg.exports.iter().enumerate() {
-            let spec = Arc::new(ExportSpec::from_config(config, export));
+            let spec = Arc::new(ExportSpec::from_config_excluding(config, export, hidden));
             if let Some(task) = tasks.get(&export.id) {
                 task.spec.send_if_modified(|current| {
                     if **current == *spec {
@@ -1210,6 +1228,36 @@ mod tests {
             render_template("{service_name}", &nameless, None).as_deref(),
             Some("17501")
         );
+    }
+
+    #[test]
+    fn hidden_streams_are_no_channels_of_an_export() {
+        // The lowered config of a stream that is transcoded inline: the guide is on every
+        // rendition stream (for the EIT they generate), but only the stream is a channel.
+        let epg = r#""epg": { "source": "sat", "channel": "101.2.1", "xmltv_id": "one.nl" }"#;
+        let input =
+            r#""inputs": [{ "type": "udp", "id": "i", "address": "239.255.0.1", "port": 5000 }]"#;
+        let config: Config = serde_json::from_str(&format!(
+            r#"{{ "version": 1,
+                "epg": {{ "sources": [{{ "id": "sat", "type": "eit", "stream": "tv" }}],
+                          "exports": [{{ "id": "all", "http": true }}] }},
+                "streams": [
+                  {{ "id": "tv~source", {input} }},
+                  {{ "id": "tv", {input}, {epg} }},
+                  {{ "id": "tv~sd", {input}, {epg} }} ] }}"#
+        ))
+        .unwrap();
+        let export = &config.epg.exports[0];
+        let links = |spec: &ExportSpec| -> Vec<String> {
+            spec.streams.iter().map(|l| l.stream.clone()).collect()
+        };
+        assert_eq!(
+            links(&ExportSpec::from_config(&config, export)),
+            ["tv", "tv~sd"]
+        );
+        let hidden = HashSet::from(["tv~source".to_owned(), "tv~sd".to_owned()]);
+        let spec = ExportSpec::from_config_excluding(&config, export, &hidden);
+        assert_eq!(links(&spec), ["tv"]);
     }
 
     #[test]

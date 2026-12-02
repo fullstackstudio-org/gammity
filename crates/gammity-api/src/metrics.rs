@@ -409,7 +409,12 @@ pub fn render(api: &ApiState) -> String {
     }
     render_link(api, &mut out);
     if let Some(transcoders) = api.hub().transcoders() {
-        render_transcoders(&transcoders.list(), transcoders.processes(), &mut out);
+        render_transcoders(
+            &transcoders.list(),
+            transcoders.processes(),
+            &api.config().effective_state().inline,
+            &mut out,
+        );
         render_gpus(&transcoders.gpus().snapshot(), &mut out);
     }
     if let Some(manager) = api.dvr().and_then(gammity_dvr::DvrHandle::get) {
@@ -743,10 +748,27 @@ fn render_dvr(
     }
 }
 
-/// Transcoder families. Labels: `transcoder` and `rendition` (ids from the config).
+/// `labels` with the `stream` label of an inline transcoder's stream added (see
+/// [`render_transcoders`]).
+fn with_stream<'a>(
+    mut labels: Vec<(&'a str, &'a str)>,
+    parent: Option<&'a str>,
+) -> Vec<(&'a str, &'a str)> {
+    if let Some(parent) = parent {
+        labels.push(("stream", parent));
+    }
+    labels
+}
+
+/// Transcoder families. Labels: `transcoder` and `rendition` (ids from the config; for a
+/// stream that is transcoded inline the real internal ids, `tv~transcode`), and `stream`, the
+/// stream an inline transcoder belongs to (AD-75). A standalone transcoder has no `stream`
+/// label, so its series are what they always were; an inline transcoder has exactly one
+/// stream, so the label adds no series.
 fn render_transcoders(
     list: &[gammity_transcode::TranscoderStatus],
     processes: usize,
+    inline: &gammity_config::inline::InlineMap,
     out: &mut String,
 ) {
     use gammity_transcode::TranscoderState;
@@ -792,10 +814,16 @@ fn render_transcoders(
         "transcode inputs reading a rendition right now.",
     );
     for t in list {
-        let l = [("transcoder", t.id.as_str())];
+        // The parent of an inline transcoder (`tv~transcode` -> `tv`); `None` for a
+        // standalone one.
+        let parent = inline.parent_of(&t.id);
+        let l = with_stream(vec![("transcoder", t.id.as_str())], parent);
         for s in TranscoderState::ALL {
             state.add(
-                &[("transcoder", t.id.as_str()), ("state", s.as_str())],
+                &with_stream(
+                    vec![("transcoder", t.id.as_str()), ("state", s.as_str())],
+                    parent,
+                ),
                 flag(s == t.state),
             );
         }
@@ -814,7 +842,10 @@ fn render_transcoders(
             }
         }
         for r in &t.renditions {
-            let rl = [("transcoder", t.id.as_str()), ("rendition", r.id.as_str())];
+            let rl = with_stream(
+                vec![("transcoder", t.id.as_str()), ("rendition", r.id.as_str())],
+                parent,
+            );
             bytes.add(&rl, r.bytes);
             subscribers.add(&rl, r.subscribers);
         }

@@ -264,8 +264,13 @@ pub fn collect(api: &ApiState) -> Snapshot {
     let config = api.config().effective();
     let runtime = api.runtime();
     let hub = api.hub();
-    let rows: HashMap<String, crate::dto::StreamRow> =
-        hub.rows().into_iter().map(|r| (r.id.clone(), r)).collect();
+    // Every lowered stream with its own row, the hidden parts of streams that are transcoded
+    // inline included: metrics keep the real (internal) ids as label values (AD-75).
+    let rows: HashMap<String, crate::dto::StreamRow> = hub
+        .rows_with_parts()
+        .into_iter()
+        .map(|r| (r.id.clone(), r))
+        .collect();
     let sessions = runtime.session_registry().snapshots();
 
     let streams: Vec<StreamSample> = config
@@ -402,7 +407,8 @@ pub fn collect(api: &ApiState) -> Snapshot {
     Snapshot {
         system: SystemSample {
             uptime_s: stats.uptime_s,
-            streams: config.streams.len(),
+            // What the operator has: the hidden parts of an inline stream are not streams.
+            streams: stats.streams_total as usize,
             streams_onair: stats.streams_onair,
             sessions: sessions.len(),
             in_bps: stats.in_bps,

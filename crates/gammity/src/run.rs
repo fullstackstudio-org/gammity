@@ -268,7 +268,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     crate::wiring::configure_drm(engine.play(), &config);
     engine.apply(Arc::clone(&config)).await;
     note_applied(cluster.as_ref(), &state);
-    epg::apply(&epg, &config);
+    epg::apply_effective(&epg, &state);
     epg::apply_eit(&mut eit, &engine, &config);
     monitoring.apply(&config.monitoring.exporters);
     let failed = listeners
@@ -308,7 +308,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
                 let generation = *overlay.borrow_and_update();
                 let state = store.effective_state();
                 if !Arc::ptr_eq(&state.config, engine.applied()) {
-                    apply_streams(&store, &mut engine, &epg, &mut eit, &state.config).await;
+                    apply_streams(&store, &mut engine, &epg, &mut eit, &state).await;
                 }
                 note_applied(cluster.as_ref(), &state);
                 deriver.mark_applied(generation);
@@ -326,7 +326,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
                     // Sessions of removed or disabled users end now (they are also refused
                     // per request).
                     api.auth().prune();
-                    apply_config(&store, &mut engine, &mut listeners, &epg, &mut eit, &config).await;
+                    apply_config(&store, &mut engine, &mut listeners, &epg, &mut eit, &state).await;
                     note_applied(cluster.as_ref(), &state);
                     deriver.mark_applied(generation);
                     if let Some(c) = cluster.as_ref() {
@@ -452,10 +452,11 @@ async fn apply_config(
     listeners: &mut Listeners,
     epg: &gammity_epg::EpgManager,
     eit: &mut epg::EitGenerators,
-    config: &Arc<Config>,
+    state: &gammity_config::Effective,
 ) {
+    let config = &state.config;
     gammity_ocr::service::set_auto(config.settings.subtitles.ocr);
-    apply_streams(store, engine, epg, eit, config).await;
+    apply_streams(store, engine, epg, eit, state).await;
     listeners
         .apply(&config.http.listeners, config.users.len())
         .await;
@@ -476,12 +477,13 @@ async fn apply_streams(
     engine: &mut Engine,
     epg: &gammity_epg::EpgManager,
     eit: &mut epg::EitGenerators,
-    config: &Arc<Config>,
+    state: &gammity_config::Effective,
 ) {
+    let config = &state.config;
     crate::wiring::configure_hls_keys(engine.play(), config, store.path());
     crate::wiring::configure_drm(engine.play(), config);
     let diff = engine.apply(Arc::clone(config)).await;
-    epg::apply(epg, config);
+    epg::apply_effective(epg, state);
     epg::apply_eit(eit, engine, config);
     for s in diff.changed_streams() {
         tracing::info!(stream = %s.id, change = %s.change, "stream updated from config");

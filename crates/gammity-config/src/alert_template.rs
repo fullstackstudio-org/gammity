@@ -3,10 +3,11 @@
 //! field names, so the validator can check a template; rendering is in `gammity-api`.
 
 /// The fields a template can use, in the order the documentation lists them.
-pub const FIELDS: [&str; 11] = [
+pub const FIELDS: [&str; 12] = [
     "event",
     "stream",
     "stream_name",
+    "part",
     "input",
     "from",
     "reason",

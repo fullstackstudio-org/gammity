@@ -622,8 +622,15 @@ fn lower_stream(config: &Config, s: &Stream, t: &StreamTranscode) -> LoweredStre
             };
             // The EIT feed goes out on every rendition (EIT of the input does not survive
             // ffmpeg): a ladder member, a TS output bound to a rendition and a multiplex
-            // service naming a rendition address carry the guide of the stream.
+            // service naming a rendition address carry the guide of the stream. The channel
+            // of an XMLTV export is the stream, so only the primary rendition keeps its
+            // `xmltv_id` (two streams cannot share one, and the parts are no channels).
             r.epg.clone_from(&s.epg);
+            if k > 0
+                && let Some(epg) = r.epg.as_mut()
+            {
+                epg.xmltv_id = None;
+            }
             if k == 0 {
                 r.name.clone_from(&s.name);
                 r.description.clone_from(&s.description);

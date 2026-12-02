@@ -180,6 +180,7 @@ pub fn build(end: &SessionEnd, info: &StreamInfo, record_ip: bool) -> SessionRec
     SessionRecord {
         id: format!("{started_ms}-{}", s.id),
         stream: s.stream.to_string(),
+        rendition: None,
         stream_name: info.name.clone().filter(|n| !n.is_empty()),
         output: s.output.to_string(),
         protocol: s.protocol.as_str().to_owned(),

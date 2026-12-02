@@ -1213,7 +1213,7 @@ export type Exporter = {
    * before the event is dropped. Default: 5. */
   retries?: number;
   /** Template of the request body, with `{{field}}` placeholders (`event`, `stream`,
-   * `stream_name`, `input`, `from`, `reason`, `value`, `time`, `host`, `version`, `url`).
+   * `stream_name`, `part`, `input`, `from`, `reason`, `value`, `time`, `host`, `version`, `url`).
    * Without it the standard JSON object is posted. In a JSON `content_type` the values are
    * escaped as JSON string contents. */
   template?: string | null;

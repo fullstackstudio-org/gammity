@@ -729,6 +729,7 @@ impl CasHub {
     fn event(&self, stream: &str, kind: &str, input: &str, from: Option<String>, reason: String) {
         let event = Arc::new(StreamEventInfo {
             stream: stream.to_owned(),
+            part: None,
             kind: kind.to_owned(),
             input: (!input.is_empty()).then(|| input.to_owned()),
             from,

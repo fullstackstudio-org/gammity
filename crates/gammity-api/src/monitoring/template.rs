@@ -26,6 +26,9 @@ pub struct Fields {
     pub stream: String,
     /// The display name of the stream, empty when it has none.
     pub stream_name: String,
+    /// The part of a stream that is transcoded inline the event is about (`source`, a
+    /// rendition id or `transcode`); empty for any other event.
+    pub part: String,
     /// The input concerned.
     pub input: String,
     /// The previous input of a switch.
@@ -63,6 +66,7 @@ impl Fields {
             event: event.event_name().to_owned(),
             stream: event.stream.clone(),
             stream_name: stream_name.unwrap_or_default().to_owned(),
+            part: event.part.clone().unwrap_or_default(),
             input: event.input.clone().unwrap_or_default(),
             from: event.from.clone().unwrap_or_default(),
             reason: event.reason.clone().unwrap_or_default(),
@@ -81,6 +85,7 @@ impl Fields {
             "event" => &self.event,
             "stream" => &self.stream,
             "stream_name" => &self.stream_name,
+            "part" => &self.part,
             "input" => &self.input,
             "from" => &self.from,
             "reason" => &self.reason,
@@ -103,6 +108,16 @@ impl Fields {
         }
     }
 
+    /// The part in words: `source part`, `transcoder` or `rendition sd`. Rendition ids can
+    /// never be `source` or `transcode` (reserved), so the three are unambiguous.
+    fn part_words(&self) -> String {
+        match self.part.as_str() {
+            "source" => "source part".to_owned(),
+            "transcode" => "transcoder".to_owned(),
+            rendition => format!("rendition {rendition}"),
+        }
+    }
+
     /// One line that says what happened, for chat messages and mail lines when the exporter
     /// has no template: `[edge1] News HD (news): input_switch, input backup (from main) - no data`.
     #[must_use]
@@ -120,6 +135,9 @@ impl Fields {
             return line;
         }
         line.push_str(&format!("{}: {}", self.stream_label(), self.event));
+        if !self.part.is_empty() {
+            line.push_str(&format!(", {}", self.part_words()));
+        }
         if !self.input.is_empty() {
             line.push_str(&format!(", input {}", self.input));
             if !self.from.is_empty() {
@@ -212,6 +230,7 @@ mod tests {
             event: "input_switch".into(),
             stream: "news".into(),
             stream_name: "News \"HD\"".into(),
+            part: String::new(),
             input: "backup".into(),
             from: "main".into(),
             reason: "line one\nline two \\ end".into(),
@@ -309,5 +328,41 @@ mod tests {
             ..Fields::default()
         };
         assert_eq!(f.describe(), "gammity test message: just checking");
+    }
+
+    #[test]
+    fn the_part_of_an_inline_stream_is_a_field_and_in_the_description() {
+        let mut e = AlertEvent::new(WebhookEvent::TranscoderDown, "news");
+        e.part = Some("transcode".into());
+        e.reason = Some("ffmpeg exited".into());
+        let f = Fields::of(&e, None, None, None);
+        assert_eq!(f.part, "transcode");
+        let t = Template::parse("{{stream}}/{{part}}: {{event}}").unwrap();
+        assert_eq!(
+            t.render(&f, Escape::None),
+            "news/transcode: transcoder_down"
+        );
+        assert_eq!(
+            f.describe(),
+            "news: transcoder_down, transcoder - ffmpeg exited"
+        );
+        for (part, words) in [
+            ("source", "source part"),
+            ("sd", "rendition sd"),
+            ("transcode", "transcoder"),
+        ] {
+            e.part = Some(part.into());
+            let d = Fields::of(&e, None, None, None).describe();
+            assert!(d.contains(&format!(", {words} ")), "{d}");
+        }
+        // An event of a stream without parts has no part.
+        let plain = Fields::of(
+            &AlertEvent::new(WebhookEvent::InputUp, "news"),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(plain.part, "");
+        assert_eq!(plain.describe(), "news: input_up");
     }
 }

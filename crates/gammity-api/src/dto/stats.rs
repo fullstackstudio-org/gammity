@@ -11,8 +11,13 @@ pub struct SessionRecord {
     /// Unique id of the record: the start time (Unix milliseconds) and the session number of
     /// that run of gammity.
     pub id: String,
-    /// Stream id.
+    /// Stream id. For a stream that is transcoded inline this is the stream, also when the
+    /// client watched one of its other renditions (see `rendition`).
     pub stream: String,
+    /// Only for a stream that is transcoded inline: the part the client watched when it is
+    /// not the stream's own (primary) rendition, a rendition id or `source`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub rendition: Option<String>,
     /// Display name of the stream when the session ended.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub stream_name: Option<String>,
