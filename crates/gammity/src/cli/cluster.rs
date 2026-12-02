@@ -103,7 +103,7 @@ pub fn status(options: &StatusOptions) -> ExitCode {
                 return ExitCode::from(1);
             }
         },
-        (None, None) => format!("http://{}", gammity::http::DEFAULT_BIND),
+        (None, None) => gammity::http::DEFAULT_API_URL.to_owned(),
     };
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()

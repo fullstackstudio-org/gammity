@@ -207,7 +207,7 @@ fn github() -> Result<GitHub, UpdateError> {
 fn health_base(config: Option<&Path>) -> String {
     config
         .and_then(|c| super::cluster::url_of_config(c).ok())
-        .unwrap_or_else(|| format!("http://{}", gammity::http::DEFAULT_BIND))
+        .unwrap_or_else(|| gammity::http::DEFAULT_API_URL.to_owned())
 }
 
 async fn update(

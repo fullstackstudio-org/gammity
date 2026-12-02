@@ -349,7 +349,8 @@ impl Default for Settings {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct HttpConfig {
-    /// Addresses to listen on. Each listener serves the roles it lists.
+    /// Addresses to listen on. Each listener serves the roles it lists. Without listeners
+    /// gammity listens on `0.0.0.0:8000` (all interfaces) with every role.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub listeners: Vec<Listener>,
     /// Networks whose `X-Forwarded-For` header is trusted.

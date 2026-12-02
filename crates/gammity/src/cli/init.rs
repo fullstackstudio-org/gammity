@@ -54,9 +54,9 @@ pub(crate) fn starter_config(password_hash: String, bind: SocketAddr) -> Result<
     Ok(config)
 }
 
-/// The loopback address `gammity init` listens on.
+/// The address `gammity init` listens on (all interfaces, like a config without listeners).
 fn default_bind() -> Result<SocketAddr> {
-    "127.0.0.1:8000"
+    gammity::http::DEFAULT_BIND
         .parse()
         .context("invalid default bind address")
 }
@@ -116,6 +116,19 @@ mod tests {
         let text = config.to_canonical_json();
         let loaded = gammity_config::load_str(&text).unwrap();
         assert_eq!(loaded.config, config);
+    }
+
+    #[test]
+    fn starter_config_listens_on_all_interfaces() {
+        let hash = hash_password::hash("test-password").unwrap();
+        let config = starter_config(hash, default_bind().unwrap()).unwrap();
+        let binds: Vec<String> = config
+            .http
+            .listeners
+            .iter()
+            .map(|l| l.bind.to_string())
+            .collect();
+        assert_eq!(binds, ["0.0.0.0:8000"]);
     }
 
     #[test]

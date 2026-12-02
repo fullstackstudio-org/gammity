@@ -37,11 +37,16 @@ cargo build --release -p gammity
 `cargo build` never calls npm. When `ui/dist` has not been built, a small placeholder page is
 embedded instead.
 
-Run it with the example configuration and open <http://127.0.0.1:8000>:
+Run it with the example configuration (it listens on `127.0.0.1:8000` only) and open
+<http://127.0.0.1:8000>:
 
 ```sh
 cargo run -p gammity -- run -c examples/minimal.json
 ```
+
+A config without `http.listeners`, and the one `gammity init` writes, listens on all interfaces
+(`0.0.0.0:8000`); a config without users gets the account `admin` / `gammity`, which must choose a new password at
+the first login, and every start warns loudly while that password is unchanged on a reachable listener.
 
 Other useful commands:
 

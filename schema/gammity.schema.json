@@ -5030,7 +5030,7 @@
           "type": "array"
         },
         "listeners": {
-          "description": "Addresses to listen on. Each listener serves the roles it lists.",
+          "description": "Addresses to listen on. Each listener serves the roles it lists. Without listeners\ngammity listens on `0.0.0.0:8000` (all interfaces) with every role.",
           "items": {
             "$ref": "#/$defs/Listener"
           },

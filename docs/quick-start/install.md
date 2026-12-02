@@ -126,7 +126,9 @@ The first login has two special cases:
   dashboard then asks for a new password (at least 12 characters, not `gammity`, `admin` or the user name) before
   it shows anything else. That default password is only accepted from local networks (loopback and private
   addresses), so sign in from the LAN or through an SSH tunnel: `ssh -L 8000:127.0.0.1:8000 user@server`, then
-  open `http://127.0.0.1:8000`.
+  open `http://127.0.0.1:8000`. A config without `http.listeners` listens on all interfaces (`0.0.0.0:8000`), and
+  while the password is still `gammity` every start logs a warning starting with `SECURITY:` that names the
+  reachable addresses: sign in and change it right away.
 - **Locked out.** On the server:
 
   ```sh

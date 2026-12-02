@@ -67,9 +67,10 @@ pub fn run(config_path: &Path, read_only_config: bool) -> Result<()> {
 
     // No anonymous access: a config without users gets the default account (written to the
     // file, see `first_start`); every start warns while a default password is unchanged.
-    if crate::first_start::ensure_default_admin(&store) != crate::first_start::FirstStart::Created {
-        crate::first_start::warn_default_passwords(&store.config());
-    }
+    // The warning is louder while a listener exposes the login beyond this host.
+    let created =
+        crate::first_start::ensure_default_admin(&store) == crate::first_start::FirstStart::Created;
+    crate::first_start::warn_default_passwords(&store.config(), created);
 
     configure_ocr(&config, config_path);
     warn_changed_defaults(&config, config_path);

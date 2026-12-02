@@ -199,7 +199,9 @@ $ sysctl --system
 ## First start
 
 There is no anonymous access to the API or the dashboard, not even from localhost. `gammity service install` and
-`gammity init` write a config with the user `admin` and a generated password. When `gammity run` starts with a
+`gammity init` write a config with the user `admin` and a generated password, and a listener on `0.0.0.0:8000`
+(all interfaces; `gammity service install --listen 127.0.0.1:8000` keeps it on this host). A config without
+`http.listeners` listens on `0.0.0.0:8000` as well. When `gammity run` starts with a
 config that has **no users at all**, it writes the account `admin` with the password `gammity` (argon2id) and
 `"must_change_password": true` into the config file itself, so the file stays the one place where users live:
 
@@ -218,6 +220,9 @@ config that has **no users at all**, it writes the account `admin` with the pass
    `auth.require_2fa: "admins"` or `"all"` makes it mandatory.
 
 While an account still has the password `gammity`, every start logs a warning and the dashboard shows a banner.
+When a listener with the `api` or `ui` role is bound to an address other than loopback at the same time, the start
+logs one more warning starting with `SECURITY:` that names those addresses: whoever reaches the dashboard first can
+sign in and choose the password.
 The default password is only accepted from local networks (loopback, private IPv4 such as 10.x, 172.16-31.x and
 192.168.x, link-local and IPv6 unique local addresses); from anywhere else the login fails like a wrong password
 and the log says why. Sign in from the LAN, or through an SSH tunnel to `127.0.0.1`, for the first time. Behind a

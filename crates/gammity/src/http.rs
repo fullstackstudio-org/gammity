@@ -13,8 +13,12 @@ use gammity_config::model::{ClusterTls, Listener, ListenerRole};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-/// Address used when the config has no listeners.
-pub const DEFAULT_BIND: &str = "127.0.0.1:8000";
+/// Address used when the config has no listeners: all interfaces, so a fresh install can be
+/// reached from the LAN (the default account must change its password at the first login).
+pub const DEFAULT_BIND: &str = "0.0.0.0:8000";
+
+/// Base URL of the API of [`DEFAULT_BIND`] as a local client reaches it.
+pub const DEFAULT_API_URL: &str = "http://127.0.0.1:8000";
 
 /// Upper bound for a listener to finish after cancellation (its own grace is 3 s).
 const STOP_WAIT: Duration = Duration::from_secs(4);
@@ -52,7 +56,7 @@ pub fn effective(configured: &[Listener]) -> Vec<Listener> {
         // The constant is a valid address.
         let bind: SocketAddr = DEFAULT_BIND
             .parse()
-            .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 8000)));
+            .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], 8000)));
         vec![Listener {
             bind,
             roles: vec![ListenerRole::Api, ListenerRole::Ui, ListenerRole::Play],

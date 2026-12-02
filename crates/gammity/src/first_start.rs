@@ -11,12 +11,17 @@
 //! password would stay valid for good. The operator adds a user to the file instead
 //! (`gammity hash-password`); until then only API tokens work, from localhost.
 //!
-//! On every start a warning names each account that still has the default password.
+//! On every start a warning names each account that still has the default password, and a
+//! louder one says so when the dashboard or API listens on an address other machines can reach
+//! (the default listener binds all interfaces): whoever reaches it first can sign in with the
+//! known password and choose the new one.
+
+use std::net::SocketAddr;
 
 use argon2::Argon2;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
 use gammity_api::auth::{DEFAULT_PASSWORD, DEFAULT_USER};
-use gammity_config::model::{Config, Role, User};
+use gammity_config::model::{Config, ListenerRole, Role, User};
 use gammity_config::{ConfigStore, MutationMeta, VersionSource};
 
 /// What [`ensure_default_admin`] did.
@@ -124,13 +129,116 @@ pub fn users_with_default_password(config: &Config) -> Vec<String> {
         .collect()
 }
 
-/// Warns about every account that still has the default password.
-pub fn warn_default_passwords(config: &Config) {
-    for user in users_with_default_password(config) {
-        tracing::warn!(
-            %user,
-            "the account still has the default password '{DEFAULT_PASSWORD}': log in to the \
-             dashboard and change it"
+/// Warns about every account that still has the default password (unless `created`: the
+/// account was just written and [`ensure_default_admin`] said so), and about listeners that
+/// expose the login to other machines while such an account exists.
+pub fn warn_default_passwords(config: &Config, created: bool) {
+    let users = users_with_default_password(config);
+    if !created {
+        for user in &users {
+            tracing::warn!(
+                %user,
+                "the account still has the default password '{DEFAULT_PASSWORD}': log in to the \
+                 dashboard and change it"
+            );
+        }
+    }
+    if let Some(message) = exposure_warning(&users, &exposed_listeners(config)) {
+        tracing::warn!("{message}");
+    }
+}
+
+/// The addresses of the listeners with the api or ui role that are not bound to loopback,
+/// so other machines may reach the login (the default listener when none is configured).
+#[must_use]
+pub fn exposed_listeners(config: &Config) -> Vec<SocketAddr> {
+    crate::http::effective(&config.http.listeners)
+        .iter()
+        .filter(|l| {
+            l.roles
+                .iter()
+                .any(|r| matches!(r, ListenerRole::Api | ListenerRole::Ui))
+        })
+        .filter(|l| !l.bind.ip().is_loopback())
+        .map(|l| l.bind)
+        .collect()
+}
+
+/// The warning for accounts with the default password behind reachable listeners, if any.
+#[must_use]
+pub fn exposure_warning(users: &[String], exposed: &[SocketAddr]) -> Option<String> {
+    if users.is_empty() || exposed.is_empty() {
+        return None;
+    }
+    let addresses = exposed
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "SECURITY: the dashboard listens on {addresses}, reachable from other machines, while \
+         {} still {} the default password '{DEFAULT_PASSWORD}': anyone who reaches it can sign in \
+         and choose the new password. Log in now and change it, or bind the listener to \
+         127.0.0.1 (http.listeners) until you have.",
+        users.join(", "),
+        if users.len() == 1 { "has" } else { "have" },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(listeners: &str) -> Config {
+        let text = format!(r#"{{ "version": 1, "http": {{ "listeners": {listeners} }} }}"#);
+        gammity_config::load_str(&text).unwrap().config
+    }
+
+    #[test]
+    fn default_listener_is_exposed() {
+        let c = gammity_config::load_str(r#"{ "version": 1 }"#)
+            .unwrap()
+            .config;
+        let exposed = exposed_listeners(&c);
+        assert_eq!(exposed, ["0.0.0.0:8000".parse::<SocketAddr>().unwrap()]);
+    }
+
+    #[test]
+    fn loopback_and_play_only_listeners_are_not_exposed() {
+        let c = config(
+            r#"[{ "bind": "127.0.0.1:8000" }, { "bind": "[::1]:8001" },
+                { "bind": "0.0.0.0:8002", "roles": ["play"] }]"#,
         );
+        assert!(exposed_listeners(&c).is_empty());
+        let c =
+            config(r#"[{ "bind": "127.0.0.1:8000" }, { "bind": "[::]:8001", "roles": ["ui"] }]"#);
+        assert_eq!(
+            exposed_listeners(&c),
+            ["[::]:8001".parse::<SocketAddr>().unwrap()]
+        );
+    }
+
+    #[test]
+    fn warning_needs_both_a_default_password_and_an_exposed_listener() {
+        let exposed: Vec<SocketAddr> = vec!["0.0.0.0:8000".parse().unwrap()];
+        assert!(exposure_warning(&[], &exposed).is_none());
+        assert!(exposure_warning(&["admin".to_owned()], &[]).is_none());
+        let message = exposure_warning(&["admin".to_owned()], &exposed).unwrap();
+        assert!(message.contains("0.0.0.0:8000"), "{message}");
+        assert!(
+            message.contains("admin still has the default password"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn fresh_default_admin_counts_as_default_password() {
+        let mut c = gammity_config::load_str(r#"{ "version": 1 }"#)
+            .unwrap()
+            .config;
+        c.users.push(default_admin().unwrap());
+        assert_eq!(users_with_default_password(&c), ["admin"]);
+        let message = exposure_warning(&users_with_default_password(&c), &exposed_listeners(&c));
+        assert!(message.is_some());
     }
 }

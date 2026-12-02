@@ -1536,7 +1536,8 @@ export interface HttpConfig {
    * `Content-Security-Policy: frame-ancestors` with these origins (and its own); without
    * any, only pages of the same origin can frame it. Default: none. */
   embed_origins?: string[];
-  /** Addresses to listen on. Each listener serves the roles it lists. */
+  /** Addresses to listen on. Each listener serves the roles it lists. Without listeners
+   * gammity listens on `0.0.0.0:8000` (all interfaces) with every role. */
   listeners?: Listener[];
   /** Serve `/metrics` (Prometheus) on listeners with the `play` role without any
    * authentication. Off by default: `/metrics` is then only served on listeners with the
