@@ -33,6 +33,7 @@
     label,
     required = false,
     bare = false,
+    flat = false,
     inline = false,
     skip = [],
     locked = false,
@@ -53,6 +54,8 @@
     label?: string;
     required?: boolean;
     /** Objects and unions: draw the fields without a frame or a legend. */
+    /** With `bare`: every setting in one grid, without a "More options" disclosure of its own. */
+    flat?: boolean;
     bare?: boolean;
     /** Objects in a list row: fields side by side in one line. */
     inline?: boolean;
@@ -445,11 +448,11 @@
 {#snippet fields(wide: boolean)}
   {#if body}
     <div class="fgrid" class:inline class:wide>
-      {#each body.main as key (key)}
+      {#each flat ? [...body.main, ...body.more] : body.main as key (key)}
         {@render child(key)}
       {/each}
     </div>
-    {#if body.more.length > 0}
+    {#if body.more.length > 0 && !flat}
       <details class="more" open={moreOpen}>
         <summary>More options</summary>
         <div class="fgrid">

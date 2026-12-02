@@ -92,21 +92,28 @@
     return KNOWN.includes(key);
   }
 
+  /** The one rendition that is open (the others are one row each). */
+  let openAt = $state<number | null>(null);
+
   function addRendition() {
     const list2 = [...((entry.renditions as Obj[] | undefined) ?? [])];
     // A rendition is called after its picture height (`720p`), `-2` when the ladder has one already.
     const id = uniqueId('720p', list2.map((r) => String(r.id)));
     list2.push({ id, video: { codec: 'h264', width: 1280, height: 720, bitrate_kbps: 2800 } });
     entry.renditions = list2;
+    openAt = list2.length - 1;
   }
   function moveRendition(i: number, by: -1 | 1) {
     const r = entry.renditions as Obj[];
     const j = i + by;
     if (j < 0 || j >= r.length) return;
     [r[i], r[j]] = [r[j], r[i]];
+    if (openAt === i) openAt = j;
+    else if (openAt === j) openAt = i;
   }
   function removeRendition(i: number) {
     entry.renditions = (entry.renditions as Obj[]).filter((_, n) => n !== i);
+    openAt = null;
   }
 
   /** Shown above the ladder when every rendition copies both the video and the audio. */
@@ -116,9 +123,20 @@
     { value: 'drop', label: 'Drop' },
   ];
 
+  const HW_WORD: Record<string, string> = { auto: 'Automatic', none: 'Software', nvenc: 'NVENC', qsv: 'Quick Sync', vaapi: 'VAAPI', amf: 'AMF' };
+  /** The closed "Encoder and audio" section in one line: `Software · AAC 128 kbit/s · subtitles copied`. */
+  const encoderSummary = $derived.by(() => {
+    const a = (entry.audio ?? profile?.audio ?? {}) as Obj;
+    const audio = a.codec === 'copy' ? 'audio copied' : `${String(a.codec ?? 'aac').toUpperCase()} ${a.bitrate_kbps ?? 128} kbit/s`;
+    const dev = entry.device && entry.device !== 'auto' ? ` on ${entry.device}` : '';
+    const sub = (entry.subtitles ?? 'copy') === 'copy' ? 'subtitles copied' : 'subtitles dropped';
+    return `${HW_WORD[String(hw ?? 'auto')] ?? hw}${dev} · ${audio} · ${sub}`;
+  });
   const renditionCount = $derived((entry.renditions as Obj[] | undefined)?.length ?? 0);
   const advancedOpen = $derived(
-    ['decode', 'deinterlace_rate', 'gop_frames', 'on_full', 'open_gop', 'crop', ...(inline ? ['deinterlace', 'gop_s', 'fps', 'record', 'logo', 'burn', 'placement'] : [])].some((k) => entry[k] !== undefined && entry[k] !== null) ||
+    inline
+      ? under(`${base}.crop`) + under(`${base}.open_gop`) + under(`${base}.gop_frames`) + under(`${base}.gop_s`) + under(`${base}.fps`) + under(`${base}.record`) + under(`${base}.logo`) + under(`${base}.burn`) > 0
+      :     ['decode', 'deinterlace_rate', 'gop_frames', 'on_full', 'open_gop', 'crop', ...(inline ? ['deinterlace', 'gop_s', 'fps', 'record', 'logo', 'burn', 'placement'] : [])].some((k) => entry[k] !== undefined && entry[k] !== null) ||
       under(`${base}.crop`) + under(`${base}.open_gop`) + under(`${base}.gop_frames`) + under(`${base}.record`) > 0,
   );
 </script>
@@ -161,8 +179,7 @@
         </section>
       {/if}
 
-      <section class="panel" aria-label="Global settings">
-        <div class="panel-head">Global</div>
+      {#snippet globalFields()}
         <div class="grid">
           <FlagSelect id="{uid}-hw" label="Hardware" bind:value={entry.hw} options={hwOptions} unset="Default (automatic)" hint="Which encoder family does the work." />
           <FlagSelect
@@ -179,7 +196,36 @@
             <FpsInput id="{uid}-fps" label="Frame rate (all renditions)" bind:value={entry.fps} error={s.shown.find((i) => i.path === `${base}.fps`)?.message} />
           {/if}
         </div>
+      {/snippet}
+      {#snippet audioFields()}
+        <div class="stack">
+          <AudioEditor bind:value={entry.audio} path="{base}.audio" label="Default audio" caps={caps} disabled={!s.editable} />
+          <AudioTracksEditor bind:value={entry.audio_tracks} path="{base}.audio_tracks" {caps} disabled={!s.editable} />
+          <div class="grid flat">
+            <Segmented
+              label="Teletext and DVB subtitles"
+              value={entry.subtitles ?? 'copy'}
+              options={copyDrop}
+              disabled={!s.editable}
+              onchange={(v) => (entry.subtitles = v === 'copy' ? undefined : v)}
+            />
+            <Segmented
+              label="Data tracks (SCTE-35)"
+              value={entry.data ?? 'copy'}
+              options={copyDrop}
+              disabled={!s.editable}
+              onchange={(v) => (entry.data = v === 'copy' ? undefined : v)}
+            />
+          </div>
+        </div>
+      {/snippet}
+
+      {#if !inline}
+      <section class="panel" aria-label="Global settings">
+        <div class="panel-head">Global</div>
+        {@render globalFields()}
       </section>
+      {/if}
 
       <section class="panel" aria-label="Video tracks">
         <div class="panel-head">Video tracks <span class="t-small count">{renditionCount} {renditionCount === 1 ? 'rendition' : 'renditions'}</span></div>
@@ -205,6 +251,8 @@
               count={renditionCount}
               onmove={(by) => moveRendition(i, by)}
               onremove={() => removeRendition(i)}
+              open={openAt === i}
+              ontoggle={() => (openAt = openAt === i ? null : i)}
               disabled={!s.editable}
             />
           {/each}
@@ -214,29 +262,18 @@
         </div>
       </section>
 
+      {#if !inline}
       <section class="panel" aria-label="Audio tracks">
         <div class="panel-head">Audio and other tracks</div>
-        <div class="stack">
-          <AudioEditor bind:value={entry.audio} path="{base}.audio" label="Default audio" caps={caps} disabled={!s.editable} />
-          <AudioTracksEditor bind:value={entry.audio_tracks} path="{base}.audio_tracks" {caps} disabled={!s.editable} />
-          <div class="grid flat">
-            <Segmented
-              label="Teletext and DVB subtitles"
-              value={entry.subtitles ?? 'copy'}
-              options={copyDrop}
-              disabled={!s.editable}
-              onchange={(v) => (entry.subtitles = v === 'copy' ? undefined : v)}
-            />
-            <Segmented
-              label="Data tracks (SCTE-35)"
-              value={entry.data ?? 'copy'}
-              options={copyDrop}
-              disabled={!s.editable}
-              onchange={(v) => (entry.data = v === 'copy' ? undefined : v)}
-            />
-          </div>
-        </div>
+        {@render audioFields()}
       </section>
+      {:else}
+      <details class="panel adv" aria-label="Encoder and audio" open={under(`${base}.hw`) + under(`${base}.device`) + under(`${base}.audio`) + under(`${base}.audio_tracks`) + under(`${base}.subtitles`) + under(`${base}.data`) > 0}>
+        <summary class="panel-head"><span>Encoder and audio</span><span class="t-small sumline">{encoderSummary}</span></summary>
+        <div class="inner">{@render globalFields()}</div>
+        <div class="inner">{@render audioFields()}</div>
+      </details>
+      {/if}
 
       {#if showOverlays && !inline}<OverlaysSection {s} {base} {entry} {nodes} />{/if}
 
@@ -332,6 +369,11 @@
   }
   .stray p {
     margin: 2px 0;
+  }
+  .sumline {
+    margin-left: 12px;
+    font-weight: 400;
+    color: var(--muted);
   }
   .inner {
     display: flex;

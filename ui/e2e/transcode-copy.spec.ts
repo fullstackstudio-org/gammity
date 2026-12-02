@@ -76,6 +76,8 @@ test('copying video or audio hides the encoder fields and a ladder that copies e
   await login(page);
   await page.goto('/#/transcoders/news/settings');
   const card = page.locator('.card').first();
+  await card.getByRole('button', { name: /^Edit rendition/ }).click();
+  await card.getByText('More options', { exact: true }).click();
   const video = card.getByRole('radiogroup', { name: 'Video' });
   const audio = card.getByRole('radiogroup', { name: 'Audio' });
 
@@ -90,7 +92,7 @@ test('copying video or audio hides the encoder fields and a ladder that copies e
   await expect(card.getByLabel('Codec', { exact: true })).toHaveCount(0);
   await expect(card.getByLabel('Bitrate (kbit/s)', { exact: true })).toHaveCount(0);
   await expect(page.getByText('nothing is transcoded')).toHaveCount(0);
-  await expect(card.getByText('video copied')).toBeVisible();
+  await expect(card.getByText('Copy', { exact: true })).toBeVisible();
 
   // Audio copied too: nothing is transcoded, and the page says so.
   await audio.getByRole('radio', { name: 'Copy from source' }).click();
@@ -108,7 +110,7 @@ test('copying video or audio hides the encoder fields and a ladder that copies e
   await expect(card.getByLabel('Codec', { exact: true })).toBeVisible();
   await expect(card.getByLabel('Audio codec')).toHaveCount(0);
   await expect(page.getByText('nothing is transcoded')).toHaveCount(0);
-  await expect(card.getByText('audio copied')).toBeVisible();
+  await expect(card.getByText(/audio copied/)).toBeVisible();
 
   // The transcoder-wide audio and the subtitles have the same choices.
   const defaults = page.getByRole('radiogroup', { name: 'Default audio' });
@@ -122,6 +124,8 @@ test('encoder options and custom arguments sit under Advanced with their message
   await login(page);
   await page.goto('/#/transcoders/news/settings');
   const card = page.locator('.card').first();
+  await card.getByRole('button', { name: /^Edit rendition/ }).click();
+  await card.getByText('More options', { exact: true }).click();
 
   // Closed to begin with: nothing is set.
   const advanced = card.getByRole('button', { name: 'Advanced' });

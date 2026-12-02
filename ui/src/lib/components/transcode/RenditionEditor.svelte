@@ -29,6 +29,8 @@
     count,
     onmove,
     onremove,
+    open = false,
+    ontoggle,
     disabled = false,
   }: {
     value: Obj;
@@ -43,6 +45,9 @@
     count: number;
     onmove: (by: -1 | 1) => void;
     onremove: () => void;
+    /** Expanded: the key settings are shown. Collapsed, the rendition is one row. */
+    open?: boolean;
+    ontoggle?: () => void;
     disabled?: boolean;
   } = $props();
 
@@ -57,26 +62,42 @@
       return { value: c, label: { h264: 'H.264', hevc: 'HEVC (H.265)', mpeg2: 'MPEG-2', av1: 'AV1' }[c], ok: choice.ok, reason: choice.reason };
     }),
   );
-  const summary = $derived.by(() => {
-    const audio = { inherit: '', encode: ', audio transcoded', copy: ', audio copied' }[audioMode(value.audio)];
-    if (isCopy) return `video copied${audio}`;
-    const v = value.video ?? {};
-    const size = v.width || v.height ? `${v.width ?? 'auto'}x${v.height ?? 'auto'}` : 'source size';
-    const rate = v.bitrate_kbps ? `${v.bitrate_kbps} kbit/s` : v.crf != null ? `crf ${v.crf}` : 'default rate';
-    return `${v.codec ?? 'h264'}, ${size}, ${rate}${audio}`;
-  });
-
   function setCopy(copy: boolean) {
     if (copy) value.video = 'copy';
     else value.video = { codec: 'h264', width: 1280, height: 720, bitrate_kbps: 2800 };
   }
-  const messages = $derived(ctx.at(`${path}.id`));
+  const videoKeys = $derived(Object.keys(model.shape(videoNode).node.properties ?? {}));
+  const widthSet = $derived(!isCopy && !!value.video && typeof value.video === 'object' && value.video.width != null);
+  /** What an open rendition shows at once: the height, the bit rate and the width when it is set. */
+  const keyKeys = $derived(['height', 'bitrate_kbps', ...(widthSet ? ['width'] : [])]);
+  const skipKey = $derived(videoKeys.filter((k) => !keyKeys.includes(k)));
+  const skipMore = $derived(['codec', 'fps', 'encoder_options', 'extra_args', ...keyKeys]);
+  const row = $derived.by(() => {
+    if (isCopy) return { picture: 'Same as source', codec: '-', rate: '-' };
+    const v = value.video ?? {};
+    return {
+      picture: v.height ? `${v.height}p${v.width ? ` (${v.width}x${v.height})` : ''}` : 'Same as source',
+      codec: ({ h264: 'H.264', hevc: 'HEVC', mpeg2: 'MPEG-2', av1: 'AV1' } as Record<string, string>)[v.codec ?? 'h264'] ?? String(v.codec),
+      rate: v.bitrate_kbps ? `${v.bitrate_kbps} kbit/s` : v.crf != null ? `crf ${v.crf}` : 'default',
+    };
+  });
+  const moreChanged = $derived(
+    !isCopy && value.video && typeof value.video === 'object'
+      ? ['fps', 'resize', 'rc', 'max_bitrate_kbps', 'crf', 'profile', 'preset', 'level', 'b_frames', 'refs'].some((k) => value.video[k] != null && value.video[k] !== '') || audioMode(value.audio) !== 'inherit'
+      : audioMode(value.audio) !== 'inherit',
+  );
 </script>
 
-<div class="card" class:bad={ctx.under(path) > 0}>
+<div class="card" class:bad={ctx.under(path) > 0} class:open>
   <header>
-    <strong class="rid mono">{value.id || 'new'}</strong>
-    <span class="t-small sum">{summary}</span>
+    <button type="button" class="tog" aria-expanded={open} aria-label="{open ? 'Close' : 'Edit'} rendition {value.id || 'new'}" onclick={() => ontoggle?.()}>
+      <span class="chev" aria-hidden="true">{open ? '▾' : '▸'}</span>
+      <strong class="rid mono">{value.id || 'new'}</strong>
+    </button>
+    <span class="cell pic">{row.picture}</span>
+    <span class="cell">{row.codec}</span>
+    <span class="cell num">{row.rate}</span>
+    <span class="cell mode">{isCopy ? 'Copy' : 'Transcode'}{audioMode(value.audio) === 'copy' ? ', audio copied' : audioMode(value.audio) === 'encode' ? ', own audio' : ''}</span>
     <span class="sp"></span>
     {#if !disabled}
       <button type="button" class="btn small" aria-label="Move up" disabled={index === 0} onclick={() => onmove(-1)}>Up</button>
@@ -84,34 +105,42 @@
       <button type="button" class="btn small danger" onclick={onremove}>Remove</button>
     {/if}
   </header>
-  <div class="body">
-    <div class="grid">
-      <Field node={idProps.id} bind:value={value.id} path="{path}.id" required label="Rendition id" />
-    </div>
-
-    <Segmented
-      label="Video"
-      value={isCopy ? 'copy' : 'encode'}
-      options={[
-        { value: 'encode', label: 'Transcode' },
-        { value: 'copy', label: 'Copy from source' },
-      ]}
-      {disabled}
-      onchange={(v) => setCopy(v === 'copy')}
-      hint={isCopy ? 'The source video is passed through untouched: no decoding, no encoder settings, the same picture size and keyframes as the source.' : undefined}
-    />
-
-    {#if !isCopy && value.video && typeof value.video === 'object'}
+  {#if open}
+    <div class="body">
       <div class="grid">
-        <FlagSelect id="{uid}-codec" label="Codec" bind:value={value.video.codec} {options} {disabled} />
-        <FpsInput id="{uid}-fps" label="Frame rate" bind:value={value.video.fps} {disabled} error={ctx.at(`${path}.video.fps`).join(' ') || undefined} />
+        <Field node={idProps.id} bind:value={value.id} path="{path}.id" required label="Rendition id" />
+        <Segmented
+          label="Video"
+          value={isCopy ? 'copy' : 'encode'}
+          options={[
+            { value: 'encode', label: 'Transcode' },
+            { value: 'copy', label: 'Copy from source' },
+          ]}
+          {disabled}
+          onchange={(v) => setCopy(v === 'copy')}
+          hint={isCopy ? 'The source video is passed through untouched: no decoding, no encoder settings, the same picture size and keyframes as the source.' : undefined}
+        />
+        {#if !isCopy && value.video && typeof value.video === 'object'}
+          <FlagSelect id="{uid}-codec" label="Codec" bind:value={value.video.codec} {options} {disabled} />
+        {/if}
       </div>
-      <Field node={videoNode} bind:value={value.video} path="{path}.video" skip={['codec', 'fps', 'encoder_options', 'extra_args']} bare />
-      <AdvancedEncoder target={value.video} path="{path}.video" track="video" {disabled} />
-    {/if}
+      {#if !isCopy && value.video && typeof value.video === 'object'}
+        <Field node={videoNode} bind:value={value.video} path="{path}.video" skip={skipKey} bare />
+      {/if}
 
-    <AudioEditor bind:value={value.audio} path="{path}.audio" label="Audio" inheritable {caps} {disabled} />
-  </div>
+      <details class="more" open={moreChanged || ctx.under(`${path}.video`) + ctx.under(`${path}.audio`) > 0}>
+        <summary>More options</summary>
+        <div class="stack">
+          {#if !isCopy && value.video && typeof value.video === 'object'}
+            <FpsInput id="{uid}-fps" label="Frame rate" bind:value={value.video.fps} {disabled} error={ctx.at(`${path}.video.fps`).join(' ') || undefined} />
+            <Field node={videoNode} bind:value={value.video} path="{path}.video" skip={skipMore} bare flat />
+            <AdvancedEncoder target={value.video} path="{path}.video" track="video" {disabled} />
+          {/if}
+          <AudioEditor bind:value={value.audio} path="{path}.audio" label="Audio of this rendition" inheritable {caps} {disabled} />
+        </div>
+      </details>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -127,17 +156,58 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 8px 12px;
-    padding: 8px 10px 8px 12px;
+    gap: 6px 14px;
+    padding: 6px 10px 6px 8px;
     background: var(--surface-2);
+    border-radius: 8px;
+  }
+  .card.open header {
     border-bottom: 1px solid var(--line);
     border-radius: 8px 8px 0 0;
   }
+  .tog {
+    all: unset;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 90px;
+    padding: 2px 4px;
+    border-radius: 4px;
+  }
+  .tog:focus-visible {
+    outline: 2px solid var(--navy);
+  }
+  .chev {
+    color: var(--muted);
+    width: 10px;
+  }
+  .cell {
+    font-size: 13.5px;
+    color: var(--ink-2);
+    min-width: 70px;
+  }
+  .cell.pic {
+    min-width: 130px;
+  }
+  .cell.mode {
+    min-width: 70px;
+    white-space: nowrap;
+  }
+  .more > summary {
+    cursor: pointer;
+    color: var(--ink-2);
+    font-size: 13.5px;
+    padding: 2px 0;
+  }
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding-top: 10px;
+  }
   .sp {
     flex: 1;
-  }
-  .sum {
-    color: var(--muted);
   }
   .body {
     display: flex;
