@@ -49,7 +49,7 @@ pub use schema::{json_schema, json_schema_pretty};
 pub use secret::{Secret, SecretError, SecretKind};
 pub use store::{
     AppliedMutation, ChangeSource, ConfigEvent, ConfigProblem, ConfigSnapshot, ConfigStatus,
-    ConfigStore, MutationError, MutationMeta, ReloadOutcome, Revision, SharedTag,
+    ConfigStore, ExtraCheck, MutationError, MutationMeta, ReloadOutcome, Revision, SharedTag,
 };
 pub use validate::{Issue, Severity, has_errors, validate};
 pub use watch::{ConfigWatcher, DEBOUNCE, WatchError};

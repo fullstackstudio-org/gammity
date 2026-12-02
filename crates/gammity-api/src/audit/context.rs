@@ -112,6 +112,13 @@ fn params_of(template: &str, path: &str) -> Vec<(String, String)> {
 /// the config are found through the same table.
 const ACTIONS: &[(&str, &str, &str)] = &[
     ("PUT", "/config", "config.put"),
+    ("POST", "/tls/upload", "tls.upload"),
+    ("POST", "/tls/letsencrypt", "tls.letsencrypt"),
+    (
+        "POST",
+        "/config/listeners/confirm",
+        "config.listener_confirm",
+    ),
     ("POST", "/config/reload", "config.reload"),
     ("POST", "/config/history/{rev}/restore", "config.restore"),
     ("POST", "/streams", "stream.create"),
@@ -191,6 +198,7 @@ fn is_exempt(template: &str) -> bool {
         || matches!(
             template,
             "/config/validate"
+                | "/tls/inspect"
                 | "/import/{platform}"
                 | "/auth/login"
                 | "/auth/2fa/setup"

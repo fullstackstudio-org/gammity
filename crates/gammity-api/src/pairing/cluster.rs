@@ -103,6 +103,7 @@ fn role_name(role: ListenerRole) -> &'static str {
         ListenerRole::Api => "api",
         ListenerRole::Ui => "ui",
         ListenerRole::Play => "play",
+        ListenerRole::Acme => "acme",
     }
 }
 

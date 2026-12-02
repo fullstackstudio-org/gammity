@@ -345,8 +345,8 @@ category or tag, with a full-screen mode for a wall. Logs is the live server log
 
 ## Settings
 
-Settings has a vertical list of sections and one view per section: General, Network, Stream defaults, DVB & CAS, EPG,
-Access, Link & cluster, Alerts, Storage & DVR, System, Optimize and Backup & history. Every setting of the config is in
+Settings has a vertical list of sections and one view per section: General, Network, TLS, Stream defaults, DVB & CAS,
+EPG, Access, Link & cluster, Alerts, Storage & DVR, System, Optimize and Backup & history. Every setting of the config is in
 exactly one of them (Optimize has none: it is a read-only report of how well the host is set up, see
 [Optimize page](operations.md#optimize-page)). A view shows its key settings first and everything else in one **Advanced** area at the bottom; live state
 sits next to the setting it belongs to (the users in Access, the softcam state in DVB & CAS, the host in System). The
@@ -356,6 +356,11 @@ saves through the review and then shows the test result under the form. Download
 hidden) is at the top of the view. Network settings carry a warning that a wrong change can cut you off. Backup &
 history holds Versions, Audit log, Import and the raw config as JSON, which can also download the text and load a file
 (nothing is saved until you press Save and confirm the review).
+
+**TLS** (administrators) shows the certificate of every HTTPS listener (names, issuer, expiry, fingerprint, problems),
+uploads certificate files in any form (PEM, DER, PKCS#12/PFX) after checking them, and prepares Let's Encrypt (DNS,
+certbot, the challenge listener) with the one command to run as root. A change of the listener the page itself uses opens
+**Reconnect on the new address** with a 60 s countdown; see [tls.md](tls.md).
 
 **Link & cluster** has the same Link view as the Cluster page above its form (a server that shares nothing yet has no
 Cluster item in the rail, so this is where you start): peers, upstreams and mirror rules with their live state, and a

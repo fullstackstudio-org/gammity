@@ -395,6 +395,24 @@ struct Inner {
     overlay: Mutex<Arc<Overlay>>,
     /// Moves on every change of the overlay (not on changes of the file).
     overlay_changes: watch::Sender<u64>,
+    /// See [`ConfigStore::set_extra_check`].
+    extra: ExtraChecks,
+}
+
+/// A check of a new config that needs more than the config itself (files it names), run on
+/// every reload and mutation after validation: `(running, next)`; `running` is `None` when
+/// there is no running config. Errors refuse the new config, warnings are kept with it.
+pub type ExtraCheck = dyn Fn(Option<&Config>, &Config) -> Vec<Issue> + Send + Sync;
+
+/// The installed [`ExtraCheck`].
+struct ExtraChecks(std::sync::OnceLock<Arc<ExtraCheck>>);
+
+impl std::fmt::Debug for ExtraChecks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExtraChecks")
+            .field("installed", &self.0.get().is_some())
+            .finish()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -437,6 +455,7 @@ impl ConfigStore {
                 effective: ArcSwap::from_pointee(effective),
                 overlay: Mutex::new(Arc::new(Overlay::default())),
                 overlay_changes: watch::channel(0).0,
+                extra: ExtraChecks(std::sync::OnceLock::new()),
                 path,
                 current: ArcSwap::from_pointee(snapshot),
                 status: ArcSwap::from_pointee(ConfigStatus::Valid),
@@ -640,6 +659,23 @@ impl ConfigStore {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Installs a check that every reload and mutation runs after validation (the TLS files
+    /// of the listeners): a new config with errors is refused like an invalid one and the
+    /// running config stays. Only the first call takes effect.
+    pub fn set_extra_check(&self, check: Arc<ExtraCheck>) {
+        let _ = self.inner.extra.0.set(check);
+    }
+
+    /// The findings of the installed [`ExtraCheck`] for `next` (none without one).
+    fn extra_findings(&self, running: Option<&Config>, next: &Config) -> Vec<Issue> {
+        self.inner
+            .extra
+            .0
+            .get()
+            .map(|check| check(running, next))
+            .unwrap_or_default()
+    }
+
     /// Reads the file again and applies it when it changed. Blocking (file I/O); call it from
     /// a plain thread or `spawn_blocking`.
     pub fn reload(&self) -> ReloadOutcome {
@@ -688,10 +724,18 @@ impl ConfigStore {
             });
             return ReloadOutcome::Changed { revision, diff };
         }
-        let (loaded, document) = match load_document(&bytes) {
+        let (mut loaded, document) = match load_document(&bytes) {
             Ok(loaded) => loaded,
             Err(err) => return self.reject(Some(revision), ConfigProblem::from_error(&err)),
         };
+        let extra = self.extra_findings(Some(&current.config), &loaded.config);
+        if crate::validate::has_errors(&extra) {
+            return self.reject(
+                Some(revision),
+                ConfigProblem::from_error(&ConfigError::Invalid(extra)),
+            );
+        }
+        loaded.warnings.extend(extra);
         let diff = Arc::new(diff::diff(&current.config, &loaded.config));
         for w in &loaded.warnings {
             tracing::warn!(revision = %revision, "config: {w}");
@@ -846,6 +890,12 @@ impl ConfigStore {
         let (next, next_document) = draft.into_parts();
         let loaded =
             finish(next).map_err(|e| MutationError::Invalid(ConfigProblem::from_error(&e)))?;
+        let extra = self.extra_findings(Some(&current.config), &loaded.config);
+        if crate::validate::has_errors(&extra) {
+            return Err(MutationError::Invalid(ConfigProblem::from_error(
+                &ConfigError::Invalid(extra),
+            )));
+        }
         if document::same_order(&next_document, &current.document) {
             return Ok(AppliedMutation {
                 base: current.revision.clone(),
@@ -855,7 +905,8 @@ impl ConfigStore {
                 rewritten: None,
             });
         }
-        let written = writable_text(&loaded.config, next_document)?;
+        let mut written = writable_text(&loaded.config, next_document)?;
+        written.warnings.extend(extra);
         if written.text.as_bytes() == on_disk.as_slice() {
             return Ok(AppliedMutation {
                 base: current.revision.clone(),
@@ -1219,6 +1270,55 @@ mod tests {
         std::fs::write(dir.file(), ONE).expect("write");
         assert!(matches!(store.reload(), ReloadOutcome::Changed { .. }));
         assert!(store.status().is_valid());
+    }
+
+    #[test]
+    fn the_extra_check_refuses_reloads_and_mutations_and_keeps_its_warnings() {
+        let dir = TempDir::new("extra");
+        std::fs::write(dir.file(), ONE).expect("write");
+        let store = ConfigStore::open(dir.file()).expect("open");
+        // A stand-in for the TLS check: a stream named "bad" is an error, "warn" a warning.
+        store.set_extra_check(Arc::new(|running: Option<&Config>, next: &Config| {
+            assert!(running.is_some());
+            next.streams
+                .iter()
+                .filter_map(|s| match s.name.as_deref() {
+                    Some("bad") => Some(Issue::error("streams[0].name", "refused by the check")),
+                    Some("warn") => Some(Issue::warning("streams[0].name", "noted by the check")),
+                    _ => None,
+                })
+                .collect()
+        }));
+        let rev = store.revision();
+        let refused = store.apply_mutation(rev.short(), |c: &mut Config| {
+            c.streams[0].name = Some("bad".to_owned());
+            Ok(())
+        });
+        let Err(MutationError::Invalid(problems)) = refused else {
+            panic!("expected a refused mutation, got {refused:?}");
+        };
+        assert_eq!(problems[0].message, "refused by the check");
+        assert_eq!(store.revision(), rev);
+        let rev = store
+            .apply_mutation(rev.short(), |c: &mut Config| {
+                c.streams[0].name = Some("warn".to_owned());
+                Ok(())
+            })
+            .expect("a warning does not refuse");
+        assert!(
+            store
+                .snapshot()
+                .warnings
+                .iter()
+                .any(|w| w.message == "noted by the check")
+        );
+        std::fs::write(
+            dir.file(),
+            ONE.replace(r#""id": "a","#, r#""id": "a", "name": "bad","#),
+        )
+        .expect("write");
+        assert!(matches!(store.reload(), ReloadOutcome::Invalid(_)));
+        assert_eq!(store.revision(), rev, "the running config stays");
     }
 
     fn rename_a(c: &mut Config) -> Result<(), MutationError> {

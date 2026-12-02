@@ -32,6 +32,7 @@ pub(crate) mod sources;
 pub(crate) mod stats;
 pub(crate) mod streams;
 pub(crate) mod testing;
+pub(crate) mod tls;
 pub(crate) mod transcoders;
 pub mod update;
 pub(crate) mod users;

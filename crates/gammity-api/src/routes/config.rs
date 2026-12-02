@@ -267,8 +267,22 @@ pub(crate) async fn validate(State(api): State<ApiState>, body: Bytes) -> Respon
     }
     let current = mutate::to_json(&api.config().config());
     let issues = redact::restore_renamed(&mut incoming, &current, &renames);
+    let running = api.config().config();
     let result = if issues.is_empty() {
-        match gammity_config::load_value(&incoming) {
+        // The TLS files of the listeners count as well (lock-out protection): what a write
+        // would refuse, validation reports.
+        let loaded = gammity_config::load_value(&incoming).and_then(|mut loaded| {
+            let tls = crate::listener_check::check(Some(&running), &loaded.config);
+            if gammity_config::has_errors(&tls) {
+                let mut all = tls;
+                all.extend(loaded.warnings);
+                Err(gammity_config::ConfigError::Invalid(all))
+            } else {
+                loaded.warnings.extend(tls);
+                Ok(loaded)
+            }
+        });
+        match loaded {
             Ok(loaded) => ValidationResult {
                 valid: true,
                 problems: Vec::new(),

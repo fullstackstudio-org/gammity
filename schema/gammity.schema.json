@@ -7280,6 +7280,11 @@
           "const": "link",
           "description": "The gammity link (`/link/v1/`, AD-72): only requests signed with the key of a\n`link.peers` entry. Never part of the default roles; serves nothing without peers.",
           "type": "string"
+        },
+        {
+          "const": "acme",
+          "description": "Only the ACME HTTP-01 challenge of Let's Encrypt (`/.well-known/acme-challenge/`,\nserved from `<data_dir>/acme-webroot`). Never part of the default roles. Every listener\non port 80 serves the challenge as well, whatever its roles.",
+          "type": "string"
         }
       ]
     },
@@ -7748,6 +7753,14 @@
             "$ref": "#/$defs/Exporter"
           },
           "type": "array"
+        },
+        "tls_expiry_days": {
+          "default": 14,
+          "description": "Raise `tls_cert_expiring` when the certificate of an HTTP listener expires within this\nmany days (and once more when it expired). 0 turns the alert off. Applies live.",
+          "format": "uint32",
+          "maximum": 365,
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "type": "object"
@@ -15105,6 +15118,16 @@
         {
           "const": "dvr_sync_lag",
           "description": "The mirrored archive of a stream (`dvr.sync.mode: \"mirror\"`) is more than 60 s behind\nits upstream; at most once per minute and stream. `input` names the upstream, `reason`\nthe lag.",
+          "type": "string"
+        },
+        {
+          "const": "tls_cert_expiring",
+          "description": "The TLS certificate of an HTTP listener expires within `monitoring.tls_expiry_days`\n(once per certificate), and once more when it expired: renewal did not happen in time.\nThe stream is empty, `input` names the listener, `reason` the certificate and its end.",
+          "type": "string"
+        },
+        {
+          "const": "listener_failed",
+          "description": "An HTTP listener problem that gammity worked around: a changed listener could not\nstart (bind or TLS) and the previous one keeps running, a renewed certificate could not\nbe loaded (the previous one stays in use), a config with unusable TLS files was refused,\nor a listener change that was not confirmed in time was rolled back. The stream is\nempty, `input` names the listener, `reason` what happened.",
           "type": "string"
         }
       ]

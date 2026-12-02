@@ -9,6 +9,36 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- TLS certificates for the HTTP listeners, with their own docs page [docs/tls.md](docs/tls.md):
+  - Upload in the dashboard (Settings, TLS) and through `POST /api/v1/tls/inspect` and `/tls/upload`: any number of
+    files at once, each file and PEM block recognised (leaf, intermediates, full chain, root, PKCS#1, PKCS#8 and SEC1
+    keys, DER, PKCS#12/PFX with its password). gammity assembles the chain leaf first, checks that the key belongs to
+    the leaf, refuses broken, expired or not yet valid sets with the reason, warns about an incomplete chain, an expiry
+    soon and a name that does not match. The pair is stored in `<data_dir>/tls/<name>/` (mode 0600) and the listener
+    pointed at it through the normal config write (audited as `tls.upload`).
+  - The certificate of every HTTPS listener in the dashboard and `GET /api/v1/tls`: names, issuer, expiry, SHA-256
+    fingerprint, source and problems.
+  - The alert `tls_cert_expiring` when a certificate enters its last `monitoring.tls_expiry_days` days (default 14)
+    and when it expired.
+  - Let's Encrypt with certbot: `gammity tls letsencrypt --domain ... --email ... [--listener ...] [--staging]`, run
+    as root. gammity serves the HTTP-01 challenge from `<data_dir>/acme-webroot` on every listener on port 80 and on
+    listeners with the new `acme` role (only the challenge), or certbot answers itself when port 80 is free. A deploy
+    hook (`gammity tls deploy-hook`) copies every renewal to `<data_dir>/tls/<domain>/` for the service user;
+    `/etc/letsencrypt` keeps its permissions. The dashboard (`POST /api/v1/tls/letsencrypt`) checks DNS and certbot,
+    can add the challenge listener and shows the exact command to run as root: the hardened service cannot run
+    certbot itself. `gammity doctor tls --domain ...` checks DNS against this host's addresses, port 80 and certbot.
+- Lock-out protection for listener changes:
+  - `gammity check`, every reload and every API change load the TLS files of new or changed listeners and refuse a key
+    that does not belong to the certificate, unreadable files, a chain that does not parse or does not start with the
+    server certificate, and an expired certificate (a warning when it expires soon). A refused reload keeps the running
+    config and raises the new alert `listener_failed`.
+  - A changed listener whose certificate does not load keeps the previous listener on that address running; one that
+    cannot bind starts the previous one again; a removed dashboard/API listener stays while another listener of the
+    same change failed. All of these raise `listener_failed`, as does a renewed certificate that does not load.
+  - A change through the API of the listener the request came in on is applied with a 60 s confirm-or-rollback window:
+    the answer carries `listener_change`, the dashboard asks to reconnect on the new address, and
+    `POST /api/v1/config/listeners/confirm` from a new listener keeps it. Without it a timer in the server restores the
+    previous listeners (audited as `config.listener_rollback`).
 - Input media info and Output media info on the Overview of a stream: one line per track (id, codec, picture size,
   frame rate, interlaced or progressive, channels, sample rate, language, bit rate, PID), the ids being the selectors
   of `?tracks=` and the `track_id` of `media_info.json`. A click opens the track with all its fields and the selector

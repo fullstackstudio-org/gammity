@@ -484,6 +484,10 @@ where
             plan.cluster = cluster
                 .as_ref()
                 .and_then(|c| cluster_note(c, &applied.before, &applied.after));
+            // A change of the listener this request came in on waits for its confirmation
+            // from the new address (lock-out protection).
+            let listener_change =
+                crate::listener_guard::after_change(api, &applied.before, &applied.after);
             // The one place every config change passes: the audit record of the request.
             api.audit().config_change(
                 crate::audit::context::current().as_deref(),
@@ -501,6 +505,9 @@ where
             // The file could not be kept as written: say so with the answer.
             if let Some(message) = &applied.rewritten {
                 body["warnings"] = json!([message]);
+            }
+            if let Some(change) = listener_change {
+                body["listener_change"] = json!(change);
             }
             Json(body).into_response()
         }
