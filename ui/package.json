@@ -39,6 +39,7 @@
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.2",
     "@lezer/highlight": "^1.2.5",
-    "hls.js": "^1.6.15"
+    "hls.js": "^1.6.15",
+    "mpegts.js": "^1.8.2"
   }
 }

@@ -68,10 +68,12 @@ export interface DetailHistory {
   pes: number[];
   /** New PCR discontinuities per second (outgoing stream). */
   pcr: number[];
+  /** Viewers (play sessions) of the stream. */
+  viewers: number[];
 }
 
 function emptyHistory(): DetailHistory {
-  return { times: [], outBps: [], inBps: [], cc: [], pes: [], pcr: [] };
+  return { times: [], outBps: [], inBps: [], cc: [], pes: [], pcr: [], viewers: [] };
 }
 
 /** Appends one sample, dropping the oldest beyond the limit (copies, so `$state.raw` sees it). */
@@ -88,6 +90,7 @@ function pushSample(h: DetailHistory, sample: { [K in keyof DetailHistory]: numb
     cc: keep(h.cc, sample.cc),
     pes: keep(h.pes, sample.pes),
     pcr: keep(h.pcr, sample.pcr),
+    viewers: keep(h.viewers, sample.viewers),
   };
 }
 
@@ -473,6 +476,7 @@ class LiveState {
         before ? before.pes_start_errors + before.pes_length_errors : undefined,
       ),
       pcr: delta(out.pcr_discontinuities, before?.pcr_discontinuities),
+      viewers: status.summary.sessions,
     });
     this.detailHistory = { ...this.detailHistory, [id]: history };
     this.details = { ...this.details, [id]: status };

@@ -228,15 +228,17 @@ test('a URL typed into the EPG source becomes a new source, saved in the same ch
   await login(page, 'admin');
   await page.goto('/#/streams/bulk-b');
   await openAdvanced(page);
-  await page.getByLabel('Use EPG for this stream').check();
-  const source = page.getByRole('combobox', { name: 'Source' });
+  await page.getByLabel('Add a programme guide (EPG) to this stream').check();
+  const source = page.getByRole('combobox', { name: 'EPG source' });
+  // In view first: the list is placed beside the field when it opens.
+  await source.evaluate((e) => e.scrollIntoView({ block: 'center' }));
   await source.click();
   // The list offers the way to add one.
   await expect(page.getByRole('option', { name: 'New EPG source from URL…' })).toBeVisible();
   await source.fill('http://epg.example.net/guides/npo-1.xml');
   await page.getByRole('option', { name: /Add .* as a new EPG source/ }).click();
   await expect(page.getByText(/New EPG source .*epg-example-net-npo-1.* is added when you save/)).toBeVisible();
-  await page.getByRole('combobox', { name: 'Channel', exact: true }).fill('npo1.nl');
+  await page.getByRole('combobox', { name: 'Channel in that source', exact: true }).fill('npo1.nl');
   await page.keyboard.press('Escape');
 
   const writes: { method: string; path: string; body: Record<string, unknown> }[] = [];
@@ -258,7 +260,7 @@ test('a URL typed into the EPG source becomes a new source, saved in the same ch
 
   // Now the source is one of the options, with its URL as the secondary text.
   await page.reload();
-  await page.getByRole('combobox', { name: 'Source' }).click();
+  await page.getByRole('combobox', { name: 'EPG source' }).click();
   await expect(page.getByRole('option', { name: /epg-example-net-npo-1.*xmltv · http:\/\/epg\.example\.net/ })).toBeVisible();
 });
 
@@ -266,8 +268,8 @@ test('the searchable select works from the keyboard and follows the combobox pat
   await login(page, 'admin');
   await page.goto('/#/streams/bulk-a');
   await openAdvanced(page);
-  await page.getByLabel('Use EPG for this stream').check();
-  const source = page.getByRole('combobox', { name: 'Source' });
+  await page.getByLabel('Add a programme guide (EPG) to this stream').check();
+  const source = page.getByRole('combobox', { name: 'EPG source' });
   await source.focus();
   // The list opens with the focus.
   await expect(source).toHaveAttribute('aria-expanded', 'true');
@@ -326,7 +328,7 @@ test('a bad reference shows the plain message with a readable place, and Go to f
   await problem.getByRole('button', { name: 'Go to field' }).click();
   await expect(dialog).toHaveCount(0);
   await expect(page).toHaveURL(/#\/streams\/bulk-c$/);
-  await expect(page.getByRole('combobox', { name: 'Source' })).toBeFocused();
+  await expect(page.getByRole('combobox', { name: 'EPG source' })).toBeFocused();
 });
 
 test('bulk delete removes the streams in one reviewed change', async ({ page }) => {

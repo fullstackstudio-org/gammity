@@ -53,8 +53,8 @@ test('the wizard creates a file stream with HTTP-TS and HLS, and the review dial
   await expect(page.getByText('Stream wizard-channel created.')).toBeVisible();
   await expect(page).toHaveURL(/#\/streams\/wizard-channel$/);
   await expect(page.getByRole('heading', { name: 'Wizard channel' })).toBeVisible();
-  // The new stream's Overview shows its pipeline.
-  await expect(page.getByRole('region', { name: 'Pipeline' })).toBeVisible();
+  // The new stream's Overview shows its player.
+  await expect(page.getByRole('region', { name: /^Player: / })).toBeVisible();
 
   const made = streamsInFile().find((s) => s.id === 'wizard-channel');
   expect(made?.name).toBe('Wizard channel');

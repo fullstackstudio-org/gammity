@@ -281,7 +281,7 @@
     {#snippet footer()}
       {#if s.editable && openAt !== null}
         <span class="left">
-          <ConfirmButton label="Remove input" confirmText="Remove this input?" danger small onconfirm={() => removeAt(openAt as number)} />
+          <ConfirmButton label="Remove input" confirmText="Remove this input?" detail="The input is removed from the stream when you save the page." dialog danger small onconfirm={() => removeAt(openAt as number)} />
         </span>
       {/if}
       <button type="button" class="btn primary" onclick={() => (drawerOpen = false)}>Done</button>

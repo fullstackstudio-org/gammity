@@ -1,8 +1,8 @@
 <script lang="ts">
   // The part of the header every tab shares: the state of the stream in one pill ("On air for
-  // 2 h 14 min", "Off air: no signal"), three facts in one line, and the actions: Restart, Preview
-  // (a dialog with the picture and the play addresses) and a menu (Duplicate, Turn off, Rename ID,
-  // Delete).
+  // 2 h 14 min", "Off air: no signal"), three facts in one line, and the actions: Restart, Turn off
+  // (or Turn on) and a menu (Duplicate, Rename ID, Delete). The picture plays on the Overview tab;
+  // the play addresses are on the Outputs tab. Restart and Turn off ask in a popup first.
   import { auth } from '../../lib/auth.svelte';
   import { bitrate, duration, int } from '../../lib/format';
   import { live } from '../../lib/live.svelte';
@@ -12,11 +12,7 @@
   import CaBadge from '../../lib/components/CaBadge.svelte';
   import ConfirmButton from '../../lib/components/ConfirmButton.svelte';
   import Icon from '../../lib/components/Icon.svelte';
-  import Modal from '../../lib/components/Modal.svelte';
   import NowNext from '../../lib/components/NowNext.svelte';
-  import PlayEmbed from '../../lib/components/PlayEmbed.svelte';
-  import PlayUrls from '../../lib/components/PlayUrls.svelte';
-  import PreviewFrame from '../../lib/components/PreviewFrame.svelte';
   import QualityBadge from '../../lib/components/QualityBadge.svelte';
   import StatusMark from '../../lib/components/StatusMark.svelte';
   import type { StreamState } from './state.svelte';
@@ -52,8 +48,14 @@
   const depth = $derived(row?.dvr?.from_ms ? depthWords((live.now - row.dvr.from_ms) / 1000) : null);
 
   const canEdit = $derived(auth.canAdmin && live.canEditConfig);
+  let switching = $state(false);
+  async function setEnabled(on: boolean) {
+    if (!row) return;
+    switching = true;
+    await setStreamEnabled(st.id, row.name, on);
+    switching = false;
+  }
   let menuOpen = $state(false);
-  let previewOpen = $state(false);
   let wrap = $state<HTMLDivElement>();
   function away(e: PointerEvent) {
     if (menuOpen && wrap && !wrap.contains(e.target as Node)) menuOpen = false;
@@ -100,12 +102,32 @@
           busy={st.restarting}
           disabled={!row.enabled}
           title={row.enabled ? 'Restart the stream task and its inputs' : 'The stream is off'}
+          dialog
+          detail="The stream task and its inputs start again. Viewers see a short interruption."
           onconfirm={() => void st.restart()}
         >
           {#snippet icon()}<Icon name="restart" size={15} />{/snippet}
         </ConfirmButton>
+        {#if row.enabled}
+          <ConfirmButton
+            label="Turn off"
+            confirmText="Turn off {row.name}?"
+            busy={switching}
+            disabled={switchReason() !== undefined}
+            title={switchReason() ?? 'Stop the stream and disconnect its viewers'}
+            dialog
+            danger
+            detail="The stream stops and its viewers are disconnected. It stays in the config and can be turned on again."
+            onconfirm={() => void setEnabled(false)}
+          >
+            {#snippet icon()}<Icon name="power" size={15} />{/snippet}
+          </ConfirmButton>
+        {:else}
+          <button type="button" class="btn primary" disabled={switchReason() !== undefined || switching} title={switchReason()} onclick={() => void setEnabled(true)}>
+            <Icon name="power" size={15} /> Turn on
+          </button>
+        {/if}
       {/if}
-      <button type="button" class="btn" onclick={() => (previewOpen = true)}><Icon name="play" size={15} /> Preview</button>
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div class="more" bind:this={wrap} onkeydown={esc}>
         <button type="button" class="btn icon" aria-label="More actions" aria-haspopup="menu" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)}>
@@ -114,20 +136,6 @@
         {#if menuOpen}
           <div class="menu float" role="menu">
             {#if canEdit}<a role="menuitem" href={newStreamHref(st.id)} onclick={() => (menuOpen = false)}><Icon name="copy" size={15} /> Duplicate</a>{/if}
-            {#if auth.canOperate}
-              <button
-                type="button"
-                role="menuitem"
-                disabled={switchReason() !== undefined}
-                title={switchReason()}
-                onclick={() => {
-                  menuOpen = false;
-                  void setStreamEnabled(st.id, row.name, !row.enabled);
-                }}
-              >
-                {row.enabled ? 'Turn off' : 'Turn on'}
-              </button>
-            {/if}
             {#if canEdit}
               <button
                 type="button"
@@ -168,20 +176,6 @@
   {/if}
   {#if st.guide}<NowNext source={st.guide.source} channel={st.guide.channel} />{/if}
 
-  <Modal title="Preview of {row.name}" bind:open={previewOpen} wide>
-    <div class="pv">
-      <PreviewFrame {row} large />
-      <PlayEmbed urls={st.urls} />
-      <details>
-        <summary>All addresses</summary>
-        <PlayUrls urls={st.urls} outputs={st.detail?.outputs ?? []} />
-      </details>
-    </div>
-    {#snippet footer()}
-      <span class="sp"></span>
-      <button type="button" class="btn" onclick={() => (previewOpen = false)}>Close</button>
-    {/snippet}
-  </Modal>
 {/if}
 
 <style>
@@ -283,14 +277,5 @@
   }
   .usedin {
     margin-top: var(--s-2);
-  }
-  .pv {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-4);
-  }
-  summary {
-    cursor: pointer;
-    font-weight: 500;
   }
 </style>

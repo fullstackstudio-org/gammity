@@ -33,33 +33,24 @@ test('login, stream table and stream page', async ({ page }) => {
   await expect(tabs.getByRole('link')).toHaveText([/^Overview/, /^Inputs/, /^Outputs/, /^Processing/, /^Transcoding/, /^Analysis/, /^Sessions/]);
   // The settings are on the page itself: the key settings of the stream are directly there.
   await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Demo channel');
-  await expect(page.getByRole('region', { name: 'Pipeline' })).toBeVisible();
-  // Duplicate is in the menu next to Restart and Preview.
+  // The big player, the media info and the traffic are on the Overview.
+  await expect(page.getByRole('region', { name: /^Player: / })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Media info', exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Traffic' })).toBeVisible();
+  // Duplicate is in the menu next to Restart and Turn off.
   await page.getByRole('button', { name: 'More actions' }).click();
   await expect(page.getByRole('menuitem', { name: 'Duplicate' })).toBeVisible();
 });
 
-test('the header says what state the stream is in and Preview opens the addresses', async ({ page }) => {
+test('the header says what state the stream is in; the picture plays on the Overview', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams/demo');
   await expect(page.getByRole('status').filter({ hasText: /On air/ })).toBeVisible({ timeout: 30_000 });
-  await page.getByRole('button', { name: 'Preview' }).click();
-  const dialog = page.getByRole('dialog', { name: /^Preview of/ });
-  await expect(dialog).toBeVisible();
-  await dialog.getByText('All addresses').click();
-  await expect(dialog).toContainText('/play/demo');
-  await page.keyboard.press('Escape');
-});
-
-test('the pipeline on Overview opens the drawer of the input or output that was clicked', async ({ page }) => {
-  await login(page, 'admin');
-  await page.goto('/#/streams/demo');
-  await page.getByRole('region', { name: 'Pipeline' }).getByRole('button', { name: /^Output ts/ }).click();
-  await expect(page).toHaveURL(/#\/streams\/demo\/outputs$/);
-  await expect(drawer(page)).toBeVisible();
-  await expect(drawer(page)).toContainText('HTTP-TS output ts');
-  await drawer(page).getByRole('button', { name: 'Done' }).click();
-  await expect(drawer(page)).toBeHidden();
+  // Restart and Turn off at the top right; no Preview dialog: the player is on the Overview tab.
+  await expect(page.getByRole('button', { name: 'Restart', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Turn off', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Preview', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: /^Player: / })).toBeVisible();
 });
 
 test('old tab addresses open the new home of their content', async ({ page }) => {
@@ -110,11 +101,14 @@ test('every setting of a stream has a place: a key setting or the Advanced secti
       await expect(page.locator(parts).first(), `${key} on ${tab}`).toBeAttached();
     }
   }
-  // `enabled` is the Turn off / Turn on action of the header menu.
+  // `enabled` is the Turn off / Turn on action at the top right of the header; turning off asks in a popup.
   expect([...header]).toEqual(['enabled']);
   await page.goto('/#/streams/demo');
-  await page.getByRole('button', { name: 'More actions' }).click();
-  await expect(page.getByRole('menuitem', { name: /^Turn (off|on)$/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Turn off', exact: true }).click();
+  const off = page.getByRole('dialog', { name: /^Turn off .*\?$/ });
+  await expect(off).toBeVisible();
+  await off.getByRole('button', { name: 'Cancel' }).click();
+  await expect(off).toBeHidden();
 
   // Every setting of a processing section is there too.
   await page.goto('/#/streams/demo/processing');
@@ -397,7 +391,7 @@ test('inputs and outputs are added and removed in their tabs, and every write go
   // Remove it again from its drawer.
   await page.getByRole('button', { name: /^Edit input udp-2/ }).click();
   await drawer(page).getByRole('button', { name: 'Remove input' }).click();
-  await drawer(page).getByRole('button', { name: 'Yes' }).click();
+  await page.getByRole('dialog', { name: 'Remove this input?' }).getByRole('button', { name: 'Remove input' }).click();
   await reviewAndSave(page);
   await expect.poll(() => streamsInFile().find((s) => s.id === 'e2e-new')?.inputs.length).toBe(1);
 

@@ -1,15 +1,31 @@
 <script lang="ts">
   // The "Input media info" and "Output media info" panels of the stream Overview: one line per
-  // track, coloured per kind, with the id that a play request can select (`?tracks=a2`). A click
-  // on a line opens the track in a drawer with every known field and the selectors to copy.
-  // The data is `GET /streams/{id}/media` (see MediaFeed), read while the page is visible.
+  // track, coloured per kind (video and audio each their own hue, subtitles, teletext and data
+  // PIDs in plain ink), with the id that a play request can select (`?tracks=a2`). A click on a
+  // line opens the track in a drawer with every known field and the selectors to copy. The data
+  // is `GET /streams/{id}/media` (see MediaFeed), read while the page is visible; the data PIDs
+  // (SCTE-35, EIT) come from the analyzer of each side. The panels sit side by side when there
+  // is room and stack in a narrow column.
   import type { MediaTrack, StreamMedia } from '../api-types';
   import { bitrate } from '../format';
-  import { KIND_WORD, kbit, renditionLine, scanText, sizeText, srtStreamId, trackFacts, trackLine, trackSelector, channelName, fpsText, codecName } from '../mediainfo';
+  import { type DataPid, KIND_WORD, kbit, renditionLine, scanText, sizeText, srtStreamId, trackFacts, trackLine, trackSelector, channelName, fpsText, codecName } from '../mediainfo';
   import CopyField from './CopyField.svelte';
   import Drawer from './Drawer.svelte';
 
-  let { stream, media, failure }: { stream: string; media: StreamMedia | null; failure: string | null } = $props();
+  let {
+    stream,
+    media,
+    failure,
+    inputData = [],
+    outputData = [],
+  }: {
+    stream: string;
+    media: StreamMedia | null;
+    failure: string | null;
+    /** Data PIDs of the input on air and of the output, listed under the tracks. */
+    inputData?: DataPid[];
+    outputData?: DataPid[];
+  } = $props();
 
   type Side = 'input' | 'output';
   let selected = $state<{ side: Side; id: string } | null>(null);
@@ -71,6 +87,20 @@
   </li>
 {/snippet}
 
+{#snippet data(list: DataPid[])}
+  {#each list as d (d.pid)}
+    <li>
+      <div class="track static" data-kind="data" data-pid={d.pid} aria-label="{d.name}, pid {d.pid}">
+        <span class="chip mono">data</span>
+        <span class="facts"><span class="fact">{d.name}</span></span>
+        {#if d.bitrate_bps > 0}<span class="rate num">{kbit(d.bitrate_bps)}</span>{/if}
+        <span class="pid mono">pid {d.pid}</span>
+      </div>
+    </li>
+  {/each}
+{/snippet}
+
+<div class="wrap">
 <div class="panels">
   <section class="side" aria-label="Input media info" data-panel="input">
     <h2 class="t-section">Input media info</h2>
@@ -80,6 +110,7 @@
     {#if input.length > 0}
       <ul class="tracks">
         {#each input as t (t.id)}{@render line('input', t)}{/each}
+        {@render data(inputData)}
       </ul>
     {:else if failure && !media}
       <p class="t-meta">The media info is not available: {failure}</p>
@@ -102,6 +133,7 @@
     {#if output.length > 0}
       <ul class="tracks">
         {#each output as t (t.id)}{@render line('output', t)}{/each}
+        {@render data(outputData)}
       </ul>
     {:else if failure && !media}
       <p class="t-meta">The media info is not available: {failure}</p>
@@ -119,6 +151,12 @@
       </ul>
     {/if}
   </section>
+</div>
+<ul class="legend t-meta" aria-label="Colours of the track kinds">
+  <li data-kind="video"><span class="sw"></span>Video</li>
+  <li data-kind="audio"><span class="sw"></span>Audio</li>
+  <li data-kind="data"><span class="sw"></span>Subtitles, teletext and data</li>
+</ul>
 </div>
 
 <Drawer title={track ? `${track.id}, ${codecName(track.codec)}` : 'Track'} subtitle={selected?.side === 'input' ? 'Input media info' : 'Output media info'} bind:open width={440}>
@@ -149,6 +187,16 @@
 </Drawer>
 
 <style>
+  .wrap {
+    container-type: inline-size;
+    /* Two calm hues for the kinds, none of them a status colour, and plain ink for the rest; the id letter says it too. */
+    --kind-video: #2a5ba8;
+    --kind-video-tint: #e9f0fa;
+    --kind-audio: #1b7564;
+    --kind-audio-tint: #e4f2ee;
+    --kind-text: var(--ink);
+    --kind-text-tint: var(--sunk);
+  }
   .panels {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -156,13 +204,6 @@
   }
   .side {
     min-width: 0;
-    /* Three calm hues for the kinds, none of them a status colour; the id letter says it too. */
-    --kind-video: var(--navy);
-    --kind-video-tint: var(--navy-tint);
-    --kind-audio: #2c6a6e;
-    --kind-audio-tint: #e5f0f0;
-    --kind-text: #6a4f86;
-    --kind-text-tint: #efeaf4;
   }
   h2 {
     margin: 0 0 var(--s-1);
@@ -201,12 +242,51 @@
     --tint: var(--kind-audio-tint);
   }
   .track[data-kind='subtitle'],
-  .track[data-kind='teletext'] {
+  .track[data-kind='teletext'],
+  .track[data-kind='data'] {
     --tone: var(--kind-text);
     --tint: var(--kind-text-tint);
   }
   .track:hover {
     background: var(--tint);
+  }
+  .track.static {
+    cursor: default;
+  }
+  .track.static:hover {
+    background: none;
+  }
+  .track[data-kind='data'] .chip {
+    font-weight: 500;
+    font-size: var(--t-small);
+  }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px var(--s-4);
+    margin: var(--s-3) 0 0;
+    padding: 0;
+    list-style: none;
+    color: var(--ink-2);
+  }
+  .legend li {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .sw {
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+  }
+  .legend [data-kind='video'] .sw {
+    background: var(--kind-video);
+  }
+  .legend [data-kind='audio'] .sw {
+    background: var(--kind-audio);
+  }
+  .legend [data-kind='data'] .sw {
+    background: var(--kind-text);
   }
   .track:focus-visible {
     outline: 2px solid var(--navy);
@@ -286,19 +366,25 @@
   .sp {
     flex: 1;
   }
-  @media (max-width: 1000px) {
+  @container (max-width: 760px) {
     .panels {
       grid-template-columns: minmax(0, 1fr);
       gap: var(--s-5);
     }
   }
-  @media (max-width: 560px) {
+  @container (max-width: 420px) {
     .track {
-      grid-template-columns: 2.4rem minmax(0, 1fr);
+      grid-template-columns: 2.4rem auto minmax(0, 1fr);
     }
-    .rate,
-    .pid {
+    .facts {
+      grid-column: 2 / -1;
+    }
+    .rate {
       grid-column: 2;
+    }
+    .pid {
+      grid-column: 3;
+      justify-self: start;
     }
   }
 </style>

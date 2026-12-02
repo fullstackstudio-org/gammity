@@ -2,7 +2,7 @@
 // Input and Output panels, the quality badge of the header and the selectors an operator can
 // copy. Pure functions, so they are unit tested (test/mediainfo.test.ts).
 
-import type { MediaRendition, MediaTrack, MediaTrackKind } from './api-types';
+import type { MediaRendition, MediaTrack, MediaTrackKind, PidRow } from './api-types';
 
 /** Short codec names as a person writes them. */
 const CODECS: Record<string, string> = {
@@ -149,4 +149,23 @@ export function depthWords(seconds: number): string {
   if (s >= 86400) return plural(Math.floor(s / 86400), 'day');
   if (s >= 3600) return plural(Math.floor(s / 3600), 'hour');
   return `${Math.floor(s / 60)} min`;
+}
+
+/** A data PID beside the tracks: SCTE-35 cues, EIT, other private data. */
+export interface DataPid {
+  pid: number;
+  /** What it carries, as the analyzer names it (`SCTE-35`, `EIT`). */
+  name: string;
+  bitrate_bps: number;
+}
+
+/**
+ * The data PIDs of an analyzed transport stream that belong in the media info: the PIDs of kind
+ * `data` (SCTE-35, private data) and the EIT, the programme guide the stream carries. The other
+ * tables (PAT, PMT, SDT, NIT) and padding are left to the Analysis tab.
+ */
+export function dataPids(pids: Pick<PidRow, 'pid' | 'kind' | 'label' | 'bitrate_bps'>[]): DataPid[] {
+  return pids
+    .filter((p) => p.kind === 'data' || (p.kind === 'psi' && /^EIT\b/.test(p.label)))
+    .map((p) => ({ pid: p.pid, name: p.label, bitrate_bps: p.bitrate_bps }));
 }

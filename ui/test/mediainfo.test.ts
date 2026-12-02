@@ -104,3 +104,18 @@ test('the depth of an archive in words', () => {
   assert.equal(depthWords(1800), '30 min');
   assert.equal(depthWords(-5), '0 min');
 });
+
+test('data PIDs: private data and the EIT, not the other tables', async () => {
+  const { dataPids } = await import('../src/lib/mediainfo.ts');
+  const pids = [
+    { pid: 0, kind: 'psi' as const, label: 'PAT', bitrate_bps: 1000 },
+    { pid: 17, kind: 'psi' as const, label: 'SDT/BAT', bitrate_bps: 1000 },
+    { pid: 18, kind: 'psi' as const, label: 'EIT', bitrate_bps: 20_000 },
+    { pid: 500, kind: 'data' as const, label: 'SCTE-35', bitrate_bps: 300 },
+    { pid: 8191, kind: 'null' as const, label: 'Null', bitrate_bps: 1 },
+  ];
+  assert.deepEqual(dataPids(pids), [
+    { pid: 18, name: 'EIT', bitrate_bps: 20_000 },
+    { pid: 500, name: 'SCTE-35', bitrate_bps: 300 },
+  ]);
+});
