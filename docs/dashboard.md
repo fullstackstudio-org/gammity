@@ -213,7 +213,7 @@ and only its **Create stream** button saves.
 
 ## The stream page
 
-Tabs: **Overview, Inputs, Outputs, Processing, Analysis, Sessions**. The header holds the breadcrumb, the id and tags,
+Tabs: **Overview, Inputs, Outputs, Processing, Transcoding, Analysis, Sessions** (and **Archive** for a stream that records). The header holds the breadcrumb, the id and tags,
 the status ("On air for 2 h 14 min"), the bit rate, viewers and CC errors per minute, what is on now and next when the
 stream has a guide, and the actions **Restart**, **Preview** (the picture and the play addresses) and a menu
 (Duplicate, Turn off, Rename ID, Delete). The footer is always there: **Delete stream** at the left and **Save**,
@@ -244,9 +244,39 @@ of this stream, or **Follows global**) sits under the list.
 ![A stream's playback addresses](images/dashboard/stream-output.png)
 
 **Processing** has the key settings (program number, how PSI is made, languages, PIDs kept or dropped); tables, service
-names, PID layout, SCTE-35, timestamps and Simulcrypt scrambling are in its Advanced area. **Analysis** shows the PID
-table with bit rate and continuity errors per PID, the PSI/SI tree and the quality panel for the outgoing stream or any
-input, a Log view filtered to the stream and, when the server has them, debug tools (probe an input, capture a few
+names, PID layout, SCTE-35, timestamps and Simulcrypt scrambling are in its Advanced area.
+
+**Transcoding** converts the stream itself: one id, one page, the same play URLs as before. The tab opens with one
+switch, **Transcode this stream**, and the sentence that says what it does: transcoding replaces what viewers get on
+this stream's outputs, and the stream keeps its id and URLs. Before anything is switched on you pick a preset (**Convert
+to H.264 and AAC** for one rendition, **Adaptive ladder** for 1080p, 720p, 480p and 360p, or the renditions of a
+profile) and see what it asks of this node: one transcoder process, the GPU sessions it may need, how many of each are
+free, and what happens to the renditions that do not fit (they run on the CPU, on a second device, or the transcoder
+does not start, as the setting for a full GPU says). The settings a switch-on starts with are written into the form, so
+a later update cannot change what the stream does; the rendition ids are generated and can be edited.
+
+Once it is on, the tab shows the state of the worker (running, starting, waiting for capacity with the reason, failed,
+unavailable), a **Restart** button for administrators, and one row per rendition: the picture, the state, the encoder,
+whether it runs on the CPU or a GPU, the frame rate, the speed (amber below 0.95 of real time), the bit rate, the
+readers and the last error. The ffmpeg command and its last lines are behind **Worker details**; burned-in texts with a
+name can be changed on air. Under it are the settings: profile, the renditions (the same editor as the Transcoders
+page, with Video and Audio set to Transcode or Copy from source), the hardware family and device with the ones this
+node cannot run marked "not available here", and under **Advanced** the keyframe interval, frame rate, deinterlacing,
+crop, what happens when a GPU is full, what the archive records, the logo and burned-in texts, and, in a cluster, where
+the transcoder runs. The switch turns transcoding off without losing the settings. Saving goes through the review
+dialog, which says that the stream restarts once, that its inputs move behind the transcoder and that the play URLs
+stay the same.
+
+The other tabs follow: on **Outputs** every output has a **Rendition** choice (all renditions as an adaptive ladder, one
+rendition, or **Source (not transcoded)**) and shows the address it gets; the first rendition keeps the stream's
+address, any other part is served under its own (`/play/tv~sd`) unless the output has a path of its own. **Analysis**
+has a selector between the inputs as they arrive, **Before transcoding** and **After transcoding** for each rendition;
+**Overview** shows the transcoder between processing and the outputs; **Archive** says which picture is recorded; and
+the stream list shows one row with a **Transcoded · 3 renditions** badge and the state of the transcoder. To get
+separate streams for the source and every rendition instead, see [transcoding.md](transcoding.md).
+
+**Analysis** shows the PID table with bit rate and continuity errors per PID, the PSI/SI tree and the quality panel for
+the outgoing stream or any input, a Log view filtered to the stream and, when the server has them, debug tools (probe an input, capture a few
 seconds as a `.ts` file, the ECM and control word log). **Sessions** lists the viewers of the stream.
 
 The DVR archive (state, how far it reaches, recorded ranges, size, limits) and **Delete before...** for administrators

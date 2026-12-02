@@ -4,6 +4,7 @@
 // that wants a token is not reflected: the URLs are shown without one.
 
 import type { CfgStream } from './streamcfg';
+import { partIdOf, renditionIds } from './transcode/inline.ts';
 
 export type PlayGroup = 'web' | 'srt' | 'rtmp' | 'push';
 
@@ -62,15 +63,23 @@ const DEFAULT_PATH: Record<string, string> = {
   preview: '/preview/{id}.jpg',
 };
 
-/** Every address of the stream, in the order of its outputs. */
+/**
+ * Every address of the stream, in the order of its outputs. On a stream that is transcoded, an
+ * output bound to a part other than the first rendition is served under the address of that part
+ * (`/play/tv~sd`) unless it has a path of its own; the first rendition keeps the stream's address.
+ */
 export function playUrls(stream: CfgStream, config: unknown, here: { protocol: string; hostname: string; port: string }): PlayUrl[] {
   const base = playBase(config, here);
   const out: PlayUrl[] = [];
+  const transcode = stream.transcode as Record<string, unknown> | null | undefined;
+  const profiles = ((config as { transcode_profiles?: Record<string, unknown>[] } | null)?.transcode_profiles ?? []) as Record<string, unknown>[];
+  const ids = transcode && transcode.enabled !== false ? renditionIds(transcode, profiles) : [];
   for (const o of stream.outputs ?? []) {
     const enabled = o.enabled !== false;
+    const part = ids.length > 0 && typeof o.rendition === 'string' ? partIdOf(stream.id, o.rendition, ids) : stream.id;
     const path = () => {
       const custom = typeof o.path === 'string' && o.path !== '' ? o.path : DEFAULT_PATH[o.type];
-      return custom.replaceAll('{id}', stream.id);
+      return custom.replaceAll('{id}', part);
     };
     const num = (key: string) => (typeof o[key] === 'number' ? (o[key] as number) : undefined);
     const str = (key: string) => (typeof o[key] === 'string' && o[key] !== '' ? (o[key] as string) : undefined);
@@ -119,7 +128,7 @@ export function playUrls(stream: CfgStream, config: unknown, here: { protocol: s
           group: 'rtmp',
           protocol: scheme === 'rtmps' ? 'RTMPS' : 'RTMP',
           output: o.id,
-          url: `${scheme}://${host}${port && !standard ? `:${port}` : ''}/${rtmp?.app || 'live'}/${str('name') ?? stream.id}`,
+          url: `${scheme}://${host}${port && !standard ? `:${port}` : ''}/${rtmp?.app || 'live'}/${str('name') ?? part}`,
           enabled,
         });
         break;

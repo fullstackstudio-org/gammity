@@ -40,6 +40,8 @@
   import StreamTile from '../lib/components/StreamTile.svelte';
   import Switch from '../lib/components/Switch.svelte';
   import Toolbar from '../lib/components/Toolbar.svelte';
+  import { badgeText, toneOf } from '../lib/transcode/inline';
+  import { STATE_META, type TranscoderState } from '../lib/transcode/types';
 
   type SortKey = 'attention' | 'config' | 'name' | 'bitrate' | 'sessions';
 
@@ -590,6 +592,14 @@
                   {#each s.tags.slice(0, 2) as tag (tag)}<span class="tag">{tag}</span>{/each}
                   {#if s.tags.length > 2}<span class="t-meta" title={s.tags.slice(2).join(', ')}>+{s.tags.length - 2}</span>{/if}
                 </span>
+                {#if s.transcode}
+                  <a
+                    class="tag tcb {toneOf(s.transcode.state)}"
+                    href={streamHref(s.id, 'transcoding')}
+                    title="Transcoder: {STATE_META[s.transcode.state as TranscoderState]?.label ?? s.transcode.state}{s.transcode.error ? `. ${s.transcode.error}` : ''}"
+                    onclick={(e) => e.stopPropagation()}
+                  ><i class="tdot" aria-hidden="true"></i>{badgeText(s.transcode)}<span class="sr-only">, transcoder {STATE_META[s.transcode.state as TranscoderState]?.label ?? s.transcode.state}</span></a>
+                {/if}
               </td>
               <td class="c-input">
                 {#if where}
@@ -924,6 +934,36 @@
   }
   .nm .tag {
     flex-shrink: 0;
+  }
+  /* On a line of its own under the name, so it never takes the room the name needs. */
+  .tcb {
+    margin: 3px 0 0 18px;
+    display: flex;
+    width: fit-content;
+    max-width: 100%;
+    align-items: center;
+    gap: 5px;
+    background: var(--sunk);
+    color: var(--ink-2);
+    text-decoration: none;
+  }
+  .tcb:hover {
+    color: var(--ink);
+  }
+  .tdot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--off);
+  }
+  .tcb.ok .tdot {
+    background: var(--onair);
+  }
+  .tcb.warn .tdot {
+    background: var(--caution);
+  }
+  .tcb.bad .tdot {
+    background: var(--alarm);
   }
   .inp {
     color: var(--ink);

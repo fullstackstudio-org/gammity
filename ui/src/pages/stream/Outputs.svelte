@@ -24,6 +24,7 @@
   import StatusMark from '../../lib/components/StatusMark.svelte';
   import { live } from '../../lib/live.svelte';
   import { streamHref } from '../../lib/router.svelte';
+  import { sectionState } from '../../lib/transcode/inline';
   import { labelOf, type Node } from '../../lib/schema';
   import SettingsBoundary from './SettingsBoundary.svelte';
   import type { StreamState } from './state.svelte';
@@ -38,6 +39,11 @@
   /** The output is derived by the gammity link (a mirror rule, or taken over from an input's upstream). */
   const fromLink = (item: Obj) => !!st.row?.origin || !!st.row?.derived?.some((p) => p.kind === 'output' && p.id === item?.id);
   const urlsOf = (item: Obj) => st.urls.filter((u) => u.output === item.id);
+  /** The stream is transcoded: its outputs say which part of it they carry. */
+  const transcoded = $derived(sectionState(s.draft?.transcode) === 'on');
+  /** `transcoded`, `rendition sd` or `source`: what the output carries on a stream that is transcoded. */
+  const carries = (item: Obj): string =>
+    item.rendition === 'source' ? 'source, not transcoded' : typeof item.rendition === 'string' && item.rendition !== '' ? `transcoded, rendition ${item.rendition}` : 'transcoded';
 
   let openAt = $state<number | null>(null);
   let drawerOpen = $state(false);
@@ -103,7 +109,7 @@
           <li class="row" class:off={item.enabled === false}>
             <button type="button" class="main" onclick={() => openDrawer(i)} aria-label="Edit output {String(item.id)}">
               <StatusMark status={state.mark} word={false} />
-              <span class="what"><b>{typeWord(String(item.type))}</b> <span class="id t-meta">{String(item.id)}</span>{#if fromLink(item)}<span class="tag from" title="Comes from the gammity link: read-only">from link</span>{/if}</span>
+              <span class="what"><b>{typeWord(String(item.type))}</b> <span class="id t-meta">{String(item.id)}</span>{#if fromLink(item)}<span class="tag from" title="Comes from the gammity link: read-only">from link</span>{/if}{#if transcoded}<span class="tag tc" class:src={item.rendition === 'source'} title="Which part of the stream this output carries. Change it in the output's settings.">{carries(item)}</span>{/if}</span>
               <span class="state t-meta">{state.word}</span>
               <span class="viewers num t-meta">{lo ? `${int(lo.sessions)} ${lo.sessions === 1 ? 'viewer' : 'viewers'}` : ''}</span>
               <span class="rate num t-meta">{lo && lo.state === 'running' && st.outputRates[String(item.id)] !== undefined ? bitrate(st.outputRates[String(item.id)]) : ''}</span>
@@ -247,6 +253,15 @@
   }
   .id {
     margin-left: 6px;
+  }
+  .tag.tc {
+    margin-left: 8px;
+    background: var(--sunk);
+    color: var(--ink-2);
+  }
+  .tag.tc.src {
+    background: var(--warn-tint);
+    color: var(--caution);
   }
   .tag.from {
     margin-left: 8px;

@@ -7,7 +7,18 @@
   import { auth } from '../../auth.svelte';
   import { toasts } from '../../toast.svelte';
 
-  let { id, running }: { id: string; running: boolean } = $props();
+  let {
+    id,
+    running,
+    base: basePath,
+  }: {
+    id: string;
+    running: boolean;
+    /** The API path of the transcoder: `/transcoders/{id}` (default) or `/streams/{id}/transcode`. */
+    base?: string;
+  } = $props();
+
+  const base = $derived(basePath ?? `/transcoders/${encodeURIComponent(id)}`);
 
   interface Row {
     name: string;
@@ -23,7 +34,7 @@
 
   async function load() {
     try {
-      const next = await api.get<Row[]>(`/transcoders/${encodeURIComponent(id)}/burn`);
+      const next = await api.get<Row[]>(`${base}/burn`);
       rows = next;
       for (const r of next) if (!(r.name in drafts)) drafts[r.name] = r.text;
       error = null;
@@ -44,7 +55,7 @@
   async function apply(r: Row) {
     busy = r.name;
     try {
-      await api.put(`/transcoders/${encodeURIComponent(id)}/burn/${encodeURIComponent(r.name)}`, { text: drafts[r.name] ?? '' });
+      await api.put(`${base}/burn/${encodeURIComponent(r.name)}`, { text: drafts[r.name] ?? '' });
       toasts.show('ok', `Text ${r.name} changed on air.`);
       await load();
     } catch (e) {
@@ -64,7 +75,7 @@
       <p class="t-small err">{error}</p>
     {:else if rows.length === 0}
       <p class="t-small">
-        This transcoder has no text burn-in with a name. Add a Burn-in of type text with a name under Settings, Overlays; its text can then be changed here while it runs.
+        There is no text burn-in with a name. Add a burn-in of type text with a name under Overlays; its text can then be changed here while it runs.
       </p>
     {:else}
       <p class="t-small">The new text shows within a tenth of a second, without a restart. It is not written to the config: it lasts until the configured text changes or the transcoder restarts.</p>

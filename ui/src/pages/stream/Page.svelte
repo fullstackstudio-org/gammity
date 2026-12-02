@@ -1,6 +1,6 @@
 <script lang="ts">
-  // The page of one stream: a header every tab shares, six tabs (Overview, Inputs, Outputs,
-  // Processing, Analysis, Sessions) and a bar at the bottom that collects the unsaved changes of
+  // The page of one stream: a header every tab shares, seven tabs (Overview, Inputs, Outputs,
+  // Processing, Transcoding, Analysis, Sessions) and a bar at the bottom that collects the unsaved changes of
   // all tabs. The state comes live over the WebSocket (see ./state.svelte.ts); the settings are
   // edited in place in the tabs through one edit session (lib/editsession.svelte.ts), and every
   // write goes through its review dialog.
@@ -28,6 +28,7 @@
   import Overview from './Overview.svelte';
   import Processing from './Processing.svelte';
   import Sessions from './Sessions.svelte';
+  import Transcoding from './Transcoding.svelte';
   import { StreamState } from './state.svelte';
 
   let { id, tab }: { id: string; tab: StreamTab } = $props();
@@ -125,6 +126,8 @@
       <Outputs {st} />
     {:else if tab === 'processing'}
       <Processing {st} />
+    {:else if tab === 'transcoding'}
+      <Transcoding {st} />
     {:else if tab === 'analysis'}
       <Analysis {st} />
     {:else if tab === 'archive'}

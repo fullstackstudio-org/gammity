@@ -57,6 +57,8 @@ export const PRIMARY: Record<string, string[]> = {
   // The softcams (a primary and backups) and how they share the work first; the failover tunables, CAID and PID under "More options".
   'Descramble:cam': ['cams', 'mode', 'caid', 'ecm_pid', 'shift_ms', 'on_missing_key'],
   Processing: ['set_pnr', 'set_tsid', 'set_onid', 'service', 'pid_layout', 'pid_map', 'drop_pids', 'keep_pids', 'languages', 'psi'],
+  // The transcoding of a stream: what a switch-on pins (the tab draws the renditions itself).
+  StreamTranscode: ['hw', 'device', 'deinterlace', 'gop_s', 'on_full'],
   StreamEpg: ['source', 'channel', 'xmltv_id'],
   // settings.transcoding: the process limit, nice and the GPUs first; the cold-start tuning
   // (start_grace_s, max_concurrent_starts, docs/transcoding.md) under "More options".

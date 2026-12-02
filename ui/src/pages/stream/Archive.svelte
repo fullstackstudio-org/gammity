@@ -13,6 +13,7 @@
   import { streamHref } from '../../lib/router.svelte';
   import { eventPath, vodPath } from '../../lib/dvrclip';
   import { DVR_STATES, dvrConfigOf } from '../../lib/dvrstate';
+  import { archiveRecords } from '../../lib/transcode/inline';
   import { autoZoom, playableAt, zoomMs, type Span } from '../../lib/timeline';
   import { toasts } from '../../lib/toast.svelte';
   import ArchiveAddresses from '../../lib/components/ArchiveAddresses.svelte';
@@ -223,6 +224,12 @@
   });
   const lag = (s: number) => (s < 5 ? 'live' : duration(s));
   const empty = $derived(info !== null && info.ranges.length === 0);
+  const recorded = $derived(
+    archiveRecords(
+      st.cfg?.transcode as Record<string, unknown> | null | undefined,
+      (((live.configRaw as Record<string, unknown> | null)?.transcode_profiles as Record<string, unknown>[] | undefined) ?? []),
+    ),
+  );
 </script>
 
 <div class="arch" data-testid="archive-tab">
@@ -259,6 +266,7 @@
         </dl>
       </div>
       {#if view?.advice}<p class="advice">{view.advice}</p>{/if}
+      {#if recorded}<p class="advice" data-testid="archive-records">{recorded}</p>{/if}
       {#if info.last_error && (info.state === 'error' || info.state === 'disk_full')}<p class="advice bad">Last error: {info.last_error}</p>{/if}
       {#if info.sync}<DvrSync sync={info.sync} remote={info.remote_ranges?.length ?? 0} />{/if}
       {#if nodes.length > 1}

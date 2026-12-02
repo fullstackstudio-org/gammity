@@ -15,6 +15,7 @@
   import { labelOf, type Node } from '../schema';
   import { hasValue, splitKeys, variantProps, type ItemKind } from '../streamkeys';
   import AdvancedSection from './AdvancedSection.svelte';
+  import OutputRendition from './OutputRendition.svelte';
 
   type Obj = Record<string, unknown>;
 
@@ -66,6 +67,9 @@
     items[index] = next;
   }
 
+  /** A stream that is transcoded: the output says which part of it it carries (a select of its own). */
+  const perPart = $derived(list === 'outputs' && 'rendition' in parts.props && s.draft?.transcode != null);
+  const advancedKeys = $derived(perPart ? split.advanced.filter((k) => k !== 'rendition') : split.advanced);
   const hasEnabled = $derived('enabled' in parts.props);
   const descrambleNow = $derived(split.descramble && list === 'inputs' && (item?.descramble != null || showDescramble));
   const descrambleAdvanced = $derived(split.descramble && list === 'inputs' && !descrambleNow);
@@ -73,7 +77,7 @@
   const defaultOf = (key: string) => ctx.model.shape(parts.props[key]).node.default;
   /** Advanced settings that hold a value other than their default. */
   const changed = $derived(
-    split.advanced.filter((k) => hasValue(item?.[k]) && JSON.stringify(item[k]) !== JSON.stringify(defaultOf(k))).length +
+    advancedKeys.filter((k) => hasValue(item?.[k]) && JSON.stringify(item[k]) !== JSON.stringify(defaultOf(k))).length +
       (descrambleAdvanced && hasValue(item?.descramble) ? 1 : 0),
   );
   const matches = (key: string, q: string) => q === '' || key.includes(q) || labelOf(key).toLowerCase().includes(q);
@@ -114,6 +118,7 @@
           </div>
         {/each}
       </div>
+      {#if perPart}<OutputRendition {s} {item} path={base} />{/if}
       {#if hasEnabled && !hideType && !ctx.plain}
         <label class="inl">
           <input
@@ -141,7 +146,7 @@
     {/if}
 
     {#if !keysOnly}
-      <AdvancedSection storageKey="item-{list}-{type}" {changed} filterable={split.advanced.length > 12}>
+      <AdvancedSection storageKey="item-{list}-{type}" {changed} filterable={advancedKeys.length > 12}>
         {#snippet children(q)}
           {#if descrambleAdvanced && matches('descramble', q)}
             <div data-setting="descramble">
@@ -155,7 +160,7 @@
               />
             </div>
           {/if}
-          {#each split.advanced as key (key)}
+          {#each advancedKeys as key (key)}
             {#if matches(key, q)}
               <div data-setting={key}>
                 <Field node={parts.props[key]} bind:value={item[key]} path="{base}.{key}" required={parts.required.includes(key)} />

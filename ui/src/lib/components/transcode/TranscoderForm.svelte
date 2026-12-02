@@ -3,8 +3,13 @@
   // tracks / overlays, with the rest of the rarely used settings in one Advanced section. The
   // controls come from the config schema, so every field of the transcoding config is reachable;
   // the hardware, device and codec choices are checked against the capability probe and flagged
-  // when they cannot work on this node. A profile has the same fields as a transcoder.
+  // when they cannot work on this node. A profile has the same fields as a transcoder. In a
+  // stream (`list="stream"`, the Transcoding tab of the stream page) the same sections draw the
+  // `transcode` section of the stream: its identity, profile and switch are the tab's own, the
+  // rarely used settings (frame rate, deinterlacing, keyframes, overlays, placement) are grouped
+  // under Advanced.
   import { codecChoice, deviceOptions, familyChoice, type Caps } from '../../transcode/caps';
+  import type { EditSession } from '../../editsession.svelte';
   import type { TranscodeEdit } from '../../transcode/edit.svelte';
   import { live } from '../../live.svelte';
   import { uniqueId } from '../../ids';
@@ -12,6 +17,7 @@
   import PlacementForm from '../PlacementForm.svelte';
   import FormScope from '../../form/FormScope.svelte';
   import type { EncoderFamily } from '../../api-types';
+  import type { Node } from '../../schema';
   import { copyHint } from '../../transcode/copy';
   import AudioEditor from './AudioEditor.svelte';
   import AudioTracksEditor from './AudioTracksEditor.svelte';
@@ -24,14 +30,14 @@
   let {
     s,
     list,
-    index,
+    index = 0,
     caps,
     locked = false,
     showOverlays = true,
   }: {
-    s: TranscodeEdit;
-    list: 'transcoders' | 'transcode_profiles';
-    index: number;
+    s: TranscodeEdit | EditSession;
+    list: 'transcoders' | 'transcode_profiles' | 'stream';
+    index?: number;
     caps: Caps;
     /** The id cannot be changed (an entry that is stored: other settings refer to it). */
     locked?: boolean;
@@ -42,15 +48,21 @@
   type Obj = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
   const uid = $props.id();
-  const base = $derived(`${list}[${index}]`);
+  const inline = $derived(list === 'stream');
+  const base = $derived(inline ? 'transcode' : `${list}[${index}]`);
   const isTranscoder = $derived(list === 'transcoders');
-  const entry = $derived(s.draft[list][index] as Obj);
-  const itemNode = $derived(s.nodeOf(list));
+  const entry = $derived((inline ? s.draft.transcode : s.draft[list][index]) as Obj);
+  const itemNode = $derived<Node | undefined>(inline ? (s as EditSession).props.transcode : (s as TranscodeEdit).nodeOf(list as 'transcoders' | 'transcode_profiles'));
+  const profiles = $derived<Obj[]>(
+    inline ? (((live.configRaw as Obj | null)?.transcode_profiles as Obj[] | undefined) ?? []) : ((s as TranscodeEdit).draft.transcode_profiles as Obj[]),
+  );
+  /** Problems whose path is `prefix` or below it. */
+  const under = (prefix: string) => s.shown.filter((i) => i.path === prefix || i.path.startsWith(`${prefix}.`) || i.path.startsWith(`${prefix}[`)).length;
   const nodes = $derived<Record<string, any>>(s.model && itemNode ? (s.model.shape(itemNode).node.properties ?? {}) : {}); // eslint-disable-line @typescript-eslint/no-explicit-any
 
   /** The profile this transcoder uses (its settings stand in for the ones not set here). */
   const profile = $derived<Obj | undefined>(
-    isTranscoder && entry.profile ? (s.draft.transcode_profiles as Obj[]).find((p) => p.id === entry.profile) : undefined,
+    (isTranscoder || inline) && entry.profile ? profiles.find((p) => p.id === entry.profile) : undefined,
   );
   const hw = $derived<string | undefined>(entry.hw ?? profile?.hw);
 
@@ -74,7 +86,7 @@
     s.shown.filter((i) => i.path.startsWith(`${base}.`) && !i.path.startsWith(`${base}.renditions`) && !i.path.startsWith(`${base}.logo`) && !hasControl(i.path)),
   );
   const clustered = $derived(!!(live.configRaw as { cluster?: unknown } | null)?.cluster);
-  const KNOWN = ['id', 'placement', 'source', 'profile', 'enabled', 'description', 'hw', 'device', 'decode', 'deinterlace', 'deinterlace_rate', 'gop_s', 'gop_frames', 'fps', 'on_full', 'open_gop', 'crop', 'audio', 'audio_tracks', 'subtitles', 'data', 'burn'];
+  const KNOWN = ['id', 'record', 'placement', 'source', 'profile', 'enabled', 'description', 'hw', 'device', 'decode', 'deinterlace', 'deinterlace_rate', 'gop_s', 'gop_frames', 'fps', 'on_full', 'open_gop', 'crop', 'audio', 'audio_tracks', 'subtitles', 'data', 'burn'];
   function hasControl(path: string): boolean {
     const key = path.slice(base.length + 1).split(/[.[]/)[0];
     return KNOWN.includes(key);
@@ -106,8 +118,8 @@
 
   const renditionCount = $derived((entry.renditions as Obj[] | undefined)?.length ?? 0);
   const advancedOpen = $derived(
-    ['decode', 'deinterlace_rate', 'gop_frames', 'on_full', 'open_gop', 'crop'].some((k) => entry[k] !== undefined && entry[k] !== null) ||
-      s.problemsUnder(`${base}.crop`) + s.problemsUnder(`${base}.open_gop`) + s.problemsUnder(`${base}.gop_frames`) > 0,
+    ['decode', 'deinterlace_rate', 'gop_frames', 'on_full', 'open_gop', 'crop', ...(inline ? ['deinterlace', 'gop_s', 'fps', 'record', 'logo', 'burn', 'placement'] : [])].some((k) => entry[k] !== undefined && entry[k] !== null) ||
+      under(`${base}.crop`) + under(`${base}.open_gop`) + under(`${base}.gop_frames`) + under(`${base}.record`) > 0,
   );
 </script>
 
@@ -120,6 +132,7 @@
         </div>
       {/if}
 
+      {#if !inline}
       <section class="panel" aria-label="General">
         <div class="panel-head">{isTranscoder ? 'Transcoder' : 'Profile'}</div>
         <div class="grid">
@@ -136,8 +149,9 @@
           <p class="note">Settings left empty here come from profile <strong class="mono">{profile.id}</strong>. Renditions set here replace the profile's as a whole.</p>
         {/if}
       </section>
+      {/if}
 
-      {#if isTranscoder && clustered && nodes.placement}
+      {#if isTranscoder && !inline && clustered && nodes.placement}
         <section class="panel" aria-label="Placement" data-setting="placement">
           <div class="panel-head">Placement</div>
           <div class="stack">
@@ -159,18 +173,24 @@
             unset="Default (automatic)"
             hint="Which GPU runs it. Software ignores this."
           />
-          <Field node={nodes.deinterlace} bind:value={entry.deinterlace} path="{base}.deinterlace" />
-          <Field node={nodes.gop_s} bind:value={entry.gop_s} path="{base}.gop_s" label="Keyframe interval (seconds)" />
-          <FpsInput id="{uid}-fps" label="Frame rate (all renditions)" bind:value={entry.fps} error={s.shown.find((i) => i.path === `${base}.fps`)?.message} />
+          {#if !inline}
+            <Field node={nodes.deinterlace} bind:value={entry.deinterlace} path="{base}.deinterlace" />
+            <Field node={nodes.gop_s} bind:value={entry.gop_s} path="{base}.gop_s" label="Keyframe interval (seconds)" />
+            <FpsInput id="{uid}-fps" label="Frame rate (all renditions)" bind:value={entry.fps} error={s.shown.find((i) => i.path === `${base}.fps`)?.message} />
+          {/if}
         </div>
       </section>
 
       <section class="panel" aria-label="Video tracks">
         <div class="panel-head">Video tracks <span class="t-small count">{renditionCount} {renditionCount === 1 ? 'rendition' : 'renditions'}</span></div>
         <div class="stack">
-          <p class="t-small intro">Every rendition becomes a stream through a Transcoder rendition input. Keep the keyframe interval equal for ladders.</p>
+          {#if inline}
+            <p class="t-small intro">The first rendition is what the stream carries. With more than one, the HLS and DASH outputs of the stream offer all of them as an adaptive ladder.</p>
+          {:else}
+            <p class="t-small intro">Every rendition becomes a stream through a Transcoder rendition input. Keep the keyframe interval equal for ladders.</p>
+          {/if}
           {#if nothingTranscoded}<p class="warnnote" role="status">{nothingTranscoded}</p>{/if}
-          {#if s.problemsUnder(`${base}.renditions`) > 0 && renditionCount === 0}
+          {#if under(`${base}.renditions`) > 0 && renditionCount === 0}
             <p class="err">{s.shown.find((i) => i.path.startsWith(`${base}.renditions`))?.message}</p>
           {/if}
           {#each (entry.renditions as Obj[] | undefined) ?? [] as r, i (i)}
@@ -218,18 +238,38 @@
         </div>
       </section>
 
-      {#if showOverlays}<OverlaysSection {s} {base} {entry} {nodes} />{/if}
+      {#if showOverlays && !inline}<OverlaysSection {s} {base} {entry} {nodes} />{/if}
 
       <details class="panel adv" open={advancedOpen}>
         <summary class="panel-head">Advanced</summary>
         <div class="grid">
+          {#if inline}
+            <Field node={nodes.deinterlace} bind:value={entry.deinterlace} path="{base}.deinterlace" />
+            <Field node={nodes.gop_s} bind:value={entry.gop_s} path="{base}.gop_s" label="Keyframe interval (seconds)" />
+            <FpsInput id="{uid}-fps" label="Frame rate (all renditions)" bind:value={entry.fps} error={s.shown.find((i) => i.path === `${base}.fps`)?.message} />
+          {/if}
           <Field node={nodes.decode} bind:value={entry.decode} path="{base}.decode" />
           <Field node={nodes.deinterlace_rate} bind:value={entry.deinterlace_rate} path="{base}.deinterlace_rate" />
           <Field node={nodes.gop_frames} bind:value={entry.gop_frames} path="{base}.gop_frames" label="Keyframe interval (frames, instead of seconds)" />
           <Field node={nodes.on_full} bind:value={entry.on_full} path="{base}.on_full" />
           <Field node={nodes.open_gop} bind:value={entry.open_gop} path="{base}.open_gop" label="Open GOPs (software encoders, not in a ladder)" />
           <Field node={nodes.crop} bind:value={entry.crop} path="{base}.crop" />
+          {#if inline && nodes.record}
+            <Field node={nodes.record} bind:value={entry.record} path="{base}.record" label="What the archive records" />
+          {/if}
         </div>
+        {#if inline}
+          {#if showOverlays}
+            <div class="inner"><OverlaysSection {s} {base} {entry} {nodes} bare /></div>
+          {/if}
+          {#if clustered && nodes.placement}
+            <div class="inner" data-setting="transcode.placement">
+              <h3 class="t-label">Where the cluster runs the transcoder</h3>
+              <p class="t-small intro">The group of nodes that may run it and what the scheduler counts for it. Without a choice it runs where the stream is ingested.</p>
+              <PlacementForm kind="transcoder" bind:value={entry.placement} disabled={!s.editable} />
+            </div>
+          {/if}
+        {/if}
       </details>
     </div>
   </FormScope>
@@ -292,6 +332,16 @@
   }
   .stray p {
     margin: 2px 0;
+  }
+  .inner {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 14px 16px 16px;
+    border-top: 1px solid var(--line-soft);
+  }
+  .inner h3 {
+    margin: 0;
   }
   .adv > summary {
     cursor: pointer;

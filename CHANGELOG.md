@@ -32,6 +32,13 @@ All notable changes to gammity are documented in this file. The format is based 
   transcoding on or off continues the same archive; its EIT is collected from the input in front of the transcoder
   and generated on every rendition; DRM content ids and key server URLs of every rendition use the stream id, so the
   whole ladder asks for the keys of the stream. `GET /transcoders/{id}` of such a transcoder names its `stream`.
+- A Transcoding tab on the stream page. One switch turns the stream's own transcoding on, with a preset (one H.264 and
+  AAC rendition, or a 1080p to 360p ladder) and the room this node has shown before saving; once on, it shows the
+  worker and every rendition live (state, encoder, CPU or GPU, frame rate, speed, bit rate, readers, last error, and
+  why a worker waits in the queue), the settings with the renditions editor of the Transcoders page, and the rest
+  under Advanced. Outputs get a Rendition choice with the address it produces, Analysis a selector between the input,
+  the picture before transcoding and each rendition after it, Archive says what is recorded, and the stream list
+  shows a "Transcoded" badge with the state of the transcoder.
 - Convert between the two ways of transcoding without breaking a viewer. `POST /api/v1/transcoders/{id}/convert/inline`
   proposes transcoding of the transcoder's source stream itself (the rendition streams and the transcoder go away),
   `POST /api/v1/streams/{id}/transcode/convert/standalone` the reverse, with readable ids. Every URL, RTMP play name

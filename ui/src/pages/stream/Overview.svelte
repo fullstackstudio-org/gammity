@@ -104,7 +104,7 @@
         cfg={st.cfg}
         outputRates={st.outputRates}
         onopen={(tab, id) => {
-          if (tab === 'processing') window.location.hash = `#/streams/${encodeURIComponent(st.id)}/processing`;
+          if (tab === 'processing' || tab === 'transcoding') window.location.hash = `#/streams/${encodeURIComponent(st.id)}/${tab}`;
           else {
             st.openRequest = id ? { tab, id } : null;
             window.location.hash = `#/streams/${encodeURIComponent(st.id)}/${tab}`;

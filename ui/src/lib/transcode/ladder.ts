@@ -4,7 +4,7 @@
 // Pure functions on plain config objects; the page puts the result into its edit session, so the
 // review dialog shows it before anything is written.
 
-import { uniqueId } from '../ids';
+import { uniqueId } from '../ids.ts';
 
 type Obj = Record<string, unknown>;
 

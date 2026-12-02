@@ -55,6 +55,10 @@ export interface TcStats {
 
 export interface TcStatus {
   id: string;
+  /** `standalone` (an entry of `transcoders[]`) or `inline` (the transcoder of a stream). */
+  kind?: 'standalone' | 'inline';
+  /** For `inline`: the stream that is transcoded. */
+  stream?: string | null;
   source: string;
   enabled: boolean;
   state: TranscoderState;
@@ -75,6 +79,35 @@ export interface TcStatus {
   decoder?: string | null;
   sw_hops: string[];
   log: TcLogLine[];
+}
+
+/** One rendition of a stream that is transcoded (`GET /streams/{id}/transcode`). */
+export interface InlineRendition {
+  id: string;
+  /** The part that carries it (the stream's own id for the first rendition). */
+  stream: string;
+  primary: boolean;
+  state: string;
+  encoder?: string | null;
+  hw?: string | null;
+  device?: string | null;
+  fps?: number | null;
+  speed?: number | null;
+  bitrate_kbps: number;
+  /** Parts that read the rendition from the worker. */
+  readers: number;
+  sessions: number;
+  notes: string[];
+  last_error?: string | null;
+}
+
+/** `GET /streams/{id}/transcode`: the worker and the renditions of a stream that is transcoded. */
+export interface StreamTranscodeStatus {
+  kind: 'inline';
+  stream: string;
+  /** The worker; null on a server without transcoders. */
+  transcoder: TcStatus | null;
+  renditions: InlineRendition[];
 }
 
 /** How a state is shown: the label and the colour family of the pill. */

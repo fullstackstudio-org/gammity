@@ -5,6 +5,7 @@
   // puts a destructive button (Delete) on the left. Messages are kept above the footer.
   import { onMount, type Snippet } from 'svelte';
   import type { EditSession } from '../editsession.svelte';
+  import { reviewKind, reviewNote } from '../transcode/inline';
   import ConfirmButton from './ConfirmButton.svelte';
   import ReviewDialog from './ReviewDialog.svelte';
 
@@ -13,6 +14,8 @@
   const creating = $derived(s.mode === 'new');
   const visible = $derived(s.loaded && (s.editable || (remove !== undefined && !creating)));
   const count = $derived(s.changes.length);
+  /** A stream whose transcoding is switched on, off or changed: the review says what that does. */
+  const transcodeNote = $derived(s.kind.noun === 'stream' ? reviewNote(reviewKind(s.baseObj, s.mine)) : []);
 
   // Messages sit above the bar instead of covering its buttons.
   $effect(() => {
@@ -77,6 +80,11 @@
 {/if}
 
 {#snippet renameNote()}
+  {#if transcodeNote.length > 0}
+    <div class="renamed" data-testid="transcode-note">
+      {#each transcodeNote as line (line)}<p>{line}</p>{/each}
+    </div>
+  {/if}
   {#each s.newSources as src (src.id)}
     <p class="renamed">
       <strong>New EPG source {src.id}</strong> ({String(src.url ?? src.path ?? '')}) is added in the same change.
@@ -145,5 +153,8 @@
   .renamed {
     margin: 0;
     font-size: 14px;
+  }
+  .renamed p {
+    margin: 0 0 4px;
   }
 </style>

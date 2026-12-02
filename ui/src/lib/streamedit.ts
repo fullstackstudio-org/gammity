@@ -30,6 +30,7 @@ export const STREAM_PLACEMENT: Record<string, Placement> = {
   cluster: { tab: 'outputs', area: 'advanced' },
   processing: { tab: 'processing', area: 'key' },
   scramble: { tab: 'processing', area: 'advanced' },
+  transcode: { tab: 'transcoding', area: 'key' },
 };
 
 /** Where a setting that has no entry of its own goes. */

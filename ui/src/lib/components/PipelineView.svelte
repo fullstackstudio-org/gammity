@@ -6,6 +6,8 @@
   import type { StreamRow, StreamStatus } from '../api-types';
   import { bitrate, int } from '../format';
   import { processingLines, type CfgStream } from '../streamcfg';
+  import { badgeText, isSlow, toneOf } from '../transcode/inline';
+  import { speedText, STATE_META, type TranscoderState } from '../transcode/types';
   import { describeItem, inputState, outputState, typeWord } from '../streamkeys';
   import StatusMark from './StatusMark.svelte';
 
@@ -22,7 +24,7 @@
     /** Output bit rates in bits per second, by output id. */
     outputRates: Record<string, number>;
     /** A node was clicked: the tab and, for an input or output, its id. */
-    onopen: (tab: 'inputs' | 'outputs' | 'processing', id?: string) => void;
+    onopen: (tab: 'inputs' | 'outputs' | 'processing' | 'transcoding', id?: string) => void;
   } = $props();
 
   const MAX_OUTPUTS = 6;
@@ -49,6 +51,10 @@
     if (other > 0) parts.push(`${other} other`);
     return parts.join(', ');
   });
+
+  /** A stream that is transcoded shows the transcoder as a block of its own between processing and outputs. */
+  const tc = $derived(detail.transcode ?? row.transcode ?? null);
+  const tcState = $derived(tc ? (STATE_META[tc.state as TranscoderState]?.label ?? tc.state) : '');
 
   const cfgItem = (kind: 'inputs' | 'outputs', id: string) => (cfg?.[kind] as { id: string; type: string }[] | undefined)?.find((x) => x.id === id);
 </script>
@@ -86,6 +92,18 @@
         {#if tracks}<span class="l2">{tracks}</span>{/if}
       </span>
     </button>
+    {#if tc}
+      <button type="button" class="node block tc" data-tone={toneOf(tc.state)} onclick={() => onopen('transcoding')} aria-label="Transcoding: {badgeText(tc)}, {tcState}. Open the Transcoding tab">
+        <span class="txt">
+          <span class="l1"><b>{badgeText(tc)}</b></span>
+          <span class="l2">
+            {tcState}{#if tc.hw && tc.hw !== 'none'} · {tc.hw}{:else if tc.state === 'running'} · software{/if}{#if tc.speed != null}
+              · <span class:slow={isSlow(tc.state, tc.speed)}>{speedText(tc.speed)}</span>{/if}
+          </span>
+          {#if tc.error}<span class="l2 err">{tc.error}</span>{/if}
+        </span>
+      </button>
+    {/if}
   </section>
 
   <section class="nodes outs" aria-label="Outputs">
@@ -210,8 +228,26 @@
     cursor: pointer;
     transition: border-color 120ms ease, background-color 120ms ease;
   }
+  .mid {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+  }
   .mid .node {
     width: 100%;
+  }
+  .node.tc[data-tone='bad'] {
+    border-color: color-mix(in srgb, var(--alarm) 45%, var(--line));
+  }
+  .node.tc[data-tone='warn'] {
+    border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
+  }
+  .slow {
+    color: var(--caution);
+    font-weight: 600;
+  }
+  .err {
+    color: var(--alarm);
   }
   .node:hover {
     border-color: var(--line-strong);

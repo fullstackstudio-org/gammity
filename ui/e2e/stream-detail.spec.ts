@@ -30,7 +30,7 @@ test('login, stream table and stream page', async ({ page }) => {
   await row.click();
   await expect(page.getByRole('heading', { name: 'Demo channel' })).toBeVisible();
   const tabs = page.getByRole('navigation', { name: 'Stream sections' });
-  await expect(tabs.getByRole('link')).toHaveText([/^Overview/, /^Inputs/, /^Outputs/, /^Processing/, /^Analysis/, /^Sessions/]);
+  await expect(tabs.getByRole('link')).toHaveText([/^Overview/, /^Inputs/, /^Outputs/, /^Processing/, /^Transcoding/, /^Analysis/, /^Sessions/]);
   // The settings are on the page itself: the key settings of the stream are directly there.
   await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Demo channel');
   await expect(page.getByRole('region', { name: 'Pipeline' })).toBeVisible();
@@ -92,10 +92,11 @@ test('every setting of a stream has a place: a key setting or the Advanced secti
 
   await login(page, 'admin');
   const header = new Set<string>();
-  for (const tab of ['overview', 'inputs', 'outputs', 'processing'] as const) {
+  for (const tab of ['overview', 'inputs', 'outputs', 'processing', 'transcoding'] as const) {
     await page.goto(tab === 'overview' ? '/#/streams/demo' : `/#/streams/demo/${tab}`);
     await expect(page.getByRole('navigation', { name: 'Stream sections' })).toBeVisible();
-    await openAdvanced(page);
+    // The Transcoding tab of a stream that is not transcoded is one switch: it has no Advanced section yet.
+    if (tab !== 'transcoding') await openAdvanced(page);
     for (const key of top) {
       const place = placementOf(key);
       if (place.tab !== tab) continue;

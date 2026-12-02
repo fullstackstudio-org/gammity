@@ -3,11 +3,13 @@
   // tree, the numbers of the transport stream, subtitle tracks, SCTE-35 cues and the error charts,
   // for the outgoing stream or any input. Two more views: the log of this stream, and the debug
   // tools (shown when the server has them).
-  import type { AnalyzerInfo, SubtitleTrackRow } from '../../lib/api-types';
+  import type { AnalyzerInfo, PsiDetail, SubtitleTrackRow } from '../../lib/api-types';
+  import { api } from '../../lib/api';
   import { bitrate, int } from '../../lib/format';
   import { features } from '../../lib/features.svelte';
   import { OUT_SIDE, live } from '../../lib/live.svelte';
   import { router, streamHref } from '../../lib/router.svelte';
+  import { analysisSources, partQuery } from '../../lib/transcode/inline';
   import Chart from '../../lib/components/Chart.svelte';
   import LogView from '../../lib/components/LogView.svelte';
   import PidTable from '../../lib/components/PidTable.svelte';
@@ -27,18 +29,69 @@
     void features.detect('capture', st.id);
   });
 
-  /** Which analyzer is shown: "out" or an input id. */
+  /** Which analyzer is shown: "out", an input id or, on a stream that is transcoded, `part:<part>`. */
   let source = $state('out');
+  /**
+   * A stream that is transcoded has more places to look: the inputs as they arrive, the picture
+   * before the transcoder and the picture after it, one for each rendition (the first is the
+   * outgoing stream itself).
+   */
+  const sources = $derived(
+    detail && (detail.parts ?? []).length > 0
+      ? analysisSources(
+          detail.parts ?? [],
+          detail.inputs.filter((i) => i.analyzer).map((i) => i.id),
+        )
+      : null,
+  );
+  const part = $derived(sources?.find((x) => x.key === source));
+
+  // The analyzers of a part other than the outgoing stream are read over REST while they are shown.
+  let partAnalyzer = $state.raw<AnalyzerInfo | null>(null);
+  let partTree = $state.raw<PsiDetail | null | undefined>(undefined);
+  $effect(() => {
+    const query = partQuery(part);
+    if (query === '') {
+      partAnalyzer = null;
+      partTree = undefined;
+      return;
+    }
+    let alive = true;
+    let timer: number | undefined;
+    const base = `/streams/${encodeURIComponent(st.id)}`;
+    async function poll() {
+      try {
+        const [pids, psi] = await Promise.all([api.get<{ analyzer: AnalyzerInfo }>(`${base}/pids${query}`), api.get<{ tree?: PsiDetail | null }>(`${base}/psi${query}`)]);
+        if (!alive) return;
+        partAnalyzer = pids.analyzer;
+        partTree = psi.tree ?? null;
+      } catch {
+        // The last numbers stay on screen; the next poll tries again.
+      }
+      if (alive) timer = window.setTimeout(() => void poll(), 2000);
+    }
+    partAnalyzer = null;
+    partTree = undefined;
+    void poll();
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  });
+
   const analyzer = $derived.by((): AnalyzerInfo | null => {
     if (!detail) return null;
+    if (part?.part) return partAnalyzer;
     if (source === 'out') return detail.output_analyzer;
     return detail.inputs.find((i) => i.id === source)?.analyzer ?? detail.output_analyzer;
   });
   $effect(() => {
-    if (detail && source !== 'out' && !detail.inputs.some((i) => i.id === source && i.analyzer)) source = 'out';
+    if (!detail || source === 'out') return;
+    const known = sources ? sources.some((x) => x.key === source) : detail.inputs.some((i) => i.id === source && i.analyzer);
+    if (!known) source = 'out';
   });
   const pidTotal = $derived(analyzer ? Math.max(analyzer.bitrate_bps, 1) : 1);
-  const tree = $derived(live.psi[st.id]?.[source === 'out' ? OUT_SIDE : source]);
+  const tree = $derived(part?.part ? partTree : live.psi[st.id]?.[source === 'out' ? OUT_SIDE : source]);
 
   const ms = (us: number) => `${(us / 1000).toFixed(1)} ms`;
   function subtitleName(s: SubtitleTrackRow): string {
@@ -72,10 +125,16 @@
   <div class="bar">
     <span class="t-label">Analysis of</span>
     <div class="seg" role="group" aria-label="Analyzer source">
-      <button type="button" aria-pressed={source === 'out'} onclick={() => (source = 'out')}>Outgoing stream</button>
-      {#each detail.inputs.filter((i) => i.analyzer) as input (input.id)}
-        <button type="button" aria-pressed={source === input.id} onclick={() => (source = input.id)}>Input {input.id}</button>
-      {/each}
+      {#if sources}
+        {#each sources as x (x.key)}
+          <button type="button" aria-pressed={source === x.key} onclick={() => (source = x.key)}>{x.label}</button>
+        {/each}
+      {:else}
+        <button type="button" aria-pressed={source === 'out'} onclick={() => (source = 'out')}>Outgoing stream</button>
+        {#each detail.inputs.filter((i) => i.analyzer) as input (input.id)}
+          <button type="button" aria-pressed={source === input.id} onclick={() => (source = input.id)}>Input {input.id}</button>
+        {/each}
+      {/if}
     </div>
   </div>
 
