@@ -1,5 +1,5 @@
-// The DVR in the dashboard (task 10.2): the DVR column of the stream table (state and depth of
-// the archive, or "Archive disabled"), the Recording group in the Advanced section of a stream's
+// The DVR in the dashboard (task 10.2): the DVR column of the stream table (state, fill and depth
+// of the archive, or "No archive"), the Recording group in the Advanced section of a stream's
 // Overview (state, ranges, size, the schema form; the old /dvr address opens it) and, for
 // administrators only, deleting the archive up to a time. Against a real
 // `gammity run` whose stream `second` records into an archive (see e2e/serve.mjs).
@@ -20,17 +20,28 @@ async function login(page: Page, user: string) {
 test('the stream table has a DVR column: the archive of a recording stream, muted text for the rest', async ({ page }) => {
   await login(page, 'observer');
   await page.goto('/#/streams');
-  // DVR is one of the optional columns (Columns menu), off by default.
+  await page.getByRole('button', { name: 'List', exact: true }).click();
+  // The detailed list shows the DVR column by default: state, fill of the retention and depth.
+  await expect(page.getByRole('columnheader', { name: 'DVR' })).toBeVisible();
+  const recording = page.locator('tbody tr.row', { hasText: 'Second channel' });
+  await expect(recording.locator('[data-dvr="recording"]')).toBeVisible({ timeout: 30_000 });
+  await expect(recording.getByText(/Depth/)).toBeVisible({ timeout: 30_000 });
+  await expect(recording.getByRole('meter', { name: 'Archive filled' })).toBeVisible();
+  await expect(recording.getByText('of 1 h', { exact: true })).toBeVisible();
+  // The other streams (earlier tests renamed some) have no DVR section.
+  await expect(page.locator('tbody tr.row').getByText('No archive').first()).toBeVisible();
+  await expect(recording.getByText('No archive')).toHaveCount(0);
+
+  // In the compact list DVR is one of the optional columns (Columns menu), off by default.
+  await page.getByRole('button', { name: 'Compact list' }).click();
   await expect(page.getByRole('columnheader', { name: 'DVR' })).toHaveCount(0);
   await page.getByRole('button', { name: /^Columns/ }).click();
   await page.getByRole('checkbox', { name: 'DVR' }).check();
   await expect(page.getByRole('columnheader', { name: 'DVR' })).toBeVisible();
-  const recording = page.locator('tbody tr.row', { hasText: 'Second channel' });
-  await expect(recording.locator('[data-dvr="recording"]')).toBeVisible({ timeout: 30_000 });
   await expect(recording.getByText(/Archive from/)).toBeVisible({ timeout: 30_000 });
-  // The other streams (earlier tests renamed some) have no DVR section.
   await expect(page.locator('tbody tr.row').getByText('Archive disabled').first()).toBeVisible();
-  await expect(recording.getByText('Archive disabled')).toHaveCount(0);
+  await page.getByRole('checkbox', { name: 'DVR' }).uncheck();
+  await page.getByRole('button', { name: 'List', exact: true }).click();
 });
 
 test('Overview > Advanced shows the archive and the recording settings', async ({ page }) => {

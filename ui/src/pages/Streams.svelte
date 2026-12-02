@@ -1,9 +1,11 @@
 <script lang="ts">
   // The stream list. Q: which channels are not on air, and what is each one doing? The status
-  // board on top counts the five states (the counts filter the list), then one line per stream:
-  // lamp, name, the input in words, bit rate, CC errors, descrambling, viewers, uptime. The cause
-  // of a problem sits in the same line; broken streams sort first. On a phone every row becomes a
-  // small stack, no sideways scroll. A Grid view shows the multiviewer tiles.
+  // board on top counts the five states (the counts filter the list). The default view gives every
+  // stream a tall, airy row with the whole picture in columns, like the stream list of a headend:
+  // name, start mode and state; the input on air with its address, the failover dots, uptime and
+  // bit rate; the transcoding and descrambling; the DVR archive; viewers and outputs. A compact
+  // view keeps one line per stream, a Grid view shows the multiviewer tiles. Broken streams sort
+  // first. On a narrow screen the columns of a row stack, no sideways scroll.
   import type { StreamRow } from '../lib/api-types';
   import { api } from '../lib/api';
   import { auth } from '../lib/auth.svelte';
@@ -11,7 +13,8 @@
   import { live } from '../lib/live.svelte';
   import { prefs, type TileSize } from '../lib/prefs.svelte';
   import { bulkStreamsHref, newStreamHref, streamHref } from '../lib/router.svelte';
-  import { inputWords } from '../lib/streaminput';
+  import { inputWords, kindWord } from '../lib/streaminput';
+  import { dvrSummary, inputLines, inputStateWord, modeOf, onBackup, outputKindLabels, outputLines, transcodeSummary } from '../lib/streamrow';
   import { kindLabel, processingLines, targetOf } from '../lib/streamcfg';
   import { toasts } from '../lib/toast.svelte';
   import { restartStream, setStreamEnabled, switchReason } from '../lib/streamactions';
@@ -36,6 +39,7 @@
   import StatusBoard from '../lib/components/StatusBoard.svelte';
   import CaBadge from '../lib/components/CaBadge.svelte';
   import DvrBadge from '../lib/components/DvrBadge.svelte';
+  import DvrCell from '../lib/components/DvrCell.svelte';
   import QualityBadge from '../lib/components/QualityBadge.svelte';
   import StreamTile from '../lib/components/StreamTile.svelte';
   import Switch from '../lib/components/Switch.svelte';
@@ -157,21 +161,27 @@
   ] as const;
   type ColKey = (typeof OPTIONAL)[number]['key'];
 
-  function readCols(): Record<ColKey, boolean> {
-    const none = { dvr: false, proc: false, out: false, cat: false };
+  /** The detailed rows show processing, DVR and outputs unless the viewer turns them off; the
+   * compact rows only show what is ticked. Each view keeps its own choice. */
+  const COL_KEYS = { detail: 'gammity-streamcols-detail', compact: 'gammity-streamcols' } as const;
+  function readCols(key: string, defaults: Record<ColKey, boolean>): Record<ColKey, boolean> {
     try {
-      const saved = JSON.parse(window.localStorage.getItem('gammity-streamcols') ?? '{}') as Partial<Record<ColKey, boolean>>;
-      return { ...none, ...saved };
+      const saved = JSON.parse(window.localStorage.getItem(key) ?? '{}') as Partial<Record<ColKey, boolean>>;
+      return { ...defaults, ...saved };
     } catch {
-      return none;
+      return defaults;
     }
   }
-  let cols = $state<Record<ColKey, boolean>>(readCols());
+  let colsCompact = $state<Record<ColKey, boolean>>(readCols(COL_KEYS.compact, { dvr: false, proc: false, out: false, cat: false }));
+  let colsDetail = $state<Record<ColKey, boolean>>(readCols(COL_KEYS.detail, { dvr: true, proc: true, out: true, cat: false }));
+  const detailed = $derived(prefs.streamView === 'lijst');
+  const cols = $derived(detailed ? colsDetail : colsCompact);
   let colsOpen = $state(false);
   function toggleCol(key: ColKey) {
-    cols[key] = !cols[key];
+    const target = detailed ? colsDetail : colsCompact;
+    target[key] = !target[key];
     try {
-      window.localStorage.setItem('gammity-streamcols', JSON.stringify(cols));
+      window.localStorage.setItem(detailed ? COL_KEYS.detail : COL_KEYS.compact, JSON.stringify(target));
     } catch {
       // The choice then lasts for this page view only.
     }
@@ -374,6 +384,31 @@
     return kinds.length === 0 ? 'No outputs' : kinds.length > 3 ? `${kinds.slice(0, 3).join(', ')} +${kinds.length - 3}` : kinds.join(', ');
   }
 
+  /** How long the stream has been in its state: on air since, off air or degraded since. */
+  function sinceText(row: StreamRow, key: StatusKey): string {
+    if (key === 'onair' && row.online_since_ms) return duration((live.now - row.online_since_ms) / 1000);
+    if (key === 'offair' || key === 'degraded') {
+      const since = stateSince(row.id, key);
+      if (since) return duration((live.now - since) / 1000);
+    }
+    return '';
+  }
+
+  const profiles = $derived((live.configRaw as { transcode_profiles?: unknown[] } | null)?.transcode_profiles ?? []);
+
+  /** Processing steps worth a line in the detailed row (the default PSI regeneration is not). */
+  const procExtras = (id: string) => processingLines(live.streamConfig[id]).filter((l) => l !== 'PSI regenerated');
+
+  /** The row whose input details are open, and the rows whose output list is expanded. */
+  let infoFor = $state<string | null>(null);
+  let outsOpen = $state<Set<string>>(new Set());
+  function toggleOuts(id: string) {
+    const next = new Set(outsOpen);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    outsOpen = next;
+  }
+
   let previewing = $state<StreamRow | null>(null);
   let previewOpen = $state(false);
   let menuFor = $state<string | null>(null);
@@ -392,6 +427,7 @@
   function away(e: PointerEvent) {
     const el = e.target as Element;
     if (menuFor !== null && !el.closest('.rowmenu')) menuFor = null;
+    if (infoFor !== null && !el.closest('.inpinfo')) infoFor = null;
     if (colsOpen && !el.closest('.colmenu')) colsOpen = false;
   }
 
@@ -407,8 +443,9 @@
     } else if (e.key === 'n' && live.canEditConfig) {
       e.preventDefault();
       window.location.hash = newStreamHref();
-    } else if (e.key === 'Escape' && colsOpen) {
+    } else if (e.key === 'Escape' && (colsOpen || infoFor !== null)) {
       colsOpen = false;
+      infoFor = null;
     }
   }
 
@@ -433,8 +470,11 @@
 <PageHeader title="Streams" />
 
 <div class="pg" class:stale={live.stale} bind:this={root}>
-  <StatusBoard rows={live.streams} {filter} onfilter={setFilter} compact />
+  <div class="summary">
+    <StatusBoard rows={live.streams} {filter} onfilter={setFilter} compact />
+  </div>
 
+  <div class="bar">
   <Toolbar bind:query={search} placeholder="Search name, tag, input, adapter" searchLabel="Search streams">
     {#snippet trailing()}
       <div class="seg views" role="group" aria-label="View">
@@ -470,7 +510,7 @@
       {#if prefs.streamView !== 'raster'}
         <div class="colmenu">
           <button type="button" class="btn" aria-expanded={colsOpen} aria-controls="colmenu-list" onclick={() => (colsOpen = !colsOpen)}>
-            Columns{#if extra > 0}<span class="cnt num">+{extra}</span>{/if}
+            Columns{#if extra > 0 && !detailed}<span class="cnt num">+{extra}</span>{/if}
           </button>
           {#if colsOpen}
             <div id="colmenu-list" class="float menu" role="group" aria-label="More columns">
@@ -500,6 +540,7 @@
       {/if}
     {/snippet}
   </Toolbar>
+  </div>
 
   {#if !live.canEditConfig && auth.canAdmin}
     <p class="t-small note" role="note">The configuration is read-only on this server, so streams cannot be added or edited here.</p>
@@ -545,6 +586,227 @@
     <EmptyState art="streams" title="No streams yet." text={live.canEditConfig ? 'A stream takes an input, optionally processes it and delivers it to outputs.' : 'Streams are added in the config file on this server.'}>
       {#if live.canEditConfig}<a class="btn primary" href={newStreamHref()}><Icon name="plus" size={16} /> New stream</a>{/if}
     </EmptyState>
+  {:else if detailed}
+    <div class="list detail">
+      <table class="tbl dtbl">
+        <thead>
+          <tr>
+            {#if auth.canOperate}<th class="chk"><SelectCheck selection={sel} {order} label="Select all listed streams" /></th>{/if}
+            <th class="d-name" aria-sort={ariaSort('name')}>
+              <button type="button" onclick={() => sortBy('name')}>Stream <span class="dir" aria-hidden="true">{sortKey === 'name' ? (sortDir === 1 ? '▲' : '▼') : ''}</span></button>
+            </th>
+            <th class="d-input" aria-sort={ariaSort('bitrate')}>
+              <button type="button" onclick={() => sortBy('bitrate')} title="Sort by bit rate">Input <span class="dir" aria-hidden="true">{sortKey === 'bitrate' ? (sortDir === 1 ? '▲' : '▼') : ''}</span></button>
+            </th>
+            {#if cols.proc}<th class="d-proc">Processing</th>{/if}
+            {#if cols.dvr}<th class="d-dvr">DVR</th>{/if}
+            {#if cols.out}
+              <th class="d-out" aria-sort={ariaSort('sessions')}>
+                <button type="button" onclick={() => sortBy('sessions')} title="Sort by viewers">Output <span class="dir" aria-hidden="true">{sortKey === 'sessions' ? (sortDir === 1 ? '▲' : '▼') : ''}</span></button>
+              </th>
+            {/if}
+            {#if cols.cat}<th class="d-cat">Category</th>{/if}
+            <th class="act r"><span class="sr-only">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each visible as s (s.id)}
+            {@const key = keyOf(s)}
+            {@const cfg = live.streamConfig[s.id]}
+            {@const lines = inputLines(cfg?.inputs, s.active_input?.id, s.status === 'error')}
+            {@const shown = lines.find((l) => l.state === 'active') ?? (s.active_input ? undefined : lines[0])}
+            {@const backup = onBackup(lines)}
+            {@const why = key === 'waiting' && s.status === 'idle' ? 'Waiting for a viewer' : cause(s, key)}
+            {@const since = sinceText(s, key)}
+            {@const live_ = key !== 'offair' && key !== 'disabled' && key !== 'waiting'}
+            <tr class="row st-{key}" class:selected={sel.has(s.id)} class:off={key === 'disabled'} onclick={() => open(s.id)}>
+              {#if auth.canOperate}
+                <td class="chk" onclick={(e) => e.stopPropagation()}>
+                  <SelectCheck selection={sel} {order} id={s.id} label="Select {s.name}" />
+                </td>
+              {/if}
+              <td class="d-name">
+                <div class="stack">
+                  <span class="nm">
+                    <a href={streamHref(s.id)} class="name" title={s.id} onclick={(e) => e.stopPropagation()}>{s.name}</a>
+                    {#if s.origin}<span class="tag derived" title="Derived by {s.origin.reason} of the gammity link (read-only)">from link</span>{/if}
+                  </span>
+                  <span class="meta">{modeOf(cfg)}{#if s.tags.length > 0}<span class="tags">{#each s.tags.slice(0, 3) as tag (tag)}<span class="tag">{tag}</span>{/each}{#if s.tags.length > 3}<span class="t-meta" title={s.tags.slice(3).join(', ')}>+{s.tags.length - 3}</span>{/if}</span>{/if}</span>
+                  <span class="state k-{key}">
+                    <Lamp state={markOf(s)} size={9} />
+                    <strong>{STATUS_WORD[key]}</strong>
+                    {#if since}<span class="since num">{key === 'onair' ? 'for' : 'since'} {since}</span>{/if}
+                  </span>
+                  {#if why}<span class="why k-{key}" title={why}>{why}</span>{/if}
+                </div>
+              </td>
+              <td class="d-input">
+                <div class="stack">
+                  {#if shown}
+                    <span class="addrline">
+                      <span class="kind">{kindWord(shown.type)}</span>
+                      <span class="addr" title={shown.target}>{shown.address || shown.id}</span>
+                      <span class="inpinfo" onclick={(e) => e.stopPropagation()} role="presentation">
+                        <button
+                          type="button"
+                          class="ibtn info"
+                          aria-label="Inputs of {s.name}"
+                          aria-expanded={infoFor === s.id}
+                          onclick={() => (infoFor = infoFor === s.id ? null : s.id)}
+                        ><Icon name="info" size={15} /></button>
+                        {#if infoFor === s.id}
+                          <div class="float menu inputs" role="dialog" aria-label="Inputs of {s.name}">
+                            <p class="t-label">Inputs, in failover order</p>
+                            <ol>
+                              {#each lines as l (l.id)}
+                                <li class="il {l.state}">
+                                  <i class="dot {l.state}" aria-hidden="true"></i>
+                                  <span class="ilk">{kindWord(l.type)}</span>
+                                  <span class="ila" title={l.target}>{l.target || l.id}</span>
+                                  <span class="ils">{inputStateWord(l.state)}</span>
+                                </li>
+                              {/each}
+                            </ol>
+                          </div>
+                        {/if}
+                      </span>
+                    </span>
+                  {:else if s.active_input}
+                    <span class="addrline"><span class="addr">{s.active_input.id}</span></span>
+                  {:else}
+                    <span class="muted">No input</span>
+                  {/if}
+                  {#if lines.length > 0}
+                    <span class="dotline">
+                      <span class="dots" role="img" aria-label={lines.map((l) => `${l.id} ${inputStateWord(l.state)}`).join(', ')}>
+                        {#each lines as l (l.id)}<i class="dot {l.state}" title="{l.id}: {inputStateWord(l.state)}"></i>{/each}
+                      </span>
+                      {#if backup !== null}<span class="fo">On backup, priority {backup}</span>{/if}
+                    </span>
+                  {/if}
+                  {#if key === 'onair' && s.online_since_ms}
+                    <span class="kv num"><span class="k">Uptime</span> {duration((live.now - s.online_since_ms) / 1000)}</span>
+                  {/if}
+                  {#if live_}
+                    <span class="kv num">
+                      <span class="k">Bit rate</span> {bitrate(s.input_bitrate_bps)}
+                      <span class="spark"><Sparkline values={live.spark[s.id] ?? []} width={64} height={14} color="var(--navy)" label="Bit rate, last minute" /></span>
+                    </span>
+                  {/if}
+                  {#if s.cc_errors_1m > 0}
+                    <span class="kv num cc" title="Continuity errors in the last minute"><span class="k">CC errors</span> {int(s.cc_errors_1m)}/min</span>
+                  {/if}
+                </div>
+              </td>
+              {#if cols.proc}
+                {@const tc = transcodeSummary(cfg, profiles)}
+                {@const extras = procExtras(s.id)}
+                <td class="d-proc">
+                  <div class="stack">
+                    {#if tc || s.transcode}
+                      <a
+                        class="tc {toneOf(s.transcode?.state)}"
+                        href={streamHref(s.id, 'transcoding')}
+                        title={s.transcode ? `Transcoder: ${STATE_META[s.transcode.state as TranscoderState]?.label ?? s.transcode.state}${s.transcode.error ? `. ${s.transcode.error}` : ''}` : 'Transcoding'}
+                        onclick={(e) => e.stopPropagation()}
+                      ><i class="tdot" aria-hidden="true"></i>{tc?.text ?? badgeText(s.transcode)}</a>
+                      {#if s.transcode}
+                        <span class="kv"><span class="k">Transcoder</span> {STATE_META[s.transcode.state as TranscoderState]?.label ?? s.transcode.state}{#if s.transcode.speed}<span class="num"> · {s.transcode.speed.toFixed(2)}×</span>{/if}</span>
+                      {/if}
+                    {:else}
+                      <span class="muted">No transcoding</span>
+                    {/if}
+                    {#if s.ca || s.quality || (s.scrambled && !s.ca)}
+                      <span class="badges">
+                        <CaBadge ca={s.ca} size={14} />
+                        <QualityBadge quality={s.quality} size={14} />
+                        {#if s.scrambled && !s.ca}<span class="kv" title="A scrambled packet was seen in the last second">Scrambled</span>{/if}
+                      </span>
+                    {/if}
+                    {#if s.video_codec}<span class="kv"><span class="k">Video</span> {s.video_codec}{#if s.subtitles}<span class="k"> · subtitles</span>{/if}</span>{/if}
+                    {#if extras.length > 0}<span class="kv" title={extras.join(', ')}>{extras.join(' · ')}</span>{/if}
+                  </div>
+                </td>
+              {/if}
+              {#if cols.dvr}
+                <td class="d-dvr"><DvrCell dvr={s.dvr} summary={dvrSummary(cfg, s.dvr, live.now)} /></td>
+              {/if}
+              {#if cols.out}
+                {@const outs = outputLines(cfg?.outputs)}
+                {@const kinds = outputKindLabels(outs)}
+                {@const stopped = s.enabled ? s.outputs_total - s.outputs_running : 0}
+                <td class="d-out">
+                  <div class="stack">
+                    <span class="kv num"><span class="k">Viewers</span> <span class:zero={s.sessions === 0}>{int(s.sessions)}</span></span>
+                    {#if s.outputs_total > 0}
+                      <span class="kv num" class:warnline={stopped > 0 && live_}>
+                        <span class="k">Running</span> {s.outputs_running} of {s.outputs_total}{#if stopped > 0 && live_}<span> · {stopped} stopped</span>{/if}
+                      </span>
+                    {/if}
+                    {#if kinds.length > 0}
+                      <span class="kinds">
+                        {#each kinds.slice(0, 3) as k (k)}<span class="tag">{k}</span>{/each}
+                        <button type="button" class="more" aria-expanded={outsOpen.has(s.id)} aria-label="{outsOpen.has(s.id) ? 'Fewer' : 'All'} outputs of {s.name}" onclick={(e) => { e.stopPropagation(); toggleOuts(s.id); }}>
+                          {outsOpen.has(s.id) ? 'Less' : kinds.length > 3 ? `+${kinds.length - 3} more` : 'More'}<Icon name={outsOpen.has(s.id) ? 'up' : 'down'} size={12} />
+                        </button>
+                      </span>
+                      {#if outsOpen.has(s.id)}
+                        <ul class="outlist">
+                          {#each outs as o (o.id)}
+                            <li class:disabled={!o.enabled}><span class="ok">{o.label}</span> <span class="oa" title={o.target}>{o.target || o.id}</span>{#if !o.enabled}<span class="k"> · off</span>{/if}</li>
+                          {/each}
+                        </ul>
+                      {/if}
+                    {:else}
+                      <span class="muted">No outputs</span>
+                    {/if}
+                  </div>
+                </td>
+              {/if}
+              {#if cols.cat}<td class="d-cat">{#if s.category}{s.category}{:else}<span class="muted">None</span>{/if}</td>{/if}
+              <td class="act r" onclick={(e) => e.stopPropagation()}>
+                <div class="acts">
+                  {#if auth.canOperate}
+                    <button
+                      type="button"
+                      class="ibtn quickd"
+                      title={s.enabled ? `Restart ${s.name}` : 'The stream is off'}
+                      aria-label="Restart {s.name}"
+                      disabled={!s.enabled}
+                      onclick={() => void restartOne(s)}
+                    ><Icon name="restart" size={17} /></button>
+                  {/if}
+                  <button type="button" class="ibtn quickd" title="Preview {s.name}" aria-label="Preview {s.name}" onclick={() => showPreview(s)}>
+                    <Icon name="play" size={17} />
+                  </button>
+                  <span class="rowmenu always">
+                    <button type="button" class="ibtn" aria-label="More for {s.name}" aria-expanded={menuFor === s.id} onclick={() => (menuFor = menuFor === s.id ? null : s.id)}>
+                      <Icon name="more" size={17} />
+                    </button>
+                    {#if menuFor === s.id}
+                      <div class="float menu" role="menu">
+                        <a role="menuitem" href={streamHref(s.id)}>Open</a>
+                        <a role="menuitem" href={streamHref(s.id, 'inputs')}>Inputs</a>
+                        <a role="menuitem" href={streamHref(s.id, 'outputs')}>Outputs</a>
+                        <button type="button" role="menuitem" onclick={() => showPreview(s)}>Preview</button>
+                        {#if auth.canOperate && s.enabled}<button type="button" role="menuitem" onclick={() => void restartOne(s)}>Restart</button>{/if}
+                      </div>
+                    {/if}
+                  </span>
+                  <Switch
+                    checked={s.enabled}
+                    label="Turn {s.name} {s.enabled ? 'off' : 'on'}"
+                    disabledReason={s.origin ? `Derived by ${s.origin.reason} of the gammity link: change the rule instead` : switchReason()}
+                    onchange={(next) => void setEnabled(s.id, s.name, next)}
+                  />
+                </div>
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+      {@render listTail()}
+    </div>
   {:else if prefs.streamView !== 'raster'}
     <div class="list" class:compact={prefs.streamView === 'compact'} class:wide={extra > 0}>
       <table class="tbl">
@@ -681,29 +943,33 @@
           {/each}
         </tbody>
       </table>
-      {#if live.loaded && live.streams.length > 0 && filtered.length === 0}
-        <EmptyState title={noMatch}><button type="button" class="btn" onclick={clearAll}>Clear filters</button></EmptyState>
-      {:else if !live.loaded}
-        <p class="t-small loading">Loading streams.</p>
-      {/if}
-      <footer class="pager">
-        <label class="per">
-          <span class="t-label">Per page</span>
-          <select class="field compact" value={perPage} onchange={(e) => { perPage = Number((e.currentTarget as HTMLSelectElement).value); page = 0; }}>
-            {#each PER_PAGE as n (n)}<option value={n}>{n}</option>{/each}
-          </select>
-        </label>
-        <span class="range num">{firstShown}&ndash;{lastShown} of {filtered.length}</span>
-        <button type="button" class="ibtn" aria-label="Previous page" disabled={page === 0} onclick={() => (page -= 1)}>
-          <Icon name="left" size={16} />
-        </button>
-        <button type="button" class="ibtn" aria-label="Next page" disabled={page >= pages - 1} onclick={() => (page += 1)}>
-          <Icon name="right" size={16} />
-        </button>
-      </footer>
+      {@render listTail()}
     </div>
   {/if}
 </div>
+
+{#snippet listTail()}
+  {#if live.loaded && live.streams.length > 0 && filtered.length === 0}
+    <EmptyState title={noMatch}><button type="button" class="btn" onclick={clearAll}>Clear filters</button></EmptyState>
+  {:else if !live.loaded}
+    <p class="t-small loading">Loading streams.</p>
+  {/if}
+  <footer class="pager">
+    <label class="per">
+      <span class="t-label">Per page</span>
+      <select class="field compact" value={perPage} onchange={(e) => { perPage = Number((e.currentTarget as HTMLSelectElement).value); page = 0; }}>
+        {#each PER_PAGE as n (n)}<option value={n}>{n}</option>{/each}
+      </select>
+    </label>
+    <span class="range num">{firstShown}&ndash;{lastShown} of {filtered.length}</span>
+    <button type="button" class="ibtn" aria-label="Previous page" disabled={page === 0} onclick={() => (page -= 1)}>
+      <Icon name="left" size={16} />
+    </button>
+    <button type="button" class="ibtn" aria-label="Next page" disabled={page >= pages - 1} onclick={() => (page += 1)}>
+      <Icon name="right" size={16} />
+    </button>
+  </footer>
+{/snippet}
 
 <Modal title={previewing ? `Preview of ${previewing.name}` : 'Preview'} bind:open={previewOpen} wide>
   {#if previewing}
@@ -766,8 +1032,52 @@
     gap: 8px;
   }
   .pg {
+    gap: var(--s-5);
+    padding-top: var(--s-4);
+  }
+
+  /* ---- above the list: the summary, then the toolbar, each with room to breathe ---- */
+  .summary :global(.board.compact) {
+    padding: var(--s-3) var(--s-4);
+    gap: var(--s-2) var(--s-6);
+  }
+  .summary :global(.board.compact .counts) {
     gap: var(--s-2);
-    padding-top: var(--s-3);
+  }
+  .summary :global(.board.compact .count) {
+    min-height: 34px;
+  }
+  .bar :global(.tb) {
+    gap: var(--s-3) var(--s-4);
+  }
+  .bar :global(.trail),
+  .bar :global(.prim) {
+    gap: var(--s-3);
+  }
+  .bar :global(.search) {
+    flex-basis: 380px;
+  }
+  .bar :global(.field.compact),
+  .bar :global(.btn) {
+    min-height: 36px;
+  }
+  .bar :global(.btn) {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+  .bar :global(.btn.icon) {
+    width: 36px;
+    padding: 0;
+  }
+  .bar :global(.seg button) {
+    min-height: 32px;
+    padding: 4px 12px;
+  }
+  .views button {
+    min-width: 40px;
+  }
+  .sort {
+    gap: var(--s-2);
   }
   .note {
     margin: 0;
@@ -775,7 +1085,6 @@
   .sort {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
   }
   .colmenu {
     position: relative;
@@ -1090,6 +1399,462 @@
     margin: 0;
   }
 
+  /* ---- the detailed list: tall rows, label: value pairs, quiet secondary text ---- */
+  .list.detail {
+    overflow: visible;
+  }
+  .detail .dtbl {
+    table-layout: fixed;
+    min-width: 1080px;
+  }
+  .dtbl th {
+    padding: 12px var(--s-4);
+    background: var(--sunk);
+    border-bottom: 1px solid var(--line);
+  }
+  .dtbl td {
+    padding: 18px var(--s-4) 20px;
+    vertical-align: top;
+    font-size: var(--t-body);
+    line-height: 20px;
+    height: auto;
+    overflow: visible;
+    white-space: normal;
+  }
+  .dtbl th.chk,
+  .dtbl td.chk {
+    width: 44px;
+    padding-left: var(--s-4);
+    padding-right: 0;
+  }
+  .dtbl td.chk {
+    padding-top: 19px;
+  }
+  .dtbl tbody tr:nth-child(even) td {
+    background: var(--sunk);
+  }
+  .dtbl tbody tr:hover td {
+    background: var(--frame-bg);
+  }
+  .dtbl tbody tr.selected td {
+    background: var(--navy-tint);
+  }
+  .d-name {
+    width: 21%;
+  }
+  .d-input {
+    width: 25%;
+  }
+  .d-proc {
+    width: 16%;
+  }
+  .d-dvr {
+    width: 14%;
+  }
+  .d-out {
+    width: 15%;
+  }
+  .d-cat {
+    width: 10%;
+  }
+  .dtbl th.act,
+  .dtbl td.act {
+    width: 176px;
+    padding-right: var(--s-4);
+  }
+  .dtbl td.act {
+    padding-top: 13px;
+  }
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+  }
+  .stack > * {
+    min-width: 0;
+  }
+  .dtbl .nm {
+    display: flex;
+  }
+  .dtbl .name {
+    font-weight: 600;
+    color: var(--navy);
+  }
+  .meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px var(--s-2);
+    color: var(--ink-2);
+    font-size: var(--t-meta);
+  }
+  .tags {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .state {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--t-meta);
+    white-space: nowrap;
+  }
+  .state strong {
+    font-weight: 600;
+  }
+  .state.k-onair strong {
+    color: var(--onair);
+  }
+  .state.k-offair strong {
+    color: var(--alarm);
+  }
+  .state.k-degraded strong {
+    color: var(--warn);
+  }
+  .state.k-waiting strong {
+    color: var(--wait);
+  }
+  .state.k-disabled strong {
+    color: var(--ink-2);
+  }
+  .since {
+    color: var(--ink-2);
+  }
+  .stack .why {
+    font-size: var(--t-meta);
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .addrline {
+    display: flex;
+    align-items: center;
+    gap: var(--s-2);
+  }
+  .kind {
+    flex-shrink: 0;
+    font-size: var(--t-small);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--ink-2);
+    padding: 0 5px;
+    border: 1px solid var(--line-strong);
+    border-radius: 4px;
+    line-height: 16px;
+  }
+  .addr {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink);
+    font-stretch: var(--w-narrow);
+  }
+  .inpinfo {
+    position: relative;
+    flex-shrink: 0;
+    margin-left: auto;
+  }
+  .ibtn.info {
+    width: 26px;
+    height: 26px;
+    color: var(--ink-3);
+  }
+  .menu.inputs {
+    left: auto;
+    right: 0;
+    width: 360px;
+    max-width: calc(100vw - 32px);
+    padding: var(--s-3) var(--s-4);
+    cursor: default;
+    white-space: normal;
+  }
+  .menu.inputs .t-label {
+    margin: 0 0 var(--s-2);
+  }
+  .menu.inputs ol {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .il {
+    display: grid;
+    grid-template-columns: 8px auto minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: var(--s-2);
+    font-size: var(--t-meta);
+  }
+  .ilk {
+    font-weight: 600;
+    color: var(--ink-2);
+  }
+  .ila {
+    overflow-wrap: anywhere;
+  }
+  .ils {
+    color: var(--ink-2);
+  }
+  .il.active .ils {
+    color: var(--onair);
+    font-weight: 500;
+  }
+  .il.failed .ils {
+    color: var(--alarm);
+  }
+  .dotline {
+    display: flex;
+    align-items: center;
+    gap: var(--s-2);
+    min-height: 12px;
+  }
+  .dotline .dots {
+    margin-left: 0;
+    gap: 5px;
+  }
+  .detail .dot,
+  .menu.inputs .dot {
+    width: 9px;
+    height: 9px;
+    border: 0;
+    background: var(--line-strong);
+  }
+  .detail .dot.active,
+  .menu.inputs .dot.active {
+    background: var(--onair);
+  }
+  .detail .dot.failed,
+  .menu.inputs .dot.failed {
+    background: transparent;
+    box-shadow: inset 0 0 0 1.5px var(--alarm);
+  }
+  .detail .dot.off,
+  .menu.inputs .dot.off {
+    background: transparent;
+    box-shadow: inset 0 0 0 1.5px var(--line-strong);
+  }
+  .fo {
+    font-size: var(--t-small);
+    color: var(--warn);
+    font-weight: 500;
+  }
+  .kv {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--t-meta);
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .kv .k {
+    color: var(--ink-2);
+  }
+  .kv .spark {
+    display: inline-flex;
+    margin-left: var(--s-1);
+  }
+  .kv.cc {
+    color: var(--warn);
+    font-weight: 500;
+  }
+  .warnline {
+    color: var(--warn);
+  }
+  .muted {
+    color: var(--ink-3);
+  }
+  .tc {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: 7px;
+    width: fit-content;
+    max-width: 100%;
+    color: var(--ink);
+    font-weight: 500;
+    text-decoration: none;
+  }
+  .tc:hover {
+    color: var(--navy);
+    text-decoration: underline;
+  }
+  .tc.ok .tdot {
+    background: var(--onair);
+  }
+  .tc.warn .tdot {
+    background: var(--caution, var(--warn));
+  }
+  .tc.bad .tdot {
+    background: var(--alarm);
+  }
+  .tc .tdot {
+    flex-shrink: 0;
+    margin-top: 7px;
+  }
+  .kinds {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+  .more {
+    all: unset;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 0 4px;
+    border-radius: 4px;
+    font-size: var(--t-meta);
+    font-weight: 500;
+    color: var(--navy);
+    cursor: pointer;
+  }
+  .more:hover {
+    text-decoration: underline;
+  }
+  .more:focus-visible {
+    outline: 2px solid var(--navy);
+    outline-offset: 1px;
+  }
+  .outlist {
+    list-style: none;
+    margin: 2px 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: var(--t-meta);
+  }
+  .outlist li {
+    display: flex;
+    gap: 6px;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .outlist .ok {
+    font-weight: 600;
+    color: var(--ink-2);
+  }
+  .outlist .oa {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .outlist li.disabled {
+    color: var(--ink-3);
+  }
+  .detail .acts {
+    gap: 6px;
+  }
+  .detail .ibtn:not(.info) {
+    width: 32px;
+    height: 32px;
+    border: 1px solid var(--line);
+    background: var(--paper);
+  }
+  .detail .ibtn:not(.info):hover:not(:disabled) {
+    border-color: var(--navy-edge);
+  }
+  .rowmenu.always {
+    display: inline-block;
+  }
+  .detail .acts :global(.switch) {
+    margin-left: var(--s-1);
+  }
+
+  /* Narrower screens: the cells of a row wrap into a grid inside the row. */
+  @media (max-width: 1180px) {
+    .detail {
+      overflow-x: visible;
+    }
+    .detail .dtbl {
+      min-width: 0;
+      display: block;
+    }
+    .detail .dtbl thead {
+      display: none;
+    }
+    .detail .dtbl tbody {
+      display: block;
+    }
+    .detail .dtbl tbody tr {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto;
+      grid-template-areas:
+        'chk name name act'
+        'chk input proc proc'
+        'chk dvr out out'
+        'chk cat cat cat';
+      align-items: start;
+      gap: var(--s-4) var(--s-5);
+      padding: var(--s-5) var(--s-4) var(--s-5) 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .detail .dtbl tbody tr:nth-child(even) {
+      background: var(--sunk);
+    }
+    .detail .dtbl tbody tr.selected {
+      background: var(--navy-tint);
+    }
+    .detail .dtbl tbody td {
+      display: block;
+      width: auto;
+      padding: 0;
+      border: 0;
+      background: transparent !important;
+    }
+    .detail .dtbl td.chk {
+      grid-area: chk;
+      padding: 1px 0 0 var(--s-4);
+    }
+    .detail .dtbl td.d-name {
+      grid-area: name;
+    }
+    .detail .dtbl td.d-input {
+      grid-area: input;
+    }
+    .detail .dtbl td.d-proc {
+      grid-area: proc;
+    }
+    .detail .dtbl td.d-dvr {
+      grid-area: dvr;
+    }
+    .detail .dtbl td.d-out {
+      grid-area: out;
+    }
+    .detail .dtbl td.d-cat {
+      grid-area: cat;
+    }
+    .detail .dtbl td.act {
+      grid-area: act;
+      padding: 0;
+    }
+    .detail .dtbl td.d-cat:empty {
+      display: none;
+    }
+  }
+  @media (max-width: 640px) {
+    .detail .dtbl tbody tr {
+      grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto;
+      grid-template-areas:
+        'chk name name act'
+        'chk input input input'
+        'chk proc proc proc'
+        'chk dvr out out'
+        'chk cat cat cat';
+      gap: var(--s-3) var(--s-4);
+    }
+    /* Restart and preview move into the row menu, so the name keeps its room. */
+    .detail .acts .quickd {
+      display: none;
+    }
+  }
   /* ---- grid view ---- */
   .raster {
     display: grid;

@@ -104,6 +104,29 @@ test('stream list: counts filter, sort, view toggles, columns and the pagination
   await page.keyboard.press('Escape');
   await page.getByRole('searchbox', { name: 'Search streams' }).blur();
 
+  // The detailed list (the default) shows input, processing, DVR and output per stream.
+  for (const name of ['Stream', 'Input', 'Processing', 'DVR', 'Output']) {
+    await expect(page.getByRole('columnheader', { name, exact: true })).toBeVisible();
+  }
+  await expect(rows.first().getByText(/^(Always on|On demand)$/)).toBeVisible();
+  await expect(page.locator('tbody tr.row', { hasText: 'On demand' }).first()).toBeVisible();
+  // The input details list every input in failover order.
+  await rows.first().getByRole('button', { name: /^Inputs of / }).click();
+  await expect(page.getByRole('dialog', { name: /^Inputs of / }).getByText('Inputs, in failover order')).toBeVisible();
+  await page.keyboard.press('Escape');
+  // The output labels expand into the list of outputs.
+  const all = rows.first().getByRole('button', { name: /^All outputs of / });
+  await all.click();
+  await expect(rows.first().getByRole('button', { name: /^Fewer outputs of / })).toHaveAttribute('aria-expanded', 'true');
+  await rows.first().getByRole('button', { name: /^Fewer outputs of / }).click();
+  // A column can be turned off and on again.
+  await page.getByRole('button', { name: /^Columns/ }).click();
+  await page.getByRole('checkbox', { name: 'Processing' }).uncheck();
+  await expect(page.getByRole('columnheader', { name: 'Processing' })).toHaveCount(0);
+  await page.getByRole('checkbox', { name: 'Processing' }).check();
+  await expect(page.getByRole('columnheader', { name: 'Processing' })).toBeVisible();
+  await page.getByRole('button', { name: /^Columns/ }).click();
+
   // Optional columns are off by default and come from the Columns menu.
   await expect(page.getByRole('columnheader', { name: 'Category' })).toHaveCount(0);
   await page.getByRole('button', { name: /^Columns/ }).click();
