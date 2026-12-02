@@ -7,6 +7,8 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-02
+
 ### Added
 
 - Flussonic-compatible per-stream JSON, for middleware that polls Flussonic: `/{stream}/media_info.json` (title from

@@ -822,7 +822,7 @@ dependencies = [
 
 [[package]]
 name = "gammity"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -870,7 +870,7 @@ dependencies = [
 
 [[package]]
 name = "gammity-api"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "arc-swap",
  "argon2",
@@ -923,7 +923,7 @@ dependencies = [
 
 [[package]]
 name = "gammity-cas"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -950,7 +950,7 @@ dependencies = [
 
 [[package]]
 name = "gammity-config"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "arc-swap",
  "jiff",
@@ -967,7 +967,7 @@ dependencies = [
 
 [[package]]
 name = "gammity-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -985,7 +985,7 @@ dependencies = [
 
 [[package]]
 name = "gammity-csa"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "dvb-csa",
  "proptest",
@@ -994,7 +994,7 @@ dependencies = [
 
 [[package]]
 name = "gammity-dvb"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1014,7 +1014,7 @@ dependencies = [
 
 [[package]]
 name = "gammity-dvr"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1035,7 +1035,7 @@ dependencies = [
 
 [[package]]
 name = "gammity-e2e"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bytes",
  "flate2",
@@ -1054,7 +1054,7 @@ dependencies = [
 
 [[package]]
 name = "gammity-epg"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1076,7 +1076,7 @@ dependencies = [
 
 [[package]]
 name = "gammity-import"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "gammity-config",
  "schemars",
@@ -1086,7 +1086,7 @@ dependencies = [
 
 [[package]]
 name = "gammity-input"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1115,7 +1115,7 @@ dependencies = [
 
 [[package]]
 name = "gammity-ocr"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "gammity-ts",
  "ocrs",
@@ -1130,7 +1130,7 @@ dependencies = [
 
 [[package]]
 name = "gammity-output"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "aes",
  "arc-swap",
@@ -1172,7 +1172,7 @@ dependencies = [
 
 [[package]]
 name = "gammity-rtmp"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bytes",
  "proptest",
@@ -1181,7 +1181,7 @@ dependencies = [
 
 [[package]]
 name = "gammity-rtsp"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bytes",
  "getrandom 0.4.3",
@@ -1193,7 +1193,7 @@ dependencies = [
 
 [[package]]
 name = "gammity-segment"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "aes",
  "bytes",
@@ -1213,7 +1213,7 @@ dependencies = [
 
 [[package]]
 name = "gammity-srt"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -1228,7 +1228,7 @@ dependencies = [
 
 [[package]]
 name = "gammity-srt-sys"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cc",
  "cmake",
@@ -1238,7 +1238,7 @@ dependencies = [
 
 [[package]]
 name = "gammity-transcode"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -1262,14 +1262,14 @@ dependencies = [
 
 [[package]]
 name = "gammity-ts"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "gammity-update"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "axum",
  "blake2",
