@@ -8,7 +8,7 @@
 // ui/test-results/ux/<name>/, for a before/after comparison of a design change.
 
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -18,6 +18,8 @@ const PASSWORD = 'e2e-password-1';
 const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
 const SHOTS = process.env.GAMMITY_UX_SHOTS;
 const shotDir = SHOTS ? join(here, '..', 'test-results', 'ux', SHOTS) : '';
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const configInFile = (): any => JSON.parse(readFileSync(join(here, '.run', 'config.json'), 'utf8'));
 
 async function login(page: Page, user: string) {
   await page.goto('/');
@@ -35,6 +37,15 @@ async function admin(playwright: { request: { newContext: (o: { baseURL: string 
   return { api, csrf, rev };
 }
 
+/** Sets `ui.review_changes` through a full config write (serve.mjs turns it on for the other specs). */
+async function setReview(api: APIRequestContext, csrf: string, on: boolean) {
+  const got = (await (await api.get('/api/v1/config')).json()) as { data: { config: Record<string, unknown> }; revision: string };
+  const config = got.data.config as { ui?: Record<string, unknown> };
+  config.ui = { ...(config.ui ?? {}), review_changes: on };
+  const put = await api.put('/api/v1/config', { data: config, headers: { 'X-CSRF-Token': csrf, 'If-Match': got.revision } });
+  expect(put.ok(), await put.text()).toBe(true);
+}
+
 let ownAdapter = false;
 let adapterId = 'uxt';
 
@@ -42,7 +53,7 @@ test.beforeAll(async ({ playwright }) => {
   const { api, csrf, rev } = await admin(playwright);
   // The DVB spec may have added an adapter on device 0 already: use it, or add one.
   const cfg = ((await (await api.get('/api/v1/config')).json()) as { data: { config: { adapters?: { id: string; adapter: number }[] } } }).data.config;
-  const existing = cfg.adapters?.find((a) => a.adapter === 0);
+  const existing = cfg.adapters?.find((a) => Number(a.adapter ?? 0) === 0);
   if (existing) adapterId = existing.id;
   else {
     const adapter = { id: adapterId, name: 'Terrestrial', adapter: 0, tune: { system: 'dvbt2', frequency_mhz: 498, bandwidth_mhz: 8, plp_id: 0 } };
@@ -63,6 +74,8 @@ test.beforeAll(async ({ playwright }) => {
   };
   const reply = await api.post('/api/v1/streams', { data: stream, headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
   expect(reply.ok(), await reply.text()).toBe(true);
+  // The default of a new install: Save applies at once, with Undo.
+  await setReview(api, csrf, false);
   await api.dispose();
 });
 
@@ -70,6 +83,7 @@ test.afterAll(async ({ playwright }) => {
   const { api, csrf, rev } = await admin(playwright);
   await api.delete('/api/v1/streams/mtv', { headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
   if (ownAdapter) await api.delete(`/api/v1/adapters/${adapterId}`, { headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
+  await setReview(api, csrf, true);
   await api.dispose();
 });
 
@@ -128,6 +142,19 @@ test('screenshots of the pilot screens', async ({ browser }) => {
     await page.waitForTimeout(600);
     await shoot(page, `drawer-${w}`, { fullPage: false });
     await page.keyboard.press('Escape');
+
+    // The Add input wizard: the illustrated choices and the check step (cancelled).
+    await page.getByRole('button', { name: 'Add input' }).click();
+    const wiz = page.getByRole('dialog', { name: 'Add input' });
+    await expect(wiz.getByRole('radio', { name: /^DVB/ })).toBeVisible();
+    await page.waitForTimeout(500);
+    await shoot(page, `wizard-kind-${w}`, { fullPage: false });
+    await wiz.getByRole('radio', { name: /^File/ }).click();
+    await wiz.getByLabel('File path').fill('/var/lib/gammity/media/loop.ts');
+    await shoot(page, `wizard-where-${w}`, { fullPage: false });
+    await wiz.getByRole('button', { name: 'Next' }).click();
+    await shoot(page, `wizard-check-${w}`, { fullPage: false });
+    await wiz.getByRole('button', { name: 'Cancel' }).click();
 
     // The confirmation of a switch by hand (cancelled).
     const switchTo = page.getByRole('button', { name: 'Switch to input backup' });
@@ -230,4 +257,50 @@ test('Inputs: the failover section says what Follow global, Custom and Return af
   const bar = page.getByRole('region', { name: 'Unsaved changes' });
   await bar.getByRole('button', { name: 'Discard' }).click();
   await bar.getByRole('button', { name: 'Yes' }).click();
+});
+
+test('Inputs: Add input is a guided flow, Save applies at once with Undo, and every row has Remove', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/streams/mtv/inputs');
+  await expect(page.getByRole('button', { name: /^Edit input/ })).toHaveCount(3);
+
+  await page.getByRole('button', { name: 'Add input' }).click();
+  const wiz = page.getByRole('dialog', { name: 'Add input' });
+  // Step 1: the kinds as large choices; picking one goes on by itself.
+  for (const name of [/^DVB/, /^SRT/, /^UDP \/ multicast/, /^HTTP \/ HLS/, /^File/, /^Picture/]) await expect(wiz.getByRole('radio', { name })).toBeVisible();
+  await expect(wiz.getByRole('button', { name: 'Next' })).toBeDisabled();
+  await wiz.getByRole('radio', { name: /^File/ }).click();
+  // Step 2: only the fields of that kind, no tabs.
+  await expect(wiz.getByRole('tab')).toHaveCount(0);
+  await expect(wiz.getByRole('button', { name: 'Next' })).toBeDisabled();
+  await wiz.getByLabel('File path').fill('/srv/slate.ts');
+  await wiz.getByRole('button', { name: 'Next' }).click();
+  // Step 3: check, a generated name, the place in the list.
+  await expect(wiz.getByLabel('Name')).toHaveValue('file');
+  await expect(wiz).toContainText('Input 4, a backup');
+  await wiz.getByRole('button', { name: 'Add input' }).click();
+  await expect(page.getByRole('button', { name: /^Edit input/ })).toHaveCount(4);
+
+  // Save writes at once (review is off) and offers Undo and Details.
+  const bar = page.getByRole('region', { name: 'Unsaved changes' });
+  await bar.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Review the changes' })).toHaveCount(0);
+  const toast = page.getByRole('status').filter({ hasText: /Saved, / });
+  await expect(toast).toBeVisible();
+  await expect(toast.getByRole('button', { name: 'Undo' })).toBeVisible();
+  await toast.getByRole('button', { name: 'Details' }).click();
+  await expect(page.getByRole('dialog', { name: 'The saved change' })).toContainText('/srv/slate.ts');
+  await page.getByRole('dialog', { name: 'The saved change' }).getByRole('button', { name: 'Done' }).click();
+  await expect.poll(() => configInFile().streams.find((x: { id: string }) => x.id === 'mtv').inputs.length).toBe(4);
+
+  // Remove on the row, with a confirmation in place; then Save, and Undo puts it back.
+  await page.getByRole('button', { name: 'Remove input file' }).click();
+  await page.getByRole('group', { name: 'Remove input file?' }).getByRole('button', { name: 'Yes' }).click();
+  await expect(page.getByRole('button', { name: /^Edit input/ })).toHaveCount(3);
+  await bar.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => configInFile().streams.find((x: { id: string }) => x.id === 'mtv').inputs.length).toBe(3);
+  await page.getByRole('status').filter({ hasText: /Saved, / }).last().getByRole('button', { name: 'Undo' }).click();
+  await expect(page.getByText('Change undone.')).toBeVisible();
+  await expect.poll(() => configInFile().streams.find((x: { id: string }) => x.id === 'mtv').inputs.length).toBe(4);
+  await expect(page.getByRole('button', { name: /^Edit input/ })).toHaveCount(4);
 });

@@ -60,6 +60,15 @@
     test: 'M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4zM2 22l3-3M7.5 13.5L10 11M10.5 16.5L13 14M18 3l-3 3h6l-3 3',
     drawer: 'M4 4h16v16H4zM14 4v16',
     steps: 'M5 6h4M5 12h8M5 18h12M17 6h2M17 12h2',
+    // Kinds of input (the Inputs tab of a stream).
+    'src-http': 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c2.5 2.5 3.8 5.5 3.8 9s-1.3 6.5-3.8 9M12 3C9.5 5.5 8.2 8.5 8.2 12s1.3 6.5 3.8 9',
+    'src-udp': 'M12 4.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM12 7.5v4M12 11.5L5 16M12 11.5v4.5M12 11.5l7 4.5M5 16v3M12 16v3M19 16v3',
+    'src-srt': 'M3 14c2-3 4-3 6 0s4 3 6 0 4-3 6 0M10 7V5.5a2 2 0 0 1 4 0V7M9 7h6v4H9z',
+    'src-rtsp': 'M3 8h12v8H3zM15 11l6-3v8l-6-3M7 12h.01',
+    'src-file': 'M6 3h8l4 4v14H6zM14 3v4h4M10 11v6l5-3z',
+    'src-image': 'M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15.5 9.5h.01',
+    'src-gammity': 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1',
+    'src-capture': 'M4 7h11v10H4zM15 10.5l5-3v9l-5-3M9.5 21v-4M6.5 21h6',
   };
 
   // Names from the design plan that map onto a drawing above.

@@ -27,6 +27,16 @@
         {/if}
       </svg>
       <span class="text">{toast.text}</span>
+      {#each toast.actions ?? [] as act (act.label)}
+        <button
+          type="button"
+          class="act"
+          onclick={() => {
+            toasts.dismiss(toast.id);
+            act.run();
+          }}>{act.label}</button
+        >
+      {/each}
       <button type="button" aria-label="Close message" onclick={() => toasts.dismiss(toast.id)}>
         <Icon name="close" size={14} />
       </button>
@@ -87,5 +97,21 @@
   button:hover {
     color: var(--ink);
     background: var(--frame-bg);
+  }
+  .toast .act {
+    all: unset;
+    cursor: pointer;
+    flex: none;
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-size: var(--t-meta);
+    font-weight: 600;
+    color: var(--navy);
+  }
+  .toast .act:hover {
+    background: var(--navy-tint);
+  }
+  .toast .act:focus-visible {
+    outline: 2px solid var(--navy);
   }
 </style>

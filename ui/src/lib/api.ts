@@ -50,6 +50,8 @@ export function setUnauthorizedHandler(handler: () => void) {
 export interface Reply<T> {
   data: T;
   revision: string;
+  /** Config writes: the change plan of what was applied. */
+  plan?: unknown;
 }
 
 /** Paths that always go to this server, whichever server the dashboard shows. */
@@ -100,8 +102,9 @@ async function request<T>(
     error?: ApiError;
     revision?: string;
     controller?: ControllerRef;
+    plan?: unknown;
   } | null;
-  if (envelope?.ok === true) return { data: envelope.data as T, revision: envelope.revision ?? '' };
+  if (envelope?.ok === true) return { data: envelope.data as T, revision: envelope.revision ?? '', plan: envelope.plan };
   // A refused remote token does not end the session on this server.
   if (response.status === 401 && !path.startsWith('/auth/') && sameOrigin) onUnauthorized?.();
   if (envelope?.error)

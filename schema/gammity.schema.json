@@ -14382,6 +14382,11 @@
       "additionalProperties": false,
       "description": "Settings of the embedded dashboard.",
       "properties": {
+        "review_changes": {
+          "default": false,
+          "description": "Show every change with its full diff in a review dialog before it is saved. Off: Save\napplies at once and a message offers Undo and the details; deleting something or a\nchange that restarts several channels still asks first.",
+          "type": "boolean"
+        },
         "servers": {
           "description": "Other gammity instances the dashboard can switch to (server switcher in the top bar)\nand that the \"All servers\" page summarises. Each remote server must list the origin of\nthis dashboard in its `http.cors_origins`.",
           "items": {

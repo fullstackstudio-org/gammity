@@ -130,7 +130,7 @@
 
 <style>
   .head {
-    padding: var(--s-4) var(--s-5) 0;
+    padding: var(--s-5) var(--page-pad-x) 0;
     background: var(--paper);
   }
   .row1 {
@@ -203,7 +203,7 @@
     display: flex;
     align-items: flex-end;
     gap: var(--s-4);
-    margin-top: var(--s-3);
+    margin-top: var(--s-4);
     box-shadow: inset 0 -1px 0 var(--line);
   }
   .add {
@@ -293,7 +293,7 @@
 
   @media (max-width: 760px) {
     .head {
-      padding: var(--s-3) var(--s-4) 0;
+      padding: var(--s-3) var(--page-pad-x) 0;
     }
     .menu {
       display: grid;

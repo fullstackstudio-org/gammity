@@ -14,6 +14,12 @@ pub struct UiConfig {
     /// this dashboard in its `http.cors_origins`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub servers: Vec<UiServer>,
+    /// Show every change with its full diff in a review dialog before it is saved. Off: Save
+    /// applies at once and a message offers Undo and the details; deleting something or a
+    /// change that restarts several channels still asks first.
+    #[serde(default, skip_serializing_if = "super::defaults::is_false")]
+    #[schemars(extend("default" = false))]
+    pub review_changes: bool,
 }
 
 /// One remote gammity instance.

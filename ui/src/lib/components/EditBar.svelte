@@ -1,13 +1,17 @@
 <script lang="ts">
   // The sticky footer of an entity page: how many changes are unsaved, Discard, and Save (Create
-  // when the entity is new; Save stays grey until something changed). Save opens the review
-  // dialog with the diff and the impact plan, so nothing is written unseen. A `remove` snippet
+  // when the entity is new; Save stays grey until something changed). With review on
+  // (`ui.review_changes`) Save opens the review dialog with the diff and the impact plan; off (the
+  // default) it saves at once and a message offers Undo and Details, and only a rename or a change
+  // that restarts other channels asks first, in a short plain confirmation. A `remove` snippet
   // puts a destructive button (Delete) on the left. Messages are kept above the footer.
   import { onMount, type Snippet } from 'svelte';
   import type { EditSession } from '../editsession.svelte';
   import { reviewKind, reviewNote } from '../transcode/inline';
   import ConfirmButton from './ConfirmButton.svelte';
   import ReviewDialog from './ReviewDialog.svelte';
+  import DiffView from './DiffView.svelte';
+  import Modal from './Modal.svelte';
 
   let { s, createLabel = 'Create', remove }: { s: EditSession; createLabel?: string; remove?: Snippet } = $props();
 
@@ -98,6 +102,31 @@
   {/if}
 {/snippet}
 
+<Modal title={s.confirming?.title ?? 'Save?'} open={s.confirming !== null} onclose={() => (s.confirming = null)}>
+  <p class="plain">{s.confirming?.text}</p>
+  {#snippet footer()}
+    <button type="button" class="btn ghost" onclick={() => (s.confirming = null)}>Cancel</button>
+    <button
+      type="button"
+      class="btn ghost"
+      onclick={() => {
+        s.confirming = null;
+        s.reviewing = true;
+      }}>Details</button
+    >
+    <span class="sp"></span>
+    <button type="button" class="btn primary" disabled={s.saving} onclick={() => s.save()}>{s.confirming?.label ?? 'Save'}</button>
+  {/snippet}
+</Modal>
+
+<Modal title="The saved change" bind:open={s.showLast} wide>
+  {#if s.lastChange}<DiffView before={s.lastChange.before} after={s.lastChange.after} />{/if}
+  {#snippet footer()}
+    <span class="sp"></span>
+    <button type="button" class="btn primary" onclick={() => (s.showLast = false)}>Done</button>
+  {/snippet}
+</Modal>
+
 <ReviewDialog
   bind:open={s.reviewing}
   title={creating ? `${createLabel} ${s.kind.noun}` : 'Review the changes'}
@@ -113,6 +142,9 @@
 />
 
 <style>
+  .plain {
+    margin: 0;
+  }
   .bar {
     position: sticky;
     bottom: 0;
@@ -121,8 +153,8 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 8px 10px;
-    margin: auto calc(var(--s-5) * -1) -32px;
-    padding: 10px var(--s-5);
+    margin: auto calc(var(--page-pad-x) * -1) -32px;
+    padding: 12px var(--page-pad-x);
     border-top: 1px solid var(--line);
     background: var(--surface);
     font-size: 13.5px;

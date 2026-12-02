@@ -237,7 +237,7 @@
     {/if}
 
     {#if !keysOnly}
-      <AdvancedSection storageKey="item-{list}-{type}" {changed} filterable={advancedKeys.length > 12}>
+      <AdvancedSection storageKey="item-{list}-{type}" {changed} filterable={advancedKeys.length >= 25}>
         {#snippet children(q)}
           {#if descrambleAdvanced && matches('descramble', q)}
             <div data-setting="descramble">

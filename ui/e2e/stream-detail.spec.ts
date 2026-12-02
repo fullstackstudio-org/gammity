@@ -378,14 +378,15 @@ test('changes on two tabs are saved together in one request', async ({ page }) =
 test('inputs and outputs are added and removed in their tabs, and every write goes through the review dialog', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams/e2e-new/inputs');
-  // Add input: the same source picker as the wizard, on the Network tab.
+  // Add input: a guided flow (kind, where it comes from, check), the same source picker as the wizard.
   await page.getByRole('button', { name: 'Add input' }).click();
   const add = page.getByRole('dialog', { name: 'Add input' });
-  await add.getByRole('tab', { name: 'Network' }).click();
+  await add.getByRole('radio', { name: /^UDP \/ multicast/ }).click();
   await add.getByLabel('Address').fill('127.0.0.1');
   await add.getByLabel('Port').fill('15001');
+  await add.getByRole('button', { name: 'Next' }).click();
+  await expect(add.getByLabel('Name')).toHaveValue('udp-2');
   await add.getByRole('button', { name: 'Add input' }).click();
-  await drawer(page).getByRole('button', { name: 'Done' }).click();
   await expect(page.getByRole('button', { name: /^Edit input/ })).toHaveCount(2);
   await expect(unsavedBar(page)).toContainText('1 unsaved change');
   // Nothing is written yet.

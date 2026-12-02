@@ -1320,6 +1320,7 @@
   :global(.fsec) .cap {
     flex-wrap: wrap;
     column-gap: var(--s-3);
+    max-width: 26rem;
   }
   :global(.fsec) .cap > label {
     flex: 0 1 auto;

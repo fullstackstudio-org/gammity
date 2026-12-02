@@ -693,8 +693,8 @@
     display: flex;
     align-items: center;
     gap: var(--s-2);
-    margin: var(--s-2) calc(var(--s-5) * -1) 0;
-    padding: var(--s-3) var(--s-5);
+    margin: var(--s-2) calc(var(--page-pad-x) * -1) 0;
+    padding: var(--s-3) var(--page-pad-x);
     border-top: 1px solid var(--line);
     background: var(--paper);
   }

@@ -12,6 +12,7 @@
     small = false,
     title,
     icon,
+    ariaLabel,
     onconfirm,
   }: {
     label: string;
@@ -22,6 +23,8 @@
     small?: boolean;
     title?: string;
     icon?: Snippet;
+    /** Accessible name when the visible label alone is not enough ("Remove input backup"). */
+    ariaLabel?: string;
     onconfirm: () => void;
   } = $props();
 
@@ -58,6 +61,7 @@
     class:danger
     class:small
     {title}
+    aria-label={ariaLabel}
     disabled={disabled || busy}
     onclick={ask}
   >

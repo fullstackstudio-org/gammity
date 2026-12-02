@@ -4588,6 +4588,10 @@ export type Tune = {
 
 /** Settings of the embedded dashboard. */
 export interface UiConfig {
+  /** Show every change with its full diff in a review dialog before it is saved. Off: Save
+   * applies at once and a message offers Undo and the details; deleting something or a
+   * change that restarts several channels still asks first. */
+  review_changes?: boolean;
   /** Other gammity instances the dashboard can switch to (server switcher in the top bar)
    * and that the "All servers" page summarises. Each remote server must list the origin of
    * this dashboard in its `http.cors_origins`. */

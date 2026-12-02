@@ -27,7 +27,8 @@
   import LinkInputPanel from '../../lib/components/LinkInputPanel.svelte';
   import Modal from '../../lib/components/Modal.svelte';
   import RtmpPanel from '../../lib/components/RtmpPanel.svelte';
-  import SourcePicker from '../../lib/components/SourcePicker.svelte';
+  import AddInputWizard from '../../lib/components/AddInputWizard.svelte';
+  import { art } from '../../lib/illustrations/art';
   import StatusMark from '../../lib/components/StatusMark.svelte';
   import Switch from '../../lib/components/Switch.svelte';
   import T2miPanel from '../../lib/components/T2miPanel.svelte';
@@ -77,17 +78,11 @@
   // ---- add -----------------------------------------------------------------------------------
 
   let adding = $state(false);
-  let picked = $state<InputConfig | null>(null);
-  let pickerTab = $state<'dvb' | 'network' | 'file' | 'gammity'>('dvb');
   function startAdd() {
-    picked = null;
     adding = true;
   }
-  function confirmAdd() {
-    if (!picked) return;
-    s.draft.inputs = [...items, picked as Obj];
-    adding = false;
-    openDrawer(s.draft.inputs.length - 1);
+  function addInput(input: InputConfig, first: boolean) {
+    s.draft.inputs = first ? [input as Obj, ...items] : [...items, input as Obj];
   }
 
   // ---- RTMP listeners --------------------------------------------------------------------------
@@ -186,6 +181,13 @@
   {:else if li && li.enabled && auth.canOperate}
     <button type="button" class="btn small" disabled={st.switching !== null} onclick={() => askSwitch(item, i)} aria-label="Switch to input {String(item.id)}">Switch to</button>
   {/if}
+  {#if s.editable}
+    <span class="rm">
+      <ConfirmButton label="Remove" ariaLabel="Remove input {String(item.id)}" confirmText="Remove input {String(item.id)}?" small onconfirm={() => removeAt(i)}>
+        {#snippet icon()}<Icon name="trash" size={14} />{/snippet}
+      </ConfirmButton>
+    </span>
+  {/if}
 {/snippet}
 
 <SettingsBoundary {s}>
@@ -224,7 +226,7 @@
     {/if}
 
     {#if items.length === 0}
-      <EmptyState title="This stream has no inputs." text="Pick where the signal comes from.">
+      <EmptyState title="This stream has no inputs yet." text="Add one to say where the signal comes from." image={art.empty}>
         {#if s.editable}<button type="button" class="btn primary" onclick={startAdd}>Add input</button>{/if}
       </EmptyState>
     {:else}
@@ -296,7 +298,7 @@
             {/if}
           </div>
           {#if backupProps.return_after_s}
-            <div data-setting="backup.return_after_s">
+            <div class="fs-wide" data-setting="backup.return_after_s">
               <Field node={backupProps.return_after_s} bind:value={s.draft.backup.return_after_s} path="backup.return_after_s" inherit={inheritOf('return_after_s')} />
             </div>
           {/if}
@@ -359,14 +361,7 @@
     {/snippet}
   </Modal>
 
-  <Modal title="Add input" bind:open={adding} wide>
-    <SourcePicker bind:value={picked} bind:tab={pickerTab} takenIds={items.map((i) => String(i.id))} />
-    {#snippet footer()}
-      <button type="button" class="btn ghost" onclick={() => (adding = false)}>Cancel</button>
-      <span class="sp"></span>
-      <button type="button" class="btn primary" disabled={!picked} onclick={confirmAdd}>Add input</button>
-    {/snippet}
-  </Modal>
+  <AddInputWizard bind:open={adding} takenIds={items.map((i) => String(i.id))} count={items.length} onadd={addInput} />
 </SettingsBoundary>
 
 <style>
@@ -405,7 +400,7 @@
     gap: var(--s-3);
     padding: 0 var(--s-2);
     border-bottom: 1px solid var(--line);
-    min-height: 52px;
+    min-height: 56px;
     color: var(--ink-3);
   }
   .row:hover {
@@ -457,7 +452,7 @@
     grid-template-columns: auto minmax(0, 1fr) minmax(0, 14rem) 6.5rem auto;
     align-items: center;
     gap: var(--s-3);
-    min-height: 52px;
+    min-height: 56px;
     cursor: pointer;
     color: var(--ink);
   }
@@ -548,6 +543,15 @@
   }
   .ask {
     margin: 0;
+  }
+  .rm :global(.btn:not(.danger)) {
+    color: var(--ink-3);
+    border-color: transparent;
+    background: transparent;
+  }
+  .rm :global(.btn:not(.danger):hover) {
+    color: var(--alarm);
+    border-color: var(--line);
   }
   .left {
     margin-right: auto;
