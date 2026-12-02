@@ -444,7 +444,7 @@
             {#each records as r (r.id)}
               <tr>
                 <td class="num" title={r.ended_at}>{dateTime(ended(r))}</td>
-                <td>{r.stream_name || r.stream}<div class="mono muted">{r.stream}</div></td>
+                <td>{r.stream_name || r.stream}<div class="mono muted">{r.stream}{r.rendition ? ` · ${r.rendition}` : ''}</div></td>
                 <td><span class="tag kind">{protocolName(r.protocol)}</span></td>
                 <td>{r.user ?? '-'}</td>
                 <td class="mono">{r.ip ?? '-'}</td>

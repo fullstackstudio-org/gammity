@@ -479,6 +479,10 @@ last messages; `POST /api/v1/transcoders/{id}/restart` restarts the worker now. 
 `gammity_transcoder_state{transcoder,state}`, `gammity_transcoder_restarts_total`, `gammity_transcoder_failures_total`,
 `gammity_transcoder_speed`, `gammity_transcoder_fps`, `gammity_transcoder_input_dropped_chunks_total`,
 `gammity_transcoder_timeline_jumps_total`, `gammity_transcoder_rendition_bytes_total{transcoder,rendition}` and `gammity_transcoder_rendition_subscribers`.
+The transcoder of a stream that is transcoded itself is `<stream>~transcode`, and its series have one more label,
+`stream`, with the stream (see [statistics.md](statistics.md#metrics-of-a-stream-that-is-transcoded-itself)); its alerts
+(`transcoder_down`, `transcoder_up`, `transcoder_slow`, `gpu_degraded`) are the stream's, with `part` `transcode`
+(see [alerts.md](alerts.md#streams-that-are-transcoded-themselves)).
 
 Tests: `crates/gammity-transcode/tests/manager.rs` drives the state machine with a fake worker (echo, hang, exit,
 slow reader, device error, never connecting, ignoring SIGTERM): demand start, linger stop, crash and backoff, `kill`,

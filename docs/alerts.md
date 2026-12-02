@@ -47,8 +47,8 @@ answer is waited out as the receiver asks (`Retry-After`, Telegram's `retry_afte
 | `session_start`, `session_end` | a client session started or ended (opt-in) | `session` (webhook only) |
 | `rtmp_publish_start`, `rtmp_publish_end` | a publisher connected to or left an RTMP listener input (opt-in) | `input`, `reason` |
 | `dvr_disk_full`, `dvr_recording` | the DVR archive of a stream stopped recording because the disk is full, and records again (opt-in; see [dvr.md](dvr.md)) | `reason` |
-| `transcoder_down`, `transcoder_up`, `transcoder_slow` | a transcoder lost its ffmpeg worker, delivers (again), or ran below 0.95x real time for 30 s; the stream is the transcoder's source (see [transcoding.md](transcoding.md)) | `input` (the transcoder), `reason` |
-| `gpu_degraded` | a transcoder's worker died with a device error and the GPU is avoided for 5 minutes; the stream is the transcoder's source (see [transcoding.md](transcoding.md#gpu-manager-task-136)) | `input` (the transcoder), `reason` (device and error) |
+| `transcoder_down`, `transcoder_up`, `transcoder_slow` | a transcoder lost its ffmpeg worker, delivers (again), or ran below 0.95x real time for 30 s; the stream is the transcoder's source, or the stream itself for a stream that is transcoded itself, with `part` `transcode` (see [transcoding.md](transcoding.md)) | `input` (the transcoder; absent for a stream that is transcoded itself), `part`, `reason` |
+| `gpu_degraded` | a transcoder's worker died with a device error and the GPU is avoided for 5 minutes; the stream is the transcoder's source, or the stream itself for a stream that is transcoded itself, with `part` `transcode` (see [transcoding.md](transcoding.md#gpu-manager-task-136)) | `input` (the transcoder; absent for a stream that is transcoded itself), `part`, `reason` (device and error) |
 | `link_peer_refused` | a request of a gammity link peer was refused (unknown peer, bad signature, address not allowed, stale, replay); at most one per peer and minute; the stream is empty (opt-in; see [link.md](link.md)) | `input` (the configured peer id, or `unknown`), `reason` (why and from which address) |
 | `input_stalled`, `mirror_down`, `buffer_underrun` | a stable input delivered nothing for longer than its `hold_s`; a mirror of an HLS or HTTP input failed twice in a row and is skipped for a while; the delay buffer of a stable input ran dry (see [inputs.md](inputs.md#unstable-internet-sources)) | `input`, `reason` |
 | `cluster_controller_changed` | the cluster controller changed: another node won the election, or there has been no controller for a whole lease (a handover is reported once, with the new controller); the stream is empty (see [cluster.md](cluster.md)) | `input` (the new controller, absent when there is none), `from` (the previous one), `reason` |
@@ -65,6 +65,23 @@ answer is waited out as the receiver asks (`Retry-After`, Telegram's `retry_afte
 The opt-in events occur once per viewer, publisher or archive, so they are only sent when they are listed in `events`.
 An exporter without an `events` list never sends them.
 
+### Streams that are transcoded themselves
+
+A stream with a `transcode` section is one stream, also in its alerts: `stream` is the stream (`tv`), never an
+internal part (`tv~source`, `tv~sd`, `tv~transcode`). The extra field `part` says which part of it the event is about:
+
+| `part` | The event is about |
+|---|---|
+| `source` | the stream before the transcoder: its inputs and failover (`input_switch`, `input_down`, `all_failed`, ...), an archive that records the source |
+| a rendition id (`hd`, `sd`) | that rendition: quality events and the archive of the first rendition, a viewer of another rendition (`session_start`, `session_end`) |
+| `transcode` | the transcoder: `transcoder_down`, `transcoder_up`, `transcoder_slow`, `gpu_degraded` |
+
+There is one `stream_offair` and one `stream_onair` per stream, never one per part; `part` of a `stream_offair` says
+what keeps the stream off air (`source`: no input; `transcode`: the transcoder is not running) and its `reason` says
+why, in words. The generated input that feeds a rendition from the transcoder is nobody's to configure, so its
+switches and failures raise no event: the transcoder's own events and the state of the stream say what happened.
+Events of other streams, and of a transcoder of `transcoders[]`, have no `part` and are exactly what they were.
+
 ## Templates
 
 A template is text with `{{field}}` placeholders and nothing else: no conditions, no loops, no escaping syntax.
@@ -76,6 +93,7 @@ An unknown field name, or a `{{` that is never closed, is a configuration error.
 | `event` | the event, for example `input_switch` (`test` for a test message) |
 | `stream` | the stream id |
 | `stream_name` | the name of the stream (empty when it has none) |
+| `part` | for a stream that is transcoded itself: the part the event is about (`source`, a rendition id or `transcode`); empty for every other event |
 | `input` | the input concerned |
 | `from` | the previous input of a switch |
 | `reason` | why, for people |
@@ -128,6 +146,9 @@ By default `{"text": "..."}` is posted with a one-line description:
 ```
 [edge1] Evening News (news): input_switch, input backup (from main) - no data for 5 s
 ```
+
+For a stream that is transcoded itself the part follows the event: `[edge1] Evening News (news): transcoder_down,
+transcoder - ffmpeg exited`, `news: input_down, source part, input main - no data`, `news: freeze_start, rendition sd`.
 
 `template` replaces the whole body, so it can use Slack's other fields:
 

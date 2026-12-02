@@ -404,6 +404,34 @@ fn on_demand_play_and_nodes_go_on_every_part() {
     assert!(issues.is_empty(), "{issues:#?}");
 }
 
+#[test]
+fn the_xmltv_id_of_a_stream_belongs_to_the_stream_not_to_its_renditions() {
+    // The guide goes on every rendition (the EIT they generate), but the channel of an XMLTV
+    // export is the stream: the other renditions must not claim its id.
+    let mut v = config(json!([
+        { "id": "npo1", "inputs": [udp(5000)],
+          "epg": { "source": "guide", "channel": "ch1", "xmltv_id": "npo1.example.net" },
+          "transcode": { "renditions": ladder() },
+          "outputs": [{ "type": "hls", "id": "hls" }] }
+    ]));
+    v["epg"] = json!({ "sources": [{ "id": "guide", "type": "xmltv", "path": "/guide.xml" }] });
+    let e = errors(&v);
+    assert!(e.is_empty(), "{e:#?}");
+    let (c, map) = lowered(&v);
+    let xmltv = |id: &str| {
+        let epg = stream(&c, id).epg.as_ref().expect("the guide");
+        (epg.channel.clone(), epg.xmltv_id.clone())
+    };
+    assert_eq!(
+        xmltv("npo1"),
+        ("ch1".to_owned(), Some("npo1.example.net".to_owned()))
+    );
+    for part in ["npo1~sd", "npo1~ld"] {
+        assert_eq!(xmltv(part), ("ch1".to_owned(), None), "{part}");
+    }
+    assert!(map.is_hidden("npo1~sd"));
+}
+
 fn cluster_config(transcode_placement: Option<Value>) -> Value {
     let mut transcode = json!({ "renditions": ladder() });
     if let Some(p) = transcode_placement {

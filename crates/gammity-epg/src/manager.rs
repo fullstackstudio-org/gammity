@@ -11,7 +11,7 @@
 //! input, when the manager was given the engine's [`EitInputs`]; without them (tests) their
 //! status says that EIT extraction is not available.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -152,8 +152,15 @@ impl EpgManager {
     /// inside the runtime. Sources that are unchanged are left alone; exports follow their
     /// new settings without restarting.
     pub fn apply(&self, config: &Config) {
+        self.apply_excluding(config, &HashSet::new());
+    }
+
+    /// Like [`EpgManager::apply`], with the streams in `hidden` left out of the channel lists
+    /// of the XMLTV exports: the internal parts of streams that are transcoded inline (AD-75)
+    /// share the guide of their stream and are no channels of their own.
+    pub fn apply_excluding(&self, config: &Config, hidden: &HashSet<String>) {
         self.apply_sources(config);
-        self.inner.exports.apply(config);
+        self.inner.exports.apply_excluding(config, hidden);
     }
 
     fn apply_sources(&self, config: &Config) {

@@ -36,6 +36,8 @@ use crate::sys;
 
 mod inline;
 mod mux;
+
+pub(crate) use inline::attribute_sessions;
 use mux::MuxHubState;
 
 /// Interval between two collections.
@@ -605,6 +607,13 @@ impl StatsHub {
             out_bytes_delta += delta;
             live_sessions.insert(id, s.bytes_sent);
             live_infos.insert(id, convert::session_info(s, delta.saturating_mul(8)));
+        }
+        // A session on a part of a stream that is transcoded inline is listed under the
+        // stream, with the part (AD-75).
+        {
+            let mut infos: Vec<SessionInfo> = live_infos.values().cloned().collect();
+            inline::attribute_sessions(&mut infos, &facade);
+            live_infos = infos.into_iter().map(|i| (i.id, i)).collect();
         }
         state.prev_session_bytes = live_sessions;
         let session_update = diff_sessions(&state.sessions, &live_infos);

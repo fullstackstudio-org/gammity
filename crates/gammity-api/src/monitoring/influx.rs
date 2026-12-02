@@ -367,6 +367,7 @@ mod tests {
         let r = SessionRecord {
             id: "1795865000000-7".into(),
             stream: "news".into(),
+            rendition: None,
             stream_name: None,
             output: "ts".into(),
             protocol: "hls".into(),

@@ -38,6 +38,7 @@ cleanly are written with `end_reason` `shutdown`; sessions open at a crash are l
 |---|---|
 | `id` | Start time in milliseconds and the session number, unique across restarts. |
 | `stream`, `stream_name` | Stream id and its name. |
+| `rendition` | Only for a stream that is [transcoded itself](transcoding.md): the rendition (or `source`) the client watched when it is not the stream's first rendition. The record is the stream's either way, so the sessions of a stream, its summary and its CSV rows stay together. |
 | `output`, `protocol` | Output id; `http_ts`, `hls`, `dash`, `icecast`, `srt` or `rtmp`. |
 | `user` | The user or token name the access policy admitted the client as (absent when unknown). |
 | `ip`, `user_agent` | Client address (see `record_ip`) and `User-Agent`. |
@@ -80,7 +81,8 @@ Only the day files in the range are read, and the CSV is streamed, so months of 
 ### CSV
 
 Columns: `id, stream, stream_name, output, protocol, user, ip, user_agent, started_at,
-ended_at, duration_s, bytes, end_reason`. Lines end with CRLF and fields
+ended_at, duration_s, bytes, end_reason, rendition` (`rendition` is empty for a session on the stream itself; it
+was added after `end_reason`, so a reader that takes the columns by position keeps working). Lines end with CRLF and fields
 are quoted as RFC 4180 says. A text value that starts with `=`, `+`, `-` or `@` (or a tab or CR) gets a
 leading `'`, so a spreadsheet does not read it as a formula.
 
@@ -92,4 +94,17 @@ leading `'`, so a spreadsheet does not read it as a formula.
   `end_reason`; fields `duration_s`, `bytes`, `session_id`), written with the next regular write and
   kept for a retry while InfluxDB is down.
 - Prometheus: `gammity_sessions_ended_total{stream,protocol}`, `gammity_watch_seconds_total{stream}` and
-  `gammity_session_records_dropped_total`.
+  `gammity_session_records_dropped_total`. A session on a rendition of a stream that is transcoded itself counts under
+  the stream.
+
+## Metrics of a stream that is transcoded itself
+
+A stream with a `transcode` section runs as parts (its source part, its renditions and a transcoder) that the metrics
+report under their real ids, so what each part does can be told apart: `gammity_stream_*{stream="tv~source"}`,
+`{stream="tv~sd"}`, `gammity_transcoder_*{transcoder="tv~transcode"}`, `rendition="sd"`. The first rendition is the
+stream itself (`{stream="tv"}`). `gammity_streams` counts what the operator sees (the parts are not streams).
+
+The `gammity_transcoder_*` series of such a transcoder have one extra label, `stream`, with the stream it belongs to
+(`gammity_transcoder_state{transcoder="tv~transcode",state="running",stream="tv"}`), so a dashboard can group by stream
+without knowing the naming of the parts. A transcoder of `transcoders[]` has no `stream` label and its series are
+unchanged. The label adds no series: a transcoder belongs to exactly one stream. Nothing else gets a new label.

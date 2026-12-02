@@ -9,7 +9,7 @@
 use std::collections::VecDeque;
 use std::fmt::{self, Write as _};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tokio::sync::broadcast;
@@ -27,12 +27,25 @@ const BROADCAST_CAPACITY: usize = 1024;
 /// Longest message kept per line, in bytes.
 const MAX_MESSAGE: usize = 4096;
 
+/// Maps the internal id of a part of a stream that is transcoded inline to its parent
+/// stream (AD-75); `None` for every other id.
+type ParentOf = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+struct Resolver(ParentOf);
+
+impl fmt::Debug for Resolver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Resolver")
+    }
+}
+
 #[derive(Debug)]
 struct Inner {
     ring: Mutex<VecDeque<Arc<LogLine>>>,
     capacity: AtomicUsize,
     next_id: AtomicU64,
     tx: broadcast::Sender<Arc<LogLine>>,
+    resolver: OnceLock<Resolver>,
 }
 
 /// The log ring buffer. Cheap to clone; clones share the buffer.
@@ -53,6 +66,7 @@ impl LogBuffer {
                 capacity: AtomicUsize::new(capacity),
                 next_id: AtomicU64::new(1),
                 tx,
+                resolver: OnceLock::new(),
             }),
         }
     }
@@ -74,6 +88,23 @@ impl LogBuffer {
         }
     }
 
+    /// Teaches the buffer which stream a part of a stream that is transcoded inline belongs
+    /// to (AD-75): a line logged with `stream=tv~sd` (or by the transcoder `tv~transcode`) is
+    /// then a line of stream `tv`, and keeps the internal id in `part`. Set once; the engine
+    /// and the stdout log keep the internal id, which is the truth.
+    pub fn set_parent_of(
+        &self,
+        parent_of: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) {
+        let _ = self.inner.resolver.set(Resolver(Arc::new(parent_of)));
+    }
+
+    /// The parent of internal id `id`, when the id is a part of an inline stream.
+    fn parent_of(&self, id: &str) -> Option<String> {
+        let resolver = self.inner.resolver.get()?;
+        (resolver.0)(id).filter(|parent| parent != id)
+    }
+
     /// The `tracing` layer that feeds this buffer.
     #[must_use]
     pub fn layer(&self) -> LogLayer {
@@ -90,6 +121,13 @@ impl LogBuffer {
         stream: Option<String>,
         message: String,
     ) -> Arc<LogLine> {
+        let (stream, part) = match stream {
+            Some(id) => match self.parent_of(&id) {
+                Some(parent) => (Some(parent), Some(id)),
+                None => (Some(id), None),
+            },
+            None => (None, None),
+        };
         let line = {
             // The id is assigned under the ring lock so that ring order equals id order; a
             // WebSocket backlog relies on that to avoid duplicates.
@@ -100,6 +138,7 @@ impl LogBuffer {
                 level,
                 target: target.to_owned(),
                 stream,
+                part,
                 message,
             });
             let capacity = self.inner.capacity.load(Ordering::Relaxed);
@@ -165,7 +204,11 @@ impl LogFilter {
             return false;
         }
         match &self.stream {
-            Some(stream) => line.stream.as_deref() == Some(stream.as_str()),
+            // The stream the operator knows, or the internal id of one of its parts.
+            Some(stream) => {
+                line.stream.as_deref() == Some(stream.as_str())
+                    || line.part.as_deref() == Some(stream.as_str())
+            }
             None => true,
         }
     }
@@ -196,12 +239,15 @@ impl<S: Subscriber> Layer<S> for LogLayer {
             message.push_str(&visitor.fields);
         }
         truncate(&mut message, MAX_MESSAGE);
-        self.buffer.push(
-            level_of(*meta.level()),
-            meta.target(),
-            visitor.stream,
-            message,
-        );
+        // The worker of an inline transcoder logs with `transcoder=<id>`: its lines belong to
+        // the stream it transcodes.
+        let stream = visitor.stream.or_else(|| {
+            visitor
+                .transcoder
+                .filter(|id| self.buffer.parent_of(id).is_some())
+        });
+        self.buffer
+            .push(level_of(*meta.level()), meta.target(), stream, message);
     }
 }
 
@@ -232,6 +278,7 @@ struct Collect {
     message: String,
     fields: String,
     stream: Option<String>,
+    transcoder: Option<String>,
 }
 
 impl Collect {
@@ -249,6 +296,10 @@ impl Visit for Collect {
         match field.name() {
             "message" => value.clone_into(&mut self.message),
             "stream" => self.stream = Some(value.to_owned()),
+            "transcoder" => {
+                self.transcoder = Some(value.to_owned());
+                self.field("transcoder", &value);
+            }
             name => self.field(name, &value),
         }
     }
@@ -260,6 +311,12 @@ impl Visit for Collect {
                 let _ = write!(self.message, "{value:?}");
             }
             "stream" => self.stream = Some(format!("{value:?}")),
+            "transcoder" => {
+                // `%id` reaches the visitor as debug text of a `Display` wrapper.
+                let text = format!("{value:?}");
+                self.transcoder = Some(text.clone());
+                self.field("transcoder", &text);
+            }
             name => {
                 let text = format!("{value:?}");
                 self.field(name, &text);
@@ -325,6 +382,52 @@ mod tests {
             };
             assert_eq!(buffer.tail(&only_a, 10).len(), 2);
             assert_eq!(buffer.tail(&only_a, 1)[0].message, "i");
+        });
+    }
+
+    #[test]
+    fn lines_of_the_parts_of_an_inline_stream_are_lines_of_the_stream() {
+        with_buffer(20, |buffer| {
+            buffer.set_parent_of(|id| id.strip_prefix("tv~").map(|_| "tv".to_owned()));
+            let sd = "tv~sd".to_owned();
+            tracing::info!(stream = "tv~source", "input up");
+            tracing::info!(stream = %sd, "rendition up");
+            tracing::info!(transcoder = "tv~transcode", "transcoder running");
+            tracing::info!(transcoder = "ladder", "standalone transcoder");
+            tracing::info!(stream = "tv", "the stream itself");
+            tracing::info!(stream = "plain", "another stream");
+            let lines = buffer.tail(&LogFilter::default(), 20);
+            let seen: Vec<(Option<&str>, Option<&str>)> = lines
+                .iter()
+                .map(|l| (l.stream.as_deref(), l.part.as_deref()))
+                .collect();
+            assert_eq!(
+                seen,
+                [
+                    (Some("tv"), Some("tv~source")),
+                    (Some("tv"), Some("tv~sd")),
+                    (Some("tv"), Some("tv~transcode")),
+                    // A standalone transcoder is not a part of a stream.
+                    (None, None),
+                    (Some("tv"), None),
+                    (Some("plain"), None),
+                ]
+            );
+            // The internal id stays in the text of a worker line: it is the truth.
+            assert_eq!(
+                lines[2].message,
+                "transcoder running transcoder=tv~transcode"
+            );
+
+            // The stream filter finds every line of the stream, and the internal id finds
+            // the lines of its part.
+            let of = |stream: &str| LogFilter {
+                stream: Some(stream.to_owned()),
+                ..LogFilter::default()
+            };
+            assert_eq!(buffer.tail(&of("tv"), 20).len(), 4);
+            assert_eq!(buffer.tail(&of("tv~sd"), 20).len(), 1);
+            assert_eq!(buffer.tail(&of("plain"), 20).len(), 1);
         });
     }
 

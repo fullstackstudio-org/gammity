@@ -49,8 +49,20 @@ All notable changes to gammity are documented in this file. The format is based 
   catalogue; writing to one answers `409 managed_by_stream`. `GET /transcoders` lists both kinds (`kind`), and
   `GET /transcoding/capabilities` says whether separate rendition streams are offered (`separate_streams`).
 
+- Everything around a stream that is transcoded itself speaks of the stream. Alert events (webhook, Slack, Telegram,
+  e-mail) and WebSocket `stream.event` carry the stream plus a new `part` (`source`, a rendition id or `transcode`);
+  `transcoder_down` and its kin name the stream instead of the transcoder's source and drop the internal id, there is
+  one `stream_offair` per stream with the part that keeps it off air, and templates get a `{{part}}` field. Sessions
+  on another rendition are listed under the stream with `rendition`, live and in the session statistics (records,
+  CSV column `rendition`, Prometheus counters). `gammity_transcoder_*` series of such a transcoder gain a `stream`
+  label (a transcoder of `transcoders[]` is unchanged) and the metrics of the parts report what they really do.
+  Log lines of a part are lines of the stream (`stream`), with the internal id in the new `part`. Bulk actions on a
+  part answer `409 managed_by_stream`, and the parts are no channels of an XMLTV export.
+
 ### Fixed
 
+- An `xmltv_id` on a stream that is transcoded itself with two or more renditions made the config invalid ("two
+  channels cannot share an id"): only the stream keeps it now.
 - An ABR ladder of an on-demand stream now wakes its on-demand variant streams with it and keeps them running while
   the ladder is watched; before, a player of the ladder only saw the master's own variant.
 

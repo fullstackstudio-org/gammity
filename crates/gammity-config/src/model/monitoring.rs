@@ -449,7 +449,7 @@ pub struct WebhookExporter {
     #[schemars(transform = d::alert_cooldown_s::schema)]
     pub cooldown_s: u32,
     /// Template of the request body, with `{{field}}` placeholders (`event`, `stream`,
-    /// `stream_name`, `input`, `from`, `reason`, `value`, `time`, `host`, `version`, `url`).
+    /// `stream_name`, `part`, `input`, `from`, `reason`, `value`, `time`, `host`, `version`, `url`).
     /// Without it the standard JSON object is posted. In a JSON `content_type` the values are
     /// escaped as JSON string contents.
     #[serde(default, skip_serializing_if = "Option::is_none")]

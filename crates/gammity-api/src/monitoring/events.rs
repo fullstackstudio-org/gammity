@@ -22,8 +22,10 @@ use tokio_util::sync::CancellationToken;
 use super::rfc3339_utc;
 use crate::ApiState;
 use crate::dto::StreamState;
+use crate::inline_facade::Facade;
 use crate::session_stats::SessionEvent;
 use crate::session_stats::record::parse_rfc3339;
+use gammity_config::inline::{SOURCE, TRANSCODE};
 
 /// How often the stream states are looked at.
 const POLL: Duration = Duration::from_secs(1);
@@ -35,8 +37,12 @@ const BUS_CAPACITY: usize = 1024;
 pub struct AlertEvent {
     /// What happened.
     pub kind: WebhookEvent,
-    /// The stream.
+    /// The stream. For a stream that is transcoded inline this is the stream, never one of
+    /// its internal parts (AD-75).
     pub stream: String,
+    /// Only for a stream that is transcoded inline: the part the event is about, `source`, a
+    /// rendition id or `transcode`.
+    pub part: Option<String>,
     /// When, Unix milliseconds.
     pub at_ms: u64,
     /// The input concerned.
@@ -63,6 +69,7 @@ impl AlertEvent {
         Self {
             kind,
             stream: stream.to_owned(),
+            part: None,
             at_ms: now_ms(),
             input: None,
             from: None,
@@ -112,6 +119,9 @@ impl AlertEvent {
         if let Some(o) = o {
             if let Some(h) = host {
                 o.insert("host".into(), json!(h));
+            }
+            if let Some(x) = &self.part {
+                o.insert("part".into(), json!(x));
             }
             if let Some(x) = &self.input {
                 o.insert("input".into(), json!(x));
@@ -222,14 +232,19 @@ async fn session_events(api: &ApiState, bus: &AlertBus, cancel: &CancellationTok
             Ok(SessionEvent::Started(s)) => {
                 let mut ev = AlertEvent::new(WebhookEvent::SessionStart, &s.stream);
                 ev.at_ms = u64::try_from(s.started_at_ms).unwrap_or(0);
-                ev.session = Some(json!({
+                ev.part.clone_from(&s.rendition);
+                let mut session = json!({
                     "id": s.id,
                     "output": s.output,
                     "protocol": s.protocol,
                     "user": s.user,
                     "ip": s.ip,
                     "started_at": s.started_at,
-                }));
+                });
+                if let (Some(rendition), Some(o)) = (&s.rendition, session.as_object_mut()) {
+                    o.insert("rendition".into(), json!(rendition));
+                }
+                ev.session = Some(session);
                 bus.publish(ev);
             }
             Ok(SessionEvent::Ended(r)) => {
@@ -238,6 +253,7 @@ async fn session_events(api: &ApiState, bus: &AlertBus, cancel: &CancellationTok
                     .and_then(|ms| u64::try_from(ms).ok())
                     .unwrap_or_else(now_ms);
                 ev.reason = Some(r.end_reason.clone());
+                ev.part.clone_from(&r.rendition);
                 ev.session = serde_json::to_value(&*r).ok();
                 bus.publish(ev);
             }
@@ -307,8 +323,81 @@ async fn bus_events(api: &ApiState, bus: &AlertBus, cancel: &CancellationToken) 
         ev.input = e.input;
         ev.from = e.from;
         ev.reason = Some(e.reason);
+        // A stream that is transcoded inline is one stream to the operator: the event is of
+        // the stream, with the part it is about (AD-75). The one resolver of the facade does
+        // the mapping, on the effective config of this moment.
+        if let Some(scope) = Facade::of(api).event_scope(&ev.stream, ev.input.as_deref()) {
+            // The generated input of a rendition is nobody's to be alerted about: the
+            // transcoder's events and the state of the stream say what happened.
+            if scope.internal {
+                continue;
+            }
+            ev.stream = scope.stream;
+            ev.part = Some(scope.part);
+            if scope.drop_input {
+                ev.input = None;
+            }
+        }
         bus.publish(ev);
     }
+}
+
+/// The part of a stream that is transcoded inline that keeps it off air: its source part
+/// (no input) or its transcoder; `None` for any other stream. The row of the stream already
+/// carries the reason in words (`StreamRow::issue`); this is the part for the event.
+fn failing_part(api: &ApiState, row: &crate::dto::StreamRow) -> Option<String> {
+    let facade = Facade::of(api);
+    let inline = facade.inline(&row.id)?;
+    let source_up = api
+        .hub()
+        .row(&inline.source)
+        .is_some_and(|r| r.status == StreamState::Onair);
+    failing_part_of(source_up, row.transcode.as_ref().map(|t| t.state.as_str()))
+}
+
+/// [`failing_part`] from what it reads: whether the source part delivers, and the state of
+/// the transcoder (`running`, `backoff`, ...).
+pub(super) fn failing_part_of(source_up: bool, transcoder: Option<&str>) -> Option<String> {
+    if !source_up {
+        return Some(SOURCE.to_owned());
+    }
+    transcoder
+        .filter(|state| *state != "running")
+        .map(|_| TRANSCODE.to_owned())
+}
+
+/// The `stream_onair` or `stream_offair` event of `row` when its state changed since the
+/// last look (`onair` holds the last known state per stream; the first look only records
+/// it). Only a stream that is delivering or failing changes state; a stream that is starting,
+/// turned off or idle (on demand) keeps its last state.
+///
+/// The rows are the ones the operator sees: a stream that is transcoded inline is one row,
+/// so one alert per stream, never one per part. `part` says which part keeps it off air.
+pub(super) fn onair_event(
+    api: &ApiState,
+    onair: &mut HashMap<String, bool>,
+    row: &crate::dto::StreamRow,
+) -> Option<AlertEvent> {
+    let now = match row.status {
+        StreamState::Onair => true,
+        StreamState::Error => false,
+        _ => return None,
+    };
+    let before = onair.insert(row.id.clone(), now)?;
+    if before == now {
+        return None;
+    }
+    let kind = if now {
+        WebhookEvent::StreamOnair
+    } else {
+        WebhookEvent::StreamOffair
+    };
+    let mut ev = AlertEvent::new(kind, &row.id);
+    ev.reason = row.issue.clone();
+    if !now {
+        ev.part = failing_part(api, row);
+    }
+    Some(ev)
 }
 
 /// Watches the stream states and error counters and publishes the changes.
@@ -333,27 +422,8 @@ async fn state_events(api: &ApiState, bus: &AlertBus, cancel: &CancellationToken
             states.retain(|id, _| rows.iter().any(|r| &r.id == id));
         }
         for row in &rows {
-            // Only a stream that is delivering or failing changes state; a stream that is
-            // starting, turned off or idle (on demand) keeps its last state.
-            let now = match row.status {
-                StreamState::Onair => Some(true),
-                StreamState::Error => Some(false),
-                _ => None,
-            };
-            if let Some(now) = now {
-                match onair.insert(row.id.clone(), now) {
-                    Some(before) if before != now => {
-                        let kind = if now {
-                            WebhookEvent::StreamOnair
-                        } else {
-                            WebhookEvent::StreamOffair
-                        };
-                        let mut ev = AlertEvent::new(kind, &row.id);
-                        ev.reason = row.issue.clone();
-                        bus.publish(ev);
-                    }
-                    _ => {}
-                }
+            if let Some(ev) = onair_event(api, &mut onair, row) {
+                bus.publish(ev);
             }
             for &limit in &wanted {
                 let is_high = row.cc_errors_1m >= u64::from(limit);

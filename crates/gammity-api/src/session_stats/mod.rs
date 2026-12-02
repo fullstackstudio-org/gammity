@@ -51,8 +51,12 @@ const WRITE_LOG_EVERY: Duration = Duration::from_secs(60);
 pub struct SessionStart {
     /// The id the record of this session gets when it ends.
     pub id: String,
-    /// Stream id.
+    /// Stream id. A session on a part of a stream that is transcoded inline is a session of
+    /// the stream (AD-75).
     pub stream: String,
+    /// The part the client watches when it is not the stream's own (primary) rendition: a
+    /// rendition id or `source`.
+    pub rendition: Option<String>,
     /// Output id.
     pub output: String,
     /// `http_ts`, `hls`, `dash`, `srt` or `rtmp`.
@@ -220,6 +224,19 @@ impl Inner {
     }
 }
 
+impl SessionStats {
+    /// The stream and part a session on lowered stream `id` is counted under: the parent
+    /// stream and the part for a session on a hidden part of a stream that is transcoded
+    /// inline (AD-75), else the stream itself.
+    fn attribute(&self, id: &str) -> (String, Option<String>) {
+        let facade = crate::inline_facade::Facade::new(self.inner.config.effective_state());
+        match facade.session_scope(id) {
+            Some((parent, part)) => (parent, Some(part)),
+            None => (id.to_owned(), None),
+        }
+    }
+}
+
 impl SessionObserver for SessionStats {
     fn opened(&self, session: &Session) {
         let cfg = self.inner.config.config();
@@ -228,9 +245,11 @@ impl SessionObserver for SessionStats {
             return;
         }
         let started_ms = unix_ms(session.started_at());
+        let (stream, rendition) = self.attribute(session.stream().as_str());
         let start = SessionStart {
             id: format!("{started_ms}-{}", session.id()),
-            stream: session.stream().to_string(),
+            stream,
+            rendition,
             output: session.output().to_string(),
             protocol: session.protocol().as_str().to_owned(),
             user: session.user().filter(|u| !u.is_empty()).map(str::to_owned),
@@ -252,13 +271,16 @@ impl SessionObserver for SessionStats {
         if !settings.enabled {
             return;
         }
+        let (stream, rendition) = self.attribute(end.snapshot.stream.as_str());
         let info = cfg
-            .stream(end.snapshot.stream.as_str())
+            .stream(&stream)
             .map(|s| StreamInfo {
                 name: s.name.clone(),
             })
             .unwrap_or_default();
-        let record = record::build(end, &info, settings.record_ip);
+        let mut record = record::build(end, &info, settings.record_ip);
+        record.stream = stream;
+        record.rendition = rendition;
         {
             let mut c = self
                 .inner
@@ -518,6 +540,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_session_on_a_part_of_an_inline_stream_is_a_session_of_the_stream() {
+        let dir = temp_dir("inline");
+        let path = dir.join("gammity.json");
+        std::fs::write(
+            &path,
+            r#"{ "version": 1, "streams": [{ "id": "tv", "name": "TV",
+                 "inputs": [{ "type": "file", "id": "f", "path": "/x.ts" }],
+                 "transcode": { "renditions": [
+                   { "id": "hd", "video": { "codec": "h264", "height": 720, "bitrate_kbps": 2000 } },
+                   { "id": "sd", "video": { "codec": "h264", "height": 360, "bitrate_kbps": 800 } }
+                 ] } }] }"#,
+        )
+        .unwrap();
+        let stats = SessionStats::new(ConfigStore::open(&path).unwrap());
+        let registry = SessionRegistry::new();
+        stats.start(&registry);
+        let mut events = stats.subscribe();
+        let root = CancellationToken::new();
+        // The stream itself, another rendition and the untranscoded source part.
+        for stream in ["tv", "tv~sd", "tv~source"] {
+            drop(registry.open(new_session(stream, &root), None).unwrap());
+        }
+        stats.flush().await;
+
+        let mut started = Vec::new();
+        let mut ended = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            match event {
+                SessionEvent::Started(s) => started.push((s.stream.clone(), s.rendition.clone())),
+                SessionEvent::Ended(r) => {
+                    ended.push((r.stream.clone(), r.rendition.clone(), r.stream_name.clone()));
+                }
+            }
+        }
+        let tv = |rendition: Option<&str>| ("tv".to_owned(), rendition.map(str::to_owned));
+        assert_eq!(started, [tv(None), tv(Some("sd")), tv(Some("source"))]);
+        assert_eq!(
+            ended,
+            [
+                ("tv".to_owned(), None, Some("TV".to_owned())),
+                (
+                    "tv".to_owned(),
+                    Some("sd".to_owned()),
+                    Some("TV".to_owned())
+                ),
+                (
+                    "tv".to_owned(),
+                    Some("source".to_owned()),
+                    Some("TV".to_owned())
+                ),
+            ]
+        );
+        // The records are written under the stream, the part in `rendition`.
+        let written = lines(&dir);
+        assert_eq!(written.len(), 3);
+        assert!(written.iter().all(|l| !l.contains('~')), "{written:?}");
+        let parsed: Vec<SessionRecord> = written
+            .iter()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(parsed[1].rendition.as_deref(), Some("sd"));
+        assert_eq!(parsed[0].rendition, None);
+        // The counters of Prometheus group them under the stream.
+        let c = stats.counters();
+        assert_eq!(c.ended[&("tv".to_owned(), "http_ts".to_owned())], 3);
+        assert_eq!(c.watch_ms.keys().collect::<Vec<_>>(), ["tv"]);
+        stats.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn disabled_statistics_stay_silent() {
         let dir = temp_dir("off");
         let stats = SessionStats::new(store(&dir, r#""sessions": { "enabled": false }"#));
@@ -568,6 +661,7 @@ pub(crate) mod testutil {
         SessionRecord {
             id: format!("{start}-1"),
             stream: stream.into(),
+            rendition: None,
             stream_name: None,
             output: "ts".into(),
             protocol: "http_ts".into(),

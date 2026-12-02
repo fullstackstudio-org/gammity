@@ -107,6 +107,19 @@ pub fn apply(epg: &EpgManager, config: &Config) {
     epg.apply(&inline_taps(config));
 }
 
+/// Like [`apply`] for the effective config of the store: the internal parts of streams that
+/// are transcoded inline (AD-75) are left out of the channel lists of the XMLTV exports; the
+/// stream is the channel, its parts only carry the guide for the EIT they generate.
+pub fn apply_effective(epg: &EpgManager, state: &gammity_config::effective::Effective) {
+    let hidden: std::collections::HashSet<String> = state
+        .inline
+        .hidden_ids()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    epg.apply_excluding(&inline_taps(&state.config), &hidden);
+}
+
 /// `config` with every `eit` source that reads a stream transcoded inline (AD-75) pointed at
 /// the stream's source part: the EIT of the input does not survive the transcoder, so it is
 /// collected in front of it (`npo1` -> `npo1~source`, with the same `input`). The config

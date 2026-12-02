@@ -151,6 +151,18 @@ impl ApiState {
         cancel: CancellationToken,
     ) -> (Self, mpsc::Receiver<ControlCommand>) {
         let (control, rx) = mpsc::channel(CONTROL_QUEUE);
+        // Log lines of the parts of a stream that is transcoded inline are lines of the
+        // stream (AD-75); the internal id stays in `part`.
+        logs.set_parent_of({
+            let config = config.clone();
+            move |id| {
+                config
+                    .effective_state()
+                    .inline
+                    .parent_of(id)
+                    .map(str::to_owned)
+            }
+        });
         let hub = StatsHub::new(runtime.clone(), config.clone());
         let auth = AuthState::new(config.clone());
         let session_stats = session_stats::SessionStats::new(config.clone());

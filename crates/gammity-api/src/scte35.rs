@@ -166,6 +166,7 @@ impl Scte35Hub {
                 tracing::info!(stream = %id, pid = record.pid, "SCTE-35 cue: {}", info.summary);
                 let _ = self.inner.relay.send(Arc::new(StreamEventInfo {
                     stream: id.to_string(),
+                    part: None,
                     kind: "scte35".to_owned(),
                     input: None,
                     from: None,

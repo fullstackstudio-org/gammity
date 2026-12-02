@@ -32,7 +32,8 @@ use tokio_util::sync::CancellationToken;
 use crate::ApiState;
 use crate::dto::{
     ClientMessage, ClusterLive, ConfigChanged, ConfigInvalid, Hello, LinkOverview, LogBatch,
-    LogLine, MuxPsi, ServerMessage, StreamDetail, StreamPreview, StreamPsi, UserRole, WsError,
+    LogLine, MuxPsi, ServerMessage, StreamDetail, StreamEventInfo, StreamPreview, StreamPsi,
+    UserRole, WsError,
 };
 use crate::logs::LogFilter;
 use crate::stats_hub::HubFrame;
@@ -761,6 +762,20 @@ impl Conn<'_> {
         }
     }
 
+    /// Sends a `stream.event` to a connection that watches the streams or the stream of the
+    /// event. The event is told in the words of the operator: a part of a stream that is
+    /// transcoded inline is the stream, with the part (AD-75).
+    fn send_stream_event(&mut self, event: StreamEventInfo) {
+        let Some(event) =
+            crate::convert::scope_event(event, &crate::inline_facade::Facade::of(self.api))
+        else {
+            return;
+        };
+        if self.topics.streams || self.details.iter().any(|d| d.stream == event.stream) {
+            self.send(&ServerMessage::StreamEvent(event));
+        }
+    }
+
     fn on_config_event(&mut self, event: &ConfigEvent) {
         let message = match event {
             ConfigEvent::Changed {
@@ -996,11 +1011,8 @@ where
                 }
             }
             event = stream_events.recv() => {
-                if let Ok(event) = event
-                    && (conn.topics.streams
-                        || conn.details.iter().any(|d| d.stream == event.stream.as_str()))
-                {
-                    conn.send(&ServerMessage::StreamEvent(crate::convert::stream_event(&event)));
+                if let Ok(event) = event {
+                    conn.send_stream_event(crate::convert::stream_event(&event));
                 }
             }
             event = next_preview(&mut previews) => {
@@ -1023,19 +1035,13 @@ where
                 }
             }
             event = next_cas_event(&mut scte35_events) => {
-                if let Some(event) = event
-                    && (conn.topics.streams
-                        || conn.details.iter().any(|d| d.stream == event.stream))
-                {
-                    conn.send(&ServerMessage::StreamEvent((*event).clone()));
+                if let Some(event) = event {
+                    conn.send_stream_event((*event).clone());
                 }
             }
             event = next_cas_event(&mut cas_events) => {
-                if let Some(event) = event
-                    && (conn.topics.streams
-                        || conn.details.iter().any(|d| d.stream == event.stream))
-                {
-                    conn.send(&ServerMessage::StreamEvent((*event).clone()));
+                if let Some(event) = event {
+                    conn.send_stream_event((*event).clone());
                 }
             }
             update = next_scan_update(&mut scan_updates) => {

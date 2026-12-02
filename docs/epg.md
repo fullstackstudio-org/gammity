@@ -294,6 +294,10 @@ source `id_map` (at reading), global `epg.id_map` (at reading), then `xmltv_id` 
 (`{"a": "b", "b": "c"}` renames `a` to `b` and `b` to `c`). The same id is written in `channel@id` and in every
 `programme@channel`.
 
+A stream that is [transcoded itself](transcoding.md) is one channel: its `xmltv_id` and `{stream_id}` are the
+stream's. The parts it runs as (its source part and its renditions) share the guide for the EIT they generate, but
+they are no channels of an export and never appear in one.
+
 Two channels with the same output id cannot both be exported. Where that is visible in the config, validation
 refuses it: two entries of one `id_map` with the same replacement, two streams with the same `xmltv_id`, two exports
 with the same `file`. Otherwise (for example two sources that both have a channel `bbc1.uk`) the export keeps the
