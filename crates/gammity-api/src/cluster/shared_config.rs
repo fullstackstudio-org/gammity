@@ -787,10 +787,9 @@ impl SharedConfig {
         })?;
         gammity_config::store::check_writable(&loaded.config)?;
         let view = svc.view();
-        let peers: Vec<(String, String)> = view
+        let peers: Vec<(String, Option<String>)> = view
             .peers()
-            .filter(|(_, p)| p.state != crate::dto::NodeState::Incompatible)
-            .filter_map(|(id, p)| Some((id.clone(), p.status.as_ref()?.protocol.clone())))
+            .map(|(id, p)| (id.clone(), known_protocol(p)))
             .collect();
         inline_version_gate(before, &loaded.config, &peers).map_err(MutationError::Invalid)?;
         let handle = tokio::runtime::Handle::current();
@@ -1238,43 +1237,95 @@ fn not_controller(svc: &ClusterService) -> MutationError {
     )
 }
 
-/// The version gate of inline transcoding (AD-75): a change of shared config that adds or
-/// changes a stream with an enabled `transcode` section is refused while a node of the cluster
-/// (`peers`: id and the protocol version its status reports) runs a build that does not lower
-/// it. Every node lowers the shared config itself, and nodes that lower differently would
-/// disagree on the jobs. Changes that leave the inline streams as they are pass, so an old
-/// node that joins later does not block unrelated changes.
+/// The cluster protocol a peer runs as far as it is known for certain: the version in its
+/// last status while it answers. A node that never answered, is down or refuses our key may
+/// have been replaced by another build meanwhile, so its protocol is unknown (`None`).
+fn known_protocol(p: &super::view::PeerView) -> Option<String> {
+    use crate::dto::NodeState;
+    match p.state {
+        NodeState::Down | NodeState::Unauthorized => None,
+        _ => p.status.as_ref().map(|s| s.protocol.clone()),
+    }
+}
+
+/// The version gate of inline transcoding (AD-75): a change of shared config that brings in
+/// one of the keys of inline transcoding is refused while a node of the cluster (`peers`: id
+/// and the protocol version its status reports, `None` when it is not known) may run a build
+/// that does not know them. The keys are `streams[].transcode` (also a disabled one, and with
+/// it `transcode.fallback`), `outputs[].rendition` and `settings.transcoding.separate_streams`:
+/// a 1.0 node refuses a document with an unknown field as a whole (`deny_unknown_fields`), and
+/// nodes that lower differently would disagree on the jobs. The gate fails closed: a node whose
+/// protocol is not known (no status yet, down) counts as old. Changes that leave those keys as
+/// they are pass, so an old node that joins later does not block unrelated changes.
 pub fn inline_version_gate(
     before: &Config,
     after: &Config,
-    peers: &[(String, String)],
+    peers: &[(String, Option<String>)],
 ) -> Result<(), Vec<gammity_config::ConfigProblem>> {
     let old: Vec<String> = peers
         .iter()
-        .filter(|(_, protocol)| !super::view::supports_inline_transcoding(protocol))
-        .map(|(id, protocol)| format!("{id} (cluster protocol {protocol})"))
+        .filter(|(_, protocol)| {
+            !protocol
+                .as_deref()
+                .is_some_and(super::view::supports_inline_transcoding)
+        })
+        .map(|(id, protocol)| match protocol {
+            Some(protocol) => format!("{id} (cluster protocol {protocol})"),
+            None => format!("{id} (cluster protocol not known: no answer)"),
+        })
         .collect();
     if old.is_empty() {
         return Ok(());
     }
-    let problems: Vec<gammity_config::ConfigProblem> = after
-        .streams
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s.inline_transcode().is_some())
-        .filter(|(_, s)| before.stream(&s.id) != Some(*s))
-        .map(|(i, _)| gammity_config::ConfigProblem {
-            path: format!("streams[{i}].transcode"),
-            message: format!(
-                "not every node of the cluster can run a stream that is transcoded inline yet: {} \
-                 runs an older gammity; update every node first, or transcode with a separate \
-                 transcoder (transcoders[])",
-                old.join(", ")
-            ),
-            line: None,
-            column: None,
-        })
-        .collect();
+    let message = |what: &str| {
+        format!(
+            "not every node of the cluster can run {what} yet: {} may run an older gammity; \
+             update every node first (and wait until each answers), or transcode with a \
+             separate transcoder (transcoders[])",
+            old.join(", ")
+        )
+    };
+    let problem = |path: String, what: &str| gammity_config::ConfigProblem {
+        path,
+        message: message(what),
+        line: None,
+        column: None,
+    };
+    let mut problems = Vec::new();
+    for (i, s) in after.streams.iter().enumerate() {
+        let prior = before.stream(&s.id);
+        if prior == Some(s) {
+            continue;
+        }
+        if s.transcode.is_some() && prior.and_then(|p| p.transcode.as_ref()) != s.transcode.as_ref()
+        {
+            problems.push(problem(
+                format!("streams[{i}].transcode"),
+                "a stream that is transcoded inline",
+            ));
+        }
+        for (oi, o) in s.outputs.iter().enumerate() {
+            let Some(rendition) = o.rendition_setting() else {
+                continue;
+            };
+            let unchanged = prior
+                .and_then(|p| p.outputs.iter().find(|po| po.id() == o.id()))
+                .is_some_and(|po| po.rendition_setting() == Some(rendition));
+            if !unchanged {
+                problems.push(problem(
+                    format!("streams[{i}].outputs[{oi}].rendition"),
+                    "an output bound to a rendition",
+                ));
+            }
+        }
+    }
+    if after.settings.transcoding.separate_streams && !before.settings.transcoding.separate_streams
+    {
+        problems.push(problem(
+            "settings.transcoding.separate_streams".to_owned(),
+            "the setting separate_streams",
+        ));
+    }
     if problems.is_empty() {
         Ok(())
     } else {
@@ -1328,10 +1379,10 @@ mod tests {
     fn an_inline_stream_waits_until_every_node_lowers_it() {
         let plain = config(false, "a");
         let inline = config(true, "a");
-        let new = [("b".to_owned(), "1.1".to_owned())];
+        let new = [("b".to_owned(), Some("1.1".to_owned()))];
         let mixed = [
-            ("b".to_owned(), "1.1".to_owned()),
-            ("c".to_owned(), "1.0".to_owned()),
+            ("b".to_owned(), Some("1.1".to_owned())),
+            ("c".to_owned(), Some("1.0".to_owned())),
         ];
         // Every node lowers inline transcoding: the stream may be transcoded.
         assert!(inline_version_gate(&plain, &inline, &new).is_ok());
@@ -1348,5 +1399,61 @@ mod tests {
         // later does not block other changes; switching transcoding off passes too.
         assert!(inline_version_gate(&inline, &config(true, "b"), &mixed).is_ok());
         assert!(inline_version_gate(&inline, &plain, &mixed).is_ok());
+    }
+
+    fn parse(json: &str) -> Config {
+        gammity_config::parse_str(json).unwrap()
+    }
+
+    #[test]
+    fn a_node_whose_protocol_is_not_known_counts_as_old() {
+        let plain = config(false, "a");
+        let inline = config(true, "a");
+        // No status yet, or down: the node may run any build.
+        let unknown = [
+            ("b".to_owned(), Some("1.1".to_owned())),
+            ("c".to_owned(), None),
+        ];
+        let problems = inline_version_gate(&plain, &inline, &unknown).unwrap_err();
+        assert_eq!(problems[0].path, "streams[1].transcode");
+        assert!(
+            problems[0]
+                .message
+                .contains("c (cluster protocol not known")
+        );
+    }
+
+    #[test]
+    fn every_key_a_1_0_node_does_not_know_is_gated() {
+        let old = [("c".to_owned(), Some("1.0".to_owned()))];
+        let plain = config(false, "a");
+        // A disabled transcode section (with its fallback setting) is a field a 1.0 parser
+        // refuses as well.
+        let disabled = parse(
+            r#"{ "version": 1, "streams": [
+                { "id": "tv", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+                  "transcode": { "enabled": false, "fallback": "off",
+                    "renditions": [ { "id": "hd", "video": { "codec": "h264", "height": 720 } } ] } } ] }"#,
+        );
+        let p = inline_version_gate(&plain, &disabled, &old).unwrap_err();
+        assert_eq!(p[0].path, "streams[0].transcode");
+        // `outputs[].rendition` (validation refuses it without transcode, but the gate must not
+        // depend on that).
+        let bound = parse(
+            r#"{ "version": 1, "streams": [
+                { "id": "tv", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+                  "outputs": [ { "type": "http_ts", "id": "p", "rendition": "source" } ] } ] }"#,
+        );
+        let p = inline_version_gate(&plain, &bound, &old).unwrap_err();
+        assert_eq!(p[0].path, "streams[0].outputs[0].rendition");
+        // `settings.transcoding.separate_streams`.
+        let separate = parse(
+            r#"{ "version": 1, "settings": { "transcoding": { "separate_streams": true } } }"#,
+        );
+        let p = inline_version_gate(&parse(r#"{ "version": 1 }"#), &separate, &old).unwrap_err();
+        assert_eq!(p[0].path, "settings.transcoding.separate_streams");
+        // Unchanged keys pass.
+        assert!(inline_version_gate(&separate, &separate, &old).is_ok());
+        assert!(inline_version_gate(&disabled, &disabled, &old).is_ok());
     }
 }

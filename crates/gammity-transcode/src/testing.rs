@@ -695,20 +695,23 @@ pub struct FakeFallbackRunner;
 #[async_trait]
 impl crate::fallback::FallbackRunner for FakeFallbackRunner {
     async fn run(&self, _program: &std::path::Path, args: &[String]) -> Result<(), String> {
+        // Inputs and outputs are `file:` URLs.
+        let unfile = |a: &String| a.strip_prefix("file:").unwrap_or(a).to_owned();
         let input = args
             .iter()
             .position(|a| a == "-i")
             .and_then(|i| args.get(i + 1))
+            .map(unfile)
             .ok_or("no input")?;
-        let output = args.last().ok_or("no output")?;
+        let output = args.last().map(unfile).ok_or("no output")?;
+        let (input, output) = (&input, &output);
         if !std::path::Path::new(input)
             .extension()
             .is_some_and(|x| x == "ts")
         {
             return Err(format!("the fake backend cannot render {input}"));
         }
-        tokio::fs::copy(input, output)
-            .await
+        std::fs::copy(input, output)
             .map(|_| ())
             .map_err(|e| format!("{input}: {e}"))
     }

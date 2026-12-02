@@ -5,7 +5,7 @@
 //! existing rules; [`file_issue`] maps those findings back to the file.
 
 use super::{Issue, Validator};
-use crate::inline::{InlineMap, RESERVED_RENDITIONS, SOURCE};
+use crate::inline::{InlineMap, RESERVED_RENDITIONS, SOURCE, TRANSCODE};
 use crate::model::{Config, PassDrop, PsiMode};
 
 /// What `stream` is told when a rendition id is reserved.
@@ -136,6 +136,27 @@ impl Validator {
                     );
                 }
             }
+            if t.fallback == crate::model::TranscodeFallback::Auto {
+                for (ii, i) in s.inputs.iter().enumerate() {
+                    let source = match i {
+                        crate::model::Input::Image(img) => {
+                            crate::model::FallbackSource::Image(img.clone())
+                        }
+                        crate::model::Input::File(f) if f.looped => {
+                            crate::model::FallbackSource::File(f.clone())
+                        }
+                        _ => continue,
+                    };
+                    if i.enabled() && !crate::inline::fallback_path_usable(&source) {
+                        self.warn(
+                            &format!("{base}.inputs[{ii}].path"),
+                            "not an absolute path: this input cannot be the fallback of the \
+                             transcoded stream while its transcoder is down (use an absolute \
+                             path)",
+                        );
+                    }
+                }
+            }
             if s.processing.psi.mode == PsiMode::Passthrough {
                 self.error(
                     &format!("{base}.processing.psi.mode"),
@@ -203,6 +224,15 @@ impl Validator {
                 }
             }
         }
+        for (si, s) in c.streams.iter().enumerate() {
+            for (ii, i) in s.inputs.iter().enumerate() {
+                if let crate::model::Input::Transcode(t) = i
+                    && let Some(problem) = part_reference_problem(c, &t.transcoder, false)
+                {
+                    self.error(&format!("streams[{si}].inputs[{ii}].transcoder"), problem);
+                }
+            }
+        }
         for (ti, t) in c.transcoders.iter().enumerate() {
             if let Some(problem) = part_reference_problem(c, &t.source, false) {
                 self.error(&format!("transcoders[{ti}].source"), problem);
@@ -238,6 +268,11 @@ fn part_reference_problem(c: &Config, id: &str, renditions: bool) -> Option<Stri
         format!(
             "{id:?} is stream {parent:?} before transcoding, which cannot be referenced: bind \
              an output of {parent:?} to it with rendition \"source\""
+        )
+    } else if part == TRANSCODE && !renditions {
+        format!(
+            "{id:?} is the transcoder of stream {parent:?}, which cannot be referenced: read \
+             the stream {parent:?} itself, or bind one of its outputs to a rendition"
         )
     } else if renditions {
         format!(

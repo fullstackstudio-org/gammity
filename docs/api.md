@@ -494,7 +494,10 @@ naming the stream.
 On a stream that is transcoded itself, `POST /streams/{id}/input`, `POST /streams/{id}/scte35` (so every rendition
 carries the cue), `GET /streams/{id}/ecm` and `GET /streams/{id}/capture?side=input` act on the part before the
 transcoder; `POST /streams/{id}/restart` restarts the whole stream (that part, every rendition and the transcoder
-worker); enable, disable, rename and delete act on the stream as a whole. A push output of a placed stream in a cluster has `gate_open`: false while the cluster fence holds
+worker) as far as it runs on the node asked: in a cluster a node that runs only some parts restarts those and answers
+`{ "restarted", "parts": ["source", "<rendition>", "transcode"], "failed": [{ "part", "status" }] }` (`restarted` is
+false when a part failed; the others are restarted all the same, and 409 `not_running_here` when no part runs there);
+enable, disable, rename and delete act on the stream as a whole. A push output of a placed stream in a cluster has `gate_open`: false while the cluster fence holds
 it. An HLS output with `encryption` adds `encryption`: `method`, `rotate_s` and the current `key_period`, never key
 material; see [hls.md](hls.md#aes-128-encryption). A running HLS output with `low_latency` adds `low_latency`:
 `part_target_ms` (the `PART-TARGET` of its playlist) and `latency_ms` (the estimated latency of a player at

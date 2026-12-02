@@ -69,7 +69,15 @@ impl PolicyDecider {
 impl AccessDecider for PolicyDecider {
     async fn decide(&self, request: &AccessRequest) -> Decision {
         let config = self.config.effective();
+        // The policy is that of the lowered entity: a part of an inline stream carries a copy
+        // of its parent's policy and the outputs that are routed to it.
         let policy = request_policy(&config, request);
+        // Everything else sees the parent stream (AD-75: "access checks, tokens and session
+        // limits are those of the parent output"): a static backend's stream list, the
+        // `stream` field sent to an HTTP backend (and its cache key) and the refusal log
+        // name the stream the operator configured, never `<parent>~<part>`.
+        let parent_request = parent_request(request);
+        let request = parent_request.as_ref().unwrap_or(request);
         let (answer, source) = self.decide_inner(&config, policy, request).await;
         if !answer.allow && !request.listing {
             self.refusals.log(request, &answer, &source);
@@ -110,6 +118,17 @@ impl PolicyDecider {
         }
         (answer, Source::backend(detail))
     }
+}
+
+/// `request` for the parent stream when it names an internal part of an inline stream
+/// (`npo1~sd` -> `npo1`), else `None`. Internal ids are exact without the inline map
+/// ([`gammity_config::inline::split_part`]).
+#[must_use]
+pub fn parent_request(request: &AccessRequest) -> Option<AccessRequest> {
+    let (parent, _) = gammity_config::inline::split_part(request.stream.as_str())?;
+    let mut mapped = request.clone();
+    mapped.stream = gammity_core::StreamId::new(parent);
+    Some(mapped)
 }
 
 /// The policy that applies to `request`: [`effective_policy`] for play clients,

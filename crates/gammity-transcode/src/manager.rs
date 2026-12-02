@@ -190,6 +190,8 @@ pub struct ManagerOptions {
     pub gpu_poll: Option<Duration>,
     /// Runs the ffmpeg commands that render the fallbacks of inline streams (AD-75a).
     pub fallback_runner: Arc<dyn crate::fallback::FallbackRunner>,
+    /// Fetches fallback pictures given as `url` (AD-75a); without one they cannot be used.
+    pub picture_fetcher: Arc<dyn crate::fallback::PictureFetcher>,
 }
 
 impl ManagerOptions {
@@ -206,6 +208,7 @@ impl ManagerOptions {
             gpus: None,
             gpu_poll: Some(crate::gpu::POLL_INTERVAL),
             fallback_runner: Arc::new(crate::fallback::FfmpegRunner),
+            picture_fetcher: Arc::new(crate::fallback::NoPictureFetcher),
         }
     }
 }
@@ -392,6 +395,18 @@ impl Slots {
 
     fn in_use(&self) -> usize {
         self.lock().0
+    }
+}
+
+/// The process slots as the fallback renderer takes them.
+#[derive(Debug)]
+struct RenderSlotsOf(Arc<Slots>);
+
+impl crate::fallback::RenderSlots for RenderSlotsOf {
+    fn try_acquire(&self) -> Option<Box<dyn Send>> {
+        self.0
+            .try_acquire()
+            .map(|slot| Box::new(slot) as Box<dyn Send>)
     }
 }
 
@@ -636,11 +651,17 @@ impl TranscoderManager {
     #[must_use]
     pub fn new(options: ManagerOptions) -> Self {
         let cancel = CancellationToken::new();
+        let slots = Arc::new(Slots {
+            state: Mutex::new((0, 8)),
+        });
+        // A render runs in a process slot like a worker (`max_processes`).
         let fallback = crate::fallback::FallbackRenderer::new(
             options.fallback_runner,
             options.tracker.clone(),
             cancel.child_token(),
-        );
+        )
+        .with_fetcher(options.picture_fetcher)
+        .with_slots(Arc::new(RenderSlotsOf(Arc::clone(&slots))));
         Self {
             inner: Arc::new(Inner {
                 launcher: options.launcher,
@@ -659,9 +680,7 @@ impl TranscoderManager {
                 probe_started: AtomicBool::new(false),
                 ffmpeg_path: Mutex::new(None),
                 entries: Mutex::new(HashMap::new()),
-                slots: Arc::new(Slots {
-                    state: Mutex::new((0, 8)),
-                }),
+                slots,
                 pacer: Arc::new(StartPacer::new(4)),
                 start_grace_hw_ms: AtomicU64::new(30_000),
                 cleaned: Mutex::new(Vec::new()),

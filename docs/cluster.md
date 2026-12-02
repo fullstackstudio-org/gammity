@@ -806,11 +806,14 @@ shared config itself into the same parts it runs on a single server (the source 
 - In a hot-standby pair both nodes run every part and the worker; a held (Simulcrypt-scrambled) stream holds every
   part of it.
 
-**Mixed versions.** Nodes that lower differently would disagree on the jobs. A node speaks cluster protocol `1.1`
-from this release on; while any node of the cluster reports an older protocol (`1.0`), the controller refuses a
-change of shared config that adds or changes a stream with `transcode` (`streams[i].transcode`: "not every node of
-the cluster can run a stream that is transcoded inline yet"). Update every node first. Changes that leave the inline
-streams as they are pass, so an older node does not block other changes.
+**Mixed versions.** Nodes that lower differently would disagree on the jobs, and a `1.0` node refuses a shared
+document with a field it does not know as a whole. A node speaks cluster protocol `1.1` from this release on; while
+any node of the cluster reports an older protocol (`1.0`), or its protocol is not known (it has not answered yet, is
+down or refuses the cluster key), the controller refuses a change of shared config that brings in a key of inline
+transcoding: `streams[].transcode` (also a disabled one), `outputs[].rendition` and
+`settings.transcoding.separate_streams` ("not every node of the cluster can run ... yet"). Update every node first and
+wait until each answers. Changes that leave those keys as they are pass, so an older node does not block other
+changes.
 
 ## Stage derivation
 

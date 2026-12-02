@@ -661,6 +661,7 @@ fn lower_stream(config: &Config, s: &Stream, t: &StreamTranscode) -> LoweredStre
             if copies_video {
                 continue;
             }
+            r.backup = rendition_backup();
             r.inputs.push(Input::Fallback(FallbackInput {
                 id: FALLBACK_INPUT_ID.to_owned(),
                 enabled: true,
@@ -761,6 +762,35 @@ fn lower_stream(config: &Config, s: &Stream, t: &StreamTranscode) -> LoweredStre
     }
 }
 
+/// Whether the renderer can read `source` (AD-75a): a picture given as `url`, or an absolute
+/// local path. A relative path would depend on the working directory of the service.
+#[must_use]
+pub fn fallback_path_usable(source: &FallbackSource) -> bool {
+    let path = match source {
+        FallbackSource::Image(i) => match &i.path {
+            Some(p) => p.as_str(),
+            None => return i.url.is_some(),
+        },
+        FallbackSource::File(f) => f.path.as_str(),
+    };
+    std::path::Path::new(path).is_absolute()
+}
+
+/// The failover of a rendition stream with a fallback, whatever `settings.failover` says
+/// (AD-75a; a rendition without one has a single input and keeps the defaults, like a
+/// hand-made rendition stream): its only inputs are the worker and the internal fallback, so it fails over to the fallback when the
+/// worker stops (active mode), comes back to the worker as soon as that delivers again, and
+/// never keeps the fallback loop running while the worker is on air (no warm standby). The
+/// stream's own `backup` belongs to `~source`, in front of the transcoder.
+fn rendition_backup() -> crate::model::Backup {
+    crate::model::Backup {
+        mode: Some(crate::model::BackupMode::Active),
+        warm_standby: Some(false),
+        warm_on_degraded: Some(false),
+        ..crate::model::Backup::default()
+    }
+}
+
 /// The fallback of stream `s` (AD-75a): with `transcode.fallback: "auto"`, its enabled `image`
 /// or looping `file` input with the lowest priority (the highest number; the position counts
 /// where no priority is set, a later input wins a tie).
@@ -778,6 +808,10 @@ fn fallback_source(s: &Stream, t: &StreamTranscode) -> Option<FallbackSource> {
                 Input::File(f) if f.looped => FallbackSource::File(f.clone()),
                 _ => return None,
             };
+            // The renderer reads local files by absolute path only (validation warns).
+            if !fallback_path_usable(&source) {
+                return None;
+            }
             let priority = i
                 .priority()
                 .unwrap_or_else(|| u32::try_from(n + 1).unwrap_or(u32::MAX));

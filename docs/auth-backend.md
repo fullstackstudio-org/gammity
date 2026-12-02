@@ -130,7 +130,7 @@ present (empty when unknown), so a script can read them without `isset` checks.
 
 | Field | Meaning |
 | --- | --- |
-| `stream` | Stream id. |
+| `stream` | Stream id. For a stream that is transcoded itself (`streams[].transcode`) always the stream's own id, also for a rendition or the source. |
 | `output` | Output id. For `srt_publish` and `rtmp_publish` the input id. |
 | `protocol` | `http_ts`, `hls`, `dash`, `icecast` (internet radio listener), `srt` (caller of a listener output), `rtmp` (RTMP or RTMPS player of a listener output, see [rtmp.md](rtmp.md)), `srt_publish` (sender to a listener input), `rtmp_publish` (RTMP publisher of a listener input) or `epg` (a client fetching an XMLTV export; `stream` is then `epg` and `output` the export id). |
 | `ip` | Client address (after `http.trusted_proxies` for HTTP). |

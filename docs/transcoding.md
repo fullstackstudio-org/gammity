@@ -613,12 +613,20 @@ ladders keep playing) and returns to the worker when it delivers again. `"off"`,
 lets the stream go down while the worker is down; `transcoder_down` is raised either way.
 
 - The render runs in the background after the first start of the worker (it needs the source's track layout), one at
-  a time and in software (`libx264`/`libx265`: same codec as the rendition, not necessarily the same encoder). It
-  never delays the worker or the stream. A loop is a whole number of GOPs and at least 10 s long; the audio is
+  a time and in software (`libx264`/`libx265`: same codec as the rendition, not necessarily the same encoder), in a
+  process slot of `settings.transcoding.max_processes` and at the lowest CPU priority (nice 19), so live workers win.
+  It never delays the worker or the stream. A loop is a whole number of GOPs and at least 10 s long; the audio is
   silence on every audio track of the source; logos and burn-ins are not drawn on it. A rendition with
   `video: "copy"` has no fallback.
-- The loops are cached in `<data_dir>/fallback/` (at most 64 files), named by a hash of the source file, the
-  rendition and transcoder settings and the source layout, so a change renders again.
+- A picture given as `url` is fetched like the image input does it (PNG or JPEG, at most 16 MiB), and the loop is
+  keyed on the picture's content. A `path` must be an absolute local path (validation warns otherwise, and such an
+  input is not used as the fallback); ffmpeg only reads files for a render.
+- The loops are cached in `<data_dir>/fallback/`, named by a hash of the source (a picture's content, a clip's path,
+  size and modification time), the rendition and transcoder settings and the source layout, so a change renders
+  again. A loop a current fallback uses is never removed; of the others the newest are kept (as many as there are
+  fallbacks, at least 64). A loop that is gone from the cache is rendered again at the next start of the worker.
+- The rendition streams with a fallback fail over in `active` mode and without warm standby, whatever
+  `settings.failover` says; the stream's own `backup` applies to its inputs, in front of the transcoder.
 - `GET /transcoders/{id}` shows per rendition `fallback.state` (`waiting` until the worker has run once,
   `rendering`, `ready`, `failed` with `error`). A failed render leaves the rendition without a fallback.
 

@@ -146,6 +146,18 @@ impl SourceLookup for EngineSources {
     }
 }
 
+/// Fetches the fallback pictures given as `url` (AD-75a) with the HTTP client of the image
+/// input (task 13.12).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct HttpPictures;
+
+#[async_trait::async_trait]
+impl gammity_transcode::fallback::PictureFetcher for HttpPictures {
+    async fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
+        gammity_input::fetch_picture_bytes(url).await
+    }
+}
+
 /// The source of the internal `fallback` input of a rendition stream (AD-75a): the loop the
 /// manager rendered for the rendition, played as a loop on a continuous timeline. While the loop is not
 /// rendered (yet, or the render failed) the source fails and is retried with the usual

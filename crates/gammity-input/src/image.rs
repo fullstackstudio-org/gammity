@@ -292,6 +292,20 @@ impl Drop for TempPicture {
     }
 }
 
+/// Fetches the picture at `url` like an image input does (at most [`MAX_PICTURE_BYTES`]); the
+/// error never contains the URL. For other users of a picture (the fallback renders of inline
+/// transcoding, AD-75a).
+///
+/// # Errors
+///
+/// A message for people when the picture cannot be fetched or is too large.
+pub async fn fetch_picture_bytes(url: &str) -> Result<Vec<u8>, String> {
+    fetch_picture(url).await.map_err(|e| match e {
+        SourceError::Other(m) => m,
+        other => other.to_string(),
+    })
+}
+
 async fn fetch_picture(url: &str) -> Result<Vec<u8>, SourceError> {
     crate::http_ts::install_crypto_provider();
     let client = reqwest::Client::builder()

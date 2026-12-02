@@ -1178,26 +1178,75 @@ async fn restart_stream(State(api): State<ApiState>, Path(id): Path<String>) -> 
             &[],
         );
     }
-    // The source part first, so the renditions restart onto a fresh source.
-    let group: Vec<String> = match facade.inline(&id) {
-        Some(s) => {
-            let mut parts: Vec<String> = vec![s.source.clone()];
-            parts.extend(s.renditions.iter().map(|r| r.stream.clone()));
-            parts
-        }
-        None => vec![id.clone()],
-    };
-    for part in group {
-        if let Err(response) = restart_one(&api, part).await {
+    let Some(inline) = facade.inline(&id) else {
+        if let Err(response) = restart_one(&api, id.clone()).await {
             return response;
         }
+        return ok(&api, &json!({ "restarted": true }));
+    };
+    // A node of a cluster may run only some parts of an inline stream (ingest here, the
+    // renditions elsewhere): the parts that run here restart, the others are not asked for.
+    let runtime = api.runtime();
+    let parts = local_parts(inline, |part| {
+        runtime.get(&gammity_core::StreamId::new(part)).is_some()
+    });
+    let mut restarted: Vec<String> = Vec::new();
+    let mut failed: Vec<Value> = Vec::new();
+    // One part that cannot restart does not keep the others from restarting.
+    for (part, label) in parts {
+        match restart_one(&api, part).await {
+            Ok(()) => restarted.push(label),
+            Err(response) => failed.push(json!({
+                "part": label,
+                "status": response.status().as_u16(),
+            })),
+        }
     }
-    if let Some(s) = facade.inline(&id)
-        && let Some(m) = api.hub().transcoders()
-    {
-        m.restart(&s.transcoder);
+    // The worker last, onto the restarted source (when it runs here).
+    let transcoder = api
+        .hub()
+        .transcoders()
+        .is_some_and(|m| m.restart(&inline.transcoder));
+    if restarted.is_empty() && failed.is_empty() && !transcoder {
+        return fail(
+            StatusCode::CONFLICT,
+            "not_running_here",
+            "no part of the stream runs on this node",
+            &[],
+        );
     }
-    ok(&api, &json!({ "restarted": true }))
+    if restarted.is_empty() && !transcoder {
+        return fail(
+            StatusCode::CONFLICT,
+            "restart_failed",
+            "no part of the stream could be restarted",
+            &[],
+        );
+    }
+    if transcoder {
+        restarted.push(gammity_config::inline::TRANSCODE.to_owned());
+    }
+    ok(
+        &api,
+        &json!({ "restarted": failed.is_empty(), "parts": restarted, "failed": failed }),
+    )
+}
+
+/// The parts of inline stream `s` that run on this node (`local`), source first so the
+/// renditions restart onto a fresh source: `(internal id, part label)` with the label
+/// `source` or the rendition id.
+fn local_parts(
+    s: &gammity_config::inline::InlineStream,
+    local: impl Fn(&str) -> bool,
+) -> Vec<(String, String)> {
+    std::iter::once((s.source.clone(), gammity_config::inline::SOURCE.to_owned()))
+        .chain(
+            s.renditions
+                .iter()
+                .map(|r| (r.stream.clone(), r.id.clone())),
+        )
+        .filter(|(part, _)| local(part))
+        .collect()
 }
 
 /// Restarts one stream of the engine and waits for the answer.
@@ -1531,6 +1580,35 @@ async fn fallback(State(state): State<AppState>, request: Request) -> Response {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    #[test]
+    fn a_group_restart_names_only_the_parts_that_run_here() {
+        let file: gammity_config::Config = gammity_config::parse_str(
+            r#"{ "version": 1, "streams": [ { "id": "tv",
+                "inputs": [ { "type": "udp", "id": "in", "address": "239.255.1.1", "port": 5000 } ],
+                "transcode": { "renditions": [
+                  { "id": "hd", "video": { "codec": "h264", "height": 720, "bitrate_kbps": 2000 } },
+                  { "id": "sd", "video": { "codec": "h264", "height": 360, "bitrate_kbps": 800 } } ] } } ] }"#,
+        )
+        .unwrap();
+        let lowered = gammity_config::inline::lower(&std::sync::Arc::new(file));
+        let s = lowered.map.stream("tv").unwrap();
+        let all = super::local_parts(s, |_| true);
+        assert_eq!(
+            all,
+            [
+                ("tv~source".to_owned(), "source".to_owned()),
+                ("tv".to_owned(), "hd".to_owned()),
+                ("tv~sd".to_owned(), "sd".to_owned())
+            ]
+        );
+        // An ingest node runs the source only; a deliver node the renditions only.
+        let ingest = super::local_parts(s, |p| p == "tv~source");
+        assert_eq!(ingest, [("tv~source".to_owned(), "source".to_owned())]);
+        let deliver = super::local_parts(s, |p| p != "tv~source");
+        assert_eq!(deliver.len(), 2);
+        assert!(super::local_parts(s, |_| false).is_empty());
+    }
+
     use super::*;
     use axum::http::HeaderValue;
 

@@ -1051,6 +1051,95 @@ fn only_rendition_addresses_can_be_referenced() {
 }
 
 #[test]
+fn rendition_parts_fail_over_to_their_fallback_whatever_the_failover_settings() {
+    use gammity_config::model::BackupMode;
+    for (stream_mode, warm) in [("disabled", true), ("passive", true), ("active", false)] {
+        let mut v = config(json!([
+            { "id": "npo1",
+              "inputs": [udp(5000),
+                         { "type": "image", "id": "slate", "path": "/srv/slate.png" }],
+              "backup": { "mode": stream_mode, "warm_standby": warm },
+              "transcode": { "renditions": ladder() },
+              "outputs": [{ "type": "hls", "id": "hls" }] }
+        ]));
+        v["settings"] = json!({ "failover": { "warm_standby": true, "warm_on_degraded": true } });
+        let (c, _) = lowered(&v);
+        // The stream's own redundancy stays in front of the transcoder.
+        assert_eq!(
+            stream(&c, "npo1~source").backup.warm_standby,
+            Some(warm),
+            "{stream_mode}"
+        );
+        for id in ["npo1", "npo1~sd", "npo1~ld"] {
+            let b = &stream(&c, id).backup;
+            assert!(
+                stream(&c, id)
+                    .inputs
+                    .iter()
+                    .any(|i| matches!(i, Input::Fallback(_))),
+                "{id} has its fallback"
+            );
+            assert_eq!(b.mode, Some(BackupMode::Active), "{stream_mode}: {id}");
+            assert_eq!(b.warm_standby, Some(false), "{stream_mode}: {id}");
+            assert_eq!(b.warm_on_degraded, Some(false), "{stream_mode}: {id}");
+        }
+    }
+}
+
+#[test]
+fn a_fallback_needs_an_absolute_path_or_a_url() {
+    let with = |slate: Value| {
+        config(json!([
+            { "id": "npo1", "inputs": [udp(5000), slate],
+              "transcode": { "renditions": ladder() },
+              "outputs": [{ "type": "hls", "id": "hls" }] }
+        ]))
+    };
+    let has_fallback = |v: &Value| {
+        let (c, _) = lowered(v);
+        stream(&c, "npo1~sd")
+            .inputs
+            .iter()
+            .any(|i| matches!(i, Input::Fallback(_)))
+    };
+    let relative = with(json!({ "type": "image", "id": "slate", "path": "slates/slate.png" }));
+    assert!(!has_fallback(&relative));
+    assert_issue(
+        &warnings(&relative),
+        "streams[0].inputs[1].path",
+        "not an absolute path",
+    );
+    for slate in [
+        json!({ "type": "image", "id": "slate", "path": "/srv/slate.png" }),
+        json!({ "type": "image", "id": "slate", "url": "https://slates.example/slate.png" }),
+    ] {
+        let v = with(slate);
+        assert!(has_fallback(&v));
+        assert!(
+            warnings(&v).iter().all(|i| !i.message.contains("absolute")),
+            "{:#?}",
+            warnings(&v)
+        );
+    }
+}
+
+#[test]
+fn the_internal_transcoder_cannot_feed_a_transcode_input() {
+    let mut v = inline(json!({ "renditions": ladder() }), json!([]));
+    v["streams"].as_array_mut().unwrap().push(json!({
+        "id": "copy",
+        "inputs": [{ "type": "transcode", "id": "t", "transcoder": "npo1~transcode",
+                     "rendition": "sd" }]
+    }));
+    let e = raw_errors(&v);
+    assert_issue(
+        &e,
+        "streams[1].inputs[0].transcoder",
+        "is the transcoder of stream \"npo1\"",
+    );
+}
+
+#[test]
 fn an_output_of_the_source_on_a_scrambled_stream_is_warned_about() {
     let mut v = inline(
         json!({ "renditions": ladder() }),

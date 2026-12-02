@@ -748,7 +748,7 @@ fn without_a_fallback_the_stream_goes_down_with_the_alert() {
 fn a_fallback_that_cannot_be_rendered_leaves_the_stream_down() {
     let rig = LinkRig::new("inline-fbfail");
     let env = outage_env(20);
-    // The fake backend cannot render a picture: the render fails.
+    // A picture that is not there: the render fails before ffmpeg runs.
     let slate =
         json!({ "type": "image", "id": "slate", "path": fixture("h264_aac_spts.ts") + ".png" });
     let (port, alerts) = hook_receiver();
@@ -767,7 +767,7 @@ fn a_fallback_that_cannot_be_rendered_leaves_the_stream_down() {
         .as_str()
         .unwrap_or("")
         .to_owned();
-    assert!(error.contains("cannot render"), "{error}");
+    assert!(error.contains("h264_aac_spts.ts.png"), "{error}");
     wait_until("tv goes down", LONG, || !n.on_air("tv"));
     wait_until("the transcoder_down alert", LONG, || {
         alerts

@@ -156,6 +156,7 @@ impl Engine {
                 registry.tracker().clone(),
             );
             opts.events = Some(runtime.events().clone());
+            opts.picture_fetcher = Arc::new(crate::transcode::HttpPictures);
             match crate::transcode::fake_backend_from_env() {
                 Ok(Some(fake)) => {
                     opts.launcher = Arc::new(fake.launcher());
