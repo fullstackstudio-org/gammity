@@ -1033,10 +1033,17 @@ fn real_ffmpeg_sends_the_fallback_while_ffmpeg_is_down() {
     assert_eq!(active(&n, "tv"), "fallback");
     let deadline = Instant::now() + Duration::from_secs(30);
     while !ladder_playlists(&n, "/hls/tv").is_some_and(|l| l.len() == 2) {
-        let last = text(&n, "/hls/tv/index.m3u8");
         assert!(
             Instant::now() < deadline,
-            "the ladder does not play on the fallback: {last:?}"
+            "the ladder does not play on the fallback: master {:?}, sd {:?}, tv {}, tv~sd {}, \
+             active {} / {}, worker {}",
+            get(n.api(), "/hls/tv/index.m3u8", &[]).map(|r| (r.status, r.body)),
+            get(n.api(), "/hls/tv~sd/index.m3u8", &[]).map(|r| (r.status, r.body)),
+            n.row("tv"),
+            n.row("tv~sd"),
+            active(&n, "tv"),
+            active(&n, "tv~sd"),
+            transcoder(&n, "tv~transcode")["state"]
         );
         std::thread::sleep(Duration::from_millis(300));
     }
