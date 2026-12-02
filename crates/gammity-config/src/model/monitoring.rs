@@ -1,5 +1,5 @@
 //! Monitoring export: push metrics and events to InfluxDB, Zabbix and webhooks, and route
-//! alerts to webhooks, Slack, Telegram and e-mail (AD-43).
+//! alerts to webhooks, Slack, Telegram and e-mail.
 
 use std::collections::BTreeMap;
 

@@ -1,5 +1,5 @@
-//! Cluster types (task 15.1): the status document a node answers on `GET /cluster/v1/status`
-//! (AD-46), its stream catalogue and DVR range table, and the view of the cluster that
+//! Cluster types: the status document a node answers on `GET /cluster/v1/status`,
+//! its stream catalogue and DVR range table, and the view of the cluster that
 //! `GET /api/v1/cluster*` shows. No secret or key ever appears here.
 //!
 //! The node-to-node documents are read leniently (unknown fields are ignored and missing ones
@@ -9,7 +9,7 @@ use gammity_config::model::ClusterRole;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// State of a node as seen from this node (AD-46).
+/// State of a node as seen from this node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeState {
@@ -78,7 +78,7 @@ pub struct NodeStatus {
     pub usage: NodeResources,
     /// The jobs the node runs, with their generation.
     pub jobs: Vec<JobReport>,
-    /// The assignment table the node's `jobs` were read from (task 15.6), from the same
+    /// The assignment table the node's `jobs` were read from, from the same
     /// snapshot.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assignments: Option<AssignmentsRef>,
@@ -97,7 +97,7 @@ pub struct NodeStatus {
     /// milliseconds; absent while the node copies nothing (the topology view shows it).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dvr_lag_ms: Option<u64>,
-    /// The shared config of the cluster on this node (task 15.3).
+    /// The shared config of the cluster on this node.
     pub shared: SharedSync,
 }
 
@@ -111,7 +111,7 @@ pub struct SharedRev {
     pub seq: u64,
 }
 
-/// The shared config of the cluster as one node has it (AD-55, task 15.3).
+/// The shared config of the cluster as one node has it.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct SharedSync {
@@ -177,7 +177,7 @@ pub struct NodeLoad {
     pub streams_onair: u32,
 }
 
-/// An amount per resource (AD-47), as capacity or as usage. Absent values are unknown or
+/// An amount per resource, as capacity or as usage. Absent values are unknown or
 /// unlimited.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -201,15 +201,15 @@ pub struct NodeResources {
     /// Tuners by adapter id (capacity: the node's enabled adapters; usage: those that
     /// enabled streams use).
     pub tuners: Vec<String>,
-    /// GPUs, with their limits, what is reserved on them and what they can run (task 15.8).
+    /// GPUs, with their limits, what is reserved on them and what they can run.
     /// Only in `capacity`; `usage.gpus` stays empty.
     pub gpus: Vec<GpuReport>,
-    /// What this node's ffmpeg can do and the cores its transcoders take (task 15.8).
+    /// What this node's ffmpeg can do and the cores its transcoders take.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transcode: Option<TranscodeReport>,
 }
 
-/// The transcoding part of a node's status (AD-48, task 15.8): the capability set of the
+/// The transcoding part of a node's status: the capability set of the
 /// probe, as the scheduler constrains placement with it, and the software cores in use.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -226,7 +226,7 @@ pub struct TranscodeReport {
     pub cores: Option<f64>,
 }
 
-/// One GPU of a node: its limits, what is reserved on it and what it can run (task 15.8).
+/// One GPU of a node: its limits, what is reserved on it and what it can run.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct GpuReport {
@@ -273,7 +273,7 @@ pub struct JobGpu {
     pub memory_mb: u64,
 }
 
-/// A job a node runs: one assigned to it by the controller's table (task 15.6).
+/// A job a node runs: one assigned to it by the controller's table.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct JobReport {
@@ -309,9 +309,9 @@ pub struct JobReport {
     pub gpu_degraded: bool,
 }
 
-/// An assignment table (task 15.6): `(term, generation)` orders tables; in
+/// An assignment table: `(term, generation)` orders tables; in
 /// `controller_table` also how long ago the controller last heard from each node (the nodes
-/// fence their exclusive jobs with it, AD-49).
+/// fence their exclusive jobs with it).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct AssignmentsRef {
@@ -356,10 +356,10 @@ pub struct CatalogueEntry {
     pub bitrate_bps: u64,
     /// Whether the node records the stream.
     pub has_dvr: bool,
-    /// Generation of the stream's link descriptor (AD-72): a node that sees it move fetches
+    /// Generation of the stream's link descriptor: a node that sees it move fetches
     /// the descriptor, so cluster nodes need no watch loop.
     pub link_generation: u64,
-    /// Codecs of the video and audio tracks (for stream pickers; task 15.4).
+    /// Codecs of the video and audio tracks (for stream pickers).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub codecs: Vec<String>,
 }
@@ -388,7 +388,7 @@ pub struct DvrStreamRanges {
     pub sync: DvrNodeSync,
 }
 
-/// How a node keeps the archive of one stream (task 15.10). The numbers are rounded so the
+/// How a node keeps the archive of one stream. The numbers are rounded so the
 /// table's generation moves when something worth showing changed, not on every second of lag.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -414,7 +414,7 @@ pub struct DvrNodeSync {
     pub bytes_behind: Option<u64>,
 }
 
-/// `GET /api/v1/cluster/dvr` (task 15.10): per stream with an archive anywhere in the cluster,
+/// `GET /api/v1/cluster/dvr`: per stream with an archive anywhere in the cluster,
 /// what every node holds and how the copies stand, from this node's own table and the range
 /// tables fetched from the others (never a request to a peer).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -482,15 +482,15 @@ pub struct ClusterOverview {
     pub groups: Vec<ClusterGroupView>,
     /// Every node, this one first.
     pub nodes: Vec<ClusterNodeView>,
-    /// The controller election as this node sees it (task 15.2).
+    /// The controller election as this node sees it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controller: Option<ControllerView>,
-    /// The hot-standby pair (task 15.12), when `cluster.standby` is set.
+    /// The hot-standby pair, when `cluster.standby` is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standby: Option<StandbyView>,
 }
 
-/// The role of a node of a hot-standby pair (AD-56).
+/// The role of a node of a hot-standby pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum StandbyRole {
@@ -534,7 +534,7 @@ pub struct StandbyWitnessView {
     pub reachable: Option<bool>,
 }
 
-/// `GET /api/v1/cluster/standby`: the hot-standby pair as this node sees it (task 15.12).
+/// `GET /api/v1/cluster/standby`: the hot-standby pair as this node sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StandbyView {
     /// This node's id.
@@ -628,7 +628,7 @@ pub struct ControllerView {
     pub error: Option<String>,
 }
 
-/// `GET /api/v1/cluster/jobs` (task 15.6): the jobs of the placed streams and transcoders
+/// `GET /api/v1/cluster/jobs`: the jobs of the placed streams and transcoders
 /// and where they run, from the assignment table this node has (the controller's own, else
 /// the last one fetched from it).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -818,7 +818,7 @@ pub struct ClusterNodeView {
     pub status: Option<NodeStatus>,
 }
 
-/// What the `cluster` WebSocket topic carries (task 15.14, AD-58): the answers of
+/// What the `cluster` WebSocket topic carries: the answers of
 /// `GET /cluster`, `/cluster/jobs`, `/cluster/dvr` and `/cluster/balancer` in one message, so
 /// the dashboard updates every view from one "latest wins" state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -834,7 +834,7 @@ pub struct ClusterLive {
     pub balancer: Option<ClusterBalancer>,
 }
 
-/// `GET /api/v1/cluster/balancer` (task 15.9, AD-52): how the balancer of this node weighs the
+/// `GET /api/v1/cluster/balancer`: how the balancer of this node weighs the
 /// delivery nodes now, its counters and the last decisions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ClusterBalancer {

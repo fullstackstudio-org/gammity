@@ -162,7 +162,7 @@ None / Picture / Video" under the inputs.
 
 When the stream is the source of a transcoder, put the fallback here, on the source stream, not on the rendition
 streams: the fallback then goes through the transcoder and every rendition keeps its codec, picture size, PIDs and
-ABR ladder, with silence for audio tracks the fallback lacks ([transcoding.md](transcoding.md#fallback-picture-and-video-through-the-transcoder-task-1312)).
+ABR ladder, with silence for audio tracks the fallback lacks ([transcoding.md](transcoding.md#fallback-picture-and-video-through-the-transcoder)).
 A non-rendition backup on a rendition stream bypasses the transcoder; the validation warns about it.
 
 A stream that is transcoded itself (`streams[].transcode`) has this by construction: its inputs, backups and

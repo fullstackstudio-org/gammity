@@ -1,7 +1,7 @@
 //! Conditional-access types of the API (tasks 8.7 and 8.13): the descrambling of an input, the
 //! softcams, the Simulcrypt scrambling of streams and multiplex services, and the CA systems
 //! with their ECMG channels and EMM generators. Only counters, states, PIDs and CAIDs: never keys, control words, ECM or EMM
-//! content, passwords or DES keys (CAS-AD-10).
+//! content, passwords or DES keys.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -375,7 +375,7 @@ pub struct ScrambleCasInfo {
 }
 
 /// The Simulcrypt scrambling of a stream (`scramble` in the stream status) or a multiplex
-/// service (`scramble` in the service rows). Counters, states and PIDs only (CAS-AD-10).
+/// service (`scramble` in the service rows). Counters, states and PIDs only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ScrambleInfo {
     /// State.

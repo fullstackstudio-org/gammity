@@ -1323,7 +1323,7 @@ fn extra_args_refuse_the_verified_bypasses() {
         "needs a value after it, not the option",
     );
     // Negation of a boolean.
-    refused(&["-nocopyts"], 0, "AD-36");
+    refused(&["-nocopyts"], 0, "owns the timestamps");
     refused(&["-noaccurate_seek"], 0, "not in the allowed set");
     // File writers and readers.
     for (list, needle) in [
@@ -1356,7 +1356,7 @@ fn extra_args_refuse_the_verified_bypasses() {
     refused(&["-flags", "-cgop"], 1, "open_gop");
     // Bitstream filters can rewrite timestamps after the encoder.
     for bsf in ["-bsf", "-absf", "-vbsf"] {
-        refused(&[bsf, "setts=ts=0"], 0, "AD-36");
+        refused(&[bsf, "setts=ts=0"], 0, "bitstream filter");
     }
     // Keyframe placement belongs to gammity (AD-36).
     for (list, needle) in [

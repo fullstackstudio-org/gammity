@@ -218,15 +218,15 @@ pub struct Config {
     /// Reusable transcoder settings that `transcoders[].profile` points at.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transcode_profiles: Vec<TranscodeProfile>,
-    /// The cluster this node belongs to (AD-44..AD-47). Without it gammity is a single
+    /// The cluster this node belongs to. Without it gammity is a single
     /// server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster: Option<Cluster>,
-    /// The gammity link (AD-72): which peers may read which streams of this server over
+    /// The gammity link: which peers may read which streams of this server over
     /// `/link/v1/`. Without peers nothing is offered.
     #[serde(default, skip_serializing_if = "defaults::is_default")]
     pub link: Link,
-    /// DRM (AD-67): the key providers that HLS (fMP4) and DASH outputs with `drm` take their
+    /// DRM: the key providers that HLS (fMP4) and DASH outputs with `drm` take their
     /// keys from. See docs/drm.md.
     #[serde(default, skip_serializing_if = "defaults::is_default")]
     pub drm: DrmConfig,

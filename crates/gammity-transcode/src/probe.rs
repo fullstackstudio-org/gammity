@@ -190,7 +190,7 @@ pub struct EncodeTest {
     pub took_ms: u64,
 }
 
-/// Whether AV1 can be muxed into MPEG-TS (AD-64).
+/// Whether AV1 can be muxed into MPEG-TS.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Av1TsMux {
     /// `supported`, `unsupported` or `untested` (no AV1 encoder to make test frames with).
@@ -267,7 +267,7 @@ pub struct Capabilities {
     pub devices: Vec<GpuDevice>,
     /// One test per device and encoder.
     pub tests: Vec<EncodeTest>,
-    /// Decode and filter tests per device (task 13.5).
+    /// Decode and filter tests per device.
     #[serde(default)]
     pub device_tests: Vec<DeviceTest>,
     /// AV1 in MPEG-TS.
@@ -1366,7 +1366,7 @@ fn run_device_tests(
     results.into_iter().flatten().collect()
 }
 
-/// Test-muxes a few AV1 frames into MPEG-TS (AD-64).
+/// Test-muxes a few AV1 frames into MPEG-TS.
 fn test_av1_ts(ffmpeg: &Path, encoders: &[CodecEntry], timeout: Duration) -> Av1TsMux {
     let Some(encoder) = AV1_SOFTWARE
         .iter()

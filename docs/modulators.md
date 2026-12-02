@@ -127,7 +127,7 @@ Linux interfaces has been implemented yet; this needs a card on the bench.
 
 ## In a cluster
 
-A modulator output of a placed stream (task 15.7) is a push output of the ingest job: it runs on the node that ingests
+A modulator output of a placed stream is a push output of the ingest job: it runs on the node that ingests
 the stream and sends through the job's send gate. The card is opened only while the gate is open (this node runs the
 job and hears from the cluster controller). Once the gate has been closed for 250 ms the output asks the driver to
 mute the RF carrier, when the driver can (`ModulatorDevice::mute`; none of the drivers here implements it yet), and

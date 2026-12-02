@@ -537,7 +537,7 @@
     },
     "AudioTrack": {
       "additionalProperties": false,
-      "description": "One entry of `audio_tracks[]` (AD-63): which source track and how to encode it.",
+      "description": "One entry of `audio_tracks[]`: which source track and how to encode it.",
       "properties": {
         "audio": {
           "anyOf": [
@@ -1009,7 +1009,7 @@
     },
     "BalancerSettings": {
       "additionalProperties": false,
-      "description": "How the balancer picks a delivery node (`cluster.balancer`, AD-52). It only acts on nodes\nwith the `balancer` role, and the settings are read per request, so a change applies live.",
+      "description": "How the balancer picks a delivery node (`cluster.balancer`). It only acts on nodes\nwith the `balancer` role, and the settings are read per request, so a change applies live.",
       "properties": {
         "max_load": {
           "default": 0.85,
@@ -1094,7 +1094,7 @@
     },
     "Burn": {
       "additionalProperties": false,
-      "description": "Text, clock or subtitles burned into the picture. gammity renders the overlay itself and\ngives it to ffmpeg as a second input (AD-62).",
+      "description": "Text, clock or subtitles burned into the picture. gammity renders the overlay itself and\ngives it to ffmpeg as a second input.",
       "properties": {
         "box": {
           "anyOf": [
@@ -1464,7 +1464,7 @@
       "type": "object"
     },
     "CasFail": {
-      "description": "What a Simulcrypt service does when no ECM can be had (CAS-AD-9).",
+      "description": "What a Simulcrypt service does when no ECM can be had.",
       "oneOf": [
         {
           "const": "closed",
@@ -1551,7 +1551,7 @@
         },
         "balancer": {
           "$ref": "#/$defs/BalancerSettings",
-          "description": "The balancer (AD-52, task 15.9): how nodes with the `balancer` role answer `/lb/`."
+          "description": "The balancer: how nodes with the `balancer` role answer `/lb/`."
         },
         "dead_after_ms": {
           "default": 4000,
@@ -1564,7 +1564,7 @@
         "dvr_fallback": {
           "$ref": "#/$defs/DvrFallback",
           "default": "redirect",
-          "description": "What a node does with a catch-up (DVR) request for a range its own archive lacks when\nanother node's archive holds it (AD-54, task 15.11): `redirect` (default) answers `302`\nto that node's `play_url`; `proxy` authorises the viewer here and relays the answer of\nthat node over the cluster link (for nodes viewers cannot reach); `off` answers `404`.\nRead per request, so a change applies live."
+          "description": "What a node does with a catch-up (DVR) request for a range its own archive lacks when\nanother node's archive holds it: `redirect` (default) answers `302`\nto that node's `play_url`; `proxy` authorises the viewer here and relays the answer of\nthat node over the cluster link (for nodes viewers cannot reach); `off` answers `404`.\nRead per request, so a change applies live."
         },
         "groups": {
           "description": "Sets of nodes that share work for some roles. A role in a group must be held by every\nmember.",
@@ -1616,7 +1616,7 @@
         },
         "scheduler": {
           "$ref": "#/$defs/SchedulerSettings",
-          "description": "The scheduler of the controller (AD-49, task 15.6): how jobs of placed streams and\ntranscoders are moved between nodes."
+          "description": "The scheduler of the controller: how jobs of placed streams and\ntranscoders are moved between nodes."
         },
         "secret": {
           "$ref": "#/$defs/Secret",
@@ -1641,7 +1641,7 @@
               "type": "null"
             }
           ],
-          "description": "The hot-standby pair (AD-56, task 15.12): two nodes run every stream warm, and the\noutputs that must not exist twice (multicast, modulators, SRT callers, RTMP and HTTP\npush, Simulcrypt) send only on the active one. Exclusive with `placement` and with the\n`controller` role. Changing it needs a restart."
+          "description": "The hot-standby pair: two nodes run every stream warm, and the\noutputs that must not exist twice (multicast, modulators, SRT callers, RTMP and HTTP\npush, Simulcrypt) send only on the active one. Exclusive with `placement` and with the\n`controller` role. Changing it needs a restart."
         },
         "sync": {
           "anyOf": [
@@ -1652,7 +1652,7 @@
               "type": "null"
             }
           ],
-          "description": "What every node shares through the controller (AD-55, task 15.3): sections and\nselectors such as `\"softcam\"`, `\"epg.sources\"`, `\"settings.failover\"`,\n`\"streams:tag=news\"`, `\"streams:id=npo-*\"` or `\"defaults\"`. Everything not listed stays\nlocal to the node. A group's `sync` wins for its members, section by section. Absent\nhere and on every group: nothing is shared."
+          "description": "What every node shares through the controller: sections and\nselectors such as `\"softcam\"`, `\"epg.sources\"`, `\"settings.failover\"`,\n`\"streams:tag=news\"`, `\"streams:id=npo-*\"` or `\"defaults\"`. Everything not listed stays\nlocal to the node. A group's `sync` wins for its members, section by section. Absent\nhere and on every group: nothing is shared."
         },
         "tls": {
           "anyOf": [
@@ -1668,7 +1668,7 @@
         "transport": {
           "$ref": "#/$defs/ClusterTransport",
           "default": "http",
-          "description": "How a node pulls a stream from another node (AD-50, task 15.13): `http` (default;\nHTTP-TS on the cluster link) or `srt` (the link's SRT transport, for lossy hops). It\nis the default for every hop; `transport_rules` override it per pair of nodes, groups\nor zones. A `gammity` input with its own `transport` other than `auto` wins over both."
+          "description": "How a node pulls a stream from another node: `http` (default;\nHTTP-TS on the cluster link) or `srt` (the link's SRT transport, for lossy hops). It\nis the default for every hop; `transport_rules` override it per pair of nodes, groups\nor zones. A `gammity` input with its own `transport` other than `auto` wins over both."
         },
         "transport_rules": {
           "description": "Transport per pair of nodes, groups or zones (at most 64). A hop between two nodes\ntakes the transport of the most specific rule that covers it (a node id counts more\nthan a group, a group more than a zone; equal: the first rule); a hop no rule covers\ntakes `transport`. Changing the rules applies live: a running pull whose transport\nchanged is restarted, the others are left alone.",
@@ -1741,7 +1741,7 @@
           "description": "Declared limits per resource; what is not declared is probed or unlimited."
         },
         "fingerprint": {
-          "description": "The SHA-256 fingerprint of the certificate the node's cluster listener presents (64\nhex digits, `:` between the bytes allowed). Filled in by joining with a join code\n(task 18.6): the cluster client accepts that certificate from any node even when the\nsystem does not trust it (a self-signed one); a certificate the system trusts is\naccepted as well, so a renewal by a trusted CA needs no change. Ignored with `tls`.",
+          "description": "The SHA-256 fingerprint of the certificate the node's cluster listener presents (64\nhex digits, `:` between the bytes allowed). Filled in by joining with a join code:\nthe cluster client accepts that certificate from any node even when the\nsystem does not trust it (a self-signed one); a certificate the system trusts is\naccepted as well, so a renewal by a trusted CA needs no change. Ignored with `tls`.",
           "type": [
             "string",
             "null"
@@ -1784,7 +1784,7 @@
       "type": "object"
     },
     "ClusterRole": {
-      "description": "What a node may do (AD-47). Roles are composable; a small setup gives one node all of\nthem.",
+      "description": "What a node may do. Roles are composable; a small setup gives one node all of\nthem.",
       "oneOf": [
         {
           "const": "controller",
@@ -1825,7 +1825,7 @@
     },
     "ClusterStandby": {
       "additionalProperties": false,
-      "description": "The hot-standby pair (`cluster.standby`, AD-56).\n\nThe two nodes exchange a heartbeat every 300 ms. At start a node waits `dead_after_ms`\nfor its peer: when the peer is active it becomes passive; when the peer does not answer\nit becomes active, but only while a majority of the `witness` targets is reachable (an\nisolated node stays passive); when both start together the higher `priority` wins, then\nthe lower node id. A node that comes back stays passive unless `preempt`. Two actives\nafter a partition heals: the one that ranks lower becomes passive at once.",
+      "description": "The hot-standby pair (`cluster.standby`).\n\nThe two nodes exchange a heartbeat every 300 ms. At start a node waits `dead_after_ms`\nfor its peer: when the peer is active it becomes passive; when the peer does not answer\nit becomes active, but only while a majority of the `witness` targets is reachable (an\nisolated node stays passive); when both start together the higher `priority` wins, then\nthe lower node id. A node that comes back stays passive unless `preempt`. Two actives\nafter a partition heals: the one that ranks lower becomes passive at once.",
       "properties": {
         "dead_after_ms": {
           "default": 1500,
@@ -1875,7 +1875,7 @@
     },
     "ClusterSync": {
       "additionalProperties": false,
-      "description": "What a cluster or a group shares through the controller (AD-55 as amended).",
+      "description": "What a cluster or a group shares through the controller.",
       "properties": {
         "exclude": {
           "description": "Parts of what `share` names that stay local: a part of a shared section\n(`\"epg.sources\"`) or entries of a shared list (`\"streams:tag=local\"`).",
@@ -4626,7 +4626,7 @@
     },
     "GammityMirror": {
       "additionalProperties": false,
-      "description": "Which facilities of the upstream's stream this server takes over (AD-72 point 7). An\nexplicit local setting of the stream always wins.",
+      "description": "Which facilities of the upstream's stream this server takes over. An\nexplicit local setting of the stream always wins.",
       "properties": {
         "dvr": {
           "$ref": "#/$defs/GammityDvrMirror",
@@ -4830,7 +4830,7 @@
     },
     "HlsEncryption": {
       "additionalProperties": false,
-      "description": "AES-128 encryption of an HLS output (AD-25): whole segments (TS, or the fMP4 media\nsegments; init and WebVTT segments stay clear), AES-128-CBC with the media sequence\nnumber as IV. The keys are derived from the secret in `<data_dir>/keys/hls.key`.",
+      "description": "AES-128 encryption of an HLS output: whole segments (TS, or the fMP4 media\nsegments; init and WebVTT segments stay clear), AES-128-CBC with the media sequence\nnumber as IV. The keys are derived from the secret in `<data_dir>/keys/hls.key`.",
       "properties": {
         "keyserver": {
           "anyOf": [
@@ -4950,7 +4950,7 @@
     },
     "HlsLowLatency": {
       "additionalProperties": false,
-      "description": "Low-latency HLS of an output (AD-28): every segment is also offered as parts of about\n`part_ms` milliseconds (`{sequence}.{part}.ts`; fMP4: one CMAF chunk per track,\n`{track}/{sequence}.{part}.m4s`), listed with `EXT-X-PART` in a version 9 playlist, so a\nplayer can stay a few parts behind the live edge.",
+      "description": "Low-latency HLS of an output: every segment is also offered as parts of about\n`part_ms` milliseconds (`{sequence}.{part}.ts`; fMP4: one CMAF chunk per track,\n`{track}/{sequence}.{part}.m4s`), listed with `EXT-X-PART` in a version 9 playlist, so a\nplayer can stay a few parts behind the live edge.",
       "properties": {
         "part_ms": {
           "default": 500,
@@ -5058,7 +5058,7 @@
     },
     "HttpPush": {
       "additionalProperties": false,
-      "description": "Push delivery of an HLS or DASH output (AD-65): every new segment and init segment, then\nthe playlists or the manifest that name them, is uploaded to `url`, and optionally\ndeleted again when it leaves the window. The output still serves the same files on its\nown play path.",
+      "description": "Push delivery of an HLS or DASH output: every new segment and init segment, then\nthe playlists or the manifest that name them, is uploaded to `url`, and optionally\ndeleted again when it leaves the window. The output still serves the same files on its\nown play path.",
       "properties": {
         "auth": {
           "$ref": "#/$defs/PushAuth",
@@ -6139,7 +6139,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "A local capture device: a V4L2 camera or capture card, with optional ALSA audio. Linux\nonly; encoded by a supervised ffmpeg worker (AD-74).",
+          "description": "A local capture device: a V4L2 camera or capture card, with optional ALSA audio. Linux\nonly; encoded by a supervised ffmpeg worker.",
           "properties": {
             "audio": {
               "anyOf": [
@@ -6778,7 +6778,7 @@
           ]
         },
         "mirrors": {
-          "description": "Mirror rules (AD-72 point 8): for every stream in the catalogue of the named upstreams\nthat matches, this server derives a stream with one `gammity` input and the rule's\noutputs and policy. Derived streams are never written to this file and are read-only\nin the API; a configured stream with the same id wins.",
+          "description": "Mirror rules: for every stream in the catalogue of the named upstreams\nthat matches, this server derives a stream with one `gammity` input and the rule's\noutputs and policy. Derived streams are never written to this file and are read-only\nin the API; a configured stream with the same id wins.",
           "items": {
             "$ref": "#/$defs/LinkMirror"
           },
@@ -6813,7 +6813,7 @@
     },
     "LinkMirror": {
       "additionalProperties": false,
-      "description": "A mirror rule: whole servers without per-stream config (AD-72 point 8, AD-51). Every\nstream that one of the upstreams in `from` offers this server and that matches `include`\nand not `exclude` becomes a derived stream: one `gammity` input with every matching\nupstream of `from` (in that order, with failover), the rule's `outputs`, `play` and `dvr`,\nand the metadata of the upstream.",
+      "description": "A mirror rule: whole servers without per-stream config. Every\nstream that one of the upstreams in `from` offers this server and that matches `include`\nand not `exclude` becomes a derived stream: one `gammity` input with every matching\nupstream of `from` (in that order, with failover), the rule's `outputs`, `play` and `dvr`,\nand the metadata of the upstream.",
       "properties": {
         "dvr": {
           "anyOf": [
@@ -7024,7 +7024,7 @@
       "type": "object"
     },
     "LinkShare": {
-      "description": "What a peer may read of a stream (AD-72 point 3).",
+      "description": "What a peer may read of a stream.",
       "oneOf": [
         {
           "const": "ts",
@@ -7103,7 +7103,7 @@
     },
     "LinkUpstream": {
       "additionalProperties": false,
-      "description": "One upstream: another gammity this server pulls streams from (AD-72 point 1). The other\nside must list this server as a peer (`link.peers[]`) with the same key.",
+      "description": "One upstream: another gammity this server pulls streams from. The other\nside must list this server as a peer (`link.peers[]`) with the same key.",
       "properties": {
         "allow_plaintext": {
           "description": "Allow an `http://` URL. Requests and answers are signed either way, but over plain\nHTTP anyone on the path can read the streams.",
@@ -7244,12 +7244,12 @@
         },
         {
           "const": "cluster",
-          "description": "Node-to-node traffic of the cluster (`/cluster/v1/`, AD-45): only requests signed with\nthe cluster secret. Never part of the default roles; needs a `cluster` section.",
+          "description": "Node-to-node traffic of the cluster (`/cluster/v1/`): only requests signed with\nthe cluster secret. Never part of the default roles; needs a `cluster` section.",
           "type": "string"
         },
         {
           "const": "link",
-          "description": "The gammity link (`/link/v1/`, AD-72): only requests signed with the key of a\n`link.peers` entry. Never part of the default roles; serves nothing without peers.",
+          "description": "The gammity link (`/link/v1/`): only requests signed with the key of a\n`link.peers` entry. Never part of the default roles; serves nothing without peers.",
           "type": "string"
         }
       ]
@@ -7837,7 +7837,7 @@
               "type": "null"
             }
           ],
-          "description": "In a cluster: the group whose nodes may run the multiplex; the controller's scheduler\npicks one and moves it when that node fails (AD-48). Exclusive with `cluster.nodes`\nand with a hot-standby pair (`cluster.standby`)."
+          "description": "In a cluster: the group whose nodes may run the multiplex; the controller's scheduler\npicks one and moves it when that node fails. Exclusive with `cluster.nodes`\nand with a hot-standby pair (`cluster.standby`)."
         },
         "play": {
           "anyOf": [
@@ -7983,7 +7983,7 @@
     },
     "MuxPlacement": {
       "additionalProperties": false,
-      "description": "Where a multiplex runs in a cluster (`multiplexes[].placement`, AD-48 for multiplexes):\nthe whole multiplex (its multiplexer and every output) on exactly one node of `group`,\nchosen by the controller's scheduler and moved when that node fails. A multiplex with a\npush output (`udp`, an `srt` caller) is an exclusive job: it sends only while its node\nholds the fence, so two nodes never send it at once. The streams of its services are\npulled to that node from where they run.",
+      "description": "Where a multiplex runs in a cluster (`multiplexes[].placement`):\nthe whole multiplex (its multiplexer and every output) on exactly one node of `group`,\nchosen by the controller's scheduler and moved when that node fails. A multiplex with a\npush output (`udp`, an `srt` caller) is an exclusive job: it sends only while its node\nholds the fence, so two nodes never send it at once. The streams of its services are\npulled to that node from where they run.",
       "properties": {
         "adapters": {
           "description": "Adapters (ids of `adapters[]` in a node's config, for example the card of a modulator\nthat this multiplex feeds) the node must have: only nodes that list every one of them\nmay run the multiplex.",
@@ -8253,7 +8253,7 @@
     },
     "NodeCapacity": {
       "additionalProperties": false,
-      "description": "Declared capacity of a node (AD-47). Every field is optional.",
+      "description": "Declared capacity of a node. Every field is optional.",
       "properties": {
         "cpu": {
           "description": "CPU cores available to gammity (default: the cores of the machine).",
@@ -8527,7 +8527,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "standby": {
               "anyOf": [
@@ -8538,7 +8538,7 @@
                   "type": "null"
                 }
               ],
-              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "subtitles": {
               "$ref": "#/$defs/TsSubtitles",
@@ -8642,7 +8642,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "standby": {
               "anyOf": [
@@ -8653,7 +8653,7 @@
                   "type": "null"
                 }
               ],
-              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "subtitles": {
               "$ref": "#/$defs/TsSubtitles",
@@ -8693,7 +8693,7 @@
                   "type": "null"
                 }
               ],
-              "description": "DRM (AD-67): common encryption (`cenc` or `cbcs`) of the fMP4 segments with keys from\na key provider (`drm.providers`), signalled with `EXT-X-KEY` (`SAMPLE-AES-CTR` /\n`SAMPLE-AES`) per system. Needs `container: \"fmp4\"`; cannot be combined with\n`encryption`. See docs/drm.md. Default: off."
+              "description": "DRM: common encryption (`cenc` or `cbcs`) of the fMP4 segments with keys from\na key provider (`drm.providers`), signalled with `EXT-X-KEY` (`SAMPLE-AES-CTR` /\n`SAMPLE-AES`) per system. Needs `container: \"fmp4\"`; cannot be combined with\n`encryption`. See docs/drm.md. Default: off."
             },
             "enabled": {
               "default": true,
@@ -8787,7 +8787,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "standby": {
               "anyOf": [
@@ -8798,7 +8798,7 @@
                   "type": "null"
                 }
               ],
-              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "subtitles": {
               "$ref": "#/$defs/Subtitles",
@@ -8848,7 +8848,7 @@
                   "type": "null"
                 }
               ],
-              "description": "DRM (AD-67): common encryption (`cenc` or `cbcs`) of the segments with keys from a key\nprovider (`drm.providers`), signalled with `ContentProtection` elements per system.\nSee docs/drm.md. Default: off."
+              "description": "DRM: common encryption (`cenc` or `cbcs`) of the segments with keys from a key\nprovider (`drm.providers`), signalled with `ContentProtection` elements per system.\nSee docs/drm.md. Default: off."
             },
             "enabled": {
               "default": true,
@@ -8920,7 +8920,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "standby": {
               "anyOf": [
@@ -8931,7 +8931,7 @@
                   "type": "null"
                 }
               ],
-              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "subtitles": {
               "$ref": "#/$defs/Subtitles",
@@ -9044,7 +9044,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "standby": {
               "anyOf": [
@@ -9055,7 +9055,7 @@
                   "type": "null"
                 }
               ],
-              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "type": {
               "const": "icecast",
@@ -9227,7 +9227,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "standby": {
               "anyOf": [
@@ -9238,7 +9238,7 @@
                   "type": "null"
                 }
               ],
-              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "statsout_s": {
               "description": "Log the libsrt statistics of every connection every this many seconds as one JSON\nline (log target `gammity::srt::stats`).",
@@ -9345,7 +9345,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "standby": {
               "anyOf": [
@@ -9356,7 +9356,7 @@
                   "type": "null"
                 }
               ],
-              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "type": {
               "const": "preview",
@@ -9467,7 +9467,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "standby": {
               "anyOf": [
@@ -9478,7 +9478,7 @@
                   "type": "null"
                 }
               ],
-              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "type": {
               "const": "rtmp",
@@ -9557,7 +9557,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `deliver`. Only for streams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `deliver`. Only for streams with `placement`."
             },
             "standby": {
               "anyOf": [
@@ -9568,7 +9568,7 @@
                   "type": "null"
                 }
               ],
-              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` serves players only\non the active node, `always` on both. Default: `always`. Without `cluster.standby` it\nhas no effect."
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` serves players only\non the active node, `always` on both. Default: `always`. Without `cluster.standby` it\nhas no effect."
             },
             "type": {
               "const": "rtsp",
@@ -9680,7 +9680,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "standard": {
               "$ref": "#/$defs/ModulatorStandard",
@@ -9696,7 +9696,7 @@
                   "type": "null"
                 }
               ],
-              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "symbol_rate_kbd": {
               "default": 6900,
@@ -9783,7 +9783,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "standby": {
               "anyOf": [
@@ -9794,7 +9794,7 @@
                   "type": "null"
                 }
               ],
-              "description": "In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (`udp`,\n`modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),\n`always` for the others. Without `cluster.standby` it has no effect."
             },
             "timeout_s": {
               "default": 10,
@@ -9821,7 +9821,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Offers the stream to the peers of the gammity link (`link.peers`, AD-72). Starts no\ntask: the stream is read only while a peer pulls it.",
+          "description": "Offers the stream to the peers of the gammity link (`link.peers`). Starts no\ntask: the stream is read only while a peer pulls it.",
           "properties": {
             "enabled": {
               "default": true,
@@ -9877,7 +9877,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The stage of a placed stream this output runs with (AD-48): `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,\n`http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for\nstreams with `placement`."
             },
             "transports": {
               "default": [
@@ -9905,7 +9905,7 @@
     },
     "OutputDrm": {
       "additionalProperties": false,
-      "description": "Common encryption of an HLS (fMP4) or DASH output (AD-67).",
+      "description": "Common encryption of an HLS (fMP4) or DASH output.",
       "properties": {
         "provider": {
           "description": "Id of the key provider (`drm.providers[].id`).",
@@ -9974,7 +9974,7 @@
       ]
     },
     "OutputStage": {
-      "description": "`outputs[].stage`: which stage of a placed stream an output runs with (AD-48).",
+      "description": "`outputs[].stage`: which stage of a placed stream an output runs with.",
       "oneOf": [
         {
           "const": "ingest",
@@ -9989,7 +9989,7 @@
       ]
     },
     "OutputStandby": {
-      "description": "`outputs[].standby`: whether an output sends on both nodes of a hot-standby pair\n(AD-56).",
+      "description": "`outputs[].standby`: whether an output sends on both nodes of a hot-standby pair.",
       "oneOf": [
         {
           "const": "active_only",
@@ -11365,7 +11365,7 @@
     },
     "SchedulerSettings": {
       "additionalProperties": false,
-      "description": "The scheduler of the controller (`cluster.scheduler`, AD-49).",
+      "description": "The scheduler of the controller (`cluster.scheduler`).",
       "properties": {
         "rebalance": {
           "$ref": "#/$defs/RebalanceMode",
@@ -11579,7 +11579,7 @@
               "type": "null"
             }
           ],
-          "description": "The ClearKey licence endpoint of the outputs with `drm` (AD-67): present switches it on.\nIt hands out content keys in the clear, so it is for tests and players under your\ncontrol; by default only loopback clients get keys. Default: off."
+          "description": "The ClearKey licence endpoint of the outputs with `drm`: present switches it on.\nIt hands out content keys in the clear, so it is for tests and players under your\ncontrol; by default only loopback clients get keys. Default: off."
         },
         "config_history": {
           "$ref": "#/$defs/ConfigHistorySettings",
@@ -12096,7 +12096,7 @@
               "type": "null"
             }
           ],
-          "description": "Cluster settings of this stream: the components intra-cluster replication copies to\nother nodes (task 15.x). Absent: the filter of the stream's `link` output."
+          "description": "Cluster settings of this stream: the components intra-cluster replication copies to\nother nodes. Absent: the filter of the stream's `link` output."
         },
         "description": {
           "description": "Free-form description.",
@@ -12193,7 +12193,7 @@
               "type": "null"
             }
           ],
-          "description": "Where the stages of this stream run in a cluster (AD-48): the group that ingests it,\nthe groups that deliver it and its DVR replicas. The controller's scheduler assigns\neach job to a node (task 15.6). Absent: the stream runs on every node that has it."
+          "description": "Where the stages of this stream run in a cluster: the group that ingests it,\nthe groups that deliver it and its DVR replicas. The controller's scheduler assigns\neach job to a node. Absent: the stream runs on every node that has it."
         },
         "play": {
           "anyOf": [
@@ -12244,7 +12244,7 @@
               "type": "null"
             }
           ],
-          "description": "Transcode this stream itself (AD-75): the stream keeps its id and play URLs and carries\nthe first rendition; with two or more renditions its HLS and DASH outputs become ABR\nladders. `outputs[].rendition` binds an output to one rendition or to the untranscoded\n`source`. See \"Two ways to transcode\" in docs/transcoding.md."
+          "description": "Transcode this stream itself: the stream keeps its id and play URLs and carries\nthe first rendition; with two or more renditions its HLS and DASH outputs become ABR\nladders. `outputs[].rendition` binds an output to one rendition or to the untranscoded\n`source`. See \"Two ways to transcode\" in docs/transcoding.md."
         },
         "tvg_id": {
           "description": "Channel id of the stream in M3U playlists (`tvg-id`). Default: `epg.xmltv_id`, else\nthe stream id.",
@@ -12262,14 +12262,14 @@
     },
     "StreamCluster": {
       "additionalProperties": false,
-      "description": "The per-stream cluster settings (`streams[].cluster`): the hook of intra-cluster\nreplication (task 15.x). Replication is not built yet; the setting is accepted and shown,\nand takes effect when the cluster data plane copies streams between nodes.",
+      "description": "The per-stream cluster settings (`streams[].cluster`): the hook of intra-cluster\nreplication. Replication is not built yet; the setting is accepted and shown,\nand takes effect when the cluster data plane copies streams between nodes.",
       "properties": {
         "filter": {
           "$ref": "#/$defs/ComponentFilter",
           "description": "The components replication copies to other nodes. Absent or empty: the filter of the\nstream's `link` output. A replica cannot serve what the filter removes."
         },
         "nodes": {
-          "description": "The cluster nodes that run the stream (AD-55): on any other node it is kept in the\nconfig but not started. Empty: every node that has it. A stream that a node holds\nthrough the shared config can so be limited to the nodes meant to run it.",
+          "description": "The cluster nodes that run the stream: on any other node it is kept in the\nconfig but not started. Empty: every node that has it. A stream that a node holds\nthrough the shared config can so be limited to the nodes meant to run it.",
           "items": {
             "type": "string"
           },
@@ -12372,7 +12372,7 @@
               "type": "null"
             }
           ],
-          "description": "Catch-up from another gammity over the link (AD-72 point 7). With `mode: \"proxy\"`\nevery catch-up request this archive cannot answer itself is authorised here and\nrelayed from the upstream: with `enabled: false` the stream keeps no archive at all,\nwith `enabled: true` it records and only the ranges it lacks come from the upstream.\nCannot be combined with `encryption` in `proxy` mode (use `mirror`)."
+          "description": "Catch-up from another gammity over the link. With `mode: \"proxy\"`\nevery catch-up request this archive cannot answer itself is authorised here and\nrelayed from the upstream: with `enabled: false` the stream keeps no archive at all,\nwith `enabled: true` it records and only the ranges it lacks come from the upstream.\nCannot be combined with `encryption` in `proxy` mode (use `mirror`)."
         }
       },
       "type": "object"
@@ -12468,7 +12468,7 @@
     },
     "StreamPlacement": {
       "additionalProperties": false,
-      "description": "Where the stages of a stream run in a cluster (`streams[].placement`, AD-48). The\ncontroller's scheduler places the ingest stage on one node of the `ingest` group and each\nDVR replica on a node of the DVR group (task 15.6). Without `placement` a stream runs on\nevery node that has it in its config, as without a cluster.",
+      "description": "Where the stages of a stream run in a cluster (`streams[].placement`). The\ncontroller's scheduler places the ingest stage on one node of the `ingest` group and each\nDVR replica on a node of the DVR group. Without `placement` a stream runs on\nevery node that has it in its config, as without a cluster.",
       "properties": {
         "bitrate_mbps": {
           "default": 8,
@@ -12650,7 +12650,7 @@
     },
     "StreamTranscode": {
       "additionalProperties": false,
-      "description": "Inline transcoding of a stream (`streams[].transcode`, AD-75): the stream itself is\nconverted. The operator keeps one stream (one id, the same play URLs); the first\nrendition is what the stream carries, and with two or more renditions its HLS and\nDASH outputs become ABR ladders. See \"Two ways to transcode\" in docs/transcoding.md.",
+      "description": "Inline transcoding of a stream (`streams[].transcode`): the stream itself is\nconverted. The operator keeps one stream (one id, the same play URLs); the first\nrendition is what the stream carries, and with two or more renditions its HLS and\nDASH outputs become ABR ladders. See \"Two ways to transcode\" in docs/transcoding.md.",
       "properties": {
         "audio": {
           "anyOf": [
@@ -12753,7 +12753,7 @@
         "fallback": {
           "$ref": "#/$defs/TranscodeFallback",
           "default": "auto",
-          "description": "When the transcoder stops, viewers get the stream's slate or fallback video instead\nof nothing. `auto` sends the stream's fallback (its lowest-priority `image` or\nlooping `file` input), rendered once per rendition in the rendition's codec, size\nand bitrate, without the failed worker (AD-75a); `off` lets the stream go down. A\nstream without such an input goes down either way. Default: `auto`."
+          "description": "When the transcoder stops, viewers get the stream's slate or fallback video instead\nof nothing. `auto` sends the stream's fallback (its lowest-priority `image` or\nlooping `file` input), rendered once per rendition in the rendition's codec, size\nand bitrate, without the failed worker; `off` lets the stream go down. A\nstream without such an input goes down either way. Default: `auto`."
         },
         "fps": {
           "anyOf": [
@@ -13437,7 +13437,7 @@
       ]
     },
     "TranscodeFallback": {
-      "description": "What a stream that is transcoded inline sends while its transcoder is down\n(`streams[].transcode.fallback`, AD-75a).",
+      "description": "What a stream that is transcoded inline sends while its transcoder is down\n(`streams[].transcode.fallback`).",
       "oneOf": [
         {
           "const": "auto",
@@ -13675,7 +13675,7 @@
     },
     "Transcoder": {
       "additionalProperties": false,
-      "description": "A transcoder: one ffmpeg process that decodes a stream once and encodes all its\nrenditions (AD-34). Each rendition becomes a normal stream through a `transcode`\ninput.",
+      "description": "A transcoder: one ffmpeg process that decodes a stream once and encodes all its\nrenditions. Each rendition becomes a normal stream through a `transcode`\ninput.",
       "properties": {
         "audio": {
           "anyOf": [
@@ -13862,7 +13862,7 @@
               "type": "null"
             }
           ],
-          "description": "Where the transcoder runs in a cluster (AD-48): one node of a group that shares\nthe role `transcode`, chosen by the controller's scheduler (task 15.6)."
+          "description": "Where the transcoder runs in a cluster: one node of a group that shares\nthe role `transcode`, chosen by the controller's scheduler."
         },
         "profile": {
           "description": "Id of a `transcode_profiles[]` entry that supplies every field this transcoder\ndoes not set itself.",
@@ -13903,7 +13903,7 @@
     },
     "TranscoderPlacement": {
       "additionalProperties": false,
-      "description": "Where a transcoder runs in a cluster (`transcoders[].placement`, AD-48, and\n`streams[].transcode.placement` of a stream transcoded inline, AD-75): the whole ladder on\none node of `group`. A stream transcoded inline without it runs its worker in the group of\n`placement.ingest`, with the stream's priority and no zone.",
+      "description": "Where a transcoder runs in a cluster (`transcoders[].placement` and\n`streams[].transcode.placement` of a stream transcoded inline): the whole ladder on\none node of `group`. A stream transcoded inline without it runs its worker in the group of\n`placement.ingest`, with the stream's priority and no zone.",
       "properties": {
         "cpu": {
           "description": "CPU cores the scheduler counts for the transcoder. Default: an estimate per rendition\nfrom its resolution.",
@@ -14501,7 +14501,7 @@
     },
     "UpdateSettings": {
       "additionalProperties": false,
-      "description": "`settings.update`: updates started from the API (AD-73).",
+      "description": "`settings.update`: updates started from the API.",
       "properties": {
         "api": {
           "default": true,
@@ -14640,7 +14640,7 @@
         },
         {
           "const": "av1",
-          "description": "AV1 (needs a chain that can carry it, AD-64).",
+          "description": "AV1 (needs a chain that can carry it).",
           "type": "string"
         }
       ]
@@ -14724,7 +14724,7 @@
           "type": "object"
         },
         "extra_args": {
-          "description": "Extra ffmpeg arguments for this output stream, one list item per argument (never a shell\nstring): an option such as `-bf`, then its value `0`. Only the tuning options of the\nallow-list are accepted (see docs/transcoding.md), each with exactly the value it takes.\ngammity adds the stream specifier (`-bf:v`) and places them after its own options;\n`-x264-params`, `-x265-params`, `-svtav1-params` and `-flags` are merged into gammity's\nown. Options that move keyframes or timestamps are refused (AD-36): set `gop_s`. At most\n32 items of at most 256 printable ASCII characters.",
+          "description": "Extra ffmpeg arguments for this output stream, one list item per argument (never a shell\nstring): an option such as `-bf`, then its value `0`. Only the tuning options of the\nallow-list are accepted (see docs/transcoding.md), each with exactly the value it takes.\ngammity adds the stream specifier (`-bf:v`) and places them after its own options;\n`-x264-params`, `-x265-params`, `-svtav1-params` and `-flags` are merged into gammity's\nown. Options that move keyframes or timestamps are refused: set `gop_s`. At most\n32 items of at most 256 printable ASCII characters.",
           "items": {
             "type": "string"
           },
@@ -15135,7 +15135,7 @@
           "type": "null"
         }
       ],
-      "description": "The cluster this node belongs to (AD-44..AD-47). Without it gammity is a single\nserver."
+      "description": "The cluster this node belongs to. Without it gammity is a single\nserver."
     },
     "descramble": {
       "anyOf": [
@@ -15150,7 +15150,7 @@
     },
     "drm": {
       "$ref": "#/$defs/DrmConfig",
-      "description": "DRM (AD-67): the key providers that HLS (fMP4) and DASH outputs with `drm` take their\nkeys from. See docs/drm.md."
+      "description": "DRM: the key providers that HLS (fMP4) and DASH outputs with `drm` take their\nkeys from. See docs/drm.md."
     },
     "epg": {
       "$ref": "#/$defs/EpgConfig",
@@ -15164,7 +15164,7 @@
     },
     "link": {
       "$ref": "#/$defs/Link",
-      "description": "The gammity link (AD-72): which peers may read which streams of this server over\n`/link/v1/`. Without peers nothing is offered."
+      "description": "The gammity link: which peers may read which streams of this server over\n`/link/v1/`. Without peers nothing is offered."
     },
     "logging": {
       "$ref": "#/$defs/Logging",

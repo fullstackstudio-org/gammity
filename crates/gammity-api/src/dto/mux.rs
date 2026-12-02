@@ -1,4 +1,4 @@
-//! Multiplex types of the API (task 6.2g): the table rows, the detail status, the WebSocket
+//! Multiplex types of the API: the table rows, the detail status, the WebSocket
 //! messages of the topics `multiplexes` and `multiplex:<id>`, and the write reply.
 
 use schemars::JsonSchema;

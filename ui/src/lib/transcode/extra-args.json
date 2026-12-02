@@ -1393,35 +1393,35 @@
   "refused": [
     {
       "name": "g",
-      "reason": "gammity owns the keyframe interval so every rendition cuts at the same points (AD-36): set gop_s"
+      "reason": "gammity owns the keyframe interval so every rendition cuts at the same points: set gop_s"
     },
     {
       "name": "keyint_min",
-      "reason": "gammity owns the keyframe interval so every rendition cuts at the same points (AD-36): set gop_s"
+      "reason": "gammity owns the keyframe interval so every rendition cuts at the same points: set gop_s"
     },
     {
       "name": "force_key_frames",
-      "reason": "gammity places the keyframes on a shared grid (AD-36): set gop_s"
+      "reason": "gammity places the keyframes on a shared grid: set gop_s"
     },
     {
       "name": "forced-idr",
-      "reason": "gammity places the keyframes on a shared grid (AD-36): set gop_s"
+      "reason": "gammity places the keyframes on a shared grid: set gop_s"
     },
     {
       "name": "sc_threshold",
-      "reason": "scene cuts would add keyframes off the shared grid (AD-36): set gop_s"
+      "reason": "scene cuts would add keyframes off the shared grid: set gop_s"
     },
     {
       "name": "no-scenecut",
-      "reason": "scene cuts would add keyframes off the shared grid (AD-36): set gop_s"
+      "reason": "scene cuts would add keyframes off the shared grid: set gop_s"
     },
     {
       "name": "strict_gop",
-      "reason": "gammity owns the keyframe interval (AD-36): set gop_s"
+      "reason": "gammity owns the keyframe interval: set gop_s"
     },
     {
       "name": "intra-refresh",
-      "reason": "periodic intra refresh replaces keyframes (AD-36): set gop_s"
+      "reason": "periodic intra refresh replaces keyframes: set gop_s"
     },
     {
       "name": "nal-hrd",
@@ -1429,31 +1429,31 @@
     },
     {
       "name": "bsf",
-      "reason": "a bitstream filter can rewrite timestamps after the encoder (AD-36)"
+      "reason": "a bitstream filter can rewrite timestamps after the encoder"
     },
     {
       "name": "absf",
-      "reason": "a bitstream filter can rewrite timestamps after the encoder (AD-36)"
+      "reason": "a bitstream filter can rewrite timestamps after the encoder"
     },
     {
       "name": "vbsf",
-      "reason": "a bitstream filter can rewrite timestamps after the encoder (AD-36)"
+      "reason": "a bitstream filter can rewrite timestamps after the encoder"
     },
     {
       "name": "copyts",
-      "reason": "gammity owns the timestamps the keyframe alignment relies on (AD-36)"
+      "reason": "gammity owns the timestamps the keyframe alignment relies on"
     },
     {
       "name": "nocopyts",
-      "reason": "gammity owns the timestamps the keyframe alignment relies on (AD-36)"
+      "reason": "gammity owns the timestamps the keyframe alignment relies on"
     },
     {
       "name": "vsync",
-      "reason": "gammity owns the timestamps the keyframe alignment relies on (AD-36)"
+      "reason": "gammity owns the timestamps the keyframe alignment relies on"
     },
     {
       "name": "fps_mode",
-      "reason": "gammity owns the timestamps the keyframe alignment relies on (AD-36)"
+      "reason": "gammity owns the timestamps the keyframe alignment relies on"
     },
     {
       "name": "r",
@@ -1837,23 +1837,23 @@
       "owned": [
         {
           "name": "keyint",
-          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+          "reason": "gammity owns the keyframe grid every rendition shares: set gop_s or open_gop"
         },
         {
           "name": "min-keyint",
-          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+          "reason": "gammity owns the keyframe grid every rendition shares: set gop_s or open_gop"
         },
         {
           "name": "scenecut",
-          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+          "reason": "gammity owns the keyframe grid every rendition shares: set gop_s or open_gop"
         },
         {
           "name": "open-gop",
-          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+          "reason": "gammity owns the keyframe grid every rendition shares: set gop_s or open_gop"
         },
         {
           "name": "intra-refresh",
-          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+          "reason": "gammity owns the keyframe grid every rendition shares: set gop_s or open_gop"
         },
         {
           "name": "nal-hrd",
@@ -2181,35 +2181,35 @@
       "owned": [
         {
           "name": "keyint",
-          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+          "reason": "gammity owns the keyframe grid every rendition shares: set gop_s or open_gop"
         },
         {
           "name": "min-keyint",
-          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+          "reason": "gammity owns the keyframe grid every rendition shares: set gop_s or open_gop"
         },
         {
           "name": "scenecut",
-          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+          "reason": "gammity owns the keyframe grid every rendition shares: set gop_s or open_gop"
         },
         {
           "name": "scenecut-bias",
-          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+          "reason": "gammity owns the keyframe grid every rendition shares: set gop_s or open_gop"
         },
         {
           "name": "hist-scenecut",
-          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+          "reason": "gammity owns the keyframe grid every rendition shares: set gop_s or open_gop"
         },
         {
           "name": "open-gop",
-          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+          "reason": "gammity owns the keyframe grid every rendition shares: set gop_s or open_gop"
         },
         {
           "name": "radl",
-          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+          "reason": "gammity owns the keyframe grid every rendition shares: set gop_s or open_gop"
         },
         {
           "name": "intra-refresh",
-          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+          "reason": "gammity owns the keyframe grid every rendition shares: set gop_s or open_gop"
         },
         {
           "name": "bitrate",
@@ -2409,19 +2409,19 @@
       "owned": [
         {
           "name": "keyint",
-          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+          "reason": "gammity owns the keyframe grid every rendition shares: set gop_s or open_gop"
         },
         {
           "name": "intra-period",
-          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+          "reason": "gammity owns the keyframe grid every rendition shares: set gop_s or open_gop"
         },
         {
           "name": "irefresh-type",
-          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+          "reason": "gammity owns the keyframe grid every rendition shares: set gop_s or open_gop"
         },
         {
           "name": "scd",
-          "reason": "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop"
+          "reason": "gammity owns the keyframe grid every rendition shares: set gop_s or open_gop"
         },
         {
           "name": "rc",

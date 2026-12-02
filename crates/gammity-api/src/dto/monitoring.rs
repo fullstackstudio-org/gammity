@@ -1,4 +1,4 @@
-//! Monitoring types of the API (AD-43): the state of the exporters and the result of a test
+//! Monitoring types of the API: the state of the exporters and the result of a test
 //! message. Secrets and the receivers' addresses never appear here.
 
 use schemars::JsonSchema;

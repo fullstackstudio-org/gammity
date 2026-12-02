@@ -1,4 +1,4 @@
-//! Types of the gammity link (AD-72, task 15L.2): what `GET /link` shows of the publisher (its
+//! Types of the gammity link: what `GET /link` shows of the publisher (its
 //! peers, their running pulls and the refusal counters). Keys never appear here; peer
 //! addresses only as the operator sees them in the session list.
 
@@ -90,7 +90,7 @@ pub struct LinkPeerView {
     /// Bytes sent to it since the start.
     pub bytes_out: u64,
     /// A key rotation is under way: the peer's key before it is still accepted until the
-    /// peer signs with the new one (task 18.6).
+    /// peer signs with the new one.
     #[serde(default)]
     pub rotating: bool,
 }
@@ -177,11 +177,11 @@ pub struct LinkUpstreamView {
     /// The streams the `gammity` inputs pull from this upstream, with what is known of them.
     pub streams: Vec<LinkUpstreamStream>,
     /// The upstream is another node of this server's cluster (implicit, keys from the
-    /// cluster secret; task 15.4).
+    /// cluster secret).
     #[serde(default)]
     pub cluster_node: bool,
     /// A key rotation is under way: the key before it is kept until the upstream confirmed
-    /// the new one (task 18.6).
+    /// the new one.
     #[serde(default)]
     pub rotating: bool,
     /// The upstream's certificate is pinned by its fingerprint (paired with a join code).
@@ -268,7 +268,7 @@ pub struct LinkInputView {
     /// The bitrate of the pull over the last second or so, bit/s (0 while it pulls nothing).
     #[serde(default)]
     pub bitrate_bps: u64,
-    /// The provider is another node of this server's cluster (a stage hop; task 15.4).
+    /// The provider is another node of this server's cluster (a stage hop).
     #[serde(default)]
     pub cluster_hop: bool,
     /// The providers in `from`, best first, with what each is worth now.
@@ -300,7 +300,7 @@ pub struct LinkUpstreamCatalogue {
 }
 
 /// `GET /sources?kind=gammity&q=`: the streams this server can pull from other gammity
-/// servers, the other nodes of its cluster and its link upstreams together (task 15.4), for
+/// servers, the other nodes of its cluster and its link upstreams together, for
 /// the new-stream wizard. Names streams and providers only: no URL, address or key.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SourceCatalogue {

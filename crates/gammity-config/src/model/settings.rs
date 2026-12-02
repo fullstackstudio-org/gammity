@@ -154,14 +154,14 @@ pub struct Settings {
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<NetSettings>)]
     pub net: NetSettings,
-    /// The ClearKey licence endpoint of the outputs with `drm` (AD-67): present switches it on.
+    /// The ClearKey licence endpoint of the outputs with `drm`: present switches it on.
     /// It hands out content keys in the clear, so it is for tests and players under your
     /// control; by default only loopback clients get keys. Default: off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clearkey_licence: Option<super::drm::ClearKeyLicence>,
 }
 
-/// `settings.update`: updates started from the API (AD-73).
+/// `settings.update`: updates started from the API.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct UpdateSettings {
@@ -421,10 +421,10 @@ pub enum ListenerRole {
     Ui,
     /// Stream delivery (HTTP-TS, HLS, DASH, preview).
     Play,
-    /// Node-to-node traffic of the cluster (`/cluster/v1/`, AD-45): only requests signed with
+    /// Node-to-node traffic of the cluster (`/cluster/v1/`): only requests signed with
     /// the cluster secret. Never part of the default roles; needs a `cluster` section.
     Cluster,
-    /// The gammity link (`/link/v1/`, AD-72): only requests signed with the key of a
+    /// The gammity link (`/link/v1/`): only requests signed with the key of a
     /// `link.peers` entry. Never part of the default roles; serves nothing without peers.
     Link,
 }

@@ -716,7 +716,7 @@ holes, programme rows, ticks, keyboard steps, clip estimate) is unit tested in `
 (`npm run test:unit`). The tests need a built binary because `ui/dist` is embedded: `serve.mjs` runs
 `cargo build -p gammity`, and `npm run build` must have run after the last UI change.
 
-### The embeddable player and track selection (task 16.10)
+### The embeddable player and track selection
 
 Rust tests: `crates/gammity-output/src/tracks.rs` and `tracks_tests.rs` (the selector syntax, and the filter on a TS
 segment: which PIDs survive, the rewritten PMT, byte-exact streams, continuity counters across the wrap, parts cut
@@ -859,9 +859,9 @@ Deviations found on a specific box go in this section, with the box model and fi
 
 ### Hardware transcoding on real GPUs
 
-Not part of CI, and not done yet: no GPU was available when the hardware pipelines were written (task 13.5), so every
+Not part of CI, and not done yet: no GPU was available when the hardware pipelines were written, so every
 family is **untested on real hardware**. Record a confirmed run here (date, GPU, driver, ffmpeg version, which items
-passed); [transcoding.md](transcoding.md#hardware-pipelines-task-135) drops the label for that family then.
+passed); [transcoding.md](transcoding.md#hardware-pipelines) drops the label for that family then.
 
 | Family | Last confirmed run |
 | --- | --- |

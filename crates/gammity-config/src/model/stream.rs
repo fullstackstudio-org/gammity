@@ -66,7 +66,7 @@ pub struct Stream {
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<Processing>)]
     pub processing: Processing,
-    /// Transcode this stream itself (AD-75): the stream keeps its id and play URLs and carries
+    /// Transcode this stream itself: the stream keeps its id and play URLs and carries
     /// the first rendition; with two or more renditions its HLS and DASH outputs become ABR
     /// ladders. `outputs[].rendition` binds an output to one rendition or to the untranscoded
     /// `source`. See "Two ways to transcode" in docs/transcoding.md.
@@ -97,18 +97,18 @@ pub struct Stream {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play: Option<PlayPolicy>,
     /// Cluster settings of this stream: the components intra-cluster replication copies to
-    /// other nodes (task 15.x). Absent: the filter of the stream's `link` output.
+    /// other nodes. Absent: the filter of the stream's `link` output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster: Option<super::StreamCluster>,
-    /// Where the stages of this stream run in a cluster (AD-48): the group that ingests it,
+    /// Where the stages of this stream run in a cluster: the group that ingests it,
     /// the groups that deliver it and its DVR replicas. The controller's scheduler assigns
-    /// each job to a node (task 15.6). Absent: the stream runs on every node that has it.
+    /// each job to a node. Absent: the stream runs on every node that has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<super::StreamPlacement>,
 }
 
 impl Stream {
-    /// The `transcode` section when it is enabled (the stream is transcoded inline, AD-75).
+    /// The `transcode` section when it is enabled (the stream is transcoded inline).
     #[must_use]
     pub fn inline_transcode(&self) -> Option<&super::StreamTranscode> {
         self.transcode.as_ref().filter(|t| t.enabled)
@@ -123,8 +123,8 @@ impl Stream {
         })
     }
 
-    /// The component filter intra-cluster replication applies to this stream (the config hook
-    /// of task 15.x): `cluster.filter` when set, else the filter of the enabled `link` output,
+    /// The component filter intra-cluster replication applies to this stream (the config hook):
+    /// `cluster.filter` when set, else the filter of the enabled `link` output,
     /// else none. A replica cannot serve a component this filter removes.
     #[must_use]
     pub fn replication_filter(&self) -> Option<&super::ComponentFilter> {

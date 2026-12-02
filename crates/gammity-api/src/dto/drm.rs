@@ -1,4 +1,4 @@
-//! DRM key providers (AD-67): `GET /drm/providers` and `POST /drm/providers/{id}/test`.
+//! DRM key providers: `GET /drm/providers` and `POST /drm/providers/{id}/test`.
 //! Never a key or a credential.
 
 use schemars::JsonSchema;

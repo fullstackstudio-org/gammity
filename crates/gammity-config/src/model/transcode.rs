@@ -1,4 +1,4 @@
-//! Transcoding (AD-33, AD-34, AD-59): `transcoders[]`, the reusable `transcode_profiles[]`
+//! Transcoding: `transcoders[]`, the reusable `transcode_profiles[]`
 //! and the typed fields of the video, audio and overlay matrix.
 //!
 //! Every tunable of a transcoder or a profile is optional: an unset field inherits from the
@@ -300,7 +300,7 @@ pub struct BurnBox {
 }
 
 /// Text, clock or subtitles burned into the picture. gammity renders the overlay itself and
-/// gives it to ffmpeg as a second input (AD-62).
+/// gives it to ffmpeg as a second input.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Burn {
@@ -366,7 +366,7 @@ pub enum VideoCodec {
     Hevc,
     /// MPEG-2 video (software only).
     Mpeg2,
-    /// AV1 (needs a chain that can carry it, AD-64).
+    /// AV1 (needs a chain that can carry it).
     Av1,
 }
 
@@ -557,7 +557,7 @@ pub struct VideoEncode {
     /// allow-list are accepted (see docs/transcoding.md), each with exactly the value it takes.
     /// gammity adds the stream specifier (`-bf:v`) and places them after its own options;
     /// `-x264-params`, `-x265-params`, `-svtav1-params` and `-flags` are merged into gammity's
-    /// own. Options that move keyframes or timestamps are refused (AD-36): set `gop_s`. At most
+    /// own. Options that move keyframes or timestamps are refused: set `gop_s`. At most
     /// 32 items of at most 256 printable ASCII characters.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_args: Vec<String>,
@@ -737,7 +737,7 @@ pub struct AudioProfile {
     pub extra_args: Vec<String>,
 }
 
-/// One entry of `audio_tracks[]` (AD-63): which source track and how to encode it.
+/// One entry of `audio_tracks[]`: which source track and how to encode it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AudioTrack {
@@ -862,7 +862,7 @@ macro_rules! transcode_params {
 
 transcode_params! {
     /// A transcoder: one ffmpeg process that decodes a stream once and encodes all its
-    /// renditions (AD-34). Each rendition becomes a normal stream through a `transcode`
+    /// renditions. Each rendition becomes a normal stream through a `transcode`
     /// input.
     pub struct Transcoder {
         /// Transcoder id; lowercase letters, digits, `_` and `-`.
@@ -877,8 +877,8 @@ transcode_params! {
         /// does not set itself.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub profile: Option<String>,
-        /// Where the transcoder runs in a cluster (AD-48): one node of a group that shares
-        /// the role `transcode`, chosen by the controller's scheduler (task 15.6).
+        /// Where the transcoder runs in a cluster: one node of a group that shares
+        /// the role `transcode`, chosen by the controller's scheduler.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub placement: Option<super::TranscoderPlacement>,
     }
@@ -907,7 +907,7 @@ impl TranscodeRecord {
 }
 
 transcode_params! {
-    /// Inline transcoding of a stream (`streams[].transcode`, AD-75): the stream itself is
+    /// Inline transcoding of a stream (`streams[].transcode`): the stream itself is
     /// converted. The operator keeps one stream (one id, the same play URLs); the first
     /// rendition is what the stream carries, and with two or more renditions its HLS and
     /// DASH outputs become ABR ladders. See "Two ways to transcode" in docs/transcoding.md.
@@ -934,7 +934,7 @@ transcode_params! {
         /// When the transcoder stops, viewers get the stream's slate or fallback video instead
         /// of nothing. `auto` sends the stream's fallback (its lowest-priority `image` or
         /// looping `file` input), rendered once per rendition in the rendition's codec, size
-        /// and bitrate, without the failed worker (AD-75a); `off` lets the stream go down. A
+        /// and bitrate, without the failed worker; `off` lets the stream go down. A
         /// stream without such an input goes down either way. Default: `auto`.
         #[serde(default, skip_serializing_if = "d::is_default")]
         #[schemars(extend("default" = "auto"))]
@@ -943,7 +943,7 @@ transcode_params! {
 }
 
 /// What a stream that is transcoded inline sends while its transcoder is down
-/// (`streams[].transcode.fallback`, AD-75a).
+/// (`streams[].transcode.fallback`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TranscodeFallback {

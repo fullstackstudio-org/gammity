@@ -9,7 +9,7 @@
 //! read this one table.
 //!
 //! Options that move keyframes or timestamps are never listed: gammity owns the keyframe grid
-//! the renditions of a ladder share (AD-36). Parameter lists (`-x264-params`, `-x265-params`,
+//! the renditions of a ladder share. Parameter lists (`-x264-params`, `-x265-params`,
 //! `-svtav1-params`) are parsed key by key against their own allow-list and merged into the
 //! parameter string gammity builds, so gammity's keys stay in force.
 
@@ -790,35 +790,35 @@ pub const OPTIONS: &[OptionSpec] = &[
 pub const REFUSED: &[(&str, &str)] = &[
     (
         "g",
-        "gammity owns the keyframe interval so every rendition cuts at the same points (AD-36): set gop_s",
+        "gammity owns the keyframe interval so every rendition cuts at the same points: set gop_s",
     ),
     (
         "keyint_min",
-        "gammity owns the keyframe interval so every rendition cuts at the same points (AD-36): set gop_s",
+        "gammity owns the keyframe interval so every rendition cuts at the same points: set gop_s",
     ),
     (
         "force_key_frames",
-        "gammity places the keyframes on a shared grid (AD-36): set gop_s",
+        "gammity places the keyframes on a shared grid: set gop_s",
     ),
     (
         "forced-idr",
-        "gammity places the keyframes on a shared grid (AD-36): set gop_s",
+        "gammity places the keyframes on a shared grid: set gop_s",
     ),
     (
         "sc_threshold",
-        "scene cuts would add keyframes off the shared grid (AD-36): set gop_s",
+        "scene cuts would add keyframes off the shared grid: set gop_s",
     ),
     (
         "no-scenecut",
-        "scene cuts would add keyframes off the shared grid (AD-36): set gop_s",
+        "scene cuts would add keyframes off the shared grid: set gop_s",
     ),
     (
         "strict_gop",
-        "gammity owns the keyframe interval (AD-36): set gop_s",
+        "gammity owns the keyframe interval: set gop_s",
     ),
     (
         "intra-refresh",
-        "periodic intra refresh replaces keyframes (AD-36): set gop_s",
+        "periodic intra refresh replaces keyframes: set gop_s",
     ),
     (
         "nal-hrd",
@@ -826,31 +826,31 @@ pub const REFUSED: &[(&str, &str)] = &[
     ),
     (
         "bsf",
-        "a bitstream filter can rewrite timestamps after the encoder (AD-36)",
+        "a bitstream filter can rewrite timestamps after the encoder",
     ),
     (
         "absf",
-        "a bitstream filter can rewrite timestamps after the encoder (AD-36)",
+        "a bitstream filter can rewrite timestamps after the encoder",
     ),
     (
         "vbsf",
-        "a bitstream filter can rewrite timestamps after the encoder (AD-36)",
+        "a bitstream filter can rewrite timestamps after the encoder",
     ),
     (
         "copyts",
-        "gammity owns the timestamps the keyframe alignment relies on (AD-36)",
+        "gammity owns the timestamps the keyframe alignment relies on",
     ),
     (
         "nocopyts",
-        "gammity owns the timestamps the keyframe alignment relies on (AD-36)",
+        "gammity owns the timestamps the keyframe alignment relies on",
     ),
     (
         "vsync",
-        "gammity owns the timestamps the keyframe alignment relies on (AD-36)",
+        "gammity owns the timestamps the keyframe alignment relies on",
     ),
     (
         "fps_mode",
-        "gammity owns the timestamps the keyframe alignment relies on (AD-36)",
+        "gammity owns the timestamps the keyframe alignment relies on",
     ),
     ("r", "the frame rate is the typed setting fps"),
     ("s", "the size is the typed settings width and height"),
@@ -950,7 +950,7 @@ const X264_KEYS: &[ParamKey] = &[
 ];
 
 const KEYFRAMES: &str =
-    "gammity owns the keyframe grid every rendition shares (AD-36): set gop_s or open_gop";
+    "gammity owns the keyframe grid every rendition shares: set gop_s or open_gop";
 const RATE: &str = "rate control is the typed settings rc, bitrate_kbps and crf";
 const INTERLACE: &str = "interlacing is the typed setting interlace";
 

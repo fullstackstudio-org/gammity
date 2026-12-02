@@ -43,7 +43,7 @@ pub enum Output {
     Modulator(ModulatorOutput),
     /// MPEG-TS pushed over one long HTTP request to a server (`POST` or `PUT`).
     HttpPush(HttpPushOutput),
-    /// Offers the stream to the peers of the gammity link (`link.peers`, AD-72). Starts no
+    /// Offers the stream to the peers of the gammity link (`link.peers`). Starts no
     /// task: the stream is read only while a peer pulls it.
     Link(LinkOutput),
 }
@@ -157,8 +157,7 @@ impl Output {
 impl Output {
     /// Whether the output pushes to a destination of its own (`udp`, `modulator`, an `srt`
     /// caller, `rtmp` in `push` mode, `http_push`, and `hls`/`dash` with `push`, which upload
-    /// to an origin, CDN or object store): two copies of it on two nodes would send twice
-    /// (AD-49).
+    /// to an origin, CDN or object store): two copies of it on two nodes would send twice.
     #[must_use]
     pub fn is_push(&self) -> bool {
         match self {
@@ -190,7 +189,7 @@ impl Output {
         }
     }
 
-    /// The `rendition` key as written (AD-75).
+    /// The `rendition` key as written.
     #[must_use]
     pub fn rendition_setting(&self) -> Option<&str> {
         self.rendition_slot().as_deref()
@@ -258,7 +257,7 @@ impl Output {
         }
     }
 
-    /// The stage of a placed stream this output runs with (AD-48): the `stage` key, else
+    /// The stage of a placed stream this output runs with: the `stage` key, else
     /// `ingest` for push outputs and previews (the picture is made once, where the stream is
     /// ingested; deliver nodes relay it over the link), `deliver` for the others.
     #[must_use]
@@ -292,7 +291,7 @@ impl Output {
         }
     }
 
-    /// Whether the output sends only on the active node of a hot-standby pair (AD-56): the
+    /// Whether the output sends only on the active node of a hot-standby pair: the
     /// `standby` key, else `active_only` for push outputs and `always` for the others.
     #[must_use]
     pub fn active_only(&self) -> bool {
@@ -304,8 +303,7 @@ impl Output {
     }
 }
 
-/// `outputs[].standby`: whether an output sends on both nodes of a hot-standby pair
-/// (AD-56).
+/// `outputs[].standby`: whether an output sends on both nodes of a hot-standby pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OutputStandby {
@@ -327,7 +325,7 @@ impl OutputStandby {
     }
 }
 
-/// `outputs[].stage`: which stage of a placed stream an output runs with (AD-48).
+/// `outputs[].stage`: which stage of a placed stream an output runs with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OutputStage {
@@ -363,7 +361,7 @@ pub struct UdpOutput {
     /// docs/outputs.md.
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
-    /// The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+    /// The stage of a placed stream this output runs with: `ingest` (on the node
     /// that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
     /// Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
     /// `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
@@ -375,7 +373,7 @@ pub struct UdpOutput {
     /// ladder for `hls` and `dash`, the primary (first) rendition for the other types.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rendition: Option<String>,
-    /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+    /// In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
     /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
     /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
     /// `always` for the others. Without `cluster.standby` it has no effect.
@@ -525,7 +523,7 @@ pub struct HttpTsOutput {
     /// docs/outputs.md.
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
-    /// The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+    /// The stage of a placed stream this output runs with: `ingest` (on the node
     /// that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
     /// Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
     /// `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
@@ -537,7 +535,7 @@ pub struct HttpTsOutput {
     /// ladder for `hls` and `dash`, the primary (first) rendition for the other types.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rendition: Option<String>,
-    /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+    /// In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
     /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
     /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
     /// `always` for the others. Without `cluster.standby` it has no effect.
@@ -583,7 +581,7 @@ pub struct IcecastOutput {
     /// docs/outputs.md.
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
-    /// The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+    /// The stage of a placed stream this output runs with: `ingest` (on the node
     /// that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
     /// Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
     /// `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
@@ -595,7 +593,7 @@ pub struct IcecastOutput {
     /// ladder for `hls` and `dash`, the primary (first) rendition for the other types.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rendition: Option<String>,
-    /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+    /// In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
     /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
     /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
     /// `always` for the others. Without `cluster.standby` it has no effect.
@@ -917,7 +915,7 @@ pub struct HlsOutput {
     /// docs/outputs.md.
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
-    /// The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+    /// The stage of a placed stream this output runs with: `ingest` (on the node
     /// that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
     /// Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
     /// `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
@@ -929,7 +927,7 @@ pub struct HlsOutput {
     /// ladder for `hls` and `dash`, the primary (first) rendition for the other types.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rendition: Option<String>,
-    /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+    /// In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
     /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
     /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
     /// `always` for the others. Without `cluster.standby` it has no effect.
@@ -992,7 +990,7 @@ pub struct HlsOutput {
     /// client; serve the play listener over HTTPS. Default: off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encryption: Option<HlsEncryption>,
-    /// DRM (AD-67): common encryption (`cenc` or `cbcs`) of the fMP4 segments with keys from
+    /// DRM: common encryption (`cenc` or `cbcs`) of the fMP4 segments with keys from
     /// a key provider (`drm.providers`), signalled with `EXT-X-KEY` (`SAMPLE-AES-CTR` /
     /// `SAMPLE-AES`) per system. Needs `container: "fmp4"`; cannot be combined with
     /// `encryption`. See docs/drm.md. Default: off.
@@ -1016,7 +1014,7 @@ pub struct HlsOutput {
     pub variants: Vec<String>,
 }
 
-/// Low-latency HLS of an output (AD-28): every segment is also offered as parts of about
+/// Low-latency HLS of an output: every segment is also offered as parts of about
 /// `part_ms` milliseconds (`{sequence}.{part}.ts`; fMP4: one CMAF chunk per track,
 /// `{track}/{sequence}.{part}.m4s`), listed with `EXT-X-PART` in a version 9 playlist, so a
 /// player can stay a few parts behind the live edge.
@@ -1035,7 +1033,7 @@ pub struct HlsLowLatency {
     pub part_ms: u32,
 }
 
-/// AES-128 encryption of an HLS output (AD-25): whole segments (TS, or the fMP4 media
+/// AES-128 encryption of an HLS output: whole segments (TS, or the fMP4 media
 /// segments; init and WebVTT segments stay clear), AES-128-CBC with the media sequence
 /// number as IV. The keys are derived from the secret in `<data_dir>/keys/hls.key`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1145,7 +1143,7 @@ pub struct DashOutput {
     /// docs/outputs.md.
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
-    /// The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+    /// The stage of a placed stream this output runs with: `ingest` (on the node
     /// that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
     /// Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
     /// `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
@@ -1157,7 +1155,7 @@ pub struct DashOutput {
     /// ladder for `hls` and `dash`, the primary (first) rendition for the other types.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rendition: Option<String>,
-    /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+    /// In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
     /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
     /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
     /// `always` for the others. Without `cluster.standby` it has no effect.
@@ -1210,7 +1208,7 @@ pub struct DashOutput {
     #[schemars(transform = d::segmented_idle_s::schema)]
     #[schemars(range(min = 1))]
     pub idle_s: u32,
-    /// DRM (AD-67): common encryption (`cenc` or `cbcs`) of the segments with keys from a key
+    /// DRM: common encryption (`cenc` or `cbcs`) of the segments with keys from a key
     /// provider (`drm.providers`), signalled with `ContentProtection` elements per system.
     /// See docs/drm.md. Default: off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1269,7 +1267,7 @@ pub struct RtmpOutput {
     /// docs/outputs.md.
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
-    /// The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+    /// The stage of a placed stream this output runs with: `ingest` (on the node
     /// that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
     /// Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
     /// `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
@@ -1281,7 +1279,7 @@ pub struct RtmpOutput {
     /// ladder for `hls` and `dash`, the primary (first) rendition for the other types.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rendition: Option<String>,
-    /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+    /// In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
     /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
     /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
     /// `always` for the others. Without `cluster.standby` it has no effect.
@@ -1355,7 +1353,7 @@ pub struct SrtOutput {
     /// docs/outputs.md.
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
-    /// The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+    /// The stage of a placed stream this output runs with: `ingest` (on the node
     /// that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
     /// Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
     /// `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
@@ -1367,7 +1365,7 @@ pub struct SrtOutput {
     /// ladder for `hls` and `dash`, the primary (first) rendition for the other types.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rendition: Option<String>,
-    /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+    /// In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
     /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
     /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
     /// `always` for the others. Without `cluster.standby` it has no effect.
@@ -1489,7 +1487,7 @@ pub struct PreviewOutput {
     /// docs/outputs.md.
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
-    /// The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+    /// The stage of a placed stream this output runs with: `ingest` (on the node
     /// that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
     /// Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
     /// `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
@@ -1501,7 +1499,7 @@ pub struct PreviewOutput {
     /// ladder for `hls` and `dash`, the primary (first) rendition for the other types.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rendition: Option<String>,
-    /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+    /// In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
     /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
     /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
     /// `always` for the others. Without `cluster.standby` it has no effect.
@@ -1614,7 +1612,7 @@ pub struct ModulatorOutput {
     /// docs/outputs.md.
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
-    /// The stage of a placed stream this output runs with (AD-48): `ingest` (on the node
+    /// The stage of a placed stream this output runs with: `ingest` (on the node
     /// that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
     /// Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
     /// `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the others. Only for
@@ -1626,7 +1624,7 @@ pub struct ModulatorOutput {
     /// ladder for `hls` and `dash`, the primary (first) rendition for the other types.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rendition: Option<String>,
-    /// In a hot-standby pair (`cluster.standby`, AD-56): `active_only` sends only on the
+    /// In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
     /// active node, `always` on both. Default: `active_only` for push outputs (`udp`,
     /// `modulator`, an `srt` caller, `rtmp` push, `http_push`, `hls`/`dash` with `push`),
     /// `always` for the others. Without `cluster.standby` it has no effect.

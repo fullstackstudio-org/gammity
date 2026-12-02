@@ -1,4 +1,4 @@
-//! DRM (AD-67): common encryption of HLS-fMP4 and DASH outputs with keys from a key
+//! DRM: common encryption of HLS-fMP4 and DASH outputs with keys from a key
 //! provider. gammity never issues licences; the ClearKey licence endpoint
 //! (`settings.clearkey_licence`) is for tests.
 
@@ -322,7 +322,7 @@ pub struct PsshData {
     pub playready: Option<String>,
 }
 
-/// Common encryption of an HLS (fMP4) or DASH output (AD-67).
+/// Common encryption of an HLS (fMP4) or DASH output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OutputDrm {
