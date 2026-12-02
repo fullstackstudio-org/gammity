@@ -126,6 +126,63 @@ enum Command {
         #[command(subcommand)]
         command: DoctorCommand,
     },
+    /// TLS certificates of the HTTP listeners (Let's Encrypt with certbot). See docs/tls.md.
+    Tls {
+        #[command(subcommand)]
+        command: TlsCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum TlsCommand {
+    /// Get a Let's Encrypt certificate with certbot and point a listener at it (run as root).
+    ///
+    /// Checks DNS, runs `certbot certonly` (webroot challenge served by gammity on a listener
+    /// on port 80, or certbot's standalone server when port 80 is free), installs a deploy hook
+    /// that copies every renewal to `<data_dir>/tls/<domain>/` (mode 0600, owned by the service
+    /// user) and points the listener at the copy. certbot's timer renews; gammity reloads the
+    /// files on its own and alerts when a renewal is late.
+    Letsencrypt {
+        /// Configuration file of the running gammity.
+        #[arg(short, long, value_name = "PATH", default_value = cli::service::DEFAULT_CONFIG)]
+        config: PathBuf,
+        /// Domain(s) of the certificate: `--domain a.example.com,b.example.com` (the first
+        /// names the certificate).
+        #[arg(long = "domain", value_name = "DOMAIN", required = true)]
+        domains: Vec<String>,
+        /// E-mail address of the Let's Encrypt account (expiry notices).
+        #[arg(long, value_name = "EMAIL")]
+        email: String,
+        /// The listener (bind address) that gets the certificate; added when the config has
+        /// none on this address. Default: the only listener with TLS, or the only one on 443.
+        #[arg(long, value_name = "ADDR")]
+        listener: Option<std::net::SocketAddr>,
+        /// Use the Let's Encrypt staging CA (test certificates, not trusted by browsers).
+        #[arg(long)]
+        staging: bool,
+        /// Use certbot's standalone server even when gammity serves port 80.
+        #[arg(long)]
+        standalone: bool,
+        /// Without a gammity listener on port 80: add one (0.0.0.0:80, role `acme`) that
+        /// serves only the challenge.
+        #[arg(long)]
+        create_http_listener: bool,
+        /// certbot's live directory.
+        #[arg(long, value_name = "DIR", default_value = cli::tls::LETSENCRYPT_LIVE, hide = true)]
+        live_dir: PathBuf,
+    },
+    /// certbot's deploy hook: copy a new certificate into `<data_dir>/tls/<name>/`.
+    DeployHook {
+        /// Configuration file of the running gammity.
+        #[arg(short, long, value_name = "PATH", default_value = cli::service::DEFAULT_CONFIG)]
+        config: PathBuf,
+        /// Directory name under `<data_dir>/tls/` (the certificate name).
+        #[arg(long, value_name = "NAME")]
+        name: String,
+        /// The certificate's directory (default: `$RENEWED_LINEAGE`, set by certbot).
+        #[arg(long, value_name = "DIR")]
+        lineage: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -148,6 +205,16 @@ enum DoctorCommand {
         /// Exit with 1 when there are warnings (critical items always exit 2).
         #[arg(long)]
         strict: bool,
+    },
+    /// Check what Let's Encrypt needs: DNS of the domains against this host's addresses, port
+    /// 80 and certbot. No network access beyond DNS and this host. Exit code 1 on a problem.
+    Tls {
+        /// Domain(s) to check: `--domain a.example.com,b.example.com`.
+        #[arg(long = "domain", value_name = "DOMAIN", required = true)]
+        domains: Vec<String>,
+        /// Configuration file, for its listeners.
+        #[arg(short, long, value_name = "PATH")]
+        config: Option<PathBuf>,
     },
 }
 
@@ -490,6 +557,39 @@ fn main() -> ExitCode {
                 config: config.as_deref(),
                 strict,
             }),
+            DoctorCommand::Tls { domains, config } => {
+                cli::tls::doctor(&cli::tls::DoctorOptions { domains, config })
+            }
+        },
+        Command::Tls { command } => match command {
+            TlsCommand::Letsencrypt {
+                config,
+                domains,
+                email,
+                listener,
+                staging,
+                standalone,
+                create_http_listener,
+                live_dir,
+            } => report(cli::tls::letsencrypt(&cli::tls::LetsEncryptOptions {
+                config,
+                domains,
+                email,
+                listener,
+                staging,
+                standalone,
+                create_http_listener,
+                live_dir,
+            })),
+            TlsCommand::DeployHook {
+                config,
+                name,
+                lineage,
+            } => report(cli::tls::deploy_hook(&cli::tls::DeployHookOptions {
+                config,
+                name,
+                lineage,
+            })),
         },
         Command::Cluster { command } => match command {
             ClusterCommand::Status {

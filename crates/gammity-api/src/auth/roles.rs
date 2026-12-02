@@ -174,6 +174,12 @@ const MATRIX: &[(On, &str, Level)] = &[
     // (`POST /config/plan`, `POST /streams/*/plan`, `/multiplexes/*/plan`, `/adapters/*/plan`):
     // a plan needs the role of the write it simulates.
     (On::Post, "/config/reload", Level::Admin),
+    // TLS certificates and the listener change that waits for confirmation: admins only
+    // (reads included: paths of key files, the confirmation token).
+    (On::Get, "/tls", Level::Admin),
+    (On::Any, "/tls/*", Level::Admin),
+    (On::Get, "/config/listeners/pending", Level::Admin),
+    (On::Post, "/config/listeners/confirm", Level::Admin),
     (On::Post, "/config/validate", Level::Admin),
     // Config versions hold secrets as the config file does and restoring one changes the
     // config: admins only, reading included (GET would default to every dashboard role).

@@ -9,12 +9,25 @@ use super::{print_config_error, print_issues};
 pub fn run(path: &Path, verbose: bool) -> ExitCode {
     match gammity_config::load_file(path) {
         Ok(loaded) => {
+            // Lock-out protection: the TLS files of the listeners must be usable.
+            let tls = gammity_api::listener_check::check(None, &loaded.config);
+            if gammity_config::has_errors(&tls) {
+                print_issues(&loaded.warnings);
+                print_issues(&tls);
+                let errors = tls.iter().filter(|i| i.is_error()).count();
+                eprintln!(
+                    "{}: configuration is invalid ({errors} errors)",
+                    path.display()
+                );
+                return ExitCode::FAILURE;
+            }
             print_issues(&loaded.warnings);
+            print_issues(&tls);
             if verbose {
                 print_inputs(&loaded.config);
             }
             let streams = loaded.config.streams.len();
-            let warnings = loaded.warnings.len();
+            let warnings = loaded.warnings.len() + tls.len();
             println!(
                 "{}: configuration is valid ({streams} streams, {warnings} warnings)",
                 path.display()

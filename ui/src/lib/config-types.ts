@@ -2213,7 +2213,7 @@ export interface Listener {
 }
 
 /** What a listener serves. */
-export type ListenerRole = "api" | "ui" | "play" | "cluster" | "link";
+export type ListenerRole = "api" | "ui" | "play" | "cluster" | "link" | "acme";
 
 /** The LNB of a satellite adapter.
  * 
@@ -2329,6 +2329,9 @@ export interface Monitoring {
   dashboard_url?: string | null;
   /** Exporters; each one runs independently and never blocks the stream datapath. */
   exporters?: Exporter[];
+  /** Raise `tls_cert_expiring` when the certificate of an HTTP listener expires within this
+   * many days (and once more when it expired). 0 turns the alert off. Applies live. */
+  tls_expiry_days?: number;
 }
 
 /** One multiplex: an MPTS built from the streams in `services`, with its own outputs. Its `id`
@@ -4675,7 +4678,7 @@ export interface VideoEncode {
 }
 
 /** An event a webhook can be told about. */
-export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag";
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag" | "tls_cert_expiring" | "listener_failed";
 
 /** Orbital position side. */
 export type WestEast = "west" | "east";

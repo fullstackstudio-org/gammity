@@ -52,6 +52,7 @@ default_value!(stream_bus_chunks: u32 = 1024);
 default_value!(preview_concurrency: u32 = 2);
 default_value!(ocr_threads: u32 = 1);
 default_value!(yes: bool = true);
+default_value!(tls_expiry_days: u32 = 14);
 default_value!(session_retention_days: u32 = 90);
 default_value!(audit_retention_days: u32 = 365);
 default_value!(config_history_keep: u32 = 50);

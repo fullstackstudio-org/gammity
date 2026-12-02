@@ -316,6 +316,8 @@ async fn bus_events(api: &ApiState, bus: &AlertBus, cancel: &CancellationToken) 
             StreamEventKind::SoftcamFailover => WebhookEvent::SoftcamFailover,
             StreamEventKind::SoftcamRecovered => WebhookEvent::SoftcamRecovered,
             StreamEventKind::DvrSyncLag => WebhookEvent::DvrSyncLag,
+            StreamEventKind::TlsCertExpiring => WebhookEvent::TlsCertExpiring,
+            StreamEventKind::ListenerFailed => WebhookEvent::ListenerFailed,
             StreamEventKind::Stopped | StreamEventKind::Manual => continue,
         };
         let mut ev = AlertEvent::new(kind, e.stream.as_str());

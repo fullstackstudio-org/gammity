@@ -427,6 +427,10 @@ pub enum ListenerRole {
     /// The gammity link (`/link/v1/`, AD-72): only requests signed with the key of a
     /// `link.peers` entry. Never part of the default roles; serves nothing without peers.
     Link,
+    /// Only the ACME HTTP-01 challenge of Let's Encrypt (`/.well-known/acme-challenge/`,
+    /// served from `<data_dir>/acme-webroot`). Never part of the default roles. Every listener
+    /// on port 80 serves the challenge as well, whatever its roles.
+    Acme,
 }
 
 /// One HTTP listener.

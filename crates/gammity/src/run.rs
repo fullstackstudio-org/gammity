@@ -45,6 +45,9 @@ pub fn run(config_path: &Path, read_only_config: bool) -> Result<()> {
     for w in store.snapshot().warnings.iter() {
         eprintln!("warning: {w}");
     }
+    // Lock-out protection: a reload or API change whose listeners point at unusable TLS files
+    // is refused, so the running listeners keep serving.
+    store.set_extra_check(gammity_api::listener_check::extra_check());
     let config = store.config();
     let logs = gammity_api::LogBuffer::new(
         usize::try_from(config.logging.ring_size).unwrap_or(usize::MAX),
@@ -254,6 +257,8 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     }
     let mut monitoring =
         gammity_api::monitoring::MonitoringManager::new(api.clone(), cancel.child_token());
+    // The certificates of the TLS listeners: `tls_cert_expiring` before they run out.
+    gammity_api::tls_status::spawn_expiry_watch(api.clone(), cancel.child_token());
 
     // Subscribe before the first apply so no change can slip in between.
     let mut events = store.subscribe();
@@ -348,8 +353,18 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
                         applied_logging = config.logging.clone();
                     }
                 }
-                Ok(ConfigEvent::Invalid { .. }) => {
-                    // Already logged by the store; the running config stays.
+                Ok(ConfigEvent::Invalid { problems, .. }) => {
+                    // Already logged by the store; the running config stays. A refused change
+                    // of the listeners' TLS files is alerted: the old listeners keep running.
+                    for p in problems.iter().filter(|p| {
+                        p.path.starts_with("http.listeners[") && p.path.contains(".tls")
+                    }) {
+                        gammity_api::listener_guard::notify(
+                            &api,
+                            &p.path,
+                            format!("config reload refused, the running listeners stay: {}", p.message),
+                        );
+                    }
                 }
                 Err(RecvError::Closed) => break,
             },

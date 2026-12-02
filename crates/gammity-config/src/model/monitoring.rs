@@ -10,7 +10,7 @@ use super::defaults::{self as d, is_default};
 use crate::secret::Secret;
 
 /// The `monitoring` section.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct Monitoring {
     /// Exporters; each one runs independently and never blocks the stream datapath.
@@ -21,6 +21,22 @@ pub struct Monitoring {
     /// without it the field is empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dashboard_url: Option<String>,
+    /// Raise `tls_cert_expiring` when the certificate of an HTTP listener expires within this
+    /// many days (and once more when it expired). 0 turns the alert off. Applies live.
+    #[serde(skip_serializing_if = "d::tls_expiry_days::is")]
+    #[schemars(transform = d::tls_expiry_days::schema)]
+    #[schemars(range(max = 365))]
+    pub tls_expiry_days: u32,
+}
+
+impl Default for Monitoring {
+    fn default() -> Self {
+        Self {
+            exporters: Vec::new(),
+            dashboard_url: None,
+            tls_expiry_days: d::tls_expiry_days::get(),
+        }
+    }
 }
 
 /// One exporter. The `type` key selects the variant.
@@ -305,6 +321,16 @@ pub enum WebhookEvent {
     /// its upstream; at most once per minute and stream. `input` names the upstream, `reason`
     /// the lag.
     DvrSyncLag,
+    /// The TLS certificate of an HTTP listener expires within `monitoring.tls_expiry_days`
+    /// (once per certificate), and once more when it expired: renewal did not happen in time.
+    /// The stream is empty, `input` names the listener, `reason` the certificate and its end.
+    TlsCertExpiring,
+    /// An HTTP listener problem that gammity worked around: a changed listener could not
+    /// start (bind or TLS) and the previous one keeps running, a renewed certificate could not
+    /// be loaded (the previous one stays in use), a config with unusable TLS files was refused,
+    /// or a listener change that was not confirmed in time was rolled back. The stream is
+    /// empty, `input` names the listener, `reason` what happened.
+    ListenerFailed,
 }
 
 impl WebhookEvent {
@@ -351,6 +377,8 @@ impl WebhookEvent {
             Self::SoftcamFailover => "softcam_failover",
             Self::SoftcamRecovered => "softcam_recovered",
             Self::DvrSyncLag => "dvr_sync_lag",
+            Self::TlsCertExpiring => "tls_cert_expiring",
+            Self::ListenerFailed => "listener_failed",
         }
     }
 
@@ -371,7 +399,7 @@ impl WebhookEvent {
     }
 
     /// Every event.
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 41] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -411,6 +439,8 @@ impl WebhookEvent {
         Self::SoftcamFailover,
         Self::SoftcamRecovered,
         Self::DvrSyncLag,
+        Self::TlsCertExpiring,
+        Self::ListenerFailed,
     ];
 }
 
