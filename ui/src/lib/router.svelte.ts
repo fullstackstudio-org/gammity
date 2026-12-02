@@ -5,6 +5,7 @@
 // whose tab is `?tab=`. The old `/edit` addresses redirect to the page.
 
 import { parseSettingsPath, redirectLegacy, settingsHref } from './nav';
+export { epgSourceHref, newEpgSourceHref, epgSourceOf } from './nav';
 import type { SectionKey } from './settings';
 
 /** The tabs of the Cluster page (`#/cluster/<tab>`). */
@@ -27,6 +28,7 @@ export const routes: Route[] = [
   { path: '/streams', label: 'Streams', icon: 'streams' },
   { path: '/multiplexes', label: 'Multiplexes', icon: 'multiplex' },
   { path: '/transcoders', label: 'Transcoders', icon: 'transcoder' },
+  { path: '/media', label: 'Media', icon: 'film' },
   { path: '/adapters', label: 'DVB', icon: 'adapter' },
   { path: '/sessions', label: 'Sessions', icon: 'sessions' },
   { path: '/epg', label: 'EPG', icon: 'epg' },

@@ -8,6 +8,7 @@
 //! - [`auth`]: login sessions, API tokens, roles and the stream access policy.
 //! - [`dto`]: all data types, with JSON schemas for the generated TypeScript types.
 
+pub mod acme;
 mod adapters;
 pub mod audit;
 pub mod auth;
@@ -24,7 +25,10 @@ mod epg_http;
 pub mod history;
 mod inline_facade;
 pub mod link;
+pub mod listener_check;
+pub mod listener_guard;
 pub mod logs;
+pub mod media_library;
 pub mod metrics;
 pub mod monitoring;
 pub mod optimize;
@@ -46,6 +50,8 @@ mod stable_events;
 pub mod stats_hub;
 mod sys;
 pub mod tls;
+pub mod tls_material;
+pub mod tls_status;
 mod ui;
 pub mod ws;
 
@@ -134,6 +140,8 @@ struct ApiInner {
     pairing: Arc<pairing::Pairing>,
     /// The samples of the media of the streams, for `media_info.json` and `GET /streams/{id}/media`.
     media: Arc<play::media_sample::MediaCache>,
+    /// The listener change waiting for confirmation (lock-out protection).
+    listener_guard: listener_guard::ListenerGuard,
 }
 
 /// Everything the API handlers read and control. Cheap to clone; clones share state.
@@ -201,6 +209,7 @@ impl ApiState {
                 captures: routes::capture::Captures::default(),
                 pairing: Arc::new(pairing::Pairing::new()),
                 media: Arc::default(),
+                listener_guard: listener_guard::ListenerGuard::default(),
             }),
         };
         (state, rx)
@@ -240,6 +249,7 @@ impl ApiState {
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
                 media: Arc::clone(&inner.media),
+                listener_guard: inner.listener_guard.clone(),
             }),
         }
     }
@@ -279,6 +289,7 @@ impl ApiState {
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
                 media: Arc::clone(&inner.media),
+                listener_guard: inner.listener_guard.clone(),
             }),
         }
     }
@@ -335,6 +346,7 @@ impl ApiState {
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
                 media: Arc::clone(&inner.media),
+                listener_guard: inner.listener_guard.clone(),
             }),
         }
     }
@@ -375,6 +387,7 @@ impl ApiState {
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
                 media: Arc::clone(&inner.media),
+                listener_guard: inner.listener_guard.clone(),
             }),
         }
     }
@@ -413,6 +426,7 @@ impl ApiState {
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
                 media: Arc::clone(&inner.media),
+                listener_guard: inner.listener_guard.clone(),
             }),
         }
     }
@@ -452,6 +466,7 @@ impl ApiState {
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
                 media: Arc::clone(&inner.media),
+                listener_guard: inner.listener_guard.clone(),
             }),
         }
     }
@@ -518,6 +533,7 @@ impl ApiState {
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
                 media: Arc::clone(&inner.media),
+                listener_guard: inner.listener_guard.clone(),
             }),
         }
     }
@@ -602,6 +618,7 @@ impl ApiState {
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
                 media: Arc::clone(&inner.media),
+                listener_guard: inner.listener_guard.clone(),
             }),
         }
     }
@@ -686,6 +703,12 @@ impl ApiState {
     #[must_use]
     pub fn audit(&self) -> &audit::AuditLog {
         &self.inner.audit
+    }
+
+    /// The listener change that waits for confirmation (lock-out protection).
+    #[must_use]
+    pub fn listener_guard(&self) -> &listener_guard::ListenerGuard {
+        &self.inner.listener_guard
     }
 
     /// The samples of the media of the streams.

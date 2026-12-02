@@ -9,7 +9,7 @@
 //!
 //! The role of each route is in [`crate::auth::roles`]. The filters are `from` and `to`
 //! (RFC 3339, or a date: a date `from` is the start of that day, a date `to` includes that day),
-//! `stream`, `user` and `protocol` (each a comma separated list). A session belongs
+//! `stream`, `user`, `protocol` and `client` (a known client name; each a comma separated list). A session belongs
 //! to the range by the moment it **ended**.
 
 use std::collections::HashMap;
@@ -102,6 +102,7 @@ fn select(params: &Params) -> Result<Select, Bad> {
             streams: list(params, "stream"),
             users: list(params, "user"),
             protocols: list(params, "protocol"),
+            clients: list(params, "client"),
         },
     })
 }
@@ -195,7 +196,7 @@ pub(crate) async fn summary(State(api): State<ApiState>, Query(params): Query<Pa
             Some(_) => {}
             None => {
                 return Bad(format!(
-                    "unknown 'group_by' value '{name}' (day, stream, user or protocol)"
+                    "unknown 'group_by' value '{name}' (day, stream, user, protocol or client)"
                 ))
                 .into_response();
             }

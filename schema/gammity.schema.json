@@ -6730,6 +6730,35 @@
       ],
       "type": "string"
     },
+    "KnownClient": {
+      "additionalProperties": false,
+      "description": "A machine (or group of machines) that pulls streams from this server, named by its IP\naddresses. Sessions whose client address falls inside one of the `match` entries show the\nname next to (and in the lists, instead of) the bare address, so \"who fetches what\" is\nreadable without any change on the consumer side. The client address is the one every\nsession already carries: the TCP peer, or the `X-Forwarded-For` address when the peer is in\n`http.trusted_proxies`.\n\nEntries are tried in the order of the list and the first one that matches names the client,\nso a narrow entry can sit above a wider network. Changing the list relabels open sessions\nat once and restarts nothing. See `docs/known-clients.md`.",
+      "properties": {
+        "description": {
+          "description": "Free text for the operators, shown in the settings only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "match": {
+          "description": "IPv4 or IPv6 addresses and networks in CIDR notation (`172.30.8.20`,\n`192.168.30.0/28`, `2001:db8::/48`) that belong to this client. A bare address means a\nsingle host. An IPv4-mapped IPv6 client address (`::ffff:192.0.2.7`) is matched as\nthe IPv4 address it carries.",
+          "items": {
+            "$ref": "#/$defs/Cidr"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "Display name, unique within `settings.known_clients` (for example `transcoder80` or\n`DVR server`). At most 64 characters of single-line text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "match"
+      ],
+      "type": "object"
+    },
     "Languages": {
       "additionalProperties": false,
       "description": "Which languages to keep, most preferred first.",
@@ -7261,6 +7290,11 @@
           "const": "link",
           "description": "The gammity link (`/link/v1/`, AD-72): only requests signed with the key of a\n`link.peers` entry. Never part of the default roles; serves nothing without peers.",
           "type": "string"
+        },
+        {
+          "const": "acme",
+          "description": "Only the ACME HTTP-01 challenge of Let's Encrypt (`/.well-known/acme-challenge/`,\nserved from `<data_dir>/acme-webroot`). Never part of the default roles. Every listener\non port 80 serves the challenge as well, whatever its roles.",
+          "type": "string"
         }
       ]
     },
@@ -7629,6 +7663,21 @@
       },
       "type": "object"
     },
+    "MediaSettings": {
+      "additionalProperties": false,
+      "description": "`settings.media`: the media library (`POST /api/v1/media`), the uploaded pictures and\nvideos that stream fallbacks use.",
+      "properties": {
+        "max_video_mb": {
+          "default": 500,
+          "description": "Largest video (TS or MP4) the library accepts, in MiB. Pictures are limited to\n16 MiB, like the picture input.",
+          "format": "uint32",
+          "maximum": 102400,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "MirrorOnDemand": {
       "anyOf": [
         {
@@ -7729,6 +7778,14 @@
             "$ref": "#/$defs/Exporter"
           },
           "type": "array"
+        },
+        "tls_expiry_days": {
+          "default": 14,
+          "description": "Raise `tls_cert_expiring` when the certificate of an HTTP listener expires within this\nmany days (and once more when it expired). 0 turns the alert off. Applies live.",
+          "format": "uint32",
+          "maximum": 365,
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "type": "object"
@@ -11643,10 +11700,22 @@
           "minimum": 0,
           "type": "integer"
         },
+        "known_clients": {
+          "description": "Names for the machines that pull streams, by IP address or network: sessions from a\nlisted address show the name (API field `client`, the dashboard, the session records\nand statistics) without any change on the consumer side. The first matching entry\nwins. Changes relabel open sessions at once and restart nothing. Default: none. See\n`docs/known-clients.md`.",
+          "items": {
+            "$ref": "#/$defs/KnownClient"
+          },
+          "type": "array"
+        },
         "manual_ad_breaks": {
           "default": false,
           "description": "Allow operators to start and end ad breaks by hand: the \"Ad break now\" and \"Return now\"\ncontrols on a stream page and `POST /api/v1/streams/{id}/scte35`. Off by default; a\nstream also needs `processing.scte35.insert`. Applies live.",
           "type": "boolean"
+        },
+        "media": {
+          "$ref": "#/$defs/MediaSettings",
+          "default": {},
+          "description": "The media library: pictures and videos uploaded for fallbacks, kept under\n`data_dir/media/`. Applies live. See `docs/media-library.md`."
         },
         "net": {
           "$ref": "#/$defs/NetSettings",
@@ -15079,6 +15148,16 @@
         {
           "const": "dvr_sync_lag",
           "description": "The mirrored archive of a stream (`dvr.sync.mode: \"mirror\"`) is more than 60 s behind\nits upstream; at most once per minute and stream. `input` names the upstream, `reason`\nthe lag.",
+          "type": "string"
+        },
+        {
+          "const": "tls_cert_expiring",
+          "description": "The TLS certificate of an HTTP listener expires within `monitoring.tls_expiry_days`\n(once per certificate), and once more when it expired: renewal did not happen in time.\nThe stream is empty, `input` names the listener, `reason` the certificate and its end.",
+          "type": "string"
+        },
+        {
+          "const": "listener_failed",
+          "description": "An HTTP listener problem that gammity worked around: a changed listener could not\nstart (bind or TLS) and the previous one keeps running, a renewed certificate could not\nbe loaded (the previous one stays in use), a config with unusable TLS files was refused,\nor a listener change that was not confirmed in time was rolled back. The stream is\nempty, `input` names the listener, `reason` what happened.",
           "type": "string"
         }
       ]

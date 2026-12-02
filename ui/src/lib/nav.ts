@@ -23,7 +23,7 @@ export interface RailItem {
 
 export const RAIL: RailItem[] = [
   { key: 'overview', label: 'Overview', icon: 'overview', href: '#/overview', paths: ['/overview'] },
-  { key: 'streams', label: 'Streams', icon: 'streams', href: '#/streams', paths: ['/streams', '/multiplexes', '/transcoders'] },
+  { key: 'streams', label: 'Streams', icon: 'streams', href: '#/streams', paths: ['/streams', '/multiplexes', '/transcoders', '/media'] },
   { key: 'dvb', label: 'DVB', icon: 'adapter', href: '#/adapters', paths: ['/adapters'] },
   { key: 'sessions', label: 'Sessions', icon: 'sessions', href: '#/sessions', paths: ['/sessions'] },
   { key: 'epg', label: 'EPG', icon: 'epg', href: '#/epg', paths: ['/epg'] },
@@ -45,12 +45,13 @@ export interface NavTab {
   active: boolean;
 }
 
-/** Tabs of the Streams section: streams, multiplexes and transcoders. */
+/** Tabs of the Streams section: streams, multiplexes, transcoders and the media library. */
 export function streamsTabs(path: string): NavTab[] {
   return [
     { key: 'streams', label: 'Streams', href: '#/streams', active: path === '/streams' },
     { key: 'multiplexes', label: 'Multiplexes', href: '#/multiplexes', active: path === '/multiplexes' },
     { key: 'transcoders', label: 'Transcoders', href: '#/transcoders', active: path === '/transcoders' },
+    { key: 'media', label: 'Media', href: '#/media', active: path === '/media' },
   ];
 }
 
@@ -77,6 +78,22 @@ export function settingsLinks(current: SectionKey, canAdmin: boolean): SettingsL
 /** The views of a `page` section the person may see (Backup & history: Versions, Audit log, ...). */
 export function subViews(section: Section, canAdmin: boolean) {
   return (section.sub ?? []).filter((v) => !v.admin || canAdmin);
+}
+
+/** The page of one EPG guide source under Settings, EPG. */
+export function epgSourceHref(id: string): string {
+  return `#/settings/epg/sources/${encodeURIComponent(id)}`;
+}
+
+/** The page that adds a new EPG guide source. */
+export const EPG_NEW = '+new';
+export function newEpgSourceHref(): string {
+  return `#/settings/epg/sources/${EPG_NEW}`;
+}
+
+/** The source id an EPG sub-view names (`sources/<id>`): null on the overview; `+new` for a new source. */
+export function epgSourceOf(sub: string | null): string | null {
+  return sub && sub.startsWith('sources/') ? decodeURIComponent(sub.slice('sources/'.length)) : null;
 }
 
 export function settingsHref(key: SectionKey, sub?: string): string {
@@ -121,9 +138,11 @@ export function redirectLegacy(path: string): string | null {
 
 /** Splits `/settings/<section>/<sub>` into a known section and the sub-view the address names (null: none, the page picks). */
 export function parseSettingsPath(path: string): { section: SectionKey; sub: string | null } {
-  const [, , key, sub] = path.split('/');
+  const [, , key, sub, id] = path.split('/');
   const section = sectionOf(key ?? '');
   if (!section) return { section: 'general', sub: null };
+  // The page of one EPG guide source: `/settings/epg/sources/<id>` (`+new` for a new one).
+  if (section.key === 'epg' && sub === 'sources' && id) return { section: 'epg', sub: `sources/${id}` };
   const known = section.sub?.some((v) => v.key === sub);
   return { section: section.key, sub: known ? sub : null };
 }

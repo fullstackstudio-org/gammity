@@ -2021,6 +2021,29 @@ export type Interlace = "tff" | "bff" | "mbaff";
 /** An IP allow-list entry: a single address, a network in CIDR notation or an inclusive range `start-end` (same address family). */
 export type IpRule = string;
 
+/** A machine (or group of machines) that pulls streams from this server, named by its IP
+ * addresses. Sessions whose client address falls inside one of the `match` entries show the
+ * name next to (and in the lists, instead of) the bare address, so "who fetches what" is
+ * readable without any change on the consumer side. The client address is the one every
+ * session already carries: the TCP peer, or the `X-Forwarded-For` address when the peer is in
+ * `http.trusted_proxies`.
+ * 
+ * Entries are tried in the order of the list and the first one that matches names the client,
+ * so a narrow entry can sit above a wider network. Changing the list relabels open sessions
+ * at once and restarts nothing. See `docs/known-clients.md`. */
+export interface KnownClient {
+  /** Free text for the operators, shown in the settings only. */
+  description?: string | null;
+  /** IPv4 or IPv6 addresses and networks in CIDR notation (`172.30.8.20`,
+   * `192.168.30.0/28`, `2001:db8::/48`) that belong to this client. A bare address means a
+   * single host. An IPv4-mapped IPv6 client address (`::ffff:192.0.2.7`) is matched as
+   * the IPv4 address it carries. */
+  match: Cidr[];
+  /** Display name, unique within `settings.known_clients` (for example `transcoder80` or
+   * `DVR server`). At most 64 characters of single-line text. */
+  name: string;
+}
+
 /** Which languages to keep, most preferred first. */
 export interface Languages {
   /** Audio languages to keep (ISO 639-2, lowercase), most preferred first; the audio streams
@@ -2218,7 +2241,7 @@ export interface Listener {
 }
 
 /** What a listener serves. */
-export type ListenerRole = "api" | "ui" | "play" | "cluster" | "link";
+export type ListenerRole = "api" | "ui" | "play" | "cluster" | "link" | "acme";
 
 /** The LNB of a satellite adapter.
  * 
@@ -2314,6 +2337,14 @@ export interface LoudnessCheck {
   tolerance_lu?: number | null;
 }
 
+/** `settings.media`: the media library (`POST /api/v1/media`), the uploaded pictures and
+ * videos that stream fallbacks use. */
+export interface MediaSettings {
+  /** Largest video (TS or MP4) the library accepts, in MiB. Pictures are limited to
+   * 16 MiB, like the picture input. */
+  max_video_mb?: number;
+}
+
 /** Whether the streams a mirror rule derives run on demand. */
 export type MirrorOnDemand = boolean | OnDemand;
 
@@ -2334,6 +2365,9 @@ export interface Monitoring {
   dashboard_url?: string | null;
   /** Exporters; each one runs independently and never blocks the stream datapath. */
   exporters?: Exporter[];
+  /** Raise `tls_cert_expiring` when the certificate of an HTTP listener expires within this
+   * many days (and once more when it expired). 0 turns the alert off. Applies live. */
+  tls_expiry_days?: number;
 }
 
 /** One multiplex: an MPTS built from the streams in `services`, with its own outputs. Its `id`
@@ -3656,10 +3690,19 @@ export interface Settings {
    * at once, with its queue counted in chunks (the behaviour before the shared reader).
    * At most 100. Applies to clients that connect after the change. */
   http_flush_ms?: number;
+  /** Names for the machines that pull streams, by IP address or network: sessions from a
+   * listed address show the name (API field `client`, the dashboard, the session records
+   * and statistics) without any change on the consumer side. The first matching entry
+   * wins. Changes relabel open sessions at once and restart nothing. Default: none. See
+   * `docs/known-clients.md`. */
+  known_clients?: KnownClient[];
   /** Allow operators to start and end ad breaks by hand: the "Ad break now" and "Return now"
    * controls on a stream page and `POST /api/v1/streams/{id}/scte35`. Off by default; a
    * stream also needs `processing.scte35.insert`. Applies live. */
   manual_ad_breaks?: boolean;
+  /** The media library: pictures and videos uploaded for fallbacks, kept under
+   * `data_dir/media/`. Applies live. See `docs/media-library.md`. */
+  media?: MediaSettings;
   /** Socket-level offload of the UDP datapath (Linux only). Changes apply to sockets opened
    * after the change (a restarted output or input), not to running ones. */
   net?: NetSettings;
@@ -4680,7 +4723,7 @@ export interface VideoEncode {
 }
 
 /** An event a webhook can be told about. */
-export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag";
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag" | "tls_cert_expiring" | "listener_failed";
 
 /** Orbital position side. */
 export type WestEast = "west" | "east";

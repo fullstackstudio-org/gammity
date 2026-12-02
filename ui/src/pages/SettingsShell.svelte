@@ -17,6 +17,7 @@
   import Tabs from '../lib/components/Tabs.svelte';
   import CasSystems from './CasSystems.svelte';
   import DrmProviders from '../lib/components/DrmProviders.svelte';
+  import TlsBlock from '../lib/components/TlsBlock.svelte';
   import ApiTokens from './ApiTokens.svelte';
   import JoinCluster from './cluster/JoinCluster.svelte';
   import SecretRotation from './cluster/SecretRotation.svelte';
@@ -24,6 +25,7 @@
   import System from './System.svelte';
   import Optimize from './Optimize.svelte';
   import Config from './Config.svelte';
+  import EpgSettings from './EpgSettings.svelte';
 
   const clustered = $derived(!!(live.configRaw as { cluster?: unknown } | null)?.cluster);
   const section = $derived(sectionOf(router.settingsSection) ?? sectionOf('general')!);
@@ -34,6 +36,9 @@
    * this person may see; one that names a page they may not see still opens it (it says so itself).
    */
   const sub = $derived(router.settingsSub ?? views[0]?.key ?? null);
+
+  /** The page of one guide source has its own breadcrumb and title instead of the section header. */
+  const ownHeader = $derived(section.view === 'epg' && !!sub && sub.startsWith('sources/'));
 
   function leave(event: MouseEvent) {
     if (!settingsGuard.leave()) event.preventDefault();
@@ -59,7 +64,7 @@
   </nav>
 
   <div class="view">
-    <header class="vhead">
+    <header class="vhead" class:hidden={ownHeader}>
       <div>
         <h2>{section.title}</h2>
         <p>{section.context}</p>
@@ -89,6 +94,8 @@
             </section>
           {:else if block === 'drm'}
             <DrmProviders />
+          {:else if block === 'tls'}
+            <TlsBlock />
           {:else if block === 'updates'}
             <UpdatesBlock />
           {:else if block === 'host'}
@@ -100,7 +107,11 @@
           {/if}
         {/each}
 
-        {#if section.kind === 'form'}
+        {#if section.view === 'epg'}
+          {#key sub}
+            <EpgSettings {section} {sub} />
+          {/key}
+        {:else if section.kind === 'form'}
           {#await lazy.form()}
             <div class="loading" aria-busy="true">Loading the settings.</div>
           {:then form}
@@ -108,6 +119,8 @@
           {/await}
         {:else if section.key === 'optimize'}
           <Optimize />
+        {:else if section.key === 'tls'}
+          <!-- The TLS block above is the whole view. -->
         {:else}
           <Tabs items={views} current={sub ?? ''} href={(key) => settingsHref(section.key, key)} label="Backup and history sections" />
           {#key sub}
@@ -182,6 +195,9 @@
     align-items: flex-start;
     justify-content: space-between;
     gap: var(--s-4);
+  }
+  .vhead.hidden {
+    display: none;
   }
   .vhead h2 {
     font-size: var(--t-figure);

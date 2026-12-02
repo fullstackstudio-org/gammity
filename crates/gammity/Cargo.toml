@@ -58,6 +58,7 @@ gammity-core = { workspace = true, features = ["test-util"] }
 gammity-csa.workspace = true
 gammity-srt.workspace = true
 rcgen.workspace = true
+data-encoding.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
 

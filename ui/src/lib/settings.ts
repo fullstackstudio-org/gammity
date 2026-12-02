@@ -9,6 +9,7 @@
 export type SectionKey =
   | 'general'
   | 'network'
+  | 'tls'
   | 'defaults'
   | 'dvb'
   | 'epg'
@@ -34,7 +35,7 @@ export interface Group {
 }
 
 /** A live block drawn above the form of a section (state that sits next to the setting it belongs to). */
-export type BlockKey = 'users' | 'tokens' | 'cas-live' | 'host' | 'link' | 'cluster' | 'updates' | 'drm';
+export type BlockKey = 'users' | 'tokens' | 'cas-live' | 'host' | 'link' | 'cluster' | 'updates' | 'drm' | 'tls';
 
 export interface Section {
   key: SectionKey;
@@ -51,6 +52,8 @@ export interface Section {
   blocks?: BlockKey[];
   /** Top-level config keys the blocks edit (they have no group): they still belong to this section. */
   owns?: string[];
+  /** A form section that draws its groups itself (a table and pages of its own instead of one long form). */
+  view?: 'epg';
   /** Views of a `page` section: one sub-view each, under `#/settings/<key>/<sub>`. */
   sub?: { key: string; label: string; admin?: boolean }[];
 }
@@ -102,6 +105,15 @@ export const MENU: { title: string; sections: Section[] }[] = [
         ],
       },
       {
+        key: 'tls',
+        label: 'TLS',
+        title: 'TLS certificates',
+        context: "HTTPS for the dashboard, the API and playback: the certificate of each listener, uploads and Let's Encrypt.",
+        kind: 'page',
+        admin: true,
+        blocks: ['tls'],
+      },
+      {
         key: 'defaults',
         label: 'Stream defaults',
         title: 'Stream defaults',
@@ -136,11 +148,13 @@ export const MENU: { title: string; sections: Section[] }[] = [
         key: 'epg',
         label: 'EPG',
         title: 'EPG',
-        context: 'Where programme data comes from and which files and feeds it goes to.',
+        context: 'Where each guide comes from and what gammity publishes from it.',
         kind: 'form',
+        // Drawn by pages/EpgSettings.svelte: a table of guide sources, one page per source. The
+        // exports are edited on the page of the source they publish (`published as`), not in a list of their own.
+        view: 'epg',
         groups: [
-          { path: 'epg', title: 'Sources', only: ['sources'] },
-          { path: 'epg', title: 'Exports', only: ['exports'] },
+          { path: 'epg', title: 'Guide sources and what they are published as', only: ['sources', 'exports'] },
           { path: 'epg', title: 'Defaults', only: ['defaults'], advanced: true },
           { path: 'epg', title: 'Channel id mapping', only: ['id_map'], advanced: true },
         ],
@@ -159,6 +173,12 @@ export const MENU: { title: string; sections: Section[] }[] = [
           { path: 'auth', title: 'Keep me signed in', intro: 'How many days a browser where someone ticked Keep me signed in comes back without the password, counted from its last visit; also after a restart. 0 turns the option off. A new password, another role or a removed user ends it at once.', only: ['remember_days'] },
           { path: 'auth', title: 'Playback access', intro: 'The default for every stream. A stream can override it on its own Access tab.', only: ['play'] },
           { path: 'auth', title: 'Publishing access', only: ['publish'] },
+          {
+            path: 'settings',
+            title: 'Known clients',
+            intro: 'Name the machines that pull streams, by IP address or network, so the sessions show who fetches what (a transcoder, a DVR server). Nothing changes on those machines. The first entry that matches names the client. Changes apply at once, to sessions that are already open too.',
+            only: ['known_clients'],
+          },
           { path: 'auth', title: 'Access backends', only: ['backends'], advanced: true },
           { path: 'auth', title: 'Dashboard sessions', only: ['login_rate_limit', 'session_ttl_s'], advanced: true },
         ],
@@ -202,6 +222,12 @@ export const MENU: { title: string; sections: Section[] }[] = [
         kind: 'form',
         groups: [
           { path: 'monitoring', title: 'Exporters', intro: 'Metrics go to InfluxDB or Zabbix, alerts to a webhook, Slack, Telegram or e-mail. Each exporter runs on its own and never slows a stream down.', only: ['exporters'] },
+          {
+            path: 'monitoring',
+            title: 'Certificate expiry',
+            intro: 'How many days before the TLS certificate of a listener expires the tls_cert_expiring alert goes out (once more when it expired). 0 turns it off.',
+            only: ['tls_expiry_days'],
+          },
           { path: 'monitoring', title: 'Dashboard link', only: ['dashboard_url'], advanced: true },
         ],
       },
@@ -214,6 +240,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
         groups: [
           { path: 'settings', title: 'DVR', only: ['dvr'] },
           { path: 'settings', title: 'Session records', only: ['sessions'] },
+          { path: 'settings', title: 'Media library', intro: 'Pictures and videos for fallbacks, kept in the data directory. Manage the files on the Media page.', only: ['media'] },
           { path: 'settings', title: 'Retention', only: ['config_history', 'audit'], advanced: true },
         ],
       },

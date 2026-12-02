@@ -997,6 +997,7 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
     );
     field(old.update != new.update, "update", &mut live);
     field(old.sessions != new.sessions, "sessions", &mut live);
+    field(old.media != new.media, "media", &mut live);
     field(old.audit != new.audit, "audit", &mut live);
     field(
         old.config_history != new.config_history,
@@ -1010,6 +1011,12 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
     field(
         old.clearkey_licence != new.clearkey_licence,
         "clearkey_licence",
+        &mut live,
+    );
+    // Metadata only: the sessions are relabelled, nothing restarts.
+    field(
+        old.known_clients != new.known_clients,
+        "known_clients",
         &mut live,
     );
     for (action, fields) in [

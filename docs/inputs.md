@@ -4,7 +4,8 @@ Every stream has one or more inputs; the failover controller puts the best healt
 ([failover.md](failover.md)). The settings of every input type are in the JSON schema
 (`schema/gammity.schema.json`) and in the dashboard. Some input types have their own page:
 [rtsp.md](rtsp.md), [rtmp.md](rtmp.md), [dvb.md](dvb.md), [capture.md](capture.md) (webcams, capture cards and
-sound cards), [link.md](link.md) (the `gammity` input). This page covers what applies to several network inputs.
+sound cards), [link.md](link.md) (the `gammity` input), [media-library.md](media-library.md) (the pictures and
+videos of `image` and looping `file` inputs used as a fallback). This page covers what applies to several network inputs.
 
 ## Unstable internet sources
 

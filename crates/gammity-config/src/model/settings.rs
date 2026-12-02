@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 
 use super::{
+    clients::KnownClient,
     defaults::{self as d, is_default, is_false},
     dvr::DvrSettings,
     net::Cidr,
@@ -125,6 +126,11 @@ pub struct Settings {
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<SessionStats>)]
     pub sessions: SessionStats,
+    /// The media library: pictures and videos uploaded for fallbacks, kept under
+    /// `data_dir/media/`. Applies live. See `docs/media-library.md`.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<MediaSettings>)]
+    pub media: MediaSettings,
     /// The audit log: who changed what, when and from where, kept as JSON Lines files under
     /// `data_dir/audit/` (one per month). Applies live.
     #[serde(skip_serializing_if = "is_default")]
@@ -159,6 +165,13 @@ pub struct Settings {
     /// control; by default only loopback clients get keys. Default: off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clearkey_licence: Option<super::drm::ClearKeyLicence>,
+    /// Names for the machines that pull streams, by IP address or network: sessions from a
+    /// listed address show the name (API field `client`, the dashboard, the session records
+    /// and statistics) without any change on the consumer side. The first matching entry
+    /// wins. Changes relabel open sessions at once and restart nothing. Default: none. See
+    /// `docs/known-clients.md`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub known_clients: Vec<KnownClient>,
 }
 
 /// `settings.update`: updates started from the API (AD-73).
@@ -236,6 +249,27 @@ impl Default for SessionStats {
             enabled: d::yes::get(),
             retention_days: d::session_retention_days::get(),
             record_ip: d::yes::get(),
+        }
+    }
+}
+
+/// `settings.media`: the media library (`POST /api/v1/media`), the uploaded pictures and
+/// videos that stream fallbacks use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct MediaSettings {
+    /// Largest video (TS or MP4) the library accepts, in MiB. Pictures are limited to
+    /// 16 MiB, like the picture input.
+    #[serde(skip_serializing_if = "d::media_max_video_mb::is")]
+    #[schemars(transform = d::media_max_video_mb::schema)]
+    #[schemars(range(min = 1, max = 102_400))]
+    pub max_video_mb: u32,
+}
+
+impl Default for MediaSettings {
+    fn default() -> Self {
+        Self {
+            max_video_mb: d::media_max_video_mb::get(),
         }
     }
 }
@@ -334,6 +368,7 @@ impl Default for Settings {
             update: UpdateSettings::default(),
             manual_ad_breaks: false,
             sessions: SessionStats::default(),
+            media: MediaSettings::default(),
             audit: AuditSettings::default(),
             config_history: ConfigHistorySettings::default(),
             subtitles: SubtitleSettings::default(),
@@ -341,6 +376,7 @@ impl Default for Settings {
             dvr: DvrSettings::default(),
             net: NetSettings::default(),
             clearkey_licence: None,
+            known_clients: Vec::new(),
         }
     }
 }
@@ -427,6 +463,10 @@ pub enum ListenerRole {
     /// The gammity link (`/link/v1/`, AD-72): only requests signed with the key of a
     /// `link.peers` entry. Never part of the default roles; serves nothing without peers.
     Link,
+    /// Only the ACME HTTP-01 challenge of Let's Encrypt (`/.well-known/acme-challenge/`,
+    /// served from `<data_dir>/acme-webroot`). Never part of the default roles. Every listener
+    /// on port 80 serves the challenge as well, whatever its roles.
+    Acme,
 }
 
 /// One HTTP listener.

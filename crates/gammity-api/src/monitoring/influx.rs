@@ -379,6 +379,9 @@ mod tests {
             duration_s: 95,
             bytes: 1234,
             end_reason: "timeout".into(),
+            client: None,
+            client_claimed: None,
+            client_app: None,
         };
         let text = session_lines([&r], &BTreeMap::new());
         assert_eq!(

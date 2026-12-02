@@ -200,6 +200,13 @@ pub fn build(end: &SessionEnd, info: &StreamInfo, record_ip: bool) -> SessionRec
         duration_s: u64::try_from((ended_ms - started_ms) / 1000).unwrap_or(0),
         bytes: s.bytes_sent,
         end_reason: end.reason.to_owned(),
+        client: s
+            .client
+            .as_deref()
+            .filter(|c| !c.is_empty())
+            .map(str::to_owned),
+        client_claimed: s.client_claimed.clone(),
+        client_app: s.client_app.clone(),
     }
 }
 
@@ -261,6 +268,9 @@ mod tests {
                 peer_info: None,
                 user: Some("ann".into()),
                 query: vec![("token".into(), "***".into())],
+                client: Some("transcoder80".into()),
+                client_claimed: None,
+                client_app: None,
                 started_at: started,
                 age: Duration::from_secs(95),
                 bytes_sent: 1234,
@@ -290,6 +300,7 @@ mod tests {
         assert_eq!(r.duration_s, 95);
         assert_eq!(r.bytes, 1234);
         assert_eq!(r.end_reason, "client_closed");
+        assert_eq!(r.client.as_deref(), Some("transcoder80"));
 
         // The line is plain JSON; no secrets (the query string is never stored).
         let json = serde_json::to_value(&r).unwrap();
@@ -323,9 +334,20 @@ mod tests {
         e.snapshot.remote = None;
         e.snapshot.user = None;
         e.snapshot.user_agent = None;
+        e.snapshot.client = None;
+        e.snapshot.client_claimed = None;
+        e.snapshot.client_app = None;
         let r = build(&e, &StreamInfo::default(), true);
         let json = serde_json::to_value(&r).unwrap();
-        for key in ["ip", "user", "user_agent", "stream_name"] {
+        for key in [
+            "ip",
+            "user",
+            "user_agent",
+            "stream_name",
+            "client",
+            "client_claimed",
+            "client_app",
+        ] {
             assert!(json.get(key).is_none(), "{key}");
         }
     }

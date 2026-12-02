@@ -429,8 +429,10 @@ To take the possibility away again, set `settings.update.api: false` or run
 ```
 
 - `cert` is the certificate chain (leaf first) and `key` the private key, both PEM. RSA and ECDSA keys work.
-- A pair that cannot be read or does not match makes that listener not start; the reason is logged and shown in
-  the startup error. Other listeners keep working.
+- A pair that cannot be read or does not match makes that listener not start at startup; the reason is logged and
+  shown in the startup error. Other listeners keep working. Later changes are checked first: a config whose new or
+  changed listener has unusable TLS files is refused and the running listener stays (see
+  [tls.md](tls.md#lock-out-protection)).
 - **The certificate is reloaded when the files change.** gammity looks at both files (modification time and
   size, symlinks followed, so the symlink swap of certbot and cert-manager counts) every 5 seconds. New
   connections use the new certificate at once; open connections keep theirs. A new pair that is broken is refused
@@ -441,6 +443,10 @@ To take the possibility away again, set `settings.update.api: false` or run
   listener (behind a TLS-terminating proxy the same happens when the proxy is in `http.trusted_proxies` and sends
   `X-Forwarded-Proto: https`).
 - Changing a listener's `tls` section rebinds that listener. Replacing the files does not need that.
+- **Getting a certificate, renewal and lock-out protection**: uploading certificate files in the dashboard
+  (Settings, TLS; any mix of PEM, DER and PKCS#12), Let's Encrypt with certbot (`gammity tls letsencrypt`), the
+  expiry alert, and how gammity keeps the dashboard reachable when a listener change fails or moves the
+  dashboard's own listener (a 60 s confirm-or-rollback window) are on their own page: [tls.md](tls.md).
 - HLS outputs with `encryption` hand out their AES-128 keys on the play listeners: give those listeners `tls`
   (see [hls.md](hls.md#aes-128-encryption)); the config validation warns otherwise.
 
@@ -676,6 +682,9 @@ that matches nothing returns, where a selection is refused and examples per prot
 [track-selection.md](track-selection.md).
 
 ## "No signal" slate: the `image` input
+
+Upload the picture to the [media library](media-library.md) and pick it in the stream's fallback control instead of
+typing its path.
 
 An `image` input turns a still picture (PNG or JPEG) into a transport stream: H.264 video of the picture, scaled
 to fit and padded black, with an optional line of text, plus a silent audio track. Its typical place is the last
@@ -941,6 +950,8 @@ One JSON object per event is posted (`Content-Type: application/json`):
 | `standby_active` | this node of a hot-standby pair became active: its push outputs send from now on (see [cluster.md](cluster.md#the-hot-standby-pair)); the stream is empty | `input` (this node), `from` (the role before: `init` or `passive`), `reason` |
 | `standby_passive` | this node of a hot-standby pair became passive: its push outputs stop sending; the stream is empty | `input` (this node), `from` (the role before), `reason` |
 | `dvr_sync_lag` | the mirrored archive of a stream (`dvr.sync.mode: "mirror"`) is more than 60 s behind its upstream's newest data; at most once a minute per stream (see [link.md](link.md#mirror-a-copy-of-the-upstreams-archive)) | `input` (the upstream), `reason` (the lag) |
+| `tls_cert_expiring` | the TLS certificate of an HTTP listener expires within `monitoring.tls_expiry_days` days (default 14), once per certificate, and once more when it expired: a renewal did not happen in time (see [tls.md](tls.md#renewal-and-the-expiry-alert)); the stream is empty | `input` (the listener), `reason` (the names, the end date and what to do) |
+| `listener_failed` | an HTTP listener problem gammity worked around: a changed listener did not start (bind or TLS) and the previous one keeps running, a renewed certificate did not load (the previous one stays in use), a reload with unusable TLS files was refused, or a change of the dashboard's own listener was not confirmed in time and rolled back (see [tls.md](tls.md#lock-out-protection)); the stream is empty | `input` (the listener), `reason` |
 
 `events` selects what is sent (default: all, except the per-viewer and per-publisher events above). `cooldown_s`
 limits an event to once per that many seconds per stream, `template` and `content_type` change the body

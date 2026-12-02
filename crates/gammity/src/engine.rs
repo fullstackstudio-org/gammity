@@ -501,6 +501,8 @@ impl Engine {
     /// Brings the running streams in line with `config` and returns what changed.
     pub async fn apply(&mut self, config: Arc<Config>) -> ConfigDiff {
         let mut diff = gammity_config::diff(&self.applied, &config);
+        // Metadata only: open sessions are relabelled at once, nothing restarts.
+        crate::wiring::configure_known_clients(&self.sessions, &config);
         // A stream that becomes placed (or stops being placed) keeps running, but its push
         // outputs change their gate (task 15.7): they are reconciled.
         for d in &mut diff.streams {

@@ -9,6 +9,48 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- TLS certificates for the HTTP listeners, with their own docs page [docs/tls.md](docs/tls.md):
+  - Upload in the dashboard (Settings, TLS) and through `POST /api/v1/tls/inspect` and `/tls/upload`: any number of
+    files at once, each file and PEM block recognised (leaf, intermediates, full chain, root, PKCS#1, PKCS#8 and SEC1
+    keys, DER, PKCS#12/PFX with its password). gammity assembles the chain leaf first, checks that the key belongs to
+    the leaf, refuses broken, expired or not yet valid sets with the reason, warns about an incomplete chain, an expiry
+    soon and a name that does not match. The pair is stored in `<data_dir>/tls/<name>/` (mode 0600) and the listener
+    pointed at it through the normal config write (audited as `tls.upload`).
+  - The certificate of every HTTPS listener in the dashboard and `GET /api/v1/tls`: names, issuer, expiry, SHA-256
+    fingerprint, source and problems.
+  - The alert `tls_cert_expiring` when a certificate enters its last `monitoring.tls_expiry_days` days (default 14)
+    and when it expired.
+  - Let's Encrypt with certbot: `gammity tls letsencrypt --domain ... --email ... [--listener ...] [--staging]`, run
+    as root. gammity serves the HTTP-01 challenge from `<data_dir>/acme-webroot` on every listener on port 80 and on
+    listeners with the new `acme` role (only the challenge), or certbot answers itself when port 80 is free. A deploy
+    hook (`gammity tls deploy-hook`) copies every renewal to `<data_dir>/tls/<domain>/` for the service user;
+    `/etc/letsencrypt` keeps its permissions. The dashboard (`POST /api/v1/tls/letsencrypt`) checks DNS and certbot,
+    can add the challenge listener and shows the exact command to run as root: the hardened service cannot run
+    certbot itself. `gammity doctor tls --domain ...` checks DNS against this host's addresses, port 80 and certbot.
+- Lock-out protection for listener changes:
+  - `gammity check`, every reload and every API change load the TLS files of new or changed listeners and refuse a key
+    that does not belong to the certificate, unreadable files, a chain that does not parse or does not start with the
+    server certificate, and an expired certificate (a warning when it expires soon). A refused reload keeps the running
+    config and raises the new alert `listener_failed`.
+  - A changed listener whose certificate does not load keeps the previous listener on that address running; one that
+    cannot bind starts the previous one again; a removed dashboard/API listener stays while another listener of the
+    same change failed. All of these raise `listener_failed`, as does a renewed certificate that does not load.
+  - A change through the API of the listener the request came in on is applied with a 60 s confirm-or-rollback window:
+    the answer carries `listener_change`, the dashboard asks to reconnect on the new address, and
+    `POST /api/v1/config/listeners/confirm` from a new listener keeps it. Without it a timer in the server restores the
+    previous listeners (audited as `config.listener_rollback`).
+- Media library for fallbacks: upload PNG, JPEG, TS and MP4 files once (**Media** tab of the Streams section, or in
+  the picker behind **Fallback: Picture / Video** on the Inputs tab, by drag and drop) and pick them from a grid with
+  thumbnails, sizes and "used by N streams", instead of typing a path on the server. Files are recognised by content,
+  stored under generated names in `<data_dir>/media/`, and can be renamed and deleted (refused with 409 while a
+  stream uses the file, unless `?force=true`). An MP4 is converted to a transport stream at upload (needs ffmpeg).
+  Streams keep referring to the file by its absolute path. New `GET`/`POST /api/v1/media`,
+  `GET`/`PATCH`/`DELETE /api/v1/media/{id}`, `GET /api/v1/media/{id}/thumbnail`, the setting `settings.media.max_video_mb`
+  (default 500) and the audit actions `media.upload`, `media.rename` and `media.delete`. In a cluster the files exist on
+  the receiving node only; see [docs/media-library.md](docs/media-library.md).
+- Bulk edit: **Set fallback** puts a picture or video of the library at the end of the inputs of the selected streams
+  (or removes the fallback), with the usual per-stream review. New bulk action `set_fallback`
+  (`POST /api/v1/bulk/streams`). Renditions of a transcoder are left out.
 - Input media info and Output media info on the Overview of a stream: one line per track (id, codec, picture size,
   frame rate, interlaced or progressive, channels, sample rate, language, bit rate, PID), the ids being the selectors
   of `?tracks=` and the `track_id` of `media_info.json`. A click opens the track with all its fields and the selector
@@ -16,6 +58,20 @@ All notable changes to gammity are documented in this file. The format is based 
   other rendition of an inline-transcoded stream. The header of the stream page shows the picture class (SD, HD, FHD,
   UHD), the bit rate out and in and the depth of the archive. New `GET /api/v1/streams/{id}/media`; see
   [docs/stream-media-info.md](docs/stream-media-info.md).
+- Known clients: `settings.known_clients` names the machines that pull streams by IP address or CIDR (IPv4 and
+  IPv6, first match wins), so sessions show "transcoder80" or "DVR server" without any change on the consumer. The name
+  is the `client` of every session (`GET /sessions` with a `?client=` filter, WebSocket snapshots and updates, stream
+  status, session records, the CSV as the last columns, `session_start` and `session_end` webhooks) and
+  `group_by=client` with `streams` and `avg_bitrate_bps` per group in the session statistics. Changing the list relabels
+  open sessions and restarts nothing. The dashboard has a Known clients section under Settings, Access, and a Client
+  column and filter in Sessions. See [docs/known-clients.md](docs/known-clients.md).
+- A name a client gives itself, for callers that all arrive from one NAT address: the `u` field of an SRT stream id
+  (`#!::u=transcoder99`) or a `client` query parameter becomes `client_claimed`, shown as "(claimed)" after the known
+  client and the user. The `a` field of an SRT stream id is shown as `client_app` (Flussonic sends `v26.11-0-release`).
+  Both are informational: they never admit or refuse a client.
+- Sessions page: a summary bar (sessions, rate, sent, and a chip per client that filters), sessions grouped by client
+  (or by stream, or flat) with the application and address per group, a details row per session instead of the raw
+  stream id column, a sticky header and cards on a phone.
 
 ### Changed
 
@@ -24,6 +80,13 @@ All notable changes to gammity are documented in this file. The format is based 
   frequency (`dvbc-346`) until you type one. Adapters can be deleted from their card in the list and from their
   page; one that streams read from lists those streams with a link to each. Multiplexes can be deleted from their
   row in the list too.
+- Settings, EPG is a table of guide sources instead of two long lists. Each row says where the guide comes from
+  (the broadcast of a stream, an XMLTV URL or an XMLTV file, with the stream name and a link to it), how it is doing
+  (updated 2 minutes ago, programmes, or the error) and what it is published as (the file name and channel id). A row
+  opens the page of that guide source: "Where the guide comes from" and, right under it, "Where it is published", where
+  the XMLTV file or link and its channel id are added, changed and removed. An export that publishes several
+  sources shows under each of them and can be edited from either. The separate list of exports is gone from Settings;
+  the config keeps `epg.exports[]`. See [docs/epg.md](docs/epg.md#the-epg-settings-in-the-dashboard).
 - The default HTTP listener (a config without `http.listeners`) and the config `gammity init` writes listen on
   `0.0.0.0:8000` instead of `127.0.0.1:8000`, like `gammity service install` already did. The default account
   still has to choose a new password at the first login; while an account has the default password and a
@@ -60,6 +123,8 @@ All notable changes to gammity are documented in this file. The format is based 
   that the form opens is no change.
 - The review dialog (save, pin defaults, conversion) is one column: the diff is the only thing that scrolls, the
   buttons stay in view and a long list of problems folds away behind its count.
+- Closing a session on the Sessions page no longer turns the button into an inline confirmation that ran off the
+  right edge of the table: closing one session, or all that are ticked, asks in a dialog that is always in view.
 
 ## [0.7.0] - 2026-12-02
 

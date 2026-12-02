@@ -46,7 +46,10 @@
     catalogue,
     capture,
     parent,
+    help,
   }: {
+    /** Help text of this setting in the page's own words (instead of the schema description). */
+    help?: string;
     node: Node;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     value: any;
@@ -102,7 +105,7 @@
   const def = $derived(shape.node.default);
   const messages = $derived(ctx.at(path));
   const invalid = $derived(messages.length > 0);
-  const hint = $derived(hintOf(shape.node.description));
+  const hint = $derived(help ?? hintOf(shape.node.description));
   const keyName = $derived(path.replace(/\[\d+\]/g, '').split('.').pop() ?? '');
   /** "Default: 7 days" while the setting is empty or holds something else than its default (task 18.7). */
   const dflt = $derived(defaultHint(shape, keyName, value));

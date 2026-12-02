@@ -45,7 +45,7 @@ getrandom = "0.4.3"
 arc-swap = "1.9.5"
 async-trait = "0.1.92"
 blake2 = "0.11.0"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "ws", "matched-path"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "ws", "matched-path", "multipart"] }
 bytes = "1.12.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
 cbc = { version = "0.2.1", features = ["alloc"] }
@@ -76,6 +76,9 @@ rust-embed = "8.14.0"
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
 rustls-platform-verifier = "0.7.1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+x509-parser = { version = "0.18.1", default-features = false, features = ["verify"] }
+p12-keystore = "0.4.1"
+data-encoding = "2.11.1"
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["std"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 schemars = { version = "1.2.3", features = ["derive"] }

@@ -593,6 +593,20 @@ export interface BackupInfo {
 /** How a stream chooses its active input. */
 export type BackupModeInfo = "active" | "passive" | "disabled";
 
+/** The fallback of the bulk action `set_fallback`. */
+export interface BulkFallback {
+  /** Picture, video or none. */
+  kind: BulkFallbackKind;
+  /** The library id of the picture or video (not for `none`). It must be a picture for
+   * `picture` and a video for `video`. */
+  media?: string | null;
+  /** Text drawn on a picture (`image` input `text`); optional, `picture` only. */
+  text?: string | null;
+}
+
+/** What a bulk `set_fallback` puts at the end of the inputs of each stream. */
+export type BulkFallbackKind = "picture" | "video" | "none";
+
 /** The outcome for one entity of a bulk action that is not a config change. */
 export interface BulkItemResult {
   /** What went wrong, when it did not. */
@@ -636,11 +650,14 @@ export type BulkOpKind = "set" | "unset" | "add" | "remove";
  * every config change; the actions on sessions need none. */
 export interface BulkRequest {
   /** What to do. Streams: `enable`, `disable`, `delete`, `set_tags`, `add_tags`,
-   * `remove_tags`, `set_category`, `edit`. Multiplexes and adapters: `enable`, `disable`, `delete`.
+   * `remove_tags`, `set_category`, `edit`, `set_fallback`. Multiplexes and adapters: `enable`, `disable`, `delete`.
    * Users: `enable`, `disable`, `delete`. Sessions: `disconnect`. */
   action: string;
   /** The category of `set_category`; absent, `null` or empty clears it. */
   category?: string | null;
+  /** The fallback of `set_fallback` (streams): a picture or video of the media library, or
+   * none. */
+  fallback?: BulkFallback | null;
   /** The ids (user names for users; session ids may also be sent as numbers). Must not be
    * empty; an id that does not exist refuses the whole change, except for sessions, where
    * every id gets its own result. */
@@ -3317,6 +3334,88 @@ export interface MeInfo {
   user?: string | null;
 }
 
+/** Answer of `DELETE /media/{id}`. */
+export interface MediaDeleted {
+  /** With `?force=true` on a file that was in use: the inputs that now point to a file that
+   * is gone. They stay in the config and fail until they get another file. */
+  affected: MediaUse[];
+  /** The id that was removed. */
+  id: string;
+}
+
+/** One file of the media library. */
+export interface MediaFile {
+  /** The format the file was uploaded in, when it was converted (`mp4`). */
+  converted_from?: string | null;
+  /** When the file was uploaded, in milliseconds since the Unix epoch. */
+  created_ms: number;
+  /** Length of a video in seconds, when known (needs ffmpeg at upload time). */
+  duration_s?: number | null;
+  /** The stored format: `png`, `jpeg` or `ts`. An uploaded MP4 is stored as `ts`. */
+  format: string;
+  /** Picture height in pixels, when known. */
+  height?: number | null;
+  /** The library id (`m` and twelve hex digits). It is also the stem of the stored file name. */
+  id: string;
+  /** Picture or video. */
+  kind: MediaKind;
+  /** The display name: the name of the uploaded file, or what it was renamed to. */
+  name: string;
+  /** The absolute path of the stored file on this node: what `path` of an `image` or `file`
+   * input holds. */
+  path: string;
+  /** Size of the stored file. */
+  size_bytes: number;
+  /** Where the thumbnail is (`GET`, a JPEG). A video without ffmpeg has none (404). */
+  thumbnail_url: string;
+  /** The stream inputs that use the file. */
+  used_by: MediaUse[];
+  /** Picture width in pixels, when known. */
+  width?: number | null;
+}
+
+/** What a library file is. */
+export type MediaKind = "picture" | "video";
+
+/** Answer of `GET /media`. */
+export interface MediaLibrary {
+  /** Whether this node is part of a cluster. The files live on this node only: a stream that
+   * runs, or is transcoded, on another node needs the file there too. */
+  cluster: boolean;
+  /** Whether ffmpeg was found: thumbnails of videos, the length of a video and uploads of MP4
+   * files need it. */
+  ffmpeg: boolean;
+  /** The files, newest first. */
+  items: MediaFile[];
+  /** What an upload may be. */
+  limits: MediaLimits;
+}
+
+/** The limits the library applies to an upload. */
+export interface MediaLimits {
+  /** Largest picture, in bytes. */
+  max_picture_bytes: number;
+  /** Largest video, in bytes (`settings.media.max_video_mb`). */
+  max_video_bytes: number;
+}
+
+/** A file an upload did not accept. */
+export interface MediaRejected {
+  /** Error code, for example `media_type`, `media_too_large`, `media_invalid`. */
+  code: string;
+  /** Why. */
+  message: string;
+  /** The name the client gave the file. */
+  name: string;
+}
+
+/** Body of `PATCH /media/{id}`. */
+export interface MediaRename {
+  /** The new display name. The stored file keeps its name, so nothing that uses the file
+   * changes. */
+  name: string;
+}
+
 /** One rendition of a stream that is transcoded inline. */
 export interface MediaRendition {
   /** Bit rate of the whole rendition, bits per second. */
@@ -3377,6 +3476,22 @@ export interface MediaTrack {
 
 /** What a track carries. */
 export type MediaTrackKind = "video" | "audio" | "subtitle" | "teletext";
+
+/** Answer of `POST /media`. */
+export interface MediaUploaded {
+  /** The files that were refused, with the reason; the others are stored regardless. */
+  rejected: MediaRejected[];
+  /** The files that were stored. */
+  uploaded: MediaFile[];
+}
+
+/** A stream input that uses a library file. */
+export interface MediaUse {
+  /** The input of the stream. */
+  input: string;
+  /** The stream. */
+  stream: string;
+}
 
 /** One URL (the main URL or a mirror) of an input. */
 export interface MirrorInfo {
@@ -5050,6 +5165,18 @@ export interface SessionInfo {
   bitrate_bps: number;
   /** Bytes delivered. */
   bytes_sent: number;
+  /** Name of the known client the address belongs to (`settings.known_clients`), for
+   * example `transcoder80`. Absent for an address that is not listed. Follows the config
+   * live: changing the list relabels sessions that are already open. */
+  client?: string | null;
+  /** The application the caller names, as sent: the `a` field of an SRT stream id (Flussonic
+   * sends `v26.11-0-release`). Informational only. */
+  client_app?: string | null;
+  /** The name the client gives itself, when it does: the `u` field of an SRT stream id
+   * (`#!::u=transcoder99`) or a `client` query parameter. Never checked: anybody can claim
+   * any name, it plays no part in access, and the dashboard shows it as "claimed". The
+   * admitted user is left out when it is the same name. */
+  client_claimed?: string | null;
   /** Chunks dropped. */
   dropped_chunks: number;
   /** Session id. */
@@ -5095,6 +5222,14 @@ export interface SessionParam {
 export interface SessionRecord {
   /** Bytes delivered to the client. */
   bytes: number;
+  /** Name of the known client the address belonged to when the session ended
+   * (`settings.known_clients`). Absent for an address that is not listed. */
+  client?: string | null;
+  /** The application the caller named (SRT stream id `a`); informational only. */
+  client_app?: string | null;
+  /** The name the client gave itself (SRT stream id `u`, `client` query parameter); never
+   * checked, see `SessionInfo`. */
+  client_claimed?: string | null;
   /** Seconds between start and end. */
   duration_s: number;
   /** Why the session ended: `client_closed`, `stream_stopped`, `access_revoked`, `timeout`,
@@ -5868,10 +6003,15 @@ export interface SubtitleTrackRow {
 
 /** One row of `GET /stats/summary`: the numbers of one group. */
 export interface SummaryRow {
+  /** Average delivery rate over the watch time, in bits per second (0 without watch time). */
+  avg_bitrate_bps: number;
   /** Average watch time of a session, in seconds. */
   avg_watch_seconds: number;
   /** Bytes delivered. */
   bytes: number;
+  /** Known client name (empty for sessions from an address that is not listed); present when
+   * grouped by `client`. */
+  client?: string | null;
   /** UTC day (`YYYY-MM-DD`) the sessions ended on; present when grouped by `day`. */
   day?: string | null;
   /** The most sessions that were open at the same moment, from the records. */
@@ -5882,6 +6022,8 @@ export interface SummaryRow {
   sessions: number;
   /** Stream id; present when grouped by `stream`. */
   stream?: string | null;
+  /** Distinct streams the sessions of the group watched. */
+  streams: number;
   /** Distinct users (sessions without a user are not counted). */
   unique_users: number;
   /** User or token name (empty for sessions without one); present when grouped by `user`. */
@@ -5892,6 +6034,8 @@ export interface SummaryRow {
 
 /** The numbers over every selected session, without grouping. */
 export interface SummaryTotals {
+  /** Average delivery rate over the watch time, in bits per second (0 without watch time). */
+  avg_bitrate_bps: number;
   /** Average watch time of a session, in seconds. */
   avg_watch_seconds: number;
   /** Bytes delivered. */
@@ -5900,6 +6044,8 @@ export interface SummaryTotals {
   peak_concurrent: number;
   /** Sessions. */
   sessions: number;
+  /** Distinct streams watched. */
+  streams: number;
   /** Distinct users. */
   unique_users: number;
   /** Total watch time in seconds. */

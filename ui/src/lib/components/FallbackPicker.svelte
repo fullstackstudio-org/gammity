@@ -12,6 +12,7 @@
   import { uniqueId } from '../ids';
   import type { EditSession } from '../editsession.svelte';
   import type { TcStatus } from '../transcode/types';
+  import MediaPicker from './MediaPicker.svelte';
 
   type Obj = Record<string, unknown>;
   type Mode = 'none' | 'picture' | 'video';
@@ -97,11 +98,11 @@
 
   {#if mode === 'picture' && last}
     <div class="grid">
-      <label class="f">
-        <span class="t-label">Picture on the server</span>
-        <input class="field mono" type="text" placeholder="/var/lib/gammity/no-signal.png" value={String(last.path ?? '')} disabled={!s.editable} oninput={(e) => set('path', e.currentTarget.value)} />
-        <span class="t-meta">A PNG or JPEG file. Its full path, or an http(s) URL in the input's url setting.</span>
-      </label>
+      <div class="f">
+        <span class="t-label">Picture</span>
+        <MediaPicker kind="picture" path={String(last.path ?? '')} disabled={!s.editable} onchange={(p) => set('path', p)} />
+        <span class="t-meta">From the media library: a PNG or JPEG.</span>
+      </div>
       <label class="f">
         <span class="t-label">Text on the picture</span>
         <input class="field" type="text" placeholder="No signal" value={String(last.text ?? '')} disabled={!s.editable} oninput={(e) => set('text', e.currentTarget.value)} />
@@ -110,11 +111,11 @@
     </div>
   {:else if mode === 'video' && last}
     <div class="grid">
-      <label class="f">
-        <span class="t-label">Video file on the server</span>
-        <input class="field mono" type="text" placeholder="/var/lib/gammity/fallback.ts" value={String(last.path ?? '')} disabled={!s.editable} oninput={(e) => set('path', e.currentTarget.value)} />
-        <span class="t-meta">A transport stream file, played in a loop.</span>
-      </label>
+      <div class="f">
+        <span class="t-label">Video</span>
+        <MediaPicker kind="video" path={String(last.path ?? '')} disabled={!s.editable} onchange={(p) => set('path', p)} />
+        <span class="t-meta">From the media library, played in a loop.</span>
+      </div>
     </div>
   {/if}
 </section>

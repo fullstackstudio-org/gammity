@@ -15,6 +15,7 @@ mod dvr;
 mod link;
 mod link_wire;
 mod media;
+mod media_library;
 mod monitoring;
 mod mux;
 mod rtmp;
@@ -29,6 +30,7 @@ pub use dvr::*;
 pub use link::*;
 pub use link_wire::*;
 pub use media::*;
+pub use media_library::*;
 pub use monitoring::*;
 pub use mux::*;
 pub use rtmp::*;
@@ -1399,6 +1401,21 @@ pub struct SessionInfo {
     /// Client IP address, after `trusted_proxies` handling.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub ip: Option<String>,
+    /// Name of the known client the address belongs to (`settings.known_clients`), for
+    /// example `transcoder80`. Absent for an address that is not listed. Follows the config
+    /// live: changing the list relabels sessions that are already open.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub client: Option<String>,
+    /// The name the client gives itself, when it does: the `u` field of an SRT stream id
+    /// (`#!::u=transcoder99`) or a `client` query parameter. Never checked: anybody can claim
+    /// any name, it plays no part in access, and the dashboard shows it as "claimed". The
+    /// admitted user is left out when it is the same name.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub client_claimed: Option<String>,
+    /// The application the caller names, as sent: the `a` field of an SRT stream id (Flussonic
+    /// sends `v26.11-0-release`). Informational only.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub client_app: Option<String>,
     /// Client `User-Agent` (HTTP protocols).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub user_agent: Option<String>,
@@ -2751,7 +2768,7 @@ pub struct StreamWrite {
 #[serde(deny_unknown_fields)]
 pub struct BulkRequest {
     /// What to do. Streams: `enable`, `disable`, `delete`, `set_tags`, `add_tags`,
-    /// `remove_tags`, `set_category`, `edit`. Multiplexes and adapters: `enable`, `disable`, `delete`.
+    /// `remove_tags`, `set_category`, `edit`, `set_fallback`. Multiplexes and adapters: `enable`, `disable`, `delete`.
     /// Users: `enable`, `disable`, `delete`. Sessions: `disconnect`.
     pub action: String,
     /// The ids (user names for users; session ids may also be sent as numbers). Must not be
@@ -2768,6 +2785,10 @@ pub struct BulkRequest {
     /// The operations of `edit` (streams), applied to every id in one config change.
     #[serde(default)]
     pub operations: Vec<BulkOp>,
+    /// The fallback of `set_fallback` (streams): a picture or video of the media library, or
+    /// none.
+    #[serde(default)]
+    pub fallback: Option<BulkFallback>,
     /// With `edit`: what to do for a stream where a targeted operation finds no input or
     /// output to change (`skip`, the default: reported in the plan; or `error`: refuse the
     /// whole change).
@@ -3787,6 +3808,12 @@ struct ApiTypes {
     stream_write: StreamWrite,
     bulk_request: BulkRequest,
     bulk_write: BulkWrite,
+    bulk_fallback: BulkFallback,
+    media_library: MediaLibrary,
+    media_file: MediaFile,
+    media_uploaded: MediaUploaded,
+    media_rename: MediaRename,
+    media_deleted: MediaDeleted,
     bulk_op: BulkOp,
     bulk_skip: BulkSkip,
     bulk_sessions: BulkSessionsResult,

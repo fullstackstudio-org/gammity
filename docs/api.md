@@ -1145,6 +1145,66 @@ Admin. Stores a logo (the body is a PNG, at most 1 MiB; the name is 5 to 64 char
 and `-` and ends in `.png`) as `<data_dir>/overlays/<name>` in one step, or removes it. A transcoder reads its logo
 when its worker starts. `400 overlay_name`, `413 overlay_too_large`, `415 overlay_type`, `404 overlay_not_found`.
 
+### Media library endpoints
+
+The pictures and videos for fallbacks, in `<data_dir>/media/` (see [media-library.md](media-library.md)). Reading is for
+every dashboard role; upload, rename and delete are operator actions. A file is named by its id (`m` and twelve hex
+digits); any other id is `404 media_not_found`.
+
+```endpoint
+GET /api/v1/media
+```
+
+The files, newest first, with the limits: `{ items, limits: { max_picture_bytes, max_video_bytes }, cluster, ffmpeg }`.
+An item has `id`, `name`, `kind` (`picture` or `video`), `format` (`png`, `jpeg`, `ts`), `size_bytes`, `width` and
+`height` (when known), `duration_s` (videos, needs ffmpeg), `created_ms`, `converted_from` (`mp4`), `path` (the absolute
+path that goes in `path` of an `image` or `file` input), `thumbnail_url` and `used_by` (`[{ stream, input }]`).
+`cluster` is true on a cluster member: the files exist on this node only. `ffmpeg` says whether MP4 uploads, video
+thumbnails and durations are available.
+
+```endpoint
+GET /api/v1/media/{id}
+GET /api/v1/media/{id}/thumbnail
+```
+
+One item; and a JPEG (320 pixels wide) of the picture or of a frame of the video. Without ffmpeg a small picture is sent
+as it is and anything else is `404 thumbnail_unavailable`.
+
+```endpoint
+POST /api/v1/media
+```
+
+Operator. `multipart/form-data` with one or more file parts (any field name; parts without a file name are ignored). Each
+file is recognised by its content: PNG and JPEG up to 16 MiB, TS and MP4 up to `settings.media.max_video_mb`. An MP4 is
+converted to a transport stream (needs ffmpeg). The answer lists both outcomes: `{ uploaded: [item, ...], rejected: [{
+name, code, message }] }`; when nothing was stored it is the error of the first file instead, with every file in
+`details`. Errors: `400 no_file`, `400 bad_multipart`, `413 media_too_large`, `415 media_type`, `422 media_invalid`,
+`422 ffmpeg_missing`, `500 media_write_failed`. The file name only becomes the display name (directories and control
+characters are removed); the stored name is generated.
+
+```bash tab="cURL"
+curl -X POST https://gammity.example:8000/api/v1/media \
+  -H "Authorization: Bearer $TOKEN" -F file=@no-signal.png -F file=@loop.mp4
+```
+
+```endpoint
+PATCH /api/v1/media/{id}
+```
+
+Operator. `{ "name": "Night slate" }` changes the display name; the stored file and every path in the config stay.
+`400 bad_request` for an empty name.
+
+```endpoint
+DELETE /api/v1/media/{id}
+DELETE /api/v1/media/{id}?force=true
+```
+
+Operator. `409 media_in_use` while an input of a stream uses the file (`details` lists them as
+`streams.<id>.inputs.<id>`). With `force=true` the file is removed anyway; the answer is `{ id, affected: [{ stream,
+input }] }`: those inputs stay in the config and fail until they get another file.
+
+The actions are recorded in the [audit log](#audit-log) as `media.upload`, `media.rename` and `media.delete`.
+
 ### DRM and monitoring endpoints
 
 `GET /api/v1/drm/providers`
@@ -1174,6 +1234,72 @@ not run) and, for the alert exporters, `delivery` (`queued`, `sent`, `failed`, `
 Admin. Sends one clearly marked test message through an alert exporter of the running config, in one attempt. Answers
 `{ ok, error?, duration_ms }` even when the receiver refuses; `404 not_found`, `400` for an exporter that pushes
 metrics, `422 exporter_not_ready` when it cannot be set up. See [alerts.md](alerts.md#testing-an-exporter).
+
+### TLS endpoints
+
+Admin only, reads included (they name key files and the confirmation token). See [tls.md](tls.md).
+
+`GET /api/v1/tls`
+
+The TLS of the listeners: `listeners` (each with `bind`, `roles`, `cert`, `key`, `source` (`uploaded`, `letsencrypt`,
+`file`), `chain` (leaf first: `subject`, `common_name`, `issuer`, `names`, `not_before`, `not_after`,
+`not_after_unix`, `days_left`, `fingerprint_sha256`, `is_ca`, `self_signed`), `key_type`, `errors` and `warnings`
+(`{ kind, message }`)), `plain` (listeners without TLS: `bind`, `roles`), `expiry_days`, `tls_dir`, `acme_webroot`,
+`challenge_listener` and `certbot` (where certbot is, as far as the service can see).
+
+`POST /api/v1/tls/inspect`
+
+What uploaded files hold, without storing anything: `{ analysis, listener }`. `analysis` has `items` (`file`, `kind`:
+`leaf`, `intermediate`, `root`, `unrelated`, `private_key`, `pkcs12`; `detail`), `chain`, `key_type`, `errors` and
+`warnings` (`{ kind, message }`; kinds such as `key_mismatch`, `expired`, `not_yet_valid`, `expiring`,
+`incomplete_chain`, `name_mismatch`, `password`, `unreadable`). Not audited.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `files` | array | yes | 1 to 8 `{ name, data }`, `data` the file in base64 (a `data:` URL prefix is ignored), at most 256 KiB each. |
+| `password` | string | no | The password of a PKCS#12 / PFX file. |
+| `listener` | string | no | The `bind` of the listener; its address counts for the name check. |
+| `hosts` | array | no | Host names clients use (the dashboard sends its own); checked against the certificate's names. |
+
+`POST /api/v1/tls/upload`
+
+The same body with `listener` required, and optionally `name` (the directory under `<data_dir>/tls/`, default the first
+DNS name of the certificate) and `revision` (or `If-Match`; default the running revision). Stores the assembled
+`fullchain.pem` and `privkey.pem` (mode 0600) and points the listener at them through a config write: the answer is that
+of a config change (`data` is `{ analysis, cert, key, listener }`, with `revision`, `plan` and, for the listener of this
+request, `listener_change`). `422 unusable_certificate` with the analysis in `data` when the files cannot be used, `404
+listener_not_found`, `400 cluster_tls` for a cluster listener under `cluster.tls`. Audited as `tls.upload`.
+
+`POST /api/v1/tls/letsencrypt`
+
+Prepares a Let's Encrypt certificate (certbot needs root, so the service does not run it): checks DNS against this host's
+addresses, looks for certbot, creates the webroot and, with `create_http_listener` and no listener on port 80, adds
+`{ "bind": "0.0.0.0:80", "roles": ["acme"] }` (then the answer is that of a config change). `data`: `domains`, `dns`
+(`domain`, `addresses`, `local`, `verdict`, `ok`), `certbot`, `install_hint`, `challenge` (`{ method: "webroot",
+webroot }` or `{ method: "standalone" }`), `created_listener`, `command` (to run as root) and `why_root`. Audited as
+`tls.letsencrypt`.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `domains` | array | yes | The domains (no wildcards). |
+| `email` | string | yes | The Let's Encrypt account address. |
+| `listener` | string | no | The listener that gets the certificate. |
+| `staging` | bool | no | The staging CA. |
+| `create_http_listener` | bool | no | Add the challenge listener on port 80 when there is none. |
+
+`GET /api/v1/config/listeners/pending`
+
+`{ pending }`: the listener change that waits for confirmation, or `null`. `pending` has `token`, `expires_in_ms`,
+`expires_at_ms`, `listeners` (`bind`, `tls`, `ui`, `api`), `from` (the listener the change came in on) and
+`confirmable_here` (whether this request came in on one of the new listeners).
+
+`POST /api/v1/config/listeners/confirm`
+
+`{ "token": "..." }`. Keeps the waiting change; it must come in on one of its new listeners: `409 wrong_listener`
+otherwise, `404 not_pending` for another token or when nothing waits (confirmed, or rolled back). Audited as
+`config.listener_confirm`. Every config write that removes or changes the listener its own request came in on answers
+with `listener_change` (the same object as `pending`) and is rolled back by the server after 60 s without this
+confirmation (see [tls.md](tls.md#the-dashboards-own-listener-confirm-or-roll-back)).
 
 ### RTMP and link endpoints
 
@@ -1680,6 +1806,11 @@ node id on a listener with only the `link` role). Routes: `hello`, `streams/{id}
 [dvr.md](dvr.md#catch-up-over-hls) including the DASH, HLS-fMP4 and MP4 ones, never encrypted), `catalogue`, `watch`,
 `epg.xml.gz`, `rotate` (key rotation). See [link.md](link.md).
 
+`/.well-known/acme-challenge/{token}` serves the HTTP-01 challenge files of Let's Encrypt from
+`<data_dir>/acme-webroot` (certbot's webroot plugin writes them) on every listener on port 80 and on listeners with the
+`acme` role, which serve nothing else. Unauthenticated, `text/plain`, 404 for an unknown or malformed token. See
+[tls.md](tls.md#lets-encrypt).
+
 `/pair/v1/...` is pairing with a join code, without a signature (the code is the credential): `POST /pair/v1/cluster`
 on listeners with the `cluster` role, `POST /pair/v1/link` on listeners with the `link` role, `GET /pair/v1/hello`.
 Wrong codes are answered `403 invalid_code` and count towards a lockout of the address (`429 locked_out` with
@@ -1868,6 +1999,7 @@ an unknown action or a field the request does not know.
 | `category` | string | no | The category of `set_category`; absent, `null` or empty clears it. |
 | `operations` | array | no | The operations of `edit` (streams only). |
 | `on_missing` | string | no | With `edit`: `skip` (default) or `error`. |
+| `fallback` | object | no | The fallback of `set_fallback` (streams only): `{ "kind": "picture" \| "video" \| "none", "media": "<library id>", "text": "..." }`. |
 | `If-Match` | string (header) | yes, for config actions | The revision, or a `revision` field in the body. |
 
 ```json tab="json"
@@ -1885,7 +2017,7 @@ curl -X POST https://gammity.example:8000/api/v1/bulk/streams \
 | Entity | Actions | Role |
 |---|---|---|
 | `streams` | `enable`, `disable` | operator |
-| `streams` | `delete`, `set_tags`, `add_tags`, `remove_tags`, `set_category`, `edit` | admin |
+| `streams` | `delete`, `set_tags`, `add_tags`, `remove_tags`, `set_category`, `edit`, `set_fallback` | admin |
 | `multiplexes` | `enable`, `disable` | operator |
 | `multiplexes` | `delete` | admin |
 | `adapters`, `users` | `enable`, `disable`, `delete` | admin |
@@ -1949,6 +2081,20 @@ plan](#change-plans). Nothing is written (see "Dry run" below).
     serve the same explicit URL path after the change, and did not before it, refuse it (409 `output_clash`).
   - Secrets are never copied: a value that is the `***` placeholder is 400, stored secrets of the streams stay where
     they are, and a secret you give is written as given. `operations` belong to `edit` only.
+
+- **Setting the fallback** (`"action": "set_fallback"`) puts a picture or video of the [media library](media-library.md)
+  at the end of the inputs of every id, or takes the fallback away:
+
+  ```json
+  { "action": "set_fallback", "ids": ["a", "b"], "fallback": { "kind": "picture", "media": "m3f9a0c11d2be", "text": "No signal" } }
+  ```
+
+  The fallback of a stream is its last input when that is an `image` input or a looping `file` input behind another
+  input. It is replaced (id, `priority`, `timeout_s` and `enabled` stay), or appended with the lowest priority; the file
+  goes in as its absolute path. `kind` must match the file (`422 media_kind`), an unknown id is `404 media_not_found`,
+  and `fallback` without this action is 400. `none` removes the fallback and takes no `media`. Streams that are
+  renditions of a transcoder (an enabled `transcode` input), streams without inputs, and with `none` the streams
+  without a fallback or whose only input is the picture, are left out and listed in `skipped` like in `edit`.
 
 Restarting streams, multiplexes and adapters and switching inputs have no bulk endpoint: the dashboard calls the single
 routes a few at a time and shows the result per item.
@@ -2577,12 +2723,12 @@ DELETE /api/v1/sessions/{id}
 A session is one connected client: a viewer of an HTTP-TS output now, HLS, DASH and SRT callers later. Each
 `SessionInfo` has the stream and output, the `protocol` (`http_ts`, `hls`, `dash`, `srt`, `icecast`, `rtmp`, `rtsp`), the client `ip`
 (`remote` adds the port when it is known), the `user_agent` (HTTP) or `peer_info` (SRT stream id and peer version),
-the `user` (from the access decision), the request `query` parameters, `started_at_ms`, `age_s`, `bytes_sent` and
+the `user` (from the access decision), the `client` (the [known client](known-clients.md) the address belongs to, `settings.known_clients`; follows the config live), `client_claimed` (the name the client gives itself: the `u` of an SRT stream id or a `client` query parameter; never checked, no part in access) and `client_app` (the `a` of an SRT stream id), the request `query` parameters, `started_at_ms`, `age_s`, `bytes_sent` and
 `bitrate_bps` (the bytes of the last second, computed by the `StatsHub`). For a stream that is
 [transcoded itself](transcoding.md) `stream` is always the stream, never an internal part: a client of another
 rendition has `rendition` (its id, or `source`), a client of the stream's first rendition has none. The same goes for
 `sessions.snapshot` and `sessions.update`, the sessions in the status of the stream, the records of
-`GET /stats/sessions` and the CSV (last column `rendition`).
+`GET /stats/sessions` and the CSV (`rendition`, then the last three columns `client`, `client_claimed` and `client_app`). `GET /sessions?client=a,b` lists only the sessions of those names (a known client or a claimed name). A new list of known clients arrives as a `sessions.update`.
 
 Subscribing to `sessions` sends a `sessions.snapshot` (`seq`, all sessions, oldest first). After that, once a second
 and only when something changed, a `sessions.update` follows with `added` (new sessions), `updated` (sessions whose

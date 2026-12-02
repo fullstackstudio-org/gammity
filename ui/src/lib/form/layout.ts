@@ -94,6 +94,7 @@ export const PRIMARY: Record<string, string[]> = {
   Softcam: ['id', 'name', 'type', 'host', 'port', 'user', 'password', 'des_key', 'caid', 'enabled'],
   Cas: ['id', 'name', 'super_cas_id', 'ecmg', 'emmg', 'fail', 'enabled'],
   UiServer: ['name', 'url', 'token'],
+  KnownClient: ['name', 'match', 'description'],
   ApiToken: ['name', 'role', 'token_hash'],
   Logging: ['level', 'format', 'stdout', 'file', 'syslog', 'ring_size'],
   Auth: ['play', 'publish', 'backends', 'login_rate_limit', 'session_ttl_s'],

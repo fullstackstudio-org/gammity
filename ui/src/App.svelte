@@ -14,6 +14,7 @@
   import Rail from './lib/components/Rail.svelte';
   import Toasts from './lib/components/Toasts.svelte';
   import GeneratedSecrets from './lib/components/GeneratedSecrets.svelte';
+  import ListenerReconnect from './lib/components/ListenerReconnect.svelte';
   import Epg from './pages/Epg.svelte';
   import Logs from './pages/Logs.svelte';
   import Mosaic from './pages/Mosaic.svelte';
@@ -163,6 +164,12 @@
         {:then page}
           <page.default />
         {/await}
+      {:else if router.path === '/media'}
+        {#await import('./pages/Media.svelte')}
+          <div class="loading" aria-busy="true">Loading the media library.</div>
+        {:then page}
+          <page.default />
+        {/await}
       {:else if router.path === '/sessions'}
         <Sessions />
       {:else if router.path === '/epg'}
@@ -177,6 +184,7 @@
   </main>
   </div>
 </div>
+<ListenerReconnect />
 
 {/if}
 

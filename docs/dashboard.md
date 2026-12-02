@@ -42,9 +42,9 @@ page first; one that must set up two-factor authentication (`auth.require_2fa`) 
 | Rail item | What it holds |
 | --- | --- |
 | Overview (start page) | What is off air or degraded now, and fleet health over the last hour. |
-| Streams | Tabs: Streams, Multiplexes, Transcoders. |
+| Streams | Tabs: Streams, Multiplexes, Transcoders, Media. |
 | DVB | The adapters and the devices of this machine, see [dvb.md](dvb.md). Tabs: Adapters, Devices. |
-| Sessions | Tabs: Live, Statistics (the viewing statistics, see [statistics.md](statistics.md)). |
+| Sessions | Tabs: Live (a summary bar with a chip per client, sessions grouped by client, by stream or listed flat, details per session, and closing one or several sessions after a confirmation; clients are named as in [known-clients.md](known-clients.md)), Statistics (the viewing statistics, see [statistics.md](statistics.md)). |
 | EPG | What is on now and the health of the sources, see [epg.md](epg.md). |
 | Mosaic | The multiviewer wall, see [operations.md](operations.md#mosaic). |
 | Logs | The live server log. |
@@ -165,6 +165,8 @@ there when you come back to the list.
       where every stream would send to and shows a clash (with another stream of the change or with an existing
       output) before you review; the review and the server refuse a clash too.
     - **Turn DVR recording on** (retention, size limit) and **off** (streams that do not record are left out).
+    - **Set fallback**: a picture or video from the [media library](media-library.md) as the last input of every stream
+      (replacing a fallback that is there), or none; renditions of a transcoder are left out and listed.
     - **Set descrambling**: a softcam, the CI module, nothing, or follow the global setting, on the DVB inputs or on all
       inputs.
     - **Set the EPG source** (source and channel; `{stream.id}` and `{stream.name}` work), **Set the category**,
@@ -298,6 +300,14 @@ An adapter has the tabs Overview (state, the signal history once the card has ha
 Services (the scanned services, with **Create stream**), Filters, CI & descrambling, Events and Advanced. Softcams and
 the descrambling default are in Settings > DVB & CAS, with their live state next to them.
 
+## Media
+
+The **Media** tab of the Streams section is the [media library](media-library.md): a grid of the pictures and videos
+that streams use as a fallback, with a drop zone to upload (PNG, JPEG, TS, MP4), the size, picture size or length, and
+"Used by n streams" on every card. Operators can rename and delete files; deleting a file that streams use asks first
+and names them. The same library opens as a dialog behind **Fallback: Picture / Video** on the Inputs tab of a stream,
+where you can also upload a new file and use it at once.
+
 ## Multiplexes and transcoders
 
 The **Multiplexes** tab lists one line per multiplex: network, how the constant bit rate is filled (service packets,
@@ -345,8 +355,8 @@ category or tag, with a full-screen mode for a wall. Logs is the live server log
 
 ## Settings
 
-Settings has a vertical list of sections and one view per section: General, Network, Stream defaults, DVB & CAS, EPG,
-Access, Link & cluster, Alerts, Storage & DVR, System, Optimize and Backup & history. Every setting of the config is in
+Settings has a vertical list of sections and one view per section: General, Network, TLS, Stream defaults, DVB & CAS,
+EPG, Access, Link & cluster, Alerts, Storage & DVR, System, Optimize and Backup & history. Every setting of the config is in
 exactly one of them (Optimize has none: it is a read-only report of how well the host is set up, see
 [Optimize page](operations.md#optimize-page)). A view shows its key settings first and everything else in one **Advanced** area at the bottom; live state
 sits next to the setting it belongs to (the users in Access, the softcam state in DVB & CAS, the host in System). The
@@ -356,6 +366,11 @@ saves through the review and then shows the test result under the form. Download
 hidden) is at the top of the view. Network settings carry a warning that a wrong change can cut you off. Backup &
 history holds Versions, Audit log, Import and the raw config as JSON, which can also download the text and load a file
 (nothing is saved until you press Save and confirm the review).
+
+**TLS** (administrators) shows the certificate of every HTTPS listener (names, issuer, expiry, fingerprint, problems),
+uploads certificate files in any form (PEM, DER, PKCS#12/PFX) after checking them, and prepares Let's Encrypt (DNS,
+certbot, the challenge listener) with the one command to run as root. A change of the listener the page itself uses opens
+**Reconnect on the new address** with a 60 s countdown; see [tls.md](tls.md).
 
 **Link & cluster** has the same Link view as the Cluster page above its form (a server that shares nothing yet has no
 Cluster item in the rail, so this is where you start): peers, upstreams and mirror rules with their live state, and a

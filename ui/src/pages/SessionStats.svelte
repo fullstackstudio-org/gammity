@@ -6,7 +6,7 @@
   import type { SessionRecord, SessionRecords, SessionSummary, SummaryRow } from '../lib/api-types';
   import { api, errorText, fetchBinary } from '../lib/api';
   import { auth } from '../lib/auth.svelte';
-  import { bytes, dateTime, duration, int } from '../lib/format';
+  import { bitrate, bytes, dateTime, duration, int } from '../lib/format';
   import { live } from '../lib/live.svelte';
   import { toasts } from '../lib/toast.svelte';
   import SearchableSelect from '../lib/form/SearchableSelect.svelte';
@@ -15,7 +15,7 @@
   import EmptyState from '../lib/components/EmptyState.svelte';
   import Icon from '../lib/components/Icon.svelte';
 
-  type Dim = 'day' | 'stream' | 'user' | 'protocol';
+  type Dim = 'day' | 'stream' | 'user' | 'protocol' | 'client';
   type Metric = 'peak' | 'watch' | 'sessions';
 
   const DAY = 86_400_000;
@@ -24,6 +24,7 @@
     { key: 'stream', label: 'Stream' },
     { key: 'user', label: 'User' },
     { key: 'protocol', label: 'Protocol' },
+    { key: 'client', label: 'Client' },
   ];
   const PROTOCOLS: Record<string, string> = { http_ts: 'HTTP-TS', hls: 'HLS', dash: 'DASH', srt: 'SRT', icecast: 'Radio' };
   const REASONS: Record<string, string> = {
@@ -51,6 +52,7 @@
   let stream = $state('');
   let protocol = $state('');
   let user = $state('');
+  let client = $state('');
   let metric = $state<Metric>('peak');
 
   let summary = $state<SessionSummary | null>(null);
@@ -73,6 +75,7 @@
     if (stream) q.set('stream', stream);
     if (protocol) q.set('protocol', protocol);
     if (user.trim()) q.set('user', user.trim());
+    if (client.trim()) q.set('client', client.trim());
     return q;
   }
 
@@ -129,7 +132,7 @@
   // moment, so one request is not sent per key.
   let timer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => {
-    void [from, to, groupBy.join(','), stream, protocol, user, canSeeRecords];
+    void [from, to, groupBy.join(','), stream, protocol, user, client, canSeeRecords];
     clearTimeout(timer);
     timer = setTimeout(() => void refresh(), 250);
     return () => clearTimeout(timer);
@@ -143,11 +146,12 @@
     stream = '';
     protocol = '';
     user = '';
+    client = '';
   }
   const filtering = $derived(
-    stream !== '' || protocol !== '' || user.trim() !== '',
+    stream !== '' || protocol !== '' || user.trim() !== '' || client.trim() !== '',
   );
-  const activeFilters = $derived((stream !== '' ? 1 : 0) + (protocol !== '' ? 1 : 0) + (user.trim() !== '' ? 1 : 0));
+  const activeFilters = $derived((stream !== '' ? 1 : 0) + (protocol !== '' ? 1 : 0) + (user.trim() !== '' ? 1 : 0) + (client.trim() !== '' ? 1 : 0));
 
   // The Filters popover: closes on a click elsewhere and on Escape.
   let filtersOpen = $state(false);
@@ -158,7 +162,7 @@
 
   // ---- summary table -----------------------------------------------------------------------
 
-  type SortKey = Dim | 'sessions' | 'unique_users' | 'watch_seconds' | 'avg_watch_seconds' | 'bytes' | 'peak_concurrent';
+  type SortKey = Dim | 'sessions' | 'unique_users' | 'streams' | 'watch_seconds' | 'avg_watch_seconds' | 'bytes' | 'avg_bitrate_bps' | 'peak_concurrent';
   let sortKey = $state<SortKey | null>(null);
   let sortDir = $state<1 | -1>(1);
 
@@ -194,9 +198,11 @@
   const METRICS: { key: SortKey; label: string }[] = [
     { key: 'sessions', label: 'Sessions' },
     { key: 'unique_users', label: 'Users' },
+    { key: 'streams', label: 'Channels' },
     { key: 'watch_seconds', label: 'Watch time' },
     { key: 'avg_watch_seconds', label: 'Average' },
     { key: 'bytes', label: 'Data' },
+    { key: 'avg_bitrate_bps', label: 'Average rate' },
     { key: 'peak_concurrent', label: 'Peak viewers' },
   ];
 
@@ -204,6 +210,7 @@
   function keyText(dim: Dim, value: string): string {
     if (dim === 'stream') return names[value] ? `${names[value]} (${value})` : value;
     if (dim === 'protocol') return protocolName(value);
+    if (dim === 'client') return value === '' ? '(not listed)' : value;
     return value === '' ? '(none)' : value;
   }
 
@@ -215,6 +222,8 @@
         return duration(v);
       case 'bytes':
         return bytes(v);
+      case 'avg_bitrate_bps':
+        return v > 0 ? bitrate(v) : '-';
       default:
         return int(v);
     }
@@ -330,6 +339,10 @@
             <span class="t-label">User</span>
             <input class="field" type="search" bind:value={user} placeholder="User or token name" aria-label="User" />
           </label>
+          <label class="f">
+            <span class="t-label">Client</span>
+            <input class="field" type="search" bind:value={client} placeholder="Client name" aria-label="Client" />
+          </label>
           {#if filtering}<button type="button" class="btn small" onclick={clearFilters}>Clear filters</button>{/if}
         </div>
       {/if}
@@ -436,7 +449,7 @@
         <table class="tbl">
           <thead>
             <tr>
-              <th>Ended</th><th>Stream</th><th>Protocol</th><th>User</th><th>IP address</th><th>Player</th>
+              <th>Ended</th><th>Stream</th><th>Protocol</th><th>Client</th><th>User</th><th>IP address</th><th>Player</th>
               <th class="r">Duration</th><th class="r">Data</th><th>Reason</th>
             </tr>
           </thead>
@@ -446,15 +459,16 @@
                 <td class="num" title={r.ended_at}>{dateTime(ended(r))}</td>
                 <td>{r.stream_name || r.stream}<div class="mono muted">{r.stream}{r.rendition ? ` · ${r.rendition}` : ''}</div></td>
                 <td><span class="tag kind">{protocolName(r.protocol)}</span></td>
+                <td>{r.client ?? (r.client_claimed ? '' : '-')}{#if r.client_claimed && r.client_claimed !== r.client}<div class="muted" title="The name the client gave itself; it is not checked">{r.client_claimed} (claimed)</div>{/if}</td>
                 <td>{r.user ?? '-'}</td>
                 <td class="mono">{r.ip ?? '-'}</td>
-                <td class="ua muted" title={r.user_agent ?? ''}>{r.user_agent ?? '-'}</td>
+                <td class="ua muted" title={r.user_agent ?? ''}>{r.user_agent ?? r.client_app ?? '-'}</td>
                 <td class="r num">{duration(r.duration_s)}</td>
                 <td class="r num">{bytes(r.bytes)}</td>
                 <td>{REASONS[r.end_reason] ?? r.end_reason}</td>
               </tr>
             {:else}
-              <tr><td colspan="9" class="empty">{loading ? 'Loading…' : 'No sessions in this range.'}</td></tr>
+              <tr><td colspan="10" class="empty">{loading ? 'Loading…' : 'No sessions in this range.'}</td></tr>
             {/each}
           </tbody>
         </table>

@@ -1440,7 +1440,10 @@ fn diff_sessions(
                 if was.bytes_sent != now.bytes_sent
                     || was.bitrate_bps != now.bitrate_bps
                     || was.lag_events != now.lag_events
-                    || was.dropped_chunks != now.dropped_chunks =>
+                    || was.dropped_chunks != now.dropped_chunks
+                    // A new list of known clients relabels sessions that are already open.
+                    || was.client != now.client
+                    || was.client_claimed != now.client_claimed =>
             {
                 updated.push(now.clone());
             }

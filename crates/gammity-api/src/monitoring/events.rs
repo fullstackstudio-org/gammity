@@ -244,6 +244,15 @@ async fn session_events(api: &ApiState, bus: &AlertBus, cancel: &CancellationTok
                 if let (Some(rendition), Some(o)) = (&s.rendition, session.as_object_mut()) {
                     o.insert("rendition".into(), json!(rendition));
                 }
+                if let (Some(client), Some(o)) = (&s.client, session.as_object_mut()) {
+                    o.insert("client".into(), json!(client));
+                }
+                if let (Some(claimed), Some(o)) = (&s.client_claimed, session.as_object_mut()) {
+                    o.insert("client_claimed".into(), json!(claimed));
+                }
+                if let (Some(app), Some(o)) = (&s.client_app, session.as_object_mut()) {
+                    o.insert("client_app".into(), json!(app));
+                }
                 ev.session = Some(session);
                 bus.publish(ev);
             }
@@ -316,6 +325,8 @@ async fn bus_events(api: &ApiState, bus: &AlertBus, cancel: &CancellationToken) 
             StreamEventKind::SoftcamFailover => WebhookEvent::SoftcamFailover,
             StreamEventKind::SoftcamRecovered => WebhookEvent::SoftcamRecovered,
             StreamEventKind::DvrSyncLag => WebhookEvent::DvrSyncLag,
+            StreamEventKind::TlsCertExpiring => WebhookEvent::TlsCertExpiring,
+            StreamEventKind::ListenerFailed => WebhookEvent::ListenerFailed,
             StreamEventKind::Stopped | StreamEventKind::Manual => continue,
         };
         let mut ev = AlertEvent::new(kind, e.stream.as_str());

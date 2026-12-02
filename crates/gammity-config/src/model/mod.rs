@@ -4,6 +4,7 @@
 mod adapter;
 mod auth;
 mod cas;
+mod clients;
 mod cluster;
 mod defaults;
 mod drm;
@@ -48,6 +49,9 @@ pub use cas::{
     Ecmg, EffectiveDescramble, Emmg, EmmgProtocol, NoDescramble, OnMissingKey, OutputScramble,
     Scramble, ScrambleAlgorithm, ScrambleCas, ScramblePids, Softcam, SoftcamType, SuperCasId,
     effective_descramble, hex_bytes,
+};
+pub use clients::{
+    KnownClient, MAX_CLIENT_DESCRIPTION, MAX_CLIENT_MATCHES, MAX_CLIENT_NAME, MAX_KNOWN_CLIENTS,
 };
 pub use cluster::{
     BalancerSettings, BalancerZone, Cluster, ClusterGroup, ClusterNode, ClusterRole,
@@ -113,8 +117,8 @@ pub use rtmp::{RtmpConfig, RtmpListener};
 pub use rtsp::{RtspConfig, RtspListener, RtspOutput};
 pub use settings::{
     AuditSettings, ConfigHistorySettings, HttpConfig, Listener, ListenerRole, LogFile, LogFormat,
-    LogLevel, Logging, NetSettings, Playlist, PlaylistOutput, SessionStats, Settings,
-    SubtitleSettings, Syslog, SyslogFacility, SyslogTarget, Tls, UpdateSettings,
+    LogLevel, Logging, MediaSettings, NetSettings, Playlist, PlaylistOutput, SessionStats,
+    Settings, SubtitleSettings, Syslog, SyslogFacility, SyslogTarget, Tls, UpdateSettings,
 };
 pub use stream::{
     Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,

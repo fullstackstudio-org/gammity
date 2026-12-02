@@ -2,6 +2,7 @@
 // { ok: false, error }; callers get `data` or an ApiFailure.
 
 import { generated, generatedOf } from './generated.svelte';
+import { listenerChange, type ListenerChange } from './listenerchange.svelte';
 import type { ApiError } from './api-types';
 import { target } from './target.svelte';
 
@@ -62,14 +63,15 @@ async function request<T>(
   path: string,
   body?: unknown,
   ifMatch?: string,
-  raw?: { data: Blob; type: string },
+  raw?: { data: Blob | FormData; type: string },
 ): Promise<Reply<T>> {
   const local = isLocalPath(path);
   const init = target.init(local);
   const headers: Record<string, string> = { Accept: 'application/json', ...init.headers };
   const sameOrigin = local || !target.remote;
   if (method !== 'GET' && csrfToken && sameOrigin) headers['X-CSRF-Token'] = csrfToken;
-  if (raw) headers['Content-Type'] = raw.type;
+  // A form is sent without a content type: the browser adds it with the boundary.
+  if (raw && !(raw.data instanceof FormData)) headers['Content-Type'] = raw.type;
   else if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (ifMatch !== undefined) headers['If-Match'] = ifMatch;
   let response: Response;
@@ -101,7 +103,12 @@ async function request<T>(
     revision?: string;
     controller?: ControllerRef;
   } | null;
-  if (envelope?.ok === true) return { data: envelope.data as T, revision: envelope.revision ?? '' };
+  if (envelope?.ok === true) {
+    // A write that moved the listener this page uses: ask to reconnect (lock-out protection).
+    const change = (parsed as { listener_change?: ListenerChange }).listener_change;
+    if (change && sameOrigin) listenerChange.show(change);
+    return { data: envelope.data as T, revision: envelope.revision ?? '' };
+  }
   // A refused remote token does not end the session on this server.
   if (response.status === 401 && !path.startsWith('/auth/') && sameOrigin) onUnauthorized?.();
   if (envelope?.error)
@@ -116,6 +123,10 @@ export const api = {
   get: async <T>(path: string) => (await request<T>('GET', path)).data,
   post: async <T>(path: string, body?: unknown) => (await request<T>('POST', path, body)).data,
   delete: async <T>(path: string) => (await request<T>('DELETE', path)).data,
+  /** A PATCH that is not a config change (the display name of a media file). */
+  patch: async <T>(path: string, body?: unknown) => (await request<T>('PATCH', path, body)).data,
+  /** A POST of a multipart form (files). */
+  form: async <T>(path: string, data: FormData) => (await request<T>('POST', path, undefined, undefined, { data, type: 'multipart/form-data' })).data,
   /** A PUT that is not a config change (no revision): a runtime change such as a burned-in text. */
   put: async <T>(path: string, body?: unknown) => (await request<T>('PUT', path, body)).data,
   /** GET that also returns the revision of the running config. */

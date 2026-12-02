@@ -7,6 +7,7 @@
   import { api, ApiFailure, errorText } from '../api';
   import { countOf, previewChange, type BulkBody, type BulkEntity } from '../bulk.svelte';
   import { previewEdit } from '../bulkedit';
+  import { previewFallback } from '../bulkfallback';
   import { changeCount, diffLines } from '../diff';
   import DiffView from './DiffView.svelte';
   import { live } from '../live.svelte';
@@ -67,12 +68,18 @@
     };
   });
 
-  const isEdit = $derived(body.action === 'edit');
+  // `edit` and `set_fallback` change streams one by one: one diff per stream, and the server's
+  // refusal shown at once.
+  const isFallback = $derived(body.action === 'set_fallback');
+  const isEdit = $derived(body.action === 'edit' || isFallback);
   const diff = $derived(isEdit ? { before: '', after: '' } : previewChange(snapshot ?? live.configRaw, entity, body));
   // A bulk edit shows one diff per stream, collapsed with the number of changed lines.
   const perStream = $derived(
     isEdit
-      ? previewEdit(snapshot ?? live.configRaw, body.ids, body.operations ?? []).map((p) => {
+      ? (isFallback && body.preview
+          ? previewFallback(snapshot ?? live.configRaw, body.ids, body.preview)
+          : previewEdit(snapshot ?? live.configRaw, body.ids, body.operations ?? [])
+        ).map((p) => {
           const lines = diffLines(p.before, p.after);
           return { ...p, ...changeCount(lines) };
         })
@@ -84,7 +91,8 @@
     ids: body.ids,
     tags: body.tags ?? [],
     category: body.category ?? null,
-    ...(isEdit ? { operations: body.operations ?? [], on_missing: body.on_missing ?? 'skip' } : {}),
+    ...(body.action === 'edit' ? { operations: body.operations ?? [], on_missing: body.on_missing ?? 'skip' } : {}),
+    ...(isFallback ? { fallback: body.fallback } : {}),
   });
 
   // The review only shows a plan the server gives; a refusal (409, 422) is shown here instead.

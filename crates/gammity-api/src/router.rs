@@ -144,6 +144,12 @@ pub fn router_with_api(
                 .route("/config/validate", post(routes::config::validate))
                 .route("/config/plan", post(routes::config::plan))
                 .route("/config/rename-id", post(routes::config::rename_id))
+                .route("/config/listeners/pending", get(routes::tls::pending))
+                .route("/config/listeners/confirm", post(routes::tls::confirm))
+                .route("/tls", get(routes::tls::overview))
+                .route("/tls/inspect", post(routes::tls::inspect))
+                .route("/tls/upload", post(routes::tls::upload))
+                .route("/tls/letsencrypt", post(routes::tls::letsencrypt))
                 .route("/config/history", get(routes::history::list))
                 .route("/config/history/{rev}", get(routes::history::get))
                 .route("/config/history/{rev}/diff", get(routes::history::diff))
@@ -399,6 +405,23 @@ pub fn router_with_api(
                 .route(
                     "/link/upstreams/{id}/catalogue",
                     get(routes::link::upstream_catalogue),
+                )
+                .route(
+                    "/media",
+                    get(routes::media_library::list)
+                        .post(routes::media_library::upload)
+                        // Uploads are streamed to disk and capped by `settings.media`.
+                        .layer(axum::extract::DefaultBodyLimit::disable()),
+                )
+                .route(
+                    "/media/{id}",
+                    get(routes::media_library::get)
+                        .patch(routes::media_library::rename)
+                        .delete(routes::media_library::delete),
+                )
+                .route(
+                    "/media/{id}/thumbnail",
+                    get(routes::media_library::thumbnail),
                 )
                 .route("/rtmp", get(routes::rtmp::get))
                 .route("/rtmp/publishers/{id}", delete(routes::rtmp::disconnect))
@@ -1361,8 +1384,36 @@ async fn select_input(
     }
 }
 
-async fn list_sessions(State(api): State<ApiState>) -> Response {
-    let snapshots = api.runtime().session_registry().snapshots();
+#[derive(Debug, Deserialize)]
+struct SessionsQuery {
+    /// Client names (comma separated; a known client or a claimed name): only their sessions
+    /// are listed.
+    client: Option<String>,
+}
+
+async fn list_sessions(
+    State(api): State<ApiState>,
+    Query(query): Query<SessionsQuery>,
+) -> Response {
+    let mut snapshots = api.runtime().session_registry().snapshots();
+    let wanted: Vec<&str> = query
+        .client
+        .as_deref()
+        .map(|list| {
+            list.split(',')
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if !wanted.is_empty() {
+        snapshots.retain(|s| {
+            [s.client.as_deref(), s.client_claimed.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|c| wanted.contains(&c))
+        });
+    }
     let mut sessions: Vec<SessionInfo> = api.hub().session_infos(&snapshots);
     // Sessions on a part of a stream that is transcoded inline are listed under the stream.
     crate::stats_hub::attribute_sessions(&mut sessions, &crate::inline_facade::Facade::of(&api));

@@ -77,6 +77,16 @@ impl ResolvesServerCert for Resolver {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Signature(Vec<Option<(SystemTime, u64)>>);
 
+/// Told about a renewed certificate that could not be loaded (the message says why).
+#[derive(Clone)]
+struct ReloadHook(Arc<dyn Fn(&str) + Send + Sync>);
+
+impl fmt::Debug for ReloadHook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ReloadHook")
+    }
+}
+
 /// The certificate and key of one listener, reloadable.
 #[derive(Debug, Clone)]
 pub struct TlsServer {
@@ -86,6 +96,7 @@ pub struct TlsServer {
     config: Arc<ServerConfig>,
     signature: Arc<ArcSwap<Signature>>,
     poll: Duration,
+    on_reload_error: Option<ReloadHook>,
 }
 
 /// Reads a certificate chain and a private key and checks that they belong together.
@@ -176,7 +187,16 @@ impl TlsServer {
             config: Arc::new(config),
             signature: Arc::new(ArcSwap::from_pointee(sig)),
             poll: RELOAD_POLL,
+            on_reload_error: None,
         })
+    }
+
+    /// Calls `hook` with the reason whenever a renewed pair cannot be loaded (the previous
+    /// certificate stays in use), for the `listener_failed` alert.
+    #[must_use]
+    pub fn with_reload_hook(mut self, hook: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.on_reload_error = Some(ReloadHook(Arc::new(hook)));
+        self
     }
 
     /// Loads the PEM files for a listener with the `cluster` role under `cluster.tls`: it
@@ -256,10 +276,15 @@ impl TlsServer {
                         "TLS certificate reloaded"
                     ),
                     Ok(Ok(false)) => {}
-                    Ok(Err(e)) => tracing::warn!(
-                        cert = %server.cert.display(),
-                        "TLS certificate not reloaded, the previous one stays in use: {e}"
-                    ),
+                    Ok(Err(e)) => {
+                        tracing::warn!(
+                            cert = %server.cert.display(),
+                            "TLS certificate not reloaded, the previous one stays in use: {e}"
+                        );
+                        if let Some(hook) = &server.on_reload_error {
+                            (hook.0)(&e);
+                        }
+                    }
                     Err(_) => {}
                 }
             }

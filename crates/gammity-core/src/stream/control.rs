@@ -110,6 +110,14 @@ pub enum StreamEventKind {
     /// The mirrored archive of the stream fell more than 60 s behind its upstream (`input`
     /// names the upstream, `reason` the lag).
     DvrSyncLag,
+    /// The TLS certificate of an HTTP listener expires soon or expired (the stream is empty;
+    /// `input` names the listener, `reason` the certificate and its end date).
+    TlsCertExpiring,
+    /// A changed HTTP listener could not start (bind or TLS) and the previous one keeps
+    /// running, a renewed certificate could not be loaded, a config with unusable TLS files
+    /// was refused, or an unconfirmed listener change was rolled back (the stream is empty;
+    /// `input` names the listener, `reason` what happened).
+    ListenerFailed,
 }
 
 impl StreamEventKind {
@@ -152,6 +160,8 @@ impl StreamEventKind {
             Self::SoftcamFailover => "softcam_failover",
             Self::SoftcamRecovered => "softcam_recovered",
             Self::DvrSyncLag => "dvr_sync_lag",
+            Self::TlsCertExpiring => "tls_cert_expiring",
+            Self::ListenerFailed => "listener_failed",
         }
     }
 

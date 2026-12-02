@@ -6,6 +6,7 @@
 // No Svelte imports: the unit tests load this file too (`npm run test:unit`).
 
 import { resolve, type BulkOp } from './bulkedit.ts';
+import { fallbackSkip, type FallbackSpec } from './bulkfallback.ts';
 import { typeBase } from './ids.ts';
 
 type Obj = Record<string, unknown>;
@@ -14,7 +15,7 @@ export type RecipeGroup = 'Previews' | 'Outputs' | 'Recording' | 'Inputs' | 'Gui
 
 export const RECIPE_GROUPS: RecipeGroup[] = ['Previews', 'Outputs', 'Recording', 'Inputs', 'Guide and labels', 'State'];
 
-export type RecipeFieldKind = 'text' | 'number' | 'select' | 'softcams' | 'tags' | 'epg-source';
+export type RecipeFieldKind = 'text' | 'number' | 'select' | 'softcams' | 'tags' | 'epg-source' | 'media';
 
 export interface RecipeField {
   key: string;
@@ -36,7 +37,9 @@ export type RecipeValues = Record<string, string | string[]>;
 /** The bulk actions (besides `edit`) a recipe can ask for. */
 export type ActionRequest =
   | { action: 'enable' | 'disable' }
-  | { action: 'add_tags' | 'remove_tags' | 'set_tags'; tags: string[] };
+  | { action: 'add_tags' | 'remove_tags' | 'set_tags'; tags: string[] }
+  /** `fallback` goes to the server as it is; `spec` is the same change with the file's path, for the review. */
+  | { action: 'set_fallback'; fallback: { kind: 'picture' | 'video' | 'none'; media?: string; text?: string }; spec: FallbackSpec };
 
 export interface RecipeResult {
   /** What the recipe changes, as `edit` operations. */
@@ -388,6 +391,45 @@ const RECIPES_LIST: RecipeDef[] = [
         return { operations: [{ op: 'set', ...base, value: { type: 'cam', cams } }], errors };
       }
       return { operations: [{ op: 'set', ...base, value: { type: how === 'ci' ? 'ci' : 'none' } }], errors };
+    },
+  },
+  {
+    key: 'fallback',
+    group: 'Inputs',
+    label: 'Set fallback',
+    title: 'Set the fallback',
+    hint: 'The picture or video a stream shows when all its other inputs fail: the last input of the stream. It replaces a fallback that is there already. Streams that are renditions of a transcoder are left out; put the fallback on their source stream.',
+    fields: [
+      {
+        key: 'kind',
+        label: 'Fallback',
+        kind: 'select',
+        initial: 'picture',
+        options: [
+          { value: 'picture', label: 'A picture' },
+          { value: 'video', label: 'A video' },
+          { value: 'none', label: 'None (remove the fallback)' },
+        ],
+      },
+      { key: 'media', label: 'File from the media library', kind: 'media', when: (v) => text(v, 'kind') !== 'none' },
+      { key: 'text', label: 'Text on the picture', kind: 'text', placeholder: 'No signal', hint: 'Optional.', when: (v) => text(v, 'kind') === 'picture' },
+    ],
+    build(v) {
+      const errors: string[] = [];
+      const kind = text(v, 'kind') as 'picture' | 'video' | 'none';
+      if (kind === 'none') {
+        const spec: FallbackSpec = { kind };
+        return { action: { action: 'set_fallback', fallback: { kind }, spec }, errors, skip: (s) => fallbackSkip(s, spec) };
+      }
+      const media = text(v, 'media');
+      if (media === '') errors.push(`File: choose a ${kind} from the library, or upload one`);
+      const caption = kind === 'picture' ? text(v, 'text') : '';
+      const spec: FallbackSpec = { kind, path: text(v, 'media_path'), ...(caption ? { text: caption } : {}) };
+      return {
+        action: { action: 'set_fallback', fallback: { kind, media, ...(caption ? { text: caption } : {}) }, spec },
+        errors,
+        skip: (s) => fallbackSkip(s, spec),
+      };
     },
   },
   {
