@@ -327,12 +327,32 @@ fn wait_for(n: &LinkNode, what: &str, worker: &str, mut f: impl FnMut() -> bool)
     );
 }
 
-/// Waits for the worker of stream `id` and for the stream to be on air. The first start probes
-/// every encoder (a test encode each), which takes a while.
+/// Whether the primary rendition of stream `id` is on its fallback: the last switch the log
+/// reports for it went `to=fallback`. The API shows the source's input for an inline stream,
+/// so the log is where the switch is visible.
+fn on_fallback(n: &LinkNode, id: &str) -> bool {
+    let needle = format!("input on air stream={id} ");
+    n.log()
+        .lines()
+        .rev()
+        .find(|l| l.contains(&needle))
+        .is_some_and(|l| l.contains(" to=fallback "))
+}
+
+/// Waits for the worker of stream `id` and for the stream to be on air with the transcoder's
+/// output. The first start probes every encoder (a test encode each), which takes a while.
+/// A stream whose worker was slow to start went on air with its fallback (a picture with
+/// video and audio only) and returns to the transcoder by itself; until it has, a viewer gets
+/// the fallback, and what the cells assert about the rendition would be read from it.
 fn wait_on_air(n: &LinkNode, id: &str) {
     let worker = format!("{id}~transcode");
     wait_for(n, "the worker runs", &worker, || running(n, &worker));
-    wait_for(n, &format!("{id} is on air"), &worker, || n.on_air(id));
+    wait_for(
+        n,
+        &format!("{id} is on air with the transcoder"),
+        &worker,
+        || n.on_air(id) && !on_fallback(n, id),
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1108,6 +1128,12 @@ fn dvr_records_the_output_or_the_source() {
             .status()
             .unwrap();
         assert!(status.success(), "record {record}: the clip export failed");
+        let size = std::fs::metadata(&clip).map_or(0, |m| m.len());
+        assert!(
+            size > 0,
+            "record {record}: the clip of {from}+10 s is empty; recording status: {}",
+            get(n.api(), "/dvr/tv/recording_status.json", &[]).map_or_else(String::new, |r| r.body)
+        );
         let tracks = probe(&clip);
         let v = video(&tracks);
         assert_eq!(v.codec, want_codec, "record {record}: {tracks:?}");
