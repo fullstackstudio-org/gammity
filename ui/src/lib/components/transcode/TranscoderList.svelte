@@ -1,29 +1,63 @@
 <script lang="ts">
-  // The running transcoders: state, pipeline (hardware and device), decoder and software hops,
+  // The running transcoders of both models: the transcoder of a stream that is transcoded itself
+  // ("Stream", opens that stream's Transcoding tab) and the transcoders with separate rendition
+  // streams ("Separate streams"). State, pipeline (hardware and device), decoder and software hops,
   // progress, restarts, the last error, and every rendition with the streams that read it. The
-  // status is polled every two seconds (`GET /transcoders`).
+  // status is polled every two seconds (`GET /transcoders`); the rows can be filtered by kind,
+  // state and GPU.
   import { auth } from '../../auth.svelte';
   import { errorText } from '../../api';
   import { live } from '../../live.svelte';
   import { streamHref, transcoderHref } from '../../router.svelte';
+  import {
+    NO_FILTER,
+    deviceChoices,
+    filterRows,
+    filtersSet,
+    modelLabel,
+    modelOf,
+    rowName,
+    type ListFilter,
+  } from '../../transcode/overview';
   import { toasts } from '../../toast.svelte';
   import { transcodeLive } from '../../transcode/live.svelte';
-  import { consumersOf, fpsText, idleHint, pipelineText, speedText, type TcStatus, type TranscoderState } from '../../transcode/types';
+  import { consumersOf, fpsText, idleHint, pipelineText, speedText, STATE_META, type TcStatus, type TranscoderState } from '../../transcode/types';
   import ConfirmButton from '../ConfirmButton.svelte';
   import EmptyState from '../EmptyState.svelte';
   import Icon from '../Icon.svelte';
   import StateBadge from './StateBadge.svelte';
 
   /** Entries of the draft that are not stored yet (they have no status). */
-  let { unsaved = [] }: { unsaved?: { id: string; source?: string }[] } = $props();
+  let {
+    unsaved = [],
+    onconvert,
+    gpus = [],
+  }: {
+    unsaved?: { id: string; source?: string }[];
+    /** Offers "Convert to stream transcoding" on a row of the separate model. */
+    onconvert?: (id: string) => void;
+    /** The ids of the GPUs this node has (the GPU filter offers them even when nothing runs on them). */
+    gpus?: string[];
+  } = $props();
 
-  type Row = { id: string; source: string; status?: TcStatus; state: TranscoderState | 'unsaved' };
+  type Row = { id: string; kind?: 'standalone' | 'inline'; stream?: string | null; device?: string | null; split_device?: string | null; source: string; status?: TcStatus; state: TranscoderState | 'unsaved' };
 
   const rows = $derived.by((): Row[] => {
-    const out: Row[] = transcodeLive.list.map((t) => ({ id: t.id, source: t.source, status: t, state: t.state }));
+    const out: Row[] = transcodeLive.list.map((t) => ({ id: t.id, kind: t.kind, stream: t.stream, device: t.device, split_device: t.split_device, source: t.source, status: t, state: t.state }));
     for (const u of unsaved) if (!out.some((r) => r.id === u.id)) out.push({ id: u.id, source: u.source ?? '', state: 'unsaved' });
     return out;
   });
+
+  let filter = $state<ListFilter>({ ...NO_FILTER });
+  const shown = $derived(filterRows(rows, filter));
+  const devices = $derived(deviceChoices(rows, gpus));
+  const states = $derived([...new Set(rows.map((r) => r.state))]);
+  const stateText = (k: string) => (k === 'unsaved' ? 'Not saved yet' : (STATE_META[k as TranscoderState]?.label ?? k));
+  const kindOptions = [
+    { key: 'all', label: 'All' },
+    { key: 'stream', label: 'Stream' },
+    { key: 'separate', label: 'Separate streams' },
+  ] as const;
 
   let busy = $state<string | null>(null);
   async function restart(id: string) {
@@ -48,12 +82,40 @@
   }
 </script>
 
+{#if rows.length > 1}
+  <div class="filters" role="group" aria-label="Filter the transcoders">
+    <div class="seg" role="group" aria-label="Kind">
+      {#each kindOptions as k (k.key)}
+        <button type="button" aria-pressed={filter.kind === k.key} onclick={() => (filter = { ...filter, kind: k.key })}>{k.label}</button>
+      {/each}
+    </div>
+    <label class="flt">
+      <span class="t-label">State</span>
+      <select class="field" bind:value={filter.state}>
+        <option value="">Any state</option>
+        {#each states as k (k)}<option value={k}>{stateText(k)}</option>{/each}
+      </select>
+    </label>
+    <label class="flt">
+      <span class="t-label">GPU</span>
+      <select class="field" bind:value={filter.gpu}>
+        <option value="">Any GPU</option>
+        <option value="none">No GPU (software)</option>
+        {#each devices as d (d)}<option value={d}>{d}</option>{/each}
+      </select>
+    </label>
+    {#if filtersSet(filter) > 0}
+      <button type="button" class="btn small" onclick={() => (filter = { ...NO_FILTER })}>Clear filters</button>
+    {/if}
+  </div>
+{/if}
 {#if rows.length > 0}
 <div class="panel scroll">
   <table class="tbl" aria-label="Transcoders">
     <thead>
       <tr>
         <th>Transcoder</th>
+        <th>Kind</th>
         <th>State</th>
         <th>Pipeline</th>
         <th>Decoder</th>
@@ -66,14 +128,21 @@
       </tr>
     </thead>
     <tbody>
-      {#each rows as r (r.id)}
+      {#each shown as r (r.id)}
         {@const t = r.status}
         {@const err = lastError(t)}
-        <tr data-id={r.id}>
+        {@const inline = r.kind === 'inline' && !!r.stream}
+        <tr data-id={r.id} data-kind={modelOf(r)}>
           <td>
-            <a class="id mono" href={transcoderHref(r.id)}>{r.id}</a>
-            <div class="t-small">reads {#if r.source}<a href={streamHref(r.source)}>{r.source}</a>{:else}-{/if}</div>
+            {#if inline}
+              <a class="id mono" href={streamHref(rowName(r), 'transcoding')}>{rowName(r)}</a>
+              <div class="t-small">the stream itself</div>
+            {:else}
+              <a class="id mono" href={transcoderHref(r.id)}>{r.id}</a>
+              <div class="t-small">reads {#if r.source}<a href={streamHref(r.source)}>{r.source}</a>{:else}-{/if}</div>
+            {/if}
           </td>
+          <td><span class="tag kind" data-model={modelOf(r)}>{modelLabel(modelOf(r))}</span></td>
           <td>
             <StateBadge state={r.state} />
             {#if t && idleHint(t.state)}<div class="t-small hint">{idleHint(t.state)}</div>{/if}
@@ -100,7 +169,7 @@
             {#if t && t.renditions.length > 0}
               <ul class="rends">
                 {#each t.renditions as rd (rd.id)}
-                  {@const users = consumersOf(live.configRaw, t.id, rd.id)}
+                  {@const users = inline ? [] : consumersOf(live.configRaw, t.id, rd.id)}
                   <li>
                     <span class="tag kind">{rd.id}</span>
                     <span class="t-small">{rd.subscribers} {rd.subscribers === 1 ? 'reader' : 'readers'}</span>
@@ -113,16 +182,24 @@
           <td class="errcell">
             {#if err}<span class="err" title={err}>{err}</span>{:else}<span class="muted">-</span>{/if}
           </td>
-          <td class="acts">
+          <td>
+           <div class="acts">
             {#if t && auth.canOperate}
               <ConfirmButton label="Restart" confirmText="Restart {r.id}?" busy={busy === r.id} small onconfirm={() => restart(r.id)}>
                 {#snippet icon()}<Icon name="restart" size={14} />{/snippet}
               </ConfirmButton>
             {/if}
-            <a class="btn small" href={transcoderHref(r.id)}>Open</a>
+            {#if !inline && onconvert && r.state !== 'unsaved'}
+              <button type="button" class="btn small" onclick={() => onconvert(r.id)}>Convert to stream transcoding</button>
+            {/if}
+            <a class="btn small" href={inline ? streamHref(rowName(r), 'transcoding') : transcoderHref(r.id)}>Open</a>
+           </div>
           </td>
         </tr>
       {/each}
+      {#if shown.length === 0}
+        <tr><td colspan="11" class="none">No transcoder matches the filters.</td></tr>
+      {/if}
     </tbody>
   </table>
 </div>
@@ -131,11 +208,28 @@
 {:else if transcodeLive.unavailable}
   <EmptyState title="This server runs no transcoders." />
 {:else}
-  <EmptyState title="No transcoders." text="A transcoder decodes a stream once and encodes a ladder of renditions with ffmpeg. Create a ladder to make one with its renditions, or add a transcoder." />
+  <EmptyState title="No transcoders." text="Transcode a stream from its Transcoding tab, or pick streams with Transcode streams: the stream is decoded once and encoded as one rendition or a ladder of them with ffmpeg." />
 {/if}
 {#if transcodeLive.error}<p class="t-small loaderr">The status could not be read: {transcodeLive.error}</p>{/if}
 
 <style>
+  .filters {
+    display: flex;
+    align-items: flex-end;
+    flex-wrap: wrap;
+    gap: var(--s-3) var(--s-4);
+    margin-bottom: var(--s-3);
+  }
+  .flt {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .none {
+    text-align: center;
+    color: var(--muted);
+    padding: var(--s-4);
+  }
   .scroll {
     overflow-x: auto;
   }
@@ -146,7 +240,7 @@
     color: var(--muted);
   }
   .hint {
-    max-width: 22ch;
+    max-width: 34ch;
     margin-top: 2px;
   }
   .hops {
@@ -184,10 +278,12 @@
     font-size: var(--t-meta);
   }
   .acts {
-    white-space: nowrap;
-  }
-  .acts :global(*) {
-    vertical-align: middle;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    min-width: 170px;
   }
   .quiet {
     margin: 0;

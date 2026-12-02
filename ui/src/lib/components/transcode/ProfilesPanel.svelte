@@ -1,7 +1,7 @@
 <script lang="ts">
   // The reusable profiles (`transcode_profiles`): the same settings as a transcoder under an id,
   // used by transcoders through `profile`. Edits go into the page's draft and through the review
-  // dialog. "Apply to streams" starts the ladder helper with the profile's renditions for the
+  // dialog. "Apply to streams" starts the Transcode streams helper with the profile's renditions for the
   // streams you pick; "Use on transcoders" points existing transcoders at the profile.
   import type { TranscodeEdit } from '../../transcode/edit.svelte';
   import type { Caps } from '../../transcode/caps';
@@ -65,7 +65,7 @@
   <section class="panel use" aria-label="Use on transcoders">
     <div class="panel-head">Use this profile</div>
     <div class="body">
-      <button type="button" class="btn" disabled={!s.editable} onclick={() => onladder(editing as string)}>Apply to streams (create ladders)</button>
+      <button type="button" class="btn" disabled={!s.editable} onclick={() => onladder(editing as string)}>Apply to streams</button>
       <fieldset>
         <legend>Transcoders that use it</legend>
         {#each transcoders as t (t.id)}

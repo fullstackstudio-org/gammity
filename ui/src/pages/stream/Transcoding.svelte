@@ -18,6 +18,9 @@
   import { live } from '../../lib/live.svelte';
   import { toasts } from '../../lib/toast.svelte';
   import { transcodeLive } from '../../lib/transcode/live.svelte';
+  import { transcoderHref } from '../../lib/router.svelte';
+  import { separateOffered } from '../../lib/transcode/overview';
+  import type { Conversion } from '../../lib/transcode/types';
   import { InlineLive } from '../../lib/transcode/inline-live.svelte';
   import {
     INLINE_PRESETS,
@@ -42,6 +45,7 @@
   import ConfirmButton from '../../lib/components/ConfirmButton.svelte';
   import Icon from '../../lib/components/Icon.svelte';
   import BurnLive from '../../lib/components/transcode/BurnLive.svelte';
+  import ConvertDialog from '../../lib/components/transcode/ConvertDialog.svelte';
   import FlagSelect from '../../lib/components/transcode/FlagSelect.svelte';
   import Segmented from '../../lib/components/transcode/Segmented.svelte';
   import StateBadge from '../../lib/components/transcode/StateBadge.svelte';
@@ -126,6 +130,13 @@
     return [...known, ...extra];
   });
   const profileNote = $derived(profileOf(section, profiles));
+  // Converting to separate streams rewrites the stored config: it needs a saved section and no
+  // unsaved edits in this stream.
+  const separate = $derived(separateOffered(caps));
+  let convertOpen = $state(false);
+  function converted(c: Conversion) {
+    window.location.hash = transcoderHref(c.transcoder);
+  }
   const clustered = $derived(!!(live.configRaw as { cluster?: unknown } | null)?.cluster);
 
   const age = (ms: number | null | undefined) => (ms ? `${duration(Math.max(0, (Date.now() - ms) / 1000))} ago` : '-');
@@ -378,8 +389,34 @@
       {/if}
       <TranscoderForm {s} list="stream" {caps} showOverlays />
     </section>
+
+    {#if saved && auth.canAdmin}
+      <AdvancedSection title="Separate streams" storageKey="stream-transcoding-separate">
+        {#snippet children()}
+          {#if separate}
+            <p class="t-meta">
+              Make the source and every rendition streams of their own, with a transcoder that feeds them. Every viewer URL keeps working. Use this when the renditions need their own ids, access, EPG or archive.
+            </p>
+            <div class="acts">
+              <button
+                type="button"
+                class="btn"
+                disabled={!s.editable || s.dirty}
+                title={s.dirty ? 'Save or discard the unsaved changes of this stream first.' : undefined}
+                onclick={() => (convertOpen = true)}
+              >Convert to separate streams</button>
+              {#if s.dirty}<span class="t-meta">Save or discard the unsaved changes first.</span>{/if}
+            </div>
+          {:else}
+            <p class="t-meta">Separate rendition streams are switched off on this server (setting <span class="mono">transcoding.separate_streams</span>), so this stream cannot be converted to them.</p>
+          {/if}
+        {/snippet}
+      </AdvancedSection>
+    {/if}
   {/if}
 </SettingsBoundary>
+
+<ConvertDialog bind:open={convertOpen} target="standalone" id={st.id} onsaved={converted} />
 
 <style>
   h2 {

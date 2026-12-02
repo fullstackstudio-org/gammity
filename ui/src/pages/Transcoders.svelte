@@ -1,12 +1,15 @@
 <script lang="ts">
-  // Transcoders: the running transcoders with their pipeline and renditions, the profiles, and what
-  // this node's ffmpeg and GPUs can do. One edit session (the `transcoders` and `transcode_profiles`
-  // of the config, plus the streams a ladder adds) is shared by the list, the profiles and the
-  // transcoder pages, and every write goes through the review dialog.
+  // Transcoders: the one overview of all transcoding, of both models (a stream that is transcoded
+  // itself, and separate rendition streams made by a transcoder), with their pipeline and
+  // renditions, the profiles, and what this node's ffmpeg and GPUs can do. One edit session (the
+  // `transcoders` and `transcode_profiles` of the config, plus the streams the helper changes) is
+  // shared by the list, the profiles and the transcoder pages, and every write goes through the
+  // review dialog. "Transcode streams" transcodes the stream itself; the separate-streams model is
+  // offered only where the server says so (decision of 2026-12-01).
   import { onMount } from 'svelte';
   import { auth } from '../lib/auth.svelte';
   import { live } from '../lib/live.svelte';
-  import { router, transcoderHref, transcodersHref } from '../lib/router.svelte';
+  import { router, streamHref, transcoderHref, transcodersHref } from '../lib/router.svelte';
   import { streamsTabs } from '../lib/nav';
   import { TranscodeEdit } from '../lib/transcode/edit.svelte';
   import { numberedId } from '../lib/ids';
@@ -16,7 +19,10 @@
   import PageHeader from '../lib/components/PageHeader.svelte';
   import Tabs from '../lib/components/Tabs.svelte';
   import CapabilitiesPanel from '../lib/components/transcode/CapabilitiesPanel.svelte';
-  import LadderDialog from '../lib/components/transcode/LadderDialog.svelte';
+  import ConvertDialog from '../lib/components/transcode/ConvertDialog.svelte';
+  import TranscodeStreamsDialog from '../lib/components/transcode/TranscodeStreamsDialog.svelte';
+  import { SEPARATE_CREATES, afterConvert, separateOffered } from '../lib/transcode/overview';
+  import type { Conversion } from '../lib/transcode/types';
   import ProfilesPanel from '../lib/components/transcode/ProfilesPanel.svelte';
   import TranscodeBar from '../lib/components/transcode/TranscodeBar.svelte';
   import TranscoderList from '../lib/components/transcode/TranscoderList.svelte';
@@ -25,6 +31,8 @@
   const s = new TranscodeEdit();
 
   let ladderOpen = $state(false);
+  let convertOpen = $state(false);
+  let convertId = $state('');
   let ladderInitial = $state<{ profile?: string | null; sources?: string[] } | undefined>(undefined);
 
   onMount(() => {
@@ -48,6 +56,21 @@
   const caps = $derived(transcodeLive.caps);
 
   const sectionTabs = $derived(streamsTabs('/transcoders'));
+  const separate = $derived(separateOffered(caps));
+  const separateNote = $derived(caps?.separate_streams?.note ?? null);
+  const gpuIds = $derived((caps?.gpus ?? []).map((g) => g.id));
+
+  /** Converting rewrites the stored config, so it starts from a clean session. */
+  const canConvert = $derived(s.editable && auth.canAdmin && !s.dirty);
+  function convert(id: string) {
+    convertId = id;
+    convertOpen = true;
+  }
+  function converted(c: Conversion) {
+    const to = afterConvert(c);
+    window.location.hash = to.kind === 'stream' ? streamHref(to.id, 'transcoding') : transcoderHref(to.id);
+    void s.load();
+  }
 
   /** Entries of the draft that are not stored yet: shown in the list as "not saved yet". */
   const unsaved = $derived(
@@ -90,7 +113,7 @@
 
 {#if view === 'detail' && router.transcoderId}
   {#key router.transcoderId}
-    <TranscoderDetail {s} id={router.transcoderId} tab={router.transcoderTab} {caps} />
+    <TranscoderDetail {s} id={router.transcoderId} tab={router.transcoderTab} {caps} onconvert={canConvert ? convert : undefined} />
   {/key}
 {:else}
   <PageHeader title="Transcoders" context={caps ? summary(caps) : 'Decode once, encode a ladder of renditions with ffmpeg.'} tabs={sectionRow}>
@@ -101,8 +124,10 @@
         {/each}
       </div>
       {#if s.editable && auth.canAdmin}
-        <button type="button" class="btn primary" onclick={addTranscoder}><Icon name="plus" size={15} /> New transcoder</button>
-        <button type="button" class="btn" onclick={() => openLadder()}>Create ladder</button>
+        <button type="button" class="btn primary" onclick={() => openLadder()}><Icon name="plus" size={15} /> Transcode streams</button>
+        {#if separate}
+          <button type="button" class="btn" title={SEPARATE_CREATES} onclick={addTranscoder}>New transcoder (separate streams)</button>
+        {/if}
       {:else if !live.canEditConfig && auth.canAdmin}
         <span class="t-small" role="note">The configuration is read-only on this server, so transcoders cannot be added or edited here.</span>
       {/if}
@@ -115,16 +140,22 @@
     {:else if view === 'capabilities'}
       <CapabilitiesPanel />
     {:else}
-      <TranscoderList {unsaved} />
+      {#if separateNote}<p class="t-small sepnote" role="note">{separateNote}</p>{/if}
+      <TranscoderList {unsaved} gpus={gpuIds} onconvert={canConvert ? convert : undefined} />
     {/if}
     <TranscodeBar {s} />
   </div>
 {/if}
 
-<LadderDialog bind:open={ladderOpen} {s} {caps} initial={ladderInitial} />
+<TranscodeStreamsDialog bind:open={ladderOpen} {s} {caps} initial={ladderInitial} />
+<ConvertDialog bind:open={convertOpen} target="inline" id={convertId} onsaved={converted} />
 
 <style>
   .seg {
     margin-right: 4px;
+  }
+  .sepnote {
+    margin: 0 0 var(--s-3);
+    color: var(--ink-2);
   }
 </style>

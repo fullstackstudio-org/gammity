@@ -173,3 +173,42 @@ export interface TcConfig {
   burn?: { type: string; name?: string | null; text?: string | null; position?: string | null }[];
   [key: string]: unknown;
 }
+
+// ---- the converter between the two models (`POST .../convert/...`, task 13.13b.8) ----------------
+
+/** What stops a conversion. A confirmable blocker can be accepted (it then becomes a note). */
+export interface ConvertBlocker {
+  code: string;
+  path: string;
+  message: string;
+  confirmable: boolean;
+}
+
+/** Something that changes without breaking anything. */
+export interface ConvertNote {
+  code: string;
+  path: string;
+  message: string;
+}
+
+/** One thing the conversion changes, in order. */
+export interface ConvertChange {
+  path: string;
+  message: string;
+}
+
+/**
+ * The proposal of a conversion. `config` is the running config with the conversion applied: the
+ * body of `POST /config/plan` and `PUT /config`. Nothing is written by asking for it.
+ */
+export interface Conversion {
+  /** The model the config has after it: `inline` (the stream is transcoded) or `standalone`. */
+  kind: 'inline' | 'standalone';
+  stream: string;
+  transcoder: string;
+  applicable: boolean;
+  config: Record<string, unknown>;
+  changes: ConvertChange[];
+  blockers: ConvertBlocker[];
+  notes: ConvertNote[];
+}

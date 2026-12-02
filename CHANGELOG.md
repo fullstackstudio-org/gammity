@@ -46,6 +46,14 @@ All notable changes to gammity are documented in this file. The format is based 
   address. The answer is the proposed config for the review dialog plus `changes`, `blockers` (what cannot be
   converted without losing something, for example a ladder that is not every rendition, or a DVR archive on a
   rendition stream; some can be confirmed) and `notes`. Nothing is written until you save the reviewed change.
+- The Transcoders page lists both ways of transcoding in one table with a Kind column (Stream, Separate streams) and
+  filters by kind, state and GPU; a stream's row opens its Transcoding tab. "Create ladder" is now "Transcode
+  streams": it transcodes the stream itself by default (one rendition or a ladder, or the renditions of a profile with
+  "Apply to streams"), and offers "Create separate rendition streams" only where the server offers that model, saying
+  that it creates new streams. "Convert to stream transcoding" (on a transcoder) and "Convert to separate streams"
+  (Advanced, on the stream's Transcoding tab) show what changes, what is only different and what blocks the
+  conversion before anything is written; a blocker blocks, a confirmable one needs a tick, and saving is one
+  reviewed change of the config.
 - The API shows a transcoded stream as one stream: `GET /streams` lists it once with a `transcode` summary (worker
   state, renditions, speed, hardware, error) and the input of the stream before the transcoder; its status lists the
   inputs, every output (with `rendition` where an output sends another rendition or the source), the sessions of all

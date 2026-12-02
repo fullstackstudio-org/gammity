@@ -303,9 +303,31 @@ Outputs, Access, Sessions, Analysis and Advanced; see [multiplex.md](multiplex.m
 
 ![The multiplexes](images/dashboard/multiplexes.png)
 
-The **Transcoders** tab has three views: the running transcoders (state, pipeline, frames per second, speed, restarts,
-renditions and the streams they feed), the profiles, and what this machine's ffmpeg and GPUs can do. A transcoder page
-has Overview, Settings, Logo and text, and the ffmpeg log; see [transcoding.md](transcoding.md).
+The **Transcoders** tab has three views: the running transcoders of both ways of transcoding (state, pipeline, frames
+per second, speed, restarts, renditions and the streams they feed), the profiles, and what this machine's ffmpeg and
+GPUs can do. The **Kind** column says which way a row is: **Stream** (the stream itself is transcoded; the row is
+named after the stream and opens its Transcoding tab) or **Separate streams** (a transcoder with a stream per
+rendition; it opens the transcoder page, which has Overview, Settings, Logo and text, and the ffmpeg log). The filters
+above the table narrow the list by kind, state and GPU. See [transcoding.md](transcoding.md).
+
+**Transcode streams** is the helper for putting transcoding on streams. It transcodes the stream itself: pick the
+streams, one rendition or a ladder (or the renditions of a profile), the codec and the hardware, and it adds a
+`transcode` section to each picked stream, with today's defaults written in. A stream that is transcoded already is
+listed but cannot be picked, and the streams of the separate model are not offered. The profiles view has **Apply to
+streams**, which opens the helper with that profile. Where the server offers the separate-streams model (the setting
+`transcoding.separate_streams` is on, or the config already has `transcoders[]`) the helper and the page also offer
+**Create separate rendition streams** and **New transcoder (separate streams)**; every place that creates them says
+"This creates new streams (one per rendition), separate from the source stream." While the model is off they are
+hidden, and the transcoders that already exist are still listed.
+
+**Convert to stream transcoding** (on a separate-streams transcoder, in the list and on its page) and **Convert to
+separate streams** (on a stream's Transcoding tab, under Advanced) ask the server for the conversion and show it
+before anything is written: what changes, what is only different (stream ids in sessions and metrics, a kept URL of a
+ladder member, processing that moves behind the transcoder) and what blocks it. A blocker keeps the review closed; a
+blocker that can be confirmed, such as a DVR archive on a rendition stream that would no longer be served, needs an
+explicit tick. Every viewer URL and push target keeps working. Only then does the usual review of the config diff and
+its impact open, and saving is one audited change. A conversion needs an administrator and no unsaved changes on the
+page.
 
 ![The transcoders](images/dashboard/transcoders.png)
 

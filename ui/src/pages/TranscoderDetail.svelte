@@ -10,6 +10,7 @@
   import type { Caps } from '../lib/transcode/caps';
   import type { TranscodeEdit } from '../lib/transcode/edit.svelte';
   import { transcodeLive } from '../lib/transcode/live.svelte';
+  import { SEPARATE_CREATES } from '../lib/transcode/overview';
   import { consumersOf, fpsText, idleHint, pipelineText, speedText } from '../lib/transcode/types';
   import FormScope from '../lib/form/FormScope.svelte';
   import AdvancedSection from '../lib/components/AdvancedSection.svelte';
@@ -23,7 +24,20 @@
   import StateBadge from '../lib/components/transcode/StateBadge.svelte';
   import TranscoderForm from '../lib/components/transcode/TranscoderForm.svelte';
 
-  let { s, id, tab, caps }: { s: TranscodeEdit; id: string; tab: TranscoderTab; caps: Caps } = $props();
+  let {
+    s,
+    id,
+    tab,
+    caps,
+    onconvert,
+  }: {
+    s: TranscodeEdit;
+    id: string;
+    tab: TranscoderTab;
+    caps: Caps;
+    /** Offers "Convert to stream transcoding" (set when the config is clean and the person is an admin). */
+    onconvert?: (id: string) => void;
+  } = $props();
 
   type Obj = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -72,6 +86,9 @@
           {#snippet icon()}<Icon name="restart" size={14} />{/snippet}
         </ConfirmButton>
       {/if}
+      {#if onconvert && stored}
+        <button type="button" class="btn" onclick={() => onconvert(id)}>Convert to stream transcoding</button>
+      {/if}
       {#if s.editable && entry}
         <ConfirmButton label="Delete" confirmText="Remove {id} from the config?" danger onconfirm={remove} />
       {/if}
@@ -92,6 +109,7 @@
       {#if !status}
         <div class="panel pad">
           {stored ? 'This server has not started the transcoder (no status yet).' : 'This transcoder is not saved yet. Review and save the changes to start it.'}
+          {#if !stored}<p class="t-small">{SEPARATE_CREATES}</p>{/if}
         </div>
       {:else}
         {@const t = status}

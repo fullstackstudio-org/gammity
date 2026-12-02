@@ -42,6 +42,7 @@ const CAPS = {
   device_tests: [],
   av1_ts: { status: 'untested' },
   gpus: [],
+  separate_streams: { offered: true, setting: true },
 };
 
 async function login(page: Page) {
@@ -63,13 +64,16 @@ async function mock(page: Page, burnCalls: { url: string; body: unknown }[]) {
   });
 }
 
-test('the ladder helper shows its change plan in the review dialog', async ({ page }) => {
+test('the helper for separate rendition streams shows its change plan in the review dialog', async ({ page }) => {
   await mock(page, []);
   await login(page);
   await page.goto('/#/transcoders');
   await expect(page.getByRole('table', { name: 'Transcoders' })).toBeVisible();
-  await page.getByRole('button', { name: 'Create ladder' }).click();
+  await page.getByRole('button', { name: 'Transcode streams' }).click();
   const dialog = page.getByRole('dialog');
+  // The second way is chosen on purpose and says what it creates.
+  await dialog.getByRole('radio', { name: /Create separate rendition streams/ }).check();
+  await expect(dialog.getByRole('note')).toContainText('This creates new streams (one per rendition), separate from the source stream.');
   await dialog.getByRole('checkbox', { name: /^demo\s/ }).check();
   await dialog.getByRole('checkbox', { name: /1080p/ }).uncheck();
   await dialog.getByRole('checkbox', { name: /480p/ }).uncheck();
