@@ -405,6 +405,7 @@ fn main() -> ExitCode {
             read_only_config,
         } => {
             limit_ocr_threads(&config);
+            keep_cuda_kernels(&config);
             report(gammity::run::run(&config, read_only_config))
         }
         Command::Models { command } => match command {
@@ -550,6 +551,48 @@ fn limit_ocr_threads(config: &std::path::Path) {
     unsafe { std::env::set_var("RTEN_NUM_THREADS", threads.to_string()) };
 }
 
+/// Gives the CUDA driver a kernel cache below the data directory (`CUDA_CACHE_PATH`), for every
+/// ffmpeg that gammity starts. The CUDA filters of ffmpeg (`scale_cuda`, `bwdif_cuda`, ...)
+/// carry PTX that the driver compiles for the GPU each time a filter instance loads it, unless
+/// the result is in the cache. The driver's default cache is `$HOME/.nv/ComputeCache`, and a
+/// systemd service without `User=` has no `HOME`: without a cache every filter instance of a
+/// worker compiles again (a three-rendition ladder took more than 30 s to start on a GTX 1080
+/// Ti, and its start was taken for a stall), and the probe's filter tests time out. An
+/// explicit environment value wins. The config is only peeked at here (a broken file is
+/// reported later by `run`).
+#[allow(unsafe_code)] // `set_var` is unsafe because other threads may read the environment.
+fn keep_cuda_kernels(config: &std::path::Path) {
+    if std::env::var_os("CUDA_CACHE_PATH").is_some() {
+        return;
+    }
+    let data_dir = std::fs::read_to_string(config)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.pointer("/settings/data_dir")?.as_str().map(str::to_owned));
+    let dir = cuda_cache_dir(config, data_dir.as_deref());
+    // SAFETY: called first thing in `main` (after `limit_ocr_threads`, which is the same),
+    // before the tokio runtime, the logger or any other thread exists, so nothing can read the
+    // environment concurrently.
+    unsafe { std::env::set_var("CUDA_CACHE_PATH", dir) };
+}
+
+/// `<data_dir>/cache/cuda`, with the data directory resolved as `gammity_config::data_dir`
+/// does (relative to the config file, `data` by default), made absolute: ffmpeg may run in
+/// another directory.
+fn cuda_cache_dir(config: &std::path::Path, data_dir: Option<&str>) -> std::path::PathBuf {
+    use std::path::{Path, PathBuf};
+    let base = config
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let data = match data_dir {
+        Some(dir) if Path::new(dir).is_absolute() => PathBuf::from(dir),
+        Some(dir) => base.join(dir),
+        None => base.join("data"),
+    };
+    let dir = data.join("cache").join("cuda");
+    std::path::absolute(&dir).unwrap_or(dir)
+}
+
 /// Turn a subcommand result into an exit code, printing the error.
 fn report(result: Result<()>) -> ExitCode {
     match result {
@@ -558,5 +601,31 @@ fn report(result: Result<()>) -> ExitCode {
             eprintln!("error: {err:#}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod cuda_cache_tests {
+    use std::path::{Path, PathBuf};
+
+    use super::cuda_cache_dir;
+
+    #[test]
+    fn the_cuda_cache_lives_below_the_data_directory() {
+        let config = Path::new("/etc/gammity/gammity.json");
+        assert_eq!(
+            cuda_cache_dir(config, None),
+            PathBuf::from("/etc/gammity/data/cache/cuda")
+        );
+        assert_eq!(
+            cuda_cache_dir(config, Some("state")),
+            PathBuf::from("/etc/gammity/state/cache/cuda")
+        );
+        assert_eq!(
+            cuda_cache_dir(config, Some("/var/lib/gammity")),
+            PathBuf::from("/var/lib/gammity/cache/cuda")
+        );
+        // A relative config path gives an absolute directory.
+        assert!(cuda_cache_dir(Path::new("gammity.json"), None).is_absolute());
     }
 }

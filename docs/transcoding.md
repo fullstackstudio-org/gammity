@@ -995,6 +995,15 @@ its kernels are compiled for the architecture (`scale_cuda` took about 7 s on a 
 test failed: timed out after 5 s`. A timed-out CUDA decode or filter test is now repeated once with six times the
 timeout; the first run fills the cache.
 
+**The CUDA kernel cache is below the data directory.** The driver's default cache is `$HOME/.nv/ComputeCache`, and a
+systemd service without `User=` has no `HOME`. Without a cache every CUDA filter *instance* compiles its kernels again
+when the worker starts: a ladder of three renditions has seven of them (one deinterlacer, two scalers per rendition),
+and on the GTX 1080 Ti such a worker needed more than 30 s before ffmpeg read past its first seconds of input. The
+start grace ran out and the worker was restarted for "ffmpeg stopped reading its input", again and again, with the
+fallback on air. `gammity run` therefore sets `CUDA_CACHE_PATH` to `<data_dir>/cache/cuda` for itself and every ffmpeg
+it starts (an explicit `CUDA_CACHE_PATH` in the environment wins). The probe's filter tests fill it at the first start;
+after that a worker starts in about 3 s, with or without `HOME`.
+
 ## Overlays: logo, text, clock and subtitles (task 13.7)
 
 A transcoder can put a logo, a text, a clock and the subtitles of the source into the picture of its renditions.
