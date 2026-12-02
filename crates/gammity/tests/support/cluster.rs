@@ -540,6 +540,54 @@ impl TestCluster {
         std::fs::write(&path, serde_json::to_string_pretty(&config).unwrap()).unwrap();
     }
 
+    /// Sets the top-level keys of `set` in node `i`'s config file and makes the node read it
+    /// again (SIGHUP, see [`TestCluster::reload`]).
+    pub fn apply_config(&self, i: usize, set: &Value) {
+        let path = self.nodes[i].config_path();
+        let mut config: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        if let (Some(obj), Some(set)) = (config.as_object_mut(), set.as_object()) {
+            for (k, v) in set {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+        std::fs::write(&path, serde_json::to_string_pretty(&config).unwrap()).unwrap();
+        self.reload(i);
+    }
+
+    /// The status document of node `target` as node `observer` has it (`Null` when unknown).
+    pub fn status_of(&self, observer: usize, target: usize) -> Value {
+        let id = format!("n{target}");
+        self.nodes_view(observer)
+            .as_array()
+            .and_then(|l| l.iter().find(|n| n["id"] == id.as_str()))
+            .map(|n| n["status"].clone())
+            .unwrap_or(Value::Null)
+    }
+
+    /// Waits until node `observer` (the controller) sees every other node `up` and the nodes
+    /// `transcode` have reported their transcoding capabilities (`capacity.transcode`).
+    ///
+    /// A ladder is placed once and kept where it runs (a better fit appearing later does not
+    /// move it, see "Transcode ladders" in `docs/cluster.md`), so a test that expects a ladder
+    /// on a particular node configures it only after this: on a busy host a node can join a
+    /// second after the others, and the controller would place the ladder without it.
+    pub fn wait_ready_for_ladders(&self, observer: usize, transcode: &[usize]) {
+        let n = self.nodes.len();
+        self.wait_until(
+            "every node up with its capabilities",
+            Duration::from_secs(30),
+            |c| {
+                (0..n)
+                    .filter(|&t| t != observer)
+                    .all(|t| c.state(observer, t).as_deref() == Some("up"))
+                    && transcode
+                        .iter()
+                        .all(|&t| c.status_of(observer, t)["capacity"]["transcode"].is_object())
+            },
+        );
+    }
+
     /// Makes node `i` read its (possibly edited) config file again without restarting it
     /// (SIGHUP), as [`TestCluster::edit_cluster`] changes it.
     pub fn reload(&self, i: usize) {
