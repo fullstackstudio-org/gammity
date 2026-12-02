@@ -33,9 +33,9 @@ use axum::response::{IntoResponse, Response};
 use gammity_config::MutationError;
 use gammity_core::session::REASON_ADMIN;
 
-use super::bulk_edit;
 use super::mutate::{self, Mode};
 use super::users::keeps_an_admin;
+use super::{bulk_edit, bulk_fallback};
 use crate::ApiState;
 use crate::auth::Principal;
 use crate::auth::roles::{self, Level};
@@ -85,7 +85,13 @@ fn level_of(entity: Entity, action: &str) -> Option<Level> {
         Entity::Streams
             if matches!(
                 action,
-                "delete" | "set_tags" | "add_tags" | "remove_tags" | "set_category" | "edit"
+                "delete"
+                    | "set_tags"
+                    | "add_tags"
+                    | "remove_tags"
+                    | "set_category"
+                    | "edit"
+                    | "set_fallback"
             ) =>
         {
             Some(Level::Admin)
@@ -248,6 +254,16 @@ async fn handle(
     } else {
         return bad_request("\"operations\" belong to the action edit");
     };
+    let fallback = if request.action == "set_fallback" {
+        match bulk_fallback::prepare(api, request.fallback.as_ref()).await {
+            Ok(f) => Some(f),
+            Err(r) => return r,
+        }
+    } else if request.fallback.is_some() {
+        return bad_request("\"fallback\" belongs to the action set_fallback");
+    } else {
+        None
+    };
     let ids = match distinct(request.ids.clone()) {
         Ok(ids) => ids,
         Err(r) => return r,
@@ -294,6 +310,7 @@ async fn handle(
                 &request,
                 &ids,
                 edit.as_ref(),
+                fallback.as_ref(),
                 &apply_skipped,
             )
         },
@@ -355,6 +372,7 @@ fn apply(
     request: &BulkRequest,
     ids: &[String],
     edit: Option<&bulk_edit::Edit>,
+    fallback: Option<&bulk_fallback::Prepared>,
     skipped: &Mutex<Vec<BulkSkip>>,
 ) -> Result<(), MutationError> {
     let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
@@ -365,6 +383,9 @@ fn apply(
             all_exist(entity, ids, config.streams.iter().map(|s| s.id.as_str()))?;
             if let Some(edit) = edit {
                 return bulk_edit::apply(config, ids, edit, skipped);
+            }
+            if let Some(fallback) = fallback {
+                return bulk_fallback::apply(config, ids, fallback, skipped);
             }
             if action == "delete" {
                 config.streams.retain(|s| !wanted.contains(s.id.as_str()));

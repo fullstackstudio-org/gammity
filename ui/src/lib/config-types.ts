@@ -2309,6 +2309,14 @@ export interface LoudnessCheck {
   tolerance_lu?: number | null;
 }
 
+/** `settings.media`: the media library (`POST /api/v1/media`), the uploaded pictures and
+ * videos that stream fallbacks use. */
+export interface MediaSettings {
+  /** Largest video (TS or MP4) the library accepts, in MiB. Pictures are limited to
+   * 16 MiB, like the picture input. */
+  max_video_mb?: number;
+}
+
 /** Whether the streams a mirror rule derives run on demand. */
 export type MirrorOnDemand = boolean | OnDemand;
 
@@ -3655,6 +3663,9 @@ export interface Settings {
    * controls on a stream page and `POST /api/v1/streams/{id}/scte35`. Off by default; a
    * stream also needs `processing.scte35.insert`. Applies live. */
   manual_ad_breaks?: boolean;
+  /** The media library: pictures and videos uploaded for fallbacks, kept under
+   * `data_dir/media/`. Applies live. See `docs/media-library.md`. */
+  media?: MediaSettings;
   /** Socket-level offload of the UDP datapath (Linux only). Changes apply to sockets opened
    * after the change (a restarted output or input), not to running ones. */
   net?: NetSettings;

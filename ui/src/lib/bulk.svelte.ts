@@ -6,6 +6,7 @@
 import { stableJson } from './streamedit';
 import { errorText } from './api';
 import type { BulkOp } from './bulkedit';
+import type { FallbackSpec } from './bulkfallback';
 
 export type BulkEntity = 'streams' | 'multiplexes' | 'adapters' | 'users';
 
@@ -19,6 +20,10 @@ export interface BulkBody {
   operations?: BulkOp[];
   /** `edit`: what a stream does that has nothing for an operation to change. */
   on_missing?: 'skip' | 'error';
+  /** `set_fallback`: the picture or video of the media library, or none. */
+  fallback?: { kind: 'picture' | 'video' | 'none'; media?: string; text?: string };
+  /** `set_fallback`: the same change with the path of the file, for the diff of the review (not sent). */
+  preview?: FallbackSpec;
 }
 
 export interface ItemResult {

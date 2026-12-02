@@ -1,0 +1,230 @@
+// Named zz- so it runs after the other specs: it adds its own streams and library files through the
+// API and removes them at the end, so the other tests keep their streams.
+// The media library: the Media page (upload, rename, used by, delete), the picker in the fallback
+// control of a stream, and the bulk "Set fallback" with its review.
+
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = resolve(here, '..', '..');
+const CONFIG = join(here, '.run', 'config.json');
+const FIXTURES = join(root, 'tests', 'fixtures');
+const SHOTS = process.env.GAMMITY_SHOTS ?? join(here, '.run', 'shots');
+const PASSWORD = 'e2e-password-1';
+const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
+
+interface Input {
+  id: string;
+  type: string;
+  path?: string;
+  text?: string;
+  loop?: boolean;
+}
+const streamInputs = (id: string): Input[] =>
+  ((JSON.parse(readFileSync(CONFIG, 'utf8')) as { streams: { id: string; inputs: Input[] }[] }).streams.find((s) => s.id === id)?.inputs) ?? [];
+
+async function login(page: Page, user = 'admin') {
+  await page.goto('/');
+  await page.getByLabel('User name').fill(user);
+  await page.getByLabel('Password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('navigation', { name: 'Main menu' })).toBeVisible();
+}
+
+async function admin(playwright: { request: { newContext: (o: { baseURL: string }) => Promise<APIRequestContext> } }) {
+  const api = await playwright.request.newContext({ baseURL: `http://127.0.0.1:${port}` });
+  const reply = await api.post('/api/v1/auth/login', { data: { user: 'admin', password: PASSWORD } });
+  const csrf = ((await reply.json()) as { data: { csrf_token: string } }).data.csrf_token;
+  const rev = async () => ((await (await api.get('/api/v1/config')).json()) as { revision: string }).revision;
+  return { api, csrf, rev };
+}
+
+const main = () => ({ type: 'file', id: 'main', path: join(FIXTURES, 'h264_aac_spts.ts'), loop: true });
+
+test.beforeAll(async ({ playwright }) => {
+  mkdirSync(SHOTS, { recursive: true });
+  const { api, csrf, rev } = await admin(playwright);
+  for (const id of ['mf-a', 'mf-b']) {
+    const data = { id, name: `Media ${id.slice(-1).toUpperCase()}`, enabled: false, inputs: [main()], outputs: [{ type: 'http_ts', id: 'ts' }] };
+    const reply = await api.post('/api/v1/streams', { data, headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
+    expect(reply.ok(), await reply.text()).toBe(true);
+  }
+  await api.dispose();
+});
+
+test.afterAll(async ({ playwright }) => {
+  const { api, csrf, rev } = await admin(playwright);
+  const list = (await (await api.get('/api/v1/media')).json()) as { data: { items: { id: string }[] } };
+  for (const m of list.data.items) await api.delete(`/api/v1/media/${m.id}?force=true`, { headers: { 'X-CSRF-Token': csrf } });
+  await api.post('/api/v1/bulk/streams', { data: { action: 'delete', ids: ['mf-a', 'mf-b'] }, headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
+  await api.dispose();
+});
+
+const png = join(FIXTURES, 'media_slate.png');
+const clip = join(FIXTURES, 'h264_aac_spts.ts');
+const card = (page: Page, name: string) => page.getByRole('listitem').filter({ hasText: name });
+
+test('the Media page: upload by the drop zone, a refused file, rename, and the library after a reload', async ({ page }) => {
+  await login(page);
+  await page.goto('/#/media');
+  await expect(page.getByRole('heading', { name: 'Media', exact: true })).toBeVisible();
+  await expect(page.getByText('The library is empty.')).toBeVisible();
+
+  await page.getByLabel('Files to upload').setInputFiles([png, clip, join(root, 'README.md')]);
+  // The README is refused before it is sent; the other two are stored.
+  await expect(card(page, 'media_slate.png')).toBeVisible();
+  await expect(card(page, 'h264_aac_spts.ts')).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('README.md');
+  await expect(card(page, 'media_slate.png')).toContainText('64×36');
+  await expect(card(page, 'media_slate.png')).toContainText('Not used');
+  await expect(card(page, 'h264_aac_spts.ts').getByText('Video', { exact: true })).toBeVisible();
+  // The thumbnails come from the server.
+  await expect(card(page, 'media_slate.png').locator('img')).toBeVisible();
+  await page.screenshot({ path: join(SHOTS, 'media-page.png'), fullPage: true });
+
+  await card(page, 'media_slate.png').getByRole('button', { name: 'Rename' }).click();
+  // While a name is edited the card no longer holds its text, so the field is found on the page.
+  await page.getByRole('textbox', { name: 'Name' }).fill('No signal');
+  await page.keyboard.press('Enter');
+  await expect(card(page, 'No signal')).toBeVisible();
+  await page.reload();
+  await expect(card(page, 'No signal')).toBeVisible();
+});
+
+test('the fallback control picks a picture from the library and saves its path', async ({ page }) => {
+  await login(page);
+  await page.goto('/#/streams/mf-a/inputs');
+  const fb = page.locator('section.fb');
+  await fb.getByRole('button', { name: 'Picture', exact: true }).click();
+  await fb.getByRole('button', { name: 'Choose a picture' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Choose a picture' });
+  await expect(dialog.getByRole('button', { name: 'Use No signal' })).toBeVisible();
+  // Only pictures are offered for a picture fallback.
+  await expect(dialog.getByText('h264_aac_spts.ts')).toHaveCount(0);
+  // The dialogs fade in; the picture is taken when they have settled.
+  await page.waitForTimeout(450);
+  await page.screenshot({ path: join(SHOTS, 'media-picker.png') });
+  await dialog.getByRole('button', { name: 'Use No signal' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(fb).toContainText('No signal');
+
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: /^Save/ }).click();
+  await expect.poll(() => streamInputs('mf-a').at(-1)?.type).toBe('image');
+  const path = streamInputs('mf-a').at(-1)?.path ?? '';
+  expect(path).toMatch(/\/media\/m[0-9a-f]{12}\.png$/);
+
+  // The library now says who uses the picture.
+  await page.goto('/#/media');
+  await expect(card(page, 'No signal')).toContainText('Used by 1 stream');
+});
+
+test('upload inside the picker uses the new file at once', async ({ page }) => {
+  await login(page);
+  await page.goto('/#/streams/mf-b/inputs');
+  const fb = page.locator('section.fb');
+  await fb.getByRole('button', { name: 'Video', exact: true }).click();
+  await fb.getByRole('button', { name: 'Choose a video' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Choose a video' });
+  await expect(dialog.getByText('h264_aac_spts.ts')).toBeVisible();
+  // A picture is not a video: refused before it is sent, and the dialog stays open.
+  await dialog.getByLabel('Files to upload').setInputFiles([png]);
+  await expect(dialog.getByRole('alert')).toContainText('needs a video');
+  await dialog.getByRole('button', { name: 'Use h264_aac_spts.ts' }).click();
+  await expect(fb).toContainText('h264_aac_spts.ts');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: /^Save/ }).click();
+  await expect.poll(() => streamInputs('mf-b').at(-1)?.type).toBe('file');
+});
+
+test('bulk "Set fallback": review per stream, save, and remove again', async ({ page }) => {
+  await login(page);
+  // mf-a has a picture fallback, mf-b a video one; both are replaced by the picture.
+  await page.goto('/#/streams/+bulk?ids=mf-a,mf-b');
+  await page.getByRole('region', { name: 'Common changes' }).getByRole('button', { name: 'Set fallback' }).click();
+  const form = page.getByRole('dialog', { name: 'Set the fallback' });
+  await expect(form.getByRole('button', { name: 'Review' })).toBeDisabled();
+  await form.getByLabel('Text on the picture').fill('Back soon');
+  await form.getByRole('button', { name: 'Use No signal' }).click();
+  await expect(form).toContainText('Chosen: No signal');
+  // The dialogs fade in; the picture is taken when they have settled.
+  await page.waitForTimeout(450);
+  await page.screenshot({ path: join(SHOTS, 'media-bulk-form.png') });
+
+  const writes: string[] = [];
+  page.on('request', (r) => {
+    if (r.method() !== 'GET' && !r.url().endsWith('/plan')) writes.push(`${r.method()} ${new URL(r.url()).pathname}`);
+  });
+  await form.getByRole('button', { name: 'Review' }).click();
+  const review = page.getByRole('dialog', { name: 'Set the fallback: 2 streams' });
+  await expect(review.locator('details.stream')).toHaveCount(2);
+  await review.locator('details.stream', { hasText: 'mf-b' }).locator('summary').click();
+  await expect(review.getByRole('group', { name: 'Changes of mf-b' })).toContainText('"type": "image"');
+  // The dialogs fade in; the picture is taken when they have settled.
+  await page.waitForTimeout(450);
+  await page.screenshot({ path: join(SHOTS, 'media-bulk-review.png') });
+  expect(writes).toEqual([]);
+  expect(streamInputs('mf-b').at(-1)?.type).toBe('file');
+
+  await review.getByRole('button', { name: /^Save/ }).click();
+  await expect(page.getByText('2 streams changed.').first()).toBeVisible();
+  expect(writes).toEqual(['POST /api/v1/bulk/streams']);
+  await expect.poll(() => streamInputs('mf-b').at(-1)?.type).toBe('image');
+  expect(streamInputs('mf-b').at(-1)?.text).toBe('Back soon');
+  expect(streamInputs('mf-a').at(-1)?.text).toBe('Back soon');
+  expect(streamInputs('mf-b')).toHaveLength(2);
+
+  // Remove the fallback of both.
+  await page.getByRole('region', { name: 'Common changes' }).getByRole('button', { name: 'Set fallback' }).click();
+  const none = page.getByRole('dialog', { name: 'Set the fallback' });
+  await none.getByLabel('Fallback', { exact: true }).selectOption('none');
+  await none.getByRole('button', { name: 'Review' }).click();
+  await page.getByRole('dialog', { name: 'Set the fallback: 2 streams' }).getByRole('button', { name: /^Save/ }).click();
+  await expect.poll(() => streamInputs('mf-a').length).toBe(1);
+  expect(streamInputs('mf-b')).toHaveLength(1);
+});
+
+test('deleting a file in use says which streams lose it; an unused one goes at once', async ({ page }) => {
+  await login(page);
+  await page.goto('/#/streams/mf-a/inputs');
+  const fb = page.locator('section.fb');
+  await fb.getByRole('button', { name: 'Picture', exact: true }).click();
+  await fb.getByRole('button', { name: 'Choose a picture' }).click();
+  await page.getByRole('dialog', { name: 'Choose a picture' }).getByRole('button', { name: 'Use No signal' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: /^Save/ }).click();
+  await expect.poll(() => streamInputs('mf-a').length).toBe(2);
+
+  await page.goto('/#/media');
+  await card(page, 'No signal').getByRole('button', { name: 'Delete' }).click();
+  const ask = page.getByRole('dialog', { name: 'Delete No signal' });
+  await expect(ask).toContainText('Used by 1 stream');
+  await expect(ask).toContainText('mf-a');
+  // The dialogs fade in; the picture is taken when they have settled.
+  await page.waitForTimeout(450);
+  await page.screenshot({ path: join(SHOTS, 'media-delete-in-use.png') });
+  await ask.getByRole('button', { name: 'Delete anyway' }).click();
+  await expect(card(page, 'No signal')).toHaveCount(0);
+
+  await card(page, 'h264_aac_spts.ts').getByRole('button', { name: 'Delete' }).click();
+  const plain = page.getByRole('dialog', { name: 'Delete h264_aac_spts.ts' });
+  await expect(plain).toContainText('No stream uses this file');
+  await plain.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(page.getByText('The library is empty.')).toBeVisible();
+});
+
+test('an observer sees the library but cannot change it', async ({ page, playwright }) => {
+  const { api, csrf } = await admin(playwright);
+  const up = await api.post('/api/v1/media', { headers: { 'X-CSRF-Token': csrf }, multipart: { file: { name: 'obs.png', mimeType: 'image/png', buffer: readFileSync(png) } } });
+  expect(up.ok(), await up.text()).toBe(true);
+  await api.dispose();
+  await login(page, 'observer');
+  await page.goto('/#/media');
+  await expect(card(page, 'obs.png')).toBeVisible();
+  await expect(page.getByLabel('Files to upload')).toHaveCount(0);
+  await expect(card(page, 'obs.png').getByRole('button', { name: 'Delete' })).toHaveCount(0);
+  await expect(card(page, 'obs.png').getByRole('button', { name: 'Rename' })).toHaveCount(0);
+});

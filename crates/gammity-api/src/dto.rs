@@ -15,6 +15,7 @@ mod dvr;
 mod link;
 mod link_wire;
 mod media;
+mod media_library;
 mod monitoring;
 mod mux;
 mod rtmp;
@@ -29,6 +30,7 @@ pub use dvr::*;
 pub use link::*;
 pub use link_wire::*;
 pub use media::*;
+pub use media_library::*;
 pub use monitoring::*;
 pub use mux::*;
 pub use rtmp::*;
@@ -2751,7 +2753,7 @@ pub struct StreamWrite {
 #[serde(deny_unknown_fields)]
 pub struct BulkRequest {
     /// What to do. Streams: `enable`, `disable`, `delete`, `set_tags`, `add_tags`,
-    /// `remove_tags`, `set_category`, `edit`. Multiplexes and adapters: `enable`, `disable`, `delete`.
+    /// `remove_tags`, `set_category`, `edit`, `set_fallback`. Multiplexes and adapters: `enable`, `disable`, `delete`.
     /// Users: `enable`, `disable`, `delete`. Sessions: `disconnect`.
     pub action: String,
     /// The ids (user names for users; session ids may also be sent as numbers). Must not be
@@ -2768,6 +2770,10 @@ pub struct BulkRequest {
     /// The operations of `edit` (streams), applied to every id in one config change.
     #[serde(default)]
     pub operations: Vec<BulkOp>,
+    /// The fallback of `set_fallback` (streams): a picture or video of the media library, or
+    /// none.
+    #[serde(default)]
+    pub fallback: Option<BulkFallback>,
     /// With `edit`: what to do for a stream where a targeted operation finds no input or
     /// output to change (`skip`, the default: reported in the plan; or `error`: refuse the
     /// whole change).
@@ -3762,6 +3768,12 @@ struct ApiTypes {
     stream_write: StreamWrite,
     bulk_request: BulkRequest,
     bulk_write: BulkWrite,
+    bulk_fallback: BulkFallback,
+    media_library: MediaLibrary,
+    media_file: MediaFile,
+    media_uploaded: MediaUploaded,
+    media_rename: MediaRename,
+    media_deleted: MediaDeleted,
     bulk_op: BulkOp,
     bulk_skip: BulkSkip,
     bulk_sessions: BulkSessionsResult,

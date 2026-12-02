@@ -23,7 +23,7 @@ export interface RailItem {
 
 export const RAIL: RailItem[] = [
   { key: 'overview', label: 'Overview', icon: 'overview', href: '#/overview', paths: ['/overview'] },
-  { key: 'streams', label: 'Streams', icon: 'streams', href: '#/streams', paths: ['/streams', '/multiplexes', '/transcoders'] },
+  { key: 'streams', label: 'Streams', icon: 'streams', href: '#/streams', paths: ['/streams', '/multiplexes', '/transcoders', '/media'] },
   { key: 'dvb', label: 'DVB', icon: 'adapter', href: '#/adapters', paths: ['/adapters'] },
   { key: 'sessions', label: 'Sessions', icon: 'sessions', href: '#/sessions', paths: ['/sessions'] },
   { key: 'epg', label: 'EPG', icon: 'epg', href: '#/epg', paths: ['/epg'] },
@@ -45,12 +45,13 @@ export interface NavTab {
   active: boolean;
 }
 
-/** Tabs of the Streams section: streams, multiplexes and transcoders. */
+/** Tabs of the Streams section: streams, multiplexes, transcoders and the media library. */
 export function streamsTabs(path: string): NavTab[] {
   return [
     { key: 'streams', label: 'Streams', href: '#/streams', active: path === '/streams' },
     { key: 'multiplexes', label: 'Multiplexes', href: '#/multiplexes', active: path === '/multiplexes' },
     { key: 'transcoders', label: 'Transcoders', href: '#/transcoders', active: path === '/transcoders' },
+    { key: 'media', label: 'Media', href: '#/media', active: path === '/media' },
   ];
 }
 

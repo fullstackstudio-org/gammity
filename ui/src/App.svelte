@@ -163,6 +163,12 @@
         {:then page}
           <page.default />
         {/await}
+      {:else if router.path === '/media'}
+        {#await import('./pages/Media.svelte')}
+          <div class="loading" aria-busy="true">Loading the media library.</div>
+        {:then page}
+          <page.default />
+        {/await}
       {:else if router.path === '/sessions'}
         <Sessions />
       {:else if router.path === '/epg'}

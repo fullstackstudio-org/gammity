@@ -17,6 +17,7 @@ longer stream, so there is no separate long variant.
 
 | File | Contents |
 | --- | --- |
+| `media_slate.png`, `media_slate.jpg`, `media_clip.mp4` | A 64x36 picture as PNG and JPEG and a 2 second 160x90 H.264/AAC MP4, for the media library tests (`crates/gammity/tests/media_library_api.rs`): made with `ffmpeg -f lavfi -i testsrc` (`-frames:v 1` for the pictures). |
 | `h264_aac_spts.ts` | SPTS with ffmpeg defaults: tsid 1, program 1, PMT PID `0x1000`, H.264 (`0x1B`) on `0x100`, AAC/ADTS (`0x0F`) on `0x101`. |
 | `mpeg2_mp2_spts.ts` | SPTS with tsid `0x0042`, program `0x0102`, PMT PID `0x0200`, MPEG-2 video (`0x02`) on `0x210`, MP2 (`0x03`, language `nld`) on `0x211`. |
 | `hevc_ac3_spts.ts` | DVB-style SPTS (`-mpegts_flags +system_b`): program `0x2001`, PMT PID `0x0FA0`, HEVC (`0x24`) on `0xFB0`, AC-3 as private stream `0x06` with AC-3 descriptor (`0x6A`) and language `eng` on `0xFB1`, E-AC-3 as `0x06` with E-AC-3 descriptor (`0x7A`) and language `deu` on `0xFB2`. Every stream also has a registration descriptor. |

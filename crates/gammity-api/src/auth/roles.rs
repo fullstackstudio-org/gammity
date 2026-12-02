@@ -35,6 +35,7 @@ enum On {
     Get,
     Post,
     Put,
+    Patch,
     Delete,
 }
 
@@ -45,6 +46,7 @@ impl On {
             Self::Get => method == Method::GET || method == Method::HEAD,
             Self::Post => method == Method::POST,
             Self::Put => method == Method::PUT,
+            Self::Patch => method == Method::PATCH,
             Self::Delete => method == Method::DELETE,
         }
     }
@@ -85,6 +87,11 @@ const MATRIX: &[(On, &str, Level)] = &[
     // counts as a stream action, like enable/disable.
     (On::Post, "/streams/*/image", Level::Operate),
     (On::Delete, "/streams/*/image", Level::Operate),
+    // The media library (fallback pictures and videos): uploading, renaming and deleting a file
+    // are operator actions; reading the list and the thumbnails is for every dashboard role.
+    (On::Post, "/media", Level::Operate),
+    (On::Patch, "/media/*", Level::Operate),
+    (On::Delete, "/media/*", Level::Operate),
     // Multiplex actions, like the stream ones. Creating, replacing, patching and deleting a
     // multiplex is admin through the default for mutating methods.
     (On::Post, "/multiplexes/*/restart", Level::Operate),
@@ -259,6 +266,16 @@ mod tests {
             Level::Operate
         );
         assert_eq!(required(&Method::GET, "/rtmp"), Level::Read);
+        assert_eq!(required(&Method::GET, "/media"), Level::Read);
+        assert_eq!(required(&Method::POST, "/media"), Level::Operate);
+        assert_eq!(
+            required(&Method::PATCH, "/media/m0123456789ab"),
+            Level::Operate
+        );
+        assert_eq!(
+            required(&Method::DELETE, "/media/m0123456789ab"),
+            Level::Operate
+        );
         assert_eq!(required(&Method::GET, "/link"), Level::Read);
         assert_eq!(
             required(&Method::DELETE, "/link/sessions/3"),

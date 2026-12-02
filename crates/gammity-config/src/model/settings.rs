@@ -125,6 +125,11 @@ pub struct Settings {
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<SessionStats>)]
     pub sessions: SessionStats,
+    /// The media library: pictures and videos uploaded for fallbacks, kept under
+    /// `data_dir/media/`. Applies live. See `docs/media-library.md`.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<MediaSettings>)]
+    pub media: MediaSettings,
     /// The audit log: who changed what, when and from where, kept as JSON Lines files under
     /// `data_dir/audit/` (one per month). Applies live.
     #[serde(skip_serializing_if = "is_default")]
@@ -240,6 +245,27 @@ impl Default for SessionStats {
     }
 }
 
+/// `settings.media`: the media library (`POST /api/v1/media`), the uploaded pictures and
+/// videos that stream fallbacks use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct MediaSettings {
+    /// Largest video (TS or MP4) the library accepts, in MiB. Pictures are limited to
+    /// 16 MiB, like the picture input.
+    #[serde(skip_serializing_if = "d::media_max_video_mb::is")]
+    #[schemars(transform = d::media_max_video_mb::schema)]
+    #[schemars(range(min = 1, max = 102_400))]
+    pub max_video_mb: u32,
+}
+
+impl Default for MediaSettings {
+    fn default() -> Self {
+        Self {
+            max_video_mb: d::media_max_video_mb::get(),
+        }
+    }
+}
+
 /// `settings.audit`: the audit log of configuration changes, logins and operator actions.
 /// Read with `GET /api/v1/audit` (administrators only); secrets never enter the log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -334,6 +360,7 @@ impl Default for Settings {
             update: UpdateSettings::default(),
             manual_ad_breaks: false,
             sessions: SessionStats::default(),
+            media: MediaSettings::default(),
             audit: AuditSettings::default(),
             config_history: ConfigHistorySettings::default(),
             subtitles: SubtitleSettings::default(),

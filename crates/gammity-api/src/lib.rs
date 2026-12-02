@@ -25,6 +25,7 @@ pub mod history;
 mod inline_facade;
 pub mod link;
 pub mod logs;
+pub mod media_library;
 pub mod metrics;
 pub mod monitoring;
 pub mod optimize;

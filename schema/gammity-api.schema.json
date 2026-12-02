@@ -1818,6 +1818,56 @@
         }
       ]
     },
+    "BulkFallback": {
+      "additionalProperties": false,
+      "description": "The fallback of the bulk action `set_fallback`.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/BulkFallbackKind",
+          "description": "Picture, video or none."
+        },
+        "media": {
+          "default": null,
+          "description": "The library id of the picture or video (not for `none`). It must be a picture for\n`picture` and a video for `video`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "default": null,
+          "description": "Text drawn on a picture (`image` input `text`); optional, `picture` only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "BulkFallbackKind": {
+      "description": "What a bulk `set_fallback` puts at the end of the inputs of each stream.",
+      "oneOf": [
+        {
+          "const": "picture",
+          "description": "A picture of the library: an `image` input.",
+          "type": "string"
+        },
+        {
+          "const": "video",
+          "description": "A video of the library: a looping `file` input.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No fallback: the fallback input is removed.",
+          "type": "string"
+        }
+      ]
+    },
     "BulkItemResult": {
       "description": "The outcome for one entity of a bulk action that is not a config change.",
       "properties": {
@@ -1938,7 +1988,7 @@
       "description": "Body of `POST /bulk/{entity}` and `POST /bulk/{entity}/plan`: one action on many entities.\n\nThe revision the change is based on goes in `If-Match` (or a `\"revision\"` field), as for\nevery config change; the actions on sessions need none.",
       "properties": {
         "action": {
-          "description": "What to do. Streams: `enable`, `disable`, `delete`, `set_tags`, `add_tags`,\n`remove_tags`, `set_category`, `edit`. Multiplexes and adapters: `enable`, `disable`, `delete`.\nUsers: `enable`, `disable`, `delete`. Sessions: `disconnect`.",
+          "description": "What to do. Streams: `enable`, `disable`, `delete`, `set_tags`, `add_tags`,\n`remove_tags`, `set_category`, `edit`, `set_fallback`. Multiplexes and adapters: `enable`, `disable`, `delete`.\nUsers: `enable`, `disable`, `delete`. Sessions: `disconnect`.",
           "type": "string"
         },
         "category": {
@@ -1948,6 +1998,18 @@
             "string",
             "null"
           ]
+        },
+        "fallback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BulkFallback"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The fallback of `set_fallback` (streams): a picture or video of the media library, or\nnone."
         },
         "ids": {
           "description": "The ids (user names for users; session ids may also be sent as numbers). Must not be\nempty; an id that does not exist refuses the whole change, except for sessions, where\nevery id gets its own result.",
@@ -10289,6 +10351,224 @@
       ],
       "type": "object"
     },
+    "MediaDeleted": {
+      "description": "Answer of `DELETE /media/{id}`.",
+      "properties": {
+        "affected": {
+          "description": "With `?force=true` on a file that was in use: the inputs that now point to a file that\nis gone. They stay in the config and fail until they get another file.",
+          "items": {
+            "$ref": "#/$defs/MediaUse"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "The id that was removed.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "affected"
+      ],
+      "type": "object"
+    },
+    "MediaFile": {
+      "description": "One file of the media library.",
+      "properties": {
+        "converted_from": {
+          "description": "The format the file was uploaded in, when it was converted (`mp4`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_ms": {
+          "description": "When the file was uploaded, in milliseconds since the Unix epoch.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "duration_s": {
+          "description": "Length of a video in seconds, when known (needs ffmpeg at upload time).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "format": {
+          "description": "The stored format: `png`, `jpeg` or `ts`. An uploaded MP4 is stored as `ts`.",
+          "type": "string"
+        },
+        "height": {
+          "description": "Picture height in pixels, when known.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The library id (`m` and twelve hex digits). It is also the stem of the stored file name.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/MediaKind",
+          "description": "Picture or video."
+        },
+        "name": {
+          "description": "The display name: the name of the uploaded file, or what it was renamed to.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The absolute path of the stored file on this node: what `path` of an `image` or `file`\ninput holds.",
+          "type": "string"
+        },
+        "size_bytes": {
+          "description": "Size of the stored file.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "thumbnail_url": {
+          "description": "Where the thumbnail is (`GET`, a JPEG). A video without ffmpeg has none (404).",
+          "type": "string"
+        },
+        "used_by": {
+          "description": "The stream inputs that use the file.",
+          "items": {
+            "$ref": "#/$defs/MediaUse"
+          },
+          "type": "array"
+        },
+        "width": {
+          "description": "Picture width in pixels, when known.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "format",
+        "size_bytes",
+        "created_ms",
+        "path",
+        "thumbnail_url",
+        "used_by"
+      ],
+      "type": "object"
+    },
+    "MediaKind": {
+      "description": "What a library file is.",
+      "oneOf": [
+        {
+          "const": "picture",
+          "description": "A still picture (PNG or JPEG): the source of an `image` input.",
+          "type": "string"
+        },
+        {
+          "const": "video",
+          "description": "A video (a transport stream file): the source of a looping `file` input.",
+          "type": "string"
+        }
+      ]
+    },
+    "MediaLibrary": {
+      "description": "Answer of `GET /media`.",
+      "properties": {
+        "cluster": {
+          "description": "Whether this node is part of a cluster. The files live on this node only: a stream that\nruns, or is transcoded, on another node needs the file there too.",
+          "type": "boolean"
+        },
+        "ffmpeg": {
+          "description": "Whether ffmpeg was found: thumbnails of videos, the length of a video and uploads of MP4\nfiles need it.",
+          "type": "boolean"
+        },
+        "items": {
+          "description": "The files, newest first.",
+          "items": {
+            "$ref": "#/$defs/MediaFile"
+          },
+          "type": "array"
+        },
+        "limits": {
+          "$ref": "#/$defs/MediaLimits",
+          "description": "What an upload may be."
+        }
+      },
+      "required": [
+        "items",
+        "limits",
+        "cluster",
+        "ffmpeg"
+      ],
+      "type": "object"
+    },
+    "MediaLimits": {
+      "description": "The limits the library applies to an upload.",
+      "properties": {
+        "max_picture_bytes": {
+          "description": "Largest picture, in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_video_bytes": {
+          "description": "Largest video, in bytes (`settings.media.max_video_mb`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_picture_bytes",
+        "max_video_bytes"
+      ],
+      "type": "object"
+    },
+    "MediaRejected": {
+      "description": "A file an upload did not accept.",
+      "properties": {
+        "code": {
+          "description": "Error code, for example `media_type`, `media_too_large`, `media_invalid`.",
+          "type": "string"
+        },
+        "message": {
+          "description": "Why.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The name the client gave the file.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "MediaRename": {
+      "additionalProperties": false,
+      "description": "Body of `PATCH /media/{id}`.",
+      "properties": {
+        "name": {
+          "description": "The new display name. The stored file keeps its name, so nothing that uses the file\nchanges.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
     "MediaRendition": {
       "description": "One rendition of a stream that is transcoded inline.",
       "properties": {
@@ -10493,6 +10773,48 @@
           "type": "string"
         }
       ]
+    },
+    "MediaUploaded": {
+      "description": "Answer of `POST /media`.",
+      "properties": {
+        "rejected": {
+          "description": "The files that were refused, with the reason; the others are stored regardless.",
+          "items": {
+            "$ref": "#/$defs/MediaRejected"
+          },
+          "type": "array"
+        },
+        "uploaded": {
+          "description": "The files that were stored.",
+          "items": {
+            "$ref": "#/$defs/MediaFile"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "uploaded",
+        "rejected"
+      ],
+      "type": "object"
+    },
+    "MediaUse": {
+      "description": "A stream input that uses a library file.",
+      "properties": {
+        "input": {
+          "description": "The input of the stream.",
+          "type": "string"
+        },
+        "stream": {
+          "description": "The stream.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stream",
+        "input"
+      ],
+      "type": "object"
     },
     "MirrorInfo": {
       "description": "One URL (the main URL or a mirror) of an input.",
@@ -20584,6 +20906,9 @@
     "auth_options": {
       "$ref": "#/$defs/AuthOptions"
     },
+    "bulk_fallback": {
+      "$ref": "#/$defs/BulkFallback"
+    },
     "bulk_op": {
       "$ref": "#/$defs/BulkOp"
     },
@@ -20730,6 +21055,21 @@
     },
     "me": {
       "$ref": "#/$defs/MeInfo"
+    },
+    "media_deleted": {
+      "$ref": "#/$defs/MediaDeleted"
+    },
+    "media_file": {
+      "$ref": "#/$defs/MediaFile"
+    },
+    "media_library": {
+      "$ref": "#/$defs/MediaLibrary"
+    },
+    "media_rename": {
+      "$ref": "#/$defs/MediaRename"
+    },
+    "media_uploaded": {
+      "$ref": "#/$defs/MediaUploaded"
     },
     "monitoring_status": {
       "$ref": "#/$defs/MonitoringStatus"
@@ -20942,6 +21282,12 @@
     "stream_write",
     "bulk_request",
     "bulk_write",
+    "bulk_fallback",
+    "media_library",
+    "media_file",
+    "media_uploaded",
+    "media_rename",
+    "media_deleted",
     "bulk_op",
     "bulk_skip",
     "bulk_sessions",
