@@ -192,6 +192,172 @@ async fn listener_serves_several_callers_as_sessions() {
     run.stop().await;
 }
 
+/// The fixture repeated 16 times with its continuity counters numbered again, so the looped
+/// feed is continuous on every PID (each PID carries a multiple of 16 payload packets).
+fn continuous_fixture() -> Vec<u8> {
+    let one = read_fixture("h264_aac_spts.ts");
+    let mut data = Vec::with_capacity(one.len() * 16);
+    for _ in 0..16 {
+        data.extend_from_slice(&one[..one.len() - one.len() % TS_PACKET_SIZE]);
+    }
+    let mut cc = std::collections::HashMap::<u16, u8>::new();
+    for p in data.as_chunks_mut::<TS_PACKET_SIZE>().0 {
+        let pid = (u16::from(p[1] & 0x1F) << 8) | u16::from(p[2]);
+        let has_payload = p[3] & 0x10 != 0;
+        let next = match (cc.get(&pid), has_payload) {
+            (None, _) => 0,
+            (Some(&c), true) => (c + 1) & 0x0F,
+            (Some(&c), false) => c,
+        };
+        cc.insert(pid, next);
+        p[3] = (p[3] & 0xF0) | next;
+    }
+    data
+}
+
+/// What one caller received, packet by packet.
+#[derive(Default)]
+struct Received {
+    /// Packets per PID.
+    pids: std::collections::BTreeMap<u16, usize>,
+    /// Payload packets per PID.
+    payload: std::collections::BTreeMap<u16, usize>,
+    /// Continuity errors (a payload packet whose counter is not the previous one plus 1).
+    cc_errors: usize,
+    last_cc: std::collections::HashMap<u16, u8>,
+}
+
+impl Received {
+    fn take(&mut self, msg: &[u8]) {
+        for p in msg.as_chunks::<TS_PACKET_SIZE>().0 {
+            assert_eq!(p[0], 0x47);
+            let pid = (u16::from(p[1] & 0x1F) << 8) | u16::from(p[2]);
+            *self.pids.entry(pid).or_default() += 1;
+            let cc = p[3] & 0x0F;
+            let has_payload = p[3] & 0x10 != 0;
+            if has_payload {
+                *self.payload.entry(pid).or_default() += 1;
+            }
+            if let Some(&last) = self.last_cc.get(&pid) {
+                let want = if has_payload { (last + 1) & 0x0F } else { last };
+                if cc != want {
+                    self.cc_errors += 1;
+                }
+            }
+            self.last_cc.insert(pid, cc);
+        }
+    }
+}
+
+/// Receives `bytes` bytes and tells what they were.
+async fn receive_all(conn: &mut SrtConnection, bytes: usize) -> Received {
+    let mut got = Received::default();
+    let mut n = 0;
+    while n < bytes {
+        let msg = tokio::time::timeout(WAIT, conn.recv())
+            .await
+            .expect("no data from the SRT output")
+            .expect("SRT output closed the connection");
+        assert_eq!(msg.len() % TS_PACKET_SIZE, 0);
+        got.take(&msg);
+        n += msg.len();
+    }
+    got
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn callers_choose_their_tracks_through_the_stream_id() {
+    const PAT: u16 = 0;
+    const PMT: u16 = 0x1000;
+    const VIDEO: u16 = 0x100;
+    const AUDIO: u16 = 0x101;
+    let port = free_port();
+    let cfg = srt_config(serde_json::json!({
+        "mode": "listener", "host": "127.0.0.1", "port": port
+    }));
+    let sessions = SessionRegistry::new();
+    let factory = SrtOutputFactory::new("s1", &cfg, sessions.clone()).unwrap();
+    let stats = factory.stats();
+    let spec = OutputSpec {
+        id: OutputId::new("srt1"),
+        fingerprint: 1,
+        factory: Arc::new(factory),
+        gate: gammity_core::gate::SendGate::open(),
+    };
+    let source = MockSourceFactory::new("mock://srt-out-tracks");
+    let registry = SourceRegistry::new(TaskTracker::new());
+    let mut sup = Supervisor::new(registry.clone(), SupervisorConfig::default());
+    sup.apply(ApplyPlan::Add(stream_spec("s1", &source, vec![spec])))
+        .await;
+    assert!(wait_until(WAIT, || source.is_running()).await);
+    let feeder = gammity_output::testing::spawn_steady_feeder(source, continuous_fixture(), 2000);
+    let remote = format!("127.0.0.1:{port}");
+
+    // The video alone (access control syntax, other fields untouched), the audio alone (plain
+    // query form), everything, and a selection that matches nothing.
+    let mut video = connect_retry(&remote, &peer_opts(Some("#!::r=s1,u=ann,tracks=v1"))).await;
+    let mut audio = connect_retry(&remote, &peer_opts(Some("s1?tracks=a1"))).await;
+    let mut all = connect_retry(&remote, &peer_opts(Some("viewer"))).await;
+    let mut none = connect_retry(&remote, &peer_opts(Some("tracks=a5"))).await;
+    let (v, a, e, n) = tokio::join!(
+        receive_all(&mut video, 150_000),
+        receive_all(&mut audio, 30_000),
+        receive_all(&mut all, 150_000),
+        receive_all(&mut none, 3_000),
+    );
+
+    // Only the chosen PIDs, continuous; the PAT and PMT rewritten (SDT gone).
+    assert_eq!(
+        v.pids.keys().copied().collect::<Vec<_>>(),
+        [PAT, VIDEO, PMT]
+    );
+    assert_eq!(v.cc_errors, 0, "video caller: continuity errors");
+    // The PCR rides on the video PID: it keeps flowing as adaptation-only packets.
+    assert!(a.payload.contains_key(&AUDIO));
+    assert!(!a.payload.contains_key(&VIDEO));
+    assert!(a.pids.keys().all(|p| [PAT, VIDEO, AUDIO, PMT].contains(p)));
+    assert_eq!(a.cc_errors, 0, "audio caller: continuity errors");
+    // The caller without a selection gets the stream as it is (SDT included).
+    assert!(
+        e.pids.contains_key(&VIDEO) && e.pids.contains_key(&AUDIO) && e.pids.contains_key(&0x11)
+    );
+    assert_eq!(e.cc_errors, 0, "unfiltered caller: continuity errors");
+    // A selection that matches nothing: the PSI of an empty programme.
+    assert!(
+        n.payload.keys().all(|p| [PAT, PMT].contains(p)),
+        "{:?}",
+        n.payload
+    );
+    assert!(n.payload.contains_key(&PMT));
+
+    // The selections show in the session records.
+    let mut queries: Vec<_> = sessions.snapshots().into_iter().map(|s| s.query).collect();
+    queries.sort();
+    let q = |t: &str| vec![("tracks".to_owned(), t.to_owned())];
+    assert_eq!(queries, [vec![], q("a1"), q("a5"), q("v1")]);
+    assert_eq!(stats.selections.get(), 3);
+
+    // A malformed selection is refused during the handshake, with a reason the caller sees.
+    for bad in ["#!::r=s1,tracks=x1", "tracks=v1&alang=english"] {
+        let refused = gammity_srt::connect(&remote, &peer_opts(Some(bad))).await;
+        assert!(
+            matches!(
+                refused,
+                Err(gammity_srt::SrtError::Rejected(
+                    gammity_srt::RejectKind::BadRequest
+                ))
+            ),
+            "{bad}: {refused:?}"
+        );
+    }
+    assert_eq!(stats.bad_selections.get(), 2);
+    assert_eq!(sessions.len(), 4);
+
+    drop((video, audio, all, none));
+    feeder.abort();
+    sup.shutdown().await;
+}
+
 /// A UDP relay that forwards between a caller and `target` until `stall` is set, then
 /// swallows everything (a peer that stopped answering).
 async fn stallable_relay(target: SocketAddr) -> (u16, Arc<AtomicBool>) {

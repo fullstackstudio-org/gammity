@@ -639,7 +639,7 @@ site. The script is a few KiB; hls.js (a separate file) is only loaded when a br
 | Query parameter | Effect |
 | --- | --- |
 | `token` | Passed on to every media request, like for any other play address. |
-| `tracks`, `alang` | Track selection, see below; passed on to every media request. |
+| `tracks`, `alang` | Track selection ([track-selection.md](track-selection.md)); passed on to every media request. |
 | `from` | Plays the archive from that moment to the live edge (needs a `dvr` section). Unix seconds, `-300` (five minutes ago) or an ISO time (`2026-12-01T10:00:00Z`). The seek bar covers the archive and a "Go live" button comes back to the edge. |
 | `mode=realtime` | Plays over WebRTC (WHEP) when the stream offers it, else HLS. |
 | `autoplay=1`, `muted=1` | Start at once (always muted: browsers allow nothing else) and start muted. Without `autoplay` a play button starts the stream, so a page that nobody watches opens no session and starts no on-demand stream. |
@@ -664,40 +664,10 @@ Keyboard: space or `k` plays and pauses, the arrow keys seek 10 seconds, `m` mut
 
 ### Track selection: `tracks` and `alang`
 
-```
-https://tv.example.net/play/news?tracks=v1a2          HTTP-TS: the first video and the second audio stream
-https://tv.example.net/hls/news/index.m3u8?alang=nld  HLS: the video and the Dutch audio (add tracks=v1)
-https://tv.example.net/embed/news?tracks=a2           the player, with the second audio stream only
-```
-
-- `tracks` is a list of selectors, a letter and a number counted from 1 in the order of the PMT
-  (the Flussonic convention): `v1` the first video stream, `a2` the second audio stream, `t1` the first text
-  stream (DVB subtitles and teletext). Separators (`,`, `-`, `_`) are optional: `a2v1` and `v1,a2` are the same.
-  Values are percent-decoded, so `tracks=a2%2Cv1` (what `URLSearchParams` writes for a comma) reads the same.
-- **The index counts over the PMT the output sends**: on an HTTP-TS or HLS output with its own `filter`, `a1` is the
-  first audio stream that is left after that filter (the selection is applied to what the output delivers). The
-  archive's segments count over the PMT they were recorded with (the stream's outgoing TS, no output filter).
-- `alang=nld,eng` selects audio streams by language (ISO 639-2, three letters) and adds them to `tracks`.
-- **Only what is named is delivered**: `tracks=a2` is the second audio stream alone, `tracks=v1` has no audio. The
-  PAT and PMT are rewritten to list exactly those streams, every other table (SDT, EIT, NIT, TDT) and CA stream is
-  left out, and nothing else is copied. A selector that matches nothing (`a9` on a programme with two
-  audio streams) is not an error: the answer is a `200` with the PAT and PMT of an empty programme. The continuity counters of the delivered streams are the input's, so they stay continuous. A
-  PCR that sits on a stream that is not selected keeps flowing as packets with a PCR and no payload, so the clock
-  survives (an audio-only selection of a stream with the PCR on the video PID shows the video PID with those
-  packets only).
-- A malformed value (`tracks=a0`, `tracks=x1`, `alang=nl`, more than 16 selectors) is a `400`, never ignored: a
-  player that asks for one audio stream must not get all of them.
-- Works on **HTTP-TS** (the connection is filtered continuously and joins the output's own `filter`: it gets what both
-  let through), on **HLS with TS segments** (every segment of the request is filtered; the playlist keeps the query on
-  its segment URIs, so the selection travels along, and the segment lengths are the filtered ones), and on the **DVR
-  catch-up playlists and segments** (`/dvr/{stream}/...`) under the same rule. Everything that cannot be filtered
-  refuses a selection with `400` instead of delivering all streams: HLS with `encryption`, an archive with
-  `encryption`, fMP4 and DASH outputs and the archive's other forms (`timeshift_*.ts`, `archive-*.ts`, MP4, DASH). Catch-up that is relayed from another server (a `dvr.sync` proxy or the cluster fallback) is filtered here as well: a relayed segment is read whole (at most 64 MiB) and filtered before it reaches the viewer. A selection is part of the URL, so a CDN caches one
-  copy per selection.
-- **RTMP play refuses a selection**: a player that asks for `tracks` or `alang` (or sends a malformed value) gets
-  an `onStatus` error and no stream, never all the tracks. RTMP carries one video and one audio track from a
-  conversion that every player shares, so a per-player selection would need a conversion per selection (planned
-  with the RTSP play; until then use HTTP-TS or HLS for a selection).
+`?tracks=v1a2` and `?alang=nld` deliver only the chosen streams of a programme, per viewer, on HTTP-TS, HLS with TS
+segments, DVR catch-up, the player page and (in the stream id) SRT listener outputs. The grammar, what a selection
+that matches nothing returns, where a selection is refused and examples per protocol are in
+[track-selection.md](track-selection.md).
 
 ## "No signal" slate: the `image` input
 

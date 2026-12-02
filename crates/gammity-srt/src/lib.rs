@@ -111,6 +111,9 @@ pub enum RejectKind {
     EncryptionMismatch,
     /// The listener already serves as many peers as it may.
     Busy,
+    /// The listener's handshake hook refused the caller's request as malformed (reject code
+    /// 1400).
+    BadRequest,
     /// The listener's handshake hook refused the caller as not authorised (reject code
     /// 1401).
     Unauthorized,
@@ -128,6 +131,7 @@ impl fmt::Display for RejectKind {
                 f.write_str("encryption mismatch (passphrase set on one side only)")
             }
             Self::Busy => f.write_str("listener busy"),
+            Self::BadRequest => f.write_str("bad request"),
             Self::Unauthorized => f.write_str("not authorised"),
             Self::Forbidden => f.write_str("forbidden"),
             Self::Other(s) => f.write_str(s),
@@ -142,6 +146,7 @@ impl RejectKind {
             ffi::SRT_REJ_BADSECRET => Self::BadPassphrase,
             ffi::SRT_REJ_UNSECURE | ffi::SRT_REJ_CRYPTO => Self::EncryptionMismatch,
             ffi::SRT_REJX_OVERLOAD | ffi::SRT_REJ_BACKLOG => Self::Busy,
+            ffi::SRT_REJX_BAD_REQUEST => Self::BadRequest,
             ffi::SRT_REJX_UNAUTHORIZED => Self::Unauthorized,
             ffi::SRT_REJX_FORBIDDEN => Self::Forbidden,
             ffi::SRT_REJ_UNKNOWN => Self::Other("handshake failed".into()),

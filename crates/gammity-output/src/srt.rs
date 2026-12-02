@@ -15,6 +15,14 @@
 //!   the backend answers (or its `timeout_ms` expires and `on_error` applies). A refused
 //!   caller is disconnected. At most [`MAX_PENDING`] callers wait for a decision at a time;
 //!   further ones are disconnected right away.
+//! - Track selection: a caller may ask for some of the programme's streams through its stream
+//!   id ([`streamid_selection`]: `#!::r=live,tracks=v1a2,alang=nld` or the plain
+//!   `tracks=v1a2&alang=nld`, with the syntax of [`crate::tracks`]). The selection counts over
+//!   the programme this output sends (after its own `filter`). A malformed selection is refused
+//!   during the handshake with reject code 1400 (bad request); it is never ignored. A caller with
+//!   a selection reads the stream through its own component filter state (PAT and PMT rewritten,
+//!   continuity counters of the passing streams kept), from the next PAT and PMT on; callers
+//!   without one get the shared chunks as they are.
 //! - One bus chunk (at most 7 packets, 1316 bytes) is one SRT message. Sending never waits:
 //!   when libsrt's send buffer of a peer is full the chunk is dropped for that peer and
 //!   counted. A peer that keeps falling behind (3 lag episodes within 10 s, or a full buffer
@@ -35,12 +43,12 @@ use gammity_core::session::{
 };
 use gammity_core::stats::Counter;
 use gammity_core::{
-    NewSession, Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId, OutputStatus,
-    Session, SessionGuard, SessionRegistry, StreamId, TsChunk,
+    FilterState, NewSession, Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId,
+    OutputStatus, Session, SessionGuard, SessionRegistry, StreamId, TsChunk,
 };
 use gammity_srt::{
-    RejectKind, Sent, SrtConnection, SrtEndpoint, SrtError, SrtLinkStats, SrtOptions, SrtRequest,
-    SrtServer,
+    Handshake, HandshakeHook, HandshakeInfo, RejectKind, Sent, SrtConnection, SrtEndpoint,
+    SrtError, SrtLinkStats, SrtOptions, SrtRequest, SrtServer,
 };
 use tokio::task::JoinSet;
 use tokio::time::MissedTickBehavior;
@@ -48,6 +56,7 @@ use tokio::time::MissedTickBehavior;
 use crate::OutputBuildError;
 use crate::http_ts::{LagTracker, SlowPolicy};
 use crate::net;
+use crate::tracks::{self, TrackError, TrackSelection};
 
 /// First wait between two caller attempts.
 const MIN_BACKOFF: Duration = Duration::from_millis(500);
@@ -59,12 +68,81 @@ const TICK: Duration = Duration::from_secs(1);
 pub const MAX_PENDING: usize = 64;
 /// Longest wait for an access decision (backends time out well before this).
 const MAX_DECISION_WAIT: Duration = Duration::from_secs(65);
+/// SRT reject code of a malformed track selection in the stream id (`SRT_REJX_BAD_REQUEST`).
+pub const REJECT_BAD_REQUEST: i32 = 1400;
+
+/// The track selection a caller asks for in its SRT stream id.
+///
+/// - Access control syntax (`#!::` prefix): the fields `tracks` and `alang`, next to any other
+///   field (`r`, `u`, `s`, ...), which is left to the access policy. A field separator `,` inside
+///   a value is allowed: a part without `=` that follows `tracks` or `alang` continues that
+///   value, so `#!::r=live,tracks=v1,a2,alang=nld,eng` asks for `v1a2` and `alang=nld,eng`.
+/// - Any other stream id: the query-string parameters `tracks` and `alang` of the text after
+///   the first `?`, or of the whole stream id when it has none (`tracks=v1a2&alang=nld`,
+///   `live/one?tracks=v1a2`). Values may be percent-encoded.
+///
+/// Keys are lower case; when a key is given twice the first one counts (as in an HTTP query).
+/// A stream id without either key asks for no selection.
+///
+/// # Errors
+///
+/// A malformed `tracks` or `alang` value (see [`tracks::parse`]).
+pub fn streamid_selection(raw: &str) -> Result<TrackSelection, TrackError> {
+    let Some(body) = raw.strip_prefix("#!::") else {
+        let query = raw.split_once('?').map_or(raw, |(_, q)| q);
+        return tracks::parse_query(Some(query));
+    };
+    let mut tracks: Option<String> = None;
+    let mut alang: Option<String> = None;
+    // Which value a part without `=` continues: 0 none, 1 tracks, 2 alang. A repeated key
+    // only continues the value it would have set if it were the first.
+    let mut cont: u8 = 0;
+    for part in body.split(',') {
+        match part.split_once('=') {
+            Some((key, value)) => {
+                cont = 0;
+                let slot = match key.trim() {
+                    "tracks" => (&mut tracks, 1),
+                    "alang" => (&mut alang, 2),
+                    _ => continue,
+                };
+                if slot.0.is_none() {
+                    *slot.0 = Some(value.to_owned());
+                    cont = slot.1;
+                }
+            }
+            None if part.is_empty() => {}
+            None => {
+                let target = match cont {
+                    1 => tracks.as_mut(),
+                    2 => alang.as_mut(),
+                    _ => None,
+                };
+                if let Some(value) = target {
+                    value.push(',');
+                    value.push_str(part);
+                }
+            }
+        }
+    }
+    tracks::parse(tracks.as_deref(), alang.as_deref())
+}
+
+/// The stream as logs name it: a hidden part of a stream transcoded inline (`tv~sd`) goes by
+/// its parent, with the part in brackets (`tv (sd)`), so no internal id reaches the log.
+fn log_name(stream_id: &str) -> String {
+    match gammity_config::inline::split_part(stream_id) {
+        Some((parent, part)) => format!("{parent} ({part})"),
+        None => stream_id.to_owned(),
+    }
+}
 
 /// A caller whose access decision is done.
 struct Decided {
     conn: SrtConnection,
     access: AccessRequest,
     decision: Decision,
+    selection: TrackSelection,
 }
 
 /// Counters of an SRT output; they survive restarts of the output.
@@ -78,8 +156,13 @@ pub struct SrtOutputStats {
     pub connections: Counter,
     /// Established connections that ended.
     pub disconnects: Counter,
-    /// Callers refused by the listener (full, wrong passphrase, encryption mismatch).
+    /// Callers refused by the listener (full, wrong passphrase, encryption mismatch, a
+    /// malformed track selection, the access policy).
     pub rejected: Counter,
+    /// Callers refused because of a malformed track selection in their stream id.
+    pub bad_selections: Counter,
+    /// Callers admitted with a track selection.
+    pub selections: Counter,
     /// Handshakes that failed on the passphrase or on encryption settings.
     pub auth_failures: Counter,
     /// Peers disconnected because they could not keep up.
@@ -114,6 +197,8 @@ pub struct SrtOutputFactory {
     output: OutputId,
     sessions: SessionRegistry,
     stats: Arc<SrtOutputStats>,
+    /// The stream as logs name it ([`log_name`]).
+    log_stream: Arc<str>,
 }
 
 impl SrtOutputFactory {
@@ -169,6 +254,7 @@ impl SrtOutputFactory {
             output: OutputId::new(&cfg.id),
             sessions,
             stats: Arc::new(SrtOutputStats::default()),
+            log_stream: log_name(stream_id).into(),
         })
     }
 
@@ -269,7 +355,7 @@ impl SrtOutputTask {
             };
             let reason = match attempt {
                 Ok(conn) => {
-                    tracing::info!(stream = %ctx.stream_id, output = %ctx.output_id, "SRT output connected to {}", conn.peer());
+                    tracing::info!(stream = %self.factory.log_stream, output = %ctx.output_id, "SRT output connected to {}", conn.peer());
                     stats.connections.inc();
                     stats.peers.set(1);
                     ctx.set_status(OutputStatus::Running);
@@ -279,7 +365,7 @@ impl SrtOutputTask {
                     match end {
                         CallerEnd::Stop => return Ok(()),
                         CallerEnd::Gated => {
-                            tracing::info!(stream = %ctx.stream_id, output = %ctx.output_id, "SRT output to {remote} closed: the cluster fence closed its gate");
+                            tracing::info!(stream = %self.factory.log_stream, output = %ctx.output_id, "SRT output to {remote} closed: the cluster fence closed its gate");
                             continue;
                         }
                         CallerEnd::Lost { reason, carried } => {
@@ -300,9 +386,9 @@ impl SrtOutputTask {
                 }
             };
             if repeated.is_new(&reason) {
-                tracing::warn!(stream = %ctx.stream_id, output = %ctx.output_id, "SRT output to {remote} lost ({reason}), retrying in {delay:?}");
+                tracing::warn!(stream = %self.factory.log_stream, output = %ctx.output_id, "SRT output to {remote} lost ({reason}), retrying in {delay:?}");
             } else {
-                tracing::debug!(stream = %ctx.stream_id, output = %ctx.output_id, "SRT output to {remote} still unavailable ({reason}), retrying in {delay:?}");
+                tracing::debug!(stream = %self.factory.log_stream, output = %ctx.output_id, "SRT output to {remote} still unavailable ({reason}), retrying in {delay:?}");
             }
             ctx.set_status(OutputStatus::Failed { reason });
             // Chunks that arrive while we wait are of no use: skip them, but notice a stop.
@@ -374,10 +460,13 @@ impl SrtOutputTask {
         let stats = &f.stats;
         ctx.set_status(OutputStatus::Starting);
         let max = f.cfg.max_clients.map(|n| n as usize);
-        let mut server = SrtServer::bind(port, &self.opts, max)
-            .await
-            .map_err(|e| OutputError::Other(format!("cannot listen on SRT port {port}: {e}")))?;
-        tracing::info!(stream = %ctx.stream_id, output = %ctx.output_id, "SRT output listening on {}", server.local_addr());
+        let mut server =
+            SrtServer::bind_with_hook(port, &self.opts, max, Some(self.selection_hook()))
+                .await
+                .map_err(|e| {
+                    OutputError::Other(format!("cannot listen on SRT port {port}: {e}"))
+                })?;
+        tracing::info!(stream = %self.factory.log_stream, output = %ctx.output_id, "SRT output listening on {}", server.local_addr());
         ctx.set_status(OutputStatus::Running);
         let mut peers: Vec<Peer> = Vec::new();
         // Callers waiting for their access decision; dropping the set disconnects them.
@@ -423,6 +512,29 @@ impl SrtOutputTask {
         reason
     }
 
+    /// The handshake hook of the listener: refuses a caller whose stream id carries a malformed
+    /// track selection (reject code [`REJECT_BAD_REQUEST`]), before any data moves.
+    fn selection_hook(&self) -> HandshakeHook {
+        let stats = Arc::clone(&self.factory.stats);
+        let log_stream = Arc::clone(&self.factory.log_stream);
+        let output = self.factory.output.clone();
+        Arc::new(move |info: &HandshakeInfo<'_>| {
+            let Some(raw) = info.stream_id else {
+                return Handshake::Accept { passphrase: None };
+            };
+            match streamid_selection(raw) {
+                Ok(_) => Handshake::Accept { passphrase: None },
+                Err(e) => {
+                    stats.rejected.inc();
+                    stats.bad_selections.inc();
+                    let peer = info.peer.map_or_else(|| "?".to_owned(), |p| p.to_string());
+                    tracing::warn!(stream = %log_stream, output = %output, "SRT caller {peer} refused: {e} in its stream id (reject code {REJECT_BAD_REQUEST})");
+                    Handshake::Reject(REJECT_BAD_REQUEST)
+                }
+            }
+        })
+    }
+
     /// Takes a caller that completed the handshake and starts its access decision (see the
     /// module docs), or counts a caller that libsrt refused.
     async fn admit(&self, request: SrtRequest, pending: &mut JoinSet<Decided>, ctx: &OutputCtx) {
@@ -432,7 +544,7 @@ impl SrtOutputTask {
         let stream_id = request.stream_id();
         if request.check().is_ok() && pending.len() >= MAX_PENDING {
             stats.rejected.inc();
-            tracing::warn!(stream = %ctx.stream_id, output = %ctx.output_id, "SRT caller {peer} refused: too many callers waiting for an access decision");
+            tracing::warn!(stream = %self.factory.log_stream, output = %ctx.output_id, "SRT caller {peer} refused: too many callers waiting for an access decision");
             request.reject(RejectKind::Busy).await;
             return;
         }
@@ -443,11 +555,23 @@ impl SrtOutputTask {
                 if kind.is_auth() {
                     stats.auth_failures.inc();
                 }
-                tracing::warn!(stream = %ctx.stream_id, output = %ctx.output_id, "SRT caller {peer} refused: {kind}");
+                tracing::warn!(stream = %self.factory.log_stream, output = %ctx.output_id, "SRT caller {peer} refused: {kind}");
                 return;
             }
             Err(e) => {
-                tracing::warn!(stream = %ctx.stream_id, output = %ctx.output_id, "SRT caller {peer}: {e}");
+                tracing::warn!(stream = %self.factory.log_stream, output = %ctx.output_id, "SRT caller {peer}: {e}");
+                return;
+            }
+        };
+        // The handshake hook refused a malformed selection already; this reads it again.
+        let selection = match stream_id.as_deref().map(streamid_selection) {
+            None => TrackSelection::default(),
+            Some(Ok(selection)) => selection,
+            Some(Err(e)) => {
+                stats.rejected.inc();
+                stats.bad_selections.inc();
+                tracing::warn!(stream = %f.log_stream, output = %ctx.output_id, "SRT caller {peer} refused: {e} in its stream id");
+                drop(conn);
                 return;
             }
         };
@@ -464,6 +588,7 @@ impl SrtOutputTask {
                 conn,
                 access,
                 decision,
+                selection,
             }
         });
     }
@@ -476,12 +601,13 @@ impl SrtOutputTask {
             conn,
             access,
             decision,
+            selection,
         } = decided;
         let peer = conn.peer();
         if !decision.allow {
             stats.rejected.inc();
             let reason = decision.reason.as_deref().unwrap_or("access denied");
-            tracing::warn!(stream = %ctx.stream_id, output = %ctx.output_id, "SRT caller {peer} refused by the access policy: {reason}");
+            tracing::warn!(stream = %self.factory.log_stream, output = %ctx.output_id, "SRT caller {peer} refused by the access policy: {reason}");
             // Dropping the connection disconnects the caller.
             drop(conn);
             return;
@@ -502,7 +628,8 @@ impl SrtOutputTask {
                     )
                 }),
                 user: decision.user.clone(),
-                query: Vec::new(),
+                // The selection shows in the session record as the parameters that give it.
+                query: selection.params(),
                 parent_cancel: ctx.cancel.clone(),
             },
             f.cfg.max_clients.map(|n| n as usize),
@@ -511,18 +638,26 @@ impl SrtOutputTask {
             Ok(guard) => {
                 stats.connections.inc();
                 supervise(f.sessions.access(), &access, &decision, guard.session());
-                tracing::info!(stream = %ctx.stream_id, output = %ctx.output_id, "SRT caller {peer} connected");
+                let filter = selection.filter().map(FilterState::new);
+                if filter.is_some() {
+                    stats.selections.inc();
+                    tracing::info!(stream = %self.factory.log_stream, output = %ctx.output_id, "SRT caller {peer} connected, tracks {}", selection.canonical());
+                } else {
+                    tracing::info!(stream = %self.factory.log_stream, output = %ctx.output_id, "SRT caller {peer} connected");
+                }
                 peers.push(Peer {
                     session: Arc::clone(guard.session()),
                     _guard: guard,
                     conn,
                     lag: LagTracker::new(SlowPolicy::default()),
                     link: LinkSync::default(),
+                    filter,
+                    filtered: Vec::new(),
                 });
             }
             Err(e) => {
                 stats.rejected.inc();
-                tracing::warn!(stream = %ctx.stream_id, output = %ctx.output_id, "SRT caller {peer} refused: {e}");
+                tracing::warn!(stream = %self.factory.log_stream, output = %ctx.output_id, "SRT caller {peer} refused: {e}");
             }
         }
     }
@@ -545,15 +680,39 @@ struct Peer {
     _guard: SessionGuard,
     lag: LagTracker,
     link: LinkSync,
+    /// The caller's own track selection (`None`: the shared chunks as they are).
+    filter: Option<FilterState>,
+    /// What the filter made of the current chunk (kept to reuse its allocation).
+    filtered: Vec<TsChunk>,
 }
 
 impl Peer {
-    /// Sends one chunk; returns false when the peer must go.
+    /// Sends one chunk (through the caller's filter, if it has one); returns false when the
+    /// peer must go.
     fn deliver(&mut self, chunk: &TsChunk, now: Instant, stats: &SrtOutputStats) -> bool {
         if self.session.is_closed() {
             self.end(REASON_CLIENT_CLOSED, stats);
             return false;
         }
+        let Some(filter) = self.filter.as_mut() else {
+            return self.send_one(chunk, now, stats);
+        };
+        let mut out = std::mem::take(&mut self.filtered);
+        out.clear();
+        filter.apply(chunk.clone(), |c| out.push(c));
+        let mut alive = true;
+        for c in &out {
+            if !self.send_one(c, now, stats) {
+                alive = false;
+                break;
+            }
+        }
+        out.clear();
+        self.filtered = out;
+        alive
+    }
+
+    fn send_one(&mut self, chunk: &TsChunk, now: Instant, stats: &SrtOutputStats) -> bool {
         match send(&self.conn, chunk, stats) {
             Ok(Sent::Queued) => {
                 self.session.bytes_sent.add(chunk.len() as u64);
@@ -580,6 +739,9 @@ impl Peer {
     /// The output missed `n` chunks on the bus; they are missing for every peer.
     fn bus_lag(&mut self, n: u64, now: Instant, stats: &SrtOutputStats) -> bool {
         self.session.dropped_chunks.add(n);
+        if let Some(filter) = self.filter.as_mut() {
+            filter.discontinuity();
+        }
         if self.lag.on_bus_lag(now) {
             self.slow(stats);
             false
@@ -670,5 +832,68 @@ mod tests {
         assert!(build(serde_json::json!({"pbkeylen": 16})).is_err());
         assert!(build(serde_json::json!({"passphrase": "short"})).is_err());
         assert!(build(serde_json::json!({"max_clients": 0})).is_err());
+    }
+
+    fn sel(raw: &str) -> String {
+        streamid_selection(raw).unwrap().canonical()
+    }
+
+    #[test]
+    fn access_control_stream_ids_carry_a_selection_next_to_other_fields() {
+        assert_eq!(
+            sel("#!::r=live/one,tracks=v1a2,alang=nld"),
+            "v1a2&alang=nld"
+        );
+        assert_eq!(sel("#!::r=live,u=ann,s=secret,m=request,tracks=a2"), "a2");
+        // A `,` inside a value continues it.
+        assert_eq!(
+            sel("#!::r=live,tracks=v1,a2,alang=nld,eng,u=ann"),
+            "v1a2&alang=nld,eng"
+        );
+        assert_eq!(sel("#!::tracks=v1a2l1t1"), "v1a2l1t1");
+        // Without the keys there is no selection; other parts without `=` are left alone.
+        assert_eq!(sel("#!::r=live,u=ann,stray"), "");
+        assert_eq!(sel("#!::tracks="), "");
+        // The first key counts, and a repeat does not continue it.
+        assert_eq!(sel("#!::tracks=a1,tracks=v1,a2"), "a1");
+        // The other fields still reach the access policy as before.
+        let access =
+            AccessRequest::new(StreamId::new("s"), OutputId::new("o"), AccessProtocol::Srt)
+                .with_srt_streamid(Some("#!::r=live,s=tok,tracks=v1".into()));
+        assert_eq!(access.token.as_deref(), Some("tok"));
+    }
+
+    #[test]
+    fn plain_stream_ids_use_query_parameters() {
+        assert_eq!(sel("tracks=v1a2&alang=nld"), "v1a2&alang=nld");
+        assert_eq!(sel("live/one?token=x&tracks=a2%2Cv1"), "a2v1");
+        assert_eq!(sel("alang=eng"), "alang=eng");
+        assert_eq!(sel("live/one"), "");
+        assert_eq!(sel("viewer-a"), "");
+        assert_eq!(sel(""), "");
+        // The path-style form is not a selection.
+        assert_eq!(sel("live/tracks-v1a2"), "");
+    }
+
+    #[test]
+    fn malformed_selections_are_errors() {
+        for bad in [
+            "#!::r=live,tracks=x1",
+            "#!::tracks=a0",
+            "#!::tracks=v1,zz",
+            "#!::alang=nl",
+            "#!::alang=nld,e",
+            "tracks=a",
+            "live?tracks=v1a2&alang=english",
+            "tracks=a%zz",
+        ] {
+            assert!(streamid_selection(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn logs_name_inline_parts_by_their_parent() {
+        assert_eq!(log_name("tv~sd"), "tv (sd)");
+        assert_eq!(log_name("tv"), "tv");
     }
 }

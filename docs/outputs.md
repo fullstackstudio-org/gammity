@@ -93,6 +93,14 @@ filters are edited there; a `keep` filter shows as such and is edited in the out
 what each peer gets: the stream's processing, the `link` output's filter and the peer's own filter together. As
 always, nothing is written before the review dialog.
 
+## Track selection per viewer
+
+Next to the output's `filter`, which applies to everyone, a viewer can ask for some streams only: `?tracks=v1a2` and
+`?alang=nld` on an HTTP-TS, HLS (TS segments) or DVR request, or in the stream id of a caller of an `srt` listener
+output (`#!::r=news,tracks=v1a2` or `tracks=v1a2&alang=nld`). The numbers count over what the output sends, after its
+`filter`. An `srt` output in caller mode has no viewer to ask: its `filter` decides. See
+[track-selection.md](track-selection.md).
+
 ## Outputs of a stream that is transcoded itself
 
 A stream with a `transcode` section ([transcoding.md](transcoding.md#two-ways-to-transcode)) sends its first

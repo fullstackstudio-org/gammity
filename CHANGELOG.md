@@ -21,6 +21,13 @@ All notable changes to gammity are documented in this file. The format is based 
   catch-up segments, also when relayed from another server. Indexes count over the programme the output sends.
   RTMP play refuses a selection with an error instead of sending every track. `http.embed_origins` takes
   `https://*.example.net` for every subdomain and refuses a value the player policy cannot carry.
+- Track selection on SRT listener outputs: a caller asks for streams in its stream id, in the access control syntax
+  (`#!::r=news,tracks=v1a2,alang=nld`, the other fields keep their meaning) or as a query string
+  (`tracks=v1a2&alang=nld`). Each caller with a selection gets its own rewritten PAT and PMT with continuous
+  continuity counters; callers without one share the output's packets as before. A malformed selection is refused
+  during the handshake with SRT reject code 1400 and logged. The session list shows each caller's selection.
+- Track selection takes `l` for the n-th DVB subtitle stream (teletext not counted), next to `t` for any text
+  stream. The whole reference is now one page: [docs/track-selection.md](docs/track-selection.md).
 - Transcode a stream itself. A `transcode` section on a stream (`streams[].transcode`) converts the stream while it
   keeps its id, its page and its play URLs: no transcoder entity and no rendition streams appear in the config or the
   stream list. The first rendition is what the stream carries; with two or more renditions its HLS and DASH outputs

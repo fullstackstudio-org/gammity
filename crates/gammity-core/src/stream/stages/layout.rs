@@ -55,6 +55,8 @@ pub enum PidRef {
     VideoIndex(u32),
     /// The n-th text stream (DVB subtitles and teletext) of the input PMT, counted from 0.
     TextIndex(u32),
+    /// The n-th DVB subtitle stream of the input PMT, counted from 0 (teletext not counted).
+    SubtitleIndex(u32),
     /// Every DVB subtitle stream.
     Subtitle,
     /// DVB subtitle streams in this language.
@@ -184,6 +186,7 @@ impl<'a> Facts<'a> {
                 |k| matches!(k, StreamKind::Subtitle | StreamKind::Teletext),
                 out,
             ),
+            PidRef::SubtitleIndex(n) => self.nth_of(n, |k| k == StreamKind::Subtitle, out),
             _ => {
                 for (i, s) in pmt.streams.iter().enumerate() {
                     if self.stream_matches(r, i) {
@@ -236,7 +239,8 @@ impl<'a> Facts<'a> {
             | PidRef::Pcr
             | PidRef::AudioIndex(_)
             | PidRef::VideoIndex(_)
-            | PidRef::TextIndex(_) => false,
+            | PidRef::TextIndex(_)
+            | PidRef::SubtitleIndex(_) => false,
         }
     }
 
@@ -542,6 +546,38 @@ mod tests {
             (PidRef::Pcr, vec![0x200]),
             (PidRef::Teletext, vec![]),
             (PidRef::Data, vec![]),
+        ] {
+            f.matches(r, &mut buf);
+            assert_eq!(buf, want, "{r:?}");
+        }
+    }
+
+    #[test]
+    fn subtitle_index_counts_dvb_subtitles_only() {
+        let text = |pid: u16, t: u8| PmtStream {
+            stream_type: 0x06,
+            pid,
+            descriptors: vec![
+                Descriptor::new(t, vec![b'n', b'l', b'd', 0x10, 0, 1, 0, 1]).unwrap(),
+            ],
+        };
+        let input = program(
+            0x1000,
+            vec![
+                es(0x1B, 0x200, None),
+                text(0x210, tag::TELETEXT),
+                text(0x211, tag::SUBTITLING),
+                text(0x212, tag::SUBTITLING),
+            ],
+        );
+        let f = Facts::new(&input);
+        let mut buf = Vec::new();
+        for (r, want) in [
+            (PidRef::TextIndex(0), vec![0x210]),
+            (PidRef::TextIndex(1), vec![0x211]),
+            (PidRef::SubtitleIndex(0), vec![0x211]),
+            (PidRef::SubtitleIndex(1), vec![0x212]),
+            (PidRef::SubtitleIndex(2), vec![]),
         ] {
             f.matches(r, &mut buf);
             assert_eq!(buf, want, "{r:?}");

@@ -5,8 +5,9 @@
 //!
 //! - `tracks=a2v1`: a list of selectors, each a letter and a number counted from 1 in the order
 //!   of the programme's PMT (the Flussonic convention): `v1` the first video stream, `a2` the
-//!   second audio stream, `t1` the first text stream (DVB subtitles and teletext). Selectors may
-//!   be separated by `,`, `-` or `_`. Only what is named is delivered: `tracks=a2` is the second
+//!   second audio stream, `t1` the first text stream (DVB subtitles and teletext together),
+//!   `l1` the first DVB subtitle stream (teletext not counted). Selectors may be separated by
+//!   `,`, `-` or `_`. Only what is named is delivered: `tracks=a2` is the second
 //!   audio stream alone.
 //! - `alang=nld,eng`: audio streams by language (ISO 639-2, three letters), added to what
 //!   `tracks` names. `alang` alone leaves the other streams as they are only through `tracks`:
@@ -53,6 +54,8 @@ enum Kind {
     Video,
     Audio,
     Text,
+    /// DVB subtitles only (`l`).
+    Subtitle,
 }
 
 /// A malformed `tracks` or `alang` parameter.
@@ -103,6 +106,7 @@ impl TrackSelection {
                 Kind::Video => 'v',
                 Kind::Audio => 'a',
                 Kind::Text => 't',
+                Kind::Subtitle => 'l',
             });
             out.push_str(&(n + 1).to_string());
         }
@@ -121,6 +125,22 @@ impl TrackSelection {
         out
     }
 
+    /// The selection as the request parameters that give it (`tracks`, `alang`), canonical,
+    /// for session records.
+    #[must_use]
+    pub fn params(&self) -> Vec<(String, String)> {
+        let canonical = self.canonical();
+        let (tracks, alang) = match canonical.split_once("alang=") {
+            Some((tracks, alang)) => (tracks.trim_end_matches('&'), alang),
+            None => (canonical.as_str(), ""),
+        };
+        [("tracks", tracks), ("alang", alang)]
+            .into_iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect()
+    }
+
     /// The component filter that delivers exactly the selected streams; `None` for an empty
     /// selection.
     #[must_use]
@@ -135,6 +155,7 @@ impl TrackSelection {
                 Kind::Video => PidRef::VideoIndex(*n),
                 Kind::Audio => PidRef::AudioIndex(*n),
                 Kind::Text => PidRef::TextIndex(*n),
+                Kind::Subtitle => PidRef::SubtitleIndex(*n),
             })
             .collect();
         refs.extend(self.langs.iter().map(|l| PidRef::AudioLang(*l)));
@@ -172,7 +193,12 @@ pub fn parse(tracks: Option<&str>, alang: Option<&str>) -> Result<TrackSelection
                 'v' => Kind::Video,
                 'a' => Kind::Audio,
                 't' => Kind::Text,
-                _ => return Err(TrackError::Syntax("tracks takes v, a and t with a number")),
+                'l' => Kind::Subtitle,
+                _ => {
+                    return Err(TrackError::Syntax(
+                        "tracks takes v, a, t and l with a number",
+                    ));
+                }
             };
             let mut digits = String::new();
             while let Some(d) = chars.next_if(char::is_ascii_digit) {
@@ -361,6 +387,25 @@ mod tests {
         assert_eq!(s.items, [(Kind::Audio, 1), (Kind::Video, 0)]);
         let s = parse(Some("V1,A12-t3_a2"), None).unwrap();
         assert_eq!(s.canonical(), "v1a12t3a2");
+        // `l` is a DVB subtitle stream, `t` any text stream.
+        let s = parse(Some("v1a2l1t1"), None).unwrap();
+        assert_eq!(s.canonical(), "v1a2l1t1");
+        assert_eq!(s.items[2], (Kind::Subtitle, 0));
+    }
+
+    #[test]
+    fn params_split_the_canonical_form() {
+        let s = parse(Some("a2v1"), Some("nld")).unwrap();
+        assert_eq!(
+            s.params(),
+            [
+                ("tracks".to_owned(), "a2v1".to_owned()),
+                ("alang".to_owned(), "nld".to_owned())
+            ]
+        );
+        let s = parse(None, Some("nld,eng")).unwrap();
+        assert_eq!(s.params(), [("alang".to_owned(), "nld,eng".to_owned())]);
+        assert!(TrackSelection::default().params().is_empty());
     }
 
     #[test]

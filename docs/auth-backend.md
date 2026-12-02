@@ -342,6 +342,10 @@ specification, `#!::key=value,key=value`, and sends every pair to an `http` back
 | `t` | `srt_t` | Type (`stream`, `file`, `auth`). |
 | `m` | `srt_m` | Mode (`request` to receive, `publish` to send). |
 
+The fields `tracks` and `alang` of an SRT output's caller are its track selection
+([track-selection.md](track-selection.md#srt)); a backend also gets them, as `srt_tracks` and `srt_alang` (up to the
+first comma of the value).
+
 A stream id without the `#!::` prefix is only sent raw (`streamid`). Examples:
 
 ```sh

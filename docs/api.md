@@ -1613,8 +1613,9 @@ requester may play, on listeners with the `play` role when `http.playlist.enable
 `GET /embed/{stream}` and `GET /{stream}/embed.html` are the embeddable player page of a stream with an HLS output
 (or an archive, for `?from=`), `GET /embed-assets/{file}` its script and styles; on listeners with the `play` role,
 under the access rules of a play request. `?tracks=` and `?alang=` on the HTTP-TS, HLS and DVR segment routes
-deliver only the chosen streams (`400` for a malformed value). The framing origins are `http.embed_origins`. See
-[operations.md](operations.md#embeddable-player-and-track-selection).
+deliver only the chosen streams (`400` for a malformed value); the session of a viewer lists them under `query`.
+The framing origins are `http.embed_origins`. See
+[operations.md](operations.md#embeddable-player-and-track-selection) and [track-selection.md](track-selection.md).
 
 `/link/v1/...` is the gammity link, on listeners with the `link` role: signed requests of `link.peers` and nothing
 else (no session, API token or play token); 404 while `link.peers` is empty. On listeners with the `cluster` role:
