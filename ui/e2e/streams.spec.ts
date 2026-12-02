@@ -2,6 +2,9 @@
 import { expect, test, type Page } from '@playwright/test';
 import { login } from './helpers';
 
+// GAMMITY_E2E_SHOTS=<dir> also writes screenshots of the Overview there.
+const SHOTS = process.env.GAMMITY_E2E_SHOTS;
+
 const board = (page: Page) => page.getByRole('group', { name: 'Filter by status' });
 const count = (page: Page, word: string) => board(page).getByRole('button', { name: new RegExp(`^\\d+ ${word}$`) });
 const WORDS = ['on air', 'degraded', 'waiting', 'off air', 'disabled'];
@@ -16,43 +19,58 @@ async function counts(page: Page): Promise<number[]> {
   return out;
 }
 
-test('overview: the counts add up to the streams, a count opens the list on that state', async ({ page }) => {
+test('overview: key figures, the status line and a channel wall with every stream', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/overview');
   await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
-  await expect(count(page, 'on air')).toBeVisible();
-  const total = Number((await page.getByRole('region', { name: 'Stream status' }).locator('.total strong').innerText()).trim());
+
+  // The first key figure: streams on air out of all streams.
+  const figures = page.getByRole('region', { name: 'Key figures' });
+  const streams = figures.getByRole('button', { name: /^Streams on air: \d+ of \d+/ });
+  await expect(streams).toBeVisible();
+  const label = (await streams.getAttribute('aria-label')) ?? '';
+  const [, onAir, total] = label.match(/(\d+) of (\d+)/)!.map(Number);
   expect(total).toBeGreaterThan(1);
-  const sum = (await counts(page)).reduce((a, b) => a + b, 0);
-  expect(sum).toBe(total);
+  expect(onAir).toBeLessThanOrEqual(total);
+  for (const name of ['Viewers', 'Inbound', 'Outbound']) await expect(figures.getByText(name, { exact: true })).toBeVisible();
 
-  // One lamp per stream, each a link to its stream.
-  await expect(page.locator('a.lamp')).toHaveCount(total);
-  await expect(page.getByRole('heading', { name: 'Needs attention' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Errors, last hour' })).toBeVisible();
+  // Problems first: a Needs attention list, or one calm line when nothing is wrong.
+  await expect(page.getByRole('heading', { name: /^Needs attention/ }).or(page.getByText(/^(All \d+ streams on air|Nothing needs attention)$/))).toBeVisible();
 
-  // The count of a state opens the stream list filtered on it.
-  await count(page, 'on air').click();
+  // The wall: one tile per stream (the test config has fewer than 24), each a link to its stream.
+  const channels = page.getByRole('region', { name: /^Channels/ });
+  const tiles = channels.locator('a.tile');
+  await expect(tiles).toHaveCount(total);
+  await expect(channels.locator('a[href="#/streams/demo"]')).toBeVisible();
+
+  // With broken streams the wall filters on them.
+  const problems = channels.getByRole('button', { name: /^Problems/ });
+  if (await problems.isVisible()) {
+    const n = Number((await problems.innerText()).match(/\d+/)![0]);
+    await problems.click();
+    await expect(tiles).toHaveCount(n);
+    await channels.getByRole('button', { name: 'All', exact: true }).click();
+    await expect(tiles).toHaveCount(total);
+  }
+
+  await expect(page.getByRole('heading', { name: 'Traffic, last hour' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Viewers, last hour' })).toBeVisible();
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/overview.png`, fullPage: true });
+
+  // The streams figure opens the stream list.
+  await streams.click();
   await expect(page).toHaveURL(/#\/streams$/);
-  await expect(count(page, 'on air')).toHaveAttribute('aria-pressed', 'true');
-  await page.getByRole('button', { name: 'Show all' }).click();
-  await expect(count(page, 'on air')).toHaveAttribute('aria-pressed', 'false');
+  await expect(count(page, 'on air')).toBeVisible();
 });
 
-test('overview: the lamps are one keyboard grid', async ({ page }) => {
+test('overview at phone width: no sideways scroll', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   await login(page, 'admin');
   await page.goto('/#/overview');
-  const lamps = page.locator('a.lamp');
-  await expect(lamps.nth(1)).toBeVisible();
-  await lamps.first().focus();
-  await page.keyboard.press('ArrowRight');
-  await expect(lamps.nth(1)).toBeFocused();
-  await page.keyboard.press('ArrowLeft');
-  await expect(lamps.first()).toBeFocused();
-  await page.keyboard.press('End');
-  await expect(lamps.last()).toBeFocused();
-  // Only one lamp is a tab stop.
-  await expect(page.locator('a.lamp[tabindex="0"]')).toHaveCount(1);
+  await expect(page.getByRole('region', { name: /^Channels/ }).locator('a.tile').first()).toBeVisible();
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/overview-phone.png`, fullPage: true });
 });
 
 test('stream list: counts filter, sort, view toggles, columns and the pagination footer', async ({ page }) => {

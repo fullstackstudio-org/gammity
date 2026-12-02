@@ -17,7 +17,14 @@
     row,
     large = false,
     compact = false,
-  }: { row: StreamRow; large?: boolean; compact?: boolean } = $props();
+    bare = false,
+  }: {
+    row: StreamRow;
+    large?: boolean;
+    compact?: boolean;
+    /** Only the picture (or the placeholder): no status badge and no chip, for a wall that shows them below the frame. */
+    bare?: boolean;
+  } = $props();
 
   /** How often a stream with `on_demand` previews gets a new picture while it is in view. */
   const ON_DEMAND_MS = 15_000;
@@ -46,7 +53,9 @@
           ? 'Idle (on demand)'
           : row.status === 'starting'
           ? 'Waiting for signal'
-          : (row.video_codec ?? 'Audio only'),
+          : bare
+            ? row.name
+            : (row.video_codec ?? 'Audio only'),
   );
 
   /**
@@ -159,6 +168,7 @@
   class="frame"
   class:large
   class:compact
+  class:bare
   class:error={row.status === 'error'}
   class:off={row.status === 'off'}
   class:pic={shown !== null}
@@ -166,12 +176,14 @@
   {#if shown}
     <img class="picture" class:dim src={shown.src} alt="Preview of {row.name}" decoding="async" />
   {/if}
-  <div class="badge"><StatusMark status={row.status} size={large ? 12 : 10} /></div>
+  {#if !bare}
+    <div class="badge"><StatusMark status={row.status} size={large ? 12 : 10} /></div>
+  {/if}
   {#if shown}
     {#if dim}
       <div class="center over"><div class="head display">{headline}</div></div>
     {/if}
-    {#if !compact}
+    {#if !compact && !bare}
       <div class="chip num">
         {#if row.video_codec}<span>{row.video_codec}</span>{/if}
         {#if row.status === 'onair'}<span>{bitrate(row.bitrate_bps)}</span>{/if}
@@ -184,7 +196,7 @@
     {/if}
     <div class="center" class:over={!!row.image}>
       <div class="head display">{headline}</div>
-      {#if row.status === 'onair'}
+      {#if row.status === 'onair' && !bare}
         <div class="sub num">{bitrate(row.bitrate_bps)}</div>
       {/if}
       {#if note && !compact}
@@ -307,6 +319,9 @@
     bottom: 10px;
     font-size: 14px;
     line-height: 22px;
+  }
+  .bare .head {
+    font-size: 17px;
   }
   .compact .badge {
     top: 3px;
