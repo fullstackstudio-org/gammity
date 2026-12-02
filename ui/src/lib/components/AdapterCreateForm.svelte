@@ -85,17 +85,18 @@
 
   // The form starts on the tuner it was opened for (Add on the devices list) when that one is
   // free; otherwise (the default adapter 0 is usually taken) on the first free tuner.
+  // What the form picks by itself is its starting point (`settle`): an untouched form has no
+  // unsaved changes, and leaving it asks nothing.
   let autoPicked = false;
   $effect(() => {
-    if (autoPicked || !s.loaded || devices === null || kind !== 'linux') return;
+    if (autoPicked || !s.loaded || (devices === null && !failure)) return;
     autoPicked = true;
-    const named = list.find((d) => namesDevice(cfg, d));
-    if (named && isFree(named)) {
-      pick(named);
-      return;
+    if (kind === 'linux') {
+      const named = list.find((d) => namesDevice(cfg, d));
+      const target = named && isFree(named) ? named : list.find((d) => isFree(d));
+      if (target) pick(target);
     }
-    const first = list.find((d) => isFree(d));
-    if (first) pick(first);
+    s.settle();
   });
 
   const pickedState = $derived(picked ? deviceState(picked, null) : null);

@@ -40,7 +40,7 @@
       {#if s.saving}
         Saving.
       {:else if creating}
-        New {s.kind.noun}{s.dirty ? ` · ${count} ${count === 1 ? 'change' : 'changes'}` : ''}
+        New {s.kind.noun}{s.dirty ? ` · ${s.edits.length} ${s.edits.length === 1 ? 'change' : 'changes'}` : ''}
       {:else if s.dirty}
         <strong class="num">{count}</strong> unsaved {count === 1 ? 'change' : 'changes'}
       {:else}

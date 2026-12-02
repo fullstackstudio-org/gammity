@@ -101,6 +101,36 @@ test('adapter detail: signal, services, events and the devices view', async ({ p
   await expect(page.locator('tr[data-device="0/0"]').getByRole('link', { name: 't1' })).toBeVisible();
 });
 
+test('an untouched new-adapter form has no unsaved changes; an edit does', async ({ page }) => {
+  await login(page, 'admin');
+  const asked: string[] = [];
+  page.on('dialog', (d) => {
+    asked.push(d.message());
+    void d.dismiss();
+  });
+  await page.goto('/#/adapters/+new');
+  const tuners = page.getByRole('radiogroup', { name: 'Tuners found on this machine' });
+  // The form picks a free tuner and an id by itself: that is its starting point, not an edit.
+  await expect(tuners.getByRole('radio', { checked: true })).toHaveCount(1);
+  await expect(page.getByLabel(/^ID/)).toHaveValue('dvbt2-498');
+  const bar = page.getByRole('region', { name: 'Unsaved changes' });
+  await expect(bar).toContainText('New adapter');
+  await expect(bar).not.toContainText('change');
+  await bar.getByRole('link', { name: 'Cancel' }).click();
+  await expect(page).toHaveURL(/#\/adapters$/);
+  expect(asked).toEqual([]);
+
+  // A real edit counts, and leaving then asks first (the dismissed question keeps the page).
+  await page.goto('/#/adapters/+new');
+  await expect(tuners.getByRole('radio', { checked: true })).toHaveCount(1);
+  await page.getByLabel('Frequency (MHz)').fill('506');
+  await expect(bar).toContainText('change');
+  await bar.getByRole('link', { name: 'Cancel' }).click();
+  await expect.poll(() => asked.length).toBe(1);
+  expect(asked[0]).toContain('Discard your unsaved changes');
+  await expect(page).toHaveURL(/#\/adapters\/\+new$/);
+});
+
 test('an adapter and a DVB stream are made through the editors', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/adapters/+new');
