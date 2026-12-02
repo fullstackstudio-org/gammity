@@ -8,6 +8,7 @@
   import { ApiFailure, errorText } from '../api';
   import type { MediaFile, MediaKind, MediaRejected } from '../api-types';
   import { auth } from '../auth.svelte';
+  import { copyText } from '../clipboard';
   import { bytes } from '../format';
   import { acceptOf, detailText, pickFiles, usedStreams, usedText } from '../media';
   import { media } from '../media.svelte';
@@ -121,6 +122,14 @@
       removeBusy = false;
     }
   }
+
+  /** The file name part of an absolute path. */
+  function baseName(path: string): string {
+    return path.slice(path.lastIndexOf('/') + 1);
+  }
+
+  /** The folder the library writes to, taken from the stored files. */
+  const folder = $derived(files.length > 0 ? files[0].path.slice(0, files[0].path.lastIndexOf('/') + 1) : '');
 </script>
 
 {#if canWrite}
@@ -128,6 +137,7 @@
     class="drop"
     class:over
     class:busy={media.busy}
+    class:compact={!manage}
     role="group"
     aria-label="Upload files"
     ondragover={(e) => {
@@ -137,16 +147,15 @@
     ondragleave={() => (over = false)}
     ondrop={dropped}
   >
-    <Icon name="download" size={20} />
-    <div class="what">
-      <strong>{media.busy ? 'Uploading, please wait.' : 'Drop files here'}</strong>
-      <span class="t-meta">
-        {kind === 'picture' ? 'PNG or JPEG' : kind === 'video' ? 'TS or MP4' : 'PNG, JPEG, TS or MP4'}, pictures up to {bytes(media.limits.picture)},
-        videos up to {bytes(media.limits.video)}.
-        {#if !media.ffmpeg && kind !== 'picture'}An MP4 needs ffmpeg on the server; TS files do not.{/if}
-      </span>
-    </div>
-    <button type="button" class="btn" disabled={media.busy} onclick={() => chooser?.click()}>Choose files</button>
+    <span class="drop-icon" aria-hidden="true"><Icon name="download" size={22} /></span>
+    <strong class="drop-title">
+      {#if media.busy}Uploading, please wait.{:else}Drag {kind === 'picture' ? 'pictures' : kind === 'video' ? 'videos' : 'pictures or videos'} here{/if}
+    </strong>
+    <button type="button" class="btn primary" disabled={media.busy} onclick={() => chooser?.click()}>Choose files</button>
+    <span class="t-meta drop-limits">
+      {kind === 'picture' ? 'PNG or JPEG' : kind === 'video' ? 'TS or MP4' : 'PNG, JPEG, TS or MP4'} · pictures up to {bytes(media.limits.picture)} · videos up to {bytes(media.limits.video)}
+      {#if !media.ffmpeg && kind !== 'picture'}<br />An MP4 needs ffmpeg on the server; TS files do not.{/if}
+    </span>
     <input bind:this={chooser} class="hidden" type="file" multiple accept={acceptOf(kind)} aria-label="Files to upload" onchange={chosen} />
   </div>
 {/if}
@@ -179,6 +188,14 @@
     {#if canWrite}Drop a file above to add one.{/if}
   </p>
 {:else}
+  {#if manage && folder}
+    <p class="folder t-meta">
+      Stored in <span class="mono">{folder}</span>
+      <button type="button" class="copy" aria-label="Copy the folder path" title="Copy folder path" onclick={() => void copyText(folder, 'Folder copied.')}>
+        <Icon name="copy" size={13} />
+      </button>
+    </p>
+  {/if}
   <ul class="grid" aria-label="Media files">
     {#each files as f (f.id)}
       {@const chosenNow = selected !== undefined && f.path === selected}
@@ -208,6 +225,14 @@
             <strong class="name" title={f.name}>{f.name}</strong>
           {/if}
           <span class="t-meta">{detailText(f, bytes)}</span>
+          {#if manage}
+            <span class="path">
+              <span class="mono t-small" title={f.path}>{baseName(f.path)}</span>
+              <button type="button" class="copy" aria-label="Copy the path of {f.name}" title="Copy path" onclick={() => void copyText(f.path, 'Path copied.')}>
+                <Icon name="copy" size={13} />
+              </button>
+            </span>
+          {/if}
           <span class="t-meta used" class:in-use={f.used_by.length > 0} title={usedStreams(f).join(', ')}>{usedText(f)}</span>
           {#if f.converted_from}<span class="t-small muted">Converted from {f.converted_from.toUpperCase()}</span>{/if}
         </div>
@@ -249,30 +274,84 @@
 <style>
   .drop {
     display: flex;
+    flex-direction: column;
     align-items: center;
+    text-align: center;
     gap: var(--s-3);
-    padding: var(--s-3) var(--s-4);
-    border: 1px dashed var(--line-strong);
+    padding: var(--s-6, 40px) var(--s-4);
+    border: 1.5px dashed var(--line-strong);
     border-radius: var(--r-panel);
-    background: var(--sunk);
+    background: var(--paper);
     color: var(--ink-2);
+    transition:
+      border-color 120ms ease,
+      background-color 120ms ease;
   }
   .drop.over {
     border-color: var(--navy);
     background: var(--navy-tint);
   }
+  .drop.compact {
+    padding: var(--s-4);
+  }
   .drop.busy {
     opacity: 0.7;
   }
-  .what {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-width: 0;
+  .drop-icon {
+    display: grid;
+    place-items: center;
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    background: var(--navy-tint);
+    color: var(--navy);
+  }
+  .drop-title {
+    font-size: var(--t-body-l, 1.05rem);
     color: var(--ink);
   }
-  .what .t-meta {
+  .drop-limits {
     color: var(--ink-3);
+  }
+  .path {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    margin-top: 2px;
+  }
+  .path .mono {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink-3);
+  }
+  .folder {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    color: var(--ink-3);
+  }
+  .folder .mono {
+    color: var(--ink-2);
+  }
+  .copy {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-control);
+    background: none;
+    color: var(--ink-3);
+    cursor: pointer;
+  }
+  .copy:hover {
+    background: var(--sunk);
+    color: var(--ink);
   }
   .hidden {
     display: none;
@@ -387,10 +466,5 @@
     border-radius: var(--r-pill);
     background: var(--navy);
     color: var(--on-navy);
-  }
-  @media (max-width: 640px) {
-    .drop {
-      flex-wrap: wrap;
-    }
   }
 </style>

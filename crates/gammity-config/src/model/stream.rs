@@ -72,7 +72,8 @@ pub struct Stream {
     /// `source`. See "Two ways to transcode" in docs/transcoding.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcode: Option<super::StreamTranscode>,
-    /// EPG for this stream.
+    /// Programme guide for this stream: the EPG source and channel whose programme data gammity
+    /// inserts into the stream as EIT (present/following and schedule) and lists in XMLTV exports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epg: Option<StreamEpg>,
     /// DVR: record the outgoing transport stream of this stream into an archive. A change
