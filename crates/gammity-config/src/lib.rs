@@ -18,6 +18,8 @@ pub mod ids;
 pub mod inline;
 pub mod load;
 pub mod model;
+#[doc(hidden)]
+pub mod pin;
 pub mod redact;
 pub mod removed;
 pub mod rename;

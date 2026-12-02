@@ -74,36 +74,61 @@
   const named = (path: string) => describe?.(path) ?? { label: describePath(path, live.configRaw) };
 
   const invalid = $derived(plan?.validation?.valid === false);
+  /** More than a few problems fold away behind their count; the list opens on request. */
+  const FOLD_AFTER = 5;
+  let showProblems = $state(false);
+  const problemCount = $derived(plan?.validation?.problems?.length ?? 0);
+  const collapsible = $derived(problemCount > FOLD_AFTER);
+  const expanded = $derived(!collapsible || showProblems);
+  $effect(() => {
+    // A new plan starts folded again.
+    void plan;
+    showProblems = false;
+  });
   const label = $derived(confirmLabel(plan, verb));
   const strong = $derived(plan?.severity === 'global' || plan?.severity === 'process_restart');
 </script>
 
-<Modal {title} bind:open wide>
+<Modal {title} bind:open wide fill>
   {#if loading}
     <p class="note" aria-busy="true">Checking what this change does to the running channels.</p>
   {:else if plan}
-    <ImpactBlock {plan} />
+    <div class="impact-cap"><ImpactBlock {plan} /></div>
     {#if invalid}
-      <ul class="bad" role="alert">
-        {#each plan.validation?.problems ?? [] as p, i (i)}
-          {@const where = named(p.path)}
-          <li>
-            <strong class="where">{where.label}</strong>
-            <span class="msg">{p.message}</span>
-            {#if where.go}
-              <button
-                type="button"
-                class="link"
-                onclick={() => {
-                  open = false;
-                  where.go?.();
-                }}>Go to field</button
-              >
-            {/if}
-            {#if p.path}<span class="raw mono">{p.path}</span>{/if}
-          </li>
-        {/each}
-      </ul>
+      {@const list = plan.validation?.problems ?? []}
+      <section class="problems" role="alert" aria-label="Problems with this change">
+        <p class="phead">
+          <strong>{list.length} {list.length === 1 ? 'problem' : 'problems'}</strong>
+          <span class="why">This cannot be saved until {list.length === 1 ? 'it is' : 'they are'} fixed.</span>
+          {#if collapsible}
+            <button type="button" class="link" aria-expanded={expanded} onclick={() => (showProblems = !showProblems)}>
+              {expanded ? 'Hide the list' : 'Show the list'}
+            </button>
+          {/if}
+        </p>
+        {#if expanded}
+          <ul class="bad">
+            {#each list as p, i (i)}
+              {@const where = named(p.path)}
+              <li>
+                <strong class="where">{where.label}</strong>
+                <span class="msg">{p.message}</span>
+                {#if where.go}
+                  <button
+                    type="button"
+                    class="link"
+                    onclick={() => {
+                      open = false;
+                      where.go?.();
+                    }}>Go to field</button
+                  >
+                {/if}
+                {#if p.path}<span class="raw mono">{p.path}</span>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
     {/if}
   {/if}
   {#if plan?.skipped?.length}
@@ -114,8 +139,11 @@
       </ul>
     </div>
   {/if}
-  {#if note}{@render note()}{/if}
-  {#if diff}{@render diff()}{:else}<DiffView {before} {after} label="Changes" />{/if}
+  {#if note}<div class="note-cap">{@render note()}</div>{/if}
+  <!-- The one place that scrolls: the diff takes the height the dialog has left. -->
+  <div class="fills diffarea" data-review-diff>
+    {#if diff}{@render diff()}{:else}<DiffView {before} {after} label="Changes" flat />{/if}
+  </div>
   {#snippet footer()}
     <button type="button" class="btn" disabled={saving} onclick={() => (open = false)}>Back to editing</button>
     <button type="button" class="btn primary" class:danger={strong} disabled={saving || loading || invalid || blocked} onclick={onconfirm}>
@@ -130,19 +158,56 @@
     color: var(--muted);
     font-size: 14px;
   }
+  .note-cap {
+    max-height: 20dvh;
+    overflow-y: auto;
+  }
+  .impact-cap {
+    max-height: 24dvh;
+    overflow-y: auto;
+  }
+  .problems {
+    border: 1px solid color-mix(in srgb, var(--alarm) 35%, var(--line));
+    border-radius: var(--r-control);
+    padding: var(--s-2) var(--s-3);
+    color: var(--alarm);
+    font-size: 13.5px;
+  }
+  .phead {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 10px;
+    margin: 0;
+  }
+  .why {
+    color: var(--muted);
+  }
+  .phead .link {
+    margin-left: auto;
+  }
   .bad {
     display: flex;
     flex-direction: column;
     gap: 8px;
-    margin: 0;
+    margin: var(--s-2) 0 0;
     padding-left: 18px;
-    color: var(--alarm);
-    font-size: 13.5px;
+    max-height: 26dvh;
+    overflow-y: auto;
+  }
+  .diffarea {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface);
+    overflow: auto;
+    min-height: 140px;
   }
   .bad li {
     display: block;
   }
   .skipped {
+    max-height: 18dvh;
+    overflow-y: auto;
     padding: 8px 12px;
     font-size: 13.5px;
   }

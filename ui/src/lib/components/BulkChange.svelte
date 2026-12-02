@@ -157,7 +157,7 @@
           <span class="num plus">+{p.added}</span>
           <span class="num minus">-{p.removed}</span> lines
         </summary>
-        <DiffView before={p.before} after={p.after} label="Changes of {p.id}" />
+        <DiffView before={p.before} after={p.after} label="Changes of {p.id}" flat />
       </details>
     {/each}
     {#if changed.length < perStream.length}

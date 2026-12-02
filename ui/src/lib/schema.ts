@@ -28,6 +28,18 @@ export interface Node {
   pattern?: string;
   format?: string;
   examples?: unknown[];
+  /**
+   * The setting means something only next to some values of a sibling (`{"type": ["eit"]}`: only
+   * for sources of type `eit`; `{"url": ["*"]}`: only when `url` is set). Generated from the
+   * config types; "Pin defaults" leaves such a setting out where it does not apply.
+   */
+  'x-applies-when'?: Record<string, string[]>;
+  /**
+   * Left out, it follows another layer (a profile, `settings.quality`, `settings.failover`,
+   * `epg.defaults`, the audio of the transcoder), so its default is not what it means: nothing in it
+   * or below it is pinned. Generated from the config types.
+   */
+  'x-inherits'?: boolean;
   $defs?: Record<string, Node>;
 }
 
@@ -375,6 +387,11 @@ function walk(model: SchemaModel, input: Node, value: unknown, at: (string | num
   }
 }
 
+/** An object without keys. */
+export function isPlainEmpty(v: unknown): boolean {
+  return v !== null && typeof v === 'object' && !Array.isArray(v) && Object.keys(v as object).length === 0;
+}
+
 /** Removes what an absent key already says: nulls, empty text, empty lists and objects. */
 export function prune(model: SchemaModel, node: Node, value: unknown): unknown {
   const shape = model.shape(node);
@@ -402,10 +419,16 @@ export function prune(model: SchemaModel, node: Node, value: unknown): unknown {
     case 'object': {
       if (typeof value !== 'object' || Array.isArray(value)) return value;
       const props = shape.node.properties ?? {};
+      const required = shape.node.required ?? [];
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
         const p = props[k] ? prune(model, props[k], v) : v;
-        if (p !== undefined) out[k] = p;
+        if (p === undefined) continue;
+        // A section the form opened without anything in it (`cluster: {}`, which the form makes
+        // so it has an object to bind into) says the same as an absent one, unless the parent
+        // requires it. Without this, merely viewing a section would look like an edit.
+        if (isPlainEmpty(p) && !required.includes(k)) continue;
+        out[k] = p;
       }
       // An empty optional object means the same as an absent one; a required one stays.
       return Object.keys(out).length === 0 && shape.node.required === undefined ? undefined : out;

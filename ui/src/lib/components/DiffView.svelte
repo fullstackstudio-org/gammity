@@ -3,14 +3,14 @@
   // Added and removed lines carry a sign as well as a colour.
   import { changeCount, diffLines, hunks } from '../diff';
 
-  let { before, after, label = 'Changes' }: { before: string; after: string; label?: string } = $props();
+  let { before, after, label = 'Changes', flat = false }: { before: string; after: string; label?: string; flat?: boolean } = $props();
 
   const lines = $derived(diffLines(before, after));
   const shown = $derived(hunks(lines));
   const counts = $derived(changeCount(lines));
 </script>
 
-<div class="diff" role="group" aria-label={label}>
+<div class="diff" class:flat role="group" aria-label={label}>
   {#if counts.added === 0 && counts.removed === 0}
     <p class="same">No changes.</p>
   {:else}
@@ -42,6 +42,26 @@
   .sum .minus {
     color: var(--alarm);
     font-weight: 600;
+  }
+  /* Inside a scroll area of its own (the review dialog): no frame and no scrolling of its own. */
+  .diff.flat {
+    border: 0;
+    border-radius: 0;
+    overflow: visible;
+  }
+  .flat .sum,
+  .flat .same {
+    position: sticky;
+    top: 0;
+    left: 0;
+    z-index: 1;
+    background: var(--surface);
+  }
+  .flat pre {
+    max-height: none;
+    overflow: visible;
+    width: max-content;
+    min-width: 100%;
   }
   pre {
     margin: 0;

@@ -1657,10 +1657,12 @@ pub struct ModulatorOutput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1000, max = 7100))]
     #[schemars(extend("default" = 6900))]
+    #[schemars(extend("x-applies-when" = {"standard": ["dvb_c"]}))]
     pub symbol_rate_kbd: Option<u32>,
     /// DVB-T channel bandwidth in MHz (6, 7 or 8). Default 8.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = 8))]
+    #[schemars(extend("x-applies-when" = {"standard": ["dvb_t"]}))]
     pub bandwidth_mhz: Option<u8>,
     /// Output gain of the variable gain amplifier, 0 to 255 in steps of 0.125 dB (cards that
     /// have one). High values clip the output amplifier.

@@ -1403,9 +1403,11 @@ pub struct GammityInput {
     /// Inline form: the link id of the other server. Default: `inline`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = "inline"))]
+    #[schemars(extend("x-applies-when" = {"url": ["*"]}))]
     pub publisher: Option<String>,
     /// Inline form: allow an `http://` URL.
     #[serde(default, skip_serializing_if = "d::is_false")]
+    #[schemars(extend("x-applies-when" = {"url": ["*"]}))]
     pub allow_plaintext: bool,
     /// Inline form: a PEM file with the CA certificates to trust for this upstream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
