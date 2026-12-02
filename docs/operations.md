@@ -59,6 +59,7 @@ the old URLs lose it. The plan shows it as one `rename` item (`local`, or `wide`
 | Change | Action | Severity |
 |---|---|---|
 | `settings.udp_flush_ms`, `settings.udp_read_ms`, `settings.http_flush_ms`, `settings.config_writable`, `settings.ffmpeg_path`, `settings.preview_concurrency`, `settings.failover` | `live` | `meta` |
+| `settings.service` | `live`: the streams without a `processing.service.provider` of their own get the new provider in their SDT (a new SDT version), nothing restarts | `meta` |
 | `settings.net` | `live`: applies to UDP sockets opened afterwards (an output or input that starts or restarts); running ones keep their mode | `meta` |
 | `users`, `api_tokens`, `logging`, `epg`, `monitoring`, `auth.session_ttl_s`, `auth.login_rate_limit`, `auth.remember_days`, `auth.require_2fa` | `live` | `meta` |
 | `auth.play`, `auth.publish`, `auth.backends` | `live`: new viewers and senders of every stream are checked against the new rules at once, running sessions at their next re-check | `global` |

@@ -92,6 +92,7 @@ gammity ships no keys, card data or server addresses, and you are responsible fo
 - [docs/auth-backend.md](docs/auth-backend.md): access control: the IP allow list (addresses, networks, ranges), static tokens and users, and an HTTP backend that answers with a status.
 - [docs/modulators.md](docs/modulators.md): DVB modulator outputs (experimental).
 - [docs/epg.md](docs/epg.md): the program guide.
+- [docs/pid-selectors.md](docs/pid-selectors.md): PID selectors (`audio:aac:nld`, `video#0`) for `drop_pids`, `keep_pids` and `pid_map`, and the global SDT provider.
 - [docs/track-selection.md](docs/track-selection.md): per-viewer track selection (`tracks`, `alang`) on HTTP-TS, HLS, DVR, the player page and SRT.
 - [docs/subtitles.md](docs/subtitles.md): teletext, CEA-608 and (with OCR) DVB subtitles as WebVTT, TTML and SRT in HLS and DASH outputs; teletext or DVB subtitle PIDs inserted into TS outputs.
 - [docs/scte35.md](docs/scte35.md): SCTE-35 ad cues: pass-through, HLS and DASH markers, manual insertion.

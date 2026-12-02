@@ -4230,6 +4230,34 @@ export interface PidRow {
   stream_type?: number | null;
 }
 
+/** `GET /streams/{id}/pids/select`: the elementary streams of the program an input delivers,
+ * in the vocabulary of PID selectors, and which of them a selector picks. Selectors in
+ * `processing.drop_pids`, `keep_pids` and `pid_map[].from` resolve against exactly this
+ * program. */
+export interface PidSelectResponse {
+  /** The input whose program is shown (the one on air unless `?input=` names one); absent
+   * while no input runs. */
+  input?: string | null;
+  /** The PIDs the selector matches, in PMT order: what `drop_pids` drops and `keep_pids`
+   * keeps. Empty without `?select=`. */
+  matched: number[];
+  /** PCR PID of the program (what `pcr` selects). */
+  pcr_pid?: number | null;
+  /** PMT PID of the program (what `pmt` selects). */
+  pmt_pid?: number | null;
+  /** Program number; absent until a PMT was received. */
+  program?: number | null;
+  /** The PID a `pid_map` entry with this selector as `from` maps: the first match. Absent
+   * when nothing matches (the entry is then inactive). */
+  resolved?: number | null;
+  /** `?select=` in its canonical spelling (`audio:aac:nl` becomes `audio:aac:nld`). */
+  select?: string | null;
+  /** Stream id. */
+  stream: string;
+  /** The elementary streams in PMT order. */
+  streams: SelectablePid[];
+}
+
 /** `GET /streams/{id}/pids[?input=<id>]`. */
 export interface PidsResponse {
   /** Numbers and per-PID table (without the PAT/PMT model). */
@@ -5034,6 +5062,31 @@ export interface SelectInputRequest {
   auto?: boolean | null;
   /** Input id to put on air; `null` returns to automatic selection. */
   input?: string | null;
+}
+
+/** One elementary stream of [`PidSelectResponse`]. */
+export interface SelectablePid {
+  /** Bitrate over the last second, bits per second. */
+  bitrate_bps: number;
+  /** Selector codec name (`h264`, `aac`, `mp2`, ...); absent for a codec selectors cannot
+   * name. */
+  codec?: string | null;
+  /** Selector kind: `video`, `audio`, `subtitle`, `teletext`, `data` or `scte35`. */
+  kind: string;
+  /** ISO 639 language from the PMT, as the PMT carries it (lowercase). */
+  language?: string | null;
+  /** Whether `?select=` matches this stream. */
+  matched: boolean;
+  /** The input PID. */
+  pid: number;
+  /** Position among the streams of the same kind, counted from 0 (`audio#1` is the second
+   * audio stream). */
+  position: number;
+  /** The shortest compound selector that picks exactly this stream (kind, then codec, then
+   * language, then position as needed), for example `audio:eac3` or `audio:mp2:nld#1`. */
+  selector: string;
+  /** The PMT `stream_type`. */
+  stream_type: number;
 }
 
 /** Whether the dashboard offers the separate-streams model of transcoding

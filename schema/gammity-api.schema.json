@@ -13278,6 +13278,92 @@
       ],
       "type": "object"
     },
+    "PidSelectResponse": {
+      "description": "`GET /streams/{id}/pids/select`: the elementary streams of the program an input delivers,\nin the vocabulary of PID selectors, and which of them a selector picks. Selectors in\n`processing.drop_pids`, `keep_pids` and `pid_map[].from` resolve against exactly this\nprogram.",
+      "properties": {
+        "input": {
+          "description": "The input whose program is shown (the one on air unless `?input=` names one); absent\nwhile no input runs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "matched": {
+          "description": "The PIDs the selector matches, in PMT order: what `drop_pids` drops and `keep_pids`\nkeeps. Empty without `?select=`.",
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "pcr_pid": {
+          "description": "PCR PID of the program (what `pcr` selects).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pmt_pid": {
+          "description": "PMT PID of the program (what `pmt` selects).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "program": {
+          "description": "Program number; absent until a PMT was received.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "resolved": {
+          "description": "The PID a `pid_map` entry with this selector as `from` maps: the first match. Absent\nwhen nothing matches (the entry is then inactive).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "select": {
+          "description": "`?select=` in its canonical spelling (`audio:aac:nl` becomes `audio:aac:nld`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stream": {
+          "description": "Stream id.",
+          "type": "string"
+        },
+        "streams": {
+          "description": "The elementary streams in PMT order.",
+          "items": {
+            "$ref": "#/$defs/SelectablePid"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "stream",
+        "streams",
+        "matched"
+      ],
+      "type": "object"
+    },
     "PidsResponse": {
       "description": "`GET /streams/{id}/pids[?input=<id>]`.",
       "properties": {
@@ -15997,6 +16083,73 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "SelectablePid": {
+      "description": "One elementary stream of [`PidSelectResponse`].",
+      "properties": {
+        "bitrate_bps": {
+          "description": "Bitrate over the last second, bits per second.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "codec": {
+          "description": "Selector codec name (`h264`, `aac`, `mp2`, ...); absent for a codec selectors cannot\nname.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "Selector kind: `video`, `audio`, `subtitle`, `teletext`, `data` or `scte35`.",
+          "type": "string"
+        },
+        "language": {
+          "description": "ISO 639 language from the PMT, as the PMT carries it (lowercase).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "matched": {
+          "description": "Whether `?select=` matches this stream.",
+          "type": "boolean"
+        },
+        "pid": {
+          "description": "The input PID.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "position": {
+          "description": "Position among the streams of the same kind, counted from 0 (`audio#1` is the second\naudio stream).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "selector": {
+          "description": "The shortest compound selector that picks exactly this stream (kind, then codec, then\nlanguage, then position as needed), for example `audio:eac3` or `audio:mp2:nld#1`.",
+          "type": "string"
+        },
+        "stream_type": {
+          "description": "The PMT `stream_type`.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pid",
+        "kind",
+        "stream_type",
+        "position",
+        "bitrate_bps",
+        "selector",
+        "matched"
+      ],
       "type": "object"
     },
     "SeparateStreamsInfo": {
@@ -21175,6 +21328,9 @@
     "optimize_report": {
       "$ref": "#/$defs/OptimizeReport"
     },
+    "pid_select": {
+      "$ref": "#/$defs/PidSelectResponse"
+    },
     "pids": {
       "$ref": "#/$defs/PidsResponse"
     },
@@ -21319,6 +21475,7 @@
     "stream_status",
     "psi",
     "pids",
+    "pid_select",
     "stream_media",
     "stream_quality",
     "session",

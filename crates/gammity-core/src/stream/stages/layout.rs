@@ -19,7 +19,13 @@
 //!   because of a missing or wrong language descriptor. `languages.subtitle` does the same for
 //!   DVB subtitles, except that nothing passes when nothing matches.
 //! - `pid_map`: a selector that matches several streams renumbers the first one (PMT order);
-//!   an input PID that is already mapped by an earlier entry is not mapped again.
+//!   an input PID that is already mapped by an earlier entry is not mapped again. A selector
+//!   that matches nothing leaves the entry inactive (a warning, no error) until a PMT brings
+//!   a matching stream.
+//! - Compound selectors ([`PidRef::Select`]) match the streams that have the kind and, when
+//!   given, the codec and the language; a position picks the n-th of those. Languages compare
+//!   case-insensitively and treat the ISO 639-2 bibliographic and terminology codes as equal
+//!   (`ger` is `deu`), also in `languages`.
 //! - [`PidLayout::Normalize`]: PMT `0x100`, video `0x101+n`, audio `0x110+n`, DVB subtitles
 //!   `0x120+n`, teletext `0x130+n`, everything else `0x140+n`, where `n` counts the passing
 //!   streams of that role in output order. A PCR PID that is not an elementary stream gets
@@ -70,6 +76,53 @@ pub enum PidRef {
     /// Every other private data stream: not video, audio, a DVB subtitle, teletext or
     /// SCTE-35.
     Data,
+    /// A compound selector: kind plus optional codec, language and position.
+    Select(StreamSelect),
+}
+
+/// The kind a compound selector starts with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectKind {
+    /// Video streams.
+    Video,
+    /// Audio streams.
+    Audio,
+    /// DVB subtitle streams.
+    Subtitle,
+    /// Teletext streams.
+    Teletext,
+    /// Private data streams other than SCTE-35.
+    Data,
+    /// SCTE-35 cue streams.
+    Scte35,
+}
+
+/// A compound selector: every stream of `kind` that also has `codec` and `lang` (when given);
+/// with `index` only the `index`-th of those (counted from 0, PMT order).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamSelect {
+    /// The kind of stream.
+    pub kind: SelectKind,
+    /// The codec, if the selector names one.
+    pub codec: Option<Codec>,
+    /// The language, if the selector names one (ISO 639-2; bibliographic and terminology
+    /// codes are equal: `dut` matches `nld`).
+    pub lang: Option<Lang>,
+    /// The position among the matching streams, counted from 0.
+    pub index: Option<u32>,
+}
+
+impl StreamSelect {
+    /// Every stream of `kind`.
+    #[must_use]
+    pub const fn kind(kind: SelectKind) -> Self {
+        Self {
+            kind,
+            codec: None,
+            lang: None,
+            index: None,
+        }
+    }
 }
 
 impl From<u16> for PidRef {
@@ -139,8 +192,45 @@ fn normalized_base(kind: StreamKind) -> u16 {
     }
 }
 
-fn lang_eq(a: Lang, b: [u8; 3]) -> bool {
-    a.eq_ignore_ascii_case(&b)
+/// ISO 639-2 bibliographic codes with their terminology code: both name the same language.
+const BIBLIOGRAPHIC: &[(&[u8; 3], &[u8; 3])] = &[
+    (b"alb", b"sqi"),
+    (b"arm", b"hye"),
+    (b"baq", b"eus"),
+    (b"bur", b"mya"),
+    (b"chi", b"zho"),
+    (b"cze", b"ces"),
+    (b"dut", b"nld"),
+    (b"fre", b"fra"),
+    (b"geo", b"kat"),
+    (b"ger", b"deu"),
+    (b"gre", b"ell"),
+    (b"ice", b"isl"),
+    (b"mac", b"mkd"),
+    (b"mao", b"mri"),
+    (b"may", b"msa"),
+    (b"per", b"fas"),
+    (b"rum", b"ron"),
+    (b"slo", b"slk"),
+    (b"tib", b"bod"),
+    (b"wel", b"cym"),
+];
+
+/// A language code in lowercase, with a bibliographic ISO 639-2 code replaced by its
+/// terminology code (`ger` becomes `deu`).
+#[must_use]
+pub fn canonical_lang(code: [u8; 3]) -> [u8; 3] {
+    let lower = code.map(|b| b.to_ascii_lowercase());
+    BIBLIOGRAPHIC
+        .iter()
+        .find(|(b, _)| **b == lower)
+        .map_or(lower, |(_, t)| **t)
+}
+
+/// Whether two language codes name the same language (case-insensitive; `dut` equals `nld`).
+#[must_use]
+pub fn lang_eq(a: Lang, b: [u8; 3]) -> bool {
+    canonical_lang(a) == canonical_lang(b)
 }
 
 fn stream_lang(s: &PmtStream) -> Option<[u8; 3]> {
@@ -183,6 +273,18 @@ impl<'a> Facts<'a> {
             PidRef::VideoIndex(n) => self.nth_of(n, |k| k == StreamKind::Video, out),
             PidRef::TeletextIndex(n) => self.nth_of(n, |k| k == StreamKind::Teletext, out),
             PidRef::SubtitleIndex(n) => self.nth_of(n, |k| k == StreamKind::Subtitle, out),
+            PidRef::Select(sel) => {
+                let mut matching = pmt
+                    .streams
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| self.select_matches(sel, *i))
+                    .map(|(_, s)| s.pid);
+                match sel.index {
+                    Some(n) => out.extend(matching.nth(usize::try_from(n).unwrap_or(usize::MAX))),
+                    None => out.extend(matching),
+                }
+            }
             _ => {
                 for (i, s) in pmt.streams.iter().enumerate() {
                     if self.stream_matches(r, i) {
@@ -206,6 +308,28 @@ impl<'a> Facts<'a> {
         if let Some((s, _)) = nth {
             out.push(s.pid);
         }
+    }
+
+    /// Whether stream `i` has the kind, codec and language of `sel` (the position is applied
+    /// by the caller).
+    fn select_matches(&self, sel: StreamSelect, i: usize) -> bool {
+        let kind_ok = match sel.kind {
+            SelectKind::Video => self.stream_matches(PidRef::Video, i),
+            SelectKind::Audio => self.stream_matches(PidRef::Audio, i),
+            SelectKind::Subtitle => self.stream_matches(PidRef::Subtitle, i),
+            SelectKind::Teletext => self.stream_matches(PidRef::Teletext, i),
+            SelectKind::Data => self.stream_matches(PidRef::Data, i),
+            SelectKind::Scte35 => self.stream_matches(PidRef::Scte35, i),
+        };
+        kind_ok
+            && sel.codec.is_none_or(|c| self.codecs.get(i) == Some(&c))
+            && sel.lang.is_none_or(|l| {
+                self.langs
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|x| lang_eq(l, x))
+            })
     }
 
     fn stream_matches(&self, r: PidRef, i: usize) -> bool {
@@ -236,7 +360,8 @@ impl<'a> Facts<'a> {
             | PidRef::AudioIndex(_)
             | PidRef::VideoIndex(_)
             | PidRef::TeletextIndex(_)
-            | PidRef::SubtitleIndex(_) => false,
+            | PidRef::SubtitleIndex(_)
+            | PidRef::Select(_) => false,
         }
     }
 
@@ -251,6 +376,15 @@ impl<'a> Facts<'a> {
         }
         set
     }
+}
+
+/// Input PIDs matched by `r` against `input`, in PMT order (for a position selector at most
+/// one). `pid_map` maps the first of them.
+#[must_use]
+pub fn select_pids(r: PidRef, input: &InputProgram) -> Vec<u16> {
+    let mut out = Vec::new();
+    Facts::new(input).matches(r, &mut out);
+    out
 }
 
 /// Input PIDs matched by `refs` against `input` (for passthrough mode, which only drops).
@@ -351,6 +485,14 @@ pub fn resolve(spec: &ProcessingSpec, input: &InputProgram) -> Layout {
         facts.matches(m.from, &mut buf);
         if let Some(&from) = buf.iter().find(|p| !explicit.iter().any(|(f, _)| f == *p)) {
             explicit.push((from, m.to));
+        } else if !matches!(m.from, PidRef::Pid(_)) {
+            // Not an error: the entry comes back when a PMT with such a stream arrives.
+            tracing::warn!(
+                program = pmt.program_number,
+                selector = ?m.from,
+                to = m.to,
+                "pid_map: the selector matches no (unmapped) stream of the program; the entry is inactive"
+            );
         }
     }
 
@@ -639,6 +781,161 @@ mod tests {
         };
         let l = resolve(&spec, &sample());
         assert_eq!(out(&l), vec![(0x200, 0x200), (0x201, 0x300)]);
+    }
+
+    fn sel(
+        kind: SelectKind,
+        codec: Option<Codec>,
+        lang: Option<&[u8; 3]>,
+        index: Option<u32>,
+    ) -> PidRef {
+        PidRef::Select(StreamSelect {
+            kind,
+            codec,
+            lang: lang.copied(),
+            index,
+        })
+    }
+
+    /// Video, MPEG-1 audio eng and nld, AAC deu (as `ger`), AAC nld (as `dut`), MPEG-2 audio nld.
+    fn multi_audio() -> InputProgram {
+        program(
+            0x1000,
+            vec![
+                es(0x1B, 0x200, None),
+                es(0x03, 0x201, Some(b"eng")),
+                es(0x03, 0x202, Some(b"nld")),
+                es(0x0F, 0x203, Some(b"ger")),
+                es(0x0F, 0x204, Some(b"dut")),
+                es(0x04, 0x205, Some(b"nld")),
+            ],
+        )
+    }
+
+    #[test]
+    fn compound_selectors_match_every_given_part() {
+        let input = multi_audio();
+        for (r, want) in [
+            (
+                sel(SelectKind::Audio, Some(Codec::AacAdts), None, None),
+                vec![0x203, 0x204],
+            ),
+            // `dut` in the PMT equals `nld` in the selector, and the other way round.
+            (
+                sel(SelectKind::Audio, Some(Codec::AacAdts), Some(b"nld"), None),
+                vec![0x204],
+            ),
+            (
+                sel(SelectKind::Audio, None, Some(b"deu"), None),
+                vec![0x203],
+            ),
+            (
+                sel(SelectKind::Audio, None, Some(b"dut"), None),
+                vec![0x202, 0x204, 0x205],
+            ),
+            (PidRef::AudioLang(*b"ger"), vec![0x203]),
+            // The position counts the streams that match the rest.
+            (
+                sel(SelectKind::Audio, None, Some(b"nld"), Some(1)),
+                vec![0x204],
+            ),
+            (sel(SelectKind::Audio, None, Some(b"nld"), Some(3)), vec![]),
+            (sel(SelectKind::Video, None, None, Some(0)), vec![0x200]),
+            (
+                sel(SelectKind::Video, Some(Codec::Hevc), None, None),
+                vec![],
+            ),
+            (
+                sel(SelectKind::Audio, None, None, None),
+                vec![0x201, 0x202, 0x203, 0x204, 0x205],
+            ),
+            (sel(SelectKind::Teletext, None, None, None), vec![]),
+        ] {
+            assert_eq!(select_pids(r, &input), want, "{r:?}");
+        }
+        assert_eq!(canonical_lang(*b"GER"), *b"deu");
+        assert!(lang_eq(*b"FRE", *b"fra"));
+        assert!(!lang_eq(*b"nld", *b"eng"));
+    }
+
+    #[test]
+    fn pid_map_selector_maps_the_first_match_and_filters_match_all() {
+        let input = multi_audio();
+        let spec = ProcessingSpec {
+            pid_map: vec![
+                PidMapping {
+                    from: sel(SelectKind::Audio, Some(Codec::AacAdts), None, None),
+                    to: 0x300,
+                },
+                // Matches nothing: the entry is inactive, nothing else changes.
+                PidMapping {
+                    from: sel(SelectKind::Audio, None, Some(b"fra"), None),
+                    to: 0x301,
+                },
+                PidMapping {
+                    from: sel(SelectKind::Audio, None, Some(b"nld"), Some(0)),
+                    to: 0x302,
+                },
+            ],
+            ..ProcessingSpec::default()
+        };
+        let l = resolve(&spec, &input);
+        assert_eq!(l.explicit, vec![(0x203, 0x300), (0x202, 0x302)]);
+        assert_eq!(
+            out(&l),
+            vec![
+                (0x200, 0x200),
+                (0x201, 0x201),
+                (0x202, 0x302),
+                (0x203, 0x300),
+                (0x204, 0x204),
+                (0x205, 0x205),
+            ]
+        );
+        // A filter drops every stream that matches all parts: MPEG-1 audio in Dutch only.
+        let spec = ProcessingSpec {
+            drop_pids: vec![sel(
+                SelectKind::Audio,
+                Some(Codec::Mpeg1Audio),
+                Some(b"nld"),
+                None,
+            )],
+            ..ProcessingSpec::default()
+        };
+        let passing: Vec<u16> = resolve(&spec, &input)
+            .streams
+            .iter()
+            .map(|s| s.input_pid)
+            .collect();
+        assert_eq!(passing, vec![0x200, 0x201, 0x203, 0x204, 0x205]);
+    }
+
+    #[test]
+    fn pid_map_selector_follows_a_new_pmt() {
+        let spec = ProcessingSpec {
+            pid_map: vec![PidMapping {
+                from: sel(SelectKind::Audio, Some(Codec::AacAdts), Some(b"nld"), None),
+                to: 0x300,
+            }],
+            ..ProcessingSpec::default()
+        };
+        assert_eq!(
+            resolve(&spec, &multi_audio()).explicit,
+            vec![(0x204, 0x300)]
+        );
+        // The provider moves the Dutch AAC track to another PID: the mapping follows.
+        let moved = program(
+            0x1000,
+            vec![
+                es(0x1B, 0x200, None),
+                es(0x0F, 0x210, Some(b"eng")),
+                es(0x0F, 0x211, Some(b"nld")),
+            ],
+        );
+        assert_eq!(resolve(&spec, &moved).explicit, vec![(0x211, 0x300)]);
+        // And it goes inactive while no such track exists.
+        let none = program(0x1000, vec![es(0x1B, 0x200, None)]);
+        assert!(resolve(&spec, &none).explicit.is_empty());
     }
 
     #[test]

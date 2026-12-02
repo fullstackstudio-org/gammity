@@ -237,6 +237,7 @@ pub fn router_with_api(
                 .route("/streams/{id}/quality", get(stream_quality))
                 .route("/streams/{id}/psi", get(stream_psi))
                 .route("/streams/{id}/pids", get(stream_pids))
+                .route("/streams/{id}/pids/select", get(routes::pid_select::get))
                 .route("/streams/{id}/media", get(stream_media))
                 .route("/streams/{id}/preview.jpg", get(routes::preview::get))
                 .route(
@@ -1113,7 +1114,7 @@ struct AnalyzerQuery {
 /// The analyzer of `GET /streams/{id}/psi` and `/pids`, or the error response. On a stream
 /// that is transcoded inline the inputs are those of its source part and the outgoing stream
 /// is the primary rendition (or `part`).
-fn lookup_analyzer(
+pub(crate) fn lookup_analyzer(
     api: &ApiState,
     id: &str,
     input: Option<&str>,

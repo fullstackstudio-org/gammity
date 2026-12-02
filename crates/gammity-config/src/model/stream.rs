@@ -613,12 +613,23 @@ pub struct ServiceInfo {
     /// Service name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// Service provider name.
+    /// Service provider name. Default: `settings.service.provider`; without that the
+    /// provider of the input passes through.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-inherits" = true))]
     pub provider: Option<String>,
     /// DVB service type (1 = digital television).
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub service_type: Option<u8>,
+}
+
+impl ServiceInfo {
+    /// The provider name the SDT carries: this one, else the global default (`None`: the
+    /// input's provider passes through).
+    #[must_use]
+    pub fn provider_or<'a>(&'a self, defaults: &'a super::ServiceDefaults) -> Option<&'a str> {
+        self.provider.as_deref().or(defaults.provider.as_deref())
+    }
 }
 
 /// PID layout of the output.

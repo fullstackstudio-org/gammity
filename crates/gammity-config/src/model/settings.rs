@@ -172,6 +172,24 @@ pub struct Settings {
     /// `docs/known-clients.md`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub known_clients: Vec<KnownClient>,
+    /// Defaults for the SDT service description of every stream (a stream's own
+    /// `processing.service` wins). Applies live: the SDT of the running streams gets a new
+    /// version, nothing restarts.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<ServiceDefaults>)]
+    pub service: ServiceDefaults,
+}
+
+/// `settings.service`: the service description every stream inherits.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct ServiceDefaults {
+    /// Service provider name written to the SDT of every stream that does not set
+    /// `processing.service.provider`. Default: none (the provider of the input passes
+    /// through). Also the default provider of multiplex services, after the multiplex's own
+    /// `provider`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
 }
 
 /// `settings.update`: updates started from the API (AD-73).
@@ -377,6 +395,7 @@ impl Default for Settings {
             net: NetSettings::default(),
             clearkey_licence: None,
             known_clients: Vec::new(),
+            service: ServiceDefaults::default(),
         }
     }
 }
