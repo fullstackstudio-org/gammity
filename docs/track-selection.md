@@ -20,8 +20,12 @@ the PMT:
 | --- | --- | --- |
 | `v` | the n-th video stream | `v1` |
 | `a` | the n-th audio stream | `a2` |
-| `l` | the n-th DVB subtitle stream (teletext not counted) | `l1` |
-| `t` | the n-th text stream: DVB subtitles and teletext counted together | `t1` |
+| `l` | the n-th DVB subtitle stream | `l1` |
+| `t` | the n-th teletext stream | `t1` |
+
+Each kind is counted on its own, as Flussonic does: in a PMT with a teletext stream and two DVB subtitle streams,
+`t1` is the teletext stream and `l1`, `l2` are the subtitle streams, whatever their order. These are also the track
+ids of [`media_info.json`](stream-info-json.md#tracks-and-ids), so an id read there can be used as a selector.
 
 - Separators are optional: `v1a2`, `v1,a2`, `v1-a2` and `v1_a2` are the same. Letters may be upper case.
 - `alang=nld,eng` selects audio streams by language (ISO 639-2, three letters) and adds them to what `tracks`

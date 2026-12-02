@@ -1602,6 +1602,8 @@ GET /playlist.m3u
 GET /embed/{stream}
 GET /{stream}/embed.html
 GET /embed-assets/{file}
+GET /{stream}/media_info.json
+GET /{stream}/recording_status.json
 ```
 
 `GET /metrics` is the Prometheus text format; same login rules as the API (any dashboard role or API token). On a
@@ -1616,6 +1618,10 @@ under the access rules of a play request. `?tracks=` and `?alang=` on the HTTP-T
 deliver only the chosen streams (`400` for a malformed value); the session of a viewer lists them under `query`.
 The framing origins are `http.embed_origins`. See
 [operations.md](operations.md#embeddable-player-and-track-selection) and [track-selection.md](track-selection.md).
+
+`GET /{stream}/media_info.json` and `GET /{stream}/recording_status.json` answer in Flussonic's shape for middleware
+made for Flussonic (with `settings.dvr.flussonic_urls`, on listeners with the `play` role); see
+[stream-info-json.md](stream-info-json.md).
 
 `/link/v1/...` is the gammity link, on listeners with the `link` role: signed requests of `link.peers` and nothing
 else (no session, API token or play token); 404 while `link.peers` is empty. On listeners with the `cluster` role:

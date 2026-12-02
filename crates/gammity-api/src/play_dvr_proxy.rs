@@ -77,7 +77,7 @@ pub(crate) fn render(file: DvrFile) -> Option<String> {
         DvrFile::TsAbs { from_s } => format!("timeshift_abs-{from_s}.ts"),
         DvrFile::TsRel { delay_s } => format!("timeshift_rel-{delay_s}.ts"),
         DvrFile::Export { from_s, duration_s } => format!("archive-{from_s}-{duration_s}.ts"),
-        DvrFile::Status => "recording_status.json".to_owned(),
+        DvrFile::Status | DvrFile::StatusFlussonic => "recording_status.json".to_owned(),
         DvrFile::Thumb(ThumbFile::Jpg { at_s }) => format!("{at_s}-preview.jpg"),
         DvrFile::Thumb(ThumbFile::Mp4 { at_s: Some(at_s) }) => format!("{at_s}-preview.mp4"),
         DvrFile::Thumb(ThumbFile::Mp4 { at_s: None }) => "preview.mp4".to_owned(),
@@ -151,6 +151,7 @@ pub(crate) fn window(file: DvrFile, now_ms: i64) -> Option<(i64, i64)> {
         }
         DvrFile::Thumb(ThumbFile::Mp4 { at_s: None }) => point(now_ms),
         DvrFile::Status
+        | DvrFile::StatusFlussonic
         | DvrFile::Key { .. }
         | DvrFile::Programme { .. }
         | DvrFile::Dash(_)
@@ -284,9 +285,10 @@ fn local_type(file: DvrFile) -> (&'static str, &'static str) {
         DvrFile::Thumb(ThumbFile::Jpg { .. }) => ("image/jpeg", "private, max-age=3600"),
         DvrFile::Thumb(ThumbFile::Mp4 { .. }) => ("video/mp4", "private, max-age=3600"),
         DvrFile::Thumb(ThumbFile::Vtt { .. }) => ("text/vtt; charset=utf-8", "no-cache"),
-        DvrFile::Status | DvrFile::Key { .. } | DvrFile::Programme { .. } => {
-            ("application/octet-stream", "no-store")
-        }
+        DvrFile::Status
+        | DvrFile::StatusFlussonic
+        | DvrFile::Key { .. }
+        | DvrFile::Programme { .. } => ("application/octet-stream", "no-store"),
     }
 }
 

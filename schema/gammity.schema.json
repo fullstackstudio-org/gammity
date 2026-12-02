@@ -3001,7 +3001,7 @@
         },
         "flussonic_urls": {
           "default": true,
-          "description": "Also answer the catch-up URLs in the Flussonic layout, `/{stream}/<file>` next to\n`/dvr/{stream}/<file>`. Only the exact DVR file names match there, so no other path is\nshadowed. Takes effect at once (no restart).",
+          "description": "Also answer the catch-up URLs in the Flussonic layout, `/{stream}/<file>` next to\n`/dvr/{stream}/<file>`. Only the exact DVR file names match there, so no other path is\nshadowed. This also switches the Flussonic-shaped `/{stream}/media_info.json` and\n`/{stream}/recording_status.json` of every stream. Takes effect at once (no restart).",
           "type": "boolean"
         },
         "io_threads": {

@@ -47,6 +47,8 @@ pub struct AvcSps {
     pub sar: (u16, u16),
     /// `frame_mbs_only_flag` is 0: field or MBAFF coding (interlaced video).
     pub interlaced: bool,
+    /// `max_num_ref_frames`.
+    pub num_ref_frames: u32,
 }
 
 const HIGH_PROFILES: [u8; 12] = [100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134];
@@ -144,7 +146,7 @@ pub fn parse_sps(nal: &[u8]) -> Option<AvcSps> {
         }
         _ => {}
     }
-    r.ue()?; // max_num_ref_frames
+    let num_ref_frames = r.ue()?; // max_num_ref_frames
     r.bit()?; // gaps_in_frame_num_value_allowed_flag
     let width_mbs = r.ue()?.checked_add(1)?;
     let height_map_units = r.ue()?.checked_add(1)?;
@@ -210,6 +212,7 @@ pub fn parse_sps(nal: &[u8]) -> Option<AvcSps> {
         height,
         sar,
         interlaced: !frame_mbs_only,
+        num_ref_frames,
     })
 }
 

@@ -9,13 +9,24 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Flussonic-compatible per-stream JSON, for middleware that polls Flussonic: `/{stream}/media_info.json` (title from
+  the SDT service name, `program_id`, SDT `provider`, and `tracks[]` with codec, bit rate, language, picture size,
+  profile, level, frame rate, GOP, sample rate and channels; fields gammity cannot know are left out) and
+  `/{stream}/recording_status.json` in Flussonic's shape (`{"news": {"from": .., "to": ..}}`, `{"news": {}}` without
+  archive or data). Both follow `settings.dvr.flussonic_urls`, the access rules of a play request of the stream and
+  never shadow another route. `media_info.json` reads the live analysis plus a short cached sample of the stream
+  (at most once every five minutes) and, for an inline-transcoded stream, answers for the primary rendition.
+  `/dvr/{stream}/recording_status.json` keeps its own shape; **the alias `/{stream}/recording_status.json` of a
+  stream with an archive changed from that shape to Flussonic's.** The track ids of `media_info.json` are the
+  selectors of `?tracks=`.
 - Embeddable player: `/embed/{stream}` (also `/{stream}/embed.html`) is a small light page with a `<video>` that
   plays a stream's HLS output in a browser, for an `<iframe>` on any site. It takes `token`, `tracks`/`alang`,
   `from` (plays the archive from that moment, with a seek bar), `mode=realtime` (WebRTC when the stream offers
   it), `autoplay` and `muted`. It follows the access rules of a play request exactly, makes no third-party request
   and can only be framed by its own origin, or by the origins in the new `http.embed_origins`. The script is a few
   KiB; hls.js is loaded only where the browser has no native HLS.
-- Per-request track selection: `?tracks=v1a2` (video, audio and text streams counted from 1) and `?alang=nld` deliver
+- Per-request track selection: `?tracks=v1a2` (video `v`, audio `a`, DVB subtitle `l` and teletext `t` streams, each
+  kind counted from 1 in PMT order, as Flussonic does) and `?alang=nld` deliver
   only the chosen streams, with a rewritten PAT and PMT and the original continuity counters, on HTTP-TS, on
   HLS with TS segments and low-latency parts (the playlist keeps the selection on every segment URI) and on DVR
   catch-up segments, also when relayed from another server. Indexes count over the programme the output sends.
@@ -26,8 +37,7 @@ All notable changes to gammity are documented in this file. The format is based 
   (`tracks=v1a2&alang=nld`). Each caller with a selection gets its own rewritten PAT and PMT with continuous
   continuity counters; callers without one share the output's packets as before. A malformed selection is refused
   during the handshake with SRT reject code 1400 and logged. The session list shows each caller's selection.
-- Track selection takes `l` for the n-th DVB subtitle stream (teletext not counted), next to `t` for any text
-  stream. The whole reference is now one page: [docs/track-selection.md](docs/track-selection.md).
+  The whole reference is one page: [docs/track-selection.md](docs/track-selection.md).
 - Transcode a stream itself. A `transcode` section on a stream (`streams[].transcode`) converts the stream while it
   keeps its id, its page and its play URLs: no transcoder entity and no rendition streams appear in the config or the
   stream list. The first rendition is what the stream carries; with two or more renditions its HLS and DASH outputs

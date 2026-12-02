@@ -5,9 +5,9 @@
 //!
 //! - `tracks=a2v1`: a list of selectors, each a letter and a number counted from 1 in the order
 //!   of the programme's PMT (the Flussonic convention): `v1` the first video stream, `a2` the
-//!   second audio stream, `t1` the first text stream (DVB subtitles and teletext together),
-//!   `l1` the first DVB subtitle stream (teletext not counted). Selectors may be separated by
-//!   `,`, `-` or `_`. Only what is named is delivered: `tracks=a2` is the second
+//!   second audio stream, `l1` the first DVB subtitle stream, `t1` the first teletext stream
+//!   (each kind counted on its own, the names `media_info.json` gives them). Selectors may
+//!   be separated by `,`, `-` or `_`. Only what is named is delivered: `tracks=a2` is the second
 //!   audio stream alone.
 //! - `alang=nld,eng`: audio streams by language (ISO 639-2, three letters), added to what
 //!   `tracks` names. `alang` alone leaves the other streams as they are only through `tracks`:
@@ -53,8 +53,9 @@ const MAX_VALUE: usize = 128;
 enum Kind {
     Video,
     Audio,
-    Text,
-    /// DVB subtitles only (`l`).
+    /// Teletext only (`t1`).
+    Teletext,
+    /// DVB subtitles only (`l1`, the Flussonic name of a subtitle track in `media_info.json`).
     Subtitle,
 }
 
@@ -105,7 +106,7 @@ impl TrackSelection {
             out.push(match kind {
                 Kind::Video => 'v',
                 Kind::Audio => 'a',
-                Kind::Text => 't',
+                Kind::Teletext => 't',
                 Kind::Subtitle => 'l',
             });
             out.push_str(&(n + 1).to_string());
@@ -154,7 +155,7 @@ impl TrackSelection {
             .map(|(kind, n)| match kind {
                 Kind::Video => PidRef::VideoIndex(*n),
                 Kind::Audio => PidRef::AudioIndex(*n),
-                Kind::Text => PidRef::TextIndex(*n),
+                Kind::Teletext => PidRef::TeletextIndex(*n),
                 Kind::Subtitle => PidRef::SubtitleIndex(*n),
             })
             .collect();
@@ -192,7 +193,7 @@ pub fn parse(tracks: Option<&str>, alang: Option<&str>) -> Result<TrackSelection
             let kind = match letter.to_ascii_lowercase() {
                 'v' => Kind::Video,
                 'a' => Kind::Audio,
-                't' => Kind::Text,
+                't' => Kind::Teletext,
                 'l' => Kind::Subtitle,
                 _ => {
                     return Err(TrackError::Syntax(
@@ -387,10 +388,6 @@ mod tests {
         assert_eq!(s.items, [(Kind::Audio, 1), (Kind::Video, 0)]);
         let s = parse(Some("V1,A12-t3_a2"), None).unwrap();
         assert_eq!(s.canonical(), "v1a12t3a2");
-        // `l` is a DVB subtitle stream, `t` any text stream.
-        let s = parse(Some("v1a2l1t1"), None).unwrap();
-        assert_eq!(s.canonical(), "v1a2l1t1");
-        assert_eq!(s.items[2], (Kind::Subtitle, 0));
     }
 
     #[test]
@@ -406,6 +403,23 @@ mod tests {
         let s = parse(None, Some("nld,eng")).unwrap();
         assert_eq!(s.params(), [("alang".to_owned(), "nld,eng".to_owned())]);
         assert!(TrackSelection::default().params().is_empty());
+    }
+
+    #[test]
+    fn t_selects_teletext_only() {
+        let s = parse(Some("v1t2"), None).unwrap();
+        assert_eq!(s.items, [(Kind::Video, 0), (Kind::Teletext, 1)]);
+        let s = parse(Some("v1a2l1t1"), None).unwrap();
+        assert_eq!(s.canonical(), "v1a2l1t1");
+    }
+
+    #[test]
+    fn l_selects_dvb_subtitles_only() {
+        let s = parse(Some("v1l2"), None).unwrap();
+        assert_eq!(s.canonical(), "v1l2");
+        assert_eq!(s.items, [(Kind::Video, 0), (Kind::Subtitle, 1)]);
+        assert!(s.filter().is_some());
+        assert!(parse(Some("l0"), None).is_err());
     }
 
     #[test]

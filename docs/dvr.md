@@ -157,7 +157,7 @@ was recorded. The play listeners (role `play`) answer, below `/dvr/{stream}/`:
 | `archive-{from}-{duration}.ts` | The range as one download, unpaced (clip export, see [HTTP-TS](#timeshift-and-clip-export-over-http-ts)). |
 | `*.mpd`, `*.fmp4.m3u8`, `{track}/...`, `archive-{from}-{duration}.mp4` | The same windows as DASH, HLS-fMP4 and an MP4 file (see [DASH and HLS-fMP4](#catch-up-over-dash-and-hls-fmp4-mp4-export)). |
 | `programme-{unix}.m3u8`, `programme-{unix}.ts` | A `302` to the `index-` / `archive-` file of the guide programme on air at `unix` (see [catch-up by programme](#catch-up-by-programme)). |
-| `recording_status.json` | The state of the archive and its recorded ranges. |
+| `recording_status.json` | The state of the archive and its recorded ranges. At the Flussonic alias in Flussonic's shape, see [stream-info-json.md](stream-info-json.md). |
 
 With `settings.dvr.flussonic_urls` (the default) the same file names are also answered at `/{stream}/<file>`, so
 players and middleware made for Flussonic's URL layout work unchanged (`http://host/news/index-1796040000-3600.m3u8`).
@@ -348,9 +348,13 @@ When an output of a stream encrypts with `drm` (AD-67), the archive keeps that p
 `recording_status.json` answers `{ "stream": "news", "state": "recording", "ranges": [ { "from": 1796040000, "duration":
 3600 } ] }`: the state of the archive (`recording`, `disk_full`, `error`, `paused`, `disabled`, or `none` when no
 archive exists yet) and the recorded ranges merged, in Unix seconds (`from` rounded down, the end rounded up). It is
-sent with `Cache-Control: no-store`, under `/dvr/{stream}/` and, with `flussonic_urls`, at `/{stream}/`, after the same
-access check as the playlists. For a stream that relays catch-up from another gammity (below) the ranges are the
-local ones merged with the upstreams', and without a local archive the state is the upstream's.
+sent with `Cache-Control: no-store`, after the same access check as the playlists. For a stream that relays catch-up
+from another gammity (below) the ranges are the local ones merged with the upstreams', and without a local archive the
+state is the upstream's.
+
+**Flussonic's shape.** With `flussonic_urls`, `/{stream}/recording_status.json` answers in Flussonic's shape
+(`{ "news": { "from": 1796040000, "to": 1796043600 } }`, `{ "news": {} }` without data), not in the one above; the
+gammity shape stays at `/dvr/{stream}/recording_status.json`. See [stream-info-json.md](stream-info-json.md).
 
 ### Catch-up from another gammity
 
