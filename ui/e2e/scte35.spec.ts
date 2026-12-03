@@ -86,16 +86,15 @@ test('an operator starts and ends an ad break, and the cues are listed', async (
   await expect(badge).toHaveCount(0, { timeout: 15_000 });
 
   await page.goto('/#/streams/ads/analysis');
-  const cues = page.getByRole('region', { name: 'SCTE-35 cues' });
+  const cues = page.getByRole('region', { name: 'Ad markers (SCTE-35)' });
   await expect(cues).toBeVisible();
   const rows = cues.locator('tbody tr');
   await expect(rows).toHaveCount(2, { timeout: 15_000 });
-  // Newest first: the return, then the break with its 45 s.
-  await expect(rows.nth(0).getByText('In', { exact: true })).toBeVisible();
-  await expect(rows.nth(1).getByText('Out', { exact: true })).toBeVisible();
+  // Newest first: the end of the break, then the start with its 45 s.
+  await expect(rows.nth(0).getByText('Break end')).toBeVisible();
+  await expect(rows.nth(1).getByText('Break start')).toBeVisible();
   await expect(rows.nth(1).getByText('45 s')).toBeVisible();
-  await expect(rows.nth(1).getByText('splice_insert')).toBeVisible();
-  await expect(cues.getByText('splice_insert 2')).toBeVisible();
+  await expect(cues.getByText('splice insert 2')).toBeVisible();
 
   // The events of the stream (on Overview) list the cues too.
   await page.goto('/#/streams/ads');
@@ -108,7 +107,7 @@ test('an observer sees the cues but not the ad break control', async ({ page }) 
   await expect(page.getByText('Ad channel').first()).toBeVisible();
   await expect(page.getByRole('region', { name: 'Ad break' })).toHaveCount(0);
   await page.goto('/#/streams/ads/analysis');
-  await expect(page.getByRole('region', { name: 'SCTE-35 cues' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Ad markers (SCTE-35)' })).toBeVisible();
 });
 
 test('without settings.manual_ad_breaks there is no ad break control, and the API refuses', async ({ page, playwright }) => {
