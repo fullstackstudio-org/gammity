@@ -148,6 +148,7 @@
   let signStream = $state('');
   let ttl = $state(3600);
   let maxStreams = $state('');
+  let bindSession = $state(false);
   let signing = $state(false);
   let signError = $state<string | null>(null);
   let signed = $state.raw<{ token: SignedToken; stream: string } | null>(null);
@@ -159,6 +160,7 @@
     signStream = '';
     ttl = 3600;
     maxStreams = '';
+    bindSession = false;
     signError = null;
     signed = null;
     signOpen = true;
@@ -174,6 +176,7 @@
       if (signStream !== '') body.streams = [signStream];
       const n = Number(maxStreams);
       if (maxStreams.trim() !== '' && Number.isInteger(n) && n > 0) body.max_streams = n;
+      if (bindSession) body.bind_session = true;
       const token = await api.post<SignedToken>(`/access/signed/${encodeURIComponent(signFor.id)}/sign`, body);
       signed = { token, stream: signStream };
     } catch (e) {
@@ -427,6 +430,10 @@
         <label class="ld-label" for="{uid}-m">Most streams at once</label>
         <input id="{uid}-m" class="field" type="number" min="1" step="1" bind:value={maxStreams} placeholder="The backend's limit" />
       </div>
+      <label class="ld-check">
+        <input type="checkbox" bind:checked={bindSession} />
+        <span>Bind to one session<small>The first player that uses the token keeps it; other devices are refused.</small></span>
+      </label>
       {#if signError}<p class="ld-err" role="alert">{signError}</p>{/if}
       <button type="submit" hidden aria-hidden="true" tabindex="-1">Sign</button>
     </form>

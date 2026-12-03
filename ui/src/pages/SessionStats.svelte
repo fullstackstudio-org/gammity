@@ -41,6 +41,7 @@
     access_revoked: 'Access revoked',
     replaced_by_newer_session: 'Replaced by a newer session',
     viewer_limit: 'Viewer over its stream limit',
+    token_bound: 'Token bound to another client',
     timeout: 'Idle timeout',
     shutdown: 'Server shutdown',
     slow_consumer: 'Too slow',

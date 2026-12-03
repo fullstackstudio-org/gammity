@@ -14,6 +14,8 @@ viewer is, which streams it opens, until when, and how many streams that viewer 
   page (it plays HLS with the token of its URL) and the XMLTV exports.
 - The **per-viewer stream limit**: a viewer that starts one stream too many loses its **oldest** session
   ("last one wins"), or the new one is refused, or the old one is switched to a notice stream.
+- **Tokens bound to one session**: a token can belong to the first player that uses it, so a copied link does not
+  play anywhere else.
 
 ## Quick start
 
@@ -71,13 +73,15 @@ The **claims**:
 | `streams` | no | The stream ids the token opens: exact ids, `"*"` for all, or a prefix ending in `*` (`"sport-*"`). Absent: every stream that the policy covers. |
 | `ip` | no | Bind the token to one client address, a network (`203.0.113.0/24`) or a range. |
 | `max_streams` | no | Most streams this viewer may watch at the same time. Absent: the backend's `limits.max_streams`. |
+| `bind` | no | `"session"`: the token belongs to one play session, see [Tokens bound to one session](#tokens-bound-to-one-session). Any other value is refused (`invalid token`). |
 
 Other claims (`iat`, `iss`, `aud`, your own) are ignored. `exp` and `nbf` allow `leeway_s` (30 s) of clock skew. Keep
 SRT tokens short: the whole stream id is at most 512 bytes (an HS256 token with `sub`, `jti` and two streams is about
 250 characters).
 
 Hand each play its own token (a fresh `jti`, or at least a fresh `exp`): HLS and DASH know a client by its token, so
-two devices that share one token share one HLS session.
+two devices that share one token share one HLS session (unless the token is
+[bound to one session](#tokens-bound-to-one-session)).
 
 ### Expiry
 
@@ -115,7 +119,7 @@ first (see [Precedence](auth-backend.md#precedence)). Refusals are logged like t
 | Status | Reason |
 | --- | --- |
 | `401` | `token required`, `invalid token`, `invalid token signature`, `token signed with an unknown key`, `token signed with a retired key`, `token expired`, `token not yet valid`, `token revoked`, `token has no viewer id` |
-| `403` | `stream not allowed`, `address not allowed for this token` |
+| `403` | `stream not allowed`, `address not allowed for this token`, `token bound to another session` |
 | `429` | `too many streams for this viewer` (`on_limit: "refuse"`) |
 
 ## Keys
@@ -168,10 +172,11 @@ gammity token sign -c /etc/gammity/gammity.json --viewer user-42 --stream news -
 ```
 
 prints the token (stdout) and its key, id and expiry (stderr). `--backend` names the backend when there are several,
-`--ip` binds it to an address, `--jti` sets the token id (default random).
+`--ip` binds it to an address, `--bind-session` to one session, `--jti` sets the token id (default random).
 
 The API does the same (admin): `POST /api/v1/access/signed/{id}/sign` with
-`{"viewer": "user-42", "streams": ["news"], "ttl_s": 3600, "max_streams": 2}` answers
+`{"viewer": "user-42", "streams": ["news"], "ttl_s": 3600, "max_streams": 2}` (and optionally `"ip"`,
+`"bind_session": true`, `"jti"`) answers
 `{"token": "...", "kid": "...", "expires": 1764770000, "jti": "..."}`. Signing locally in the middleware is better: it
 needs no admin token and no round trip.
 
@@ -290,15 +295,29 @@ What happens when a new session takes the viewer over its limit, `limits.on_limi
 | --- | --- |
 | `kill_oldest` (default) | "Last one wins": the new session plays, the viewer's **oldest** sessions end with the reason `replaced_by_newer_session`. A TS, RTMP, RTSP or SRT connection is closed; an HLS or DASH client gets `403 session closed` on its next playlist or segment request. |
 | `refuse` | The new session is refused with `429` (`too many streams for this viewer`); the running ones go on. Should two plays of the same viewer race, the newer one ends with `viewer_limit`. |
-| `notice` | The oldest session is switched to `notice_stream` (for example a looping file "You are watching on another device") for `notice_s` seconds, then ends. HTTP-TS clients get the notice on the same connection: their session ends with `replaced_by_newer_session` and a session of the notice stream (same viewer, not counted) takes over the connection, its timestamps continuing the old ones. HLS and DASH clients keep their playlist or manifest URL, which goes on with the notice stream, see [The notice on HLS and DASH](#the-notice-on-hls-and-dash). Clients of other protocols end as with `kill_oldest`. |
+| `notice` | The oldest session is switched to `notice_stream` (for example a looping file "You are watching on another device") for `notice_s` seconds, then ends. Its session ends with `replaced_by_newer_session` and a session of the notice stream (same client, not counted) takes its place: on the same connection for HTTP-TS, SRT, RTMP and RTSP, on the same URLs for HLS and DASH. See [The notice per protocol](#the-notice-per-protocol). |
 
 The decision is made under one lock, so two plays that arrive at the same moment end up with the same survivors.
 
+### The notice per protocol
+
+The player is not told anything: it keeps reading what it was reading, and the stream goes on with the notice. The
+notice stream is a normal stream of the server; it must be on air (not `on_demand`) when the limit picks a session,
+otherwise the session ends as with `kill_oldest`. When `notice_s` is over, the notice session ends with
+`max_duration`.
+
+| Protocol | How the notice is spliced in | Ends as `kill_oldest` instead when |
+| --- | --- | --- |
+| HTTP-TS | Same connection. The transport stream goes on: continuity counters continue per PID, the PAT and PMT get a new version, PCR, PTS and DTS continue on one timeline (the failover splice of the inputs). | The notice stream is off air. |
+| SRT (listener) | Same connection, the same splice as HTTP-TS. A caller with a track selection gets the notice stream whole (the selection was made for the other programme). | The notice stream is off air. SRT outputs in `caller` mode have no viewer sessions. |
+| RTMP | Same connection and RTMP stream. The notice starts at its first keyframe (first audio frame without video) with its `onMetaData` and sequence headers; timestamps continue 40 ms after the last one sent. | The notice stream is off air, or its codecs cannot go over RTMP (checked on its PMT before the switch). |
+| RTSP | Same RTSP session: the same SSRCs, sequence numbers and RTP timestamps continue (no jump back, RTCP sender reports keep their clock), starting at the notice's first keyframe. The SDP of `DESCRIBE` stays: video must have the same codec (other resolutions are fine, the parameter sets travel in-band); an audio track carries the notice's audio of the same index only when codec, rate, channels and configuration match, otherwise it stays silent. `PAUSE` and `PLAY` work during the notice. | The notice stream is off air, has no video while the session has, has another video codec, or (for an audio-only session) no matching audio track. |
+| HLS, DASH | The same URLs with the same token, see below. | See below. |
+
 ### The notice on HLS and DASH
 
-An HLS or DASH client has no connection to switch, so gammity switches its session the moment the limit picks it: the
-session ends with `replaced_by_newer_session`, a session of the notice stream (same client, not counted) takes its
-place, and the same URLs with the same token answer with the notice stream spliced in:
+An HLS or DASH client has no connection to switch, so gammity switches its session the moment the limit picks it, and
+the same URLs with the same token answer with the notice stream spliced in:
 
 - **HLS** (TS and fMP4 segments): every media playlist continues its media sequence. It lists the old segments up to
   the switch while the old output still has them, then `#EXT-X-DISCONTINUITY` and the segments of the notice stream,
@@ -310,6 +329,7 @@ place, and the same URLs with the same token answer with the notice stream splic
   notice stream, starting where the last old segment ends; its files are below `{base}/notice/` too.
 
 When `notice_s` is over, the notice session ends (`max_duration`) and the next request gets `403 session closed`.
+The other protocols close the connection politely at that moment.
 
 For this the notice stream needs its own output of the same kind: an HLS output with the same `container` for HLS
 sessions, a DASH output for DASH sessions. Give it the same `segment_s` as the streams it stands in for and do not run it
@@ -335,11 +355,45 @@ Where you see it:
 The count is per server: in a [cluster](cluster.md) every node counts its own sessions, so a viewer whose sessions
 land on different nodes can watch `max_streams` on each of them.
 
+## Tokens bound to one session
+
+A token with `"bind": "session"` belongs to the **first play session** that uses it. A link that is copied, shared or
+sniffed then plays nowhere else, also when the viewer has no fixed address for an `ip` binding.
+
+What a session is, per protocol:
+
+| Protocol | The session | The client it binds the token to |
+| --- | --- | --- |
+| HTTP-TS, Icecast | One HTTP connection. | Its address. |
+| SRT | One caller connection. | Its address. |
+| RTMP | One play connection. | Its address. |
+| RTSP | One RTSP session (from `PLAY` until `TEARDOWN` or the connection ends). | Its address. |
+| HLS, DASH | The playlist session: every playlist, manifest and segment request with the token, until three segment durations pass without one. | Its address **and** `User-Agent`: HLS and DASH know a client by its token, so two players behind one router are told apart by their `User-Agent`. |
+
+The rules, until the token expires (`exp`):
+
+- The first session binds the token to its client.
+- A request from **another client** is refused with `403 token bound to another session`, on every stream and protocol,
+  also after the first session ended. Two clients that race end with the other one's session closed as `token_bound`.
+- A new session of the **same client** (a player that reconnects, or switches from HLS to HTTP-TS) replaces the old one,
+  which ends with `replaced_by_newer_session`. So a bound token never plays two sessions at once, and the
+  [per-viewer limit](#the-per-viewer-stream-limit) still counts across tokens.
+- A session the limit switched to the [notice stream](#the-notice-per-protocol) keeps its notice.
+
+The binding lives in the memory of the server: it is forgotten at a restart (the next session binds the token anew) and
+it is per server in a cluster. A viewer whose address changes while watching (a phone moving from Wi-Fi to mobile data)
+needs a new token, so keep `exp` of bound tokens short and let the middleware hand out a new one when a play fails with
+`403`.
+
+Sign one with `"bind": "session"` in the claims, `gammity token sign --bind-session`, `"bind_session": true` in the
+sign API, or the **Bind to one session** box of the dashboard's test token.
+
 ## Security notes
 
 - The secret of an HS256 key can sign tokens: keep it in the middleware's secret store and in gammity's config only
   (`${env:...}` works). Use Ed25519 when the verifying side should not be able to sign.
 - Tokens are bearer credentials for their lifetime: keep `exp` short (minutes to hours), bind them to `ip` where the
-  viewer's address is stable, and give each one a `jti` so you can revoke it.
+  viewer's address is stable or to one session (`bind: "session"`) where it is not, and give each one a `jti` so you
+  can revoke it.
 - gammity never logs tokens; the session query shows `token=***`.
 - The signature is checked in constant time (HMAC) or with Ed25519 (`ring`), before any claim is read.

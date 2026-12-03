@@ -18186,7 +18186,7 @@
           "type": "integer"
         },
         "end_reason": {
-          "description": "Why the session ended: `client_closed`, `stream_stopped`, `access_revoked`, `timeout`,\n`shutdown`, `slow_consumer`, `closed_by_admin`, `max_duration`,\n`replaced_by_newer_session` (a newer session of the same viewer took its place),\n`viewer_limit` (the viewer was over its stream limit and the policy refuses the newest)\nor `other`.",
+          "description": "Why the session ended: `client_closed`, `stream_stopped`, `access_revoked`, `timeout`,\n`shutdown`, `slow_consumer`, `closed_by_admin`, `max_duration`,\n`replaced_by_newer_session` (a newer session of the same viewer took its place),\n`viewer_limit` (the viewer was over its stream limit and the policy refuses the newest),\n`token_bound` (the token is bound to a session of another client) or `other`.",
           "type": "string"
         },
         "ended_at": {
@@ -18508,6 +18508,14 @@
       "additionalProperties": false,
       "description": "Body of `POST /access/signed/{id}/sign`.",
       "properties": {
+        "bind_session": {
+          "default": null,
+          "description": "Bind the token to one play session (claim `bind: \"session\"`): the first session binds\nit to its client and every other client is refused.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "ip": {
           "default": null,
           "description": "Bind the token to this client address, network or range.",

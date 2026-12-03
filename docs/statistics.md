@@ -46,7 +46,7 @@ cleanly are written with `end_reason` `shutdown`; sessions open at a crash are l
 | `country` | The country of the address (ISO 3166-1 alpha-2, `NL`), as [GeoIP](geoip.md) named it when the session ended; also when only the network of the address is stored. Absent for a private or unlisted address and when GeoIP is off. |
 | `started_at`, `ended_at` | RFC 3339, UTC, milliseconds. |
 | `duration_s`, `bytes` | Seconds between the two, and bytes delivered. |
-| `end_reason` | `client_closed`, `stream_stopped`, `access_revoked` (a re-check of the access policy refused the client), `timeout`, `shutdown`, `slow_consumer`, `closed_by_admin`, `max_duration`, `replaced_by_newer_session` (a newer session of the same viewer took its place, see [viewer-tokens.md](viewer-tokens.md#the-per-viewer-stream-limit)), `viewer_limit` (the viewer was over its stream limit and the policy refuses the newest session), `other`. |
+| `end_reason` | `client_closed`, `stream_stopped`, `access_revoked` (a re-check of the access policy refused the client), `timeout`, `shutdown`, `slow_consumer`, `closed_by_admin`, `max_duration`, `replaced_by_newer_session` (a newer session of the same viewer took its place, see [viewer-tokens.md](viewer-tokens.md#the-per-viewer-stream-limit)), `viewer_limit` (the viewer was over its stream limit and the policy refuses the newest session), `token_bound` (the token is bound to a session of another client, see [viewer-tokens.md](viewer-tokens.md#tokens-bound-to-one-session)), `other`. |
 | `viewer` | The viewer id (`sub`) of the [signed viewer token](viewer-tokens.md) that admitted the session; absent otherwise. Also the last column of the CSV export. |
 
 The query string of a request (tokens) is never stored.

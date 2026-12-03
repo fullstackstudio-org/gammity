@@ -5701,8 +5701,8 @@ export interface SessionRecord {
   /** Why the session ended: `client_closed`, `stream_stopped`, `access_revoked`, `timeout`,
    * `shutdown`, `slow_consumer`, `closed_by_admin`, `max_duration`,
    * `replaced_by_newer_session` (a newer session of the same viewer took its place),
-   * `viewer_limit` (the viewer was over its stream limit and the policy refuses the newest)
-   * or `other`. */
+   * `viewer_limit` (the viewer was over its stream limit and the policy refuses the newest),
+   * `token_bound` (the token is bound to a session of another client) or `other`. */
   end_reason: string;
   /** End, RFC 3339 in UTC with milliseconds. */
   ended_at: string;
@@ -5819,6 +5819,9 @@ export interface SharedSync {
 
 /** Body of `POST /access/signed/{id}/sign`. */
 export interface SignTokenRequest {
+  /** Bind the token to one play session (claim `bind: "session"`): the first session binds
+   * it to its client and every other client is refused. */
+  bind_session?: boolean | null;
   /** Bind the token to this client address, network or range. */
   ip?: string | null;
   /** Token id (`jti`) for revocation; default a random one. */

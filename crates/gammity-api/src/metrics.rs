@@ -978,7 +978,8 @@ fn render_sessions(counters: &crate::session_stats::Counters, dropped: u64, out:
     let mut viewer = counter(
         "gammity_viewer_sessions_ended_total",
         "Client sessions admitted by a signed viewer token that ended, by end reason \
-         (replaced_by_newer_session and viewer_limit come from the per-viewer stream limit).",
+         (replaced_by_newer_session and viewer_limit come from the per-viewer stream limit, \
+         token_bound from a token bound to one session).",
     );
     for (reason, n) in &counters.viewer_ended {
         viewer.add(&[("reason", reason.as_str())], n);

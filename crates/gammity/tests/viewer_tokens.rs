@@ -377,12 +377,17 @@ async fn the_newest_session_of_a_viewer_wins_across_protocols() {
     // The records carry the viewer and the reason.
     drop(first);
     s.api.session_stats().flush().await;
-    let day =
-        gammity_api::session_stats::record::day_name(gammity_api::session_stats::record::day_of(
-            gammity_api::session_stats::record::unix_ms(SystemTime::now()),
-        ));
+    // A day either side, so the check holds around midnight in any time zone.
+    let today = gammity_api::session_stats::record::day_of(
+        gammity_api::session_stats::record::unix_ms(SystemTime::now()),
+    );
+    let day = gammity_api::session_stats::record::day_name;
     let r = s
-        .get(&format!("/api/v1/stats/sessions?from={day}&to={day}"))
+        .get(&format!(
+            "/api/v1/stats/sessions?from={}&to={}",
+            day(today - 1),
+            day(today + 1)
+        ))
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let records = r.json()["data"]["records"].as_array().unwrap().clone();
@@ -415,6 +420,117 @@ async fn the_newest_session_of_a_viewer_wins_across_protocols() {
             .iter()
             .any(|x| x["viewer"] == "ann"),
         "{live}"
+    );
+}
+
+/// A token of the `viewers` backend bound to one session (`bind: "session"`).
+fn bound_token(jti: &str) -> String {
+    sign(
+        "k1",
+        &Claims {
+            exp: now() + 600,
+            jti: Some(jti.to_owned()),
+            bind: Some("session".to_owned()),
+            ..Claims::default()
+        },
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_token_bound_to_one_session_stays_with_its_client() {
+    let s = Server::start("viewer-tokens-bind", &config(free_udp_port())).await;
+    on_air(&s, &["a", "b"]).await;
+    let get_from = |uri: String, peer: &'static str, ua: &'static str| {
+        let s = &s;
+        async move {
+            let headers: Vec<(&str, &str)> = if ua.is_empty() {
+                Vec::new()
+            } else {
+                vec![("user-agent", ua)]
+            };
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                s.call(Method::GET, &uri, peer, &headers),
+            )
+            .await
+            .map_or(StatusCode::OK, |r| r.status)
+        }
+    };
+
+    // HTTP-TS: the first connection binds the token to its address.
+    let t = bound_token("bind-1");
+    let (_, mut first) = s.open_stream(&format!("/play/a?token={t}"), 1316).await;
+    let ts = s
+        .sessions
+        .list()
+        .into_iter()
+        .find(|x| x.stream().as_str() == "a" && !x.is_closed())
+        .expect("the bound session");
+    // Another client is refused, on any stream and protocol, before a session opens.
+    for uri in [
+        format!("/play/a?token={t}"),
+        format!("/play/b?token={t}"),
+        format!("/hls/a/index.m3u8?token={t}"),
+    ] {
+        assert_eq!(
+            get_from(uri.clone(), "192.0.2.9", "").await,
+            StatusCode::FORBIDDEN,
+            "{uri}"
+        );
+    }
+    assert!(!ts.is_closed(), "the bound session plays on");
+    reads(&mut first, 20_000).await;
+    // The same client again (a reconnect): the new connection replaces the old one.
+    let (_, mut again) = s.open_stream(&format!("/play/b?token={t}"), 1316).await;
+    wait("the older session is replaced", || ts.is_closed()).await;
+    assert_eq!(ts.close_reason(), Some(REPLACED));
+    assert!(reads_to_end(&mut first).await, "the old connection ends");
+    reads(&mut again, 20_000).await;
+
+    // HLS: the playlist session is the token's requests from one address and User-Agent.
+    let h = bound_token("bind-2");
+    let playlist = format!("/hls/a/index.m3u8?token={h}");
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while get_from(playlist.clone(), "127.0.0.1", "living-room-tv").await != StatusCode::OK {
+        assert!(tokio::time::Instant::now() < deadline, "no HLS playlist");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(
+        get_from(playlist.clone(), "127.0.0.1", "living-room-tv").await,
+        StatusCode::OK,
+        "the same player continues its session"
+    );
+    assert_eq!(
+        get_from(playlist.clone(), "127.0.0.1", "someone-elses-phone").await,
+        StatusCode::FORBIDDEN,
+        "another player behind the same address is refused"
+    );
+    assert_eq!(
+        get_from(playlist.clone(), "198.51.100.4", "living-room-tv").await,
+        StatusCode::FORBIDDEN,
+        "the same player name from another address is refused"
+    );
+    assert_eq!(
+        s.sessions
+            .list()
+            .into_iter()
+            .filter(|x| x.protocol().as_str() == "hls" && !x.is_closed())
+            .count(),
+        1
+    );
+
+    // An unknown binding is not ignored.
+    let odd = sign(
+        "k1",
+        &Claims {
+            exp: now() + 600,
+            bind: Some("device".to_owned()),
+            ..Claims::default()
+        },
+    );
+    assert_eq!(
+        status(&s, &format!("/play/a?token={odd}")).await,
+        StatusCode::UNAUTHORIZED
     );
 }
 

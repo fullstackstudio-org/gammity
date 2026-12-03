@@ -150,7 +150,7 @@ fn parse(text: &str) -> Option<Parsed<'_>> {
     for line in text.lines().map(str::trim_end).filter(|l| !l.is_empty()) {
         if !line.starts_with('#') {
             let number = disc.get_or_insert(p.disc_sequence);
-            let discontinuity = pending.iter().any(|t| *t == "#EXT-X-DISCONTINUITY");
+            let discontinuity = pending.contains(&"#EXT-X-DISCONTINUITY");
             if discontinuity {
                 *number += 1;
             }
