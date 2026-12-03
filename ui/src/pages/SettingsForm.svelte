@@ -317,7 +317,7 @@
 
   function drawn(group: Group): string[] {
     const props = propsOf(group);
-    return keysFor(group, Object.keys(props)).filter((k) => k !== '$schema' && k !== 'version');
+    return keysFor(group, Object.keys(props)).filter((k) => k !== '$schema' && k !== 'version' && !hiddenByMode(group, k));
   }
 
   const join = (group: Group, key: string) => (group.path === '' ? key : `${group.path}.${key}`);
@@ -326,13 +326,6 @@
   function moreOf(group: Group): Group[] {
     if (!group.title) return [];
     return (section.groups ?? []).filter((g) => g.parent === group.title && drawn(g).length > 0);
-  }
-
-  /** One or two plain settings: shown directly, a "More options" would only add a click. */
-  function short(group: Group, ks: string[]): boolean {
-    if (!model || ks.length > 2) return false;
-    const props = propsOf(group);
-    return ks.every((k) => !['object', 'array', 'union'].includes(model!.shape(props[k]).kind));
   }
 
   /** How many settings of a group hold a value (shown on a closed "More options"). */
@@ -713,19 +706,7 @@
         {@const ks = drawn(group)}
         {@const extra = moreOf(group)}
         {#if ks.length > 0 && model}
-          {#if group.advanced && !short(group, ks)}
-            <!-- An advanced group with no group to sit under: its title and sentence stay in view, the settings wait under More options. -->
-            <FormSection
-              title={group.title ?? section.title}
-              intro={group.intro}
-              moreChanged={changedIn(group)}
-              moreProblems={problemsIn(group)}
-              moreKey={`settings:${section.key}:${group.title ?? ''}`}
-            >
-              {#snippet children()}{/snippet}
-              {#snippet more()}{@render fieldsView(group, ks)}{/snippet}
-            </FormSection>
-          {:else}
+          <!-- A group never shows only a "More options" toggle: an advanced group with no group above it shows its settings directly. -->
             <FormSection
               title={group.title ?? section.title}
               intro={group.intro}
@@ -750,7 +731,6 @@
                 {/each}
               </div>
             {/snippet}
-          {/if}
         {/if}
       {/snippet}
 

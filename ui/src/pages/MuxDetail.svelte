@@ -270,7 +270,6 @@
   const moreKeys = $derived(Object.keys(s.props).filter((k) => !CLAIMED.includes(k)));
   /** Some of those settings have a value, or a problem: the group opens by itself. */
   const moreSet = $derived(moreKeys.some((k) => s.draft?.[k] !== undefined && s.draft?.[k] !== null && s.draft?.[k] !== ''));
-  const moreProblems = $derived(moreKeys.some((k) => (s.ctx?.under(k) ?? 0) > 0));
   const lcnMode = $derived(cfg?.nit?.lcn ?? 'eacem');
   const liveOutput = (item: Record<string, unknown>): OutputInfo | undefined => detail?.outputs.find((o) => o.id === item?.id);
 </script>
@@ -467,12 +466,8 @@
           <FormSection
             title="Other settings"
             intro="Settings of this multiplex that most people never change."
-            moreChanged={moreKeys.filter((k) => s.draft?.[k] != null).length}
-            moreProblems={moreProblems ? 1 : 0}
-            moreKey="mux-more"
-            more={muxMore}
           >
-            {#snippet children()}{/snippet}
+            {@render muxMore()}
           </FormSection>
           {#snippet muxMore()}
             <div class="fs-grid">

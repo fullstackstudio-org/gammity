@@ -685,12 +685,8 @@
             <FormSection
               title="Reception"
               intro="How the card filters PIDs, and when gammity retunes after the signal is lost. The defaults suit almost every card."
-              moreChanged={countSet(RECEPTION_KEYS)}
-              moreProblems={problems(...RECEPTION_KEYS)}
-              moreKey="adapter-reception"
-              more={receptionMore}
             >
-              {#snippet children()}{/snippet}
+              {@render receptionMore()}
             </FormSection>
 
             <FormSection title="T2-MI" intro="For a transponder that carries a T2-MI feed: take the inner stream of one PLP out of it. Not verified on real hardware.">
