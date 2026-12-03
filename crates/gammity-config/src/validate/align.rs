@@ -3,7 +3,8 @@
 use super::{Validator, unknown_reference};
 use crate::ids::is_valid_id;
 use crate::model::{
-    AlignDefaults, Cluster, Config, Input, StreamAlign, aligned_stable_delay_s, effective_align,
+    AlignDefaults, Cluster, Config, Input, StreamAlign, aligned_stable_delay_s,
+    aligned_stable_max_delay_s, effective_align,
 };
 
 /// Worst-case memory of the alignment buffers (MB) above which `settings.align` warns.
@@ -55,12 +56,22 @@ impl Validator {
             for (j, input) in s.inputs.iter().enumerate() {
                 if let Some(stable) = input.stable() {
                     let delay = aligned_stable_delay_s(stable, &eff);
-                    if delay > eff.max_s {
+                    let max_delay = aligned_stable_max_delay_s(stable, &eff);
+                    if delay >= eff.max_s {
                         self.error(
                             &format!("{base}.inputs[{j}].stable.delay_s"),
                             format!(
-                                "the stable buffer is {delay} s, but a server never buffers more than align.max_s ({} s): lower stable.delay_s or raise align.max_s",
+                                "the stable buffer is {delay} s, but a server never buffers more than align.max_s ({} s) in total and the alignment needs room above it: lower stable.delay_s or raise align.max_s",
                                 eff.max_s
+                            ),
+                        );
+                    } else if max_delay >= eff.max_s {
+                        self.error(
+                            &format!("{base}.inputs[{j}].stable.max_delay_s"),
+                            format!(
+                                "the stable buffer may grow to {max_delay} s, but a server never buffers more than align.max_s ({} s) in total: set stable.max_delay_s to at most {} s or raise align.max_s",
+                                eff.max_s,
+                                eff.max_s - 1
                             ),
                         );
                     }

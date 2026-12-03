@@ -264,9 +264,30 @@ fn stable_delay_above_max_s_is_an_error() {
         "streams[0].inputs[0].stable.delay_s",
         "never buffers more than align.max_s",
     );
-    // Within max_s it is fine.
-    let mut c = clustered(json!({ "min_s": 12, "max_s": 30 }));
+    // A delay equal to max_s leaves no room for the alignment.
+    let mut c = clustered(json!({ "max_s": 20 }));
+    c["streams"][0]["inputs"][0]["stable"] = json!({ "delay_s": 20 });
+    assert_error(
+        &c,
+        "streams[0].inputs[0].stable.delay_s",
+        "never buffers more than align.max_s",
+    );
+    // Within max_s it is fine (the unwritten max_delay_s stays below max_s).
+    let mut c = clustered(json!({ "min_s": 12, "max_s": 20 }));
     c["streams"][0]["inputs"][0]["stable"] = json!({});
+    assert_valid(&c);
+}
+
+#[test]
+fn stable_max_delay_at_or_above_max_s_is_an_error() {
+    let mut c = clustered(json!({ "max_s": 30 }));
+    c["streams"][0]["inputs"][0]["stable"] = json!({ "delay_s": 10, "max_delay_s": 30 });
+    assert_error(
+        &c,
+        "streams[0].inputs[0].stable.max_delay_s",
+        "set stable.max_delay_s to at most 29 s",
+    );
+    c["streams"][0]["inputs"][0]["stable"] = json!({ "delay_s": 10, "max_delay_s": 29 });
     assert_valid(&c);
 }
 

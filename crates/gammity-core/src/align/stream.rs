@@ -43,22 +43,35 @@ pub struct AlignConfig {
     pub tolerance: Duration,
     /// Limit of the servo (`align.slew_ppm`).
     pub slew_ppm: u32,
-    /// The delay of every input with stable mode, by input id: that input holds it already.
-    pub stable: HashMap<String, Duration>,
+    /// The buffer of every input with stable mode, by input id: that input holds it already.
+    pub stable: HashMap<String, StableHold>,
     /// For `gammity` inputs: the nodes and groups each pulls from, by input id.
     pub fed_from: HashMap<String, Vec<String>>,
     /// Nothing to align with (no cluster, or no other server): the state is `alone`.
     pub alone: bool,
 }
 
+/// What a stable input holds itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StableHold {
+    /// Its delay (`stable.delay_s`).
+    pub delay: Duration,
+    /// The most it holds while it catches up (`stable.max_delay_s`).
+    pub max: Duration,
+}
+
 impl AlignConfig {
     /// The buffer settings while input `input` is on air: its stable delay is part of the
-    /// floor and of the maximum (the total never exceeds `max`).
+    /// floor, and the most it may hold is taken from the maximum, so the two buffers together
+    /// never hold more than `max`.
     #[must_use]
     pub fn settings_for(&self, input: Option<&str>) -> PlayoutSettings {
-        let stable = self.stable_delay(input);
-        let floor = self.min.saturating_sub(stable).max(MIN_FLOOR);
-        let max = self.max.saturating_sub(stable).max(floor);
+        let stable = input
+            .and_then(|i| self.stable.get(i))
+            .copied()
+            .unwrap_or_default();
+        let floor = self.min.saturating_sub(stable.delay).max(MIN_FLOOR);
+        let max = self.max.saturating_sub(stable.max).max(floor);
         PlayoutSettings::new(
             floor,
             max,
@@ -73,7 +86,7 @@ impl AlignConfig {
     pub fn stable_delay(&self, input: Option<&str>) -> Duration {
         input
             .and_then(|i| self.stable.get(i))
-            .copied()
+            .map(|s| s.delay)
             .unwrap_or_default()
     }
 }
@@ -397,6 +410,28 @@ mod tests {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .is_some()
+    }
+
+    #[test]
+    fn a_stable_input_takes_what_it_may_hold_from_the_maximum() {
+        let mut config = handle().config();
+        config.stable.insert(
+            "s".to_owned(),
+            StableHold {
+                delay: Duration::from_secs(10),
+                max: Duration::from_secs(20),
+            },
+        );
+        let on_stable = config.settings_for(Some("s"));
+        assert_eq!(on_stable.floor, MIN_FLOOR);
+        // 30 s in all: the stable buffer may grow to 20 s, so 10 s are left.
+        assert_eq!(on_stable.max, Duration::from_secs(10));
+        assert_eq!(config.stable_delay(Some("s")), Duration::from_secs(10));
+        let other = config.settings_for(Some("x"));
+        assert_eq!(
+            (other.floor, other.max),
+            (Duration::from_secs(2), Duration::from_secs(30))
+        );
     }
 
     #[test]

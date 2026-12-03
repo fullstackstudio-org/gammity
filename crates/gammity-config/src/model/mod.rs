@@ -44,7 +44,7 @@ pub use adapter::{
 };
 pub use align::{
     AlignDefaults, AlignRetarget, EffectiveAlign, StreamAlign, aligned_stable_delay_s,
-    effective_align, resolve_align_with,
+    aligned_stable_max_delay_s, effective_align, resolve_align_with,
 };
 pub use auth::{
     ApiToken, Auth, AuthBackend, AuthFormat, AuthMethod, AuthOnError, HttpAuthBackend, PlayPolicy,

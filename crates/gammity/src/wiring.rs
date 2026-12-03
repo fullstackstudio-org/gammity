@@ -364,7 +364,14 @@ fn align_config(
         .inputs
         .iter()
         .filter(|i| i.enabled())
-        .filter_map(|i| Some((i.id().to_owned(), secs(i.stable()?.delay_s))))
+        .filter_map(|i| {
+            let s = i.stable()?;
+            let hold = gammity_core::align::StableHold {
+                delay: secs(s.delay_s),
+                max: secs(s.max_delay_s()),
+            };
+            Some((i.id().to_owned(), hold))
+        })
         .collect();
     let fed_from = stream
         .inputs
@@ -449,7 +456,10 @@ pub fn build_stream(
             let mut s = stream.clone();
             for input in &mut s.inputs {
                 if let Some(stable) = input.stable_mut() {
-                    stable.delay_s = gammity_config::model::aligned_stable_delay_s(stable, a);
+                    let delay = gammity_config::model::aligned_stable_delay_s(stable, a);
+                    let max = gammity_config::model::aligned_stable_max_delay_s(stable, a);
+                    stable.delay_s = delay;
+                    stable.max_delay_s = Some(max);
                 }
             }
             with_align_stable = s;
@@ -1211,12 +1221,20 @@ mod tests {
         assert_eq!(config.max, Duration::from_secs(40));
         // An unwritten stable delay follows min_s, at least 10 s; it counts as the floor
         // while that input is on air.
-        assert_eq!(config.stable.get("u"), Some(&Duration::from_secs(10)));
+        // It may grow to twice that (20 s, below max_s): that much comes off the maximum,
+        // so both buffers together never hold more than max_s.
+        assert_eq!(
+            config.stable.get("u"),
+            Some(&gammity_core::align::StableHold {
+                delay: Duration::from_secs(10),
+                max: Duration::from_secs(20),
+            })
+        );
         assert!(!config.stable.contains_key("f"));
         assert!(config.alone, "no cluster");
         let on_stable = config.settings_for(Some("u"));
         assert_eq!(on_stable.floor, gammity_core::align::MIN_FLOOR);
-        assert_eq!(on_stable.max, Duration::from_secs(30));
+        assert_eq!(on_stable.max, Duration::from_secs(20));
         assert_eq!(config.settings_for(Some("f")).floor, Duration::from_secs(3));
         // A rebuild with other values updates the same handle (live).
         let built = build_stream(&aligned(5), ctx, &mut analyzers);

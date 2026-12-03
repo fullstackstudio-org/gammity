@@ -23,4 +23,4 @@ mod tests;
 pub use facts::{AlignReason, AlignState, Facts, LiveEdge, PlayoutCounters, Sample};
 pub use playout::{MIN_FLOOR, Playout, PlayoutSettings};
 pub use schedule::{Anchor, Schedule};
-pub use stream::{AlignConfig, AlignHandle, AlignStatus};
+pub use stream::{AlignConfig, AlignHandle, AlignStatus, StableHold};

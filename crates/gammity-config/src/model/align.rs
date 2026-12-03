@@ -227,6 +227,21 @@ pub fn aligned_stable_delay_s(stable: &StableMode, align: &EffectiveAlign) -> u3
     }
 }
 
+/// The most a `stable` input of an aligned stream may buffer when it catches up
+/// (`stable.max_delay_s`). Written, it stays (validation keeps it below `align.max_s`);
+/// unwritten, it is twice the delay as usual but at most `align.max_s - 1`, so stable buffer
+/// and alignment buffer together never hold more than `align.max_s`.
+#[must_use]
+pub fn aligned_stable_max_delay_s(stable: &StableMode, align: &EffectiveAlign) -> u32 {
+    let delay = aligned_stable_delay_s(stable, align);
+    stable.max_delay_s.unwrap_or_else(|| {
+        delay
+            .saturating_mul(2)
+            .min(align.max_s.saturating_sub(1))
+            .max(delay)
+    })
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -328,5 +343,23 @@ mod tests {
         assert_eq!(aligned_stable_delay_s(&default, &align), 60);
         let explicit: StableMode = serde_json::from_str(r#"{"delay_s": 20}"#).unwrap();
         assert_eq!(aligned_stable_delay_s(&explicit, &align), 20);
+    }
+
+    #[test]
+    fn stable_max_delay_stays_below_max_s_unless_written() {
+        let mut align = effective_align(
+            &stream(r#"{"id": "n", "align": {"min_s": 3, "max_s": 30}}"#),
+            &Settings::default(),
+        )
+        .unwrap();
+        let default: StableMode = serde_json::from_str("{}").unwrap();
+        // Twice the delay (10 s) fits below 30 s.
+        assert_eq!(aligned_stable_max_delay_s(&default, &align), 20);
+        // Twice would be 24 s: capped at max_s - 1.
+        align.min_s = 12;
+        align.max_s = 20;
+        assert_eq!(aligned_stable_max_delay_s(&default, &align), 19);
+        let explicit: StableMode = serde_json::from_str(r#"{"max_delay_s": 25}"#).unwrap();
+        assert_eq!(aligned_stable_max_delay_s(&explicit, &align), 25);
     }
 }
