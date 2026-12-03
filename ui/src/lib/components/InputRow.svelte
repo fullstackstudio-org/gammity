@@ -165,7 +165,8 @@
 <style>
   .irow {
     display: grid;
-    grid-template-columns: 3.25rem 9.5rem minmax(0, 1fr) auto auto;
+    /* Fixed columns for the figures and the actions: every row lines up, with or without Switch to. */
+    grid-template-columns: 3.25rem 9.5rem minmax(0, 1fr) auto 12.5rem;
     grid-template-areas: 'n state main stats acts';
     column-gap: var(--s-3);
     align-items: center;
@@ -319,7 +320,7 @@
     align-items: center;
     gap: var(--s-1);
     justify-content: flex-end;
-    min-width: 5.5rem;
+    min-width: 0;
   }
   .ib {
     all: unset;
