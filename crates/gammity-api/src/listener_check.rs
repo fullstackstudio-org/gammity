@@ -43,6 +43,19 @@ pub fn check_at(running: Option<&Config>, next: &Config, now: SystemTime) -> Vec
         if tls.cert.is_empty() || tls.key.is_empty() {
             continue;
         }
+        // The built-in ACME client writes a placeholder before the listener starts and the
+        // certificate after: files that do not exist yet are expected.
+        if tls.acme.is_some() && !(Path::new(&tls.cert).exists() && Path::new(&tls.key).exists()) {
+            out.push(Issue::warning(
+                format!("http.listeners[{i}].tls"),
+                format!(
+                    "listener {}: no certificate yet; a self-signed placeholder serves until the \
+                     ACME CA issues one",
+                    l.bind
+                ),
+            ));
+            continue;
+        }
         let changed = running.is_none_or(|r| !unchanged(l, &r.http.listeners));
         let expect = Expectation {
             hosts: Vec::new(),
@@ -132,6 +145,30 @@ mod tests {
 
     fn listener(bind: &str, cert: &str, key: &str) -> String {
         format!(r#"{{ "bind": "{bind}", "tls": {{ "cert": "{cert}", "key": "{key}" }} }}"#)
+    }
+
+    #[test]
+    fn an_acme_listener_without_files_yet_is_only_a_warning() {
+        let d = dir("acme");
+        let c = d.join("acme/fullchain.pem");
+        let k = d.join("acme/privkey.pem");
+        let next = config(&format!(
+            r#"{{ "bind": "0.0.0.0:8443", "tls": {{ "cert": "{}", "key": "{}",
+                "acme": {{ "domains": ["tv.example.com"], "email": "ops@example.com" }} }} }}"#,
+            c.display(),
+            k.display()
+        ));
+        let issues = check(None, &next);
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert!(!issues[0].is_error(), "{issues:?}");
+        // Without `acme` the same listener is refused.
+        let plain = config(&listener(
+            "0.0.0.0:8443",
+            &c.display().to_string(),
+            &k.display().to_string(),
+        ));
+        assert!(check(None, &plain).iter().any(Issue::is_error));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

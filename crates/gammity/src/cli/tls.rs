@@ -277,6 +277,7 @@ pub fn letsencrypt(opts: &LetsEncryptOptions) -> Result<()> {
     let tls = Tls {
         cert: cert.display().to_string(),
         key: key.display().to_string(),
+        acme: None,
     };
     edit(&store, move |c| {
         if c.http.listeners.is_empty() {
@@ -500,6 +501,7 @@ mod tests {
             tls: tls.then(|| Tls {
                 cert: "c".into(),
                 key: "k".into(),
+                acme: None,
             }),
         }
     }

@@ -5,12 +5,13 @@ An HTTP listener serves HTTPS when it has a `tls` section with a certificate cha
 gets there and how gammity keeps the dashboard reachable while listeners change:
 
 - [Upload a certificate](#upload-a-certificate) in the dashboard (Settings, TLS) or through the API.
-- [Let's Encrypt](#lets-encrypt) with certbot: `gammity tls letsencrypt`, or prepared from the dashboard.
+- [Let's Encrypt](#lets-encrypt): the built-in client, one button in the dashboard, renewed by gammity (its own page:
+  [letsencrypt.md](letsencrypt.md)); [certbot](#lets-encrypt-with-certbot) as the alternative.
 - [Renewal and the expiry alert](#renewal-and-the-expiry-alert).
 - [Lock-out protection](#lock-out-protection): what happens when a listener change would cut off the dashboard.
 
-Everything is pure Rust inside gammity (PEM, X.509, PKCS#12, the key check); certbot is the only external program,
-and only for Let's Encrypt.
+Everything is pure Rust inside gammity (PEM, X.509, PKCS#12, the key check, the ACME client); certbot is an optional
+external program for those who prefer it.
 
 ## Upload a certificate
 
@@ -59,11 +60,28 @@ The same through the API: `POST /api/v1/tls/inspect` and `POST /api/v1/tls/uploa
 
 ## Let's Encrypt
 
-gammity uses **certbot** for Let's Encrypt (an external program; a built-in ACME client may come later). certbot needs
-root: it keeps its account and certificates in `/etc/letsencrypt`. The gammity service runs as its own user with
-systemd hardening (`ProtectSystem=strict`, `NoNewPrivileges=yes`, write access only to its config directory and
-`/var/lib/gammity`), so **the service never runs certbot itself**. An administrator runs one command as root on the
-server; the dashboard prepares and checks everything else and shows that command.
+gammity gets and renews Let's Encrypt certificates itself: Settings, HTTPS & certificates, **Let's Encrypt**, enter the
+domains and an e-mail address and choose **Get certificate**. gammity answers the HTTP-01 challenge on port 80 (adding
+a listener there that serves only the challenge when there is none), installs the certificate on the listener without
+a restart and renews it from 30 days before it expires, with a backoff after failures that respects the Let's Encrypt
+rate limits. In the config it is `tls.acme` on the listener:
+
+```json
+{ "bind": "0.0.0.0:443", "tls": { "cert": "/var/lib/gammity/acme/tv.example.com/fullchain.pem",
+  "key": "/var/lib/gammity/acme/tv.example.com/privkey.pem",
+  "acme": { "domains": ["tv.example.com"], "email": "ops@example.com" } } }
+```
+
+Everything about it (the DNS check and its override for a NAT, staging, the schedule, alerts, the account, the cluster)
+is on its own page: [letsencrypt.md](letsencrypt.md).
+
+## Let's Encrypt with certbot
+
+The alternative to the built-in client (in the dashboard: Let's Encrypt, More options, *Use certbot instead*). certbot
+is an external program and needs root: it keeps its account and certificates in `/etc/letsencrypt`. The gammity
+service runs as its own user with systemd hardening (`ProtectSystem=strict`, `NoNewPrivileges=yes`, write access only
+to its config directory and `/var/lib/gammity`), so **the service never runs certbot itself**. An administrator runs
+one command as root on the server; the dashboard prepares and checks everything else and shows that command.
 
 Install certbot first: `apt install certbot` (Debian, Ubuntu) or `snap install --classic certbot` (then
 `ln -s /snap/bin/certbot /usr/bin/certbot`). Without it gammity says so and how to install it.
@@ -101,9 +119,9 @@ What it does:
 5. Points the listener at the copy through the normal config write (validated, versioned). A running gammity reloads the
    file within a second or two.
 
-### From the dashboard
+### certbot from the dashboard
 
-Settings, TLS, **Let's Encrypt**: enter the domains and the e-mail address, pick the listener, and choose **Check and
+Settings, HTTPS & certificates, Let's Encrypt, More options, **Use certbot instead**: enter the domains and the e-mail address, pick the listener, and choose **Check and
 prepare**. The server checks DNS against its addresses, looks for certbot, creates the webroot directory and, when you
 leave *Add a listener on port 80 for the challenge* ticked and there is none, adds the `acme` listener (a config change
 like any other). It answers with the results and the exact command to run as root, with a copy button. The request is
@@ -117,12 +135,16 @@ gammity doctor tls --domain tv.example.com -c /etc/gammity/gammity.json
 
 Read-only, no network access beyond DNS and this host: the DNS records of each domain against this host's addresses (a
 public address that is not on this host is accepted when this host only has private addresses: a NAT in front), whether
-port 80 is answered here and by whom, and whether certbot is installed. It reminds you that port 80 must be open from
+port 80 is answered here and by whom, and whether certbot is installed (needed only for the certbot way). It reminds you that port 80 must be open from
 the internet, which it cannot test from inside. Exit code 1 when something is wrong.
 
 ## Renewal and the expiry alert
 
-certbot's systemd timer (or cron job) renews certificates from 30 days before they expire. After each renewal certbot
+Certificates of the built-in client renew by themselves (see [letsencrypt.md](letsencrypt.md#renewal-failures-and-rate-limits)):
+a failed attempt raises `listener_failed` with the reason and the time of the next attempt, and the status in the
+dashboard shows the last error.
+
+With certbot, certbot's systemd timer (or cron job) renews certificates from 30 days before they expire. After each renewal certbot
 runs the deploy hook (`gammity tls deploy-hook`, stored in certbot's renewal configuration of that certificate), which
 copies the new pair to `<data_dir>/tls/<name>/`. The listener's file watcher loads it within 5 seconds; open connections
 keep the old one. A renewed pair that does not load (a broken key, a half-written file) is refused, the previous
@@ -131,7 +153,8 @@ certificate stays in use, and `listener_failed` is raised.
 gammity watches every TLS listener's certificate (first after 30 seconds, then hourly) and raises the alert
 **`tls_cert_expiring`** once per certificate when it enters its last `monitoring.tls_expiry_days` days (default 14, `0`
 turns it off; Settings, Alerts, *Certificate expiry*), and once more when it expired. With certbot renewing at 30 days,
-this alert means a renewal did not happen: the alert text says so and points at `systemctl list-timers certbot`,
+this alert means a renewal did not happen: the alert text says so and points at the status of the built-in client,
+or, for certbot, at `systemctl list-timers certbot`,
 `journalctl -u certbot` and `certbot renew`. The alert goes to every alert exporter like the others (see
 [alerts.md](alerts.md)).
 
@@ -189,5 +212,6 @@ still apply.
 |---|---|---|
 | `<data_dir>/tls/<name>/fullchain.pem`, `privkey.pem` | upload (service user), deploy hook (root, owner set to the service user) | 0600, directory 0700 |
 | `<data_dir>/tls/<name>/source` | deploy hook: `letsencrypt` (the dashboard shows the source) | 0600 |
+| `<data_dir>/acme/` | the built-in client: accounts, certificates, `acme-status.json` (see [letsencrypt.md](letsencrypt.md#files)) | 0600, directories 0700 |
 | `<data_dir>/acme-webroot/.well-known/acme-challenge/` | certbot (root); gammity reads it | as created |
 | `/etc/letsencrypt/` | certbot | certbot's own; gammity never reads it |

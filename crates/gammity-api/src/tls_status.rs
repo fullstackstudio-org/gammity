@@ -33,6 +33,8 @@ pub enum Source {
     Uploaded,
     /// Let's Encrypt through certbot (copied by the deploy hook, or in `/etc/letsencrypt`).
     Letsencrypt,
+    /// The built-in ACME client (`tls.acme`): issued and renewed by gammity.
+    Acme,
     /// Files the configuration names.
     File,
 }
@@ -153,7 +155,11 @@ pub fn overview(config: &Config, config_path: &Path, now: SystemTime) -> TlsOver
             roles: role_names(&l.roles),
             cert: tls.cert.clone(),
             key: tls.key.clone(),
-            source: source_of(&tls.cert, &data_dir),
+            source: if tls.acme.is_some() {
+                Source::Acme
+            } else {
+                source_of(&tls.cert, &data_dir)
+            },
             chain: a.chain.clone(),
             key_type: a.key_type,
             errors: a.errors,
@@ -228,7 +234,12 @@ pub fn expiry_alerts(config: &Config, config_path: &Path, now: SystemTime) -> Ve
                 l.bind, leaf.days_left, leaf.not_after
             )
         };
-        if l.source == Source::Letsencrypt {
+        if l.source == Source::Acme {
+            reason.push_str(
+                "; the built-in ACME client did not renew it in time: see Settings, HTTPS for \
+                 its last error, or choose Renew now",
+            );
+        } else if l.source == Source::Letsencrypt {
             reason.push_str(
                 "; certbot did not renew it in time: check `systemctl list-timers certbot` and \
                  `journalctl -u certbot`, or run `certbot renew` as root",

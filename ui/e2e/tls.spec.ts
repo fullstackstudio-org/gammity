@@ -124,10 +124,62 @@ test('TLS settings: a waiting change is kept from the new address', async ({ pag
   expect(confirmed).toEqual({ token: TOKEN });
 });
 
-test("TLS settings: Let's Encrypt shows the checks and the command to run as root", async ({ page }) => {
+test("TLS settings: Let's Encrypt gets a certificate with one button and shows its status", async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/settings/tls');
-  const block = page.locator('[data-block="tls"]');
+  const block = page.locator('[data-block="acme"]');
+  let sent: Record<string, unknown> | null = null;
+  let polls = 0;
+  const cert = {
+    cert: '/etc/gammity/data/acme/tv.example.com/fullchain.pem',
+    listeners: ['0.0.0.0:443'],
+    domains: ['tv.example.com'],
+    email: 'ops@example.com',
+    staging: false,
+    directory: 'https://acme-v02.api.letsencrypt.org/directory',
+    skip_dns_check: false,
+    names: [] as string[],
+    auto_renew: true,
+    failures: 0,
+  };
+  await page.route('**/api/v1/tls/acme', async (route) => {
+    if (route.request().method() === 'POST') {
+      sent = route.request().postDataJSON();
+      await route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({ ok: true, revision: 'abcdef0123456789', data: { listener: '0.0.0.0:443', domains: ['tv.example.com'], created_listener: true, dns: [] } }),
+      });
+      return;
+    }
+    polls += 1;
+    const now = Date.now();
+    const certificates = !sent
+      ? []
+      : polls < 3
+        ? [{ ...cert, state: 'pending', phase: 'validating', next_attempt_ms: now }]
+        : [{ ...cert, state: 'valid', names: ['tv.example.com'], issuer: 'CN=R11, O=Let\'s Encrypt, C=US', not_after_ms: now + 89 * 864e5, days_left: 89, next_attempt_ms: now + 59 * 864e5, last_success_ms: now }];
+    await route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: true, revision: 'abcdef0123456789', data: { certificates, challenge_listener: sent ? '0.0.0.0:80' : null } }),
+    });
+  });
+  await block.getByLabel('Domain names').fill('TV.example.com');
+  await block.getByLabel('E-mail for the account').fill('ops@example.com');
+  await block.getByRole('button', { name: 'Get certificate' }).click();
+  const status = block.locator('[data-acme-cert="tv.example.com"]');
+  await expect(status.locator('[data-acme-state="valid"]')).toBeVisible({ timeout: 15_000 });
+  await expect(status).toContainText('Auto-renew');
+  await expect(status.getByRole('button', { name: 'Renew now' })).toBeVisible();
+  expect(sent).toMatchObject({ domains: ['tv.example.com'], email: 'ops@example.com', staging: false, skip_dns_check: false, create_http_listener: true });
+  await page.screenshot({ path: join(shots, 'tls-acme.png'), fullPage: true });
+});
+
+test("TLS settings: certbot (More options) shows the checks and the command to run as root", async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/settings/tls');
+  await page.locator('[data-block="acme"]').getByRole('button', { name: 'More options' }).click();
+  await page.getByRole('switch', { name: 'Use certbot instead' }).click();
+  const block = page.locator('[data-block="certbot"]');
   let sent: Record<string, unknown> | null = null;
   await page.route('**/api/v1/tls/letsencrypt', async (route) => {
     sent = route.request().postDataJSON();

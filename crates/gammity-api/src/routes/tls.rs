@@ -7,6 +7,9 @@
 //!   confirm-or-rollback window when it is the listener of this dashboard session).
 //! - `POST /tls/letsencrypt`: prepares a Let's Encrypt certificate (DNS check, certbot, the
 //!   challenge listener) and returns the command to run as root; see [`crate::acme`].
+//! - `GET /tls/acme`, `POST /tls/acme`, `POST /tls/acme/renew`: the built-in ACME client
+//!   ([`crate::letsencrypt`]): its certificates, setting it up on a listener (the order starts
+//!   once the change is written), and ordering now.
 //! - `GET /config/listeners/pending`, `POST /config/listeners/confirm`: the listener change that
 //!   waits for its confirmation ([`crate::listener_guard`]).
 //!
@@ -27,7 +30,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use gammity_config::model::{Listener, ListenerRole, Tls};
+use gammity_config::model::{Listener, ListenerRole, Tls, TlsAcme};
 use gammity_config::{MutationError, VersionSource};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -35,6 +38,7 @@ use serde_json::json;
 use super::mutate;
 use crate::ApiState;
 use crate::acme;
+use crate::letsencrypt;
 use crate::listener_guard::{self, ConfirmError, Serving};
 use crate::router::{fail, ok};
 use crate::tls_material::{self, Analysis, Expectation, InputFile};
@@ -331,6 +335,7 @@ pub(crate) async fn upload(
     let tls = Tls {
         cert: cert.display().to_string(),
         key: key.display().to_string(),
+        acme: None,
     };
     let target = listener.clone();
     let result = UploadResult {
@@ -546,6 +551,356 @@ pub(crate) async fn letsencrypt(
         None,
     )
     .await
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AcmeBody {
+    /// The listener (its `bind`) that gets the certificate; added with the default roles when
+    /// there is none on that address.
+    listener: String,
+    /// One or more domains (a list, or comma separated).
+    domains: Vec<String>,
+    email: String,
+    #[serde(default)]
+    staging: bool,
+    #[serde(default)]
+    directory: Option<String>,
+    /// Request even when DNS does not point at this host (a NAT or proxy).
+    #[serde(default)]
+    skip_dns_check: bool,
+    /// Add a listener on port 80 that serves only the challenge when there is none.
+    #[serde(default = "yes")]
+    create_http_listener: bool,
+    #[serde(default)]
+    revision: Option<String>,
+}
+
+/// The answer of `POST /tls/acme`.
+#[derive(Debug, Clone, Serialize)]
+struct AcmeSetup {
+    listener: String,
+    domains: Vec<String>,
+    cert: String,
+    key: String,
+    /// Whether a challenge listener on port 80 was added by this request.
+    created_listener: bool,
+    /// The listener that serves the challenge.
+    challenge_listener: Option<String>,
+    dns: Vec<acme::DnsCheck>,
+}
+
+/// `GET /tls/acme`: the certificates of the built-in ACME client.
+pub(crate) async fn acme_status(State(api): State<ApiState>) -> Response {
+    let config = api.config().config();
+    let manager = api.letsencrypt().clone();
+    let view = tokio::task::spawn_blocking(move || {
+        json!({
+            "certificates": manager.status(&config, SystemTime::now()),
+            "challenge_listener": acme::challenge_listener(&config).map(|l| l.bind.to_string()),
+        })
+    })
+    .await;
+    match view {
+        Ok(v) => ok(&api, &v),
+        Err(_) => fail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the certificates could not be read",
+            &[],
+        ),
+    }
+}
+
+/// `POST /tls/acme`: sets up the built-in ACME client on a listener and orders the
+/// certificate at once (a config change like any other: validated, versioned, audited as
+/// `tls.acme`, with the confirm-or-rollback window on the dashboard's own listener).
+pub(crate) async fn acme_setup(
+    State(api): State<ApiState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let value = match mutate::json_body(&body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let body: AcmeBody = match serde_json::from_value(value) {
+        Ok(b) => b,
+        Err(e) => return bad("bad_request", &format!("invalid body: {e}")),
+    };
+    let domains = acme::parse_domains(&body.domains);
+    if domains.is_empty() {
+        return bad("domains_required", "name at least one domain");
+    }
+    if let Some((d, problem)) = domains
+        .iter()
+        .find_map(|d| TlsAcme::domain_problem(d).map(|p| (d, p)))
+    {
+        return bad("bad_domain", &format!("{d}: {problem}"));
+    }
+    let email = body.email.trim().to_owned();
+    if !email
+        .split_once('@')
+        .is_some_and(|(u, h)| !u.is_empty() && h.contains('.'))
+        || email.contains(char::is_whitespace)
+    {
+        return bad("bad_email", "an e-mail address is required for the account");
+    }
+    let directory = body
+        .directory
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(str::to_owned);
+    if directory
+        .as_deref()
+        .is_some_and(|d| !(d.starts_with("https://") || d.starts_with("http://")))
+    {
+        return bad(
+            "bad_directory",
+            "the ACME directory must be an https:// URL",
+        );
+    }
+    let bind: SocketAddr = match body.listener.parse() {
+        Ok(b) => b,
+        Err(_) => {
+            return bad(
+                "bad_listener",
+                &format!("{}: not an address:port", body.listener),
+            );
+        }
+    };
+    if bind.port() == 80 {
+        return bad(
+            "port_80",
+            "port 80 must stay plain HTTP: the CA fetches the challenge there. Use 443",
+        );
+    }
+    let config = api.config().config();
+    let existing = listener_guard::effective_listeners(&config.http.listeners)
+        .into_iter()
+        .find(|l| l.bind == bind);
+    if existing
+        .as_ref()
+        .is_some_and(|l| l.roles.contains(&ListenerRole::Cluster))
+        && config.cluster.as_ref().is_some_and(|c| c.tls.is_some())
+    {
+        return bad(
+            "cluster_tls",
+            "this listener uses the certificate of cluster.tls (mutual TLS); change that instead",
+        );
+    }
+    // Refuse domains whose DNS does not point here (the CA would ask another host), unless
+    // the administrator knows better (a NAT or proxy gammity cannot see through).
+    let dns = if body.skip_dns_check {
+        Vec::new()
+    } else {
+        let names = domains.clone();
+        tokio::task::spawn_blocking(move || acme::dns_check(&names, &acme::host_addresses()))
+            .await
+            .unwrap_or_default()
+    };
+    let wrong: Vec<String> = dns
+        .iter()
+        .filter(|c| !c.ok)
+        .map(|c| format!("{} {}", c.domain, c.verdict))
+        .collect();
+    if !wrong.is_empty() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            axum::Json(json!({
+                "ok": false,
+                "error": {
+                    "code": "dns_mismatch",
+                    "message": format!(
+                        "DNS does not point at this host: {}. Fix the DNS records, or, when this \
+                         host is behind a NAT or proxy, request anyway (skip_dns_check)",
+                        wrong.join("; ")
+                    ),
+                    "details": [],
+                },
+                "data": { "dns": dns },
+            })),
+        )
+            .into_response();
+    }
+    let data_dir = gammity_config::history::data_dir(&config, api.config().path());
+    let (cert, key) = letsencrypt::store::cert_paths(&data_dir, &domains[0]);
+    let placeholder = {
+        let (cert, key, names) = (cert.clone(), key.clone(), domains.clone());
+        tokio::task::spawn_blocking(move || {
+            letsencrypt::store::ensure_placeholder(&cert, &key, &names)
+        })
+        .await
+    };
+    match placeholder {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => {
+            return fail(StatusCode::INTERNAL_SERVER_ERROR, "store_failed", &e, &[]);
+        }
+        Err(_) => {
+            return fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "the placeholder could not be written",
+                &[],
+            );
+        }
+    }
+    let has_challenge = acme::challenge_listener(&config).is_some();
+    let port_80_taken = config.http.listeners.iter().any(|l| l.bind.port() == 80);
+    let create = !has_challenge && !port_80_taken && body.create_http_listener;
+    let challenge_listener = if create {
+        Some("0.0.0.0:80".to_owned())
+    } else {
+        acme::challenge_listener(&config).map(|l| l.bind.to_string())
+    };
+    let tls = Tls {
+        cert: cert.display().to_string(),
+        key: key.display().to_string(),
+        acme: Some(TlsAcme {
+            domains: domains.clone(),
+            email,
+            staging: body.staging,
+            directory,
+            skip_dns_check: body.skip_dns_check,
+        }),
+    };
+    if let Some(request) = crate::audit::context::current() {
+        let mut hint = request.hint();
+        hint.target = Some(bind.to_string());
+        hint.detail = Some(json!({
+            "action": "setup",
+            "domains": domains,
+            "staging": body.staging,
+            "directory": tls.acme.as_ref().map(|a| a.directory_url().to_owned()),
+            "skip_dns_check": body.skip_dns_check,
+            "created_listener": create,
+        }));
+        request.set_hint(hint);
+    }
+    let revision = match revision_or_running(&api, &headers, body.revision) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let result = AcmeSetup {
+        listener: bind.to_string(),
+        domains,
+        cert: tls.cert.clone(),
+        key: tls.key.clone(),
+        created_listener: create,
+        challenge_listener,
+        dns,
+    };
+    let manager = api.letsencrypt().clone();
+    let id = cert.clone();
+    mutate::run_as(
+        &api,
+        VersionSource::Api,
+        revision,
+        move |draft| {
+            let config = &mut **draft;
+            if config.http.listeners.is_empty() {
+                config.http.listeners = listener_guard::effective_listeners(&[]);
+            }
+            match config.http.listeners.iter_mut().find(|l| l.bind == bind) {
+                Some(l) => l.tls = Some(tls),
+                None => {
+                    let roles = listener_guard::effective_listeners(&[])
+                        .into_iter()
+                        .next()
+                        .map(|l| l.roles)
+                        .unwrap_or_default();
+                    config.http.listeners.push(Listener {
+                        bind,
+                        roles,
+                        tls: Some(tls),
+                    });
+                }
+            }
+            if create {
+                let http: SocketAddr = "0.0.0.0:80"
+                    .parse()
+                    .map_err(|_| MutationError::Io("bad address".to_owned()))?;
+                config.http.listeners.push(Listener {
+                    bind: http,
+                    roles: vec![ListenerRole::Acme],
+                    tls: None,
+                });
+            }
+            Ok(())
+        },
+        move |_| {
+            // Issue on save: the order starts once the change is written.
+            let _ = manager.request(&id);
+            result
+        },
+        None,
+    )
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenewBody {
+    /// A listener (its `bind`) whose certificate the ACME client looks after.
+    listener: String,
+}
+
+/// `POST /tls/acme/renew`: orders the certificate of a listener now, whatever the schedule
+/// and the backoff say (audited as `tls.acme`).
+pub(crate) async fn acme_renew(State(api): State<ApiState>, body: Bytes) -> Response {
+    let value = match mutate::json_body(&body) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let body: RenewBody = match serde_json::from_value(value) {
+        Ok(b) => b,
+        Err(e) => return bad("bad_request", &format!("invalid body: {e}")),
+    };
+    let config = api.config().config();
+    let Some(target) = letsencrypt::targets(&config)
+        .into_iter()
+        .find(|t| t.listeners.contains(&body.listener))
+    else {
+        return fail(
+            StatusCode::NOT_FOUND,
+            "not_acme",
+            &format!(
+                "listener {} does not get its certificate from the built-in ACME client",
+                body.listener
+            ),
+            &[],
+        );
+    };
+    if let Some(request) = crate::audit::context::current() {
+        let mut hint = request.hint();
+        hint.target = Some(body.listener);
+        hint.detail = Some(json!({ "action": "renew", "domains": target.acme.domains }));
+        request.set_hint(hint);
+    }
+    match api.letsencrypt().request(&target.cert) {
+        Ok(()) => ok(
+            &api,
+            &json!({ "requested": true, "domains": target.acme.domains }),
+        ),
+        Err(letsencrypt::RequestError::Running) => fail(
+            StatusCode::CONFLICT,
+            "running",
+            "an order for this certificate runs already",
+            &[],
+        ),
+        Err(letsencrypt::RequestError::Unknown) => fail(
+            StatusCode::NOT_FOUND,
+            "not_acme",
+            "no listener uses this certificate",
+            &[],
+        ),
+    }
 }
 
 #[derive(Debug, Deserialize)]

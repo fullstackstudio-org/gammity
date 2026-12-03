@@ -234,8 +234,19 @@ impl Listeners {
         let server = match (mtls, &l.tls) {
             (Some(m), _) => gammity_api::tls::TlsServer::load_mtls(&m.cert, &m.key, &m.ca)
                 .map_err(|e| format!("cluster TLS: {e}"))?,
-            (None, Some(t)) => gammity_api::tls::TlsServer::load(&t.cert, &t.key)
-                .map_err(|e| format!("TLS: {e}"))?,
+            (None, Some(t)) => {
+                if let Some(acme) = &t.acme {
+                    // The built-in ACME client: a placeholder until the first certificate.
+                    gammity_api::letsencrypt::store::ensure_placeholder(
+                        std::path::Path::new(&t.cert),
+                        std::path::Path::new(&t.key),
+                        &acme.domains,
+                    )
+                    .map_err(|e| format!("TLS: {e}"))?;
+                }
+                gammity_api::tls::TlsServer::load(&t.cert, &t.key)
+                    .map_err(|e| format!("TLS: {e}"))?
+            }
             (None, None) => return Ok(None),
         };
         let server = match &self.api {

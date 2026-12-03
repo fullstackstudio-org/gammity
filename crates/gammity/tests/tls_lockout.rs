@@ -200,6 +200,7 @@ async fn an_upload_is_for_admins_audited_private_and_points_the_listener_at_it()
         Some(Tls {
             cert: cert_path.display().to_string(),
             key: key_path.display().to_string(),
+            acme: None,
         })
     );
     assert!(config.http.listeners[1].tls.is_none());
@@ -474,6 +475,7 @@ async fn a_changed_listener_with_a_mismatched_key_keeps_the_old_one_running() {
         tls: Some(Tls {
             cert: dir.join("c.pem").display().to_string(),
             key: dir.join("k.pem").display().to_string(),
+            acme: None,
         }),
         ..plain(&bind)
     }];

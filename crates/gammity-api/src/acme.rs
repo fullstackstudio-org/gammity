@@ -1,6 +1,7 @@
-//! Let's Encrypt with certbot (an external program, the owner's choice): the HTTP-01 challenge
-//! files served by gammity, and the parts of `gammity tls letsencrypt` that the dashboard shares
-//! (the certbot command line, the deploy hook, the DNS check).
+//! The HTTP-01 challenge route (answers of the built-in client from memory, see
+//! [`crate::letsencrypt`], and certbot's webroot files), and Let's Encrypt with certbot (an
+//! external program, the alternative): the parts of `gammity tls letsencrypt` that the
+//! dashboard shares (the certbot command line, the deploy hook, the DNS check).
 //!
 //! certbot's webroot plugin writes `<webroot>/.well-known/acme-challenge/<token>`; gammity
 //! serves that directory (`<data_dir>/acme-webroot`) on every listener on port 80 and on
@@ -70,6 +71,17 @@ pub fn valid_token(token: &str) -> bool {
 async fn challenge(State(api): State<ApiState>, UrlPath(token): UrlPath<String>) -> Response {
     if !valid_token(&token) {
         return StatusCode::NOT_FOUND.into_response();
+    }
+    // The built-in client's answers live in memory; certbot's are files in the webroot.
+    if let Some(answer) = api.letsencrypt().challenges().get(&token) {
+        return (
+            [
+                (header::CONTENT_TYPE, "text/plain"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            answer,
+        )
+            .into_response();
     }
     let path = webroot(&api.config().config(), api.config().path())
         .join(".well-known")

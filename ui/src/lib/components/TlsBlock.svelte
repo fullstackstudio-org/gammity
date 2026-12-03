@@ -2,9 +2,10 @@
   import Toggle from './/Toggle.svelte';
   // Settings > TLS: the certificate of every HTTPS listener (names, issuer, expiry, fingerprint,
   // what is wrong), an upload that recognises whatever files people have (PEM in any order, a
-  // full chain, separate key, DER, PKCS#12/PFX with its password), and Let's Encrypt through
-  // certbot, which needs root: the dashboard checks DNS and certbot and shows the one command to
-  // run on the server. Changing the TLS of the listener this page uses opens the reconnect dialog
+  // full chain, separate key, DER, PKCS#12/PFX with its password), and Let's Encrypt: the built-in
+  // ACME client (domains and an address, one button; it renews by itself), with certbot as the
+  // expert alternative under More options (it needs root: the dashboard checks DNS and certbot
+  // and shows the one command to run on the server). Changing the TLS of the listener this page uses opens the reconnect dialog
   // (ListenerReconnect.svelte). Administrators only (the server refuses others as well).
   import { onMount } from 'svelte';
   import { api, ApiFailure, errorText } from '../api';
@@ -12,6 +13,7 @@
   import { live } from '../live.svelte';
   import { toasts } from '../toast.svelte';
   import { expiryWords, ITEM_WORDS, looksLikePkcs12, splitDomains, toBase64 } from '../tlsview';
+  import AdvancedSection from './AdvancedSection.svelte';
   import CopyField from './CopyField.svelte';
   import Icon from './Icon.svelte';
   import '../../pages/link/drawer.css';
@@ -37,7 +39,7 @@
     roles: string[];
     cert: string;
     key: string;
-    source: 'uploaded' | 'letsencrypt' | 'file';
+    source: 'uploaded' | 'letsencrypt' | 'acme' | 'file';
     chain: CertSummary[];
     key_type?: string | null;
     errors: Finding[];
@@ -66,6 +68,33 @@
     verdict: string;
     ok: boolean;
   }
+  type AcmePhase = 'checking_dns' | 'ordering' | 'validating' | 'issuing' | 'installing';
+  interface AcmeCert {
+    cert: string;
+    listeners: string[];
+    domains: string[];
+    email: string;
+    staging: boolean;
+    directory: string;
+    skip_dns_check: boolean;
+    state: 'pending' | 'valid' | 'renewing' | 'failed';
+    phase?: AcmePhase;
+    issuer?: string;
+    names: string[];
+    not_after_ms?: number;
+    days_left?: number;
+    auto_renew: boolean;
+    next_attempt_ms: number;
+    last_attempt_ms?: number;
+    last_success_ms?: number;
+    last_error?: string;
+    failures: number;
+    dns?: DnsCheck[];
+  }
+  interface AcmeStatus {
+    certificates: AcmeCert[];
+    challenge_listener?: string | null;
+  }
   interface LetsEncryptPlan {
     domains: string[];
     dns: DnsCheck[];
@@ -81,10 +110,21 @@
   let overview = $state.raw<Overview | null>(null);
   let failure = $state<string | null>(null);
 
+  let acmeStatus = $state.raw<AcmeStatus | null>(null);
+
+  async function loadAcme() {
+    try {
+      acmeStatus = await api.get<AcmeStatus>('/tls/acme');
+    } catch {
+      /* the overview reports the failure */
+    }
+  }
+
   async function load() {
     try {
       overview = await api.get<Overview>('/tls');
       failure = null;
+      void loadAcme();
     } catch (e) {
       failure = e instanceof ApiFailure && e.status === 403 ? 'Only administrators can manage certificates.' : errorText(e);
     }
@@ -103,6 +143,7 @@
   const SOURCE_WORDS: Record<ListenerTls['source'], string> = {
     uploaded: 'Uploaded here',
     letsencrypt: "Let's Encrypt (certbot)",
+    acme: "Let's Encrypt, renewed by gammity",
     file: 'File named in the config',
   };
 
@@ -180,7 +221,119 @@
     }
   }
 
-  // ---- Let's Encrypt -------------------------------------------------------------------
+  // ---- Let's Encrypt (built-in ACME client) --------------------------------------------
+  const NEW_443 = '0.0.0.0:443';
+  let acmeDomains = $state('');
+  let acmeEmail = $state('');
+  let acmeListener = $state('');
+  let acmeStaging = $state(false);
+  let behindNat = $state(false);
+  let acmeCreateHttp = $state(true);
+  let useCertbot = $state(false);
+  let ordering = $state(false);
+  let acmeError = $state<string | null>(null);
+  let watching = $state(false);
+
+  // Listeners that can serve HTTPS (port 80 stays plain HTTP for the challenge), and a new one
+  // on port 443 when there is none.
+  const httpsTargets = $derived.by(() => {
+    const list = allListeners.filter((b) => !b.endsWith(':80'));
+    return list.some((b) => b.endsWith(':443')) ? list : [NEW_443, ...list];
+  });
+  $effect(() => {
+    if (acmeListener || !overview) return;
+    acmeListener =
+      overview.listeners.find((l) => l.source === 'acme')?.bind ??
+      overview.listeners[0]?.bind ??
+      (httpsTargets.find((b) => b.endsWith(':443')) || NEW_443);
+  });
+  const challengeListener = $derived(acmeStatus?.challenge_listener ?? overview?.challenge_listener ?? null);
+
+  const STEPS: { label: string; phases: AcmePhase[] }[] = [
+    { label: 'Checking DNS', phases: ['checking_dns'] },
+    { label: 'Validating the domains', phases: ['ordering', 'validating'] },
+    { label: 'Issued', phases: ['issuing', 'installing'] },
+  ];
+  function stepOf(c: AcmeCert): number {
+    if (c.phase) return STEPS.findIndex((s) => s.phases.includes(c.phase as AcmePhase));
+    return c.state === 'valid' ? STEPS.length : -1;
+  }
+  const STATE_WORDS: Record<AcmeCert['state'], { text: string; tone: 'ok' | 'warn' | 'bad' }> = {
+    pending: { text: 'Waiting for the certificate', tone: 'warn' },
+    valid: { text: 'Valid', tone: 'ok' },
+    renewing: { text: 'Renewing', tone: 'ok' },
+    failed: { text: 'Last attempt failed', tone: 'bad' },
+  };
+  function when(ms?: number): string {
+    if (!ms) return '';
+    const d = new Date(ms);
+    return `${d.toISOString().slice(0, 10)} ${d.toTimeString().slice(0, 5)}`;
+  }
+
+  // Follow an order until it is done (the server answers within seconds, the CA within a minute).
+  async function follow() {
+    if (watching) return;
+    watching = true;
+    const started = Date.now();
+    try {
+      while (Date.now() - started < 180_000) {
+        await new Promise((r) => setTimeout(r, 1500));
+        await loadAcme();
+        const busy = acmeStatus?.certificates.some((c) => c.phase || c.state === 'renewing') ?? false;
+        if (!busy && Date.now() - started > 8000) break;
+      }
+    } finally {
+      watching = false;
+      await load();
+    }
+  }
+
+  async function getCertificate() {
+    const list = splitDomains(acmeDomains);
+    if (list.length === 0) {
+      acmeError = 'Enter the domain name of this server.';
+      return;
+    }
+    if (!acmeEmail.includes('@')) {
+      acmeError = 'Enter an e-mail address for the Let’s Encrypt account.';
+      return;
+    }
+    ordering = true;
+    acmeError = null;
+    try {
+      await api.post('/tls/acme', {
+        listener: acmeListener || NEW_443,
+        domains: list,
+        email: acmeEmail.trim(),
+        staging: acmeStaging,
+        skip_dns_check: behindNat,
+        create_http_listener: !challengeListener && acmeCreateHttp,
+      });
+      toasts.show('ok', `Requesting a certificate for ${list.join(', ')}.`);
+      await load();
+      void follow();
+    } catch (e) {
+      acmeError = errorText(e);
+    } finally {
+      ordering = false;
+    }
+  }
+
+  let renewing = $state<string | null>(null);
+  async function renewNow(c: AcmeCert) {
+    renewing = c.cert;
+    try {
+      await api.post('/tls/acme/renew', { listener: c.listeners[0] });
+      toasts.show('ok', `Renewing the certificate for ${c.domains.join(', ')}.`);
+      void follow();
+    } catch (e) {
+      toasts.show('bad', errorText(e));
+    } finally {
+      renewing = null;
+    }
+  }
+
+  // ---- Let's Encrypt through certbot (More options) ------------------------------------
   let domains = $state('');
   let email = $state('');
   let leListener = $state('');
@@ -357,9 +510,113 @@
       </div>
     </section>
 
-    <section aria-labelledby="{uid}-le" class="panel">
+    <section aria-labelledby="{uid}-acme" class="panel" data-block="acme">
       <header>
-        <h3 id="{uid}-le">Let's Encrypt</h3>
+        <h3 id="{uid}-acme">Let's Encrypt</h3>
+        <p class="t-meta">A free certificate that gammity gets and renews by itself, 30 days before it expires.</p>
+      </header>
+      {#each acmeStatus?.certificates ?? [] as c (c.cert)}
+        {@const st = STATE_WORDS[c.state]}
+        {@const step = stepOf(c)}
+        <div class="acme-cert" data-acme-cert={c.domains[0]} aria-label="Let's Encrypt certificate for {c.domains.join(', ')}">
+          <div class="acme-head">
+            <span class="mono bind">{c.domains.join(', ')}</span>
+            <span class="pill {st.tone}" data-acme-state={c.state}>{st.text}</span>
+            {#if c.staging}<span class="t-meta muted">Test certificate</span>{/if}
+          </div>
+          {#if c.phase || (watching && c.state === 'pending')}
+            <ol class="steps" aria-label="Progress">
+              {#each STEPS as s, i (s.label)}
+                <li class:done={i < step} class:now={i === step}>
+                  {#if i < step}<Icon name="check" size={14} />{:else}<span class="dot" aria-hidden="true"></span>{/if}
+                  {s.label}
+                </li>
+              {/each}
+            </ol>
+          {/if}
+          <dl class="facts">
+            <div><dt>Listener</dt><dd class="mono">{c.listeners.join(', ')}</dd></div>
+            {#if c.not_after_ms}
+              <div><dt>Valid until</dt><dd class="num">{when(c.not_after_ms).slice(0, 10)}{c.days_left !== undefined ? ` (${c.days_left} days)` : ''}</dd></div>
+            {/if}
+            <div><dt>Auto-renew</dt><dd>On</dd></div>
+            <div><dt>{c.state === 'valid' ? 'Next renewal' : 'Next attempt'}</dt><dd class="num">{c.phase ? 'Now' : when(c.next_attempt_ms)}</dd></div>
+            {#if c.issuer}<div><dt>Issuer</dt><dd>{c.issuer}</dd></div>{/if}
+          </dl>
+          {#if c.last_error && c.state !== 'valid'}
+            <p class="bad t-small" role="status"><Icon name="warn" size={14} /> {c.last_error}</p>
+          {/if}
+          <div class="row">
+            <button type="button" class="btn small" disabled={!!c.phase || renewing === c.cert} onclick={() => renewNow(c)}>
+              {c.phase ? 'Working' : 'Renew now'}
+            </button>
+          </div>
+        </div>
+      {/each}
+      <form class="ld-form" onsubmit={(e) => (e.preventDefault(), void getCertificate())}>
+        <div class="two">
+          <div class="ld-field">
+            <label class="ld-label" for="{uid}-adom">Domain names</label>
+            <input id="{uid}-adom" class="field mono" autocomplete="off" spellcheck="false" placeholder="tv.example.com" bind:value={acmeDomains} />
+            <p class="ld-hint">Their DNS must point at this server. Several: separate with commas.</p>
+          </div>
+          <div class="ld-field">
+            <label class="ld-label" for="{uid}-amail">E-mail for the account</label>
+            <input id="{uid}-amail" class="field" type="email" autocomplete="email" placeholder="ops@example.com" bind:value={acmeEmail} />
+            <p class="ld-hint">Let's Encrypt writes here when a certificate is about to expire.</p>
+          </div>
+        </div>
+        <div class="ld-field">
+          <label class="ld-label" for="{uid}-alis">Listener</label>
+          <select id="{uid}-alis" class="field mono" bind:value={acmeListener}>
+            {#each httpsTargets as b (b)}<option value={b}>{b}{allListeners.includes(b) ? '' : ' (new)'}</option>{/each}
+          </select>
+        </div>
+        <div class="ld-checks">
+          {#if challengeListener}
+            <p class="t-small">Listener <span class="mono">{challengeListener}</span> answers the challenge.</p>
+          {:else}
+            <Toggle
+              checked={acmeCreateHttp}
+              onchange={(v) => (acmeCreateHttp = v)}
+              label="Add a listener on port 80 for the challenge"
+              help="Let's Encrypt checks the domain over plain HTTP on port 80. This listener serves nothing but that check."
+            />
+          {/if}
+        </div>
+        {#if acmeError}<p class="ld-err" role="alert">{acmeError}</p>{/if}
+        <div class="row"><button type="submit" class="btn primary" disabled={ordering}>{ordering ? 'Requesting' : 'Get certificate'}</button></div>
+        <AdvancedSection title="More options" storageKey="tls-acme">
+          {#snippet children()}
+            <div class="ld-checks">
+              <Toggle
+                checked={acmeStaging}
+                onchange={(v) => (acmeStaging = v)}
+                label="Test certificate"
+                help="From the Let's Encrypt staging service: browsers do not trust it, but its limits are high. Good for a first try."
+              />
+              <Toggle
+                checked={behindNat}
+                onchange={(v) => (behindNat = v)}
+                label="Request even when DNS points elsewhere"
+                help="For a server behind a NAT or proxy that forwards port 80 here, where the DNS check cannot see the way."
+              />
+              <Toggle
+                checked={useCertbot}
+                onchange={(v) => (useCertbot = v)}
+                label="Use certbot instead"
+                help="Certificates from certbot on this server, renewed by certbot's timer. certbot needs root: gammity prepares everything and gives you one command to run."
+              />
+            </div>
+          {/snippet}
+        </AdvancedSection>
+      </form>
+    </section>
+
+    {#if useCertbot}
+    <section aria-labelledby="{uid}-le" class="panel" data-block="certbot">
+      <header>
+        <h3 id="{uid}-le">Let's Encrypt with certbot</h3>
         <p class="t-meta">A free certificate that renews by itself, through certbot on this server. certbot needs root, so gammity prepares and checks everything here and gives you one command to run.</p>
       </header>
       <form class="ld-form" onsubmit={(e) => (e.preventDefault(), void prepare())}>
@@ -425,6 +682,7 @@
         </div>
       {/if}
     </section>
+    {/if}
   </div>
 {/if}
 
@@ -460,6 +718,52 @@
     padding: var(--s-3) var(--s-4);
     margin-bottom: var(--s-3);
     max-width: 760px;
+  }
+  .acme-cert {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+    padding-bottom: var(--s-3);
+    border-bottom: 1px solid var(--line);
+  }
+  .acme-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--s-2);
+  }
+  .acme-cert .facts {
+    margin-top: 0;
+  }
+  .steps {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-2) var(--s-4);
+    font-size: var(--t-small);
+    color: var(--ink-2);
+  }
+  .steps li {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .steps .dot {
+    width: 6px;
+    height: 6px;
+    margin: 0 4px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.5;
+  }
+  .steps li.done {
+    color: var(--onair);
+  }
+  .steps li.now {
+    color: var(--ink);
+    font-weight: 500;
   }
   .cert header {
     display: flex;
