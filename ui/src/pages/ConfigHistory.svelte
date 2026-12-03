@@ -304,7 +304,7 @@
                 {#if loading}
                   <span class="muted">Loading…</span>
                 {:else}
-                  <EmptyState title="No versions have been saved yet." text="Every save of the config keeps the version before it, so you can compare and go back." />
+                  <EmptyState art="history" title="No versions have been saved yet." text="Every save of the config keeps the version before it, so you can compare and go back." />
                 {/if}
               </td>
             </tr>

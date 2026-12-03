@@ -8,6 +8,7 @@
   import { numberedId, uniqueId } from '../../ids';
   import { clone } from '../../streamedit';
   import ConfirmButton from '../ConfirmButton.svelte';
+  import EmptyState from '../EmptyState.svelte';
   import Icon from '../Icon.svelte';
   import TranscoderForm from './TranscoderForm.svelte';
 
@@ -137,7 +138,11 @@
             </td>
           </tr>
         {:else}
-          <tr><td colspan="5" class="empty">{search.trim() ? 'No profile matches.' : 'No profiles yet. A profile holds a ladder and settings that several transcoders share.'}</td></tr>
+          {#if search.trim()}
+            <tr><td colspan="5" class="empty">No profile matches.</td></tr>
+          {:else}
+            <tr><td colspan="5" class="blank"><EmptyState art="profiles" title="No profiles yet." text="A profile holds a ladder and settings that several transcoders share." /></td></tr>
+          {/if}
         {/each}
       </tbody>
     </table>
@@ -168,6 +173,9 @@
   }
   .link:focus-visible {
     outline: 2px solid var(--accent);
+  }
+  .blank {
+    padding: 0 !important;
   }
   .empty {
     padding: 28px 16px !important;

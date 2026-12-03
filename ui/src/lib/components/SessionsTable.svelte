@@ -374,7 +374,7 @@
         <button type="button" class="btn" onclick={clear}>Clear filters</button>
       </EmptyState>
     {:else if streamId}
-      <EmptyState title="Nobody is watching this stream." />
+      <EmptyState art="sessions" title="Nobody is watching this stream." />
     {:else}
       <EmptyState art="sessions" title="Nobody is watching." text="Viewers show up here as soon as they start playing a stream." />
     {/if}

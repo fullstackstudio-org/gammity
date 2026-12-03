@@ -746,6 +746,7 @@
           </div>
           {#if services.length === 0}
             <EmptyState
+              art="adapters"
               title={status.state === 'locked' ? 'The tables have not arrived yet.' : 'No services yet.'}
               text={status.state === 'locked' ? 'The list fills in within a few seconds.' : 'The list fills in once the adapter has lock and the tables arrived.'}
             />

@@ -185,6 +185,7 @@
       </div>
     {:else}
       <EmptyState
+        art="logs"
         title={live.logs.length === 0 ? 'No log lines received yet.' : 'No log lines match this filter.'}
         text={live.logs.length === 0 ? 'Lines appear here as gammity writes them.' : 'Lower the level or clear the search.'}
       />

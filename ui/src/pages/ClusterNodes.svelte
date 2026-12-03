@@ -64,7 +64,7 @@
   <div class="pg"><p class="cl-wait" aria-busy="true">Loading the cluster.</p></div>
 {:else if !view.enabled}
   <div class="pg">
-    <EmptyState title="This server is not part of a cluster." text="To run several gammity servers as one, join this server to a cluster with a code from one of its nodes, or add a cluster section in the settings.">
+    <EmptyState art="cluster" title="This server is not part of a cluster." text="To run several gammity servers as one, join this server to a cluster with a code from one of its nodes, or add a cluster section in the settings.">
       {#if auth.canAdmin}<button type="button" class="btn primary" onclick={() => (connecting = true)}>Connect with a code</button>{/if}
     </EmptyState>
     <ConnectDialog bind:open={connecting} />

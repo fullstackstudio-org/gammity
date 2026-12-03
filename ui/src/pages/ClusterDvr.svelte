@@ -17,9 +17,9 @@
 {#if !dvr}
   <div class="pg"><p class="cl-wait" aria-busy="true">Loading the archives.</p></div>
 {:else if !dvr.enabled}
-  <div class="pg"><EmptyState title="This server is not part of a cluster." text="Archive replication is shown for the nodes of a cluster." /></div>
+  <div class="pg"><EmptyState art="cluster" title="This server is not part of a cluster." text="Archive replication is shown for the nodes of a cluster." /></div>
 {:else if dvr.streams.length === 0}
-  <div class="pg"><EmptyState title="No archives in the cluster." text="Streams that record (DVR) on any node show up here with the state of every copy." /></div>
+  <div class="pg"><EmptyState art="archive" title="No archives in the cluster." text="Streams that record (DVR) on any node show up here with the state of every copy." /></div>
 {:else}
   <div class="pg">
     {#each dvr.streams as s (s.stream)}

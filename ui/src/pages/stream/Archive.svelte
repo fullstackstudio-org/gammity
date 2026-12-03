@@ -234,7 +234,7 @@
 
 <div class="arch" data-testid="archive-tab">
   {#if none}
-    <EmptyState title="This stream is not recorded." text="The archive exists once the stream is recorded. Turn on Record this stream above; the archive appears here when the first segments are written." />
+    <EmptyState art="archive" title="This stream is not recorded." text="Turn on Record this stream above; the archive appears here when the first segments are written." />
   {:else if failure && !info}
     <div class="notice" role="alert">The archive is not available: {failure}. Check that gammity is still running.</div>
   {:else if !info}
@@ -292,7 +292,7 @@
     </section>
 
     {#if empty}
-      <EmptyState title="Nothing is recorded yet." text={info.state === 'recording' ? 'The first segments are being written. Reload this tab in a few seconds.' : (view?.advice ?? 'Start the stream or its recording, and what it sends is kept here.')}>
+      <EmptyState art="archive" title="Nothing is recorded yet." text={info.state === 'recording' ? 'The first segments are being written. Reload this tab in a few seconds.' : (view?.advice ?? 'Start the stream or its recording, and what it sends is kept here.')}>
       </EmptyState>
     {:else}
       <section class="panel" aria-label="Timeline of {name}">

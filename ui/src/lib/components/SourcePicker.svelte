@@ -381,11 +381,11 @@
     {#if capError}
       <p class="t-meta pad err">Could not list the capture devices: {capError}</p>
     {:else if capDevices && !capDevices.supported}
-      <EmptyState title="Capture devices need Linux." text="Webcams and capture cards are read through V4L2 and ALSA, which only Linux has." />
+      <EmptyState art="capture" title="Capture devices need Linux." text="Webcams and capture cards are read through V4L2 and ALSA, which only Linux has." />
     {:else if capLoading && !capDevices}
       <p class="t-meta pad" aria-busy="true">Looking for capture devices.</p>
     {:else if capDevices && capDevices.video.length === 0}
-      <EmptyState title="No capture device found." text="Plug in a webcam or capture card. The gammity user needs the video and audio groups (see the service unit) and the V4L2 driver of the device must be loaded.">
+      <EmptyState art="capture" title="No capture device found." text="Plug in a webcam or capture card. The gammity user needs the video and audio groups (see the service unit) and the V4L2 driver of the device must be loaded.">
         <button type="button" class="btn" onclick={() => void loadCaptureDevices(true).then((d) => (capDevices = d))}>Look again</button>
       </EmptyState>
     {:else if capDevices}
@@ -441,7 +441,7 @@
     {/if}
   {:else}
     {#if sources && sources.providers.length === 0}
-      <EmptyState title="No other gammity servers yet." text="Add a link upstream, or make this server a node of a cluster, under Settings, Link & cluster.">
+      <EmptyState art="link" title="No other gammity servers yet." text="Add a link upstream, or make this server a node of a cluster, under Settings, Link & cluster.">
         <a class="btn" href="#/settings/link">Open Link settings</a>
       </EmptyState>
     {:else}

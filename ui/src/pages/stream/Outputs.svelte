@@ -99,7 +99,7 @@
     </div>
 
     {#if items.length === 0}
-      <EmptyState title="This stream has no outputs." text="Add one to deliver it over HTTP, HLS, UDP or SRT.">
+      <EmptyState art="outputs" title="This stream has no outputs." text="Add one to deliver it over HTTP, HLS, UDP or SRT.">
         {#if s.editable}<button type="button" class="btn primary" onclick={() => (adding = true)}>Add output</button>{/if}
       </EmptyState>
     {:else}

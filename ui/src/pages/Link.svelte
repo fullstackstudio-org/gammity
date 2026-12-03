@@ -543,7 +543,7 @@
         </div>
       </header>
       {#if peerRows.length === 0}
-        <p class="t-meta none">No peers. Nothing is offered to other servers.</p>
+        <EmptyState art="peers" title="No peers." text="Nothing is offered to other servers." />
       {:else}
         <div class="scroll">
           <table class="tbl stack" aria-label="Peers">
@@ -619,7 +619,7 @@
         </div>
       </header>
       {#if upstreamRows.length === 0}
-        <p class="t-meta none">No upstreams. A stream cannot pull from another gammity server yet.</p>
+        <EmptyState art="upstreams" title="No upstreams." text="A stream cannot pull from another gammity server yet." />
       {:else}
         <div class="scroll">
           <table class="tbl stack" aria-label="Upstreams">
@@ -686,7 +686,7 @@
         {#if editable}<button type="button" class="btn" disabled={upstreamIds.length === 0} title={upstreamIds.length === 0 ? 'Add an upstream first' : undefined} onclick={addMirror}><Icon name="plus" size={15} /> Add rule</button>{/if}
       </header>
       {#if mirrorRows.length === 0}
-        <p class="t-meta none">No rules. Streams of an upstream are added one by one when you make a stream.</p>
+        <EmptyState art="mirrors" title="No rules." text="Streams of an upstream are added one by one when you make a stream." />
       {:else}
         <div class="scroll">
           <table class="tbl stack" aria-label="Mirror rules">
@@ -929,9 +929,6 @@
     margin: var(--s-3) 0 0;
     font-size: var(--t-body);
     font-weight: 600;
-  }
-  .none {
-    margin: 0;
   }
   .scroll {
     overflow-x: auto;

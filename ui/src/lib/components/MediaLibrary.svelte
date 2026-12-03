@@ -16,6 +16,7 @@
   import { media } from '../media.svelte';
   import { mediaHref } from '../router.svelte';
   import { toasts } from '../toast.svelte';
+  import EmptyState from './EmptyState.svelte';
   import Icon from './Icon.svelte';
   import MediaThumb from './MediaThumb.svelte';
   import Toolbar from './Toolbar.svelte';
@@ -182,10 +183,11 @@
 {:else if !media.loaded}
   <p class="t-meta" aria-busy="true">Loading the library.</p>
 {:else if ofKind.length === 0}
-  <p class="empty">
-    {kind === 'picture' ? 'No pictures yet.' : kind === 'video' ? 'No videos yet.' : 'The library is empty.'}
-    {#if canWrite}Drop a file above to add one.{/if}
-  </p>
+  <EmptyState
+    art="media"
+    title={kind === 'picture' ? 'No pictures yet.' : kind === 'video' ? 'No videos yet.' : 'The library is empty.'}
+    text={canWrite ? 'Drop a file above to add one.' : undefined}
+  />
 {:else if files.length === 0}
   <p class="empty">
     Nothing matches{narrowed ? '' : ' here'}.

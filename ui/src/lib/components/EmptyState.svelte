@@ -1,21 +1,64 @@
 <script lang="ts" module>
-  /** The nine illustrations (lib/illustrations): one per empty state that teaches a next action. */
-  export type Art = 'streams' | 'adapters' | 'softcams' | 'epg' | 'sessions' | 'all-clear' | 'not-found' | 'transcoded' | 'link';
+  /** The drawn illustrations (lib/illustrations): one per empty state that teaches a next action. */
+  export type Art =
+    | 'streams' | 'adapters' | 'softcams' | 'epg' | 'sessions' | 'all-clear' | 'not-found' | 'transcoded' | 'link'
+    | 'drm' | 'users' | 'peers' | 'upstreams' | 'mirrors' | 'media' | 'profiles' | 'multiplexes' | 'cluster'
+    | 'archive' | 'outputs' | 'history' | 'logs' | 'capture';
 </script>
 
 <script lang="ts">
   // An empty list: one illustration, one sentence of what is missing and one primary action.
   // No box around it; it sits where the list would be.
-  import type { Snippet } from 'svelte';
+  import type { Component, Snippet } from 'svelte';
   import AllClear from '../illustrations/AllClear.svelte';
   import NoAdapters from '../illustrations/NoAdapters.svelte';
+  import NoArchive from '../illustrations/NoArchive.svelte';
+  import NoCapture from '../illustrations/NoCapture.svelte';
+  import NoCluster from '../illustrations/NoCluster.svelte';
+  import NoDrm from '../illustrations/NoDrm.svelte';
   import NoEpg from '../illustrations/NoEpg.svelte';
+  import NoHistory from '../illustrations/NoHistory.svelte';
   import NoLink from '../illustrations/NoLink.svelte';
+  import NoLogs from '../illustrations/NoLogs.svelte';
+  import NoMedia from '../illustrations/NoMedia.svelte';
+  import NoMirrors from '../illustrations/NoMirrors.svelte';
+  import NoMultiplexes from '../illustrations/NoMultiplexes.svelte';
+  import NoOutputs from '../illustrations/NoOutputs.svelte';
+  import NoPeers from '../illustrations/NoPeers.svelte';
+  import NoProfiles from '../illustrations/NoProfiles.svelte';
   import NoSessions from '../illustrations/NoSessions.svelte';
   import NoSoftcams from '../illustrations/NoSoftcams.svelte';
   import NoStreams from '../illustrations/NoStreams.svelte';
   import NotFound from '../illustrations/NotFound.svelte';
   import NoTranscoded from '../illustrations/NoTranscoded.svelte';
+  import NoUpstreams from '../illustrations/NoUpstreams.svelte';
+  import NoUsers from '../illustrations/NoUsers.svelte';
+
+  const drawings: Record<Art, Component<{ width?: number }>> = {
+    streams: NoStreams,
+    adapters: NoAdapters,
+    softcams: NoSoftcams,
+    epg: NoEpg,
+    sessions: NoSessions,
+    'all-clear': AllClear,
+    'not-found': NotFound,
+    transcoded: NoTranscoded,
+    link: NoLink,
+    drm: NoDrm,
+    users: NoUsers,
+    peers: NoPeers,
+    upstreams: NoUpstreams,
+    mirrors: NoMirrors,
+    media: NoMedia,
+    profiles: NoProfiles,
+    multiplexes: NoMultiplexes,
+    cluster: NoCluster,
+    archive: NoArchive,
+    outputs: NoOutputs,
+    history: NoHistory,
+    logs: NoLogs,
+    capture: NoCapture,
+  };
 
   let {
     title,
@@ -40,17 +83,8 @@
   {#if image}
     <div class="art"><img src={image} alt="" width="140" height="140" /></div>
   {:else if art}
-    <div class="art">
-      {#if art === 'streams'}<NoStreams />
-      {:else if art === 'adapters'}<NoAdapters />
-      {:else if art === 'softcams'}<NoSoftcams />
-      {:else if art === 'epg'}<NoEpg />
-      {:else if art === 'sessions'}<NoSessions />
-      {:else if art === 'all-clear'}<AllClear />
-      {:else if art === 'transcoded'}<NoTranscoded />
-      {:else if art === 'link'}<NoLink />
-      {:else}<NotFound />{/if}
-    </div>
+    {@const Drawing = drawings[art]}
+    <div class="art"><Drawing /></div>
   {/if}
   <p class="title">{title}</p>
   {#if text}<p class="text">{text}</p>{/if}

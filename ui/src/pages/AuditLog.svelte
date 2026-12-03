@@ -307,7 +307,7 @@
                     <button type="button" class="btn" onclick={clearFilters}>Clear filters</button>
                   </EmptyState>
                 {:else}
-                  <EmptyState title="Nothing has been recorded yet." text="Every change to the config, every sign-in and every restore is listed here." />
+                  <EmptyState art="history" title="Nothing has been recorded yet." text="Every change to the config, every sign-in and every restore is listed here." />
                 {/if}
               </td>
             </tr>

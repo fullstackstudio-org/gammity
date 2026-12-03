@@ -35,6 +35,22 @@
     { art: 'sessions', title: 'Nobody is watching.' },
     { art: 'all-clear', title: 'All 412 streams on air.' },
     { art: 'not-found', title: 'This page does not exist.' },
+    { art: 'transcoded', title: 'No transcoded streams yet.' },
+    { art: 'link', title: 'No link or cluster yet.' },
+    { art: 'drm', title: 'No key providers yet.' },
+    { art: 'users', title: 'No users yet.' },
+    { art: 'peers', title: 'No peers.' },
+    { art: 'upstreams', title: 'No upstreams.' },
+    { art: 'mirrors', title: 'No rules.' },
+    { art: 'media', title: 'No pictures yet.' },
+    { art: 'profiles', title: 'No profiles yet.' },
+    { art: 'multiplexes', title: 'No multiplexes.' },
+    { art: 'cluster', title: 'This server is not part of a cluster.' },
+    { art: 'archive', title: 'Nothing is recorded yet.' },
+    { art: 'outputs', title: 'This stream has no outputs.' },
+    { art: 'history', title: 'Nothing has been recorded yet.' },
+    { art: 'logs', title: 'No log lines received yet.' },
+    { art: 'capture', title: 'No capture device found.' },
   ];
 
   // Tabs.

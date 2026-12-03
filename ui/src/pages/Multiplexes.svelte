@@ -207,7 +207,7 @@
     </table>
     {#if visible.length === 0}
       {#if live.muxLoaded && live.muxes.length === 0}
-        <EmptyState title="No multiplexes." text="A multiplex combines several streams into one transport stream with its own network information and channel numbers.">
+        <EmptyState art="multiplexes" title="No multiplexes." text="A multiplex combines several streams into one transport stream with its own network information and channel numbers.">
           {#if live.canEditConfig}<a class="btn primary" href={newMuxHref()}><Icon name="plus" size={15} /> New multiplex</a>{/if}
         </EmptyState>
       {:else}

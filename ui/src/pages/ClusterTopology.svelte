@@ -94,9 +94,9 @@
 {#if !cl}
   <div class="pg"><p class="cl-wait" aria-busy="true">Loading the topology.</p></div>
 {:else if !cl.overview.enabled}
-  <div class="pg"><EmptyState title="This server is not part of a cluster." text="The topology shows the groups of a cluster and the streams that flow through them." /></div>
+  <div class="pg"><EmptyState art="cluster" title="This server is not part of a cluster." text="The topology shows the groups of a cluster and the streams that flow through them." /></div>
 {:else if groups.length === 0}
-  <div class="pg"><EmptyState title="No groups yet." text="Define groups of nodes in the cluster settings; the topology draws one column per group." /></div>
+  <div class="pg"><EmptyState art="cluster" title="No groups yet." text="Define groups of nodes in the cluster settings; the topology draws one column per group." /></div>
 {:else}
   <div class="pg">
     <div class="cl-strip" role="group" aria-label="Topology controls">

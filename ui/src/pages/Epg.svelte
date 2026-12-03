@@ -220,6 +220,7 @@
         <p class="muted" aria-busy="true">Loading channels.</p>
       {:else if channels.length === 0}
         <EmptyState
+          art="epg"
           title={search || sourceFilter ? 'No channel matches this search.' : 'No channels yet.'}
           text={search || sourceFilter ? undefined : 'They appear once a source has loaded.'}
         />
@@ -350,7 +351,7 @@
       {#if exports === null}
         <p class="muted">Loading exports.</p>
       {:else if exports.length === 0}
-        <EmptyState title="Nothing is exported." text="Combine sources into one XMLTV document for other players, as a file and as a link.">
+        <EmptyState art="epg" title="Nothing is exported." text="Combine sources into one XMLTV document for other players, as a file and as a link.">
           {#if canMap}<a class="btn" href={settingsHref('epg')}>Add an export</a>{/if}
         </EmptyState>
       {:else}

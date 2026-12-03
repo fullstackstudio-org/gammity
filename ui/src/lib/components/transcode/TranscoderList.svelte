@@ -198,7 +198,7 @@
 {:else if !transcodeLive.loaded}
   <p class="quiet" aria-busy="true">Loading the transcoded streams.</p>
 {:else if transcodeLive.unavailable}
-  <EmptyState title="This server runs no transcoding." />
+  <EmptyState art="transcoded" title="This server runs no transcoding." />
 {:else}
   <EmptyState
     art="transcoded"

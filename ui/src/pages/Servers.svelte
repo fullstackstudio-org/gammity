@@ -128,7 +128,7 @@
           <tr>
             <td colspan="8" class="empty">
               {#if loaded}
-                <EmptyState title="No servers." text="This server did not answer. Check that gammity is still running." />
+                <EmptyState art="not-found" title="No servers." text="This server did not answer. Check that gammity is still running." />
               {:else}
                 <span class="muted">Asking the servers.</span>
               {/if}

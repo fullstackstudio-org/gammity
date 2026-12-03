@@ -156,7 +156,7 @@
 {#if !jobs}
   <div class="pg"><p class="cl-wait" aria-busy="true">Loading the jobs.</p></div>
 {:else if !jobs.enabled}
-  <div class="pg"><EmptyState title="This server is not part of a cluster." text="Jobs are the placed streams and transcoders of a cluster." /></div>
+  <div class="pg"><EmptyState art="cluster" title="This server is not part of a cluster." text="Jobs are the placed streams and transcoders of a cluster." /></div>
 {:else}
   <div class="pg">
     <div class="cl-strip" aria-label="Scheduler">

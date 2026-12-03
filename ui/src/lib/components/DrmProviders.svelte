@@ -108,7 +108,7 @@
   {:else if failure && providers.length === 0}
     <p class="muted" role="status">{failure}</p>
   {:else if providers.length === 0}
-    <EmptyState title="No key providers yet." text="A key provider gives the content keys for encrypted HLS (fMP4) and DASH outputs: fixed keys, or a DRM service such as BuyDRM. Add one below, then pick it in the DRM block of an output.">
+    <EmptyState art="drm" title="No key providers yet." text="A key provider gives the content keys for encrypted HLS and DASH outputs: fixed keys, or a DRM service.">
       <button type="button" class="btn primary" onclick={addProvider}>Add key provider</button>
     </EmptyState>
   {:else}
