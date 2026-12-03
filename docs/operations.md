@@ -1120,8 +1120,7 @@ WARN gammity::run: the default of settings.update.api changed from false to true
 
 The same list is `GET /api/v1/config/changed-defaults` and is shown under System, Defaults in the dashboard. The check
 reads the file as it is on disk: a setting that is there, with whatever value, is not reported. To keep the old
-behaviour, set the setting to the old value. Pin everything (the whole config as it is today) with **System, Defaults,
-Pin all defaults**; see [the dashboard](dashboard.md#defaults-shown-prefilled-and-pinned).
+behaviour, set the setting to the old value; see [the dashboard](dashboard.md#defaults-shown-and-prefilled).
 
 A value that equals the default of a setting that gammity does not store as an optional value (most numbers, switches
 and enums with a default) is left out of the file when gammity writes the config, like every other default, so such a

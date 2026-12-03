@@ -52,6 +52,7 @@
   import FormSection from '../lib/form/FormSection.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import FeatureList from '../lib/components/FeatureList.svelte';
+  import QualitySettings from '../lib/components/QualitySettings.svelte';
   import ExporterStatus from '../lib/components/ExporterStatus.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import ReadOnlyNote from '../lib/components/ReadOnlyNote.svelte';
@@ -65,7 +66,7 @@
     section,
     body,
     onsaved,
-    pin = true,
+    pin = false,
   }: {
     section: Section;
     /** A section that draws its own body instead of its groups. */
@@ -650,6 +651,14 @@
                     onchange={(name, next) => setAt(`${p}.${name}`, next)}
                     path={p}
                   />
+                {:else if p === 'settings.quality'}
+                  <QualitySettings
+                    bind:value={() => getAt(p) as Obj | undefined, (v) => setAt(p, v)}
+                    path={p}
+                    scope="global"
+                    props={model.shape(propsOf(group)[key]).node.properties ?? {}}
+                    readonly={!editable || saving}
+                  />
                 {:else}
                 <Field
                   node={propsOf(group)[key]}
@@ -745,14 +754,6 @@
         <footer class="bar">
           <span class="t-small">{#if saving}Saving.{:else if testing}Testing.{:else if dirty}You have unsaved changes.{:else}No changes.{/if}</span>
           <span class="sp"></span>
-          {#if pin}<button
-            type="button"
-            class="btn"
-            data-pin-defaults
-            disabled={saving}
-            title="Write the default of every empty setting of this section into the form, so an update cannot change it. You review the change before it is saved."
-            onclick={pinHere}
-          >Pin defaults</button>{/if}
           <button type="button" class="btn" disabled={!dirty || saving} onclick={revert}>Revert</button>
           <SaveButtons
             onsave={() => {

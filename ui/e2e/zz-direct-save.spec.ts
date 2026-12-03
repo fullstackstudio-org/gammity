@@ -109,20 +109,6 @@ test('settings with review off: Save writes at once, Details shows the diff, Und
   await expect.poll(() => configInFile().logging?.level).toBe('info');
 });
 
-test('settings with review off: "Pin defaults" is still reviewed before it is saved', async ({ page }) => {
-  await login(page, 'admin');
-  await page.goto('/#/settings/system');
-  await expect(page.getByRole('heading', { name: 'Logging', exact: true })).toBeVisible();
-  await page.locator('[data-pin-defaults]').click();
-  const filled = await page.getByText(/filled with (its|their) default/).count();
-  test.skip(filled === 0, 'every setting of this section is set already');
-  await page.getByRole('button', { name: 'Save', exact: true }).click();
-  const review = page.getByRole('dialog', { name: 'Review the changes' });
-  await expect(review).toBeVisible();
-  await review.getByRole('button', { name: 'Back to editing' }).click();
-  await page.getByRole('button', { name: 'Revert' }).click();
-});
-
 test('bulk edit with review off: a change that restarts nothing is saved at once, with Undo', async ({ page }) => {
   await login(page, 'admin');
   await openEditor(page);

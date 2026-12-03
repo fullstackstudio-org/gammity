@@ -58,14 +58,6 @@
           {s.saving ? 'Saving' : `${createLabel} ${s.kind.noun}`}
         </button>
       {:else}
-        <button
-          type="button"
-          class="btn"
-          data-pin-defaults
-          disabled={s.saving}
-          title="Write the default of every empty setting into this {s.kind.noun}, so an update cannot change it. You review the change before it is saved."
-          onclick={() => s.pin()}
-        >Pin defaults</button>
         {#if s.dirty}
           <ConfirmButton
             label="Discard"

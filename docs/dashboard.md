@@ -138,7 +138,7 @@ config history, so it can be rolled back from Settings > Backup & history.
 
 ![The review dialog of a change](images/dashboard/review-dialog.png)
 
-## Defaults: shown, prefilled and pinned
+## Defaults: shown and prefilled
 
 A setting you leave empty means its default, and the dashboard says which one. Every setting that has a default carries
 it in the config schema (`default` in `schema/gammity.schema.json`), so the forms and the API tell the same story.
@@ -150,13 +150,8 @@ it in the config schema (`default` in `schema/gammity.schema.json`), so the form
   multiplex or adapter, the outputs of the DVB scan wizard, an output added in a bulk edit) is prefilled with the
   default of every setting its form shows first. The values are written to the config with the entry, so the entry
   keeps them when a later version changes a default. Settings under **More options** stay empty.
-- **Existing entries are never rewritten.** **Pin defaults** (the button at the bottom of a settings section and of a
-  stream, multiplex or adapter page) fills the empty settings of that section or entry with today's defaults. It is an
-  unsaved change: **Save** shows it in the review dialog like any other edit. **System, Defaults, Pin all defaults**
-  does the same for the whole config as one change, and the review says how many defaults it writes per section.
-  Settings that have a value are not touched, a setting that only means something together with another one
-  (`cbr_buffer_ms` without `cbr_kbps`) or that excludes another one (`gop_s` and `gop_frames`) is left out when the
-  other setting says so.
+- **Existing entries are never rewritten.** Settings left empty keep following the default. To keep a value when
+  a later version changes its default, set it in the form or in the config file.
 - **A default that changed.** System, Defaults lists the settings the config file leaves out although their default
   changed in a release (`GET /api/v1/config/changed-defaults`), with what changed and how to keep the old value.
 

@@ -6,7 +6,6 @@
   import { byteRate, bytes, dateTime, duration, int, percent } from '../lib/format';
   import { live } from '../lib/live.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
-  import PinDefaults from '../lib/components/PinDefaults.svelte';
   import Sparkline from '../lib/components/Sparkline.svelte';
   import StatusMark from '../lib/components/StatusMark.svelte';
   import GpuPanel from '../lib/components/transcode/GpuPanel.svelte';
@@ -130,7 +129,6 @@
     </div>
   </section>
 
-  <PinDefaults />
 </div>
 
 <style>
