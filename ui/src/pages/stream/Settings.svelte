@@ -13,8 +13,8 @@
   import Autocomplete from '../../lib/form/Autocomplete.svelte';
   import Field from '../../lib/form/Field.svelte';
   import FormSection from '../../lib/form/FormSection.svelte';
-  import AdvancedJson from '../../lib/components/AdvancedJson.svelte';
   import EpgChannelField from '../../lib/components/EpgChannelField.svelte';
+  import EpgSourceDialog from '../../lib/components/EpgSourceDialog.svelte';
   import Modal from '../../lib/components/Modal.svelte';
   import PictureControl from '../../lib/components/PictureControl.svelte';
   import PlacementForm from '../../lib/components/PlacementForm.svelte';
@@ -52,11 +52,22 @@
   const epgSources = $derived(((live.configRaw as { epg?: { sources?: { id: string }[] } } | null)?.epg?.sources ?? []).map((x) => x.id));
   const guideOn = $derived(!!s.draft?.epg);
   const epgNodes = $derived<Record<string, Node> | undefined>(s.ctx && s.props.epg ? s.ctx.model.shape(s.props.epg).node.properties : undefined);
-  const GUIDE_MAIN: [string, string][] = [
-    ['source', 'EPG source'],
-    ['channel', 'Channel in that source'],
+  /** Key, label and (for the first two) a help line in plain words; the schema's own help names config keys. */
+  const GUIDE_MAIN: [string, string, string?][] = [
+    ['source', 'EPG source', 'Where the guide comes from.'],
+    ['channel', 'Channel in that source', 'The channel of this stream in that guide.'],
     ['language', 'Language of the texts'],
   ];
+  /** Sources that exist, or that this change adds with the stream. */
+  const anySource = $derived(epgSources.length > 0 || (s.ctx?.pendingSources.length ?? 0) > 0);
+  const sourceIds = $derived([...epgSources, ...(s.ctx?.pendingSources ?? []).map((p) => String(p.id))]);
+  let creating = $state(false);
+  /** A source made in the dialog is saved with the stream; the guide turns on and points at it. */
+  function sourceMade(source: Record<string, unknown>) {
+    if (!s.ctx || !s.editable) return;
+    s.ctx.addSource(source);
+    s.draft.epg = { ...(s.draft.epg ?? {}), source: String(source.id) };
+  }
   const GUIDE_MORE: [string, string][] = [
     ['present_following', 'Now and next (EIT present/following)'],
     ['schedule', 'Schedule (EIT schedule)'],
@@ -149,6 +160,7 @@
     {/if}
 
     {#if s.props.epg}
+      <EpgSourceDialog bind:open={creating} taken={sourceIds} selfId={st.id} oncreate={sourceMade} />
       <FormSection
         title="Guide"
         intro="The programme guide (EPG) of this channel. gammity inserts it into the stream as EIT, so set-top boxes and players show what is on, and lists the channel in your XMLTV exports."
@@ -162,10 +174,10 @@
               <input type="checkbox" checked={guideOn} disabled={!s.editable} onchange={(e) => setGuide(e.currentTarget.checked)} />
               <span>Add a programme guide (EPG) to this stream</span>
             </label>
-            {#if epgSources.length === 0}
+            {#if !anySource}
               <p class="help">
-                No EPG sources are set up yet. {#if guideOn}Type the address of an XMLTV guide under EPG source to add one with this stream, or{:else}First{/if}
-                add one in <a href={settingsHref('epg')}>Settings › EPG</a>.
+                No guide sources yet — create one here.
+                <button type="button" class="btn small" disabled={!s.editable || !s.ctx} onclick={() => (creating = true)}>New source</button>
               </p>
             {:else if guideOn && !s.draft.epg?.source}
               <p class="help">Choose the EPG source this channel's programmes come from. <a href={settingsHref('epg')}>Settings › EPG</a> lists the sources.</p>
@@ -175,9 +187,9 @@
             <div class="fs-wide"><EpgChannelField {s} nameHint={String(s.draft.name ?? '')} disabled={!s.editable} /></div>
           {/if}
           {#if guideOn && epgNodes}
-            {#each GUIDE_MAIN as [key, text] (key)}
+            {#each GUIDE_MAIN as [key, text, plain] (key)}
               {#if epgNodes[key]}
-                <div><Field node={epgNodes[key]} bind:value={s.draft.epg[key]} path="epg.{key}" label={text} required={key === 'source' || key === 'channel'} /></div>
+                <div><Field node={epgNodes[key]} bind:value={s.draft.epg[key]} path="epg.{key}" label={text} help={plain} required={key === 'source' || key === 'channel'} /></div>
               {/if}
             {/each}
           {/if}
@@ -278,13 +290,6 @@
       </FormSection>
     {/if}
 
-    <FormSection title="Raw configuration" intro="The whole stream as JSON, for anything the forms do not cover. Changes here join the other unsaved changes.">
-      <details class="raw">
-        <summary>Raw JSON of this stream</summary>
-        <AdvancedJson {s} />
-        <p class="t-meta">To change the whole config, use Settings, Backup &amp; history, Raw JSON.</p>
-      </details>
-    </FormSection>
   </div>
 </SettingsBoundary>
 
@@ -358,11 +363,6 @@
     border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
     border-radius: var(--r-control);
     background: var(--warn-tint);
-  }
-  .raw summary {
-    cursor: pointer;
-    font-weight: 500;
-    padding: var(--s-2) 0;
   }
   .err {
     margin: 4px 0 0;
