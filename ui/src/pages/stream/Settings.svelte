@@ -202,11 +202,24 @@
         intro="Whether the stream runs all the time, or only while someone watches it. A stream on demand stops after it has been idle for a while."
       >
         <div class="fs-grid" data-setting="on_demand">
-          <div class="fs-wide f-toggle">
-            <span class="t-label" id="start-mode">Start</span>
-            <div class="seg" role="group" aria-labelledby="start-mode">
-              <button type="button" aria-pressed={!onDemand} disabled={!s.loaded || !s.editable} onclick={() => setOnDemand(false)}>Always on</button>
-              <button type="button" aria-pressed={onDemand} disabled={!s.loaded || !s.editable} onclick={() => setOnDemand(true)}>On demand</button>
+          <div class="fs-wide">
+            <div class="starts" role="radiogroup" aria-label="How the stream starts">
+              {#each [
+                { on: false, title: 'Always on', text: 'Runs all the time. Viewers get the picture at once, and the source is always pulled.' },
+                { on: true, title: 'On demand', text: 'Starts when someone watches and stops after it has been idle. Saves the source and the server.' },
+              ] as o (o.title)}
+                <label class="start" class:chosen={onDemand === o.on}>
+                  <input
+                    type="radio"
+                    name="start-mode"
+                    checked={onDemand === o.on}
+                    disabled={!s.loaded || !s.editable}
+                    onchange={() => setOnDemand(o.on)}
+                  />
+                  <span class="start-t">{o.title}</span>
+                  <span class="start-x">{o.text}</span>
+                </label>
+              {/each}
             </div>
           </div>
           {#if onDemand && idleNode}
@@ -355,5 +368,44 @@
     margin: 4px 0 0;
     color: var(--alarm);
     font-size: var(--t-meta);
+  }
+  /* Two option rows for how the stream starts: a radio, a title and one line each. */
+  .starts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+    gap: var(--s-3);
+    max-width: 720px;
+  }
+  .start {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    column-gap: 10px;
+    row-gap: 2px;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-panel, 8px);
+    cursor: pointer;
+    transition: border-color 120ms ease, background-color 120ms ease;
+  }
+  .start:hover {
+    border-color: var(--ink-3);
+  }
+  .start.chosen {
+    border-color: var(--navy);
+    box-shadow: inset 0 0 0 1px var(--navy);
+  }
+  .start input {
+    margin: 3px 0 0;
+    accent-color: var(--navy);
+  }
+  .start-t {
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .start-x {
+    grid-column: 2;
+    color: var(--ink-2);
+    font-size: var(--t-meta);
+    line-height: 18px;
   }
 </style>
