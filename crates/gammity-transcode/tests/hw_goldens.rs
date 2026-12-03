@@ -612,7 +612,11 @@ fn renditions_the_device_cannot_encode_go_to_the_cpu() {
     let hw = hardware(&s.pipeline);
     let cpu: Vec<&str> = hw.cpu_renditions.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(cpu, ["m", "a", "x", "i"]);
-    assert!(hw.cpu_renditions[1].reason.contains("13.10"));
+    assert!(
+        hw.cpu_renditions[1]
+            .reason
+            .contains("AV1 hardware encoders")
+    );
     assert_eq!(s.notes.len(), 4);
 
     // Only renditions the device cannot encode: an explicit family fails, auto uses the CPU.

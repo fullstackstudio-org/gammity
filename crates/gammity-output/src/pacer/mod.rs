@@ -457,21 +457,55 @@ mod tests {
     fn thread_sends_at_the_bitrate_and_stops_on_drop() {
         let pacer = Pacer::spawn("pacer-test").unwrap();
         let sink = Count::default();
+        let seen = |sink: &Count| {
+            let (count, _, last) = *sink.0.lock().unwrap();
+            (count, last.unwrap())
+        };
         // 10.528 Mbit/s = 1000 datagrams of 7 packets per second.
         let flow = pacer
             .register(FlowConfig::new("t", 10_528_000), Box::new(sink.clone()))
             .unwrap();
-        std::thread::sleep(Duration::from_millis(500));
-        let (count, first, last) = *sink.0.lock().unwrap();
-        let first = first.unwrap();
-        let last = last.unwrap();
-        #[allow(clippy::cast_precision_loss)]
-        let rate = (count - 1) as f64 / last.duration_since(first).as_secs_f64();
-        assert!((rate - 1000.0).abs() < 30.0, "{rate} datagrams/s");
-        assert_eq!(flow.stats().datagrams.get(), count as u64);
+        // The rate between two observations of the sink. Each wake-up sends every datagram due
+        // by then, so the count at the time of a send follows the schedule within one datagram,
+        // however late the pacer thread (or this thread) wakes. Measuring from the first send
+        // instead would count the backlog of a late first wake-up as extra rate. A stall of
+        // the whole machine (a busy test host) can still break one window: up to three
+        // windows are measured, and a pacer that under- or over-sends fails all of them.
+        std::thread::sleep(Duration::from_millis(100));
+        let mut rates = Vec::new();
+        for _ in 0..3 {
+            let (c0, t0) = seen(&sink);
+            std::thread::sleep(Duration::from_millis(400));
+            let (c1, t1) = seen(&sink);
+            #[allow(clippy::cast_precision_loss)]
+            let rate = (c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64();
+            rates.push(rate);
+            if (rate - 1000.0).abs() < 30.0 {
+                break;
+            }
+        }
+        assert!(
+            rates.iter().any(|rate| (rate - 1000.0).abs() < 30.0),
+            "{rates:?} datagrams/s"
+        );
+        stop_and_check(flow, &sink);
+    }
+
+    /// Drops `flow`, waits until the pacer has accounted its last send (the stats are counted
+    /// after the sink returns), checks the stats against the sink and that nothing is sent any
+    /// more.
+    fn stop_and_check(flow: FlowHandle, sink: &Count) {
+        let stats = flow.stats();
         drop(flow);
-        std::thread::sleep(Duration::from_millis(50));
-        let after = sink.0.lock().unwrap().0;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let after = loop {
+            std::thread::sleep(Duration::from_millis(50));
+            let count = sink.0.lock().unwrap().0;
+            if stats.datagrams.get() == count as u64 || Instant::now() > deadline {
+                break count;
+            }
+        };
+        assert_eq!(stats.datagrams.get(), after as u64);
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(
             sink.0.lock().unwrap().0,

@@ -267,6 +267,9 @@ async fn serve(router: Router) -> SocketAddr {
 
 /// The mock CA, and the challenge route of `manager` (what a port-80 listener serves).
 async fn setup(manager: &Manager) -> (Shared, String) {
+    // The tests (and the mock CA) call reqwest before the ACME client installs the process-wide
+    // crypto provider; with one process per test (nextest) nothing else has installed it yet.
+    crate::auth::backend::install_crypto_provider();
     let shared: Shared = Arc::default();
     let ca_key = rcgen::KeyPair::generate().unwrap();
     let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
