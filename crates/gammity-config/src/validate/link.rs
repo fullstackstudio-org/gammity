@@ -181,7 +181,12 @@ impl Validator {
                 }
                 _ => &m.id,
             };
-            if !valid_id(id) {
+            if !m.node.is_made() && m.id.starts_with('_') {
+                self.error(
+                    &format!("{base}.id"),
+                    "ids that start with _ are reserved for the rules made from the take of an upstream node: choose another id",
+                );
+            } else if !valid_id(id) {
                 self.error(&format!("{base}.id"), ID_RULE);
             } else if let Some(first) = seen.insert(&m.id, i) {
                 self.error(
