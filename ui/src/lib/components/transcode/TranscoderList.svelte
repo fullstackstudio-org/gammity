@@ -66,6 +66,13 @@
   function away(e: PointerEvent) {
     if (menuFor !== null && !(e.target as Element).closest('.menuwrap')) menuFor = null;
   }
+
+  /** The whole row opens the transcoded stream, like a stream row; links, buttons and menus keep their own click. */
+  function rowClick(e: MouseEvent, href: string) {
+    if ((e.target as HTMLElement).closest('a, button, input, select, [role="menu"]')) return;
+    if (window.getSelection()?.toString()) return;
+    location.href = href;
+  }
 </script>
 
 <svelte:window onpointerdown={away} />
@@ -91,7 +98,7 @@
           {@const href = inline ? streamHref(rowName(r), 'transcoding') : transcoderHref(r.id)}
           {@const hint = t ? idleHint(t.state) : null}
           {@const readers = (t?.renditions ?? []).reduce((n, x) => n + x.subscribers, 0)}
-          <tr data-id={r.id} data-kind={modelOf(r)}>
+          <tr class="rl-click" data-id={r.id} data-kind={modelOf(r)} onclick={(e) => rowClick(e, href)}>
             <td class="rl-name-cell">
               <div class="rl-stack">
                 <a class="rl-name mono" {href} title={r.id}>{rowName(r)}</a>
@@ -244,5 +251,8 @@
   }
   .loaderr {
     color: var(--alarm);
+  }
+  tr.rl-click {
+    cursor: pointer;
   }
 </style>
