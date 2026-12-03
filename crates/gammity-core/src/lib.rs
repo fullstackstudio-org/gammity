@@ -47,6 +47,7 @@ pub mod psi_snapshot;
 pub mod publisher;
 pub mod registry;
 pub mod repeat;
+pub mod resolve;
 pub mod restart;
 pub mod rtmp_play;
 pub mod runtime;
@@ -87,6 +88,11 @@ pub use probe::{ProbeEnd, probe_source};
 pub use psi_snapshot::PsiSnapshot;
 pub use publisher::{MuxInfo, Publisher, PublisherDirectory};
 pub use registry::{RegistryConfig, RegistryError, SourceRegistry, SourceSubscription};
+pub use resolve::{
+    AddressGuard, InputResolver, ResolveGate, ResolveKind, ResolveOutcome, ResolveReason,
+    ResolveReport, ResolveRequest, ResolveSnapshot, ResolveState, ResolvedCredentials,
+    ResolvedTarget, TargetOrigin,
+};
 pub use restart::{Backoff, RestartPolicy};
 pub use runtime::{
     InputRuntime, OutputProblem, RuntimeRegistry, SelectInputError, StreamRuntime, StreamStatus,

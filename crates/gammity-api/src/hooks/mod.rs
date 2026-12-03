@@ -27,6 +27,8 @@ pub mod validate;
 #[cfg(test)]
 mod exec_tests;
 #[cfg(test)]
+mod resolve_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::HashMap;
