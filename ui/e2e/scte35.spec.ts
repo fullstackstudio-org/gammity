@@ -78,7 +78,7 @@ test('an operator starts and ends an ad break, and the cues are listed', async (
   // The header shows the running break with its countdown.
   const badge = page.locator('[data-ad-break]');
   await expect(badge).toBeVisible({ timeout: 15_000 });
-  await expect(badge).toHaveText(/Ad break · \d+:\d{2} left/);
+  await expect(badge).toHaveText(/Manual ad break · \d+:\d{2} left/);
 
   await panel.getByRole('button', { name: 'Return now' }).click();
   await panel.getByRole('dialog', { name: 'Return to the programme?' }).locator('[data-confirm-action]').click();

@@ -97,8 +97,8 @@ test('add a node: a code with the id, roles and expiry that were chosen, shown o
   await add.getByRole('checkbox', { name: 'Balancer' }).check();
   await add.getByLabel('Zone').fill('ams');
   await add.getByLabel('Code is valid for').selectOption('3600');
-  // The insecure option hides under Advanced, with its warning.
-  await add.getByRole('button', { name: /^Advanced/ }).click();
+  // The insecure option hides under More options, with its warning.
+  await add.getByRole('button', { name: /^More options/ }).click();
   await expect(add.getByRole('note')).toContainText('Only for a network you fully control');
   await add.getByRole('button', { name: 'Make join code' }).click();
 

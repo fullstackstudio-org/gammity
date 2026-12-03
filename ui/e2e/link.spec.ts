@@ -10,12 +10,11 @@ import { envelope, linkConfig, mockLink, origin, overview, now, type Obj } from 
 
 const dialog = (page: Page, name: string | RegExp) => page.getByRole('dialog', { name });
 
-/** "Add a peer" and "Add an upstream" are one dialog each; the hand-made forms sit under More options or Advanced. */
+/** "Add a peer" and "Add an upstream" are one dialog each; the hand-made forms sit under More options. */
 async function byHand(page: Page, opener: string, inside: string | RegExp) {
   await page.getByRole('button', { name: opener }).click();
   const d = dialog(page, opener === 'Add a peer' ? 'Add a peer' : 'Connect with a code');
-  // "Add a peer" keeps the hand-made form under More options; "Connect with a code" under Advanced.
-  await d.getByRole('button', { name: opener === 'Add a peer' ? /^More options/ : /^Advanced/ }).click();
+  await d.getByRole('button', { name: /^More options/ }).click();
   await d.getByRole('button', { name: inside }).click();
 }
 

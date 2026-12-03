@@ -17,7 +17,7 @@ const failure = (status: number, code: string, message: string, revision = 'r9')
 test('settings: after a conflict the re-apply reviews against the latest config and rolls nothing back', async ({ browser, playwright }) => {
   const second = await signedIn(browser, 'admin');
   await second.goto('/#/settings/system');
-  await expect(second.getByLabel(/^Ring size/)).toBeVisible();
+  await expect(second.getByLabel(/^Lines kept in the dashboard/)).toBeVisible();
   const before = streamsInFile().find((s) => s.id === 'demo');
 
   // Another writer changes something outside this section (a stream), after the form was loaded.
@@ -29,7 +29,7 @@ test('settings: after a conflict the re-apply reviews against the latest config 
   const patched = await api.patch('/api/v1/streams/demo', { data: { description: 'Written by another writer' }, headers: { 'X-CSRF-Token': csrf, 'If-Match': revision } });
   expect(patched.ok(), await patched.text()).toBe(true);
 
-  await second.getByLabel(/^Ring size/).fill('888');
+  await second.getByLabel(/^Lines kept in the dashboard/).fill('888');
   await second.getByRole('button', { name: 'Save', exact: true }).click();
   await confirmSave(second);
   await expect(second.getByText('The configuration changed since you opened this form')).toBeVisible();

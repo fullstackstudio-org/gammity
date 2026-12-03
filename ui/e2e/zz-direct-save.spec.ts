@@ -113,11 +113,12 @@ test('bulk edit with review off: a change that restarts nothing is saved at once
   await login(page, 'admin');
   await openEditor(page);
   const drawer = page.locator('.editor');
-  await drawer.locator('summary', { hasText: 'Metadata' }).click();
-  await drawer.getByLabel('Description', { exact: true }).selectOption('set');
+  // "Find a setting" opens the section that holds it; Set to is a segmented control.
+  await drawer.getByLabel('Find a setting').fill('Description');
+  await drawer.getByRole('group', { name: 'Description', exact: true }).getByRole('button', { name: 'Set to', exact: true }).click();
   await drawer.getByLabel('Description value').fill('Saved directly');
   const sent = writes(page);
-  await drawer.getByRole('button', { name: /^Save 1 operation/ }).click();
+  await drawer.getByRole('button', { name: 'Save', exact: true }).click();
 
   const toast = page.getByRole('status').filter({ hasText: /^\s*2 streams changed/ }).last();
   await expect(toast.getByRole('button', { name: 'Undo' })).toBeVisible();
@@ -136,7 +137,7 @@ test('bulk edit with review off: removing outputs asks first', async ({ page }) 
   await openEditor(page);
   const drawer = page.locator('.editor');
   await drawer.getByLabel('Remove outputs', { exact: true }).selectOption('http_ts');
-  await drawer.getByRole('button', { name: /^Save 1 operation/ }).click();
+  await drawer.getByRole('button', { name: 'Save', exact: true }).click();
   const confirm = page.getByRole('dialog', { name: /^Remove 1 entry\?/ });
   await expect(confirm).toContainText('HTTP-TS outputs of 2 streams');
   await confirm.getByRole('button', { name: 'Cancel' }).click();

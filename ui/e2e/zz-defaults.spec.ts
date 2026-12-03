@@ -17,7 +17,7 @@ test('an empty setting shows its default on the label line', async ({ page }) =>
   await sectionTab(page, 'Inputs').click();
   await page.getByRole('button', { name: /^Edit input main/ }).click();
   const drawer = page.getByRole('dialog').last();
-  await expect(drawer.locator('[data-setting="pace"] [data-default]')).toHaveText('Default: pcr');
+  await expect(drawer.locator('[data-setting="pace"] [data-default]')).toHaveText('Default: PCR');
 });
 
 test('a new output starts with the defaults of the settings it shows', async ({ page }) => {

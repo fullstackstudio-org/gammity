@@ -75,57 +75,86 @@ test('copying video or audio hides the encoder fields and a ladder that copies e
   await mock(page);
   await login(page);
   await page.goto('/#/transcoders/news/settings');
-  const card = page.locator('.card').first();
-  await card.getByRole('button', { name: /^Edit rendition/ }).click();
-  await card.getByText('More options', { exact: true }).click();
-  const video = card.getByRole('radiogroup', { name: 'Video' });
-  const audio = card.getByRole('radiogroup', { name: 'Audio' });
+  // The tracks are one table; a track opens its editor in a drawer.
+  const tracks = page.getByRole('table', { name: 'Tracks' });
+  const drawer = page.getByRole('dialog');
+  const openVideo = async () => {
+    await tracks.getByRole('button', { name: 'Edit r1' }).click();
+    await expect(drawer.getByRole('heading', { name: 'Video track' })).toBeVisible();
+  };
+  // "More options" remembers open or closed (per browser), and says how many settings are set.
+  const openMore = async () => {
+    const more = drawer.getByRole('button', { name: /^More options/ });
+    if ((await more.getAttribute('aria-expanded')) !== 'true') await more.click();
+    await expect(more).toHaveAttribute('aria-expanded', 'true');
+  };
+  const closeDrawer = async () => {
+    await drawer.getByRole('button', { name: 'Done' }).click();
+    await expect(drawer).toHaveCount(0);
+  };
+  await openVideo();
+  await openMore();
+  const video = drawer.getByRole('radiogroup', { name: 'What happens to the video' });
+  const audio = drawer.getByRole('radiogroup', { name: 'Audio of this track' });
 
-  // Transcode is the start: the encoder fields are there.
-  await expect(video.getByRole('radio', { name: 'Transcode' })).toBeChecked();
-  await expect(card.getByLabel('Codec', { exact: true })).toBeVisible();
-  await expect(card.getByLabel('Bitrate (kbit/s)', { exact: true })).toBeVisible();
+  // Encode is the start: the encoder fields are there.
+  await expect(video.getByRole('radio', { name: /^Encode/ })).toBeChecked();
+  await expect(drawer.getByLabel('Codec', { exact: true })).toBeVisible();
+  await expect(drawer.getByLabel('Bit rate', { exact: true })).toBeVisible();
 
   // Video copied: no encoder fields, and the audio still follows the default (AAC), so something is transcoded.
-  await video.getByRole('radio', { name: 'Copy from source' }).click();
-  await expect(video.getByRole('radio', { name: 'Copy from source' })).toBeChecked();
-  await expect(card.getByLabel('Codec', { exact: true })).toHaveCount(0);
-  await expect(card.getByLabel('Bitrate (kbit/s)', { exact: true })).toHaveCount(0);
+  await video.getByRole('radio', { name: /^Copy from source/ }).check();
+  await expect(video.getByRole('radio', { name: /^Copy from source/ })).toBeChecked();
+  await expect(drawer.getByLabel('Codec', { exact: true })).toHaveCount(0);
+  await expect(drawer.getByLabel('Bit rate', { exact: true })).toHaveCount(0);
   await expect(page.getByText('nothing is transcoded')).toHaveCount(0);
-  await expect(card.getByText('Copy', { exact: true })).toBeVisible();
+  await expect(tracks.locator('tr[data-track="video"]').getByText('Copy', { exact: true })).toBeVisible();
 
   // Audio copied too: nothing is transcoded, and the page says so.
   await audio.getByRole('radio', { name: 'Copy from source' }).click();
+  await expect(drawer.getByLabel('Audio codec')).toHaveCount(0);
+  await closeDrawer();
   await expect(page.getByRole('status').filter({ hasText: 'nothing is transcoded' })).toBeVisible();
-  await expect(card.getByLabel('Audio codec')).toHaveCount(0);
 
   // Audio transcoded again (video-only copy): the hint is gone and the audio fields are back.
+  await openVideo();
+  await openMore();
   await audio.getByRole('radio', { name: 'Transcode' }).click();
   await expect(page.getByText('nothing is transcoded')).toHaveCount(0);
-  await expect(card.getByLabel('Audio codec')).toBeVisible();
+  await expect(drawer.getByLabel('Audio codec')).toBeVisible();
 
   // Back to a transcoded video with copied audio.
-  await video.getByRole('radio', { name: 'Transcode' }).click();
+  await video.getByRole('radio', { name: /^Encode/ }).check();
   await audio.getByRole('radio', { name: 'Copy from source' }).click();
-  await expect(card.getByLabel('Codec', { exact: true })).toBeVisible();
-  await expect(card.getByLabel('Audio codec')).toHaveCount(0);
+  await expect(drawer.getByLabel('Codec', { exact: true })).toBeVisible();
+  await expect(drawer.getByLabel('Audio codec')).toHaveCount(0);
   await expect(page.getByText('nothing is transcoded')).toHaveCount(0);
-  await expect(card.getByText(/audio copied/)).toBeVisible();
+  await closeDrawer();
 
-  // The transcoder-wide audio and the subtitles have the same choices.
-  const defaults = page.getByRole('radiogroup', { name: 'Default audio' });
-  await defaults.getByRole('radio', { name: 'Copy from source' }).click();
-  await expect(defaults.getByRole('radio', { name: 'Copy from source' })).toBeChecked();
-  await page.getByRole('radiogroup', { name: 'Teletext and DVB subtitles' }).getByRole('radio', { name: 'Drop' }).click();
+  // The transcoder-wide audio (the "Audio" row of the table) has the same choices.
+  await tracks.getByRole('button', { name: 'Edit the audio' }).click();
+  const defaults = drawer.getByRole('radiogroup', { name: 'What happens to the audio' });
+  await defaults.getByRole('radio', { name: /^Copy from source/ }).check();
+  await expect(defaults.getByRole('radio', { name: /^Copy from source/ })).toBeChecked();
+  await expect(tracks.locator('tr[data-track="audio"]').getByText('Copy', { exact: true })).toBeVisible();
+  await closeDrawer();
+
+  // The subtitles have the same kind of choice, under the Encoder section's More options.
+  await page.getByText('More options', { exact: true }).last().click();
+  // A segmented control: one button per choice.
+  const subtitles = page.getByRole('group', { name: 'Teletext and DVB subtitles' });
+  await subtitles.getByRole('button', { name: 'Remove' }).click();
+  await expect(subtitles.getByRole('button', { name: 'Remove' })).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('encoder options and custom arguments sit under Advanced with their messages', async ({ page }) => {
   await mock(page);
   await login(page);
   await page.goto('/#/transcoders/news/settings');
-  const card = page.locator('.card').first();
-  await card.getByRole('button', { name: /^Edit rendition/ }).click();
-  await card.getByText('More options', { exact: true }).click();
+  // The video track opens in a drawer; the encoder options are under its More options.
+  await page.getByRole('table', { name: 'Tracks' }).getByRole('button', { name: 'Edit r1' }).click();
+  const card = page.getByRole('dialog');
+  await card.getByRole('button', { name: /^More options/ }).click();
 
   // Closed to begin with: nothing is set.
   const advanced = card.getByRole('button', { name: 'Advanced' });
@@ -172,7 +201,8 @@ test('encoder options and custom arguments sit under Advanced with their message
   await card.getByText('Allowed options').click();
   await expect(card.locator('.allowed').first()).toContainText('-x264-params');
 
-  // The change reaches the review as separate list items and a map.
+  // The change reaches the review as separate list items and a map (the drawer is closed first).
+  await card.getByRole('button', { name: 'Done' }).click();
   await page.getByRole('button', { name: 'Review and save' }).click();
   const diff = page.getByRole('dialog').getByRole('group', { name: 'Changes' });
   await expect(diff).toContainText('"tune": "zerolatency"');

@@ -7,6 +7,25 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-03
+
+A large release: the dashboard is redesigned page by page, and Let's Encrypt, the shared SRT port, global
+transcoding profiles, media variants, cluster maintenance, viewer countries and saved DVB scans are new.
+
+### Upgrade notes
+
+- **Cluster key rotation starts by itself.** An existing cluster rotates its key for the first time about one day
+  after the upgrade, then every 30 days, unless the secret comes from `${env:NAME}`. Nodes that are offline for longer
+  than the 7-day grace need a re-join code. See [docs/cluster.md](docs/cluster.md#rotating-the-cluster-key).
+- **The link opens an SRT port by default.** A server with peers or a cluster now listens for link SRT on UDP 8890 (or a
+  free port when 8890 is taken). Open it in the firewall, set a fixed `link.srt_port`, or use `"link": {"srt": "off"}`.
+- **The shared SRT port** (UDP 8891) only listens while an output uses it.
+- **GeoIP is on by default** for session statistics: the server downloads the free DB-IP country database once a month
+  (`settings.geoip.enabled: false` turns it off). It never decides who may watch.
+- **Configs are written more carefully**: a config file changed on disk while a change is being saved from the
+  dashboard or API is no longer overwritten; the save is refused as a conflict and the file is loaded.
+
+
 ### Added
 
 - **WebRTC playback (WHEP)**: a new output type `webrtc` plays a stream in browsers with sub-second latency over
@@ -273,6 +292,7 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Fixed
 
+- The built dashboard's Content-Security-Policy now allows `blob:` media and workers, so the live player (mpegts.js and hls.js) plays outside the development server too.
 - DVB adapters on multi-tuner cards: `device_path` names the card, and every adapter of an octa DVB-C/T2 card
   shares it, so an adapter with `device_path` opened the card's first adapter, which another adapter already had
   ("Resource busy" in a retry loop). The new `device_index` says which adapter of the card is meant; without it
