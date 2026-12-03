@@ -402,21 +402,13 @@ fn epg_export_without_xmltv_id_uses_the_astra_stream_id() {
 }
 
 #[test]
-fn srt_interface_is_kept_with_a_warning_about_ambiguity() {
+fn srt_interface_is_kept_without_a_warning() {
+    // Astra's SRT listener binds all addresses of the interface; so does gammity's.
     let r = import(&stream(&["srt://eth1@:9001"], &["srt://eth0@:9002"]));
     let c = config(&r);
     assert_eq!(c["streams"][0]["inputs"][0]["interface"], "eth1");
     assert_eq!(c["streams"][0]["outputs"][0]["interface"], "eth0");
-    assert!(has(
-        &r,
-        ReportSeverity::Warning,
-        "first IPv4 address of `eth0`"
-    ));
-    assert!(has(
-        &r,
-        ReportSeverity::Warning,
-        "first IPv4 address of `eth1`"
-    ));
+    assert!(!has(&r, ReportSeverity::Warning, "SRT interface"));
 }
 
 #[test]

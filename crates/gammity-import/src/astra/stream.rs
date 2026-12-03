@@ -1345,17 +1345,6 @@ impl Conv {
         obj.insert("port".into(), json!(port));
         if let Some(i) = iface {
             obj.insert("interface".into(), json!(i));
-            // How Astra resolves an interface name in an SRT URL is not documented, and
-            // gammity binds the first IPv4 address of the interface. With several addresses
-            // that can differ, so say so and how to pin one.
-            self.report
-                .warn(
-                    path,
-                    format!(
-                        "SRT interface `{i}` is imported as `interface`: gammity binds the first IPv4 address of `{i}`; Astra's choice with several addresses is not documented"
-                    ),
-                )
-                .hint("if the interface has more than one address, set `host` (listener) or `interface` to the IP address that Astra used");
         }
         if let Some(Some(l)) = addr.take("latency")
             && let Ok(l) = l.parse::<u64>()

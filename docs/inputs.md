@@ -219,3 +219,11 @@ source is therefore invisible as long as another source has that GOP.
 - **Events** ([alerts.md](alerts.md)): `input_stalled`, `mirror_down`, `buffer_underrun`.
 
 Real stream addresses belong in a local `*.local.json`, never in the repository.
+
+## SRT listener addresses
+
+An `srt` input in `listener` mode with `"interface": "eth0"` (a name, no `host`) listens on **all IPv4 addresses
+of the interface**, on the same port (still one sender at a time over all of them), as Astra's `srt://eth0@:9101`
+does. The addresses are resolved when the input (re)starts and are listed in the "SRT listening on" log line. To
+listen on a single address, set `host` to that address or put the IP address in `interface`. In `caller` mode the
+connection leaves from the first IPv4 address of the interface.

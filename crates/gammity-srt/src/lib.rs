@@ -39,6 +39,8 @@ use std::fmt;
 use std::future::{Future, poll_fn};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -50,6 +52,9 @@ use tokio::sync::mpsc;
 
 #[allow(unsafe_code)] // The FFI layer: every unsafe block carries a SAFETY comment.
 mod rt;
+
+#[allow(unsafe_code)] // `getifaddrs`, see the module.
+mod ifaddr;
 
 use rt::{ConnectError, Incoming, LastError, Sock};
 pub use rt::{DroppedHook, Handshake, HandshakeHook, HandshakeInfo};
@@ -202,6 +207,10 @@ pub struct SrtOptions {
     /// Local address to bind (caller: source address; listener: listen address). `None`
     /// binds to all IPv4 addresses.
     pub local_ip: Option<IpAddr>,
+    /// Listener only: bind one listener on each of these addresses (same port; callers may
+    /// use any of them). Takes the place of `local_ip` when not empty; see
+    /// [`interface_ipv4s`].
+    pub listen_ips: Vec<IpAddr>,
     /// libsrt packet filter (`SRTO_PACKETFILTER`), e.g. `fec,cols:10,rows:5`.
     pub packetfilter: Option<String>,
     /// Absolute send bandwidth limit in kbit/s (`SRTO_MAXBW`).
@@ -230,6 +239,7 @@ impl Default for SrtOptions {
             connect_timeout: Duration::from_secs(5),
             peer_idle_timeout: Duration::from_secs(5),
             local_ip: None,
+            listen_ips: Vec::new(),
             packetfilter: None,
             maxbw_kbps: None,
             inputbw_kbps: None,
@@ -472,24 +482,48 @@ pub async fn connect(remote: &str, opts: &SrtOptions) -> Result<SrtConnection, S
     }
 }
 
-/// An SRT listener; hands out incoming callers one by one.
-///
-/// Accepted connections are independent of the listener: they keep working after it is
-/// dropped.
+/// Every IPv4 address of the interface called `name`, in the order the system lists them.
+/// An error when the interface does not exist or has no IPv4 address.
+pub fn interface_ipv4s(name: &str) -> std::io::Result<Vec<IpAddr>> {
+    addresses_of(&ifaddr::ipv4_list()?, name)
+}
+
+/// The addresses of `name` in `list` (`(interface, address)` pairs).
+fn addresses_of(list: &[(String, Ipv4Addr)], name: &str) -> std::io::Result<Vec<IpAddr>> {
+    let found: Vec<IpAddr> = list
+        .iter()
+        .filter(|(n, _)| n == name)
+        .map(|(_, ip)| IpAddr::V4(*ip))
+        .collect();
+    if found.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("network interface `{name}` not found or has no IPv4 address"),
+        ));
+    }
+    Ok(found)
+}
+
+/// An SRT listener; hands out incoming callers one by one. It listens on one address, or on
+/// several (every address of an interface) at the same port, all feeding one queue.
 #[derive(Debug)]
 pub struct SrtServer {
-    // Kept for its lifetime: dropping it closes the listening socket.
-    _listener: rt::Listener,
-    incoming: mpsc::Receiver<Incoming>,
-    local: SocketAddr,
+    // Kept for their lifetime: dropping one closes its listening socket.
+    _listeners: Vec<rt::Listener>,
+    incoming: Vec<mpsc::Receiver<Incoming>>,
+    /// Where the next poll of `incoming` starts, so no address starves the others.
+    start: usize,
+    locals: Vec<SocketAddr>,
     /// Options of the listener; accepted connections take their `statsout` from it.
     opts: SrtOptions,
 }
 
 impl SrtServer {
     /// Binds a listener on `port` (and `opts.local_ip`, default all IPv4 addresses; port 0
-    /// picks a free port, see [`SrtServer::local_addr`]). At most `max_peers` accepted
-    /// connections may be alive at once; libsrt refuses further callers with "overload".
+    /// picks a free port, see [`SrtServer::local_addr`]). With `opts.listen_ips` there is one
+    /// listener per address, all on the same port. At most `max_peers` accepted
+    /// connections may be alive at once (over all addresses together); libsrt refuses
+    /// further callers with "overload".
     pub async fn bind(
         port: u16,
         opts: &SrtOptions,
@@ -523,29 +557,72 @@ impl SrtServer {
         dropped: Option<DroppedHook>,
     ) -> Result<Self, SrtError> {
         opts.validate()?;
-        let addr = opts.local(port, false);
-        let sock = opts.socket(false)?;
-        let (listener, incoming) =
-            rt::Listener::bind(sock, addr, max_peers, hook, dropped).map_err(SrtError::Io)?;
-        let local = listener.local_addr().unwrap_or(addr);
+        let addrs: Vec<IpAddr> = if opts.listen_ips.is_empty() {
+            vec![opts.local(port, false).ip()]
+        } else {
+            opts.listen_ips.clone()
+        };
+        let active = Arc::new(AtomicUsize::new(0));
+        let mut port = port;
+        let mut listeners = Vec::new();
+        let mut incoming = Vec::new();
+        let mut locals = Vec::new();
+        for ip in addrs {
+            let addr = SocketAddr::new(ip, port);
+            let sock = opts.socket(false)?;
+            let (listener, rx) = rt::Listener::bind(
+                sock,
+                addr,
+                max_peers,
+                hook.clone(),
+                dropped.clone(),
+                Arc::clone(&active),
+            )
+            .map_err(SrtError::Io)?;
+            let local = listener.local_addr().unwrap_or(addr);
+            // Port 0: the first listener picks a port, the others take the same one.
+            port = local.port();
+            listeners.push(listener);
+            incoming.push(rx);
+            locals.push(local);
+        }
         Ok(Self {
-            _listener: listener,
+            _listeners: listeners,
             incoming,
-            local,
+            start: 0,
+            locals,
             opts: opts.clone(),
         })
     }
 
-    /// The bound address.
+    /// The bound address (the first one when there are several).
     pub fn local_addr(&self) -> SocketAddr {
-        self.local
+        self.locals[0]
     }
 
-    /// Waits for the next caller (accepted or refused). `None` means the listener stopped.
+    /// Every bound address.
+    pub fn local_addrs(&self) -> &[SocketAddr] {
+        &self.locals
+    }
+
+    /// Waits for the next caller (accepted or refused). `None` means a listener stopped.
     ///
     /// Cancel-safe.
     pub async fn next_request(&mut self) -> Option<SrtRequest> {
-        let incoming = self.incoming.recv().await?;
+        let n = self.incoming.len();
+        let start = self.start;
+        let (i, incoming) = poll_fn(|cx| {
+            for k in 0..n {
+                let i = (start + k) % n;
+                if let Poll::Ready(v) = self.incoming[i].poll_recv(cx) {
+                    return Poll::Ready((i, v));
+                }
+            }
+            Poll::Pending
+        })
+        .await;
+        self.start = (i + 1) % n;
+        let incoming = incoming?;
         Some(SrtRequest {
             inner: match incoming {
                 Incoming::Connected {

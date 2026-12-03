@@ -238,6 +238,7 @@ impl SourceFactory for SrtFactory {
         let mut opts =
             SrtOptions::from_input(&self.input).map_err(|e| SourceError::Other(e.to_string()))?;
         opts.local_ip = local_ip(&self.input)?;
+        opts.listen_ips = listen_ips(&self.input)?;
         Ok(Box::new(SrtSource {
             endpoint: self.endpoint.clone(),
             opts,
@@ -277,6 +278,21 @@ fn local_ip(input: &SrtInput) -> Result<Option<IpAddr>, SourceError> {
             Err(_) => Ok(Some(IpAddr::V4(net::interface_ipv4(iface)?))),
         },
         None => Ok(None),
+    }
+}
+
+/// A listener with `interface: <name>` and no `host` binds every IPv4 address of the
+/// interface (as Astra does); an IP address in `interface` or `host` pins one address.
+fn listen_ips(input: &SrtInput) -> Result<Vec<IpAddr>, SourceError> {
+    match &input.interface {
+        Some(iface)
+            if input.mode == gammity_config::model::SrtMode::Listener
+                && input.host.is_none()
+                && iface.parse::<IpAddr>().is_err() =>
+        {
+            gammity_srt::interface_ipv4s(iface).map_err(|e| SourceError::Other(e.to_string()))
+        }
+        _ => Ok(Vec::new()),
     }
 }
 
@@ -377,7 +393,12 @@ impl SrtSource {
         let mut server = SrtServer::bind(port, &self.opts, Some(1))
             .await
             .map_err(|e| SourceError::Other(format!("cannot listen on SRT port {port}: {e}")))?;
-        tracing::info!(source = %ctx.key, "SRT listening on {}", server.local_addr());
+        let bound: Vec<String> = server
+            .local_addrs()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        tracing::info!(source = %ctx.key, "SRT listening on {}", bound.join(", "));
         loop {
             let request = tokio::select! {
                 biased;

@@ -130,3 +130,12 @@ The Outputs tab of the stream has a **Rendition** choice per output and shows th
 
 `/{stream}/media_info.json` and `/{stream}/recording_status.json` describe the tracks and the archive of a stream in
 Flussonic's shape; see [stream-info-json.md](stream-info-json.md).
+
+## SRT listener addresses
+
+An `srt` output in `listener` mode with `"interface": "eth0"` (a name, no `host`) listens on **all IPv4 addresses
+of the interface**, on the same port; a caller can connect on any of them. This is how Astra's
+`srt://eth0@:9101` behaves. `max_clients` counts over all addresses together. The addresses are resolved when the
+output (re)starts and are listed in the "SRT output listening on" log line. To listen on a single address, set
+`host` to that address or put the IP address in `interface`. Callers (mode `caller`) bind one source address:
+the first IPv4 address of the interface.

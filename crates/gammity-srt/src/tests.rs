@@ -501,3 +501,53 @@ async fn fec_filter_connects_and_counts_filter_packets() {
     assert!(rx.rx_filter_extra >= 8, "{rx:?}");
     assert!(tx.to_json()["tx_filter_extra"].as_u64().unwrap() >= 8);
 }
+
+#[test]
+fn an_interface_resolves_to_all_its_addresses() {
+    let list = vec![
+        ("eth0".to_owned(), Ipv4Addr::new(192, 0, 2, 10)),
+        ("lo".to_owned(), Ipv4Addr::LOCALHOST),
+        ("eth0".to_owned(), Ipv4Addr::new(192, 0, 2, 11)),
+    ];
+    assert_eq!(
+        addresses_of(&list, "eth0").unwrap(),
+        vec![
+            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)),
+            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 11))
+        ]
+    );
+    let e = addresses_of(&list, "eth9").unwrap_err();
+    assert!(e.to_string().contains("not found or has no IPv4 address"));
+    assert!(interface_ipv4s("no-such-if0").is_err());
+}
+
+/// One listener per address, same port: a caller reaches the server on either of them.
+/// Linux only: the whole 127.0.0.0/8 answers there, macOS has just 127.0.0.1.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listener_serves_every_address_on_one_port() {
+    let ips = vec![
+        IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+        IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)),
+    ];
+    let o = SrtOptions {
+        listen_ips: ips.clone(),
+        connect_timeout: Duration::from_secs(2),
+        ..SrtOptions::default()
+    };
+    let mut server = SrtServer::bind(0, &o, None).await.unwrap();
+    let port = server.local_addr().port();
+    let bound: Vec<IpAddr> = server.local_addrs().iter().map(SocketAddr::ip).collect();
+    assert_eq!(bound, ips);
+    assert!(server.local_addrs().iter().all(|a| a.port() == port));
+    for ip in ips {
+        let caller = tokio::spawn(async move {
+            connect(&format!("{ip}:{port}"), &SrtOptions::default())
+                .await
+                .map(|c| c.peer())
+        });
+        let request = server.next_request().await.unwrap();
+        let _conn = request.accept().await.unwrap();
+        assert!(caller.await.unwrap().is_ok(), "caller to {ip}");
+    }
+}

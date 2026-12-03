@@ -273,6 +273,7 @@ impl OutputFactory for SrtOutputFactory {
         let mut opts =
             SrtOptions::from_output(&self.cfg).map_err(|e| OutputError::Other(e.to_string()))?;
         opts.local_ip = local_ip(&self.cfg)?;
+        opts.listen_ips = listen_ips(&self.cfg)?;
         Ok(Box::new(SrtOutputTask {
             factory: self.clone(),
             opts,
@@ -297,6 +298,21 @@ fn local_ip(cfg: &SrtOutput) -> Result<Option<IpAddr>, OutputError> {
             Err(_) => Ok(Some(IpAddr::V4(net::interface_ipv4(iface)?))),
         },
         None => Ok(None),
+    }
+}
+
+/// A listener with `interface: <name>` and no `host` binds every IPv4 address of the
+/// interface (as Astra does); an IP address in `interface` or `host` pins one address.
+fn listen_ips(cfg: &SrtOutput) -> Result<Vec<IpAddr>, OutputError> {
+    match &cfg.interface {
+        Some(iface)
+            if cfg.mode == SrtMode::Listener
+                && cfg.host.is_none()
+                && iface.parse::<IpAddr>().is_err() =>
+        {
+            gammity_srt::interface_ipv4s(iface).map_err(|e| OutputError::Other(e.to_string()))
+        }
+        _ => Ok(Vec::new()),
     }
 }
 
@@ -468,7 +484,12 @@ impl SrtOutputTask {
                 .map_err(|e| {
                     OutputError::Other(format!("cannot listen on SRT port {port}: {e}"))
                 })?;
-        tracing::info!(stream = %self.factory.log_stream, output = %ctx.output_id, "SRT output listening on {}", server.local_addr());
+        let bound: Vec<String> = server
+            .local_addrs()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        tracing::info!(stream = %self.factory.log_stream, output = %ctx.output_id, "SRT output listening on {}", bound.join(", "));
         ctx.set_status(OutputStatus::Running);
         let mut peers: Vec<Peer> = Vec::new();
         // Callers waiting for their access decision; dropping the set disconnects them.

@@ -967,13 +967,15 @@ pub(crate) struct Listener {
 impl Listener {
     /// Binds `sock` (already configured) to `addr` and starts listening. At most
     /// `max_peers` accepted connections may be alive at the same time; further callers are
-    /// rejected during the handshake with "overload" (SRT_REJX_OVERLOAD).
+    /// rejected during the handshake with "overload" (SRT_REJX_OVERLOAD). `active` counts the
+    /// accepted connections; listeners that share one counter share the limit.
     pub fn bind(
         sock: Sock,
         addr: SocketAddr,
         max_peers: Option<usize>,
         hook: Option<HandshakeHook>,
         dropped: Option<DroppedHook>,
+        active: Arc<AtomicUsize>,
     ) -> Result<(Self, mpsc::Receiver<Incoming>), String> {
         let rt = runtime()?;
         let err = |e: LastError| e.to_string();
@@ -987,7 +989,7 @@ impl Listener {
         let shared = Arc::new(ListenerShared {
             sock: sock.id(),
             max_peers,
-            active: Arc::new(AtomicUsize::new(0)),
+            active,
             pending: Mutex::new(HashMap::new()),
             tx,
             closed: AtomicBool::new(false),

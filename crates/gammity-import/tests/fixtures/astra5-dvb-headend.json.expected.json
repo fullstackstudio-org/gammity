@@ -36,6 +36,7 @@
     "epg": {
       "exports": [
         {
+          "channel_id": "s002",
           "file": "/var/www/html/channel-one.xml",
           "id": "s002",
           "sources": [
@@ -43,6 +44,7 @@
           ]
         },
         {
+          "channel_id": "s003",
           "file": "/var/www/html/nature.xml",
           "id": "s003",
           "sources": [
@@ -50,6 +52,7 @@
           ]
         },
         {
+          "channel_id": "s004",
           "file": "/var/www/html/regional.xml",
           "id": "s004",
           "sources": [
@@ -527,11 +530,6 @@
     {
       "message": "gammity warns: http.listeners: no listener with the api role: the API and the dashboard are unreachable",
       "path_in_source": "settings",
-      "severity": "warning"
-    },
-    {
-      "message": "gammity warns: epg.exports[3].channel_id: has no placeholder: every EIT channel gets the same id and only the first is exported",
-      "path_in_source": "make_stream[5].epg_export",
       "severity": "warning"
     },
     {

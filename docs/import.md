@@ -164,7 +164,7 @@ converts such an entry into one normal stream:
 | `#src=`, `#renew=`, `#socket_size=` (bytes) | `source`, `igmp_renew_s`, `socket_buffer_kb` (KiB) |
 | `http(s)://...` | `http` input; `.m3u8`/`.m3u` paths, `hls://` and `#hls` give an `hls` input |
 | `#ua=`, `#referrer=`, `#timeout=`, `#bandwidth=` (HLS) | `user_agent`, `headers.Referer`, `timeout_s`, `variant.max_bandwidth` |
-| `srt://host:port`, `srt://[iface@]:port` | `srt` input, `caller` with a host, `listener` without; an `iface@` becomes `interface` with a warning (gammity binds the first IPv4 address of the interface; pin another with an IP address) |
+| `srt://host:port`, `srt://[iface@]:port` | `srt` input, `caller` with a host, `listener` without; an `iface@` becomes `interface`: a listener binds all addresses of the interface, as Astra does |
 | `#latency=`, `#passphrase=`, `#pbkeylen=`, `#streamid=`, `#packetfilter=`, `#mode=` | `latency_ms`, `passphrase`, `pbkeylen`, `streamid`, `packetfilter`, `mode` |
 | `rtsp://...`, `#tcp`, `#udp`, `#ua=` | `rtsp` input, `transport`, `user_agent` |
 | `file://<path>` | `file` input (looping) |
@@ -187,7 +187,7 @@ with a warning.
 |---|---|
 | `udp://[iface@]addr[:port]`, `rtp://...` | `udp` output (port 1234 by default), `rtp` |
 | `#ttl=`, `#sap`, `#join`, `#reload=HHMM`, `#ts_size=204`, `#cbr=`, `#socket_size=` | `ttl`, `sap`, `join`, `reload: "HH:MM"`, `ts_size`, `cbr_kbps`, `socket_buffer_kb` |
-| `srt://host:port`, `srt://[iface@]:port` | `srt` output (an `iface@` becomes `interface` with a warning: gammity binds the first IPv4 address of the interface, and how Astra picks one when the interface has several is not documented; pin the address with `host` or an IP in `interface`); `#oheadbw=` as `oheadbw` |
+| `srt://host:port`, `srt://[iface@]:port` | `srt` output (an `iface@` becomes `interface`: a listener binds all addresses of the interface, as Astra does); `#oheadbw=` as `oheadbw` |
 | `http://addr:port/path` | `http_ts` output with that `path` (`.m3u8`: `hls`); served on the `play` listeners, the address and port of the URL are not used |
 | `hls://<dir>` | `hls` output served over HTTP; gammity does not write segment files (warning) |
 | `file://` | unsupported (no DVR) |
