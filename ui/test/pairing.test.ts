@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { generatedLabel, generatedOf } from '../src/lib/generated.ts';
-import { addressProblem, countdown, hasListenerFor, listenerPort, listenersOf, prefillUrl, rotationActive, shownState, stepStates, type RotationView } from '../src/lib/pairing.ts';
+import { createHash } from 'node:crypto';
+import { addressProblem, codeSummary, countdown, readCode, hasListenerFor, listenerPort, listenersOf, prefillUrl, rotationActive, shownState, stepStates, type RotationView } from '../src/lib/pairing.ts';
 
 test('countdown: seconds, minutes, hours, expired', () => {
   const now = 1_000_000;
@@ -87,4 +88,44 @@ test('generated secrets are read from a write answer and named for people', () =
   assert.deepEqual(generatedOf(null), []);
   assert.equal(generatedLabel('link.peers[1].key'), 'Key of link peer 2');
   assert.equal(generatedLabel('cluster.secret'), 'Cluster secret');
+});
+
+/** A join code as the server makes it (docs: crates/gammity-api/src/pairing/code.rs). */
+function makeCode(kind: 1 | 2, target: string, url: string, opts: { pinned?: boolean; expiresS?: number; version?: number } = {}): string {
+  const enc = new TextEncoder();
+  const exp = Buffer.alloc(8);
+  exp.writeBigUInt64BE(BigInt(opts.expiresS ?? 2_000_000_000));
+  const parts = [Buffer.from([opts.version ?? 1, kind, opts.pinned ? 1 : 0]), Buffer.alloc(8, 1), Buffer.alloc(20, 2), exp];
+  if (opts.pinned) parts.push(Buffer.alloc(32, 3));
+  for (const t of [target, url]) parts.push(Buffer.from([enc.encode(t).length]), Buffer.from(enc.encode(t)));
+  const body = Buffer.concat(parts);
+  const sum = createHash('sha256').update(body).digest().subarray(0, 4);
+  return `gmj1-${Buffer.concat([body, sum]).toString('base64url')}`;
+}
+
+test('a join code says whether it joins a cluster or links a server', () => {
+  const cluster = readCode(makeCode(1, 'node-3', 'https://a.example.com:8443', { pinned: true }));
+  assert.ok(cluster.ok);
+  assert.deepEqual(cluster.info, { kind: 'cluster', target: 'node-3', url: 'https://a.example.com:8443', expiresMs: 2_000_000_000_000, pinned: true });
+  assert.match(codeSummary(cluster.info), /joins the cluster at https:\/\/a\.example\.com:8443 as the node "node-3"/);
+  const link = readCode(`  ${makeCode(2, 'edge-2', 'http://10.0.0.1:8443')}\n`);
+  assert.ok(link.ok);
+  assert.equal(link.info.kind, 'link');
+  assert.equal(link.info.pinned, false);
+  assert.match(codeSummary(link.info), /read streams from http:\/\/10\.0\.0\.1:8443 .*"edge-2"/);
+});
+
+test('a text that is not a join code gets a clear problem', () => {
+  const problem = (t: string) => {
+    const r = readCode(t);
+    assert.equal(r.ok, false);
+    return r.ok ? '' : r.problem;
+  };
+  assert.match(problem(''), /Paste the join code/);
+  assert.match(problem('hello'), /starts with gmj1-/);
+  assert.match(problem('gmj1-!!!'), /damaged/);
+  assert.match(problem('gmj1-AAAA'), /damaged/);
+  assert.match(problem(makeCode(1, 'n', 'http://x', { version: 2 })), /newer version/);
+  const cut = makeCode(1, 'node-3', 'https://a.example.com:8443').slice(0, 60);
+  assert.match(problem(cut), /damaged/);
 });

@@ -3,6 +3,7 @@
 // single node without a cluster or link peers. What is checked is what the dashboard sends and
 // shows: a code is shown once with its expiry and fingerprint, a joined server is told to restart,
 // the rotation panel follows the phases, and a secret is made by the server, never by hand.
+import { createHash } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { login } from './helpers';
 import { envelope, failure, mockCluster, type Obj } from './cluster-mock';
@@ -16,6 +17,15 @@ interface Posts {
 }
 
 const FINGERPRINT = 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99';
+
+/** A join code the way the server encodes it (crates/gammity-api/src/pairing/code.rs), so the dashboard can read its kind. */
+function realCode(kind: 'cluster' | 'link', target: string, url = 'https://a.example.com:8443'): string {
+  const exp = Buffer.alloc(8);
+  exp.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 1000) + 3600));
+  const text = (t: string) => Buffer.concat([Buffer.from([Buffer.byteLength(t)]), Buffer.from(t)]);
+  const body = Buffer.concat([Buffer.from([1, kind === 'cluster' ? 1 : 2, 0]), Buffer.alloc(8, 1), Buffer.alloc(20, 2), exp, text(target), text(url)]);
+  return `gmj1-${Buffer.concat([body, createHash('sha256').update(body).digest().subarray(0, 4)]).toString('base64url')}`;
+}
 
 function code(kind: 'cluster' | 'link', target: string): Obj {
   return { code: `gmj1.${kind}.${target}.SECRETPART`, id: `${kind}-code-1`, kind, target, expires_ms: Date.now() + 900_000, url: 'https://this.example.com:8443', fingerprint: FINGERPRINT };
@@ -120,22 +130,30 @@ test('join a cluster: the code and this server\'s address go to the server, then
     if (joins.length === 1) return route.fulfill(failure(409, 'bad_code', 'This join code is not valid.'));
     return route.fulfill(envelope({ node_id: 'node-3', nodes: [{ id: 'n1' }, { id: 'node-3' }], restart_required: true }));
   });
+  const joinCode = realCode('cluster', 'node-3');
   await page.goto('/#/cluster/nodes');
-  await expect(page.getByRole('heading', { name: 'Join a cluster' })).toBeVisible();
+  await page.getByRole('button', { name: 'Connect with a code' }).click();
+  const join = dialog(page, 'Connect with a code');
+  // Pasting the code says what it will do, and only the fields of that kind show.
+  await join.getByLabel('Join code', { exact: true }).fill('hello');
+  await expect(join.getByRole('alert')).toContainText('starts with gmj1-');
+  await join.getByLabel('Join code', { exact: true }).fill(joinCode);
+  await expect(join.locator('[data-code-kind="cluster"]')).toContainText('joins the cluster at https://a.example.com:8443 as the node "node-3"');
+  await expect(join.getByLabel('Name of the other server')).toHaveCount(0);
   // The address starts from the dashboard's own address and the port of its listener.
-  await expect(page.getByLabel('Address of this server for the other nodes')).toHaveValue(/^http:\/\/127\.0\.0\.1:\d+$/);
-  await page.getByLabel('Join code', { exact: true }).fill('gmj1.cluster.node-3.CODE');
-  await page.getByLabel('Address of this server for the other nodes').fill('https://node3.example.com:8443');
-  await page.getByRole('button', { name: 'Join cluster' }).click();
+  await expect(join.getByLabel('Reachable for the other server at')).toHaveValue(/^http:\/\/127\.0\.0\.1:\d+$/);
+  await join.getByLabel('Reachable for the other server at').selectOption({ label: 'Other address…' });
+  await join.getByLabel('Other address').fill('https://node3.example.com:8443');
+  await join.getByRole('button', { name: 'Join cluster' }).click();
   // A refusal shows the server's own message.
-  await expect(page.getByRole('alert')).toContainText('This join code is not valid.');
-  await page.getByRole('button', { name: 'Join cluster' }).click();
-  const result = page.getByRole('status', { name: 'Join result' });
+  await expect(join.getByRole('alert')).toContainText('This join code is not valid.');
+  await join.getByRole('button', { name: 'Join cluster' }).click();
+  const result = join.getByRole('status', { name: 'Join result' });
   await expect(result).toContainText('joined the cluster as node-3');
   await expect(result).toContainText('Restart gammity');
   expect(joins).toEqual([
-    { code: 'gmj1.cluster.node-3.CODE', url: 'https://node3.example.com:8443' },
-    { code: 'gmj1.cluster.node-3.CODE', url: 'https://node3.example.com:8443' },
+    { code: joinCode, url: 'https://node3.example.com:8443' },
+    { code: joinCode, url: 'https://node3.example.com:8443' },
   ]);
   expect(mock.list).toEqual([]);
 });
@@ -267,17 +285,20 @@ test('add a peer: a code for another server with the chosen address, id and shar
   const mock = await mockPairing(page);
   await login(page, 'admin');
   await page.goto('/#/cluster/link');
-  await page.getByRole('button', { name: 'Add peer', exact: true }).click();
-  const add = dialog(page, 'Add a peer with a join code');
+  await page.getByRole('button', { name: 'Add a peer' }).click();
+  const add = dialog(page, 'Add a peer');
   // The address starts from the dashboard's own address and the port of its listener.
-  await expect(add.getByLabel(/^Address of this server/)).toHaveValue(/^http:\/\/127\.0\.0\.1:\d+$/);
-  await expect(add.getByLabel('Peer id')).toHaveValue('peer-1');
-  await add.getByLabel(/^Address of this server/).fill('https://this.example.com:8443');
-  await add.getByLabel('Peer id').fill('edge-2');
+  await expect(add.getByLabel('Reachable for the other server at')).toHaveValue(/^http:\/\/127\.0\.0\.1:\d+$/);
+  await expect(add.getByLabel('Name', { exact: true })).toHaveValue('peer-1');
+  await add.getByLabel('Reachable for the other server at').selectOption({ label: 'Other address…' });
+  await add.getByLabel('Other address').fill('https://this.example.com:8443');
+  await add.getByLabel('Name', { exact: true }).fill('edge-2');
   await add.getByRole('radio', { name: /^All streams/ }).check();
+  // What it may read and how long the code lives are under Advanced.
+  await add.getByRole('button', { name: /^Advanced/ }).click();
   await add.getByRole('checkbox', { name: 'Archive copy' }).check();
   await add.getByLabel('Code is valid for').selectOption('86400');
-  await add.getByRole('button', { name: 'Make join code' }).click();
+  await add.getByRole('button', { name: 'Create' }).click();
 
   const body = mock.list.find((p) => p.path.endsWith('/link/join-codes'))?.body as Obj;
   expect(body.url).toBe('https://this.example.com:8443');
@@ -315,14 +336,17 @@ test('join with a code: the upstream is added; rotating a key asks first and the
   // A pinned upstream says so.
   await expect(page.locator('tr[data-upstream="hq"]').locator('[data-pinned]')).toHaveText('Pinned certificate');
 
-  await page.getByRole('button', { name: 'Join with code' }).first().click();
-  const join = dialog(page, 'Join with a code');
-  await join.getByLabel('Join code').fill('gmj1.link.edge-9.CODE');
-  await join.getByLabel(/^Upstream id/).fill('hq-2');
-  await join.getByRole('button', { name: 'Join', exact: true }).click();
-  await expect(join.getByRole('status')).toContainText('Joined.');
+  await page.getByRole('button', { name: 'Connect with a code' }).click();
+  const join = dialog(page, 'Connect with a code');
+  const linkCode = realCode('link', 'edge-9');
+  await join.getByLabel('Join code', { exact: true }).fill(linkCode);
+  await expect(join.locator('[data-code-kind="link"]')).toContainText('read streams from https://a.example.com:8443');
+  await expect(join.getByLabel('Reachable for the other server at')).toHaveCount(0);
+  await join.getByLabel(/^Name of the other server/).fill('hq-2');
+  await join.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect(join.getByRole('status')).toContainText('Connected.');
   await expect(join.getByRole('status')).toContainText('hq-2');
-  expect(calls).toEqual([{ path: 'join', body: { code: 'gmj1.link.edge-9.CODE', upstream_id: 'hq-2' } }]);
+  expect(calls).toEqual([{ path: 'join', body: { code: linkCode, upstream_id: 'hq-2' } }]);
   await join.getByRole('button', { name: 'Done' }).click();
 
   // Rotating a key asks first.

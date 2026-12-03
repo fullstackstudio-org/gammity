@@ -225,7 +225,7 @@ link listener on that port, and an expiry (15 minutes by default). It is shown o
 single use and revocable (`GET /api/v1/pairing/codes`, `DELETE /api/v1/pairing/codes/{id}`), audit-logged, never
 logged.
 
-On the subscriber (B), **Join with code** (or `POST /api/v1/link/join { "code", "upstream_id"?, "allow_insecure"? }`)
+On the subscriber (B), **Connect with a code** (or `POST /api/v1/link/join { "code", "upstream_id"?, "allow_insecure"? }`)
 connects to A, accepts only the certificate of the code's fingerprint (`fingerprint_mismatch` otherwise, nothing is
 sent), and redeems the code at `POST /pair/v1/link` on A's link listener. A generates the key (256 random bits), adds
 the peer with the grant of the code, and answers with the key and its link id over that pinned connection; B adds A as
@@ -317,7 +317,7 @@ over from the link (the whole stream of a mirror rule, or a guide, preview, arch
 
 ### Keys in the dashboard
 
-The usual way is a join code (**Add peer**, **Join with code**), above. A key entered by hand in a drawer is made by
+The usual way is a join code (**Add peer**, **Connect with a code**), above. A key entered by hand in a drawer is made by
 the server (**Generate key**: `POST /api/v1/secrets/generate`, 256 random bits), shown
 once in the drawer and once more in the **hand-over** after saving, and written to the config like any other value.
 It is never shown again: the review dialog shows a new key as "(new key)", and everything read back from the server

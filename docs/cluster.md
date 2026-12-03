@@ -174,7 +174,7 @@ of the certificate A's cluster listener presents, and an expiry (15 minutes by d
 once, can be revoked (`DELETE /api/v1/pairing/codes/{id}`, listed by `GET /api/v1/pairing/codes`), and making, using,
 refusing and revoking it are in the audit log. Codes are never logged.
 
-On the new node (B), which needs a listener with the `cluster` role and no `cluster` section yet, **Join a cluster**
+On the new node (B), which needs a listener with the `cluster` role and no `cluster` section yet, **Connect with a code**
 (or `POST /api/v1/cluster/join { "code", "url", "play_url"?, "api_url"?, "allow_insecure"? }`, where `url` is B's own
 cluster address) connects to A over TLS and accepts **only** the certificate of the fingerprint in the code: another
 certificate stops the join before anything is sent (`fingerprint_mismatch`). B sends the token and its address; A

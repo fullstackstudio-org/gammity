@@ -18,7 +18,7 @@
   import Lamp from '../lib/components/Lamp.svelte';
   import Meter from '../lib/components/Meter.svelte';
   import AddNodeDialog from './cluster/AddNodeDialog.svelte';
-  import JoinCluster from './cluster/JoinCluster.svelte';
+  import ConnectDialog from './link/ConnectDialog.svelte';
   import ClusterStandby from './ClusterStandby.svelte';
   import './cluster/cluster.css';
 
@@ -28,6 +28,7 @@
   const configNodes = $derived((live.configRaw as { cluster?: { nodes?: { id: string; api_url?: string | null }[] } } | null)?.cluster?.nodes);
   let busy = $state<string | null>(null);
   let adding = $state(false);
+  let connecting = $state(false);
   /** Bumped when a join code was made, so the list of codes loads again. */
   let codesSeq = $state(0);
 
@@ -58,8 +59,10 @@
   <div class="pg"><p class="cl-wait" aria-busy="true">Loading the cluster.</p></div>
 {:else if !view.enabled}
   <div class="pg">
-    <EmptyState title="This server is not part of a cluster." text="To run several gammity servers as one, join this server to a cluster with a code from one of its nodes, or add a cluster section in the settings." />
-    <JoinCluster />
+    <EmptyState title="This server is not part of a cluster." text="To run several gammity servers as one, join this server to a cluster with a code from one of its nodes, or add a cluster section in the settings.">
+      {#if auth.canAdmin}<button type="button" class="btn primary" onclick={() => (connecting = true)}>Connect with a code</button>{/if}
+    </EmptyState>
+    <ConnectDialog bind:open={connecting} />
   </div>
 {:else}
   <div class="pg">

@@ -79,6 +79,72 @@ export function shownState(row: Pick<CodeRow, 'state' | 'expires_ms'>, nowMs: nu
   return row.state === 'pending' && row.expires_ms <= nowMs ? 'expired' : row.state;
 }
 
+/** What a pasted join code says about itself (read in the browser; the server still checks it). */
+export interface CodeInfo {
+  kind: CodeKind;
+  /** The node id (cluster) or the peer id (link) the code hands to this server. */
+  target: string;
+  /** Base address of the server that made the code. */
+  url: string;
+  expiresMs: number;
+  /** The code carries the certificate fingerprint of that server. */
+  pinned: boolean;
+}
+
+export type CodeReading = { ok: true; info: CodeInfo } | { ok: false; problem: string };
+
+export const CODE_PREFIX = 'gmj1-';
+
+/**
+ * Reads the kind and the target out of a join code: `gmj1-` and URL-safe base64 of version, kind
+ * (1 cluster, 2 link), flags, 8 byte id, 20 byte token, 8 byte expiry, optional 32 byte
+ * fingerprint, the target and the address (each with a length byte), and a 4 byte checksum.
+ * The checksum is left to the server; here only the shape is checked.
+ */
+export function readCode(text: string): CodeReading {
+  const compact = text.replace(/\s+/g, '');
+  if (compact === '') return { ok: false, problem: 'Paste the join code first.' };
+  if (!compact.startsWith(CODE_PREFIX)) return { ok: false, problem: `This is not a join code. A join code starts with ${CODE_PREFIX}` };
+  const damaged: CodeReading = { ok: false, problem: 'This join code looks damaged. Copy it again, whole.' };
+  let bytes: Uint8Array;
+  try {
+    const body = compact.slice(CODE_PREFIX.length).replace(/-/g, '+').replace(/_/g, '/');
+    const bin = atob(body + '='.repeat((4 - (body.length % 4)) % 4));
+    bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  } catch {
+    return damaged;
+  }
+  if (bytes.length < 40) return damaged;
+  if (bytes[0] !== 1) return { ok: false, problem: 'This join code was made by a newer version of gammity.' };
+  const kind: CodeKind | null = bytes[1] === 1 ? 'cluster' : bytes[1] === 2 ? 'link' : null;
+  if (!kind) return damaged;
+  const pinned = (bytes[2] & 1) === 1;
+  let at = 3 + 8 + 20;
+  let expiry = 0;
+  for (let i = 0; i < 8; i++) expiry = expiry * 256 + bytes[at + i];
+  at += 8;
+  if (pinned) at += 32;
+  const text8 = new TextDecoder();
+  const take = (): string | null => {
+    const n = bytes[at];
+    if (n === undefined || at + 1 + n > bytes.length - 4) return null;
+    const out = text8.decode(bytes.slice(at + 1, at + 1 + n));
+    at += 1 + n;
+    return out;
+  };
+  const target = take();
+  const url = take();
+  if (target === null || url === null) return damaged;
+  return { ok: true, info: { kind, target, url, expiresMs: expiry * 1000, pinned } };
+}
+
+/** The one line that says what the code will do, for the Connect dialog. */
+export function codeSummary(info: CodeInfo): string {
+  return info.kind === 'cluster'
+    ? `This server joins the cluster at ${info.url} as the node "${info.target}".`
+    : `This server will read streams from ${info.url} (a link upstream) and is known there as "${info.target}".`;
+}
+
 interface ListenerLike {
   bind?: string;
   roles?: string[] | null;
@@ -109,6 +175,74 @@ export function prefillUrl(where: { protocol: string; hostname: string }, listen
   const host = where.hostname.includes(':') && !where.hostname.startsWith('[') ? `[${where.hostname}]` : where.hostname;
   const scheme = where.protocol === 'https:' ? 'https' : 'http';
   return `${scheme}://${host}:${port}`;
+}
+
+/** One choice of "Reachable for the other server at". */
+export interface AddressOption {
+  url: string;
+  label: string;
+}
+
+interface IfaceLike {
+  name: string;
+  ipv4: string[];
+  loopback?: boolean;
+  up?: boolean;
+}
+
+/**
+ * The addresses this server may be reached at by another one: the address of the dashboard first
+ * (the default), then every IPv4 address of an interface that is up, each with the port of the
+ * listener that has `role` (the port of the dashboard when there is none).
+ */
+export function addressOptions(
+  where: { protocol: string; hostname: string; port?: string },
+  listeners: ListenerLike[] | null | undefined,
+  role: string,
+  ifaces: IfaceLike[] | null | undefined,
+): AddressOption[] {
+  const scheme = where.protocol === 'https:' ? 'https' : 'http';
+  const port = listenerPort(listeners, role) ?? (where.port ? Number(where.port) : null);
+  const build = (host: string) => {
+    const h = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+    return `${scheme}://${h}${port !== null ? `:${port}` : ''}`;
+  };
+  const out: AddressOption[] = [];
+  const seen = new Set<string>();
+  const add = (url: string, label: string) => {
+    if (seen.has(url)) return;
+    seen.add(url);
+    out.push({ url, label });
+  };
+  const named = new Map<string, string>();
+  for (const i of ifaces ?? []) {
+    if (i.loopback || i.up === false) continue;
+    for (const ip of i.ipv4) named.set(build(ip), `${i.name} \u00b7 ${ip}`);
+  }
+  const dash = build(where.hostname);
+  add(dash, named.get(dash) ?? `This dashboard's address \u00b7 ${where.hostname}`);
+  for (const [url, label] of named) add(url, label);
+  return out;
+}
+
+const REMEMBER_KEY = 'gammity.pairing-address.';
+
+/** The address chosen last time for `role` ("link" or "cluster") in this browser, if any. */
+export function rememberedAddress(role: string): string | null {
+  try {
+    const v = localStorage.getItem(REMEMBER_KEY + role);
+    return v && addressProblem(v) === null ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+export function rememberAddress(role: string, url: string): void {
+  try {
+    if (addressProblem(url) === null) localStorage.setItem(REMEMBER_KEY + role, url.trim());
+  } catch {
+    // Not remembered; the dashboard's own address is the default next time.
+  }
 }
 
 /** Whether `url` is a base address (`scheme://host:port`, no path); null when it is. The server decides about plain http. */

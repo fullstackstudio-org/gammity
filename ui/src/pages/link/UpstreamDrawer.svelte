@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toggle from '../../lib/components/Toggle.svelte';
   import { untrack } from 'svelte';
   // Add or change an upstream: another gammity server this one pulls streams from. It needs the
   // address of that server's link listener, the peer id this server has there and the key of that
@@ -148,7 +149,7 @@
               <option value="http">HTTP</option>
             </select>
           </div>
-          <label class="ld-check"><input type="checkbox" bind:checked={plaintext} /><span>Allow plain HTTP<small>Requests are signed either way, but anyone on the path can read the streams.</small></span></label>
+          <Toggle checked={plaintext} onchange={(v) => (plaintext = v)} label="Allow plain HTTP" help="Requests are signed either way, but anyone on the path can read the streams." />
           <div class="ld-field">
             <label class="ld-label" for="{uid}-ca">Certificate authority file</label>
             <input id="{uid}-ca" class="field mono" autocomplete="off" spellcheck="false" bind:value={ca} placeholder="/etc/gammity/origin-ca.pem" />

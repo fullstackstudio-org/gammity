@@ -10,29 +10,36 @@ import { envelope, linkConfig, mockLink, origin, overview, now, type Obj } from 
 
 const dialog = (page: Page, name: string | RegExp) => page.getByRole('dialog', { name });
 
-test('a peer with a generated key: made in the browser, reviewed without the key, saved with the revision of the review, handed over once', async ({ page }) => {
+/** "Add a peer" and "Add an upstream" are one dialog each; the hand-made forms sit under Advanced. */
+async function byHand(page: Page, opener: string, inside: string | RegExp) {
+  await page.getByRole('button', { name: opener }).click();
+  const d = dialog(page, opener === 'Add a peer' ? 'Add a peer' : 'Connect with a code');
+  await d.getByRole('button', { name: /^Advanced/ }).click();
+  await d.getByRole('button', { name: inside }).click();
+}
+
+test('a peer set up by hand: the key is made for it, reviewed without the key, saved with the revision of the review, handed over once', async ({ page }) => {
   const mock = await mockLink(page);
   await login(page, 'admin');
   await page.goto('/#/cluster/link');
-  await page.getByRole('button', { name: 'Add a peer' }).click();
+  await byHand(page, 'Add a peer', 'Set up by hand with a key');
   const drawer = dialog(page, 'Add a peer');
   await drawer.getByLabel('Peer id').fill('edge-2');
-  await drawer.getByRole('button', { name: 'Generate key' }).click();
-  const key = await drawer.getByLabel('New key', { exact: true }).inputValue();
-  expect(key).toMatch(/^[0-9a-f]{64}$/);
   await drawer.getByRole('button', { name: 'Save', exact: true }).click();
 
   // The review shows the entry with the key as a word, the plan of the server, and nothing is written yet.
   const review = dialog(page, 'Add peer edge-2');
   await expect(review.getByRole('group', { name: 'Changes' })).toContainText('"id": "edge-2"');
   await expect(review.getByRole('group', { name: 'Changes' })).toContainText('(new key)');
-  await expect(review).not.toContainText(key);
+  await expect(review).not.toContainText(/[0-9a-f]{64}/);
   await expect(review).toContainText('No stream restarts.');
   expect(mock.puts).toHaveLength(0);
   await review.getByRole('button', { name: /^Save/ }).click();
 
   expect(mock.puts).toHaveLength(1);
   expect(mock.puts[0].ifMatch).toBe('rev-1');
+  const key = String((mock.puts[0].body.link?.peers as Obj[])[0].key);
+  expect(key).toMatch(/^[0-9a-f]{64}$/);
   expect(mock.puts[0].body.link?.peers).toEqual([{ id: 'edge-2', key }]);
 
   // The hand-over for the other server: the key once, the entry to paste there, the address to edit.
@@ -54,7 +61,7 @@ test('an upstream is added with Save and test: reviewed, saved, tested', async (
   const mock = await mockLink(page);
   await login(page, 'admin');
   await page.goto('/#/cluster/link');
-  await page.getByRole('button', { name: 'Add an upstream' }).click();
+  await byHand(page, 'Connect with a code', /by hand/);
   const drawer = dialog(page, 'Add an upstream');
   await drawer.getByLabel('Name').fill('hq');
   await drawer.getByLabel('Address of the other server').fill('https://hq.example.com:8443');
@@ -79,7 +86,7 @@ test('a wrong URL and a short key are refused in words, and a conflict reviews t
   const mock = await mockLink(page, { link: linkConfig() });
   await login(page, 'admin');
   await page.goto('/#/cluster/link');
-  await page.getByRole('button', { name: 'Add upstream' }).click();
+  await byHand(page, 'Connect with a code', /by hand/);
   const drawer = dialog(page, 'Add an upstream');
   await drawer.getByLabel('Name').fill('lab');
   await drawer.getByLabel('Address of the other server').fill('http://lab.example.com');

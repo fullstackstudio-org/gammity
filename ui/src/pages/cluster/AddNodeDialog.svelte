@@ -1,6 +1,6 @@
 <script lang="ts">
   // Cluster, Add node: makes a join code for a new node (`POST /cluster/join-codes`). The new node
-  // enters the code in its own dashboard ("Join a cluster"); nobody types a secret. The code is
+  // enters the code in its own dashboard ("Connect with a code"); nobody types a secret. The code is
   // shown once, with its expiry and the certificate fingerprint of this server.
   import { api, errorText } from '../../lib/api';
   import { numberedId } from '../../lib/ids';
@@ -69,7 +69,7 @@
 
 <Modal title={created ? 'Join code for the new node' : 'Add a node'} bind:open wide>
   {#if created}
-    <PairingCode {created} where="On the new node, open its dashboard, Cluster, and choose Join a cluster. Enter this code there." />
+    <PairingCode {created} where="On the new node, open its dashboard, Cluster, and choose Connect with a code. Paste this code there." />
   {:else}
     <form class="ld-form" onsubmit={(e) => (e.preventDefault(), void submit())}>
       <p class="ld-hint">Makes a one-time code. The new node enters it and receives the cluster secret from this server over a pinned connection. You never type a secret.</p>

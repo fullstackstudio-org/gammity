@@ -5,7 +5,17 @@
   import { countdown, type CreatedCode } from '../pairing';
   import CopyField from './CopyField.svelte';
 
-  let { created, where }: { created: CreatedCode; /** What to do with it, in one sentence. */ where: string } = $props();
+  let {
+    created,
+    where,
+    onchangeaddress,
+  }: {
+    created: CreatedCode;
+    /** What to do with it, in one sentence. */
+    where: string;
+    /** Shows "Change" next to the address: a code carries its address, so changing it makes a new code. */
+    onchangeaddress?: () => void;
+  } = $props();
 
   let now = $state(Date.now());
   $effect(() => {
@@ -33,7 +43,10 @@
   {:else}
     <p class="warn" role="note">This server answers over plain http, so the other server cannot pin a certificate. Use this only on a network you control.</p>
   {/if}
-  <p class="t-meta">Address the other server will use: <span class="mono">{created.url}</span></p>
+  <p class="t-meta" data-address>
+    Reachable for the other server at <span class="mono">{created.url}</span>
+    {#if onchangeaddress}<button type="button" class="btn ghost small" onclick={onchangeaddress}>Change</button>{/if}
+  </p>
 </div>
 
 <style>
@@ -48,9 +61,10 @@
     gap: var(--s-1);
   }
   .lbl {
-    font-size: var(--t-meta);
+    font-size: var(--t-body);
     font-weight: 500;
-    color: var(--ink-2);
+    color: var(--ink);
+    line-height: 20px;
   }
   p {
     margin: 0;

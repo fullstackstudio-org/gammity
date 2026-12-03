@@ -33,7 +33,10 @@
   import { outcomeOf, supports } from '../lib/settingstest';
   import { stableJson, clone } from '../lib/streamedit';
   import { toasts } from '../lib/toast.svelte';
+  import { NODE_STATE_TEXT, nodeLamp } from '../lib/cluster';
   import '../lib/stack-table.css';
+  import FormSection from '../lib/form/FormSection.svelte';
+  import Lamp from '../lib/components/Lamp.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import EmptyState from '../lib/components/EmptyState.svelte';
   import Icon from '../lib/components/Icon.svelte';
@@ -44,7 +47,7 @@
   import JoinCodes from '../lib/components/JoinCodes.svelte';
   import AddPeerDialog from './link/AddPeerDialog.svelte';
   import HandoverDialog from './link/HandoverDialog.svelte';
-  import JoinWithCodeDialog from './link/JoinWithCodeDialog.svelte';
+  import ConnectDialog from './link/ConnectDialog.svelte';
   import MirrorDrawer from './link/MirrorDrawer.svelte';
   import PeerDrawer from './link/PeerDrawer.svelte';
   import UpstreamDrawer from './link/UpstreamDrawer.svelte';
@@ -97,10 +100,14 @@
 
   onMount(() => {
     live.watchLink();
+    live.watchCluster();
     void loadOverview();
     void supports('/link/peers/test').then((v) => (canTestPeer = v));
     void supports('/link/upstreams/test').then((v) => (canTestUpstream = v));
-    return () => live.unwatchLink();
+    return () => {
+      live.unwatchLink();
+      live.unwatchCluster();
+    };
   });
 
   // Load on entry and whenever the config changed (also from another browser), but not under an
@@ -135,7 +142,9 @@
   );
   const inputs = $derived(ov?.inputs ?? []);
   const sessions = $derived(ov?.sessions ?? []);
-  const empty = $derived(config !== null && peerEntries.length + upstreamEntries.length + mirrorEntries.length === 0);
+  /** The nodes of the cluster this server is in; empty when it is in none. */
+  const clusterNodes = $derived(live.cluster?.overview?.enabled ? live.cluster.overview.nodes : []);
+  const empty = $derived(config !== null && peerEntries.length + upstreamEntries.length + mirrorEntries.length === 0 && clusterNodes.length === 0);
   const linkId = $derived(ov?.id ?? link.id ?? null);
 
   // Bit rates of the pulls, from the byte counters of two updates.
@@ -480,11 +489,23 @@
   const upstreamIds = $derived(upstreamEntries.map((u) => String(u.id)));
 </script>
 
+{#snippet actions()}
+  <div class="ld-row">
+    <button type="button" class="btn primary" onclick={() => (addPeerOpen = true)}><Icon name="plus" size={15} /> Add a peer</button>
+    <button type="button" class="btn" onclick={() => (joinOpen = true)}>Connect with a code</button>
+  </div>
+{/snippet}
+
 <div class="link">
   <ReadOnlyNote />
   {#if failure}<p class="bad" role="alert">Could not load the configuration: {failure}</p>{/if}
 
-  {#if linkId}
+  {#if !empty && editable}
+    <div class="topbar">
+      {#if linkId}<p class="t-meta idline">Link id of this server <strong class="mono">{linkId}</strong>. The other servers sign their requests to it.</p>{/if}
+      {@render actions()}
+    </div>
+  {:else if linkId}
     <p class="t-meta idline">
       Link id of this server <strong class="mono">{linkId}</strong>. The other servers sign their requests to it.
     </p>
@@ -495,16 +516,24 @@
   {/if}
 
   {#if empty}
-    <EmptyState title="This server shares no streams and pulls from no one." text="To share streams, add the other server as a peer. To use streams of another server, add it as an upstream.">
-      {#if editable}
-        <div class="ld-row">
-          <button type="button" class="btn primary" onclick={addPeer}><Icon name="plus" size={15} /> Add a peer</button>
-          <button type="button" class="btn" onclick={addUpstream}><Icon name="plus" size={15} /> Add an upstream</button>
-          <button type="button" class="btn" onclick={() => (joinOpen = true)}>Join with code</button>
-        </div>
-      {/if}
+    <EmptyState title="This server shares no streams and pulls from no one." text="A link shares streams between gammity servers; a cluster runs several of them as one.">
+      {#if editable}{@render actions()}{/if}
     </EmptyState>
   {:else if config}
+    {#if clusterNodes.length > 0}
+      <FormSection title="Cluster" intro="The nodes of the cluster this server is part of. The Cluster page has their load and the controller.">
+        <ul class="rows" aria-label="Cluster nodes">
+          {#each clusterNodes as n (n.id)}
+            <li data-node={n.id}>
+              <span class="mono"><strong>{n.id}</strong>{#if n.self} <span class="tag">this server</span>{/if}</span>
+              <span class="t-meta">{n.roles.join(', ')}</span>
+              <span class="st"><Lamp state={nodeLamp(n.state)} /> {NODE_STATE_TEXT[n.state]}</span>
+            </li>
+          {/each}
+        </ul>
+        <a class="t-meta" href="#/cluster">Open the Cluster page</a>
+      </FormSection>
+    {/if}
     <!-- peers -->
     <section class="blk" aria-labelledby="link-peers">
       <header class="bh">
@@ -512,12 +541,6 @@
           <h3 id="link-peers">Peers</h3>
           <p class="t-meta">Servers that may read streams from this one.</p>
         </div>
-        {#if editable}
-          <div class="ld-row">
-            <button type="button" class="btn" onclick={() => (addPeerOpen = true)}><Icon name="plus" size={15} /> Add peer</button>
-            <button type="button" class="btn ghost" title="Make the key yourself and hand it over" onclick={addPeer}>Add manually</button>
-          </div>
-        {/if}
       </header>
       {#if peerRows.length === 0}
         <p class="t-meta none">No peers. Nothing is offered to other servers.</p>
@@ -594,12 +617,6 @@
           <h3 id="link-upstreams">Upstreams</h3>
           <p class="t-meta">Servers this one reads streams from.</p>
         </div>
-        {#if editable}
-          <div class="ld-row">
-            <button type="button" class="btn" onclick={() => (joinOpen = true)}>Join with code</button>
-            <button type="button" class="btn ghost" title="Enter the address and the key yourself" onclick={addUpstream}><Icon name="plus" size={15} /> Add upstream</button>
-          </div>
-        {/if}
       </header>
       {#if upstreamRows.length === 0}
         <p class="t-meta none">No upstreams. A stream cannot pull from another gammity server yet.</p>
@@ -805,8 +822,13 @@
   <JoinCodes kind="link" refresh={codesSeq} heading="Join codes for new peers" />
 </div>
 
-<AddPeerDialog bind:open={addPeerOpen} taken={peerEntries.map((p) => String(p.id))} oncreated={() => (codesSeq += 1)} />
-<JoinWithCodeDialog bind:open={joinOpen} taken={upstreamEntries.map((u) => String(u.id))} onjoined={() => void Promise.all([loadConfig(), loadOverview()])} />
+<AddPeerDialog bind:open={addPeerOpen} taken={peerEntries.map((p) => String(p.id))} oncreated={() => (codesSeq += 1)} onmanual={() => ((addPeerOpen = false), addPeer())} />
+<ConnectDialog
+  bind:open={joinOpen}
+  taken={upstreamEntries.map((u) => String(u.id))}
+  onjoined={() => void Promise.all([loadConfig(), loadOverview()])}
+  onmanual={() => ((joinOpen = false), addUpstream())}
+/>
 
 <PeerDrawer bind:open={peerOpen} entry={peerEntry} taken={peerEntries.map((p) => String(p.id))} canTest={canTestPeer} busy={saving} onsubmit={savePeer} />
 <UpstreamDrawer bind:open={upstreamOpen} entry={upstreamEntry} taken={upstreamIds} canTest={canTestUpstream} busy={saving} onsubmit={saveUpstream} />
@@ -844,6 +866,39 @@
   }
   .idline {
     margin: 0;
+  }
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s-3);
+    flex-wrap: wrap;
+  }
+  .rows {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .rows li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    gap: var(--s-3);
+    align-items: center;
+    padding: var(--s-2) 0;
+    border-top: 1px solid var(--line);
+  }
+  .rows li:first-child {
+    border-top: 0;
+  }
+  .st {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .blk + .blk,
+  :global(.fsec) + .blk {
+    padding-top: var(--s-6);
+    border-top: 1px solid var(--line);
   }
   .result {
     max-width: 760px;

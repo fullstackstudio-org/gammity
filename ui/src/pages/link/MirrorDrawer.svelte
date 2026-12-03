@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toggle from '../../lib/components/Toggle.svelte';
   import { untrack } from 'svelte';
   // Add or change a mirror rule: whole servers without a setting per stream. Every stream that
   // the chosen upstreams offer (and the rule lets through) becomes a stream of this server that
@@ -185,7 +186,7 @@
       </div>
     </fieldset>
 
-    <label class="ld-check"><input type="checkbox" bind:checked={onDemand} /><span>Run on demand<small>A derived stream starts at the first viewer and stops when nobody watches. Off: it always pulls from the upstream.</small></span></label>
+    <Toggle checked={onDemand} onchange={(v) => (onDemand = v)} label="Run on demand" help="A derived stream starts at the first viewer and stops when nobody watches. Off: it always pulls from the upstream." />
 
     <fieldset class="ld-field" style="border:0;padding:0;margin:0">
       <legend class="ld-label">Take over from the upstream</legend>

@@ -18,7 +18,6 @@
   import DrmProviders from '../lib/components/DrmProviders.svelte';
   import TlsBlock from '../lib/components/TlsBlock.svelte';
   import ApiTokens from './ApiTokens.svelte';
-  import JoinCluster from './cluster/JoinCluster.svelte';
   import SecretRotation from './cluster/SecretRotation.svelte';
   import Softcams from './Softcams.svelte';
   import System from './System.svelte';
@@ -103,7 +102,7 @@
           {:else if block === 'tokens'}
             {#if auth.canAdmin}<ApiTokens />{/if}
           {:else if block === 'cluster'}
-            {#if clustered}<SecretRotation />{:else}<JoinCluster />{/if}
+            {#if clustered}<SecretRotation />{/if}
           {:else if block === 'cas-live'}
             <section class="block" aria-label="Live state of softcams and CA systems">
               <Softcams />
