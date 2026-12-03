@@ -13,7 +13,7 @@
     readonly dirty: boolean;
     /** The schema node of the object at a dotted path (`epg.sources`), when there is one. */
     nodeAt(path: string): SchemaNode | undefined;
-    /** Opens the review dialog of the change (the same as Save). */
+    /** Saves the change the way Save does (with review on: opens the review dialog first). */
     review(): void;
     /** Drops the unsaved edits and loads the config again. */
     revert(): void;
@@ -36,6 +36,9 @@
   import { shortRevision } from '../lib/format';
   import { pinDefaults } from '../lib/defaults';
   import { knownClientIssues } from '../lib/clients';
+  import { fetchPlan, type Plan } from '../lib/plan';
+  import { impactConfirm, impactWords, removalConfirm, removedEntries, reviewChangesOn, savedToast, type QuickConfirm } from '../lib/directsave';
+  import QuickSaveDialogs from '../lib/components/QuickSaveDialogs.svelte';
   import { emptySecretRows, isPlainEmpty, loadSchema, prune, validate, type Issue, type Node, type SchemaModel } from '../lib/schema';
   import { keysFor, managedKeys, type Group, type Section } from '../lib/settings';
   import { settingsGuard } from '../lib/settingsguard.svelte';
@@ -48,6 +51,7 @@
   import Field from '../lib/form/Field.svelte';
   import FormSection from '../lib/form/FormSection.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
+  import FeatureList from '../lib/components/FeatureList.svelte';
   import ExporterStatus from '../lib/components/ExporterStatus.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import ReadOnlyNote from '../lib/components/ReadOnlyNote.svelte';
@@ -129,6 +133,14 @@
   let serverIssues = $state.raw<Issue[]>([]);
   let general = $state<string | null>(null);
   let conflict = $state<{ revision: string | null } | null>(null);
+
+  /** Review off (`ui.review_changes`): a change with a wide impact asks first in a short confirmation. */
+  let confirming = $state<QuickConfirm | null>(null);
+  /** The last change saved without review, for its Details. */
+  let lastChange = $state.raw<{ before: string; after: string } | null>(null);
+  let showLast = $state(false);
+  /** "Pin defaults" filled the form: that bulk write is always reviewed before it is saved. */
+  let pinned = $state(false);
 
   const editable = $derived(live.canEditConfig);
 
@@ -216,6 +228,8 @@
       serverIssues = [];
       general = null;
       conflict = null;
+      confirming = null;
+      pinned = false;
       const context = new FormContext(m);
       ctx = context;
     } catch (e) {
@@ -363,7 +377,43 @@
         return;
       }
     }
-    reviewing = true;
+    if (reviewChangesOn() || pinned) reviewing = true;
+    else await quickSave();
+  }
+
+  /** Whether a save goes without the review dialog: review is off and no "Pin defaults" is pending. */
+  const direct = () => !reviewChangesOn() && !pinned;
+
+  /**
+   * Save without the review dialog: ask the server what the change does first. Problems open the
+   * review (it lists them); a rename, a removed entry, or a change that restarts more than one
+   * channel or gammity itself gets a short confirmation; everything else is saved at once.
+   */
+  async function quickSave() {
+    const plan = await fetchPlan('/config/plan', reviewBody());
+    if (plan?.validation?.valid === false) {
+      reviewing = true;
+      return;
+    }
+    if (renames.length > 0) {
+      confirming = {
+        title: 'Rename?',
+        text: `Renames ${renameNote(renames)}.${rewrittenRefs.length > 0 ? ` The settings that refer to it follow: ${rewrittenRefs.join(', ')}.` : ''}`,
+        label: 'Save and rename',
+      };
+      return;
+    }
+    const removed = removedEntries(baseObj, mine);
+    if (removed.length > 0) {
+      confirming = removalConfirm(removed);
+      return;
+    }
+    const high = impactConfirm(plan, { free: 1 });
+    if (high) {
+      confirming = high;
+      return;
+    }
+    await save();
   }
 
   /**
@@ -374,6 +424,7 @@
   function pinHere() {
     if (!model) return;
     const filled = pinDefaults(model, model.root, draft, keys);
+    if (filled.length > 0) pinned = true;
     if (filled.length === 0) toasts.show('info', 'Nothing to pin: every setting of this section that has a default is set.');
     else toasts.show('ok', `${filled.length} ${filled.length === 1 ? 'setting' : 'settings'} filled with ${filled.length === 1 ? 'its' : 'their'} default. Review the change and save to keep it.`, 7000);
   }
@@ -387,10 +438,31 @@
     saving = true;
     general = null;
     serverIssues = [];
+    const quick = direct();
+    const rev = revision;
+    const diff = {
+      before: rewritten ? stableJson(fullBefore(), 2) : stableJson(baseObj, 2),
+      after: rewritten ? stableJson(rewritten, 2) : stableJson(mine, 2),
+    };
+    confirming = null;
     try {
-      const reply = await api.change<WriteResult & { plan?: { summary?: string }; summary?: string }>('PUT', '/config', revision, reviewBody());
-      const note = reply.data.plan?.summary ?? reply.data.summary;
-      toasts.show('ok', `Saved (${shortRevision(reply.data.revision)}).${note ? ` ${note}` : ''}`, note ? 9000 : undefined);
+      const reply = await api.change<WriteResult & { plan?: { summary?: string }; summary?: string }>('PUT', '/config', rev, reviewBody());
+      if (quick) {
+        // No review before: say what happened, with Undo (administrators: config versions) and the diff.
+        lastChange = diff;
+        savedToast(`Saved${impactWords((reply.data.plan ?? null) as unknown as Plan | null)}.`, {
+          before: rev,
+          after: reply.data.revision,
+          reload: async () => {
+            await load();
+            onsaved?.(config);
+          },
+          details: () => (showLast = true),
+        });
+      } else {
+        const note = reply.data.plan?.summary ?? reply.data.summary;
+        toasts.show('ok', `Saved (${shortRevision(reply.data.revision)}).${note ? ` ${note}` : ''}`, note ? 9000 : undefined);
+      }
       await load();
       onsaved?.(config);
       if (testRequested) await testSaved();
@@ -527,7 +599,7 @@
           <button type="button" class="btn" onclick={() => (conflict = null)}>Keep editing</button>
         </div>
         <p class="t-small">
-          Reload and re-apply loads the latest version, keeps the settings you changed and shows the review against it. Other sections stay as they are now.
+          Reload and re-apply loads the latest version, keeps the settings you changed and applies them on top of it. Other sections stay as they are now.
         </p>
       </div>
     {/if}
@@ -569,6 +641,16 @@
               {@const p = join(group, key)}
               {@const k = model.shape(propsOf(group)[key]).kind}
               <div class:fs-wide={!scalar && (k === 'array' || k === 'object' || k === 'union')} data-setting={p}>
+                {#if p === 'ui.features'}
+                  <FeatureList
+                    value={getAt(p) as Record<string, boolean | undefined> | undefined}
+                    muxCount={((getAt('multiplexes') as unknown[] | undefined) ?? []).length}
+                    transcoderCount={((getAt('transcoders') as unknown[] | undefined) ?? []).length}
+                    readonly={!editable || saving}
+                    onchange={(name, next) => setAt(`${p}.${name}`, next)}
+                    path={p}
+                  />
+                {:else}
                 <Field
                   node={propsOf(group)[key]}
                   bind:value={() => getAt(p), (v) => setAt(p, v)}
@@ -579,6 +661,7 @@
                   headless={entries && !!group.title}
                   bare={bare}
                 />
+                {/if}
               </div>
             {/each}
           </div>
@@ -705,6 +788,14 @@
       note={rewritten ? renamedNote : undefined}
       onconfirm={() => save()}
       describe={(path) => ({ label: describePath(path, live.configRaw), go: () => void tick().then(() => window.setTimeout(() => ctx?.focus(path), 60)) })}
+    />
+    <QuickSaveDialogs
+      bind:confirm={confirming}
+      {saving}
+      onsave={() => save()}
+      ondetails={() => (reviewing = true)}
+      last={lastChange}
+      bind:showLast
     />
   {/if}
 

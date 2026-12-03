@@ -1,0 +1,80 @@
+// Saving without the review dialog (`ui.review_changes` off, the default). Entity pages, the
+// Settings forms and the bulk editor share the rule of when to still ask first and what the
+// message after a direct save offers: Undo (restore the version from before, with If-Match on the
+// version just written) and Details (the diff of what was written).
+
+import { api, ApiFailure, errorText } from './api';
+import { auth } from './auth.svelte';
+import { live } from './live.svelte';
+import { interruptedStreams, type Plan } from './plan';
+import { toasts, type ToastAction } from './toast.svelte';
+import type { QuickConfirm } from './removed';
+
+export type { QuickConfirm };
+export { removalConfirm, removedEntries } from './removed';
+
+/** Whether every change is shown in the review dialog first (`ui.review_changes`, default off). */
+export function reviewChangesOn(): boolean {
+  return (live.configRaw as { ui?: { review_changes?: boolean } } | null)?.ui?.review_changes === true;
+}
+
+/**
+ * The confirmation a change needs when review is off, from its plan; null when it can be saved at
+ * once. Restarting gammity or every channel always asks. `own` are channels the change is about
+ * (the stream being edited): restarting those is expected. Of the other channels, `free` may
+ * restart without asking (a settings form: one channel).
+ */
+export function impactConfirm(plan: Plan | null, opts: { own?: string[]; free?: number } = {}): QuickConfirm | null {
+  if (!plan) return null;
+  if (plan.severity === 'process_restart') {
+    return { title: 'Restart gammity?', text: 'This change only takes effect after gammity restarts: every channel stops for a moment.', label: 'Save and restart gammity' };
+  }
+  const own = opts.own ?? [];
+  const all = interruptedStreams(plan);
+  const others = all.filter((id) => !own.includes(id));
+  if (plan.severity === 'global' || others.length > (opts.free ?? 0)) {
+    const n = all.length;
+    const names = all.slice(0, 5).join(', ');
+    return {
+      title: `Restart ${n} ${n === 1 ? 'channel' : 'channels'}?`,
+      text: n > 0 ? `Saving restarts ${names}${n > 5 ? ` and ${n - 5} more` : ''}. Viewers of those channels get a short interruption.` : 'This change affects every channel.',
+      label: n > 0 ? `Save and restart ${n}` : 'Save',
+    };
+  }
+  return null;
+}
+
+/** The words of a saved change for its message: ", MTV restarts", ", nothing restarts". */
+export function impactWords(plan: Plan | null): string {
+  if (!plan || !Array.isArray(plan.items)) return '';
+  const ids = interruptedStreams(plan);
+  if (ids.length === 0) return ', nothing restarts';
+  const name = (id: string) => live.rows[id]?.name || id;
+  return ids.length === 1 ? `, ${name(ids[0])} restarts` : `, ${ids.length} channels restart`;
+}
+
+/** Puts back the version from before a direct save; `after` is the version the save wrote (If-Match). */
+export async function undoChange(before: string, after: string, reload: () => Promise<unknown> | void) {
+  try {
+    await api.change('POST', `/config/history/${encodeURIComponent(before)}/restore`, after);
+    toasts.show('ok', 'Change undone.');
+    await reload();
+  } catch (e) {
+    if (e instanceof ApiFailure && e.status === 409) toasts.show('bad', 'Not undone: the config changed again since. Use Config versions to go back.');
+    else toasts.show('bad', `Not undone: ${errorText(e)}`);
+  }
+}
+
+/**
+ * The message after a direct save: what happened, Undo (administrators, who may restore config
+ * versions) and Details.
+ */
+export function savedToast(
+  text: string,
+  opts: { before?: string; after?: string; reload: () => Promise<unknown> | void; details: () => void },
+) {
+  const actions: ToastAction[] = [{ label: 'Details', run: opts.details }];
+  const { before, after } = opts;
+  if (auth.canAdmin && before && after) actions.unshift({ label: 'Undo', run: () => void undoChange(before, after, opts.reload) });
+  toasts.show('ok', text, 12000, actions);
+}

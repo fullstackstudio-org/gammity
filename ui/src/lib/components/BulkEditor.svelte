@@ -2,7 +2,8 @@
   // The full editor of the bulk editor page: every setting shows what the streams hold now (one
   // common value, or "mixed") and stays "Leave unchanged" until you touch it. Only the touched
   // fields become operations (the `edit` action of POST /bulk/streams); "Review" then shows the
-  // diff per stream and the server's plan, and nothing is written before that is confirmed.
+  // diff per stream and the server's plan, and nothing is written before that is confirmed. With
+  // review off (`ui.review_changes`) the button is "Save" and follows the rule of BulkChange.
   // "Find a setting" narrows the fields by what they are called.
   import { countOf } from '../bulk.svelte';
   import { typeBase } from '../ids';
@@ -22,6 +23,7 @@
   import { newItem } from '../form/layout';
   import { loadSchema, type SchemaModel } from '../schema';
   import { live } from '../live.svelte';
+  import { reviewChangesOn } from '../directsave';
 
   /** The config schema: an output added in bulk starts with the defaults of its settings (task 18.7). */
   let schema = $state.raw<SchemaModel | null>(null);
@@ -395,7 +397,7 @@
     {#if built.errors.length > 0}<p class="err t-small" role="alert">{built.errors[0]}</p>{/if}
     <button type="button" class="btn" onclick={reset}>Reset</button>
     <button type="button" class="btn primary" disabled={disabled || built.ops.length === 0 || built.errors.length > 0} onclick={review}>
-      Review {built.ops.length === 0 ? '' : countOf(built.ops.length, 'operation')}
+      {reviewChangesOn() ? 'Review' : 'Save'} {built.ops.length === 0 ? '' : countOf(built.ops.length, 'operation')}
     </button>
   </div>
 </div>

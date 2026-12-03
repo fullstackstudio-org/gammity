@@ -10,8 +10,7 @@
   import { reviewKind, reviewNote } from '../transcode/inline';
   import ConfirmButton from './ConfirmButton.svelte';
   import ReviewDialog from './ReviewDialog.svelte';
-  import DiffView from './DiffView.svelte';
-  import Modal from './Modal.svelte';
+  import QuickSaveDialogs from './QuickSaveDialogs.svelte';
 
   let { s, createLabel = 'Create', remove }: { s: EditSession; createLabel?: string; remove?: Snippet } = $props();
 
@@ -102,30 +101,14 @@
   {/if}
 {/snippet}
 
-<Modal title={s.confirming?.title ?? 'Save?'} open={s.confirming !== null} onclose={() => (s.confirming = null)}>
-  <p class="plain">{s.confirming?.text}</p>
-  {#snippet footer()}
-    <button type="button" class="btn ghost" onclick={() => (s.confirming = null)}>Cancel</button>
-    <button
-      type="button"
-      class="btn ghost"
-      onclick={() => {
-        s.confirming = null;
-        s.reviewing = true;
-      }}>Details</button
-    >
-    <span class="sp"></span>
-    <button type="button" class="btn primary" disabled={s.saving} onclick={() => s.save()}>{s.confirming?.label ?? 'Save'}</button>
-  {/snippet}
-</Modal>
-
-<Modal title="The saved change" bind:open={s.showLast} wide>
-  {#if s.lastChange}<DiffView before={s.lastChange.before} after={s.lastChange.after} />{/if}
-  {#snippet footer()}
-    <span class="sp"></span>
-    <button type="button" class="btn primary" onclick={() => (s.showLast = false)}>Done</button>
-  {/snippet}
-</Modal>
+<QuickSaveDialogs
+  bind:confirm={s.confirming}
+  saving={s.saving}
+  onsave={() => s.save()}
+  ondetails={() => (s.reviewing = true)}
+  last={s.lastChange}
+  bind:showLast={s.showLast}
+/>
 
 <ReviewDialog
   bind:open={s.reviewing}
@@ -142,9 +125,6 @@
 />
 
 <style>
-  .plain {
-    margin: 0;
-  }
   .bar {
     position: sticky;
     bottom: 0;

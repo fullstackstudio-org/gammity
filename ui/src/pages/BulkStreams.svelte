@@ -12,6 +12,7 @@
   import type { BulkOp } from '../lib/bulkedit';
   import type { RecipeResult } from '../lib/bulkrecipes';
   import { live } from '../lib/live.svelte';
+  import { reviewChangesOn } from '../lib/directsave';
   import { replaceBulkIds, router } from '../lib/router.svelte';
   import { streamSelection as sel } from '../lib/selection.svelte';
   import BulkChange from '../lib/components/BulkChange.svelte';
@@ -98,7 +99,7 @@
     <ReadOnlyNote />
     <p class="t-small"><a href="#/streams">Back to the streams</a></p>
   {:else}
-    <p class="t-small lead">Only what you change is written. Nothing is saved before you have reviewed it.</p>
+    <p class="t-small lead">Only what you change is written.{reviewChangesOn() ? ' Nothing is saved before you have reviewed it.' : ''}</p>
 
     {#if result}
       <div class="panel done" role="status">

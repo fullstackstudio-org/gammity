@@ -1,5 +1,5 @@
 // Settings: sections, the schema-driven forms, saving with the review dialog, users and the raw config.
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { SCHEMA, configInFile, confirmSave, login, reviewAndSave, reviewButton, settingsMenu, signedIn, streamsInFile } from './helpers';
 
@@ -228,16 +228,23 @@ test('settings: change the log level and add an http listener, review the diff a
     .toEqual([`127.0.0.1:${process.env.GAMMITY_E2E_PORT ?? 18080}`, '127.0.0.1:18099']);
 });
 
-test('settings: Features switches the Transcoders tab on and off', async ({ page }) => {
+async function setFeature(page: Page, name: string, on: boolean) {
+  const sw = page.getByRole('switch', { name, exact: true });
+  await expect(sw).toBeVisible();
+  if ((await sw.getAttribute('aria-checked')) !== String(on)) await sw.click();
+  await expect(sw).toHaveAttribute('aria-checked', String(on));
+}
+
+test('settings: Features switches the Transcoded streams tab on and off', async ({ page }) => {
   await login(page, 'admin');
-  const tab = page.getByRole('navigation', { name: 'Streams sections' }).getByRole('link', { name: 'Transcoders', exact: true });
+  const tab = page.getByRole('navigation', { name: 'Streams sections' }).getByRole('link', { name: 'Transcoded streams', exact: true });
   await page.goto('/#/streams');
   await expect(page.getByRole('navigation', { name: 'Streams sections' })).toBeVisible();
   await expect(tab).toHaveCount(0);
 
   await page.goto('/#/settings/features');
   await expect(page.getByRole('heading', { name: 'Features', level: 2 })).toBeVisible();
-  await page.getByRole('checkbox', { name: 'Transcoders' }).check();
+  await setFeature(page, 'Transcoded streams', true);
   await reviewAndSave(page);
   await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
   await expect.poll(() => (configInFile().ui as { features?: { transcoders?: boolean } } | undefined)?.features?.transcoders).toBe(true);
@@ -249,7 +256,7 @@ test('settings: Features switches the Transcoders tab on and off', async ({ page
   const muxTab = page.getByRole('navigation', { name: 'Streams sections' }).getByRole('link', { name: 'Multiplexes', exact: true });
   await expect(muxTab).toBeVisible();
   await page.goto('/#/settings/features');
-  await page.getByRole('checkbox', { name: 'Multiplexes' }).uncheck();
+  await setFeature(page, 'Multiplexes', false);
   await reviewAndSave(page);
   await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
   await expect.poll(() => (configInFile().ui as { features?: { multiplexes?: boolean } } | undefined)?.features?.multiplexes).toBe(false);
@@ -258,14 +265,14 @@ test('settings: Features switches the Transcoders tab on and off', async ({ page
   if (hasMux) await expect(muxTab).toBeVisible();
   else await expect(muxTab).toHaveCount(0);
   await page.goto('/#/settings/features');
-  await page.getByRole('checkbox', { name: 'Multiplexes' }).check();
+  await setFeature(page, 'Multiplexes', true);
   await reviewAndSave(page);
   await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
   await expect.poll(() => (configInFile().ui as { features?: { multiplexes?: boolean } } | undefined)?.features?.multiplexes ?? true).toBe(true);
 
   // Switch Transcoders off again (the other tests expect no tab).
   await page.goto('/#/settings/features');
-  await page.getByRole('checkbox', { name: 'Transcoders' }).uncheck();
+  await setFeature(page, 'Transcoded streams', false);
   await reviewAndSave(page);
   await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
   await expect.poll(() => (configInFile().ui as { features?: { transcoders?: boolean } } | undefined)?.features?.transcoders ?? false).toBe(false);
@@ -357,7 +364,7 @@ test('the review dialog names the impact the server plans, and falls back to the
       }),
     ),
   );
-  await page.goto('/#/streams/demo');
+  await page.goto('/#/streams/demo/settings');
   await page.getByLabel('Name', { exact: true }).fill('Impact test');
   await reviewButton(page).click();
   const dialog = page.getByRole('dialog');
