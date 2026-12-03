@@ -1633,6 +1633,8 @@
   :global(.fsec) .f:not(.wide) > .hint {
     display: block;
     position: static;
+    /* A help line in a section is plain text: no stacking above sticky headers. */
+    z-index: auto;
     margin: 0;
     padding: 0;
     background: none;
