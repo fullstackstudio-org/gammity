@@ -6,6 +6,9 @@
 //!   B-frames), the audio is copied. The audio packets must be bit-exact those of the source,
 //!   and the output must have no B-frames.
 //!
+//! The source file is shorter than a capture and loops, so every capture crosses the loop point
+//! (a timestamp jump the transcoder folds): the copy must stay bit-exact across it.
+//!
 //! Needs ffmpeg with libx264 and ffprobe; skipped otherwise unless `E2E_REQUIRE` is `all` or
 //! names `ffmpeg`.
 
@@ -20,7 +23,8 @@ use std::time::{Duration, Instant};
 
 use common::Server;
 use serde_json::Value;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 
 fn tools_or_skip() -> bool {
     let x264 = Command::new("ffmpeg")
@@ -55,6 +59,9 @@ fn run(cmd: &mut Command) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+/// How long the source file plays before it loops: shorter than a capture.
+const SOURCE_SECS: u32 = 6;
+
 /// A source with MP2 audio (so the AAC transcode is visible) and B-frames in its video.
 fn make_source(dir: &Path) -> String {
     let path = dir.join("source.ts");
@@ -65,11 +72,11 @@ fn make_source(dir: &Path) -> String {
         "-f",
         "lavfi",
         "-i",
-        "testsrc2=size=320x180:rate=25:duration=20",
+        &format!("testsrc2=size=320x180:rate=25:duration={SOURCE_SECS}"),
         "-f",
         "lavfi",
         "-i",
-        "sine=frequency=440:sample_rate=44100:duration=20",
+        &format!("sine=frequency=440:sample_rate=44100:duration={SOURCE_SECS}"),
         "-c:v",
         "libx264",
         "-preset",
@@ -87,7 +94,12 @@ fn make_source(dir: &Path) -> String {
     path.display().to_string()
 }
 
-/// The hash column of `ffmpeg -c copy -f framemd5` for one stream: one entry per packet.
+/// The packet hash of `ffmpeg -c copy -f framemd5` for one stream: one entry per packet.
+///
+/// A line is `stream, dts, pts, duration, size, hash`, optionally followed by side data
+/// (`S=1, size, hash`, e.g. the PES stream id on the first packet of a PES). The packet hash is
+/// the sixth column, not the last: the side data follows the PES packing, which the remux
+/// legitimately changes.
 fn packet_hashes(file: &Path, map: &str) -> Vec<String> {
     run(Command::new("ffmpeg").args([
         "-v",
@@ -104,7 +116,13 @@ fn packet_hashes(file: &Path, map: &str) -> Vec<String> {
     ]))
     .lines()
     .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
-    .map(|l| l.rsplit(',').next().unwrap().trim().to_owned())
+    .map(|l| {
+        l.split(',')
+            .nth(5)
+            .expect("a framemd5 hash column")
+            .trim()
+            .to_owned()
+    })
     .collect()
 }
 
@@ -123,19 +141,33 @@ fn probe(file: &Path, select: &str, entries: &str) -> Value {
     .unwrap()
 }
 
-/// Reads `secs` seconds of `/play/<id>.ts` into a file, starting at the first packet boundary
-/// after what `open_stream` already took with the response head.
+/// Reads `secs` seconds of `/play/<id>.ts` into a file, starting at the first packet boundary.
+///
+/// The request is HTTP/1.0 so the body is the plain TS: an HTTP/1.1 body is chunked, and the
+/// chunk lines between the packets would make the demuxer resync and mangle PES packets.
 async fn capture(server: &Server, id: &str, secs: u64, to: &Path) {
-    let (_head, mut conn) = server.open_stream(&format!("/play/{id}.ts"), 188).await;
-    let mut body = Vec::new();
+    let mut conn = TcpStream::connect(server.addr).await.unwrap();
+    conn.write_all(format!("GET /play/{id}.ts HTTP/1.0\r\nHost: localhost\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut raw = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(secs);
     let mut chunk = vec![0u8; 64 * 1024];
     while Instant::now() < deadline {
         match tokio::time::timeout(Duration::from_secs(5), conn.read(&mut chunk)).await {
-            Ok(Ok(n)) if n > 0 => body.extend_from_slice(&chunk[..n]),
+            Ok(Ok(n)) if n > 0 => raw.extend_from_slice(&chunk[..n]),
             _ => break,
         }
     }
+    let head_end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("a response head")
+        + 4;
+    let head = String::from_utf8_lossy(&raw[..head_end]).to_ascii_lowercase();
+    assert!(head.contains(" 200 "), "{head}");
+    assert!(!head.contains("transfer-encoding"), "a framed body: {head}");
+    let body = &raw[head_end..];
     let start = (0..body.len())
         .find(|&i| (0..4).all(|k| body.get(i + 188 * k) == Some(&0x47)))
         .expect("TS packets in the body");
