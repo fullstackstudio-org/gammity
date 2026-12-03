@@ -1,5 +1,5 @@
 <script lang="ts">
-  // "Transcode streams": the helper for putting transcoding on one or more streams. By default it
+  // "New transcoded stream" (the "Transcode streams" helper): the helper for putting transcoding on one or more streams. By default it
   // transcodes the stream itself (a `transcode` section on the stream: one id, one page, the same
   // play URLs). Where the separate-streams model is offered it can instead create a transcoder, a
   // stream per rendition and HLS and DASH outputs (the former "Create ladder"). The helper only
@@ -137,7 +137,7 @@
   }
 </script>
 
-<Modal title="Transcode streams" bind:open wide>
+<Modal title="New transcoded stream" bind:open wide>
   <div class="dlg">
     {#if offered}
       <fieldset class="how">

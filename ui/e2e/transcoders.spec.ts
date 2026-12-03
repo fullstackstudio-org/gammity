@@ -68,8 +68,8 @@ test('the helper for separate rendition streams shows its change plan in the rev
   await mock(page, []);
   await login(page);
   await page.goto('/#/transcoders');
-  await expect(page.getByRole('table', { name: 'Transcoders' })).toBeVisible();
-  await page.getByRole('button', { name: 'Transcode streams' }).click();
+  await expect(page.getByRole('table', { name: 'Transcoded streams' })).toBeVisible();
+  await page.getByRole('button', { name: 'New transcoded stream', exact: true }).click();
   const dialog = page.getByRole('dialog');
   // The second way is chosen on purpose and says what it creates.
   await dialog.getByRole('radio', { name: /Create separate rendition streams/ }).check();

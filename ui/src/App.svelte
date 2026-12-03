@@ -160,7 +160,7 @@
         {/if}
       {:else if router.path === '/transcoders'}
         {#await import('./pages/Transcoders.svelte')}
-          <div class="loading" aria-busy="true">Loading the transcoders.</div>
+          <div class="loading" aria-busy="true">Loading the transcoded streams.</div>
         {:then page}
           <page.default />
         {/await}

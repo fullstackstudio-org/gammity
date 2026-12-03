@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Transcoders: the one overview of all transcoding, of both models (a stream that is transcoded
+  // Transcoded streams (the Transcoders tab before 2026-12-03): the one overview of all transcoding, of both models (a stream that is transcoded
   // itself, and separate rendition streams made by a transcoder), with their pipeline and
   // renditions, the profiles, and what this node's ffmpeg and GPUs can do. One edit session (the
   // `transcoders` and `transcode_profiles` of the config, plus the streams the helper changes) is
@@ -97,7 +97,7 @@
   }
 
   const views = [
-    { key: 'live', label: 'Transcoders' },
+    { key: 'live', label: 'Jobs' },
     { key: 'profiles', label: 'Profiles' },
     { key: 'capabilities', label: 'Capabilities and GPUs' },
   ] as const;
@@ -116,32 +116,33 @@
     <TranscoderDetail {s} id={router.transcoderId} tab={router.transcoderTab} {caps} onconvert={canConvert ? convert : undefined} />
   {/key}
 {:else}
-  <PageHeader title="Transcoders" context={caps ? summary(caps) : 'Decode once, encode a ladder of renditions with ffmpeg.'} tabs={sectionRow}>
+  <PageHeader title="Transcoded streams" context={caps ? summary(caps) : 'Decode once, encode a ladder of renditions with ffmpeg.'} tabs={sectionRow}>
     {#snippet actions()}
-      <div class="seg" role="group" aria-label="Transcoder views">
+      <div class="seg" role="group" aria-label="Transcoded stream views">
         {#each views as v (v.key)}
           <button type="button" aria-pressed={viewKey === v.key} onclick={() => go(v.key)}>{v.label}</button>
         {/each}
       </div>
       {#if s.editable && auth.canAdmin}
-        <button type="button" class="btn primary" onclick={() => openLadder()}><Icon name="plus" size={15} /> Transcode streams</button>
+        <button type="button" class="btn primary" onclick={() => openLadder()}><Icon name="plus" size={15} /> New transcoded stream</button>
         {#if separate}
-          <button type="button" class="btn" title={SEPARATE_CREATES} onclick={addTranscoder}>New transcoder (separate streams)</button>
+          <button type="button" class="btn" title={SEPARATE_CREATES} onclick={addTranscoder}>New rendition streams</button>
         {/if}
       {:else if !live.canEditConfig && auth.canAdmin}
-        <span class="t-small" role="note">The configuration is read-only on this server, so transcoders cannot be added or edited here.</span>
+        <span class="t-small" role="note">The configuration is read-only on this server, so transcoded streams cannot be added or edited here.</span>
       {/if}
     {/snippet}
   </PageHeader>
 
   <div class="pg" class:stale={live.stale}>
+    <p class="intro">Make new streams from a source in other qualities or codecs; to change a stream itself, use its Transcoding tab.</p>
     {#if view === 'profiles'}
       <ProfilesPanel {s} {caps} onladder={(profile) => openLadder({ profile })} />
     {:else if view === 'capabilities'}
       <CapabilitiesPanel />
     {:else}
       {#if separateNote}<p class="t-small sepnote" role="note">{separateNote}</p>{/if}
-      <TranscoderList {unsaved} gpus={gpuIds} onconvert={canConvert ? convert : undefined} />
+      <TranscoderList {unsaved} gpus={gpuIds} onconvert={canConvert ? convert : undefined} oncreate={s.editable && auth.canAdmin ? () => openLadder() : undefined} />
     {/if}
     <TranscodeBar {s} />
   </div>
@@ -153,6 +154,10 @@
 <style>
   .seg {
     margin-right: 4px;
+  }
+  .intro {
+    margin: 0 0 var(--s-3);
+    color: var(--ink-2);
   }
   .sepnote {
     margin: 0 0 var(--s-3);

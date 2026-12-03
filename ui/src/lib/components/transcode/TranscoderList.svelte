@@ -31,11 +31,14 @@
   let {
     unsaved = [],
     onconvert,
+    oncreate,
     gpus = [],
   }: {
     unsaved?: { id: string; source?: string }[];
     /** Offers "Convert to stream transcoding" on a row of the separate model. */
     onconvert?: (id: string) => void;
+    /** Opens "New transcoded stream"; the empty state offers it as its action. */
+    oncreate?: () => void;
     /** The ids of the GPUs this node has (the GPU filter offers them even when nothing runs on them). */
     gpus?: string[];
   } = $props();
@@ -64,9 +67,9 @@
     busy = id;
     try {
       await transcodeLive.restart(id);
-      toasts.show('ok', `Transcoder ${id} restarting.`);
+      toasts.show('ok', `Transcoded stream ${id} restarting.`);
     } catch (e) {
-      toasts.show('bad', `Transcoder ${id} not restarted: ${errorText(e)}`);
+      toasts.show('bad', `Transcoded stream ${id} not restarted: ${errorText(e)}`);
     } finally {
       busy = null;
     }
@@ -83,7 +86,7 @@
 </script>
 
 {#if rows.length > 1}
-  <div class="filters" role="group" aria-label="Filter the transcoders">
+  <div class="filters" role="group" aria-label="Filter the transcoded streams">
     <div class="seg" role="group" aria-label="Kind">
       {#each kindOptions as k (k.key)}
         <button type="button" aria-pressed={filter.kind === k.key} onclick={() => (filter = { ...filter, kind: k.key })}>{k.label}</button>
@@ -111,10 +114,10 @@
 {/if}
 {#if rows.length > 0}
 <div class="panel scroll">
-  <table class="tbl" aria-label="Transcoders">
+  <table class="tbl" aria-label="Transcoded streams">
     <thead>
       <tr>
-        <th>Transcoder</th>
+        <th>Transcoded stream</th>
         <th>Kind</th>
         <th>State</th>
         <th>Pipeline</th>
@@ -198,17 +201,25 @@
         </tr>
       {/each}
       {#if shown.length === 0}
-        <tr><td colspan="11" class="none">No transcoder matches the filters.</td></tr>
+        <tr><td colspan="11" class="none">No transcoded stream matches the filters.</td></tr>
       {/if}
     </tbody>
   </table>
 </div>
 {:else if !transcodeLive.loaded}
-  <p class="quiet" aria-busy="true">Loading the transcoders.</p>
+  <p class="quiet" aria-busy="true">Loading the transcoded streams.</p>
 {:else if transcodeLive.unavailable}
-  <EmptyState title="This server runs no transcoders." />
+  <EmptyState title="This server runs no transcoding." />
 {:else}
-  <EmptyState title="No transcoders." text="Transcode a stream from its Transcoding tab, or pick streams with Transcode streams: the stream is decoded once and encoded as one rendition or a ladder of them with ffmpeg." />
+  <EmptyState
+    art="transcoded"
+    title="No transcoded streams yet."
+    text="Pick a source stream and get new streams from it in other sizes or codecs, encoded once with ffmpeg. To change a stream itself, use its Transcoding tab."
+  >
+    {#if oncreate}
+      <button type="button" class="btn primary" onclick={oncreate}><Icon name="plus" size={15} /> New transcoded stream</button>
+    {/if}
+  </EmptyState>
 {/if}
 {#if transcodeLive.error}<p class="t-small loaderr">The status could not be read: {transcodeLive.error}</p>{/if}
 

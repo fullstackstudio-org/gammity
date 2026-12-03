@@ -54,9 +54,9 @@
     busy = true;
     try {
       await transcodeLive.restart(id);
-      toasts.show('ok', `Transcoder ${id} restarting.`);
+      toasts.show('ok', `Transcoded stream ${id} restarting.`);
     } catch (e) {
-      toasts.show('bad', `Transcoder ${id} not restarted: ${errorText(e)}`);
+      toasts.show('bad', `Transcoded stream ${id} not restarted: ${errorText(e)}`);
     } finally {
       busy = false;
     }
@@ -72,10 +72,10 @@
 </script>
 
 {#snippet tabsRow()}
-  <Tabs items={tabItems} current={tab} href={(k) => transcoderHref(id, k)} label="Transcoder sections" />
+  <Tabs items={tabItems} current={tab} href={(k) => transcoderHref(id, k)} label="Transcoded stream sections" />
 {/snippet}
 
-<PageHeader crumbs={[{ label: 'Transcoders', href: transcodersHref() }, { label: id }]} tabs={tabsRow}>
+<PageHeader crumbs={[{ label: 'Transcoded streams', href: transcodersHref() }, { label: `Transcoded stream ${id}` }]} tabs={tabsRow}>
   {#snippet lead()}
     <div class="lead">
       <StateBadge state={status ? status.state : stored ? 'idle' : 'unsaved'} />
@@ -101,19 +101,19 @@
     <div class="panel pad muted">{s.failure ? `Could not load the config: ${s.failure}` : 'Loading.'}</div>
   {:else if !entry && !status}
     <div class="panel pad">
-      <p>There is no transcoder <span class="mono">{id}</span>.</p>
-      <p class="t-small"><a href={transcodersHref()}>Back to the transcoders</a></p>
+      <p>There is no transcoded stream <span class="mono">{id}</span>.</p>
+      <p class="t-small"><a href={transcodersHref()}>Back to the transcoded streams</a></p>
     </div>
   {:else}
     {#if tab === 'overview'}
       {#if !status}
         <div class="panel pad">
-          {stored ? 'This server has not started the transcoder (no status yet).' : 'This transcoder is not saved yet. Review and save the changes to start it.'}
+          {stored ? 'This server has not started the transcoded stream (no status yet).' : 'This transcoded stream is not saved yet. Review and save the changes to start it.'}
           {#if !stored}<p class="t-small">{SEPARATE_CREATES}</p>{/if}
         </div>
       {:else}
         {@const t = status}
-        <dl class="figs" aria-label="State of the transcoder">
+        <dl class="figs" aria-label="State of the transcoded stream">
           <div>
             <dt>Pipeline</dt>
             <dd class="mono">{pipelineText(t)}</dd>
@@ -187,7 +187,7 @@
       {#if entry && index >= 0}
         <TranscoderForm {s} list="transcoders" {index} {caps} locked={stored} showOverlays={false} />
       {:else}
-        <div class="panel pad">This transcoder is not in the config.</div>
+        <div class="panel pad">This transcoded stream is not in the config.</div>
       {/if}
     {:else if tab === 'overlays'}
       <div class="stack">
@@ -197,7 +197,7 @@
             <OverlaysSection {s} base="transcoders[{index}]" {entry} {nodes} />
           </FormScope>
         {:else}
-          <div class="panel pad">This transcoder is not in the config, so its logo and texts cannot be edited.</div>
+          <div class="panel pad">This transcoded stream is not in the config, so its logo and texts cannot be edited.</div>
         {/if}
       </div>
     {:else if tab === 'logs'}

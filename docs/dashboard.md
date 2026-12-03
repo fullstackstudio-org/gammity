@@ -81,7 +81,7 @@ page first; one that must set up two-factor authentication (`auth.require_2fa`) 
 | Rail item | What it holds |
 | --- | --- |
 | Overview (start page) | What is off air or degraded now, and fleet health over the last hour. |
-| Streams | Tabs: Streams, Multiplexes, Media, and Transcoders when it is switched on (see [features.md](features.md)). |
+| Streams | Tabs: Streams, Multiplexes, Media, and Transcoded streams when it is switched on (see [features.md](features.md)). |
 | DVB | The adapters and the devices of this machine, see [dvb.md](dvb.md). Tabs: Adapters, Devices. |
 | Sessions | Tabs: Live (a summary bar with a chip per client, sessions grouped by client, by stream or listed flat, details per session, and closing one or several sessions after a confirmation; clients are named as in [known-clients.md](known-clients.md)), Statistics (the viewing statistics, see [statistics.md](statistics.md)). |
 | EPG | What is on now and the health of the sources, see [epg.md](epg.md). |
@@ -314,7 +314,7 @@ Once it is on, the tab shows the state of the worker (running, starting, waiting
 unavailable), a **Restart** button for administrators, and one row per rendition: the picture, the state, the encoder,
 whether it runs on the CPU or a GPU, the frame rate, the speed (amber below 0.95 of real time), the bit rate, the
 readers and the last error. The ffmpeg command and its last lines are behind **Worker details**; burned-in texts with a
-name can be changed on air. Under it are the settings: profile, the renditions (the same editor as the Transcoders
+name can be changed on air. Under it are the settings: profile, the renditions (the same editor as the Transcoded streams
 page, with Video and Audio set to Transcode or Copy from source), the hardware family and device with the ones this
 node cannot run marked "not available here", and under **Advanced** the keyframe interval, frame rate, deinterlacing,
 crop, what happens when a GPU is full, what the archive records, the logo and burned-in texts, and, in a cluster, where
@@ -358,7 +358,7 @@ that streams use as a fallback, with a drop zone to upload (PNG, JPEG, TS, MP4),
 and names them. The same library opens as a dialog behind **Fallback: Picture / Video** on the Inputs tab of a stream,
 where you can also upload a new file and use it at once.
 
-## Multiplexes and transcoders
+## Multiplexes and transcoded streams
 
 The **Multiplexes** tab lists one line per multiplex: network, how the constant bit rate is filled (service packets,
 tables, null packets), the services on air and the outputs. A multiplex has the tabs Overview, Services, Delivery & SI,
@@ -366,20 +366,20 @@ Outputs, Access, Sessions, Analysis and Advanced; see [multiplex.md](multiplex.m
 
 ![The multiplexes](images/dashboard/multiplexes.png)
 
-The **Transcoders** tab (hidden until it is switched on under Settings > Features, see [features.md](features.md)) has three views: the running transcoders of both ways of transcoding (state, pipeline, frames
+The **Transcoded streams** tab (hidden until it is switched on under Settings > Features, see [features.md](features.md)) makes new streams from a source in other qualities or codecs; to change a stream itself, use its Transcoding tab. It has three views: **Jobs**, the running transcoders of both ways of transcoding (state, pipeline, frames
 per second, speed, restarts, renditions and the streams they feed), the profiles, and what this machine's ffmpeg and
 GPUs can do. The **Kind** column says which way a row is: **Stream** (the stream itself is transcoded; the row is
 named after the stream and opens its Transcoding tab) or **Separate streams** (a transcoder with a stream per
 rendition; it opens the transcoder page, which has Overview, Settings, Logo and text, and the ffmpeg log). The filters
 above the table narrow the list by kind, state and GPU. See [transcoding.md](transcoding.md).
 
-**Transcode streams** is the helper for putting transcoding on streams. It transcodes the stream itself: pick the
+**New transcoded stream** is the helper (and the action of the empty state) for putting transcoding on streams. It transcodes the stream itself: pick the
 streams, one rendition or a ladder (or the renditions of a profile), the codec and the hardware, and it adds a
 `transcode` section to each picked stream, with today's defaults written in. A stream that is transcoded already is
 listed but cannot be picked, and the streams of the separate model are not offered. The profiles view has **Apply to
 streams**, which opens the helper with that profile. Where the server offers the separate-streams model (the setting
 `transcoding.separate_streams` is on, or the config already has `transcoders[]`) the helper and the page also offer
-**Create separate rendition streams** and **New transcoder (separate streams)**; every place that creates them says
+**Create separate rendition streams** and **New rendition streams**; every place that creates them says
 "This creates new streams (one per rendition), separate from the source stream." While the model is off they are
 hidden, and the transcoders that already exist are still listed.
 
@@ -392,7 +392,7 @@ explicit tick. Every viewer URL and push target keeps working. Only then does th
 its impact open, and saving is one audited change. A conversion needs an administrator and no unsaved changes on the
 page.
 
-![The transcoders](images/dashboard/transcoders.png)
+![The transcoded streams](images/dashboard/transcoders.png)
 
 ## EPG, Sessions, Mosaic and Logs
 

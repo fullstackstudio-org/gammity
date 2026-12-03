@@ -40,7 +40,7 @@ other stream keeps running. ffmpeg installed later is found within a minute, or 
 | Play URLs | The ones the stream had before: `/hls/news/index.m3u8`, `/play/news`, push targets | One set per stream: `/hls/news`, `/hls/news_hd`, ... |
 | ABR ladder | Automatic: the HLS and DASH outputs list every rendition | You list the renditions as `variants` of one output |
 | The untranscoded channel | Gone from the outputs, unless an output asks for `rendition: "source"` | Stays a channel of its own |
-| Created by | The Transcoding tab, **Transcode streams** | **New transcoder (separate streams)**, offered only when `settings.transcoding.separate_streams` is on or the config already has `transcoders[]` |
+| Created by | The Transcoding tab, **New transcoded stream** | **New rendition streams**, offered only when `settings.transcoding.separate_streams` is on or the config already has `transcoders[]` |
 
 **Use the first way unless one of these applies.** Then use separate streams:
 
@@ -261,7 +261,7 @@ The other way keeps the source and every rendition as streams of their own: a `t
 `source`, and each rendition becomes a stream through an input `{ "type": "transcode" }` ([Configuration](#configuration)
 below, [Adaptive bitrate](#adaptive-bitrate)). Nothing about it has changed. The setting
 `settings.transcoding.separate_streams` (default off) offers it for new setups: while it is off the dashboard hides
-**New transcoder (separate streams)** and **Create separate rendition streams**. A config that already has
+**New rendition streams** and **Create separate rendition streams**. A config that already has
 `transcoders[]` keeps working and shows them, as if the setting were on. Every place that creates them says: "This
 creates new streams (one per rendition), separate from the source stream." See
 [examples/transcode.json](../examples/transcode.json).
@@ -1473,9 +1473,9 @@ without a stall.
 
 ## Dashboard
 
-The dashboard has a **Transcoders** page (Streams, tab Transcoders; `#/transcoders`) with three views:
+The dashboard has a **Transcoded streams** page (Streams, tab Transcoded streams; `#/transcoders`) with three views:
 
-- **Transcoders**: every transcoder with its state, pipeline (hardware and device), decoder and software hops, fps,
+- **Jobs**: every transcoder with its state, pipeline (hardware and device), decoder and software hops, fps,
   speed, restarts, last error, and its renditions with the streams that read them. A transcoder opens a page with
   the live state, the settings, the logo and live text, and the last ffmpeg lines. Restart is on the list and on the
   page. The status is polled every two seconds.
@@ -1501,7 +1501,7 @@ highest rendition lists the others as `variants`.
 1. Make a looping test file: `ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=25 -f lavfi -i sine=frequency=440 -t 120
    -c:v libx264 -g 50 -c:a aac -f mpegts test.ts`.
 2. Start gammity with a config that has one stream with a `file` input (`"loop": true`) and open the dashboard.
-3. Streams, tab Transcoders: check the summary line (ffmpeg version, encoders). Capabilities and GPUs shows what
+3. Streams, tab Transcoded streams: check the summary line (ffmpeg version, encoders). Capabilities and GPUs shows what
    works here; hardware families without a passed test are flagged.
 4. Create ladder, pick the stream and the renditions, Add to changes and review, read the diff and Save.
 5. The transcoder goes Starting, then Running with speed close to 1.00x. A speed below 1 means this machine is too

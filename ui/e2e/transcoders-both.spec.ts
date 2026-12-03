@@ -95,7 +95,7 @@ test('both kinds are listed with a Kind column and the filters narrow the list',
   await mockApi(page, { offered: true, setting: true });
   await login(page);
   await page.goto('/#/transcoders');
-  const table = page.getByRole('table', { name: 'Transcoders' });
+  const table = page.getByRole('table', { name: 'Transcoded streams' });
   await expect(table).toBeVisible();
 
   const news = table.locator('tr[data-id="news~transcode"]');
@@ -134,10 +134,10 @@ test('Transcode streams writes the stream itself by default and hides the separa
   await mockApi(page, { offered: false, setting: false });
   await login(page);
   await page.goto('/#/transcoders');
-  await expect(page.getByRole('table', { name: 'Transcoders' })).toBeVisible();
-  await expect(page.getByRole('button', { name: /New transcoder/ })).toHaveCount(0);
+  await expect(page.getByRole('table', { name: 'Transcoded streams' })).toBeVisible();
+  await expect(page.getByRole('button', { name: "New rendition streams" })).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Transcode streams' }).click();
+  await page.getByRole('button', { name: 'New transcoded stream', exact: true }).click();
   const dialog = page.getByRole('dialog');
   // No choice to make: the way that is on offer is the stream itself.
   await expect(dialog.getByRole('radio', { name: /separate rendition streams/ })).toHaveCount(0);
@@ -164,10 +164,10 @@ test('where the separate model is offered it sits next to the default and says w
   await login(page);
   await page.goto('/#/transcoders');
   await expect(page.getByRole('note').filter({ hasText: 'already has separate rendition streams' })).toBeVisible();
-  const create = page.getByRole('button', { name: 'New transcoder (separate streams)' });
+  const create = page.getByRole('button', { name: 'New rendition streams' });
   await expect(create).toHaveAttribute('title', 'This creates new streams (one per rendition), separate from the source stream.');
 
-  await page.getByRole('button', { name: 'Transcode streams' }).click();
+  await page.getByRole('button', { name: 'New transcoded stream', exact: true }).click();
   const dialog = page.getByRole('dialog');
   const own = dialog.getByRole('radio', { name: /Transcode the stream itself/ });
   await expect(own).toBeChecked();

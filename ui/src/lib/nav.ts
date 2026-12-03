@@ -61,7 +61,7 @@ export interface NavTab {
 }
 
 /**
- * Whether the Transcoders tab of the Streams section is listed: when `ui.features.transcoders`
+ * Whether the Transcoded streams tab of the Streams section is listed: when `ui.features.transcoders`
  * is on, or when the config already has a shared transcoder (so an existing setup keeps its tab).
  * A missing `ui.features` (an older server) counts as off. The page itself stays reachable at
  * `#/transcoders` either way.
@@ -84,8 +84,8 @@ export function multiplexesTabShown(config: unknown): boolean {
 }
 
 /**
- * Tabs of the Streams section: streams, multiplexes, transcoders and the media library. The
- * Transcoders tab is left out unless `showTranscoders` (see `transcodersTabShown`) and the
+ * Tabs of the Streams section: streams, multiplexes, transcoded streams and the media library. The
+ * Transcoded streams tab is left out unless `showTranscoders` (see `transcodersTabShown`) and the
  * Multiplexes tab when `showMultiplexes` is false (see `multiplexesTabShown`); each is always
  * listed while its own page is open, so the page never has an active tab that is missing.
  */
@@ -95,7 +95,7 @@ export function streamsTabs(path: string, showTranscoders = false, showMultiplex
     tabs.push({ key: 'multiplexes', label: 'Multiplexes', href: '#/multiplexes', active: path === '/multiplexes' });
   }
   if (showTranscoders || path === '/transcoders') {
-    tabs.push({ key: 'transcoders', label: 'Transcoders', href: '#/transcoders', active: path === '/transcoders' });
+    tabs.push({ key: 'transcoders', label: 'Transcoded streams', href: '#/transcoders', active: path === '/transcoders' });
   }
   tabs.push({ key: 'media', label: 'Media', href: '#/media', active: path === '/media' });
   return tabs;
