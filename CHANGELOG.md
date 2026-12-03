@@ -9,6 +9,7 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- **Compatibility page** ([docs/compatibility.md](docs/compatibility.md), data in `docs/compatibility.json`): ffmpeg versions, operating systems, kernel features, GPUs, DVB hardware, protocol peers, dashboard browsers and import formats, each with how it was verified (test, machine, date) or "not tested". `scripts/ffmpeg-compat.sh` runs the ffmpeg-dependent tests against the distribution ffmpeg of other Ubuntu and Debian releases in chroots, and `GAMMITY_E2E_BROWSER=firefox|webkit` runs the dashboard e2e in another engine.
 - **Saved DVB scans on the server**: every scan that ends with services is written to `<data_dir>/scans/<adapter>-<UTC time>.json`
   (atomically, readable by the server's user only) with its metadata (adapter, device, delivery system, frequency range,
   times, transponder and service counts) and the whole result; the newest 50 are kept. New API: `GET /scans` (newest first,
