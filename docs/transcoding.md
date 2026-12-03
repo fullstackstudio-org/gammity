@@ -90,7 +90,8 @@ is down, an archive, an SRT feed of one rendition, and a channel that only re-en
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `true` | `false` keeps the section but runs the stream untranscoded: an off switch that loses nothing. |
-| `profile` | none | A `transcode_profiles[]` id that supplies every field this section does not set. |
+| `profile` | none | A `transcode_profiles[]` id that supplies every field this section does not set ([Transcoding profiles](transcoding-profiles.md)). |
+| `rendition_overrides` | none | Changes to single renditions of the profile, by rendition id (only with `profile` and without own `renditions`). |
 | `renditions` | none | The renditions, the first one being the stream itself. Ids are lowercase letters, digits, `_` and `-`; `source`, `transcode` and `all` are reserved. |
 | `record` | `output` | What the stream's archive records: `output` (the first rendition) or `source` (the stream before transcoding). |
 | `fallback` | `auto` | What viewers get while the transcoder is down: the stream's slate or fallback video (`auto`), or nothing (`off`). See [When the transcoder is down](#when-the-transcoder-is-down). |
@@ -296,10 +297,12 @@ audited change (`POST /transcoders/{id}/convert/inline` and `POST /streams/{id}/
 ```
 
 - `transcoders[]`: `id`, `source` (a stream id), optional `profile`, `enabled`, and every field of the matrix
-  below. A field set on the transcoder wins over the profile, which wins over the default. `renditions` is
-  replaced as a whole. `gop_s`/`gop_frames`, `channels`/`layout` and `volume_db`/`volume` are one setting each:
-  the pair of the transcoder replaces the pair of the profile.
-- `transcode_profiles[]`: the same fields under an `id`, for reuse by several transcoders.
+  below. A field set on the transcoder wins over the profile, which wins over the default. Own `renditions` replace
+  the profile's as a whole; `rendition_overrides` change single renditions of the profile by id instead.
+  `gop_s`/`gop_frames`, `channels`/`layout` and `volume_db`/`volume` are one setting each: the pair of the
+  transcoder replaces the pair of the profile.
+- `transcode_profiles[]`: the same fields under an `id`, for reuse by several streams (`streams[].transcode.profile`)
+  and transcoders. See [Transcoding profiles](transcoding-profiles.md) for inheritance, overrides and validation.
 - `settings.transcoding`: `max_processes` (default 8), `nice` (default 5), `start_grace_s` (default 30, 1 to 300)
   and `max_concurrent_starts` (default 4, 1 to 256; see [Cold starts](#cold-starts-start-grace-and-start-pacing))
   and `gpus[]` (`device`, `enabled`, `max_sessions`, `max_memory_mb`; a GPU without an entry gets 16 sessions and
@@ -1481,8 +1484,10 @@ The dashboard has a **Transcoded streams** page (Streams, tab Transcoded streams
   speed, restarts, last error, and its renditions with the streams that read them. A transcoder opens a page with
   the live state, the settings, the logo and live text, and the last ffmpeg lines. Restart is on the list and on the
   page. The status is polled every two seconds.
-- **Profiles**: edit `transcode_profiles`, copy and delete them, point transcoders at a profile, and apply a profile
-  to streams (the ladder helper with the profile's renditions).
+- **Profiles**: edit `transcode_profiles`, copy and delete them (not while in use), point transcoders at a profile,
+  and apply a profile to streams (the ladder helper with the profile's renditions). The same editor is in Settings,
+  Transcoding profiles, which is there also when the Transcoded streams feature is hidden
+  ([Transcoding profiles](transcoding-profiles.md)).
 - **Capabilities and GPUs**: ffmpeg, the encoder tests per device, the AV1-in-TS check, and the GPU table (sessions,
   memory, use, degraded mark). The GPU table is also on System. "Probe again" refreshes the probe.
 

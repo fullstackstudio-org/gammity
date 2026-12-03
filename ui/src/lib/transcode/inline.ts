@@ -7,6 +7,7 @@
 // No imports of components or stores: the unit tests load this file on its own (`ladder.ts` has no
 // dependencies either).
 
+import { effectiveRenditions } from './profile.ts';
 import { uniqueId } from '../ids.ts';
 import { PRESETS, renditionOf, type Preset } from './ladder.ts';
 
@@ -119,12 +120,9 @@ export function profileOf(t: Obj | null | undefined, profiles: Obj[]): Obj | und
   return t && typeof t.profile === 'string' ? profiles.find((p) => p.id === t.profile) : undefined;
 }
 
-/** The renditions of the section, else those of its profile; first is the primary one. */
+/** The renditions of the section, else those of its profile with its rendition overrides; first is the primary one. */
 export function renditionsOf(t: Obj | null | undefined, profiles: Obj[]): Obj[] {
-  if (!t) return [];
-  if (Array.isArray(t.renditions) && t.renditions.length > 0) return t.renditions as Obj[];
-  const p = profileOf(t, profiles);
-  return Array.isArray(p?.renditions) ? (p.renditions as Obj[]) : [];
+  return effectiveRenditions(t, profileOf(t, profiles));
 }
 
 /** The ids of the renditions, primary first. */

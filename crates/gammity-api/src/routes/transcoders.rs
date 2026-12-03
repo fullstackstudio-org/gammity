@@ -16,6 +16,11 @@
 //! `PUT` and `DELETE /transcoding/overlays/{name}` manage the logo files below
 //! `<data_dir>/overlays/`.
 //!
+//! Profiles: `GET /transcoding/profiles` lists every `transcode_profiles[]` entry with what
+//! uses it; `GET /transcoders/{id}/effective` and `GET /streams/{id}/transcode/effective` show
+//! the settings in force of a transcoder or a stream's `transcode` (the profile applied, the
+//! rendition overrides merged in) and which settings it overrides. Read-only.
+//!
 //! The converter between the two ways of transcoding (task 13.13b.8):
 //! `POST /transcoders/{id}/convert/inline` and `POST /streams/{id}/transcode/convert/standalone`
 //! answer the proposed config (as the body of the next plan or write), what changes, what blocks
@@ -31,9 +36,13 @@ use gammity_transcode::{ProbeOptions, TranscoderManager};
 use serde_json::json;
 
 use crate::ApiState;
-use crate::dto::{TranscoderView, TranscodingCapabilities};
+use crate::dto::{
+    EffectiveTranscode, TranscodeProfileUsage, TranscodeProfileUser, TranscodeProfilesView,
+    TranscoderView, TranscodingCapabilities,
+};
 use crate::inline_facade::{Facade, PartRef};
 use crate::router::{fail, ok};
+use gammity_config::model::{Config, Transcoder};
 use gammity_transcode::TranscoderStatus;
 
 fn manager(api: &ApiState) -> Option<&TranscoderManager> {
@@ -559,4 +568,108 @@ pub(crate) async fn run_conversion(api: &ApiState, body: &Bytes, from: ConvertFr
             "notes": conversion.notes,
         }),
     )
+}
+
+/// The overrides of a profile user, counted.
+fn override_count(t: &Transcoder) -> u32 {
+    u32::try_from(gammity_config::profile::overrides(t).len()).unwrap_or(u32::MAX)
+}
+
+/// `GET /transcoding/profiles`: every profile of the config file with its users.
+pub(crate) async fn profiles(State(api): State<ApiState>) -> Response {
+    let file = api.config().effective_state().file.clone();
+    let profiles = file
+        .transcode_profiles
+        .iter()
+        .map(|p| TranscodeProfileUsage {
+            id: p.id.clone(),
+            description: p.description.clone(),
+            renditions: p.renditions.iter().map(|r| r.id.clone()).collect(),
+            users: gammity_config::profile::users(&file, &p.id)
+                .into_iter()
+                .map(|u| {
+                    let overrides = match u.kind {
+                        "transcoder" => file
+                            .transcoders
+                            .iter()
+                            .find(|t| t.id == u.id)
+                            .map_or(0, override_count),
+                        "stream" => file
+                            .stream(&u.id)
+                            .and_then(|s| s.transcode.as_ref())
+                            .map_or(0, |t| {
+                                override_count(&gammity_config::profile::transcoder_of(
+                                    &u.id, &u.id, true, t,
+                                ))
+                            }),
+                        _ => 0,
+                    };
+                    TranscodeProfileUser {
+                        kind: u.kind.to_owned(),
+                        id: u.id,
+                        input: u.input,
+                        overrides,
+                    }
+                })
+                .collect(),
+        })
+        .collect();
+    ok(&api, &TranscodeProfilesView { profiles })
+}
+
+/// The effective settings of `t` in `config`.
+fn effective_of(config: &Config, t: &Transcoder) -> EffectiveTranscode {
+    let overrides = gammity_config::profile::overrides(t);
+    match gammity_config::profile::effective(config, t) {
+        Ok(e) => {
+            let mut settings = serde_json::to_value(&e).unwrap_or_default();
+            if let Some(m) = settings.as_object_mut() {
+                for key in ["id", "enabled", "source", "profile", "placement"] {
+                    m.remove(key);
+                }
+            }
+            EffectiveTranscode {
+                profile: t.profile.clone(),
+                overrides,
+                settings: Some(settings),
+                error: None,
+            }
+        }
+        Err(e) => EffectiveTranscode {
+            profile: t.profile.clone(),
+            overrides,
+            settings: None,
+            error: Some(e.to_string()),
+        },
+    }
+}
+
+/// `GET /transcoders/{id}/effective`: the settings in force of an entry of `transcoders[]`.
+pub(crate) async fn effective(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
+    let file = api.config().effective_state().file.clone();
+    match file.transcoders.iter().find(|t| t.id == id) {
+        Some(t) => ok(&api, &effective_of(&file, t)),
+        None => not_found(&id),
+    }
+}
+
+/// `GET /streams/{id}/transcode/effective`: the settings in force of a stream's `transcode`.
+pub(crate) async fn stream_effective(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+) -> Response {
+    let file = api.config().effective_state().file.clone();
+    let Some(stream) = file.stream(&id) else {
+        return crate::router::stream_not_found(&id);
+    };
+    let Some(t) = &stream.transcode else {
+        return fail(
+            StatusCode::NOT_FOUND,
+            "not_transcoded",
+            &format!("stream '{id}' is not transcoded inline (it has no `transcode` section)"),
+            &[],
+        );
+    };
+    let t = gammity_config::profile::transcoder_of(&id, &id, stream.enabled, t);
+    ok(&api, &effective_of(&file, &t))
 }

@@ -574,15 +574,18 @@ impl<'o> Report<'o> {
 
 // --- Shared pieces ---------------------------------------------------------------------------
 
-/// The renditions in force for `t`: its own, else those of its profile.
-fn effective_renditions<'a>(config: &'a Config, t: &'a Transcoder) -> &'a [Rendition] {
-    if !t.renditions.is_empty() {
-        return &t.renditions;
-    }
-    t.profile
-        .as_deref()
-        .and_then(|p| config.transcode_profile(p))
-        .map_or(&[], |p| &p.renditions)
+/// The renditions in force for `t`: its own, else those of its profile with its overrides.
+fn effective_renditions<'a>(
+    config: &'a Config,
+    t: &'a Transcoder,
+) -> std::borrow::Cow<'a, [Rendition]> {
+    crate::profile::renditions_lenient(
+        &t.renditions,
+        t.profile
+            .as_deref()
+            .and_then(|p| config.transcode_profile(p)),
+        &t.rendition_overrides,
+    )
 }
 
 fn to_value(config: &Config) -> Value {
@@ -746,10 +749,8 @@ pub fn to_inline_with(
     let tpath = format!("transcoders[{ti}]");
 
     // The renditions.
-    let rids: Vec<&str> = effective_renditions(config, t)
-        .iter()
-        .map(|x| x.id.as_str())
-        .collect();
+    let ladder = effective_renditions(config, t);
+    let rids: Vec<&str> = ladder.iter().map(|x| x.id.as_str()).collect();
     if rids.is_empty() {
         r.blocker(
             BlockerCode::NoRenditions,
@@ -1142,6 +1143,7 @@ pub fn to_inline_with(
     ns.transcode = Some(StreamTranscode {
         enabled: t.enabled,
         profile: t.profile.clone(),
+        rendition_overrides: t.rendition_overrides.clone(),
         record: if src.dvr.is_some() {
             TranscodeRecord::Source
         } else {
@@ -1342,7 +1344,8 @@ pub fn to_standalone_with(
 
     // The renditions that get a stream (the lowering skips the unusable ones).
     let mut usable: Vec<&str> = Vec::new();
-    for (k, rend) in t.effective_renditions(config).iter().enumerate() {
+    let ladder = t.effective_renditions(config);
+    for (k, rend) in ladder.iter().enumerate() {
         let ok = k == 0
             || (is_valid_id(&rend.id)
                 && !RESERVED_RENDITIONS.contains(&rend.id.as_str())

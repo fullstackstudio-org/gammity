@@ -734,6 +734,7 @@ fn lower_stream(config: &Config, s: &Stream, t: &StreamTranscode) -> LoweredStre
         enabled: s.enabled,
         source: source_id,
         profile: t.profile.clone(),
+        rendition_overrides: t.rendition_overrides.clone(),
         placement: t.placement.clone().or(defaulted),
         hw: t.hw,
         device: t.device.clone(),

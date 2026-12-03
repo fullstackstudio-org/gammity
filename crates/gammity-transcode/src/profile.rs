@@ -1,12 +1,11 @@
-//! Resolving a transcoder: its own fields, then its profile, then the built-in defaults
-//! (AD-59 "settings reuse"). The command builder (task 13.2) works on the result only.
-
-use std::collections::BTreeMap;
+//! Resolving a transcoder: its own fields, then its profile (with its rendition overrides),
+//! then the built-in defaults (AD-59 "settings reuse"). The command builder (task 13.2) works on the result only.
 
 use gammity_config::model::{
-    AudioLoudness, AudioProfile, AudioTrack, Burn, Config, Crop, DecodeMode, Deinterlace,
-    DeinterlaceRate, Fps, HwKind, Logo, OnFull, PassThrough, Rendition, Transcoder,
+    AudioProfile, AudioTrack, Burn, Config, Crop, DecodeMode, Deinterlace, DeinterlaceRate, Fps,
+    HwKind, Logo, OnFull, PassThrough, Rendition, Transcoder,
 };
+use gammity_config::profile::ProfileError;
 
 /// Default keyframe interval in seconds (AD-36).
 pub const DEFAULT_GOP_S: f64 = 2.0;
@@ -101,6 +100,14 @@ pub enum ResolveError {
         /// The profile id it named.
         profile: String,
     },
+    /// A rendition override does not apply to the profile.
+    #[error("transcoder {transcoder:?}: {message}")]
+    Override {
+        /// The transcoder.
+        transcoder: String,
+        /// What is wrong.
+        message: String,
+    },
     /// The `device` field is not `auto`, an index or a render node.
     #[error("transcoder {transcoder:?} has the invalid device {device:?}")]
     InvalidDevice {
@@ -111,169 +118,60 @@ pub enum ResolveError {
     },
 }
 
-/// Whether `over` sets a codec other than the one `base` encodes with (AAC when unset).
-fn codec_changes(base: &AudioProfile, over: &AudioProfile) -> bool {
-    over.codec
-        .is_some_and(|c| c != base.codec.unwrap_or(gammity_config::model::AudioCodec::Aac))
-}
+pub(crate) use gammity_config::profile::merge_audio;
 
-/// Field-wise overlay: every field `over` sets wins over `base`.
-pub(crate) fn merge_audio(
-    base: Option<&AudioProfile>,
-    over: Option<&AudioProfile>,
-) -> AudioProfile {
-    let (Some(base), Some(over)) = (base, over) else {
-        return over.or(base).cloned().unwrap_or(AudioProfile {
-            codec: None,
-            bitrate_kbps: None,
-            sample_rate: None,
-            channels: None,
-            layout: None,
-            volume_db: None,
-            volume: None,
-            loudness: None,
-            split_channels: None,
-            encoder_options: BTreeMap::new(),
-            extra_args: Vec::new(),
-        });
-    };
-    AudioProfile {
-        codec: over.codec.or(base.codec),
-        bitrate_kbps: over.bitrate_kbps.or(base.bitrate_kbps),
-        // `channels` and `layout` are one setting: the overlay's wins as a pair.
-        sample_rate: over.sample_rate.or(base.sample_rate),
-        channels: if over.channels.is_some() || over.layout.is_some() {
-            over.channels
-        } else {
-            base.channels
-        },
-        layout: if over.channels.is_some() || over.layout.is_some() {
-            over.layout
-        } else {
-            base.layout
-        },
-        // So are `volume_db` and `volume`.
-        volume_db: if over.volume_db.is_some() || over.volume.is_some() {
-            over.volume_db
-        } else {
-            base.volume_db
-        },
-        volume: if over.volume_db.is_some() || over.volume.is_some() {
-            over.volume
-        } else {
-            base.volume
-        },
-        loudness: match (&base.loudness, &over.loudness) {
-            (Some(b), Some(o)) => Some(AudioLoudness {
-                target_lufs: o.target_lufs.or(b.target_lufs),
-                true_peak_db: o.true_peak_db.or(b.true_peak_db),
-                range_lu: o.range_lu.or(b.range_lu),
-            }),
-            (b, o) => o.clone().or_else(|| b.clone()),
-        },
-        split_channels: over.split_channels.or(base.split_channels),
-        // Options merge key by key; the overlay wins on a clash.
-        encoder_options: base
-            .encoder_options
-            .iter()
-            .chain(&over.encoder_options)
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
-        // A list cannot merge item by item (an option and its value belong together): the
-        // overlay's list replaces the base's when it has one. An overlay that changes the codec
-        // drops the inherited list: its options belong to the other encoder.
-        extra_args: if !over.extra_args.is_empty() || codec_changes(base, over) {
-            over.extra_args.clone()
-        } else {
-            base.extra_args.clone()
-        },
-    }
-}
-
-/// Resolves `transcoder` against `config`.
+/// Resolves `transcoder` against `config`: its effective settings (the profile applied, its
+/// rendition overrides merged in; see `gammity_config::profile`) with every default filled in.
 ///
 /// # Errors
-/// [`ResolveError`] when the profile does not exist or `device` is malformed; a validated
-/// config never fails.
+/// [`ResolveError`] when the profile does not exist, a rendition override does not apply or
+/// `device` is malformed; a validated config never fails.
 pub fn resolve(
     config: &Config,
     transcoder: &Transcoder,
 ) -> Result<ResolvedTranscoder, ResolveError> {
-    let profile = match transcoder.profile.as_deref() {
-        None => None,
-        Some(id) => {
-            Some(
-                config
-                    .transcode_profile(id)
-                    .ok_or_else(|| ResolveError::UnknownProfile {
-                        transcoder: transcoder.id.clone(),
-                        profile: id.to_owned(),
-                    })?,
-            )
-        }
-    };
-    let t = transcoder;
-    // Take the transcoder's value, else the profile's.
-    macro_rules! pick {
-        ($field:ident) => {
-            t.$field.or_else(|| profile.and_then(|p| p.$field))
-        };
-    }
-    macro_rules! pick_clone {
-        ($field:ident) => {
-            t.$field
-                .clone()
-                .or_else(|| profile.and_then(|p| p.$field.clone()))
-        };
-    }
-    macro_rules! pick_list {
-        ($field:ident) => {
-            if t.$field.is_empty() {
-                profile.map(|p| p.$field.clone()).unwrap_or_default()
-            } else {
-                t.$field.clone()
-            }
-        };
-    }
-    let device_text = pick_clone!(device);
-    let device = match device_text.as_deref() {
+    let t = gammity_config::profile::effective(config, transcoder).map_err(|e| match e {
+        ProfileError::UnknownProfile(profile) => ResolveError::UnknownProfile {
+            transcoder: transcoder.id.clone(),
+            profile,
+        },
+        ProfileError::Override { .. } => ResolveError::Override {
+            transcoder: transcoder.id.clone(),
+            message: e.to_string(),
+        },
+    })?;
+    let device = match t.device.as_deref() {
         None => DeviceSelector::Auto,
         Some(text) => DeviceSelector::parse(text).ok_or_else(|| ResolveError::InvalidDevice {
             transcoder: t.id.clone(),
             device: text.to_owned(),
         })?,
     };
-    // `gop_s` and `gop_frames` are one setting: the transcoder's wins as a pair.
-    let gop_source = if t.gop_s.is_some() || t.gop_frames.is_some() {
-        (t.gop_s, t.gop_frames)
-    } else {
-        profile.map_or((None, None), |p| (p.gop_s, p.gop_frames))
-    };
-    let gop = match gop_source {
+    let gop = match (t.gop_s, t.gop_frames) {
         (Some(s), _) => Gop::Seconds(s),
         (None, Some(n)) => Gop::Frames(n),
         (None, None) => Gop::Seconds(DEFAULT_GOP_S),
     };
     Ok(ResolvedTranscoder {
-        id: t.id.clone(),
-        source: t.source.clone(),
-        hw: pick!(hw).unwrap_or(HwKind::Auto),
+        id: t.id,
+        source: t.source,
+        hw: t.hw.unwrap_or(HwKind::Auto),
         device,
-        decode: pick!(decode).unwrap_or(DecodeMode::Auto),
-        deinterlace: pick!(deinterlace).unwrap_or(Deinterlace::Auto),
-        deinterlace_rate: pick!(deinterlace_rate).unwrap_or(DeinterlaceRate::Frame),
-        crop: pick!(crop),
+        decode: t.decode.unwrap_or(DecodeMode::Auto),
+        deinterlace: t.deinterlace.unwrap_or(Deinterlace::Auto),
+        deinterlace_rate: t.deinterlace_rate.unwrap_or(DeinterlaceRate::Frame),
+        crop: t.crop,
         gop,
-        open_gop: pick!(open_gop).unwrap_or(false),
-        fps: pick!(fps),
-        logo: pick_clone!(logo),
-        burn: pick_list!(burn),
-        on_full: pick!(on_full).unwrap_or(OnFull::Cpu),
-        audio: merge_audio(profile.and_then(|p| p.audio.as_ref()), t.audio.as_ref()),
-        audio_tracks: pick_list!(audio_tracks),
-        subtitles: pick!(subtitles).unwrap_or(PassThrough::Copy),
-        data: pick!(data).unwrap_or(PassThrough::Copy),
-        renditions: pick_list!(renditions),
+        open_gop: t.open_gop.unwrap_or(false),
+        fps: t.fps,
+        logo: t.logo,
+        burn: t.burn,
+        on_full: t.on_full.unwrap_or(OnFull::Cpu),
+        audio: t.audio.unwrap_or_else(gammity_config::profile::empty_audio),
+        audio_tracks: t.audio_tracks,
+        subtitles: t.subtitles.unwrap_or(PassThrough::Copy),
+        data: t.data.unwrap_or(PassThrough::Copy),
+        renditions: t.renditions,
     })
 }
 

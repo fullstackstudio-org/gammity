@@ -137,3 +137,58 @@ pub struct SeparateStreamsInfo {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub note: Option<String>,
 }
+
+/// `GET /transcoding/profiles`: every transcode profile with what uses it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TranscodeProfilesView {
+    /// The profiles in config order.
+    pub profiles: Vec<TranscodeProfileUsage>,
+}
+
+/// One profile of `GET /transcoding/profiles`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TranscodeProfileUsage {
+    /// Profile id.
+    pub id: String,
+    /// Its description.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub description: Option<String>,
+    /// Ids of its renditions.
+    pub renditions: Vec<String>,
+    /// What uses it. A profile in use cannot be removed (the config would not validate).
+    pub users: Vec<TranscodeProfileUser>,
+}
+
+/// A user of a profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TranscodeProfileUser {
+    /// `stream` (its `transcode`), `transcoder` or `capture` (a capture input of a stream).
+    pub kind: String,
+    /// The stream or transcoder id.
+    pub id: String,
+    /// The input id of a capture input.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub input: Option<String>,
+    /// How many settings it overrides (see `EffectiveTranscode.overrides`).
+    pub overrides: u32,
+}
+
+/// `GET /transcoders/{id}/effective` and `GET /streams/{id}/transcode/effective`: the transcode
+/// settings in force (read-only), with the profile applied and the rendition overrides merged
+/// in. Built-in defaults are not filled in: a setting nobody sets stays out.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EffectiveTranscode {
+    /// The profile it uses.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub profile: Option<String>,
+    /// The settings it sets itself on top of the profile, as paths (`hw`, `audio.bitrate_kbps`,
+    /// `renditions[720p].video.bitrate_kbps`); empty without a profile.
+    pub overrides: Vec<String>,
+    /// The effective settings: the fields of a transcoder (`hw`, `gop_s`, `audio`,
+    /// `renditions`, ...); `null` when they cannot be made (see `error`).
+    #[schemars(with = "Option<serde_json::Map<String, serde_json::Value>>")]
+    pub settings: Option<serde_json::Value>,
+    /// Why the settings cannot be made: an unknown profile or an override that does not apply.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub error: Option<String>,
+}

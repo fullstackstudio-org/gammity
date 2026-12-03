@@ -7,8 +7,8 @@ use super::{ID_RULE, Validator, is_lang, valid_id};
 use crate::extra_args::{self, Family, Track};
 use crate::model::{
     AudioCodec, AudioProfile, AudioTrack, Burn, BurnKind, Config, Crop, Fps, HwKind, Input, Logo,
-    MAX_PID, PidSelector, PixFmt, RateControl, Rendition, Resize, SelectKind, StreamTranscode,
-    TranscodeInput, TranscodeProfile, Transcoder, Video, VideoCodec, VideoEncode,
+    MAX_PID, PidSelector, PixFmt, RateControl, Rendition, RenditionOverride, Resize, SelectKind,
+    StreamTranscode, TranscodeInput, TranscodeProfile, Transcoder, Video, VideoCodec, VideoEncode,
 };
 
 /// Longest value of an `encoder_options` entry.
@@ -249,15 +249,14 @@ fn copies_everything(c: &Config, t: &Transcoder) -> bool {
     })
 }
 
-/// The effective renditions of a transcoder: its own, else those of its profile.
-fn effective_renditions<'a>(c: &'a Config, t: &'a Transcoder) -> &'a [Rendition] {
-    if !t.renditions.is_empty() {
-        return &t.renditions;
-    }
-    t.profile
-        .as_deref()
-        .and_then(|p| c.transcode_profile(p))
-        .map_or(&[], |p| &p.renditions)
+/// The effective renditions of a transcoder: its own, else those of its profile with its
+/// overrides.
+fn effective_renditions<'a>(c: &'a Config, t: &'a Transcoder) -> std::borrow::Cow<'a, [Rendition]> {
+    crate::profile::renditions_lenient(
+        &t.renditions,
+        t.profile.as_deref().and_then(|p| c.transcode_profile(p)),
+        &t.rendition_overrides,
+    )
 }
 
 impl Validator {
@@ -367,6 +366,13 @@ impl Validator {
                 self.error(&format!("{base}.profile"), message);
             }
             self.params(&base, &Params::from(t));
+            self.rendition_overrides(
+                c,
+                &base,
+                t.profile.as_deref(),
+                &t.renditions,
+                &t.rendition_overrides,
+            );
             let effective = effective_renditions(c, t);
             if t.enabled && effective.is_empty() {
                 self.error(
@@ -568,8 +574,93 @@ impl Validator {
     /// The `transcode_params!` fields of a `streams[].transcode` section at `base` (checked on
     /// the file while the section is disabled; an enabled one is checked as its lowered
     /// transcoder).
-    pub(super) fn stream_transcode_params(&mut self, base: &str, t: &StreamTranscode) {
+    pub(super) fn stream_transcode_params(&mut self, c: &Config, base: &str, t: &StreamTranscode) {
         self.params(base, &Params::from(t));
+        self.rendition_overrides(
+            c,
+            base,
+            t.profile.as_deref(),
+            &t.renditions,
+            &t.rendition_overrides,
+        );
+    }
+
+    /// `rendition_overrides`: each one names a rendition of the profile, and the rendition it
+    /// makes is checked like any other. A problem the profile's rendition has by itself is
+    /// reported on the profile only; one the override causes is reported here and says so.
+    fn rendition_overrides(
+        &mut self,
+        c: &Config,
+        base: &str,
+        profile: Option<&str>,
+        own: &[Rendition],
+        overrides: &[RenditionOverride],
+    ) {
+        if overrides.is_empty() {
+            return;
+        }
+        let p = profile.and_then(|id| c.transcode_profile(id));
+        if profile.is_some() && p.is_none() {
+            // Reported at `profile`.
+            return;
+        }
+        let merged = match crate::profile::renditions(own, p, overrides) {
+            Ok(m) => m,
+            Err(crate::profile::ProfileError::Override { index, message }) => {
+                self.error(&format!("{base}.rendition_overrides[{index}]"), message);
+                return;
+            }
+            Err(e) => {
+                self.error(&format!("{base}.profile"), e.to_string());
+                return;
+            }
+        };
+        let Some(p) = p else { return };
+        for (i, o) in overrides.iter().enumerate() {
+            let path = format!("{base}.rendition_overrides[{i}]");
+            let (Some(before), Some(after)) = (
+                p.renditions.iter().find(|r| r.id == o.id),
+                merged.iter().find(|r| r.id == o.id),
+            ) else {
+                continue;
+            };
+            // What the profile's rendition reports by itself, at the same place.
+            let start = self.issues.len();
+            self.one_rendition(&path, before);
+            let inherited: Vec<(String, String)> = self
+                .issues
+                .drain(start..)
+                .map(|i| (i.path, i.message))
+                .collect();
+            self.one_rendition(&path, after);
+            let mut k = start;
+            while k < self.issues.len() {
+                let issue = &self.issues[k];
+                if inherited
+                    .iter()
+                    .any(|(path, message)| *path == issue.path && *message == issue.message)
+                {
+                    self.issues.remove(k);
+                } else {
+                    let note = format!(
+                        " (set by the override of rendition {:?} of profile {:?})",
+                        o.id, p.id
+                    );
+                    self.issues[k].message.push_str(&note);
+                    k += 1;
+                }
+            }
+        }
+    }
+
+    /// The video and audio checks of one rendition at `path`.
+    fn one_rendition(&mut self, path: &str, r: &Rendition) {
+        if let Video::Encode(v) = &r.video {
+            self.video(&format!("{path}.video"), v);
+        }
+        if let Some(a) = &r.audio {
+            self.audio_profile(&format!("{path}.audio"), a);
+        }
     }
 
     /// The fields shared by transcoders and profiles.

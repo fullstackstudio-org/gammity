@@ -27,6 +27,11 @@
   import RenditionEditor from './RenditionEditor.svelte';
   import Segmented from './Segmented.svelte';
   import TracksTable from './TracksTable.svelte';
+  import OverrideMark from './OverrideMark.svelte';
+  import ProfileUse from './ProfileUse.svelte';
+  import RenditionOverrides from './RenditionOverrides.svelte';
+  import { isOverridden, profileFrom, NOT_SETTINGS, resetSetting, valueWords } from '../../transcode/profile';
+  import { numberedId } from '../../ids';
 
   let {
     s,
@@ -117,6 +122,25 @@
     openAt = null;
   }
 
+  // A transcoder that uses a profile: empty settings show the profile's value, set ones are overrides.
+  const UNITS: Record<string, string> = { gop_s: 's' };
+  function fromProfile(key: string): string | undefined {
+    const v = isTranscoder ? profile?.[key] : undefined;
+    return profile && v !== undefined && v !== null ? `${valueWords(v, UNITS[key])} from profile ${profile.id}` : undefined;
+  }
+  const overridden = (key: string) => isTranscoder && !!profile && isOverridden(entry, key);
+  /** The ladder follows the profile: it has one and the transcoder sets no renditions of its own. */
+  const ladderFromProfile = $derived(isTranscoder && !!profile && ((entry.renditions as Obj[] | undefined)?.length ?? 0) === 0);
+  const schemaDefaults = $derived(Object.fromEntries(Object.entries(nodes).filter(([, n]) => n?.default !== undefined).map(([k, n]) => [k, n.default])));
+  /** New profile on a transcoder: made in this page's draft from the transcoder's settings, saved with it. */
+  function newProfile() {
+    const t = s as TranscodeEdit;
+    const id = numberedId('profile', ((t.draft.transcode_profiles as Obj[]) ?? []).map((p) => String(p.id)));
+    t.add('transcode_profiles', profileFrom(entry, id));
+    for (const k of Object.keys(entry)) if (!NOT_SETTINGS.includes(k)) delete entry[k];
+    entry.profile = id;
+  }
+
   /** Shown above the ladder when every rendition copies both the video and the audio. */
   const nothingTranscoded = $derived(copyHint(entry, profile));
   const copyDrop = [
@@ -142,6 +166,10 @@
   );
 </script>
 
+{#snippet mark(key: string)}
+  {#if overridden(key)}<OverrideMark disabled={!s.editable} onreset={() => resetSetting(entry, key)} />{/if}
+{/snippet}
+
 {#if s.ctx && s.model}
   <FormScope ctx={s.ctx}>
     <div class="form">
@@ -158,14 +186,15 @@
           <Field node={nodes.id} bind:value={entry.id} path="{base}.id" required {locked} />
           {#if isTranscoder}
             <Field node={nodes.source} bind:value={entry.source} path="{base}.source" required />
-            <Field node={nodes.profile} bind:value={entry.profile} path="{base}.profile" label="Profile (the settings it supplies)" />
             <Field node={nodes.enabled} bind:value={entry.enabled} path="{base}.enabled" label="Enabled (the transcoder may run)" />
           {:else}
             <Field node={nodes.description} bind:value={entry.description} path="{base}.description" />
           {/if}
         </div>
-        {#if isTranscoder && profile}
-          <p class="note">Settings left empty here come from profile <strong class="mono">{profile.id}</strong>. Renditions set here replace the profile's as a whole.</p>
+        {#if isTranscoder}
+          <div class="profile-use" data-setting="profile">
+            <ProfileUse {entry} {profiles} disabled={!s.editable} defaults={schemaDefaults} onnew={newProfile} />
+          </div>
         {/if}
       </section>
       {/if}
@@ -182,18 +211,24 @@
 
       {#snippet globalFields()}
         <div class="grid">
-          <FlagSelect id="{uid}-hw" label="Hardware" bind:value={entry.hw} options={hwOptions} unset="Default (automatic)" hint="Which encoder family does the work." />
-          <FlagSelect
-            id="{uid}-device"
-            label="Device"
-            bind:value={entry.device}
-            options={devices}
-            unset="Default (automatic)"
-            hint="Which GPU runs it. Software ignores this."
-          />
+          <div>
+            <FlagSelect id="{uid}-hw" label="Hardware" bind:value={entry.hw} options={hwOptions} unset={fromProfile('hw') ? `From profile: ${profile?.hw}` : 'Default (automatic)'} hint="Which encoder family does the work." />
+            {@render mark('hw')}
+          </div>
+          <div>
+            <FlagSelect
+              id="{uid}-device"
+              label="Device"
+              bind:value={entry.device}
+              options={devices}
+              unset={fromProfile('device') ? `From profile: ${profile?.device}` : 'Default (automatic)'}
+              hint="Which GPU runs it. Software ignores this."
+            />
+            {@render mark('device')}
+          </div>
           {#if !inline}
-            <Field node={nodes.deinterlace} bind:value={entry.deinterlace} path="{base}.deinterlace" />
-            <Field node={nodes.gop_s} bind:value={entry.gop_s} path="{base}.gop_s" label="Keyframe interval (seconds)" />
+            <div><Field node={nodes.deinterlace} bind:value={entry.deinterlace} path="{base}.deinterlace" inherit={fromProfile('deinterlace')} />{@render mark('deinterlace')}</div>
+            <div><Field node={nodes.gop_s} bind:value={entry.gop_s} path="{base}.gop_s" label="Keyframe interval (seconds)" inherit={fromProfile('gop_s')} placeholder={fromProfile('gop_s') ? `From profile: ${valueWords(profile?.gop_s, 's')}` : undefined} />{@render mark('gop_s')}</div>
             <FpsInput id="{uid}-fps" label="Frame rate (all renditions)" bind:value={entry.fps} error={s.shown.find((i) => i.path === `${base}.fps`)?.message} />
           {/if}
         </div>
@@ -246,6 +281,9 @@
             <p class="t-small intro">Every rendition becomes a stream through a Transcoder rendition input. Keep the keyframe interval equal for ladders.</p>
           {/if}
           {#if nothingTranscoded}<p class="warnnote" role="status">{nothingTranscoded}</p>{/if}
+          {#if ladderFromProfile && profile}
+            <RenditionOverrides {entry} {profile} {base} issues={s.shown} disabled={!s.editable} />
+          {/if}
           {#if under(`${base}.renditions`) > 0 && renditionCount === 0}
             <p class="err">{s.shown.find((i) => i.path.startsWith(`${base}.renditions`))?.message}</p>
           {/if}
@@ -266,7 +304,7 @@
               disabled={!s.editable}
             />
           {/each}
-          {#if s.editable}
+          {#if s.editable && !ladderFromProfile}
             <div><button type="button" class="btn" onclick={addRendition}>Add a rendition</button></div>
           {/if}
         </div>
@@ -295,12 +333,12 @@
             <Field node={nodes.gop_s} bind:value={entry.gop_s} path="{base}.gop_s" label="Keyframe interval (seconds)" />
             <FpsInput id="{uid}-fps" label="Frame rate (all renditions)" bind:value={entry.fps} error={s.shown.find((i) => i.path === `${base}.fps`)?.message} />
           {/if}
-          <Field node={nodes.decode} bind:value={entry.decode} path="{base}.decode" />
-          <Field node={nodes.deinterlace_rate} bind:value={entry.deinterlace_rate} path="{base}.deinterlace_rate" />
-          <Field node={nodes.gop_frames} bind:value={entry.gop_frames} path="{base}.gop_frames" label="Keyframe interval (frames, instead of seconds)" />
-          <Field node={nodes.on_full} bind:value={entry.on_full} path="{base}.on_full" />
-          <Field node={nodes.open_gop} bind:value={entry.open_gop} path="{base}.open_gop" label="Open GOPs (software encoders, not in a ladder)" />
-          <Field node={nodes.crop} bind:value={entry.crop} path="{base}.crop" />
+          <div><Field node={nodes.decode} bind:value={entry.decode} path="{base}.decode" inherit={fromProfile('decode')} />{@render mark('decode')}</div>
+          <div><Field node={nodes.deinterlace_rate} bind:value={entry.deinterlace_rate} path="{base}.deinterlace_rate" inherit={fromProfile('deinterlace_rate')} />{@render mark('deinterlace_rate')}</div>
+          <div><Field node={nodes.gop_frames} bind:value={entry.gop_frames} path="{base}.gop_frames" label="Keyframe interval (frames, instead of seconds)" inherit={fromProfile('gop_frames')} />{@render mark('gop_frames')}</div>
+          <div><Field node={nodes.on_full} bind:value={entry.on_full} path="{base}.on_full" inherit={fromProfile('on_full')} />{@render mark('on_full')}</div>
+          <div><Field node={nodes.open_gop} bind:value={entry.open_gop} path="{base}.open_gop" label="Open GOPs (software encoders, not in a ladder)" inherit={fromProfile('open_gop')} />{@render mark('open_gop')}</div>
+          <div><Field node={nodes.crop} bind:value={entry.crop} path="{base}.crop" inherit={fromProfile('crop')} />{@render mark('crop')}</div>
           {#if inline && nodes.record}
             <Field node={nodes.record} bind:value={entry.record} path="{base}.record" label="What the archive records" />
           {/if}
@@ -365,11 +403,8 @@
     font-weight: 400;
     color: var(--muted);
   }
-  .note {
-    margin: 0;
+  .profile-use {
     padding: 0 16px 14px;
-    font-size: 13.5px;
-    color: var(--muted);
   }
   .err {
     margin: 0;

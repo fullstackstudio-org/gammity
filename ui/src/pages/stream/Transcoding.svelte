@@ -40,6 +40,7 @@
     type PresetKey,
   } from '../../lib/transcode/inline';
   import { videoOutput } from '../../lib/transcode/track';
+  import { isOverridden, resetSetting, valueWords } from '../../lib/transcode/profile';
   import { STATE_META, type TranscoderState } from '../../lib/transcode/types';
   import AdvancedSection from '../../lib/components/AdvancedSection.svelte';
   import ConfirmButton from '../../lib/components/ConfirmButton.svelte';
@@ -51,6 +52,9 @@
   import FlagSelect from '../../lib/components/transcode/FlagSelect.svelte';
   import FpsInput from '../../lib/components/transcode/FpsInput.svelte';
   import OverlaysSection from '../../lib/components/transcode/OverlaysSection.svelte';
+  import OverrideMark from '../../lib/components/transcode/OverrideMark.svelte';
+  import ProfileUse from '../../lib/components/transcode/ProfileUse.svelte';
+  import RenditionOverrides from '../../lib/components/transcode/RenditionOverrides.svelte';
   import StateBadge from '../../lib/components/transcode/StateBadge.svelte';
   import TracksTable from '../../lib/components/transcode/TracksTable.svelte';
   import WhereItRuns from '../../lib/components/transcode/WhereItRuns.svelte';
@@ -217,21 +221,30 @@
   let fallbackMore = $state(false);
   const languages = $derived(audioLanguages(liveAnalyzer(st.detail?.inputs)));
   const hwOfTracks = $derived<string | undefined>(section?.hw ?? profileNote?.hw);
+
+  // Profiles: what a setting left empty takes from the profile, and whether it overrides it.
+  const UNITS: Record<string, string> = { gop_s: 's' };
+  /** "4 s from profile hd" for a setting the profile sets (the inherit note of a field). */
+  function fromProfile(key: string): string | undefined {
+    const v = profileNote?.[key];
+    if (!profileNote || v === undefined || v === null) return undefined;
+    return `${valueWords(v, UNITS[key])} from profile ${profileNote.id}`;
+  }
+  const overridden = (key: string) => !!profileNote && isOverridden(section, key);
+  const schemaDefaults = $derived(Object.fromEntries(Object.entries(nodes).filter(([, n]) => n.default !== undefined).map(([k, n]) => [k, n.default])));
+  /** The tracks follow the profile: it has renditions and the section sets none of its own. */
+  const tracksFromProfile = $derived(!!profileNote && !(Array.isArray(section?.renditions) && section.renditions.length > 0));
+  /** A new profile was saved: this page's session moves on to that revision (the stream itself did not change). */
+  function profileCreated(_id: string, revision: string) {
+    s.revision = revision;
+    s.seqAtLoad = live.configChange.seq;
+  }
 </script>
 
-{#snippet profileMore()}
-  <div class="fs-grid">
-    <FlagSelect
-      id="tc-profile-on"
-      label="Profile"
-      bind:value={s.draft.transcode.profile}
-      options={profileChoices}
-      unset="No profile"
-      disabled={!s.editable}
-      hint="Settings left empty here come from the profile; tracks set here replace the profile's."
-    />
-  </div>
+{#snippet mark(key: string)}
+  {#if overridden(key)}<OverrideMark disabled={!s.editable} onreset={() => resetSetting(section as Obj, key)} />{/if}
 {/snippet}
+
 
 <SettingsBoundary {s}>
   <div class="fs-list">
@@ -457,6 +470,16 @@
         </div>
       {/if}
 
+      <FormSection
+        title="Profile"
+        intro="A profile is a saved set of tracks and encoder settings that several streams share. With one, this stream follows it, except for what you change here."
+        moreKey="tc-profile"
+      >
+        <div data-setting="transcode.profile">
+          <ProfileUse entry={section} {profiles} disabled={!s.editable} defaults={schemaDefaults} oncreated={profileCreated} />
+        </div>
+      </FormSection>
+
       <FormSection title="Where it runs" intro="The GPU or the processor that does the encoding." moreKey="tc-where">
         <div data-setting="transcode.hw">
           <WhereItRuns entry={section} {caps} profileHw={profileNote?.hw as string | undefined} disabled={!s.editable} />
@@ -465,17 +488,19 @@
 
       <FormSection
         title="Tracks"
-        intro="What the stream carries: its video and audio, copied from the source or encoded. Open a track to change it."
-        more={profileChoices.length > 0 ? profileMore : undefined}
+        intro={tracksFromProfile ? `The tracks of profile ${profileNote?.id}. Type a value to override it for this stream; an empty field follows the profile.` : 'What the stream carries: its video and audio, copied from the source or encoded. Open a track to change it.'}
         moreKey="tc-tracks"
-        moreChanged={section.profile ? 1 : 0}
       >
         <div data-setting="transcode.renditions">
-          <TracksTable entry={section} base="transcode" model={s.model} ctx={s.ctx} {caps} hw={hwOfTracks} {languages} disabled={!s.editable} />
+          {#if tracksFromProfile && profileNote}
+            <RenditionOverrides entry={section} profile={profileNote} base="transcode" issues={s.shown} disabled={!s.editable} />
+          {:else}
+            <TracksTable entry={section} base="transcode" model={s.model} ctx={s.ctx} {caps} hw={hwOfTracks} {languages} disabled={!s.editable} />
+            {#if profileNote}
+              <p class="t-meta">These tracks are this stream's own: they replace the tracks of profile <strong class="mono">{profileNote.id}</strong>. <button type="button" class="more-link" disabled={!s.editable} onclick={() => delete section.renditions}>Use the profile's tracks</button></p>
+            {/if}
+          {/if}
         </div>
-        {#if profileNote && renditionsOf(section, profiles).length > 0 && !(Array.isArray(section.renditions) && section.renditions.length > 0)}
-          <p class="t-meta">These tracks come from profile <strong class="mono">{profileNote.id}</strong>. Adding a track replaces the profile's as a whole.</p>
-        {/if}
       </FormSection>
 
       <FormSection
@@ -486,8 +511,8 @@
         moreKey="tc-encoder"
       >
         <div class="fs-grid">
-          <div data-setting="transcode.gop_s"><Field node={nodes.gop_s} bind:value={section.gop_s} path="transcode.gop_s" label="Keyframe interval" help="Seconds between keyframes; players join and switch at them." /></div>
-          <div data-setting="transcode.deinterlace"><Field node={nodes.deinterlace} bind:value={section.deinterlace} path="transcode.deinterlace" help="What to do with an interlaced source." /></div>
+          <div data-setting="transcode.gop_s"><Field node={nodes.gop_s} bind:value={section.gop_s} path="transcode.gop_s" label="Keyframe interval" help="Seconds between keyframes; players join and switch at them." inherit={fromProfile('gop_s')} placeholder={profileNote?.gop_s != null ? `From profile: ${valueWords(profileNote.gop_s, 's')}` : undefined} />{@render mark('gop_s')}</div>
+          <div data-setting="transcode.deinterlace"><Field node={nodes.deinterlace} bind:value={section.deinterlace} path="transcode.deinterlace" help="What to do with an interlaced source." inherit={fromProfile('deinterlace')} />{@render mark('deinterlace')}</div>
         </div>
         {#snippet more()}
           <div class="groups">
@@ -495,15 +520,15 @@
               <h4 class="gt" id="{gid}-picture">Picture</h4>
               <div class="fs-grid two">
                 <FpsInput id="tc-fps" label="Frame rate (all tracks)" bind:value={section.fps} note="Default: same as the source" help="A number or a fraction such as 30000/1001." error={s.shown.find((i) => i.path === 'transcode.fps')?.message} />
-                <Field node={nodes.deinterlace_rate} bind:value={section.deinterlace_rate} path="transcode.deinterlace_rate" help="Field doubles the frame rate: one picture per field." />
-                <Field node={nodes.crop} bind:value={section.crop} path="transcode.crop" help="Cut away a border before the picture is scaled." />
+                <Field node={nodes.deinterlace_rate} bind:value={section.deinterlace_rate} path="transcode.deinterlace_rate" help="Field doubles the frame rate: one picture per field." inherit={fromProfile('deinterlace_rate')} />{@render mark('deinterlace_rate')}
+                <Field node={nodes.crop} bind:value={section.crop} path="transcode.crop" help="Cut away a border before the picture is scaled." inherit={fromProfile('crop')} />{@render mark('crop')}
               </div>
             </section>
 
             <section class="grp" aria-labelledby="{gid}-keyframes">
               <h4 class="gt" id="{gid}-keyframes">Keyframes</h4>
               <div class="fs-grid two">
-                <Field node={nodes.gop_frames} bind:value={section.gop_frames} path="transcode.gop_frames" help="Instead of seconds; set one of the two." />
+                <Field node={nodes.gop_frames} bind:value={section.gop_frames} path="transcode.gop_frames" help="Instead of seconds; set one of the two." inherit={fromProfile('gop_frames')} />{@render mark('gop_frames')}
                 <div class="f-switch">
                   <Toggle
                     checked={section.open_gop === true}
@@ -520,8 +545,8 @@
             <section class="grp" aria-labelledby="{gid}-decode">
               <h4 class="gt" id="{gid}-decode">Decoding and placement</h4>
               <div class="fs-grid two">
-                <Field node={nodes.decode} bind:value={section.decode} path="transcode.decode" help="Where the source is decoded." />
-                <Field node={nodes.on_full} bind:value={section.on_full} path="transcode.on_full" help="What happens to tracks that do not fit on the GPUs." />
+                <Field node={nodes.decode} bind:value={section.decode} path="transcode.decode" help="Where the source is decoded." inherit={fromProfile('decode')} />{@render mark('decode')}
+                <Field node={nodes.on_full} bind:value={section.on_full} path="transcode.on_full" help="What happens to tracks that do not fit on the GPUs." inherit={fromProfile('on_full')} />{@render mark('on_full')}
               </div>
             </section>
 
@@ -554,8 +579,8 @@
             <section class="grp" aria-labelledby="{gid}-data">
               <h4 class="gt" id="{gid}-data">Subtitles and data</h4>
               <div class="fs-grid two">
-                <Field node={nodes.subtitles} bind:value={section.subtitles} path="transcode.subtitles" help="Whether these tracks are passed on to the viewers." />
-                <Field node={nodes.data} bind:value={section.data} path="transcode.data" help="Whether these tracks are passed on to the viewers." />
+                <Field node={nodes.subtitles} bind:value={section.subtitles} path="transcode.subtitles" help="Whether these tracks are passed on to the viewers." inherit={fromProfile('subtitles')} />{@render mark('subtitles')}
+                <Field node={nodes.data} bind:value={section.data} path="transcode.data" help="Whether these tracks are passed on to the viewers." inherit={fromProfile('data')} />{@render mark('data')}
               </div>
             </section>
 

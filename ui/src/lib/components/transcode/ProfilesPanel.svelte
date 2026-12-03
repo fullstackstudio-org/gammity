@@ -1,12 +1,17 @@
 <script lang="ts">
   // The reusable profiles (`transcode_profiles`): the same settings as a transcoder under an id,
-  // used by transcoders through `profile`. Edits go into the page's draft and through the review
-  // dialog. "Apply to streams" starts the Transcode streams helper with the profile's renditions for the
-  // streams you pick; "Use on transcoders" points existing transcoders at the profile.
+  // used by streams (their Transcoding tab) and transcoders through `profile`. Edits go into the
+  // page's draft and through the review dialog. A profile is global: this panel is drawn on the
+  // Transcoded streams page and in Settings, Transcoding profiles (always reachable, also with the
+  // Transcoded streams feature off). A profile in use cannot be deleted: the panel lists its users.
+  // "Apply to streams" (when the page offers it) starts the Transcode streams helper with the
+  // profile's renditions; "Use on transcoders" points existing transcoders at the profile.
   import type { TranscodeEdit } from '../../transcode/edit.svelte';
   import type { Caps } from '../../transcode/caps';
   import { numberedId, uniqueId } from '../../ids';
+  import { streamHref, transcoderHref } from '../../router.svelte';
   import { clone } from '../../streamedit';
+  import { profileUsers, userWords, type ProfileUser } from '../../transcode/profile';
   import ConfirmButton from '../ConfirmButton.svelte';
   import EmptyState from '../EmptyState.svelte';
   import Icon from '../Icon.svelte';
@@ -19,15 +24,17 @@
     caps,
     onladder,
     search = '',
+    editing = $bindable(null),
   }: {
     s: TranscodeEdit;
     caps: Caps;
-    onladder: (profile: string) => void;
+    /** Starts the Transcode streams helper with a profile; left out where the page has no helper. */
+    onladder?: (profile: string) => void;
     /** The page's search: filters the profiles by id and description. */
     search?: string;
+    /** The profile open in the editor (null: the list). */
+    editing?: string | null;
   } = $props();
-
-  let editing = $state<string | null>(null);
 
   const allProfiles = $derived((s.draft.transcode_profiles as Obj[]) ?? []);
   const profiles = $derived(
@@ -41,8 +48,12 @@
   const storedIds = $derived(new Set(((s.baseObj.transcode_profiles as Obj[] | undefined) ?? []).map((p) => String(p.id))));
   const index = $derived(editing === null ? -1 : s.indexOf('transcode_profiles', editing));
 
-  function usedBy(id: string): Obj[] {
-    return transcoders.filter((t) => t.profile === id);
+  /** Streams (their `transcode` and capture inputs) and transcoders that use the profile, as they would be saved. */
+  function usedBy(id: string): ProfileUser[] {
+    return profileUsers({ streams: s.streams, transcoders }, id);
+  }
+  function userHref(u: ProfileUser): string {
+    return u.kind === 'transcoder' ? transcoderHref(u.id) : streamHref(u.id, u.kind === 'stream' ? 'transcoding' : 'inputs');
   }
   function summary(p: Obj): string {
     const r = (p.renditions as Obj[] | undefined) ?? [];
@@ -65,6 +76,8 @@
     if (on) t.profile = profile;
     else delete t.profile;
   }
+
+  const editingUsers = $derived(editing === null ? [] : usedBy(editing));
 </script>
 
 {#if editing !== null && index >= 0}
@@ -73,22 +86,34 @@
     <h2 class="t-title mono">{editing}</h2>
     {#if !storedIds.has(editing)}<span class="tag">not saved yet</span>{/if}
   </div>
+  {#if editingUsers.length > 0}
+    <p class="t-small warn" role="note" data-profile-users>
+      Used by {editingUsers.length} {editingUsers.length === 1 ? 'stream or transcoder' : 'streams and transcoders'}: a change here applies to every one of them, except the settings they override themselves.
+    </p>
+  {/if}
   <TranscoderForm {s} list="transcode_profiles" {index} {caps} locked={storedIds.has(editing)} />
-  <section class="panel use" aria-label="Use on transcoders">
-    <div class="panel-head">Use this profile</div>
+  <section class="panel use" aria-label="Use this profile">
+    <div class="panel-head">Used by</div>
     <div class="body">
-      <button type="button" class="btn" disabled={!s.editable} onclick={() => onladder(editing as string)}>Apply to streams</button>
-      <fieldset>
+      {#if editingUsers.length > 0}
+        <ul class="users">
+          {#each editingUsers as u (`${u.kind}/${u.id}/${u.input ?? ''}`)}
+            <li><a href={userHref(u)}>{userWords(u)}</a>{#if u.overrides > 0}<span class="t-meta"> · {u.overrides} {u.overrides === 1 ? 'override' : 'overrides'}</span>{/if}</li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="t-small">Nothing uses this profile yet. Pick it on a stream's Transcoding tab under Profile.</p>
+      {/if}
+      {#if onladder}<button type="button" class="btn" disabled={!s.editable} onclick={() => onladder?.(editing as string)}>Apply to streams</button>{/if}
+      {#if transcoders.length > 0}<fieldset>
         <legend>Transcoders that use it</legend>
         {#each transcoders as t (t.id)}
           <label class="inl">
             <input type="checkbox" disabled={!s.editable} checked={t.profile === editing} onchange={(e) => assign(editing as string, String(t.id), e.currentTarget.checked)} />
             <span class="mono">{t.id}</span> <span class="t-small">reads {t.source}{t.profile && t.profile !== editing ? `, now uses ${t.profile}` : ''}</span>
           </label>
-        {:else}
-          <p class="t-small">There are no transcoders yet.</p>
         {/each}
-      </fieldset>
+      </fieldset>{/if}
     </div>
   </section>
 {:else}
@@ -118,7 +143,7 @@
             <td>{p.hw ?? 'auto'}</td>
             <td>
               <div class="rl-chips">
-                {#each users as t (t.id)}<span class="tag kind">{t.id}</span>{:else}<span class="rl-muted">no transcoder</span>{/each}
+                {#each users as u (`${u.kind}/${u.id}/${u.input ?? ''}`)}<a class="tag kind" href={userHref(u)} title={userWords(u)}>{u.id}</a>{:else}<span class="rl-muted">not used</span>{/each}
               </div>
             </td>
             <td class="rl-act">
@@ -126,13 +151,17 @@
                 <button type="button" class="rl-ibtn" title="Edit {p.id}" aria-label="Edit {p.id}" onclick={() => (editing = String(p.id))}><Icon name="edit" size={16} /></button>
                 {#if s.editable}
                   <button type="button" class="rl-ibtn" title="Copy {p.id}" aria-label="Copy {p.id}" onclick={() => create(p)}><Icon name="copy" size={16} /></button>
-                  <ConfirmButton
-                    label="Delete"
-                    confirmText={users.length > 0 ? `Used by ${users.length}. Delete?` : 'Delete?'}
-                    danger
-                    small
-                    onconfirm={() => s.remove('transcode_profiles', String(p.id))}
-                  />
+                  {#if users.length > 0}
+                    <button
+                      type="button"
+                      class="btn small"
+                      disabled
+                      data-in-use
+                      title="In use by {users.map(userWords).join(', ')}. Point them at another profile (or none) first."
+                    >Delete</button>
+                  {:else}
+                    <ConfirmButton label="Delete" confirmText="Delete?" danger small onconfirm={() => s.remove('transcode_profiles', String(p.id))} />
+                  {/if}
                 {/if}
               </div>
             </td>
@@ -141,7 +170,7 @@
           {#if search.trim()}
             <tr><td colspan="5" class="empty">No profile matches.</td></tr>
           {:else}
-            <tr><td colspan="5" class="blank"><EmptyState art="profiles" title="No profiles yet." text="A profile holds a ladder and settings that several transcoders share." /></td></tr>
+            <tr><td colspan="5" class="blank"><EmptyState art="profiles" title="No profiles yet." text="A profile holds a ladder and settings that several streams and transcoders share." /></td></tr>
           {/if}
         {/each}
       </tbody>
@@ -209,6 +238,18 @@
     padding: 0 6px;
     font-size: 13.5px;
     font-weight: 600;
+  }
+  .users {
+    margin: 0;
+    padding-left: 18px;
+    font-size: 14px;
+  }
+  .users a {
+    color: var(--accent);
+  }
+  .warn {
+    margin: 0 0 12px;
+    color: var(--ink-3);
   }
   .inl {
     display: flex;

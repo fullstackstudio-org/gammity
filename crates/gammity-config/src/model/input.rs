@@ -1292,6 +1292,7 @@ impl CaptureInput {
             enabled: self.enabled,
             source: stream.to_owned(),
             profile: self.profile.clone(),
+            rendition_overrides: Vec::new(),
             placement: None,
             hw: self.hw,
             device: self.device.clone(),

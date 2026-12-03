@@ -73,7 +73,7 @@ impl Validator {
             }
             if !t.enabled {
                 // A dormant section is still checked, so switching it on cannot fail later.
-                self.stream_transcode_params(&tbase, t);
+                self.stream_transcode_params(c, &tbase, t);
             }
             for (ri, r) in t.renditions.iter().enumerate() {
                 if RESERVED_RENDITIONS.contains(&r.id.as_str()) {
@@ -255,12 +255,8 @@ impl Validator {
 fn part_reference_problem(c: &Config, id: &str, renditions: bool) -> Option<String> {
     let (parent, part) = id.split_once(crate::inline::SEPARATOR)?;
     let stream = c.stream(parent)?.inline_transcode()?;
-    let ids: Vec<&str> = stream
-        .effective_renditions(c)
-        .iter()
-        .skip(1)
-        .map(|r| r.id.as_str())
-        .collect();
+    let ladder = stream.effective_renditions(c);
+    let ids: Vec<&str> = ladder.iter().skip(1).map(|r| r.id.as_str()).collect();
     if renditions && ids.contains(&part) {
         return None;
     }

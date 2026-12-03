@@ -34,8 +34,8 @@
    */
   const sub = $derived(router.settingsSub ?? views[0]?.key ?? null);
 
-  /** The page of one guide source has its own breadcrumb and title instead of the section header. */
-  const ownHeader = $derived(section.view === 'epg' && !!sub && sub.startsWith('sources/'));
+  /** The page of one guide source, and Transcoding profiles (title with its New profile action), draw their own header. */
+  const ownHeader = $derived((section.view === 'epg' && !!sub && sub.startsWith('sources/')) || section.key === 'transcoding');
 
   function leave(event: MouseEvent) {
     if (!settingsGuard.leave()) event.preventDefault();
@@ -47,6 +47,7 @@
     versions: () => import('./ConfigHistory.svelte'),
     audit: () => import('./AuditLog.svelte'),
     link: () => import('./Link.svelte'),
+    profiles: () => import('./ProfilesSettings.svelte'),
   };
 
   // The section list stays where it is while the view scrolls: it sticks at the place it starts
@@ -129,6 +130,8 @@
           {:then form}
             <form.default {section} />
           {/await}
+        {:else if section.key === 'transcoding'}
+          {#await lazy.profiles() then page}<page.default />{/await}
         {:else if section.key === 'optimize'}
           <Optimize />
         {:else if section.key === 'tls'}

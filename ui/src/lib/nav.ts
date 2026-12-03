@@ -196,6 +196,8 @@ export function parseSettingsPath(path: string): { section: SectionKey; sub: str
   if (!section) return { section: 'general', sub: null };
   // The page of one EPG guide source: `/settings/epg/sources/<id>` (`+new` for a new one).
   if (section.key === 'epg' && sub === 'sources' && id) return { section: 'epg', sub: `sources/${id}` };
+  // One transcoding profile: `/settings/transcoding/<id>`.
+  if (section.key === 'transcoding' && sub) return { section: 'transcoding', sub: decodeURIComponent(sub) };
   const known = section.sub?.some((v) => v.key === sub);
   return { section: section.key, sub: known ? sub : null };
 }

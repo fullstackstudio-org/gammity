@@ -784,6 +784,38 @@ pub struct Rendition {
     pub audio: Option<AudioProfile>,
 }
 
+/// A change to one rendition of the profile a transcoder (or a stream's `transcode`) uses
+/// (`rendition_overrides[]`): the rendition with the same `id` in the profile, with the fields
+/// set here on top. Every field left out keeps following the profile, so a later change of the
+/// profile still reaches it. See "Profiles" in docs/transcoding-profiles.md.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenditionOverride {
+    /// Id of the rendition of the profile this changes.
+    pub id: String,
+    /// Video settings that replace the profile's, field by field (`bitrate_kbps`, `width`,
+    /// `preset`, ...): the fields of a rendition's `video`. `null` removes a field the profile
+    /// sets; `"copy"` passes the source video through instead. An override that changes the
+    /// `codec` drops the profile's `profile`, `level`, `preset`, `encoder_options` and
+    /// `extra_args` (they belong to the other encoder) unless it sets them itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<VideoOverride>,
+    /// Audio settings that replace the profile's rendition audio, field by field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-inherits" = true))]
+    pub audio: Option<AudioProfile>,
+}
+
+/// The `video` of a rendition override: `"copy"` or the video fields that change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum VideoOverride {
+    /// `"copy"`: pass the source video through.
+    Copy(CopyMarker),
+    /// Video fields that replace the profile's (`null` removes one).
+    Fields(serde_json::Map<String, serde_json::Value>),
+}
+
 /// Defines a struct with the tunables shared by `transcoders[]`, `transcode_profiles[]` and
 /// `streams[].transcode` after the fields of `$extra`. All carry the same fields so a
 /// transcoder (or a stream) can override any of them; the macro keeps the lists identical.
@@ -883,6 +915,10 @@ transcode_params! {
         /// does not set itself.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub profile: Option<String>,
+        /// Changes to single renditions of the profile, matched by rendition id. Only with
+        /// `profile` and without `renditions` of its own (those replace the profile's ladder).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub rendition_overrides: Vec<RenditionOverride>,
         /// Where the transcoder runs in a cluster: one node of a group that shares
         /// the role `transcode`, chosen by the controller's scheduler.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -926,6 +962,10 @@ transcode_params! {
         /// not set itself.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub profile: Option<String>,
+        /// Changes to single renditions of the profile, matched by rendition id. Only with
+        /// `profile` and without `renditions` of its own (those replace the profile's ladder).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub rendition_overrides: Vec<RenditionOverride>,
         /// What the stream's archive (`dvr`) records: `output` (the primary rendition) or
         /// `source` (the stream before transcoding). The archive keeps the stream's name
         /// either way. Default: `output`.
@@ -961,21 +1001,24 @@ pub enum TranscodeFallback {
 }
 
 impl StreamTranscode {
-    /// The renditions in force: its own, else those of the profile it names in `config`.
+    /// The renditions in force: its own, else those of the profile it names in `config` with
+    /// the `rendition_overrides` applied (an override that does not apply is left out here;
+    /// validation reports it).
     #[must_use]
-    pub fn effective_renditions<'a>(&'a self, config: &'a super::Config) -> &'a [Rendition] {
-        if !self.renditions.is_empty() {
-            return &self.renditions;
-        }
-        self.profile
-            .as_deref()
-            .and_then(|p| config.transcode_profile(p))
-            .map_or(&[], |p| &p.renditions)
+    pub fn effective_renditions<'a>(&'a self, config: &'a super::Config) -> Cow<'a, [Rendition]> {
+        crate::profile::renditions_lenient(
+            &self.renditions,
+            self.profile
+                .as_deref()
+                .and_then(|p| config.transcode_profile(p)),
+            &self.rendition_overrides,
+        )
     }
 }
 
 transcode_params! {
-    /// A reusable set of transcoder settings that `transcoders[].profile` points at.
+    /// A reusable set of transcoder settings that `transcoders[].profile` and
+    /// `streams[].transcode.profile` point at.
     pub struct TranscodeProfile {
         /// Profile id; lowercase letters, digits, `_` and `-`.
         pub id: String,
