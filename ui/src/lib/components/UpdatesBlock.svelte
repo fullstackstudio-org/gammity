@@ -1,5 +1,6 @@
 <script lang="ts">
-  // Settings, System: the Updates block. The running version, the newest release the background
+  // Settings, System: the content of the Updates section (the form section around it comes from
+  // SettingsForm, as the lead of the Updates group). The running version, the newest release the background
   // check found, and the state of the dashboard updater with the one thing to do next:
   //   - the update helper is not on the host: the command to run as root;
   //   - the helper is there but updating from the dashboard is off: a switch (reviewed and saved
@@ -20,8 +21,8 @@
   import ConfirmButton from './ConfirmButton.svelte';
   import CopyField from './CopyField.svelte';
   import ReviewDialog from './ReviewDialog.svelte';
-  import StatusMark from './StatusMark.svelte';
-  import Switch from './Switch.svelte';
+  import Icon from './Icon.svelte';
+  import Toggle from './Toggle.svelte';
 
   const RESULT_TEXT: Record<string, string> = {
     done: 'done',
@@ -129,40 +130,46 @@
   }
 </script>
 
-<section class="updates" aria-labelledby="updates-title">
-  <h3 id="updates-title" class="t-section">Updates</h3>
-
+<div class="updates">
   <dl class="facts">
-    <dt>Running version</dt>
-    <dd class="num">{current ? tag(current) : '-'}</dd>
-    <dt>Latest release</dt>
-    <dd>
-      {#if !status}
-        -
-      {:else if !status.enabled}
-        <span class="muted">Not checked: the update check is off (see Update settings below).</span>
-      {:else if latest}
-        <span class="num">{latest}</span>
-        {#if upgrade}
-          <StatusMark status="degraded" label="Newer than yours" />
+    <div>
+      <dt>Running version</dt>
+      <dd class="num">{current ? tag(current) : '-'}</dd>
+    </div>
+    <div>
+      <dt>Latest release</dt>
+      <dd>
+        {#if !status}
+          -
+        {:else if !status.enabled}
+          <span class="muted">Not checked: the update check is off.</span>
+        {:else if latest}
+          <span class="num">{latest}</span>
+          {#if upgrade}
+            <span class="newer">Newer than yours</span>
+          {:else}
+            <span class="ok"><Icon name="check" size={14} /> Up to date</span>
+          {/if}
+          {#if status.url}
+            <a class="notes" href={status.url} target="_blank" rel="noopener noreferrer">Release notes</a>
+          {/if}
+        {:else if status.error}
+          <span class="bad">The last check failed: {status.error}</span>
         {:else}
-          <span class="muted">You are up to date.</span>
+          <span class="muted">Not checked yet.</span>
         {/if}
-        {#if status.url}
-          <a class="notes" href={status.url} target="_blank" rel="noopener noreferrer">Release notes</a>
-        {/if}
-      {:else if status.error}
-        <span class="bad">The last check failed: {status.error}</span>
-      {:else}
-        <span class="muted">Not checked yet.</span>
-      {/if}
-    </dd>
+      </dd>
+    </div>
     {#if status?.enabled && status.checked_at_ms}
-      <dt>Last checked</dt>
-      <dd class="num">{dateTime(status.checked_at_ms)}</dd>
+      <div>
+        <dt>Last checked</dt>
+        <dd class="num">{dateTime(status.checked_at_ms)}</dd>
+      </div>
     {/if}
-    <dt>Release channel</dt>
-    <dd>{preOn ? 'Stable releases and pre-releases' : 'Stable releases only'}</dd>
+    <div>
+      <dt>Release channel</dt>
+      <dd>{preOn ? 'Stable releases and pre-releases' : 'Stable releases only'}</dd>
+    </div>
   </dl>
 
   {#if update.failure}
@@ -170,10 +177,8 @@
   {/if}
 
   {#if update.state === 'running' && run}
-    <div class="panel" aria-live="polite" aria-label="Update progress">
-      <p class="lead">
-        <strong>Updating{run.from ? ` from ${tag(run.from)}` : ''}{run.to ? ` to ${run.to}` : ''}</strong>
-      </p>
+    <div class="step" aria-live="polite" aria-label="Update progress">
+      <p class="lead">Updating{run.from ? ` from ${tag(run.from)}` : ''}{run.to ? ` to ${run.to}` : ''}</p>
       <ol class="steps">
         {#each STEPS as step, i (step.state)}
           <li class:done={i < stepIndex} class:now={i === stepIndex}>{step.label}</li>
@@ -186,8 +191,8 @@
       {#if run.log && run.log.length > 0}<p class="muted small">{run.log[run.log.length - 1]}</p>{/if}
     </div>
   {:else if update.state === 'no_helper'}
-    <div class="panel">
-      <p class="lead"><strong>Updating from the dashboard needs the update helper.</strong></p>
+    <div class="step">
+      <p class="lead">Updating from the dashboard needs the update helper.</p>
       <p>
         It is a small service that runs as root on the host. It downloads the new release, checks its signature and
         checksum, replaces the program and puts the old one back if the new one does not start. It is not installed on this host.
@@ -201,26 +206,25 @@
       {/if}
     </div>
   {:else if update.state === 'api_off'}
-    <div class="panel">
-      <p class="lead"><strong>The update helper is installed. Updating from the dashboard is switched off.</strong></p>
-      <div class="row">
-        <Switch
-          checked={false}
-          label="Allow updates from the dashboard"
-          disabledReason={switchReason}
-          onchange={() => setFlag('api', true, 'Allow updates from the dashboard')}
-        />
-        <span>Allow updates from the dashboard</span>
-      </div>
-      <p class="muted small">Administrators can then install a new release here. You review the change before it is saved.</p>
+    <div class="step">
+      <p class="lead">The update helper is installed. Updating from the dashboard is switched off.</p>
+      <Toggle
+        checked={false}
+        label="Allow updates from the dashboard"
+        help="Administrators can then install a new release here. You review the change before it is saved."
+        disabled={switchReason !== undefined}
+        note={switchReason}
+        onchange={() => setFlag('api', true, 'Allow updates from the dashboard')}
+      />
     </div>
   {:else if update.state === 'ready'}
-    <div class="panel">
+    <div class="step">
       {#if upgrade && latest}
-        <p class="lead"><strong>{latest} is available.</strong></p>
+        <p class="lead">{latest} is available.</p>
         {#if auth.canAdmin}
           <div class="row">
             <ConfirmButton
+              primary
               label={`Update to ${latest}`}
               confirmText={`Install ${latest} and restart gammity?`}
               busy={update.starting}
@@ -235,19 +239,17 @@
           <p class="muted">Ask an administrator to install it.</p>
         {/if}
       {:else}
-        <p class="lead"><strong>Updating from the dashboard is on.</strong></p>
+        <p class="lead">Updating from the dashboard is on.</p>
         <p class="muted">There is nothing newer to install right now.</p>
       {/if}
       {#if update.error}<p class="bad" role="alert">{update.error}</p>{/if}
-      <div class="row off">
-        <Switch
-          checked={apiOn}
-          label="Allow updates from the dashboard"
-          disabledReason={switchReason}
-          onchange={() => setFlag('api', false, 'Stop allowing updates from the dashboard')}
-        />
-        <span>Allow updates from the dashboard</span>
-      </div>
+      <Toggle
+        checked={apiOn}
+        label="Allow updates from the dashboard"
+        disabled={switchReason !== undefined}
+        note={switchReason}
+        onchange={() => setFlag('api', false, 'Stop allowing updates from the dashboard')}
+      />
     </div>
   {:else if !update.failure}
     <p class="muted" aria-busy="true">Loading the update state.</p>
@@ -264,18 +266,16 @@
   {/if}
 
   {#if auth.canAdmin}
-    <div class="row">
-      <Switch
-        checked={preOn}
-        label="Include pre-releases"
-        disabledReason={switchReason}
-        onchange={(on) => setFlag('pre', on, on ? 'Include pre-releases' : 'Stable releases only')}
-      />
-      <span>Include pre-releases</span>
-      <span class="muted small">Used for the update check and for updates started here. An update never goes to an older version.</span>
-    </div>
+    <Toggle
+      checked={preOn}
+      label="Include pre-releases"
+      help="Used for the update check and for updates started here. An update never goes to an older version."
+      disabled={switchReason !== undefined}
+      note={switchReason}
+      onchange={(on) => setFlag('pre', on, on ? 'Include pre-releases' : 'Stable releases only')}
+    />
   {/if}
-</section>
+</div>
 
 {#snippet reviewNote()}
   <p class="t-meta">Applies at once; nothing restarts.</p>
@@ -299,50 +299,63 @@
     gap: var(--s-4);
     min-width: 0;
   }
-  h3 {
-    margin: 0;
-  }
   .facts {
     display: grid;
-    grid-template-columns: max-content minmax(0, 1fr);
-    gap: 6px var(--s-5);
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 0 var(--s-5);
     margin: 0;
   }
+  .facts > div {
+    min-width: 0;
+    padding: var(--s-3) 0;
+    border-top: 1px solid var(--line);
+  }
   .facts dt {
+    margin-bottom: 2px;
+    font-size: var(--t-meta);
     color: var(--ink-2);
   }
   .facts dd {
     margin: 0;
     min-width: 0;
+    overflow-wrap: anywhere;
   }
   .notes {
     margin-left: var(--s-3);
   }
-  .panel {
+  .ok {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: var(--s-2);
+    color: var(--ink-2);
+  }
+  .ok :global(svg) {
+    color: var(--onair);
+  }
+  .newer {
+    margin-left: var(--s-2);
+    font-weight: 600;
+    color: var(--navy);
+  }
+  .step {
     display: flex;
     flex-direction: column;
     gap: var(--s-3);
-    padding: var(--s-4);
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 8px;
   }
-  .panel p,
+  .step p,
   .result {
     margin: 0;
   }
   .lead {
     font-size: var(--t-body);
+    font-weight: 600;
   }
   .row {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--s-3);
-  }
-  .row.off {
-    padding-top: var(--s-3);
-    border-top: 1px solid var(--line);
   }
   .steps {
     display: flex;
@@ -354,7 +367,7 @@
     counter-reset: step;
   }
   .steps li {
-    color: var(--muted);
+    color: var(--ink-3);
     counter-increment: step;
   }
   .steps li::before {
@@ -364,11 +377,11 @@
     color: var(--ink-2);
   }
   .steps li.now {
-    color: var(--accent);
+    color: var(--navy);
     font-weight: 600;
   }
   .muted {
-    color: var(--muted);
+    color: var(--ink-2);
   }
   .small {
     font-size: var(--t-small);

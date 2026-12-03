@@ -110,8 +110,8 @@ export const adapterTabs: { key: AdapterTab; label: string; settings?: boolean }
   { key: 'advanced', label: 'Advanced' },
 ];
 
-/** What the transcoders section shows: the live list, the profiles, the probed capabilities or one transcoder. */
-export type TranscodersView = 'live' | 'profiles' | 'capabilities' | 'detail';
+/** What the transcoders section shows: the live list, the profiles or one transcoder. */
+export type TranscodersView = 'live' | 'profiles' | 'detail';
 
 export type TranscoderTab = 'overview' | 'settings' | 'overlays' | 'logs';
 
@@ -221,7 +221,6 @@ function current(): Location {
     const [first, tab] = path.slice(TRANSCODER_PREFIX.length).split('/');
     const here = { ...base, path: '/transcoders' };
     if (first === 'profiles') return { ...here, transcodersView: 'profiles' };
-    if (first === 'capabilities') return { ...here, transcodersView: 'capabilities' };
     if (!first) return here;
     return { ...here, transcodersView: 'detail', transcoderId: decodeURIComponent(first), transcoderTab: pick(transcoderTabs, tab) };
   }
@@ -420,8 +419,8 @@ export function adapterDevicesHref(): string {
   return `#${ADAPTER_PREFIX}${DEVICES}`;
 }
 
-/** The transcoders page: the live list (no argument), the profiles or the capabilities. */
-export function transcodersHref(view?: 'profiles' | 'capabilities'): string {
+/** The transcoders page: the live list (no argument) or the profiles. */
+export function transcodersHref(view?: 'profiles'): string {
   return view ? `#${TRANSCODER_PREFIX}${view}` : '#/transcoders';
 }
 

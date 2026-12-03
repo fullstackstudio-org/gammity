@@ -50,6 +50,8 @@
   import { pendingRenames, rememberIds, restoreIds, type IdRename } from '../lib/form/renames';
   import Field from '../lib/form/Field.svelte';
   import FormSection from '../lib/form/FormSection.svelte';
+  import UpdatesBlock from '../lib/components/UpdatesBlock.svelte';
+  import CapabilitiesPanel from '../lib/components/transcode/CapabilitiesPanel.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import FeatureList from '../lib/components/FeatureList.svelte';
   import QualitySettings from '../lib/components/QualitySettings.svelte';
@@ -702,6 +704,7 @@
               moreKey={`settings:${section.key}:${group.title ?? ''}`}
               more={extra.length > 0 ? moreView : undefined}
             >
+              {#if group.lead === 'updates'}<UpdatesBlock />{:else if group.lead === 'hardware'}<CapabilitiesPanel />{/if}
               {@render fieldsView(group, ks)}
             </FormSection>
             {#snippet moreView()}

@@ -13,7 +13,6 @@
   import { scrollfade } from '../lib/scrollfade';
   import Embedded from '../lib/components/Embedded.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
-  import UpdatesBlock from '../lib/components/UpdatesBlock.svelte';
   import Tabs from '../lib/components/Tabs.svelte';
   import CasSystems from './CasSystems.svelte';
   import DrmProviders from '../lib/components/DrmProviders.svelte';
@@ -114,8 +113,6 @@
             <DrmProviders />
           {:else if block === 'tls'}
             <TlsBlock />
-          {:else if block === 'updates'}
-            <UpdatesBlock />
           {:else if block === 'host'}
             <System />
           {:else if block === 'link'}

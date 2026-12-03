@@ -39,10 +39,15 @@ export interface Group {
   advanced?: boolean;
   /** Title of the group whose "More options" holds this advanced group. */
   parent?: string;
+  /** A live block drawn inside the group's section, above its fields (the state that belongs to the settings). */
+  lead?: LeadKey;
 }
 
+/** Live blocks a group can lead with (see Group.lead). */
+export type LeadKey = 'updates' | 'hardware';
+
 /** A live block drawn above the form of a section (state that sits next to the setting it belongs to). */
-export type BlockKey = 'users' | 'tokens' | 'cas-live' | 'host' | 'link' | 'cluster' | 'updates' | 'drm' | 'tls';
+export type BlockKey = 'users' | 'tokens' | 'cas-live' | 'host' | 'link' | 'cluster' | 'drm' | 'tls';
 
 export interface Section {
   key: SectionKey;
@@ -268,17 +273,18 @@ export const MENU: { title: string; sections: Section[] }[] = [
         key: 'system',
         label: 'System',
         title: 'System',
-        context: 'The host and the process: logging, updates and transcoding hardware.',
+        context: 'This server, its updates and transcoding hardware, and logging.',
         kind: 'form',
-        blocks: ['updates', 'host'],
+        blocks: ['host'],
         groups: [
-          { path: 'logging', title: 'Logging', intro: 'How much gammity logs, in which format and where it goes.' },
-          // The Updates block above shows the state and the next step; these are the plain settings behind it.
-          { path: 'settings', title: 'Update settings', intro: 'Whether gammity looks for new releases, and whether an update may be started from the dashboard.', only: ['update', 'update_check'] },
-          { path: 'settings', title: 'ClearKey test licences', intro: 'Hands out content keys of outputs that signal ClearKey, for testing players. Keep it limited to trusted addresses.', only: ['clearkey_licence'], advanced: true },
-          { path: 'settings', title: 'Transcoding hardware', intro: 'Which ffmpeg gammity runs, and how many processes and which GPUs transcoding may use.', only: ['ffmpeg_path', 'transcoding'] },
+          // The sections run top to bottom: this server (block), updates, transcoding hardware, logging, other dashboards; the advanced ones follow.
+          { path: 'settings', title: 'Updates', intro: 'The running version, the newest release and the one step to take, with the settings behind it.', only: ['update_check'], lead: 'updates' },
+          { path: 'settings', title: 'Update options', intro: 'The same switches as above, kept here with the rest of the config: updates from the dashboard and pre-releases.', only: ['update'], advanced: true, parent: 'Updates' },
+          { path: 'settings', title: 'Transcoding hardware', intro: 'The ffmpeg gammity runs, the GPUs it can encode on, and how many processes and GPU sessions transcoding may use.', only: ['ffmpeg_path', 'transcoding'], lead: 'hardware' },
+          { path: 'logging', title: 'Logging', intro: 'How much gammity logs, in which format and where it goes. The level and format apply at once, without a restart.' },
           { path: 'ui', title: 'Other dashboards', intro: 'Other gammity servers this dashboard can show. They are listed on the All servers page.', only: ['servers'] },
           { path: 'settings', title: 'Performance', intro: 'Worker threads and buffer sizes. Change them only when Optimize advises it; they apply after a restart.', only: ['threads', 'source_bus_chunks', 'stream_bus_chunks'], advanced: true },
+          { path: 'settings', title: 'ClearKey test licences', intro: 'Hands out content keys of outputs that signal ClearKey, for testing players. Keep it limited to trusted addresses.', only: ['clearkey_licence'], advanced: true },
         ],
       },
       {

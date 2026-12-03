@@ -101,6 +101,7 @@ test('old addresses redirect to where the page lives now', async () => {
     ['/users', '/settings/access'],
     ['/config', '/settings/backup/json'],
     ['/system', '/settings/system'],
+    ['/transcoders/capabilities', '/settings/system'],
     ['/settings/logs', '/logs'],
     ['/settings/http', '/settings/network'],
     ['/settings/rtmp', '/settings/network'],

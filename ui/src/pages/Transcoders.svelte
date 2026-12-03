@@ -1,7 +1,7 @@
 <script lang="ts">
   // Transcoded streams (the Transcoders tab before 2026-12-03): the one overview of all transcoding, of both models (a stream that is transcoded
   // itself, and separate rendition streams made by a transcoder), with their pipeline and
-  // renditions, the profiles, and what this node's ffmpeg and GPUs can do. One edit session (the
+  // renditions and the profiles. What this node's ffmpeg and GPUs can do lives in Settings, System. One edit session (the
   // `transcoders` and `transcode_profiles` of the config, plus the streams the helper changes) is
   // shared by the list, the profiles and the transcoder pages, and every write goes through the
   // review dialog. "New transcoded stream" makes separate rendition streams only; transcoding a stream itself
@@ -17,7 +17,6 @@
   import Icon from '../lib/components/Icon.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
   import Tabs from '../lib/components/Tabs.svelte';
-  import CapabilitiesPanel from '../lib/components/transcode/CapabilitiesPanel.svelte';
   import ConvertDialog from '../lib/components/transcode/ConvertDialog.svelte';
   import TranscodeStreamsDialog from '../lib/components/transcode/TranscodeStreamsDialog.svelte';
   import { afterConvert } from '../lib/transcode/overview';
@@ -85,9 +84,8 @@
   const views = [
     { key: 'live', label: 'Jobs' },
     { key: 'profiles', label: 'Profiles' },
-    { key: 'capabilities', label: 'Capabilities and GPUs' },
   ] as const;
-  const viewKey = $derived(view === 'profiles' ? 'profiles' : view === 'capabilities' ? 'capabilities' : 'live');
+  const viewKey = $derived(view === 'profiles' ? 'profiles' : 'live');
   function go(k: (typeof views)[number]['key']) {
     window.location.hash = k === 'live' ? transcodersHref() : transcodersHref(k);
   }
@@ -122,8 +120,6 @@
     <p class="t-small intro muted">To transcode a stream itself, open its <a href="#/streams">Transcoding tab</a> from the stream list.</p>
     {#if view === 'profiles'}
       <ProfilesPanel {s} {caps} onladder={(profile) => openLadder({ profile })} />
-    {:else if view === 'capabilities'}
-      <CapabilitiesPanel />
     {:else}
       {#if separateNote}<p class="t-small sepnote" role="note">{separateNote}</p>{/if}
       <TranscoderList {unsaved} gpus={gpuIds} onconvert={canConvert ? convert : undefined} oncreate={s.editable && auth.canAdmin ? () => openLadder() : undefined} />

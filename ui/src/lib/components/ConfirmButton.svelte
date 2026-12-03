@@ -14,6 +14,7 @@
     disabled = false,
     danger = false,
     small = false,
+    primary = false,
     title,
     icon,
     ariaLabel,
@@ -30,6 +31,8 @@
     disabled?: boolean;
     danger?: boolean;
     small?: boolean;
+    /** The trigger is the one primary action of its place. */
+    primary?: boolean;
     title?: string;
     icon?: Snippet;
     /** Accessible name when the visible label alone is not enough ("Remove input backup"). */
@@ -51,7 +54,7 @@
   }
 </script>
 
-<button type="button" class="btn" class:danger class:small {title} aria-label={ariaLabel} disabled={disabled || busy} onclick={ask}>
+<button type="button" class="btn" class:danger class:small class:primary={primary && !danger} {title} aria-label={ariaLabel} disabled={disabled || busy} onclick={ask}>
   {#if icon}{@render icon()}{/if}
   {busy ? 'Working' : label}
 </button>

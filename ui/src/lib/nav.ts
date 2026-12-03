@@ -163,6 +163,8 @@ const MOVED: Record<string, string> = {
   '/users': '/settings/access',
   '/config': '/settings/backup/json',
   '/system': '/settings/system',
+  // Capabilities and GPUs moved from the Transcoded streams tab to Settings, System (2026-12-03).
+  '/transcoders/capabilities': '/settings/system',
   '/settings/logs': '/logs',
   // Sections that were merged or renamed.
   '/settings/http': '/settings/network',

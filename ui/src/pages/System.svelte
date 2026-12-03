@@ -1,14 +1,14 @@
 <script lang="ts">
-  // Host and process numbers: CPU, memory, network, versions. The live numbers come from the
+  // "This server", the first section of Settings, System: the machine and the process gammity runs in
+  // as plain facts (host name, system, CPU, memory, version, uptime) and the network rates. The live numbers come from the
   // WebSocket (once a second); the static facts from GET /system.
   import type { SystemInfo } from '../lib/api-types';
   import { api, errorText } from '../lib/api';
   import { byteRate, bytes, dateTime, duration, int, percent } from '../lib/format';
   import { live } from '../lib/live.svelte';
-  import PageHeader from '../lib/components/PageHeader.svelte';
+  import FormSection from '../lib/form/FormSection.svelte';
+  import Meter from '../lib/components/Meter.svelte';
   import Sparkline from '../lib/components/Sparkline.svelte';
-  import StatusMark from '../lib/components/StatusMark.svelte';
-  import GpuPanel from '../lib/components/transcode/GpuPanel.svelte';
 
   let info = $state<SystemInfo | null>(null);
   let failure = $state<string | null>(null);
@@ -46,126 +46,117 @@
   }
 </script>
 
-<PageHeader title="Host" context="The machine and the process gammity runs in." />
+<div class="fs-list host" class:stale={live.stale}>
+  <FormSection title="This server" intro="The machine and the process gammity runs in.">
+    {#if failure}
+      <p class="note bad" role="alert">Could not load system details: {failure}</p>
+    {/if}
+    {#if sys && !measurable}
+      <p class="note">CPU and memory are only measured on Linux. This platform shows no figures for them.</p>
+    {/if}
 
-<div class="pg" class:stale={live.stale}>
-  {#if failure}
-    <p class="note bad" role="alert">Could not load system details: {failure}</p>
-  {/if}
-  {#if sys && !measurable}
-    <p class="note">CPU and memory are only measured on Linux. This platform shows no figures for them.</p>
-  {/if}
-
-  <section class="host sunk" aria-label="Host">
-    <div class="cpu">
+    <dl class="facts">
       <div>
-        <div class="t-meta label">CPU, gammity process</div>
-        <div class="fig num">{percent(sys?.cpu_percent)}</div>
-        <div class="t-small num label">Whole machine {percent(sys?.host_cpu_percent)}{info ? `, ${info.cpu_cores} cores` : ''}</div>
+        <dt>Host name</dt>
+        <dd class="mono">{info?.hostname ?? '-'}</dd>
       </div>
-      <Sparkline values={live.cpuHistory} width={190} height={48} max={100} label="CPU use in the last minute" />
-    </div>
-    <dl>
-      <dt>Memory, gammity process</dt>
-      <dd class="num">{sys?.rss_bytes != null ? bytes(sys.rss_bytes) : '-'}{sys?.threads != null ? `, ${sys.threads} threads` : ''}</dd>
-      <dt>Memory in use</dt>
-      <dd class="num">
-        {#if memUsed != null && sys?.mem_total_bytes}
-          {bytes(memUsed)} of {bytes(sys.mem_total_bytes)}
-          <span class="meter" aria-hidden="true"><span style:width="{Math.min(100, (memUsed / sys.mem_total_bytes) * 100)}%"></span></span>
-        {:else}-{/if}
-      </dd>
-      <dt>Load, 1 / 5 / 15 minutes</dt>
-      <dd class="num">{load(sys?.load_1)} / {load(sys?.load_5)} / {load(sys?.load_15)}</dd>
-      <dt>Operating system</dt>
-      <dd>{info ? `${info.os} (${info.arch})` : '-'}</dd>
-      <dt>Host name</dt>
-      <dd class="mono">{info?.hostname ?? '-'}</dd>
-      <dt>ffmpeg</dt>
-      <dd>
-        {#if info}
-          {#if info.ffmpeg}
-            <StatusMark status="onair" label="Found" /> <span class="mono muted">{info.ffmpeg_path}</span>
-          {:else}
-            <StatusMark status="degraded" label="Not found" />
-            <span class="muted">Previews need ffmpeg. Install it or set its path in Settings, System, Transcoding hardware.</span>
-          {/if}
-        {:else}-{/if}
-      </dd>
-      <dt>gammity version</dt>
-      <dd>{info?.version ?? (live.serverVersion || '-')}</dd>
-      <dt>Uptime</dt>
-      <dd class="num">{sys ? duration(sys.uptime_s) : '-'}{info ? `, since ${dateTime(info.started_at_ms)}` : ''}</dd>
-      <dt>Streams</dt>
-      <dd class="num">{sys ? `${sys.streams_onair} online, ${sys.streams_error} with errors, ${sys.streams_total} in total` : '-'}</dd>
-      <dt>Sessions</dt>
-      <dd class="num">{sys ? int(sys.sessions) : '-'}</dd>
+      <div>
+        <dt>Operating system</dt>
+        <dd>{info ? `${info.os} (${info.arch})` : '-'}</dd>
+      </div>
+      <div>
+        <dt>gammity version</dt>
+        <dd class="num">{info?.version ?? (live.serverVersion || '-')}</dd>
+      </div>
+      <div>
+        <dt>Uptime</dt>
+        <dd class="num">{sys ? duration(sys.uptime_s) : '-'}</dd>
+        {#if info}<dd class="sub">Since {dateTime(info.started_at_ms)}</dd>{/if}
+      </div>
+      <div class="wide">
+        <dt>CPU{info ? `, ${info.cpu_cores} cores` : ''}</dt>
+        <dd class="cpu">
+          <span>
+            <span class="num big">{percent(sys?.host_cpu_percent)}</span>
+            <span class="sub">whole machine; gammity uses <span class="num">{percent(sys?.cpu_percent)}</span></span>
+            <span class="sub num">Load {load(sys?.load_1)} / {load(sys?.load_5)} / {load(sys?.load_15)} (1, 5, 15 minutes)</span>
+          </span>
+          <Sparkline values={live.cpuHistory} width={170} height={40} max={100} label="CPU use in the last minute" />
+        </dd>
+      </div>
+      <div class="wide">
+        <dt>Memory</dt>
+        <dd>
+          {#if memUsed != null && sys?.mem_total_bytes}
+            <span class="num">{bytes(memUsed)} of {bytes(sys.mem_total_bytes)} in use</span>
+            <Meter block fraction={Math.min(1, memUsed / sys.mem_total_bytes)} text="" label="Memory in use" />
+          {:else}-{/if}
+          <span class="sub num">gammity {sys?.rss_bytes != null ? bytes(sys.rss_bytes) : '-'}{sys?.threads != null ? `, ${sys.threads} threads` : ''}</span>
+        </dd>
+      </div>
+      <div>
+        <dt>Streams</dt>
+        <dd class="num">{sys ? `${sys.streams_onair} online` : '-'}</dd>
+        {#if sys}<dd class="sub num">{sys.streams_error} with errors, {sys.streams_total} in total</dd>{/if}
+      </div>
+      <div>
+        <dt>Viewer sessions</dt>
+        <dd class="num">{sys ? int(sys.sessions) : '-'}</dd>
+      </div>
     </dl>
-  </section>
 
-  <GpuPanel />
-
-  <section class="section" aria-labelledby="net-title">
-    <h3 id="net-title" class="t-section">Network</h3>
-    <div class="scroll">
-      <table class="tbl">
-        <thead>
-          <tr><th>Interface</th><th class="r">Receiving</th><th class="r">Sending</th><th class="r">Total received</th><th class="r">Total sent</th></tr>
-        </thead>
-        <tbody>
-          {#each sys?.net ?? [] as n (n.name)}
-            <tr>
-              <td class="mono">{n.name}</td>
-              <td class="r num">{byteRate(n.rx_bps)}</td>
-              <td class="r num">{byteRate(n.tx_bps)}</td>
-              <td class="r num muted">{bytes(n.rx_bytes)}</td>
-              <td class="r num muted">{bytes(n.tx_bytes)}</td>
-            </tr>
-          {:else}
-            <tr><td colspan="5" class="empty">No network figures available on this platform.</td></tr>
-          {/each}
-        </tbody>
-      </table>
+    <div class="net">
+      <h4>Network</h4>
+      {#each sys?.net ?? [] as n (n.name)}
+        <div class="nrow">
+          <span class="mono">{n.name}</span>
+          <span class="num">In {byteRate(n.rx_bps)}</span>
+          <span class="num">Out {byteRate(n.tx_bps)}</span>
+          <span class="num muted">{bytes(n.rx_bytes)} received, {bytes(n.tx_bytes)} sent in total</span>
+        </div>
+      {:else}
+        <p class="muted">No network figures are available on this platform.</p>
+      {/each}
     </div>
-  </section>
-
+  </FormSection>
 </div>
 
 <style>
-  .note {
+  .host {
+    padding-bottom: var(--s-2);
+    border-bottom: 1px solid var(--line);
+  }
+  .host.stale {
+    opacity: 0.85;
+  }
+  p {
     margin: 0;
+  }
+  .note {
     color: var(--ink-2);
   }
   .note.bad {
     color: var(--alarm);
   }
-  .host {
+  .facts {
     display: grid;
-    grid-template-columns: minmax(220px, 1fr) minmax(0, 2fr);
-    gap: var(--s-5);
-    padding: var(--s-4) var(--s-5);
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 0 var(--s-5);
+    margin: 0;
   }
-  .cpu {
+  .facts > div {
     display: flex;
     flex-direction: column;
-    gap: var(--s-3);
+    gap: 2px;
+    min-width: 0;
+    padding: var(--s-3) 0;
+    border-top: 1px solid var(--line);
   }
-  .label {
-    color: var(--ink-2);
-  }
-  .fig {
-    font-size: var(--t-figure);
-    line-height: 24px;
-    font-weight: 600;
-  }
-  dl {
-    display: grid;
-    grid-template-columns: 12rem 1fr;
-    gap: var(--s-2) var(--s-4);
-    margin: 0;
-    font-size: var(--t-body);
+  .facts > .wide {
+    grid-column: 1 / -1;
   }
   dt {
+    font-size: var(--t-meta);
     color: var(--ink-2);
   }
   dd {
@@ -173,40 +164,46 @@
     min-width: 0;
     overflow-wrap: anywhere;
   }
-  .meter {
+  dd .sub,
+  dd.sub {
     display: block;
-    max-width: 260px;
-    height: 6px;
-    margin-top: 5px;
-    border-radius: 3px;
-    background: var(--line);
-    overflow: hidden;
+    font-size: var(--t-meta);
+    color: var(--ink-2);
   }
-  .meter span {
-    display: block;
-    height: 100%;
-    background: var(--navy);
+  .cpu {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s-4);
+  }
+  .big {
+    font-size: var(--t-figure);
+    font-weight: 600;
+  }
+  .net {
+    display: flex;
+    flex-direction: column;
+  }
+  h4 {
+    margin: 0 0 var(--s-2);
+    font-size: var(--t-meta);
+    font-weight: 500;
+    color: var(--ink-2);
+  }
+  .nrow {
+    display: grid;
+    grid-template-columns: minmax(6rem, 1fr) 8rem 8rem minmax(0, 2fr);
+    gap: var(--s-3);
+    padding: var(--s-2) 0;
+    border-top: 1px solid var(--line);
+    font-size: var(--t-body);
   }
   .muted {
     color: var(--ink-2);
   }
-  .scroll {
-    overflow-x: auto;
-  }
-  .empty {
-    padding: var(--s-5) var(--s-4) !important;
-    text-align: center;
-    color: var(--ink-2);
-  }
-  h3 {
-    margin: 0;
-  }
-  @media (max-width: 900px) {
-    .host {
-      grid-template-columns: minmax(0, 1fr);
-    }
-    dl {
-      grid-template-columns: 9rem 1fr;
+  @media (max-width: 700px) {
+    .nrow {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     }
   }
 </style>
