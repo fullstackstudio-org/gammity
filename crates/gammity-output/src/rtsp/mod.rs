@@ -19,10 +19,15 @@
 //! - **Slow players never block the bus.** The output task only does `try_send`; a player
 //!   whose queue is full, whose socket takes nothing for [`SLOW_STALL`] or whose unsent bytes
 //!   pass [`MAX_PENDING`] is closed with the reason `slow_consumer`.
+//! - **Notice stream** (`on_limit: "notice"` of the per-viewer limit): a player the limit
+//!   picks goes on, on the same connection and RTP session, with the notice stream
+//!   ([`notice_feed`] says what fits the SDP, [`session::Player::splice`] how the time line
+//!   continues).
 //! - **Unsupported codecs.** A stream with codecs RTSP play cannot carry gives the output
 //!   status `unsupported_codec`, closes the players and makes the server refuse new ones.
 
 pub(crate) mod media;
+mod notice_feed;
 mod packetize;
 mod rtcp;
 mod sdp;
@@ -104,6 +109,8 @@ pub(crate) struct Attached {
     pub(crate) session: Arc<Session>,
     pub(crate) guard: SessionGuard,
     pub(crate) frames: mpsc::Receiver<Arc<Frame>>,
+    /// The registry of the session (to switch it to a notice stream).
+    pub(crate) sessions: SessionRegistry,
 }
 
 /// What the server needs about a registered path name.
@@ -492,6 +499,7 @@ impl RtspTask {
                 session: Arc::clone(&session),
                 guard,
                 frames: rx,
+                sessions: f.sessions.clone(),
             }))
             .is_err()
         {
