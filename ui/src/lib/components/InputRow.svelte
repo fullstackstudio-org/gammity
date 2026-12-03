@@ -1,10 +1,10 @@
 <script lang="ts">
-  // One input of a stream in the Inputs list, on three lines: an icon of its kind, then its type and
-  // role ("Primary", "Backup 1", "Fallback") with its state as one badge; its address in mono (cut
-  // in the middle, the whole of it on hover, with a copy button); and its live facts in a muted
-  // line (bit rate, how long in this state, CC errors, the last reason, the adapter and SNR of a
-  // DVB input). The order is quiet on the left; "Switch to", Edit and a menu with Turn off/on and
-  // Remove are on the right. The input on air has a tinted background, nothing else.
+  // One input of a stream in the Inputs list: a quiet row on a grid, like the rows of the Outputs
+  // tab. Columns: priority (with the reorder arrows on hover), status dot and word, type and role
+  // with the address under it (cut at the end, whole on hover, copy button on hover or focus), then
+  // bit rate, time in this state and CC errors, and on the right "Switch to", the menu and the
+  // chevron. The input on air is marked by its dot and word and a thin ink mark at the left edge.
+  // The whole row opens the drawer. Under 960px the three facts wrap under the address.
   import type { InputInfo } from '../api-types';
   import { snrText } from '../adapters';
   import { copyText } from '../clipboard';
@@ -55,24 +55,19 @@
   const id = $derived(String(item.id));
   const look = $derived(li ? inputState(li) : { mark: 'off' as const, word: item.enabled === false ? 'Off' : 'Not saved yet', line: 'standby' as const });
   const address = $derived(describeItem(item));
-  /** Long addresses keep their start and their end: the middle is what differs least. */
-  const shortAddress = $derived(address.length > 64 ? `${address.slice(0, 34)}…${address.slice(-26)}` : address);
-  const ICON: Record<string, string> = {
-    http: 'src-http',
-    hls: 'src-http',
-    udp: 'src-udp',
-    srt: 'src-srt',
-    rtsp: 'src-rtsp',
-    rtmp: 'src-rtsp',
-    dvb: 'adapter',
-    file: 'src-file',
-    image: 'src-image',
-    gammity: 'src-gammity',
-    capture: 'src-capture',
-    transcode: 'transcoder',
-  };
   const ar = $derived(li?.adapter ? live.adapterRows[li.adapter] : undefined);
   const enabled = $derived(item.enabled !== false);
+  /** The state in one short word: "Standby" for both standby kinds, "Failed: reason" for a failed one. */
+  const stateWord = $derived(
+    look.word.startsWith('Standby') ? 'Standby' : look.word.startsWith('Unavailable') ? look.word.replace('Unavailable', 'Failed') : look.word === 'Error' && li?.error ? `Failed: ${li.error}` : look.word,
+  );
+  const showFacts = $derived(!!li && enabled);
+  const ccBad = $derived((li?.analyzer?.cc_errors ?? 0) > 0);
+  /** A click on the row itself (not on a button inside it) opens the drawer. */
+  function rowClick(e: MouseEvent) {
+    if ((e.target as HTMLElement).closest('button, a, input, .pop')) return;
+    onopen();
+  }
 
   let menu = $state(false);
   let confirming = $state(false);
@@ -94,43 +89,41 @@
   });
 </script>
 
-<li class="irow" class:active={li?.active} class:off={!enabled} class:failed={look.line === 'failed' && enabled}>
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+<li class="irow" class:active={li?.active} class:off={!enabled} class:failed={look.line === 'failed' && enabled} onclick={rowClick}>
   <span class="order">
     <span class="n num" aria-hidden="true">{index + 1}</span>
     {#if editable && count > 1}
       <span class="arrows">
-        <button type="button" class="ib" disabled={index === 0} aria-label="Move input {id} up" onclick={() => onmove(-1)}><Icon name="up" size={14} /></button>
-        <button type="button" class="ib" disabled={index === count - 1} aria-label="Move input {id} down" onclick={() => onmove(1)}><Icon name="down" size={14} /></button>
+        <button type="button" class="ib" disabled={index === 0} aria-label="Move input {id} up" onclick={() => onmove(-1)}><Icon name="up" size={12} /></button>
+        <button type="button" class="ib" disabled={index === count - 1} aria-label="Move input {id} down" onclick={() => onmove(1)}><Icon name="down" size={12} /></button>
       </span>
     {/if}
   </span>
-  <span class="ico" aria-hidden="true"><Icon name={ICON[String(item.type)] ?? 'streams'} size={22} /></span>
-  <div class="body">
+  <span class="state" data-mark={look.mark} title={stateWord}><StatusMark status={look.mark} label={stateWord} /></span>
+  <div class="main">
     <div class="l1">
       <button type="button" class="title" onclick={onopen} aria-label="Edit input {id}">
-        {typeWord(String(item.type))} <span class="role">{role}</span> <span class="idt mono">{id}</span>
+        {typeWord(String(item.type))} <span class="role">· {role}</span> <span class="idt mono">{id}</span>
       </button>
-      <span class="badge" data-mark={look.mark}><StatusMark status={look.mark} word={false} /> {look.word}</span>
       {#if problems > 0}<span class="probs" role="status">{problems} {problems === 1 ? 'problem' : 'problems'}</span>{/if}
     </div>
     <div class="l2">
-      <span class="addr mono" title={address}>{shortAddress}</span>
+      <span class="addr mono" title={address}>{address}</span>
       <button type="button" class="ib copy" aria-label="Copy the address of input {id}" title="Copy" onclick={() => void copyText(address, 'Address copied.')}><Icon name="copy" size={14} /></button>
     </div>
-    <div class="l3 num">
-      {#if li && enabled}
-        {#if li.analyzer}<span>{bitrate(li.analyzer.bitrate_bps)}</span>{/if}
-        {#if li.health_since_s != null && li.health !== 'stopped'}<span>for {duration(li.health_since_s)}</span>{/if}
-        {#if li.analyzer && li.running}<span class:bad={(li.analyzer.cc_errors ?? 0) > 0}>{int(li.analyzer.cc_errors ?? 0)} CC errors</span>{/if}
-        {#if li.adapter}<span>Adapter {li.adapter}{ar?.status.signal ? `, SNR ${snrText(ar.status.signal)}` : ''}</span>{/if}
-        {#if li.error}<span class="bad" title={li.error}>{li.error}</span>{/if}
-        {#if li.stable || li.fetch}<StableLine stable={li.stable} fetch={li.fetch} inline />{/if}
-      {:else if !enabled}
-        <span>Turned off: never started or switched to.</span>
-      {:else}
-        <span>Live facts show once the stream is saved.</span>
-      {/if}
-    </div>
+    {#if showFacts && (li?.adapter || li?.error || li?.stable || li?.fetch)}
+      <div class="note num">
+        {#if li?.adapter}<span>Adapter {li.adapter}{ar?.status.signal ? `, SNR ${snrText(ar.status.signal)}` : ''}</span>{/if}
+        {#if li?.error}<span class="bad" title={li.error}>{li.error}</span>{/if}
+        {#if li?.stable || li?.fetch}<StableLine stable={li.stable} fetch={li.fetch} inline />{/if}
+      </div>
+    {/if}
+  </div>
+  <div class="stats num">
+    <span class="rate">{#if showFacts && li?.analyzer}{bitrate(li.analyzer.bitrate_bps)}{/if}</span>
+    <span class="since">{#if showFacts && li?.health_since_s != null && li.health !== 'stopped'}for {duration(li.health_since_s)}{/if}</span>
+    <span class="cc" class:bad={ccBad}>{#if showFacts && li?.analyzer && li.running}{int(li.analyzer.cc_errors ?? 0)} CC errors{/if}</span>
   </div>
   <div class="acts">
     {#if li && li.enabled && !li.active && canSwitch}
@@ -164,64 +157,71 @@
 
 <style>
   .irow {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--s-4);
-    padding: var(--s-4) var(--s-3);
+    display: grid;
+    grid-template-columns: 3.25rem 9.5rem minmax(0, 1fr) auto auto;
+    grid-template-areas: 'n state main stats acts';
+    column-gap: var(--s-3);
+    align-items: center;
+    min-height: 60px;
+    padding: var(--s-2) var(--s-2);
     border-bottom: 1px solid var(--line);
+    cursor: pointer;
     transition: background-color 120ms ease;
   }
   .irow:hover {
     background: var(--sunk);
   }
+  /* The input on air: a thin ink mark at the edge, nothing else. */
   .irow.active {
-    background: var(--navy-tint);
+    box-shadow: inset 2px 0 0 var(--ink);
+  }
+  .irow.off .main {
+    opacity: 0.6;
   }
   .order {
+    grid-area: n;
     display: flex;
     align-items: center;
-    gap: var(--s-1);
-    width: 56px;
-    flex: none;
-    padding-top: 9px;
+    gap: 2px;
     color: var(--ink-3);
+    font-size: var(--t-meta);
+  }
+  .n {
+    min-width: 1.1rem;
+    text-align: right;
   }
   .arrows {
     display: flex;
-    opacity: 0.55;
+    flex-direction: column;
+    opacity: 0;
+    transition: opacity 120ms ease;
   }
   .irow:hover .arrows,
   .arrows:focus-within {
     opacity: 1;
   }
-  .ico {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 40px;
-    height: 40px;
-    border-radius: var(--r-panel);
-    background: var(--frame-bg);
-    color: var(--navy);
+  .irow .arrows .ib {
+    width: 18px;
+    height: 14px;
   }
-  .active .ico {
-    background: var(--paper);
+  .state {
+    grid-area: state;
+    min-width: 0;
+    font-size: var(--t-body);
+    line-height: 18px;
   }
-  .off .ico {
-    color: var(--ink-3);
-  }
-  .body {
-    flex: 1;
+  .main {
+    grid-area: main;
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 2px;
   }
   .l1 {
     display: flex;
-    align-items: center;
+    align-items: baseline;
     flex-wrap: wrap;
-    gap: var(--s-1) var(--s-3);
+    gap: 0 var(--s-3);
   }
   .title {
     all: unset;
@@ -243,33 +243,10 @@
     color: var(--ink-2);
   }
   .idt {
+    margin-left: var(--s-1);
     font-weight: 400;
     font-size: var(--t-meta);
     color: var(--ink-3);
-  }
-  .badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 1px 10px 1px 8px;
-    border-radius: var(--r-pill);
-    background: var(--off-tint);
-    font-size: var(--t-meta);
-    font-weight: 500;
-    color: var(--ink-2);
-  }
-  .badge[data-mark='onair'] {
-    background: var(--onair-tint);
-    color: var(--onair);
-  }
-  .badge[data-mark='error'] {
-    background: var(--alarm-tint);
-    color: var(--alarm);
-  }
-  .badge[data-mark='starting'],
-  .badge[data-mark='idle'] {
-    background: var(--wait-tint);
-    color: var(--wait);
   }
   .probs {
     font-size: var(--t-meta);
@@ -287,25 +264,52 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 13px;
-    color: var(--ink);
+    font-size: 12.5px;
+    color: var(--ink-2);
   }
-  .l3 {
+  .irow .copy {
+    opacity: 0;
+    width: 24px;
+    height: 24px;
+    flex: none;
+  }
+  .irow:hover .copy,
+  .irow .copy:focus-visible {
+    opacity: 1;
+  }
+  .note {
     display: flex;
     flex-wrap: wrap;
-    gap: 2px var(--s-4);
+    gap: 0 var(--s-4);
     font-size: var(--t-meta);
     color: var(--ink-3);
   }
-  .l3 .bad {
+  .bad {
     color: var(--alarm);
   }
+  .stats {
+    grid-area: stats;
+    display: grid;
+    grid-template-columns: 6rem 6.5rem 6.5rem;
+    column-gap: var(--s-3);
+    font-size: var(--t-meta);
+    color: var(--ink-3);
+  }
+  .rate {
+    color: var(--ink-2);
+    text-align: right;
+  }
+  .cc.bad {
+    color: var(--alarm);
+    font-weight: 600;
+  }
   .acts {
+    grid-area: acts;
     display: flex;
     align-items: center;
-    gap: var(--s-2);
-    flex: none;
-    padding-top: 4px;
+    gap: var(--s-1);
+    justify-content: flex-end;
+    min-width: 5.5rem;
   }
   .ib {
     all: unset;
@@ -317,9 +321,6 @@
     border-radius: var(--r-control);
     color: var(--ink-3);
   }
-  .arrows .ib {
-    width: 20px;
-  }
   .ib:hover:not(:disabled) {
     background: var(--frame-bg);
     color: var(--ink);
@@ -330,10 +331,6 @@
   }
   .ib:focus-visible {
     outline: 2px solid var(--navy);
-  }
-  .copy {
-    width: 24px;
-    height: 24px;
   }
   .menu {
     position: relative;
@@ -375,18 +372,30 @@
   .sp {
     flex: 1;
   }
-  @media (max-width: 640px) {
+  @media (max-width: 960px) {
     .irow {
+      grid-template-columns: 3.25rem minmax(0, 1fr) auto;
+      grid-template-areas:
+        'n state acts'
+        '. main main'
+        '. stats stats';
+      row-gap: var(--s-1);
+      padding: var(--s-2);
+    }
+    .stats {
+      display: flex;
       flex-wrap: wrap;
-      gap: var(--s-2) var(--s-3);
-      padding: var(--s-3) var(--s-2);
+      gap: 0 var(--s-4);
     }
-    .order {
-      width: auto;
+    .stats > span:empty {
+      display: none;
     }
-    .acts {
-      width: 100%;
-      justify-content: flex-end;
+    .rate {
+      text-align: left;
+    }
+    .irow .copy,
+    .arrows {
+      opacity: 1;
     }
   }
 </style>
