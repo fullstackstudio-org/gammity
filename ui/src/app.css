@@ -592,14 +592,18 @@ select:not([multiple]):not([size])::-ms-expand {
   white-space: nowrap;
   transition: background-color 120ms ease, color 120ms ease;
 }
-.seg button[aria-pressed='true'] {
+/* The chosen one: a white tab lifted off the grey track (buttons use aria-pressed, tabs aria-selected). */
+.seg button[aria-pressed='true'],
+.seg button[aria-selected='true'] {
   background: var(--paper);
   color: var(--navy);
   font-weight: 600;
-  box-shadow: 0 0 0 1px var(--line);
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 1px 2px rgb(15 23 42 / 0.08);
 }
 @media (hover: hover) {
-  .seg button:hover:not([aria-pressed='true']) {
+  .seg button:hover:not([aria-pressed='true']):not([aria-selected='true']) {
     color: var(--ink);
   }
 }
