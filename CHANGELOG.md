@@ -7,6 +7,14 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Fixed
+
+- **`gammity update` from 0.7.0 refused 0.8.0** ("the new binary failed its smoke test"): 0.8.0 prints the commit,
+  build date and target under the version, and the updater of 0.7.0 compares the whole output. `gammity version`
+  now prints the single line `gammity X.Y.Z` when its output is not a terminal (`--verbose` adds the build details),
+  the updater reads only the first line, and the release workflow checks the line. A 0.7.0 server updates straight
+  to this release; to install 0.8.0 itself on 0.7.0, use the install script or replace the binary by hand.
+
 ## [0.8.0] - 2026-12-03
 
 A large release: the dashboard is redesigned page by page, and Let's Encrypt, the shared SRT port, global
