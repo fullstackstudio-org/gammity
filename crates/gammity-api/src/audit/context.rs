@@ -180,6 +180,8 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("POST", "/cluster/join", "cluster.join"),
     ("POST", "/link/join", "link.join"),
     ("POST", "/cluster/secret/rotate", "cluster.secret_rotate"),
+    ("POST", "/nodes/convert", "nodes.converted"),
+    ("POST", "/nodes/{id}/rotate", "nodes.rotate"),
     ("POST", "/link/peers/{id}/rotate", "link.peer_rotate"),
     (
         "POST",
