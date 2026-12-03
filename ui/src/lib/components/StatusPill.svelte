@@ -153,11 +153,8 @@
     padding-left: 0;
     border-left: 0;
   }
-  /* The last figure ends flush with the right edge of the page content. */
   .item:last-child {
     padding-right: 0;
-    align-items: flex-end;
-    text-align: right;
   }
   .k {
     color: var(--ink-3);
