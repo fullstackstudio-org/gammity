@@ -146,7 +146,7 @@ tx_probe_caller_to_ristreceiver_listener() { # profile(0|1) secret
     local name="TX gammity caller -> ristreceiver listener profile=$prof secret=${2:+yes}"
     "${IN_NS[@]}" timeout $((SECS + 8)) ristreceiver -p "$1" -i "rist://@0.0.0.0:9110?$(opts "$2")" \
         -o "udp://127.0.0.1:5001" >"$WORK/receiver.log" 2>&1 &
-    "${IN_NS[@]}" timeout $((SECS + 7)) tsp -I ip 127.0.0.1:5001 -O file "$WORK/rx.ts" 2>/dev/null &
+    "${IN_NS[@]}" timeout $((SECS + 7)) tsp -I ip 5001 -O file "$WORK/rx.ts" 2>/dev/null &
     local rec=$!
     sleep 1
     paced | "$PROBE" send "$prof" call:10.98.0.2:9110 "${2:--}" "$BUF" 2>"$WORK/probe.log"
@@ -158,7 +158,7 @@ tx_probe_listener_to_ristreceiver_caller() {
     local name="TX gammity listener <- ristreceiver caller profile=main secret=yes"
     "${IN_NS[@]}" timeout $((SECS + 8)) ristreceiver -p 1 -i "rist://10.98.0.1:9112?$(opts "$SECRET")" \
         -o "udp://127.0.0.1:5001" >"$WORK/receiver.log" 2>&1 &
-    "${IN_NS[@]}" timeout $((SECS + 7)) tsp -I ip 127.0.0.1:5001 -O file "$WORK/rx.ts" 2>/dev/null &
+    "${IN_NS[@]}" timeout $((SECS + 7)) tsp -I ip 5001 -O file "$WORK/rx.ts" 2>/dev/null &
     local rec=$!
     (sleep 2; paced) | "$PROBE" send main listen:10.98.0.1:9112 "$SECRET" "$BUF" 2>"$WORK/probe.log"
     wait $rec

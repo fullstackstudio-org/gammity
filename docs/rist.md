@@ -134,6 +134,8 @@ bandwidth ceiling leaves no room for retransmissions (raise `bandwidth_kbps` on 
 
 ## Interoperability
 
-Tested against `ristsender`/`ristreceiver` 0.2.11 (Ubuntu's `rist-tools`) in both directions with the main profile and
-PSK encryption, and with the simple profile; and against TSDuck's `tsp -I rist`/`-O rist` where available. See
+Tested with 2% packet loss and 10 ms delay each way against `ristsender`/`ristreceiver` 0.2.11 (Ubuntu's
+`rist-tools`) and TSDuck 3.45 (`tsp -I rist` / `-O rist`), in both directions, as caller and as listener, with the
+main profile (with and without PSK encryption) and the simple profile: every run delivered the stream without
+continuity errors. The advanced profile was only tested gammity to gammity. See
 [docs/decisions/rist.md](decisions/rist.md) for the build, the versions and the measurements.

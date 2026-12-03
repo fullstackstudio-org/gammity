@@ -76,5 +76,27 @@ CNAME), `RistReceiver` and `RistSender`, and `options_from_link` from the config
 
 ## Interop results
 
-See the section below, filled in from the runs on the Lima VM (Ubuntu 26.04, aarch64,
-`rist-tools` 0.2.11 from Ubuntu, TSDuck `tsp`).
+`scripts/rist-interop.sh` on the Lima test VM (Ubuntu 26.04, aarch64): the gammity RIST layer (the `ristprobe`
+example, release build) against `ristsender`/`ristreceiver` 0.2.11 (package `rist-tools`, installed from the Ubuntu
+archive for this test) and TSDuck 3.45-4798 (`tsp` rist plugin). The external side runs in its own network namespace
+behind a veth pair with netem **2% loss and 10 ms delay in each direction**; recovery buffer 1000 ms, PSK AES-128;
+test stream 25 s of H.264 + AAC at about 4 Mbit/s (11.3 MB).
+
+| Direction | gammity | Peer | Profile | PSK | Delivered | CC errors | Recovered / lost | Retransmitted |
+|---|---|---|---|---|---|---|---|---|
+| receive | listener | ristsender caller | main | yes | 10.01 MB | 0 | 191 / 0 | 196 |
+| receive | listener | ristsender caller | main | no | 10.01 MB | 0 | 205 / 0 | 215 |
+| receive | listener | ristsender caller | simple | no | 10.01 MB | 0 | 156 / 0 | 165 |
+| receive | caller | ristsender listener | main | yes | 10.01 MB | 0 | 161 / 0 | 166 |
+| receive | listener | ristsender, wrong passphrase | main | yes | 0 bytes (as expected) | - | - | - |
+| receive | listener | `tsp -O rist` caller | main | yes | 10.01 MB | 0 | 143 / 0 | 153 |
+| send | caller | ristreceiver listener | main | yes | 11.33 / 11.33 MB | 0 | - / 0 | 203 |
+| send | caller | ristreceiver listener | simple | no | 11.29 / 11.33 MB | 0 | - / 0 | 199 |
+| send | listener | ristreceiver caller | main | yes | 10.87 / 11.33 MB | 0 | - / 0 | 184 |
+| send | caller | `tsp -I rist` listener | main | yes | 11.32 / 11.33 MB | 0 | - / 0 | 200 |
+
+The receive runs stop the external sender after 22 s of the 25 s file (a fixed test window), hence about 10 MB.
+The send runs that deliver slightly less than the whole file lose only the first packets before the external
+receiver (or its UDP recorder) is up, or the join of the caller; no run had a continuity error after the start.
+The advanced profile and multiple peers were tested only gammity to gammity (`tests/loopback.rs`), not against the
+external tools.
