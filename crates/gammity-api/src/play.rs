@@ -60,6 +60,8 @@ pub(crate) mod media_sample;
 mod preview;
 #[path = "play_stream_media.rs"]
 pub(crate) mod stream_media;
+#[path = "play_webrtc.rs"]
+mod webrtc;
 
 /// Path prefix of the default play routes; an unknown path below it is a 404, not the SPA.
 const PLAY_PREFIX: &str = "/play/";
@@ -245,6 +247,26 @@ pub(crate) async fn serve_flussonic(
     peer: Option<SocketAddr>,
 ) -> Option<Response> {
     flussonic::serve(state, api, method, uri, headers, peer).await
+}
+
+/// Whether a request may be WHEP signalling of a `webrtc` output (AD-66): the router then
+/// reads the body of a `POST` (at most [`gammity_output::webrtc::MAX_OFFER`] bytes) and calls
+/// [`serve_whep`].
+pub(crate) fn is_whep_path(method: &Method, path: &str) -> bool {
+    webrtc::is_whep_path(method, path)
+}
+
+/// Answers WHEP signalling (`POST {path}/whep`, `DELETE` of a session, `OPTIONS`). `None`
+/// when no `webrtc` output serves the path.
+pub(crate) async fn serve_whep(
+    state: &PlayState,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    body: &[u8],
+) -> Option<Response> {
+    webrtc::serve(state, method, uri, headers, peer, body).await
 }
 
 /// Whether a `POST` to `path` may be a ClearKey licence request (`{base}/clearkey` of an HLS

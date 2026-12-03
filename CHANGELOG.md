@@ -9,6 +9,24 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- **WebRTC playback (WHEP)**: a new output type `webrtc` plays a stream in browsers with sub-second latency over
+  standard WHEP signalling: `POST {path}/whep` (default `/webrtc/{stream}/whep`, or the short `/whep/{stream}`) with
+  an SDP offer answers `201` with the SDP answer, a session URL to `DELETE` and an `ETag`; `OPTIONS` answers the CORS
+  preflight; `PATCH` (trickle ICE) is `405`. Media flow over one shared UDP port (`webrtc.listen`, default
+  `0.0.0.0:8189`, open it in the firewall) with ICE-lite, DTLS-SRTP and RTP: H.264 is sent as it is (RFC 6184, the
+  stream's own profile is offered first), Opus audio as it is; no transcoding. A stream without Opus audio plays
+  without sound (note `audio_unavailable`; add an Opus track with inline transcoding), video other than H.264 gives
+  `unsupported_codec` with a pointer to an H.264 rendition, B-frames are noted. Viewers start at a keyframe (the
+  cached one when it is at most 500 ms old, else the next), keyframe requests (PLI/FIR) pause that viewer's video
+  until the next IDR picture, NACKs are answered from the send buffer. Access goes through the gate with protocol
+  `webrtc` (tokens, policies, backends, `max_duration`, re-checks), each viewer is a session (bytes, frames, user
+  agent, close by admin), `max_clients` per output and `webrtc.max_sessions` / `max_sessions_per_ip` over the server.
+  Host candidates come from `webrtc.public_ips` or the route to the viewer; `webrtc.stun_server` adds a
+  server-reflexive candidate behind NAT. The embeddable player plays it with `?mode=realtime` (and by default when
+  WebRTC is the stream's only live output); the dashboard offers the output as *WebRTC (WHEP)*, lists the WHEP and
+  realtime player addresses and has a *WebRTC server* settings group; the balancer redirects `/lb/whep/{stream}`
+  too. The WebRTC stack is pure Rust (str0m with the dimpl DTLS stack and RustCrypto; certificates through rcgen on
+  ring): no OpenSSL, no aws-lc. See [docs/webrtc.md](docs/webrtc.md).
 - **Saved DVB scans on the server**: every scan that ends with services is written to `<data_dir>/scans/<adapter>-<UTC time>.json`
   (atomically, readable by the server's user only) with its metadata (adapter, device, delivery system, frequency range,
   times, transponder and service counts) and the whole result; the newest 50 are kept. New API: `GET /scans` (newest first,

@@ -10020,6 +10020,90 @@
         },
         {
           "additionalProperties": false,
+          "description": "WebRTC playback over WHEP from the WebRTC server of gammity (`webrtc`).",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "Disabled outputs are not started.",
+              "type": "boolean"
+            },
+            "filter": {
+              "$ref": "#/$defs/ComponentFilter",
+              "description": "Which components of the stream this output carries, by type (`{ \"drop\": [...] }` or\n`{ \"keep\": [...] }`), applied after the stream's processing. See \"Component filters\" in\ndocs/outputs.md."
+            },
+            "id": {
+              "description": "Output id, unique within the stream.",
+              "type": "string"
+            },
+            "max_clients": {
+              "description": "Maximum number of simultaneous viewers. Default: unlimited (`webrtc.max_sessions`\nstill applies).",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "URL path of the output; the WHEP endpoint is `{path}/whep`. Default: `/webrtc/{id}`\nwith the stream id.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "play": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlayPolicy"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Access policy for viewers of this output; replaces the stream's `play` and\n`auth.play`. The backend gets the token from `?token=` of the WHEP address."
+            },
+            "rendition": {
+              "description": "Only for a stream with `transcode`: which part of the stream this output carries, a\nrendition id or `source` (the stream before transcoding). Default: the primary (first)\nrendition.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `deliver`. Only for streams with `placement`."
+            },
+            "standby": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStandby"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` serves viewers only\non the active node, `always` on both. Default: `always`. Without `cluster.standby` it\nhas no effect."
+            },
+            "type": {
+              "const": "webrtc",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "A DVB modulator card (experimental, see `docs/modulators.md`).",
           "properties": {
             "attenuation_db": {
@@ -15532,6 +15616,49 @@
       ],
       "description": "The `video` of a rendition override: `\"copy\"` or the video fields that change."
     },
+    "WebRtcConfig": {
+      "additionalProperties": false,
+      "description": "The WebRTC server: one UDP port shared by every viewer of every `webrtc` output. It runs\nwhile at least one stream has a `webrtc` output.",
+      "properties": {
+        "listen": {
+          "default": "0.0.0.0:8189",
+          "description": "UDP address the media leaves from and the viewers' ICE checks arrive at. Default:\n`0.0.0.0:8189`. Open this UDP port in the firewall.",
+          "type": "string"
+        },
+        "max_sessions": {
+          "default": 512,
+          "description": "Most viewers at the same time over all `webrtc` outputs.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_sessions_per_ip": {
+          "default": 16,
+          "description": "Most viewers at the same time from one client address.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "public_ips": {
+          "description": "Addresses announced to viewers as ICE host candidates (with the port of `listen`): the\npublic addresses of this machine, or of the NAT in front of it (1:1 NAT, cloud\ninstances). Default: the address the viewer's own request reached, as the routing\ntable of this machine sees it.",
+          "items": {
+            "format": "ip",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "stun_server": {
+          "description": "A STUN server (`host:port`) gammity asks for the public address of `listen`, offered\nto viewers as a server-reflexive candidate. Only needed behind a NAT whose public\naddress is not known in advance; it must keep the port (a full-cone or port-preserving\nNAT), else forward the port and use `public_ips`.",
+          "maxLength": 255,
+          "minLength": 3,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "WebhookEvent": {
       "description": "An event a webhook can be told about.",
       "oneOf": [
@@ -15917,6 +16044,11 @@
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
+    },
+    "webrtc": {
+      "$ref": "#/$defs/WebRtcConfig",
+      "default": {},
+      "description": "The WebRTC server (WHEP playback, outputs of type `webrtc`): its UDP port and the\naddresses it announces to viewers."
     }
   },
   "required": [

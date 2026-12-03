@@ -26,7 +26,7 @@ also take PID numbers.)
   scrambling (`scramble`) come after the filter, so a filter that drops `subtitle` does not remove an inserted
   subtitle stream, and `ca` does not touch what the scrambler adds.
 - `filter` exists on every output that carries a transport stream: `udp` (and RTP), `srt`, `http_ts`, `hls`,
-  `dash`, `rtmp`, `rtsp`, `icecast` (before the audio is taken out), `http_push`, `modulator` and `link`. On a `preview` it is
+  `dash`, `rtmp`, `rtsp`, `webrtc`, `icecast` (before the audio is taken out), `http_push`, `modulator` and `link`. On a `preview` it is
   an error.
 
 ### The components

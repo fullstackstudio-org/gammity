@@ -4605,8 +4605,8 @@ export interface PlanItem {
    * `update_live`, `restart`, `added` or `removed`; for services `added`, `removed`,
    * `replaced` or `updated_si`; for adapters `added`, `removed`, `live`, `retune` or
    * `restart`; for sections `live`, `rebind_listeners`, `restart_streams`,
-   * `process_restart_required`, `reconnect_cam`, `reconnect_cas`, `restart_rtmp_server`
-   * or `restart_rtsp_server`. */
+   * `process_restart_required`, `reconnect_cam`, `reconnect_cas`, `restart_rtmp_server`,
+   * `restart_rtsp_server` or `restart_webrtc_server`. */
   action: string;
   /** Multiplexes (not the item itself) that this item touches. */
   affected_multiplexes: string[];

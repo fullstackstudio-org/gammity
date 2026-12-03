@@ -132,7 +132,7 @@ present (empty when unknown), so a script can read them without `isset` checks.
 | --- | --- |
 | `stream` | Stream id. For a stream that is transcoded itself (`streams[].transcode`) always the stream's own id, also for a rendition or the source. |
 | `output` | Output id. For `srt_publish` and `rtmp_publish` the input id. |
-| `protocol` | `http_ts`, `hls`, `dash`, `icecast` (internet radio listener), `srt` (caller of a listener output), `rtmp` (RTMP or RTMPS player of a listener output, see [rtmp.md](rtmp.md)), `rtsp` (RTSP or RTSPS player of an `rtsp` output; Basic authentication arrives as `user` and `password`, see [rtsp.md](rtsp.md#access)), `srt_publish` (sender to a listener input), `rtmp_publish` (RTMP publisher of a listener input) or `epg` (a client fetching an XMLTV export; `stream` is then `epg` and `output` the export id). |
+| `protocol` | `http_ts`, `hls`, `dash`, `icecast` (internet radio listener), `srt` (caller of a listener output), `rtmp` (RTMP or RTMPS player of a listener output, see [rtmp.md](rtmp.md)), `rtsp` (RTSP or RTSPS player of an `rtsp` output; Basic authentication arrives as `user` and `password`, see [rtsp.md](rtsp.md#access)), `webrtc` (a browser playing a `webrtc` output over WHEP, see [webrtc.md](webrtc.md#access)), `srt_publish` (sender to a listener input), `rtmp_publish` (RTMP publisher of a listener input) or `epg` (a client fetching an XMLTV export; `stream` is then `epg` and `output` the export id). |
 | `ip` | Client address (after `http.trusted_proxies` for HTTP). |
 | `ua` | `User-Agent` of an HTTP client. |
 | `token` | HTTP: the `token` query parameter (decoded). SRT: the `s` field of the stream id. RTMP: the `token` parameter of the stream key's query (decoded). |

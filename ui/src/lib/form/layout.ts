@@ -52,6 +52,7 @@ export const PRIMARY: Record<string, string[]> = {
   'Output:srt': ['id', 'mode', 'host', 'port', 'shared', 'passphrase', 'streamid', 'latency_ms', 'max_clients', 'subtitles'],
   'Output:rtmp': ['id', 'mode', 'url', 'key', 'reconnect_s', 'name', 'max_clients', 'play', 'ad_markers'],
   'Output:rtsp': ['id', 'name', 'max_clients', 'play'],
+  'Output:webrtc': ['id', 'max_clients', 'play'],
   'Output:preview': ['id', 'source', 'mode', 'path', 'interval_s', 'width'],
   'Output:link': ['id', 'share', 'peers', 'transports', 'srt_latency_ms'],
   'Output:modulator': ['id', 'device', 'standard', 'frequency_mhz', 'modulation', 'symbol_rate_kbd', 'bandwidth_mhz', 'attenuation_db', 'gain', 'input_bitrate_kbps'],
@@ -125,7 +126,7 @@ export const OFFERED: Record<string, string[]> = {
   // A DRM service is what most providers are: its key server first.
   DrmProvider: ['cpix', 'static', 'widevine', 'playready'],
   Input: ['udp', 'http', 'hls', 'srt', 'rtsp', 'rtmp', 'file', 'dvb', 'capture', 'gammity', 'stream', 'transcode'],
-  Output: ['udp', 'http_ts', 'hls', 'dash', 'icecast', 'srt', 'rtmp', 'rtsp', 'http_push', 'preview', 'link', 'modulator'],
+  Output: ['udp', 'http_ts', 'hls', 'dash', 'webrtc', 'icecast', 'srt', 'rtmp', 'rtsp', 'http_push', 'preview', 'link', 'modulator'],
 };
 
 export const TYPE_LABEL: Record<string, string> = {
@@ -149,6 +150,7 @@ export const TYPE_LABEL: Record<string, string> = {
   stream: 'Another stream (this server)',
   http_ts: 'HTTP-TS',
   dash: 'DASH',
+  webrtc: 'WebRTC (WHEP)',
   http_push: 'HTTP push (TS)',
   icecast: 'Internet radio (Icecast)',
   preview: 'Preview',

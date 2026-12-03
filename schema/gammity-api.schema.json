@@ -14399,7 +14399,7 @@
       "description": "One thing a config change does at runtime.",
       "properties": {
         "action": {
-          "description": "The action of the config diff: for streams `update_meta`, `reconcile_outputs`,\n`restart`, `add`, `remove`, `rename` (a new id, see `POST /streams/{id}/rename`) or\n`restart_transcoder` (a stream that is transcoded inline whose transcoder worker alone\nrestarts); for\nmultiplexes `update_meta`, `reconcile_outputs`,\n`update_live`, `restart`, `added` or `removed`; for services `added`, `removed`,\n`replaced` or `updated_si`; for adapters `added`, `removed`, `live`, `retune` or\n`restart`; for sections `live`, `rebind_listeners`, `restart_streams`,\n`process_restart_required`, `reconnect_cam`, `reconnect_cas`, `restart_rtmp_server`\nor `restart_rtsp_server`.",
+          "description": "The action of the config diff: for streams `update_meta`, `reconcile_outputs`,\n`restart`, `add`, `remove`, `rename` (a new id, see `POST /streams/{id}/rename`) or\n`restart_transcoder` (a stream that is transcoded inline whose transcoder worker alone\nrestarts); for\nmultiplexes `update_meta`, `reconcile_outputs`,\n`update_live`, `restart`, `added` or `removed`; for services `added`, `removed`,\n`replaced` or `updated_si`; for adapters `added`, `removed`, `live`, `retune` or\n`restart`; for sections `live`, `rebind_listeners`, `restart_streams`,\n`process_restart_required`, `reconnect_cam`, `reconnect_cas`, `restart_rtmp_server`,\n`restart_rtsp_server` or `restart_webrtc_server`.",
           "type": "string"
         },
         "affected_multiplexes": {

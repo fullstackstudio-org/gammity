@@ -57,4 +57,12 @@ audio_src() { echo "sine=frequency=${1}:sample_rate=48000:duration=${DUR}"; }
   -mpegts_pmt_start_pid 0x0300 -mpegts_start_pid 0x0400 \
   "${COMMON_OUT[@]}" -f mpegts "$OUT/mpts_3programs.ts"
 
+# 5. Constrained Baseline H.264 (no B-frames, an IDR picture every second) + Opus stereo, as
+#    WebRTC plays it without transcoding (the WHEP tests).
+"${FF[@]}" -f lavfi -i "$(video_src 160x90)" -f lavfi -i "$(audio_src 440)" \
+  -c:v libx264 -preset ultrafast -tune zerolatency -profile:v baseline -g 25 -keyint_min 25 \
+  -sc_threshold 0 -b:v 80k -pix_fmt yuv420p \
+  -c:a libopus -b:a 32k -ac 2 \
+  "${COMMON_OUT[@]}" -f mpegts "$OUT/h264cb_opus_spts.ts"
+
 ls -l "$OUT"/*.ts

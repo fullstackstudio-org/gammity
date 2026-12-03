@@ -3337,6 +3337,37 @@ export type Output = {
   standby?: OutputStandby | null;
   type: "rtsp";
 } | {
+  /** Disabled outputs are not started. */
+  enabled?: boolean;
+  /** Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+   * `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+   * docs/outputs.md. */
+  filter?: ComponentFilter;
+  /** Output id, unique within the stream. */
+  id: string;
+  /** Maximum number of simultaneous viewers. Default: unlimited (`webrtc.max_sessions`
+   * still applies). */
+  max_clients?: number | null;
+  /** URL path of the output; the WHEP endpoint is `{path}/whep`. Default: `/webrtc/{id}`
+   * with the stream id. */
+  path?: string | null;
+  /** Access policy for viewers of this output; replaces the stream's `play` and
+   * `auth.play`. The backend gets the token from `?token=` of the WHEP address. */
+  play?: PlayPolicy | null;
+  /** Only for a stream with `transcode`: which part of the stream this output carries, a
+   * rendition id or `source` (the stream before transcoding). Default: the primary (first)
+   * rendition. */
+  rendition?: string | null;
+  /** The stage of a placed stream this output runs with: `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `deliver`. Only for streams with `placement`. */
+  stage?: OutputStage | null;
+  /** In a hot-standby pair (`cluster.standby`): `active_only` serves viewers only
+   * on the active node, `always` on both. Default: `always`. Without `cluster.standby` it
+   * has no effect. */
+  standby?: OutputStandby | null;
+  type: "webrtc";
+} | {
   /** Output attenuation in dB, 0 to 31 (switched resistor network). */
   attenuation_db?: number | null;
   /** The modulator driver. */
@@ -5132,6 +5163,28 @@ export interface VideoEncode {
 
 /** The `video` of a rendition override: `"copy"` or the video fields that change. */
 export type VideoOverride = CopyMarker | Record<string, unknown>;
+
+/** The WebRTC server: one UDP port shared by every viewer of every `webrtc` output. It runs
+ * while at least one stream has a `webrtc` output. */
+export interface WebRtcConfig {
+  /** UDP address the media leaves from and the viewers' ICE checks arrive at. Default:
+   * `0.0.0.0:8189`. Open this UDP port in the firewall. */
+  listen?: string;
+  /** Most viewers at the same time over all `webrtc` outputs. */
+  max_sessions?: number;
+  /** Most viewers at the same time from one client address. */
+  max_sessions_per_ip?: number;
+  /** Addresses announced to viewers as ICE host candidates (with the port of `listen`): the
+   * public addresses of this machine, or of the NAT in front of it (1:1 NAT, cloud
+   * instances). Default: the address the viewer's own request reached, as the routing
+   * table of this machine sees it. */
+  public_ips?: string[];
+  /** A STUN server (`host:port`) gammity asks for the public address of `listen`, offered
+   * to viewers as a server-reflexive candidate. Only needed behind a NAT whose public
+   * address is not known in advance; it must keep the port (a full-cone or port-preserving
+   * NAT), else forward the port and use `public_ips`. */
+  stun_server?: string | null;
+}
 
 /** An event a webhook can be told about. */
 export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag" | "tls_cert_expiring" | "listener_failed";

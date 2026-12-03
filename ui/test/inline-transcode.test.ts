@@ -184,6 +184,27 @@ test('an rtsp output on a rendition keeps the stream id as its path', () => {
   assert.equal(url('rsrc'), 'rtsp://gammity.example:8554/tv', 'no internal id in an RTSP address');
 });
 
+test('a webrtc output offers its WHEP endpoint and the realtime player', () => {
+  const stream = {
+    id: 'tv',
+    inputs: [],
+    transcode: { renditions: [{ id: 'hd' }, { id: 'sd' }] },
+    outputs: [
+      { id: 'w', type: 'webrtc' },
+      { id: 'wsd', type: 'webrtc', rendition: 'sd' },
+      { id: 'own', type: 'webrtc', path: '/rt/{id}/' },
+    ],
+  };
+  const urls = playUrls(stream, null, here);
+  const url = (output: string) => urls.find((u) => u.output === output && u.protocol === 'WHEP')?.url;
+  assert.equal(url('w'), 'http://gammity.example:8000/webrtc/tv/whep');
+  assert.equal(url('wsd'), 'http://gammity.example:8000/webrtc/tv~sd/whep');
+  assert.equal(url('own'), 'http://gammity.example:8000/rt/tv/whep');
+  const realtime = urls.filter((u) => u.protocol === 'Realtime');
+  assert.equal(realtime.length, 1);
+  assert.equal(realtime[0].url, 'http://gammity.example:8000/embed/tv?mode=realtime');
+});
+
 test('a switched-off section does not move any address', () => {
   const stream = {
     id: 'tv',

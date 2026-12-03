@@ -155,9 +155,20 @@ struct AudioState {
     anchor: Option<(u64, u64)>,
 }
 
+/// Who the frames are for: the codecs it can carry and its name in messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Carrier {
+    /// RTSP play: H.264 and H.265 video, AAC and Opus audio.
+    Rtsp,
+    /// WebRTC (WHEP): H.264 video, Opus audio (AAC tracks are still described, so the
+    /// output can say why there is no sound).
+    WebRtc,
+}
+
 /// Turns TS into frames; see the module docs.
 #[derive(Debug)]
 pub(crate) struct MediaReader {
+    carrier: Carrier,
     psi: PsiTracker,
     demux: PesDemux,
     pmt: Option<Pmt>,
@@ -185,7 +196,13 @@ impl Default for MediaReader {
 
 impl MediaReader {
     pub(crate) fn new() -> Self {
+        Self::for_carrier(Carrier::Rtsp)
+    }
+
+    /// A reader for `carrier`.
+    pub(crate) fn for_carrier(carrier: Carrier) -> Self {
         Self {
+            carrier,
             psi: PsiTracker::new(),
             demux: PesDemux::new(),
             pmt: None,
@@ -210,6 +227,13 @@ impl MediaReader {
     /// The current description.
     pub(crate) fn desc(&self) -> &MediaDesc {
         &self.desc
+    }
+
+    /// Whether the program has an audio stream of any codec.
+    pub(crate) fn has_any_audio(&self) -> bool {
+        self.pmt
+            .as_ref()
+            .is_some_and(|p| p.streams.iter().any(|s| s.kind() == StreamKind::Audio))
     }
 
     /// Whether the description changed since the last call.
@@ -269,12 +293,19 @@ impl MediaReader {
         let mut problem = None;
         let mut video = None;
         if let Some(v) = pmt.streams.iter().find(|s| s.kind() == StreamKind::Video) {
-            match v.codec() {
-                Codec::H264 => video = Some((v.pid, VideoCodec::H264)),
-                Codec::Hevc => video = Some((v.pid, VideoCodec::H265)),
-                other => {
+            match (v.codec(), self.carrier) {
+                (Codec::H264, _) => video = Some((v.pid, VideoCodec::H264)),
+                (Codec::Hevc, Carrier::Rtsp) => video = Some((v.pid, VideoCodec::H265)),
+                (other, Carrier::Rtsp) => {
                     problem = Some(format!(
                         "{other:?} video cannot be sent over RTSP (H.264 and H.265 only)"
+                    ));
+                }
+                (other, Carrier::WebRtc) => {
+                    problem = Some(format!(
+                        "{other:?} video cannot be sent over WebRTC, which plays H.264 only \
+                         (gammity does not transcode for it): add an H.264 rendition with \
+                         inline transcoding and bind this output to it"
                     ));
                 }
             }
@@ -297,9 +328,20 @@ impl MediaReader {
         for (slot, track) in audio.iter_mut().zip(supported) {
             *slot = Some(track);
         }
+        let opus = audio.iter().flatten().any(|a| a.1 == AudioCodec::Opus);
         if problem.is_none() && video.is_none() && audio[0].is_none() {
+            problem = Some(match self.carrier {
+                Carrier::Rtsp => "the program has no video or audio that RTSP can carry \
+                                  (H.264, H.265, AAC, Opus)"
+                    .to_owned(),
+                Carrier::WebRtc => "the program has no video or audio that WebRTC can carry \
+                                    (H.264, Opus)"
+                    .to_owned(),
+            });
+        } else if problem.is_none() && video.is_none() && !opus && self.carrier == Carrier::WebRtc {
             problem = Some(
-                "the program has no video or audio that RTSP can carry (H.264, H.265, AAC, Opus)"
+                "the program has no H.264 video and its audio is not Opus, the only audio \
+                 WebRTC plays: add an Opus audio track with inline transcoding"
                     .to_owned(),
             );
         }

@@ -373,6 +373,9 @@ export const KEY_LABELS: Record<string, string> = {
   descriptors: 'Extra descriptors',
   pid_base: 'First PID',
   max_connections_per_ip: 'Most connections per address',
+  max_sessions_per_ip: 'Most viewers per address',
+  public_ips: 'Public addresses',
+  stun_server: 'STUN server',
   // Settings
   ffmpeg_path: 'Path to ffmpeg',
   manual_ad_breaks: 'Insert ad breaks by hand',
@@ -459,7 +462,7 @@ export const ENUM_WORDS: Record<string, string> = {
   regenerate: 'Rebuild for this stream', passthrough: 'Pass through', continuous: 'Continuous',
   // Input and output types
   udp: 'UDP', tcp: 'TCP', tls: 'TLS', starttls: 'STARTTLS', http: 'HTTP', http_ts: 'HTTP-TS', hls: 'HLS', dash: 'DASH', srt: 'SRT',
-  rtsp: 'RTSP', rtmp: 'RTMP', file: 'File', dvb: 'DVB', capture: 'Capture device', image: 'Still picture', gammity: 'Gammity link',
+  rtsp: 'RTSP', webrtc: 'WebRTC (WHEP)', rtmp: 'RTMP', file: 'File', dvb: 'DVB', capture: 'Capture device', image: 'Still picture', gammity: 'Gammity link',
   satip: 'SAT>IP', linux: 'Linux DVB', icecast: 'Internet radio (Icecast)', modulator: 'DVB modulator', http_push: 'HTTP push (TS)',
   preview: 'Preview', meta: 'Metadata', epg: 'Programme guide', link: 'Link', static: 'Static',
   // Tuning

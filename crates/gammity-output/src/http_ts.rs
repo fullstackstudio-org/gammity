@@ -509,6 +509,8 @@ pub struct PlayRegistry {
     rtmp: gammity_core::rtmp_play::RtmpPlayRegistry,
     /// The path names of the `rtsp` outputs, which the RTSP server serves.
     rtsp: crate::rtsp::RtspRegistry,
+    /// The WHEP endpoints of the `webrtc` outputs and the WebRTC server.
+    webrtc: crate::webrtc::WebRtcRegistry,
     /// The shared SRT port, where the `srt` outputs with `shared: true` register.
     srt_shared: crate::srt_shared::SrtSharedPort,
     /// Shared segment numbering of the ABR ladders, by ladder key (AD-36).
@@ -549,6 +551,7 @@ impl PlayRegistry {
             sessions,
             rtmp: gammity_core::rtmp_play::RtmpPlayRegistry::default(),
             rtsp: crate::rtsp::RtspRegistry::default(),
+            webrtc: crate::webrtc::WebRtcRegistry::default(),
             srt_shared: crate::srt_shared::SrtSharedPort::default(),
             syncs: Arc::default(),
         }
@@ -571,6 +574,11 @@ impl PlayRegistry {
     /// The registry of the RTSP server, where the `rtsp` outputs register their path name.
     pub fn rtsp(&self) -> &crate::rtsp::RtspRegistry {
         &self.rtsp
+    }
+
+    /// The WHEP endpoints of the `webrtc` outputs, and the WebRTC server that serves them.
+    pub fn webrtc(&self) -> &crate::webrtc::WebRtcRegistry {
+        &self.webrtc
     }
 
     /// The shared SRT port, where the `srt` outputs with `shared: true` register.

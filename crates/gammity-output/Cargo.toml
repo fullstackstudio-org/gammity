@@ -40,6 +40,12 @@ rustls-platform-verifier.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 socket2.workspace = true
+str0m.workspace = true
+dimpl.workspace = true
+aes-gcm.workspace = true
+ctr.workspace = true
+sha1.workspace = true
+rcgen.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "time", "io-util", "rt", "macros", "sync", "process"] }
 tokio-rustls.workspace = true
@@ -49,7 +55,6 @@ zeroize = { workspace = true, features = ["alloc"] }
 
 [dev-dependencies]
 proptest.workspace = true
-rcgen.workspace = true
 serde_json.workspace = true
 gammity-ocr.workspace = true
 gammity-output = { workspace = true, features = ["test-util"] }

@@ -66,6 +66,7 @@ pub mod sync;
 pub mod testing;
 pub mod tracks;
 mod udp;
+pub mod webrtc;
 
 use std::sync::Arc;
 
@@ -111,6 +112,10 @@ pub use sync::{Ladder, Numbered, SegmentSync, SyncCursor};
 /// The TLS acceptor of an RTSPS listener ([`RtspServerListener::tls`]).
 pub use tokio_rustls::TlsAcceptor as RtspTlsAcceptor;
 pub use udp::{UdpOutputFactory, UdpOutputStats, warn_without_kernel_pacing};
+pub use webrtc::{
+    WebRtcOutputFactory, WebRtcOutputStats, WebRtcPlayInfo, WebRtcRegistry, WebRtcServer,
+    WebRtcServerConfig, WhepAnswer, WhepError, WhepOffer, WhepResource, WhepTarget,
+};
 
 /// Errors when building an output factory from configuration.
 #[derive(Debug, thiserror::Error)]
@@ -216,6 +221,7 @@ pub fn factory_for_mux(
         Output::Preview(_) => Err(OutputBuildError::Unsupported("preview on a multiplex")),
         Output::Rtmp(_) => Err(OutputBuildError::Unsupported("rtmp on a multiplex")),
         Output::Rtsp(_) => Err(OutputBuildError::Unsupported("rtsp on a multiplex")),
+        Output::WebRtc(_) => Err(OutputBuildError::Unsupported("webrtc on a multiplex")),
         Output::Modulator(_) => Err(OutputBuildError::Unsupported("modulator on a multiplex")),
         Output::HttpPush(_) => Err(OutputBuildError::Unsupported("http_push on a multiplex")),
         Output::Link(_) => Err(OutputBuildError::Unsupported("link on a multiplex")),
@@ -291,6 +297,12 @@ fn plain_factory(
             stream_id,
             o,
             play.rtsp().clone(),
+            play.sessions().clone(),
+        )?)),
+        Output::WebRtc(o) => Ok(Arc::new(WebRtcOutputFactory::new(
+            stream_id,
+            o,
+            play.webrtc().clone(),
             play.sessions().clone(),
         )?)),
         Output::Modulator(o) => Ok(Arc::new(ModulatorFactory::new(stream_id, o)?)),
