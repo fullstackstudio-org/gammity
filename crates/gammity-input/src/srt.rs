@@ -1018,6 +1018,45 @@ mod tests {
     }
 
     #[test]
+    fn bonded_inputs_have_every_path_in_their_key() {
+        let bonded = |mode: &str| {
+            let mut i = input(serde_json::json!({
+                "mode": mode, "bonding": "backup",
+                "paths": [
+                    { "host": "10.0.0.1", "port": 9000, "weight": 10 },
+                    { "host": "10.0.1.1", "port": 9001, "interface": "eth1" }
+                ]
+            }));
+            i.port = 0;
+            i
+        };
+        let caller = SrtFactory::new(&bonded("caller")).unwrap();
+        assert_eq!(
+            caller.key().as_str(),
+            "srt://10.0.0.1:9000/10,10.0.1.1:9001%eth1?mode=caller&bonding=backup&latency=120"
+        );
+        assert!(caller.bond_report().is_some());
+        let listener = SrtFactory::new(&bonded("listener")).unwrap();
+        assert!(
+            listener
+                .key()
+                .as_str()
+                .contains("mode=listener&bonding=backup")
+        );
+        // Plain inputs have no bonding report.
+        let plain = SrtFactory::new(&input(serde_json::json!({ "mode": "listener" }))).unwrap();
+        assert!(plain.bond_report().is_none());
+        // Paths need bonding, bonding needs paths.
+        let mut no_mode = bonded("caller");
+        no_mode.bonding = None;
+        assert!(SrtFactory::new(&no_mode).is_err());
+        let mut no_paths =
+            input(serde_json::json!({ "mode": "caller", "host": "a", "bonding": "broadcast" }));
+        no_paths.paths.clear();
+        assert!(SrtFactory::new(&no_paths).is_err());
+    }
+
+    #[test]
     fn rejects_bad_config() {
         assert!(SrtFactory::new(&input(serde_json::json!({ "mode": "caller" }))).is_err());
         assert!(
