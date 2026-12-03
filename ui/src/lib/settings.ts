@@ -433,6 +433,8 @@ export const CLUSTER_SECTION: Section = {
  */
 export const HIDDEN_KEYS: Record<string, string[]> = {
   cluster: ['previous_secret', 'next_secret'],
+  // Peers, upstreams and mirror rules are managed in the Link block above the form (drawers), not as raw lists.
+  link: ['peers', 'upstreams', 'mirrors'],
 };
 
 /** The objects of the config the forms are responsible for; every key of them must be in a group. */

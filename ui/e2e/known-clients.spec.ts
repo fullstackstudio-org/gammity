@@ -4,7 +4,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
 import http from 'node:http';
-import { CONFIG, configInFile, login, reviewAndSave } from './helpers';
+import { join } from 'node:path';
+import { CONFIG, RUN_DIR, configInFile, login, reviewAndSave } from './helpers';
 import { pick } from './pick';
 
 const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
@@ -42,7 +43,7 @@ test('known clients: the settings section checks while typing and saves the list
   // A mistake is named at once, at the list of addresses it is in.
   await addAddress(page, first, '172.30.8');
   await expect(first.getByText('"172.30.8" is not an IP address or network.')).toBeVisible();
-  await page.screenshot({ path: 'e2e/.run/known-clients-invalid.png', fullPage: true });
+  await page.screenshot({ path: join(RUN_DIR, 'known-clients-invalid.png'), fullPage: true });
   await first.getByRole('button', { name: /^Remove entry 1 of Addresses/ }).click();
   await addAddress(page, first, '127.0.0.1');
   await expect(first.getByText(/is not an IP address/)).toHaveCount(0);
@@ -56,7 +57,7 @@ test('known clients: the settings section checks while typing and saves the list
   await second.getByLabel(/^Name/).fill('DVR server');
   await addAddress(page, second, '2001:db8::/48');
   await expect(second.getByText(/already used/)).toHaveCount(0);
-  await page.screenshot({ path: 'e2e/.run/known-clients-settings.png', fullPage: true });
+  await page.screenshot({ path: join(RUN_DIR, 'known-clients-settings.png'), fullPage: true });
 
   await reviewAndSave(page);
   await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
@@ -72,22 +73,30 @@ test('known clients: a user agent list and the Any / All choice that shows with 
   await login(page, 'admin');
   await page.goto('/#/settings/access');
   const known = section(page);
+  // The first test left two clients behind: this one is a third, and goes again at the end.
   await known.getByRole('button', { name: 'Add known client' }).click();
-  const row = known.getByRole('region', { name: 'known client 1' });
+  const row = known.getByRole('region', { name: 'known client 3' });
   await row.getByLabel(/^Name/).fill('Flussonic box');
   const agents = row.getByRole('textbox', { name: /^User agents/ }).first();
   await agents.fill('Flussonic');
   await agents.press('Enter');
   // One list only: nothing to choose between.
-  await expect(row.getByRole('radio', { name: 'All of these' })).toHaveCount(0);
+  const match = row.getByRole('combobox', { name: 'Match', exact: true });
+  await expect(match).toHaveCount(0);
   await addAddress(page, row, '192.0.2.0/24');
-  await expect(row.getByRole('radio', { name: 'All of these' })).toBeVisible();
-  await row.getByRole('radio', { name: 'All of these' }).click();
+  await expect(match).toBeVisible();
+  await match.selectOption({ label: 'All of these' });
   await reviewAndSave(page);
   await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
   await expect
-    .poll(() => configInFile().settings?.known_clients)
-    .toEqual([{ name: 'Flussonic box', match: ['192.0.2.0/24'], user_agents: ['Flussonic'], combine: 'all' }]);
+    .poll(() => configInFile().settings?.known_clients?.[2])
+    .toEqual({ name: 'Flussonic box', match: ['192.0.2.0/24'], user_agents: ['Flussonic'], combine: 'all' });
+
+  // Take it away again: the specs after this one start from the two clients of the first test.
+  await known.getByRole('button', { name: 'Remove known client 3' }).click();
+  await reviewAndSave(page);
+  await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
+  await expect.poll(() => configInFile().settings?.known_clients?.length).toBe(2);
 });
 
 test('known clients: the sessions list names the machine, filters on it and follows a rename', async ({ page }) => {
@@ -113,10 +122,15 @@ test('known clients: the sessions list names the machine, filters on it and foll
     await page.getByRole('button', { name: /^Filters/ }).click();
     await pick(page, page.getByRole('combobox', { name: 'Client' }), 'transcoder80');
     await expect(rows).toHaveCount(1);
+    await expect(chip).toHaveAttribute('aria-pressed', 'true');
     await page.getByRole('combobox', { name: 'Client' }).click();
     await page.getByRole('listbox').getByRole('option', { name: /All clients/ }).click();
+    await expect(chip).toHaveAttribute('aria-pressed', 'false');
 
-    // A chip filters the same way, and a second click lets go.
+    // A chip filters the same way, and a second click lets go. The Filters popover is closed first: it
+    // makes the page a little taller, and closing it under the pointer would move the chip away.
+    await page.getByRole('button', { name: /^Filters/ }).click();
+    await expect(page.getByRole('group', { name: 'Filters' })).toHaveCount(0);
     await chip.click();
     await expect(chip).toHaveAttribute('aria-pressed', 'true');
     await chip.click();
@@ -165,7 +179,7 @@ test('known clients: a name the client claims shows as claimed, below known clie
     await page.goto('/#/sessions');
     const head = page.locator('tr.grp').filter({ hasText: 'transcoder99' });
     await expect(head).toContainText('(claimed)', { timeout: 20_000 });
-    await page.screenshot({ path: 'e2e/.run/known-clients-claimed.png', fullPage: true });
+    await page.screenshot({ path: join(RUN_DIR, 'known-clients-claimed.png'), fullPage: true });
   } finally {
     request.destroy();
   }

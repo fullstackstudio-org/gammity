@@ -33,22 +33,22 @@ test('nodes: state, roles, load per resource, GPUs, clock and config sync, contr
   await expect(warnings).toContainText('n3: refused the newest shared configuration');
 });
 
-test('drain asks first and then drains; undrain is one click; an observer can only look', async ({ page, browser }) => {
+test('maintenance asks first and then starts; ending it is one click; an observer can only look', async ({ page, browser }) => {
   const mock = await mockCluster(page);
   await login(page, 'admin');
   await page.goto('/#/cluster/nodes');
   const row = page.locator('tr[data-node="n2"]');
-  await row.getByRole('button', { name: 'Drain' }).click();
-  await expect(row.getByText('Drain n2?')).toBeVisible();
+  await row.getByRole('button', { name: 'Maintenance', exact: true }).click();
+  await expect(row.getByText('Put n2 in maintenance?')).toBeVisible();
   expect(mock.posts).toHaveLength(0);
   await row.getByRole('button', { name: 'Cancel' }).click();
   expect(mock.posts).toHaveLength(0);
-  await row.getByRole('button', { name: 'Drain' }).click();
+  await row.getByRole('button', { name: 'Maintenance', exact: true }).click();
   await row.locator('[data-confirm-action]').click();
   await expect.poll(() => mock.posts.map((p) => p.path)).toEqual(['/api/v1/cluster/nodes/n2/drain']);
-  // A draining node is offered Undrain.
+  // A node in maintenance is offered End maintenance.
   const draining = page.locator('tr[data-node="n4"]');
-  await draining.getByRole('button', { name: 'Undrain' }).click();
+  await draining.getByRole('button', { name: 'End maintenance' }).click();
   await expect.poll(() => mock.posts.map((p) => p.path)).toEqual(['/api/v1/cluster/nodes/n2/drain', '/api/v1/cluster/nodes/n4/undrain']);
 
   const observer = await browser.newContext();
@@ -57,7 +57,7 @@ test('drain asks first and then drains; undrain is one click; an observer can on
   await login(view, 'observer');
   await view.goto('/#/cluster/nodes');
   await expect(view.locator('tr[data-node="n2"]')).toBeVisible();
-  await expect(view.getByRole('button', { name: /Drain|Undrain/ })).toHaveCount(0);
+  await expect(view.getByRole('button', { name: /Maintenance/ })).toHaveCount(0);
   await observer.close();
 });
 
@@ -160,9 +160,9 @@ test('jobs: pending ones with their reason, a move is previewed before it is mad
   await expect.poll(() => mock.posts.map((p) => p.path)).toEqual(['/api/v1/cluster/jobs/ingest%3Anews/move?preview=1', '/api/v1/cluster/jobs/ingest%3Anews/move']);
   await expect(page.getByRole('list', { name: 'Recent moves' })).toContainText('ingest:news');
 
-  // A drain is previewed as the jobs the node holds.
-  await page.getByRole('table', { name: 'Jobs per node' }).locator('tr[data-node="n2"]').getByRole('button', { name: 'Drain…' }).click();
-  const drain = page.getByRole('region', { name: 'Preview of Drain n2' });
+  // Maintenance is previewed as the jobs the node holds.
+  await page.getByRole('table', { name: 'Jobs per node' }).locator('tr[data-node="n2"]').getByRole('button', { name: 'Maintenance…' }).click();
+  const drain = page.getByRole('region', { name: 'Preview of Maintenance of n2' });
   await expect(drain).toContainText('ingest:sport');
   await expect(drain).toContainText('dvr:news#0');
 });
