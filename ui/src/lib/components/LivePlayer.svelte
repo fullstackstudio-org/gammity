@@ -22,7 +22,19 @@
   import { firstText } from '../epg';
   import { EpgNow, progressOf } from '../epgnow.svelte';
   import { live } from '../live.svelte';
-  import { audioChoices, audioOptions, latencyText, levelText, trackName, withAudio, type PlaySource } from '../liveplayer';
+  import {
+    audioChoices,
+    audioOptions,
+    browserCodecs,
+    latencyText,
+    levelText,
+    startAudio,
+    trackName,
+    videoOnly,
+    withAudio,
+    type CodecSupport,
+    type PlaySource,
+  } from '../liveplayer';
 
   let {
     sources,
@@ -33,6 +45,7 @@
     unavailable,
     blocked,
     compact = false,
+    can = browserCodecs(),
     onphase,
   }: {
     /** The addresses to try, in order; empty: nothing a browser can play (then `unavailable` says why). */
@@ -51,6 +64,8 @@
     blocked?: Snippet;
     /** The small floating version: fewer controls, a shorter menu. */
     compact?: boolean;
+    /** The codecs this browser decodes (tests pass their own). */
+    can?: CodecSupport;
     /** Told whenever the phase changes (the page shows or hides the floating player with it). */
     onphase?: (phase: Phase) => void;
   } = $props();
@@ -73,6 +88,8 @@
   /** Rounds over all addresses before the error shows, and the wait before each next round. */
   const ROUNDS = 3;
   const ROUND_WAIT_MS = 2500;
+  /** How long the player waits for a picture after the sound started before it says there is none. */
+  const PICTURE_WAIT_MS = 5000;
 
   let box = $state<HTMLDivElement>();
   let video = $state<HTMLVideoElement>();
@@ -109,15 +126,29 @@
   let latencyTimer: number | undefined;
   let retryTimer: number | undefined;
   let idleTimer: number | undefined;
+  let pictureTimer: number | undefined;
 
   const choices = $derived(audioChoices(tracks));
-  /** The addresses with the chosen audio track. */
-  const list = $derived(sources.map((x) => ({ ...x, url: withAudio(x.url, tracks, audio) })));
+  /** The audio to start with when the browser cannot decode the first track (another one, or none). */
+  const start = $derived(startAudio(tracks, can));
+  /** The audio track that plays: the viewer's choice, else the start choice (`null`: as the stream sends it). */
+  const pick = $derived(audio ?? start.audio);
+  /** No audio track the browser decodes: the picture plays alone. */
+  const silent = $derived(audio === null ? start.silent : null);
+  const hasVideo = $derived(tracks.some((t) => t.kind === 'video'));
+  /** Names the dashboard in the session list (the server reads the `player` query parameter). */
+  function asDashboard(url: string): string {
+    const u = new URL(url, 'http://placeholder.invalid');
+    u.searchParams.set('player', 'Dashboard player');
+    return url.startsWith('http') ? u.toString() : `${u.pathname}${u.search}`;
+  }
+  /** The addresses with the chosen audio track (or the picture alone when no audio track decodes). */
+  const list = $derived(sources.map((x) => ({ ...x, url: asDashboard(silent ? videoOnly(x.url, tracks) : withAudio(x.url, tracks, pick)) })));
   /** The audio menu: the renditions of the playlist when it has several, else the muxed tracks by selection. */
   const audioMenu = $derived(
     hlsAudio.length > 0
       ? hlsAudio.map((t, i) => ({ key: String(i), label: t.name, on: i === hlsAudioOn }))
-      : audioOptions(tracks).map((c, i) => ({ key: c.id, label: c.label, on: audio ? audio === c.id : i === 0 })),
+      : audioOptions(tracks).map((c, i) => ({ key: c.id, label: c.label, on: pick ? pick === c.id : !silent && i === 0 })),
   );
   /** Subtitles the stream carries that the browser cannot get from this output. */
   const hiddenSubs = $derived(hlsSubs.length === 0 && tracks.some((t) => t.kind === 'subtitle' || t.kind === 'teletext'));
@@ -133,6 +164,7 @@
   function teardown() {
     token++;
     window.clearTimeout(retryTimer);
+    window.clearTimeout(pictureTimer);
     window.clearInterval(latencyTimer);
     hls?.destroy();
     hls = null;
@@ -501,8 +533,25 @@
     bind:muted
     bind:volume
     onplaying={() => {
-      pictured = true;
       phase = 'playing';
+      if (!video || video.videoWidth > 0 || !hasVideo) {
+        pictured = true;
+        return;
+      }
+      // Sound without a picture: a demuxer that drops a video codec it does not know says nothing.
+      // Keep the poster and tell the viewer when no picture follows.
+      const mine = token;
+      window.clearTimeout(pictureTimer);
+      pictureTimer = window.setTimeout(() => {
+        if (mine === token && !pictured) problem = "Sound only: this browser can't show the picture of this stream. Add an H.264 output to watch here.";
+      }, PICTURE_WAIT_MS);
+    }}
+    onresize={() => {
+      if (video && video.videoWidth > 0 && phase === 'playing') {
+        pictured = true;
+        window.clearTimeout(pictureTimer);
+        if (problem?.startsWith('Sound only')) problem = null;
+      }
     }}
     onpause={() => {
       if (phase === 'playing') phase = 'paused';
@@ -541,7 +590,8 @@
     <div class="center"><span class="loading" role="status">Connecting to the stream…</span></div>
   {/if}
 
-  {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+  {#if problem}<p class="problem" role="alert">{problem}</p>
+  {:else if silent && active}<p class="hint" role="status">No sound: this browser can't play {silent}.</p>{/if}
 
   {#if sources.length > 0 && !blocked}
     <div class="bar" role="toolbar" aria-label="Player controls">
@@ -807,6 +857,18 @@
   .big:focus-visible {
     outline: 3px solid #fff;
     outline-offset: 3px;
+  }
+  .hint {
+    position: absolute;
+    left: 14px;
+    bottom: 62px;
+    margin: 0;
+    padding: 6px 12px;
+    border-radius: var(--r-pill);
+    background: rgb(8 12 22 / 0.7);
+    color: var(--video-ink);
+    font-size: var(--t-meta);
+    pointer-events: none;
   }
   .problem {
     position: absolute;
