@@ -30,6 +30,30 @@ function failover(prefix: string): Record<string, string> {
 
 /** Field labels by path (list indexes removed). */
 export const FIELD_LABELS: Record<string, string> = {
+  // Quality monitoring, of a stream and of every stream (the Quality settings screen words the rest in its own sentences).
+  ...Object.fromEntries(
+    ['quality', 'settings.quality'].flatMap((q) => [
+      [`${q}.enabled`, 'Check picture and sound'],
+      [`${q}.video`, 'How the picture is checked'],
+      [`${q}.audio`, 'How the sound is checked'],
+      [`${q}.keyframe_interval_s`, 'Look at the picture every (seconds)'],
+      [`${q}.video_pid`, 'Video PID to check'],
+      [`${q}.audio_pids`, 'Only check these audio PIDs'],
+      [`${q}.audio_languages`, 'Only check audio in these languages'],
+      [`${q}.black`, 'Black picture'],
+      [`${q}.black.threshold`, 'Black level (0 to 1)'],
+      [`${q}.black.min_duration_s`, 'Seconds of black before it is reported'],
+      [`${q}.freeze`, 'Frozen picture'],
+      [`${q}.freeze.min_duration_s`, 'Seconds of a frozen picture before it is reported'],
+      [`${q}.silence`, 'Silence'],
+      [`${q}.silence.threshold_db`, 'Silence level (dB)'],
+      [`${q}.silence.min_duration_s`, 'Seconds of silence before it is reported'],
+      [`${q}.loudness`, 'Loudness'],
+      [`${q}.loudness.target_lufs`, 'Target loudness (LUFS)'],
+      [`${q}.loudness.tolerance_lu`, 'Allowed distance from the target (LU)'],
+      [`${q}.loudness.min_duration_s`, 'Seconds out of range before it is reported'],
+    ]),
+  ),
   // Processing of a stream.
   'processing.set_pnr': 'Program number',
   'processing.set_tsid': 'Transport stream ID',
@@ -72,6 +96,22 @@ export const FIELD_LABELS: Record<string, string> = {
   'dvr.encryption': 'Encrypt over HLS',
   'dvr.allow_clear': 'Serve the clear forms of a protected stream',
   'dvr.sync': 'Take recordings from another server',
+  // Where a stream, a transcoder or a multiplex runs in a cluster (the cluster placement form).
+  ...Object.fromEntries(
+    ['placement', 'transcode.placement', 'transcoders.placement', 'multiplexes.placement'].flatMap((p) => [
+      [`${p}.ingest`, 'Ingest group'],
+      [`${p}.group`, 'Group that runs it'],
+      [`${p}.deliver`, 'Serve to viewers from groups'],
+      [`${p}.dvr`, 'Record on DVR nodes'],
+      [`${p}.dvr.group`, 'Recording group'],
+      [`${p}.dvr.replicas`, 'Number of recordings'],
+      [`${p}.priority`, 'Priority'],
+      [`${p}.bitrate_mbps`, 'Assumed bit rate (Mbit/s)'],
+      [`${p}.cpu`, 'CPU cores to reserve'],
+      [`${p}.adapters`, 'Adapters the node must have'],
+      [`${p}.zone`, 'Zone'],
+    ]),
+  ),
   // The settings every input type shares (the input drawer).
   'inputs.pnr': 'Program number',
   'inputs.priority': 'Priority',

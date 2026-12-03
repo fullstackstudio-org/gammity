@@ -6,10 +6,11 @@
   // processing, transcoding, DVR and outputs have their own tabs.
   import type { Node } from '../../lib/schema';
   import { live } from '../../lib/live.svelte';
-  import { featureOn } from '../../lib/nav';
+  import { clusterPresent, featureOn } from '../../lib/nav';
   import { settingsHref } from '../../lib/router.svelte';
   import { placementOf } from '../../lib/streamedit';
   import { hasValue } from '../../lib/streamkeys';
+  import { audioLanguages, liveAnalyzer } from '../../lib/pidlangs';
   import Autocomplete from '../../lib/form/Autocomplete.svelte';
   import Field from '../../lib/form/Field.svelte';
   import FormSection from '../../lib/form/FormSection.svelte';
@@ -17,8 +18,8 @@
   import EpgSourceDialog from '../../lib/components/EpgSourceDialog.svelte';
   import Modal from '../../lib/components/Modal.svelte';
   import PictureControl from '../../lib/components/PictureControl.svelte';
-  import PlacementForm from '../../lib/components/PlacementForm.svelte';
   import QualityPanel from '../../lib/components/QualityPanel.svelte';
+  import QualitySettings from '../../lib/components/QualitySettings.svelte';
   import SettingsBoundary from './SettingsBoundary.svelte';
   import type { StreamState } from './state.svelte';
 
@@ -82,8 +83,9 @@
     s.draft.epg = on ? (epgSources.length === 1 ? { source: epgSources[0] } : {}) : undefined;
   }
 
-  // ---- cluster ----
-  const clustered = $derived(!!(live.configRaw as { cluster?: unknown } | null)?.cluster);
+  // ---- quality monitoring ----
+  const qualityNodes = $derived<Record<string, Node>>(s.ctx && s.props.quality ? (s.ctx.model.shape(s.props.quality).node.properties ?? {}) : {});
+  const qualityLanguages = $derived(audioLanguages(liveAnalyzer(detail?.inputs)));
 
   // ---- rename the id ----
   let renaming = $state(false);
@@ -128,6 +130,7 @@
             <span class="mono id" title={String(s.draft.id ?? '')}>{s.draft.id}</span>
             {#if s.editable}<button type="button" class="btn small" onclick={startRename}>Rename</button>{/if}
           </div>
+          <p class="help">The address of the stream. Renaming it changes every play URL.</p>
         </div>
         {#if s.props.description}
           <div class="fs-wide" data-setting="description"><Field node={s.props.description} bind:value={s.draft.description} path="description" /></div>
@@ -153,6 +156,7 @@
           <div class="f" data-setting="category">
             <label class="t-label" for="stream-category">Category</label>
             <Autocomplete id="stream-category" label="Category" bind:value={s.draft.category} source={categoryChoices} placeholder="Search or create" disabled={!s.editable} />
+            <p class="help">Groups streams in the stream list and in M3U playlists.</p>
           </div>
           <div class="fs-wide" data-setting="tags"><Field node={s.props.tags} bind:value={s.draft.tags} path="tags" label="Tags" /></div>
         </div>
@@ -256,25 +260,27 @@
       <FormSection title="Quality monitoring" intro="Checks the picture and the sound of this stream (black or frozen picture, silence, loudness) and raises an alert when one fails. Needs ffmpeg.">
         <div class="fs-grid" data-setting="quality">
           {#if detail}<div class="fs-wide"><QualityPanel id={st.id} quality={detail.quality} /></div>{/if}
-          <div class="fs-wide"><Field node={s.props.quality} bind:value={s.draft.quality} path="quality" label="Quality checks" /></div>
+          <div class="fs-wide">
+            <QualitySettings
+              bind:value={s.draft.quality}
+              path="quality"
+              scope="stream"
+              inherited={(live.configRaw as { settings?: { quality?: Record<string, unknown> } } | null)?.settings?.quality}
+              props={qualityNodes}
+              readonly={!s.editable}
+              languageChoices={qualityLanguages}
+            />
+          </div>
         </div>
       </FormSection>
     {/if}
 
-    {#if s.props.placement}
-      <FormSection
-        title="Placement"
-        intro={clustered
-          ? 'Where the cluster runs this stream: the group that ingests it, the groups that serve viewers and, optionally, record it.'
-          : 'Where the stages of this stream run. It only has an effect in a cluster.'}
-      >
+    {#if s.props.placement && !clusterPresent(live.configRaw)}
+      <!-- Without a cluster or link peers there is no Cluster tab, so the placement stays here. -->
+      <FormSection title="Placement" intro="Where the stages of this stream run. It only has an effect in a cluster.">
         <div class="fs-grid" data-setting="placement">
           <div class="fs-wide">
-            {#if clustered}
-              <PlacementForm kind="stream" bind:value={s.draft.placement} disabled={!s.editable} />
-            {:else}
-              <Field node={s.props.placement} bind:value={s.draft.placement} path="placement" />
-            {/if}
+            <Field node={s.props.placement} bind:value={s.draft.placement} path="placement" />
           </div>
         </div>
       </FormSection>
