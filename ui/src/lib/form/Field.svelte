@@ -29,7 +29,7 @@
   import { IdFollower, numberedId, slugId, uniqueId } from '../ids';
   import { followLabel } from '../descramble';
   import { FORM_SECTION } from './section';
-  import { docLinkOf, enumLabel, fieldLabel, helpOf, itemNoun, listWords, placeholderOf, unitOf } from './labels';
+  import { docLinkOf, enumLabel, fieldLabel, helpOf, itemNoun, listWords, placeholderOf, splitHelp, unitOf } from './labels';
 
   let {
     node,
@@ -179,6 +179,22 @@
   $effect.pre(() => {
     if (shape.kind === 'object' && !shape.nullable && (value === undefined || value === null)) value = {};
   });
+
+  /** What sits in the grid, what is a switch and what is a nested group: they never share a row. */
+  const kindOfKey = (key: string) => (body ? ctx.model.shape(body.props[key]) : undefined);
+  const isSwitch = (key: string) => {
+    const k = kindOfKey(key);
+    return k?.kind === 'boolean' && !k.nullable;
+  };
+  const isNested = (key: string) => ['object', 'union', 'array', 'map'].includes(kindOfKey(key)?.kind ?? '');
+  /** An object with its own `enabled` switch among its first fields: that switch comes first and gates the rest. */
+  const gated = $derived(!inline && shape.kind === 'object' && !!body && (flat ? [...body.main, ...body.more] : body.main).includes('enabled') && isSwitch('enabled'));
+  const gateOn = $derived(!gated || (value?.enabled ?? (body ? kindOfKey('enabled')?.node.default : undefined) ?? false) === true);
+
+  /** The help line: its first sentence, the rest behind "More" (a section never shows more than about two lines). */
+  let helpOpen = $state(false);
+  const helpParts = $derived(sectioned && hint ? splitHelp(hint) : { first: hint ?? '', rest: '' });
+  const helpShown = $derived(helpOpen && helpParts.rest ? `${helpParts.first.endsWith('\u2026') ? helpParts.first.slice(0, -1) : helpParts.first} ${helpParts.rest}` : helpParts.first);
 
   const moreOpen = $derived.by(() => {
     if (!body) return false;
@@ -502,7 +518,9 @@
   {#if invalid}
     <p class="err" id="{uid}-m">{messages.join(' ')}</p>
   {:else if hint}
-    <p class="hint" id="{uid}-m">{hint} {@render docMore()}</p>
+    <p class="hint" id="{uid}-m">{helpShown}
+      {#if helpParts.rest}<button type="button" class="hint-more" aria-expanded={helpOpen} onclick={() => (helpOpen = !helpOpen)}>{helpOpen ? 'Less' : 'More'}</button>{/if}
+      {@render docMore()}</p>
   {/if}
 {/snippet}
 
@@ -535,22 +553,60 @@
   {/if}
 {/snippet}
 
-{#snippet fields(wide: boolean)}
-  {#if body}
-    <div class="fgrid" class:inline class:wide>
-      {#each flat ? [...body.main, ...body.more] : body.main as key (key)}
+{#snippet group(ks: string[], wide: boolean)}
+  {@const plainKs = ks.filter((k) => !isSwitch(k) && !isNested(k))}
+  {@const switches = ks.filter((k) => isSwitch(k))}
+  {@const nested = ks.filter((k) => isNested(k))}
+  {#if plainKs.length > 0}
+    <div class="fgrid" class:wide>
+      {#each plainKs as key (key)}
         {@render child(key)}
       {/each}
     </div>
-    {#if body.more.length > 0 && !flat}
-      <details class="more" open={moreOpen}>
-        <summary>More options</summary>
-        <div class="fgrid">
-          {#each body.more as key (key)}
-            {@render child(key)}
-          {/each}
-        </div>
-      </details>
+  {/if}
+  {#if switches.length > 0}
+    <div class="fswitches">
+      {#each switches as key (key)}
+        {@render child(key)}
+      {/each}
+    </div>
+  {/if}
+  {#each nested as key (key)}
+    {@render child(key)}
+  {/each}
+{/snippet}
+
+{#snippet fields(wide: boolean)}
+  {#if body}
+    {#if inline}
+      <div class="fgrid" class:inline class:wide>
+        {#each flat ? [...body.main, ...body.more] : body.main as key (key)}
+          {@render child(key)}
+        {/each}
+      </div>
+      {#if body.more.length > 0 && !flat}
+        <details class="more" open={moreOpen}>
+          <summary>More options</summary>
+          <div class="fgrid">
+            {#each body.more as key (key)}
+              {@render child(key)}
+            {/each}
+          </div>
+        </details>
+      {/if}
+    {:else}
+      <div class="fstack">
+        {#if gated}{@render child('enabled')}{/if}
+        {#if gateOn}
+          {@render group((flat ? [...body.main, ...body.more] : body.main).filter((k) => !gated || k !== 'enabled'), wide)}
+          {#if body.more.length > 0 && !flat}
+            <details class="more" open={moreOpen}>
+              <summary>More options</summary>
+              <div class="fstack">{@render group(body.more, false)}</div>
+            </details>
+          {/if}
+        {/if}
+      </div>
     {/if}
   {/if}
 {/snippet}
@@ -1189,6 +1245,32 @@
     gap: var(--s-4) var(--s-5);
     align-items: start;
   }
+  .fstack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-5);
+    min-width: 0;
+  }
+  /* Switches never share a grid row with another kind of field: they stack in their own block. */
+  .fswitches {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-1);
+    min-width: 0;
+  }
+  .hint-more {
+    border: 0;
+    background: none;
+    padding: 0;
+    margin-left: 2px;
+    font: inherit;
+    font-weight: 500;
+    color: var(--navy);
+    cursor: pointer;
+  }
+  .hint-more:hover {
+    text-decoration: underline;
+  }
   .fgrid.inline {
     display: flex;
     flex-wrap: wrap;
@@ -1646,9 +1728,23 @@
     line-height: 18px;
     max-width: 62ch;
   }
+  /* A group inside a section reads as the heading of a sub-block: a hairline and space above it, heavier than a field label. */
   :global(.fsec) .fset > legend {
     font-size: var(--t-body);
-    font-weight: 500;
+    font-weight: 600;
+    width: 100%;
+    float: left;
+    padding-top: var(--s-5);
+    border-top: 1px solid var(--line);
+    margin-bottom: var(--s-3);
+  }
+  :global(.fsec) .fset > legend + * {
+    clear: both;
+  }
+  :global(.fsec .fstack > .fset:first-child > legend),
+  :global(.fsec) .fset:first-child:last-child > legend {
+    border-top: 0;
+    padding-top: 0;
   }
   /* In a form section every control takes the width of its column, so fields line up. */
   .doclink {

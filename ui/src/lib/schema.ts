@@ -463,6 +463,7 @@ export function labelOf(key: string): string {
     [/_kbps$/, ' (kbit/s)'],
     [/_kb$/, ' (KiB)'],
     [/_ms$/, ' (ms)'],
+    [/_us$/, ' (µs)'],
     [/_mhz$/, ' (MHz)'],
     [/_s$/, ' (s)'],
     [/_db$/, ' (dB)'],

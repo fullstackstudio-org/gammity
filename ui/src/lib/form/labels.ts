@@ -30,10 +30,59 @@ function failover(prefix: string): Record<string, string> {
 
 /** Field labels by path (list indexes removed). */
 export const FIELD_LABELS: Record<string, string> = {
+  // Network tuning (Settings, Network): the plain words for the socket and timing settings.
+  'settings.net': 'Socket offload (Linux)',
+  'settings.net.busy_poll_us': 'Busy polling',
+  'settings.net.txtime': 'Kernel pacing (SO_TXTIME)',
+  'settings.flush_ms': 'Incomplete chunk flush',
+  'settings.udp_flush_ms': 'UDP send interval',
+  'settings.udp_read_ms': 'UDP read interval',
+  'settings.http_flush_ms': 'HTTP-TS send interval',
+  // Plain words for settings that only had their key, title-cased.
+  ...Object.fromEntries(
+    ['auth.play', 'auth.publish'].flatMap((a) => [
+      [`${a}.require`, 'Clients must present'],
+      [`${a}.backend`, 'Also ask this access backend'],
+      [`${a}.allow`, 'Allowed addresses'],
+    ]),
+  ),
+  'cluster.id': 'ID of this node',
+  'cluster.lease_ms': 'Controller lease',
+  'cluster.secret': 'Shared cluster secret',
+  'cluster.transport': 'How nodes pull streams from each other',
+  'cluster.scheduler.rebalance': 'Rebalance jobs',
+  'cluster.standby': 'Hot-standby pair',
+  'cluster.sync': 'Shared configuration',
+  'cluster.tls': 'Mutual TLS',
+  'settings.subtitles.ocr': 'Offer DVB subtitles as text (OCR)',
+  'settings.update.api': 'Let admins start an update',
+  'settings.update.pre': 'Include pre-releases',
+  'settings.transcoding.nice': 'Priority of ffmpeg (nice value)',
+  'settings.dvr.dir': 'Archive directory',
+  'settings.dvr.export_tmp_dir': 'Folder for clip export files',
+  'settings.dvr.flussonic_urls': 'Flussonic-style catch-up URLs',
+  'settings.dvr.io_threads': 'Writer threads',
+  'settings.dvr.max_exports': 'Simultaneous clip exports',
+  'settings.dvr.max_size_gb': 'Size limit for all archives',
+  'settings.dvr.min_free_gb': 'Keep this much disk free',
+  'settings.dvr.on_full': 'When the disk is full',
+  'settings.dvr.sync_mbps': 'Bandwidth cap for mirroring',
+  'settings.media.max_video_mb': 'Largest video accepted',
+  'settings.transcoding.max_processes': 'Most ffmpeg processes at once',
+  'settings.transcoding.max_concurrent_starts': 'Most workers starting at once per GPU',
+  'settings.config_history.keep': 'Versions to keep',
+  'settings.audit': 'Audit log',
+  'settings.threads': 'Worker threads',
+  'settings.geoip': 'Viewer countries',
+  'logging.file': 'Log file',
+  'logging.stdout': 'Write logs to standard output',
+  'rtmp.app': 'Application name',
   // The country of viewers (Settings, Storage & DVR).
   'settings.geoip.enabled': 'Show the country of viewers',
   'settings.geoip.path': 'Database file',
   'settings.geoip.url': 'Download address',
+  // The certificate of a web listener (Settings, Network).
+  'http.listeners.tls': 'HTTPS certificate',
   // The link of this server (Settings, Link & cluster).
   'link.id': 'Link ID',
   'link.advertise': 'Reachable at',
@@ -200,6 +249,7 @@ export const listWords = (path: string) => LIST_WORDS[plainPath(path)];
  * sentence each), by path.
  */
 export const FIELD_HELP: Record<string, string> = {
+  'http.listeners.tls': 'The certificate and key (PEM files) that make this listener serve HTTPS (TLS, formerly SSL). Without them the listener speaks plain HTTP.',
   'link.id': 'Other servers sign their requests to this name; empty uses the host name (in a cluster, the cluster id, the same on every node).',
   'link.advertise': 'Put in every join code you make; empty uses the address of the first link listener on this machine.',
   'link.srt_port': 'Set a port only to keep it fixed, for a firewall rule.',
@@ -234,6 +284,7 @@ export const placeholderOf = (path: string): string | undefined => PLACEHOLDERS[
 export function unitOf(key: string): string | undefined {
   const units: [RegExp, string][] = [
     [/_ms$/, 'ms'],
+    [/_us$/, 'µs'],
     [/_s$/, 's'],
     [/_percent$/, '%'],
     [/_kbps$/, 'kbit/s'],
@@ -241,6 +292,8 @@ export function unitOf(key: string): string | undefined {
     [/_db$/, 'dB'],
     [/_kb$/, 'KiB'],
     [/_gb$/, 'GB'],
+    [/_mbps$/, 'Mbit/s'],
+    [/_mb$/, 'MiB'],
     [/_h$/, 'h'],
   ];
   return units.find(([re]) => re.test(key))?.[1];
@@ -257,4 +310,20 @@ export function helpOf(description: string | undefined): string {
   const cut = para.slice(0, 320);
   const end = cut.lastIndexOf('. ');
   return end > 80 ? cut.slice(0, end + 1) : `${cut.trimEnd()}…`;
+}
+
+/**
+ * A help line cut for a form field: its first sentence (a long one is cut at a word) and the rest,
+ * which sits behind "More" so no field shows more than about two lines.
+ */
+export function splitHelp(help: string): { first: string; rest: string } {
+  const t = help.trim();
+  const m = /^(.+?[.!?])(?:\s+(.+))?$/s.exec(t);
+  const first = m ? m[1] : t;
+  const rest = m ? (m[2] ?? '') : '';
+  if (first.length > 130) {
+    const cut = first.slice(0, 120).replace(/\s+\S*$/, '').replace(/[,:;]$/, '');
+    return { first: `${cut}\u2026`, rest: `${first.slice(cut.length).trim()}${rest ? ' ' + rest : ''}` };
+  }
+  return { first, rest };
 }
