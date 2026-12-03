@@ -169,3 +169,84 @@ export function dataPids(pids: Pick<PidRow, 'pid' | 'kind' | 'label' | 'bitrate_
     .filter((p) => p.kind === 'data' || (p.kind === 'psi' && /^EIT\b/.test(p.label)))
     .map((p) => ({ pid: p.pid, name: p.label, bitrate_bps: p.bitrate_bps }));
 }
+
+// --- The media table of the stream Overview: one row per track, input and output side by side. ---
+
+/** Bibliographic ISO 639-2 codes and a few common ones that Intl may not know, with their names. */
+const LANGUAGES: Record<string, string> = {
+  ger: 'German',
+  fre: 'French',
+  dut: 'Dutch',
+  spa: 'Spanish',
+  ita: 'Italian',
+  por: 'Portuguese',
+  eng: 'English',
+  deu: 'German',
+  fra: 'French',
+  nld: 'Dutch',
+  nor: 'Norwegian',
+  swe: 'Swedish',
+  dan: 'Danish',
+  fin: 'Finnish',
+  pol: 'Polish',
+  tur: 'Turkish',
+  rus: 'Russian',
+  ara: 'Arabic',
+  und: 'Undetermined',
+  qaa: 'Original',
+};
+
+let displayNames: Intl.DisplayNames | null | undefined;
+
+/** `German (deu)` for a known ISO 639-2 code, the bare code for an unknown one. */
+export function languageName(code: string | null | undefined): string {
+  if (!code) return '';
+  const known = LANGUAGES[code.toLowerCase()];
+  if (known) return `${known} (${code})`;
+  try {
+    displayNames ??= new Intl.DisplayNames(['en'], { type: 'language' });
+    const name = displayNames.of(code);
+    if (name && name.toLowerCase() !== code.toLowerCase()) return `${name} (${code})`;
+  } catch {
+    // An unknown or malformed code: show it as it is.
+  }
+  return code;
+}
+
+/** A bit rate as a bare figure in kbit/s (the table header carries the unit): `3,948`. */
+export function kbitFigure(bps: number): string {
+  return Math.round(bps / 1000).toLocaleString('en-GB');
+}
+
+/** The picture format of a video track: `1280×720 · 25p`, `1024×576 · 25i`, `25 fps` when the scan is unknown. */
+function videoFormat(t: MediaTrack): string {
+  const parts: string[] = [];
+  if (t.width && t.height) parts.push(`${t.width}×${t.height}`);
+  if (t.fps) {
+    const scan = t.progressive === true ? 'p' : t.progressive === false ? 'i' : null;
+    parts.push(scan ? `${fpsText(t.fps)}${scan}` : `${fpsText(t.fps)} fps`);
+  }
+  return parts.join(' · ');
+}
+
+/** The format of a track: `1280×720 · 25p` for video, `Stereo · 48 kHz` for audio, empty otherwise. */
+export function formatText(t: MediaTrack): string {
+  if (t.kind === 'video') return videoFormat(t);
+  if (t.kind === 'audio') {
+    const parts: string[] = [];
+    if (t.channels) {
+      const name = channelName(t.channels);
+      parts.push(name.charAt(0).toUpperCase() + name.slice(1));
+    }
+    if (t.sample_rate) parts.push(`${fpsText(t.sample_rate / 1000)} kHz`);
+    return parts.join(' · ');
+  }
+  return '';
+}
+
+/** `Video`, `Audio 1`, `Subtitles`: the kind, numbered only where the kind occurs more than once on its side. */
+export function trackWord(t: MediaTrack, side: MediaTrack[]): string {
+  const same = side.filter((x) => x.kind === t.kind);
+  const word = KIND_WORD[t.kind];
+  return same.length > 1 ? `${word} ${same.indexOf(t) + 1}` : word;
+}

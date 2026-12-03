@@ -355,6 +355,32 @@ a {
 .fs-wide {
   grid-column: 1 / -1;
 }
+/*
+  Drawers and dialogs: put .fs-stack on the container (the Drawer body has it) and every .fs-grid
+  inside is ONE column, one field per row (label, control, help line), at most 640px wide. A pair
+  that belongs together and is short (host + port, width + height) goes in a .fs-pair inside the
+  grid: two equal columns on one row, stacked again on a phone. Full-page screens do not use it.
+*/
+.fs-stack .fs-grid {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 640px;
+  gap: var(--s-5);
+}
+.fs-stack .fs-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s-4);
+  align-items: start;
+}
+/* Field groups nested inside a field (a transcode block, a DRM block) follow the same rule. */
+.fs-stack .fgrid.fgrid {
+  grid-template-columns: minmax(0, 1fr);
+}
+@media (max-width: 560px) {
+  .fs-stack .fs-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 /* A field that says what something is: the label above, the value under it (status grids). */
 .fs-kv {
   display: flex;

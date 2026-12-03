@@ -10,6 +10,10 @@ import {
   firstVideo,
   fpsText,
   kbit,
+  kbitFigure,
+  formatText,
+  languageName,
+  trackWord,
   qualityClass,
   renditionLine,
   scanText,
@@ -118,4 +122,24 @@ test('data PIDs: private data and the EIT, not the other tables', async () => {
     { pid: 18, name: 'EIT', bitrate_bps: 20_000 },
     { pid: 500, name: 'SCTE-35', bitrate_bps: 300 },
   ]);
+});
+
+test('table words: format, language, bit rate figure', () => {
+  assert.equal(formatText(video), '1024×576 · 25i');
+  assert.equal(formatText(track({ id: 'v1', kind: 'video', codec: 'h264', pid: 1, width: 1280, height: 720, fps: 25, progressive: true })), '1280×720 · 25p');
+  assert.equal(formatText(track({ id: 'v1', kind: 'video', codec: 'h264', pid: 1, fps: 29.97 })), '29.97 fps');
+  assert.equal(formatText(audio), 'Stereo · 48 kHz');
+  assert.equal(formatText(sub), '');
+  assert.equal(languageName('deu'), 'German (deu)');
+  assert.equal(languageName('ger'), 'German (ger)');
+  assert.equal(languageName(null), '');
+  assert.equal(kbitFigure(3_948_000), '3,948');
+});
+
+test('a track is numbered within its side only where the kind repeats', () => {
+  const a1 = track({ id: 'a1', kind: 'audio', codec: 'mp2', pid: 1 });
+  const a2 = track({ id: 'a2', kind: 'audio', codec: 'mp2', pid: 2 });
+  assert.equal(trackWord(video, [video, a1, a2]), 'Video');
+  assert.equal(trackWord(a2, [video, a1, a2]), 'Audio 2');
+  assert.equal(trackWord(a1, [a1]), 'Audio');
 });
