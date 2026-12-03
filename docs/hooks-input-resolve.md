@@ -350,7 +350,7 @@ once and with it a new read of the vault.
 
 ## Dashboard and API
 
-In the dashboard an input form of a supported type has *Get the address from* with the hooks of type `input_resolve`
-and a small list for the `params`; the stream detail shows "address from hook" with the state and, on a failure, the
-reason. The same is in the API: the `resolve` object of an input (read and write), the `resolve` status above, and
+In the dashboard an input form of a supported type has *Get the address from a hook*, with *Get the address from*
+(the hooks of type `input_resolve`, made under **Settings, Hooks**) and *Values sent to the hook* for the `params`; on
+the stream's input row the line *Address from hook `<id>`* shows the state and, on a failure, the reason. The same is in the API: the `resolve` object of an input (read and write), the `resolve` status above, and
 `POST /hooks/test`.

@@ -278,7 +278,7 @@ any other source.
 
 `hook` is the id of an `epg_fetch` endpoint in `hooks.endpoints`, `params` are sent to it with every call and `refresh_s`
 (at least 60, default 21600) says how often it is asked. The keys of the other source types are errors on it. A failed call
-keeps the data in use; the source shows the error. `GET /api/v1/epg/sources` shows the source with its hook id. See
+keeps the data in use; the source shows the error. `GET /api/v1/epg/sources` shows the source with its hook id. In the dashboard the source takes *Hook that delivers the guide* and *Values sent to the hook*; the hook itself is made under **Settings, Hooks**. See
 [hooks-epg.md](hooks-epg.md) for the request, the complete JSON reference and examples in PHP and Python.
 
 ## Sources of the gammity link

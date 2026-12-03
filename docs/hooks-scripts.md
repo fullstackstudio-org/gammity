@@ -81,8 +81,10 @@ install -d -m 0755 -o root -g root /etc/gammity/hooks.d
 install -m 0755 -o root -g root hook.py /etc/gammity/hooks.d/hook.py
 ```
 
-With scripts on, endpoints that name a file in the directory can be made in the dashboard: you decided what is in the
-directory, and the API only chooses among it.
+With scripts on, endpoints that name a file in the directory can be made in the dashboard (under **Settings, Hooks**,
+**More options**, *Run a script instead of calling an address*, *Script file*): you decided what is in the directory,
+and the API only chooses among it. The *Local scripts* block on the same page is read-only: it shows whether scripts are
+enabled, the folder and the user, and never switches anything.
 
 ## The contract
 

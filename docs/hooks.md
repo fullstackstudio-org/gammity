@@ -282,7 +282,10 @@ mirrors and headers and the time-to-live, never the address; an EPG test the num
 time span, and the number of programmes skipped with the first reason. A request that cannot run at all is an error
 status (`422 unknown_binding` for a `stream` and `input` that do not exist or are not bound to the hook).
 
-The dashboard shows the same under **Settings, Hooks**.
+The dashboard shows the same under **Settings, Hooks**: the *Hook status* block lists each endpoint with its state, what
+uses it (inputs and EPG sources), its calls and its last problem, and **Save & test** in the footer saves the form and
+calls each hook once. Endpoints are added and edited in the same section; the address and the generated signing secret
+(shown once) are visible, the rest is under **More options**.
 
 ### Metrics
 
