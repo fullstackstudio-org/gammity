@@ -484,6 +484,9 @@ enum TokenCommand {
         /// Most streams the viewer may watch at once.
         #[arg(long)]
         max_streams: Option<u32>,
+        /// Bind the token to one play session: the first client that plays it keeps it.
+        #[arg(long)]
+        bind_session: bool,
         /// Token id for revocation (default: random).
         #[arg(long)]
         jti: Option<String>,
@@ -1059,6 +1062,7 @@ fn main() -> ExitCode {
                 ttl,
                 ip,
                 max_streams,
+                bind_session,
                 jti,
             } => report(cli::token::sign(&cli::token::SignOptions {
                 config,
@@ -1069,6 +1073,7 @@ fn main() -> ExitCode {
                     ttl_s: Some(ttl),
                     ip,
                     max_streams,
+                    bind_session: bind_session.then_some(true),
                     jti,
                 },
             })),

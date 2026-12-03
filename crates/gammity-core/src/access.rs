@@ -36,6 +36,9 @@ pub const REASON_REPLACED: &str = "replaced_by_newer_session";
 /// Close reason when a session would exceed the per-viewer stream limit and the policy
 /// refuses the newest one (`on_limit: "refuse"`).
 pub const REASON_VIEWER_LIMIT: &str = "viewer_limit";
+/// Close reason when a token bound to one session (`bind: "session"`) is presented by another
+/// client than the one it is bound to.
+pub const REASON_TOKEN_BOUND: &str = "token_bound";
 
 /// What happens when a viewer opens more sessions than its limit allows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -81,6 +84,22 @@ pub struct ViewerGrant {
     pub token_fp: String,
     /// The per-viewer limit, when the token or the policy sets one.
     pub limit: Option<ViewerLimit>,
+    /// Set when the token is bound to one session (`bind: "session"`).
+    pub bind: Option<SessionBind>,
+}
+
+/// A token bound to one play session (claim `bind: "session"`).
+///
+/// The first session that presents the token binds it to its client: the client address,
+/// and for HLS and DASH (whose requests are one session per token) also the `User-Agent`.
+/// Until `until`, the token opens sessions only for that client, and only one at a time: a new
+/// session of the same client (a reconnect) replaces the one before it with
+/// [`REASON_REPLACED`]; a session of another client ends with [`REASON_TOKEN_BOUND`] (the
+/// access backend refuses such a request before a session opens when it can).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionBind {
+    /// When the binding is forgotten: the expiry of the token.
+    pub until: std::time::SystemTime,
 }
 
 /// The delivery protocol a client uses.
@@ -801,6 +820,7 @@ mod tests {
         d.grant = Some(ViewerGrant {
             viewer: Some(viewer.to_owned()),
             token_fp: fp.to_owned(),
+            bind: None,
             limit: Some(ViewerLimit {
                 max_streams: max,
                 on_limit,
@@ -862,6 +882,92 @@ mod tests {
         assert!(!sessions.has_token_session(&StreamId::new("s"), &OutputId::new("o"), "t1"));
         drop(other);
         assert!(sessions.inner_viewer_index_is_empty());
+    }
+
+    fn open_from(
+        sessions: &crate::SessionRegistry,
+        protocol: crate::session::SessionProtocol,
+        ip: &str,
+        ua: &str,
+    ) -> crate::SessionGuard {
+        sessions
+            .open(
+                crate::NewSession {
+                    stream: StreamId::new("s"),
+                    output: OutputId::new("o"),
+                    remote: Some(format!("{ip}:4000").parse().unwrap()),
+                    user_agent: Some(ua.to_owned()),
+                    protocol,
+                    peer_info: None,
+                    user: None,
+                    query: Vec::new(),
+                    parent_cancel: tokio_util::sync::CancellationToken::new(),
+                },
+                None,
+            )
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_token_bound_to_a_session_stays_with_its_client() {
+        use crate::session::{SessionProtocol, TokenClient};
+        let sessions = crate::SessionRegistry::new();
+        let mut d = Decision::allow(None);
+        d.grant = Some(ViewerGrant {
+            viewer: None,
+            token_fp: "fp".into(),
+            limit: None,
+            bind: Some(SessionBind {
+                until: std::time::SystemTime::now() + Duration::from_secs(600),
+            }),
+        });
+        let request = AccessRequest::new(
+            StreamId::new("s"),
+            OutputId::new("o"),
+            AccessProtocol::HttpTs,
+        );
+        let from = |ip: &str| {
+            let mut r = request.clone();
+            r.ip = Some(ip.parse().unwrap());
+            TokenClient::of_request(&r)
+        };
+        // Nothing is bound before the first session.
+        assert!(sessions.token_client_allowed("fp", &from("192.0.2.1")));
+        let first = open_from(&sessions, SessionProtocol::HttpTs, "192.0.2.1", "vlc");
+        supervise(sessions.access(), &request, &d, first.session());
+        assert!(!first.session().is_closed());
+        assert!(sessions.token_client_allowed("fp", &from("192.0.2.1")));
+        assert!(!sessions.token_client_allowed("fp", &from("192.0.2.2")));
+        // Another client that gets past the backend (a race) is closed.
+        let other = open_from(&sessions, SessionProtocol::Srt, "192.0.2.2", "x");
+        supervise(sessions.access(), &request, &d, other.session());
+        assert_eq!(other.session().close_reason(), Some(REASON_TOKEN_BOUND));
+        assert_eq!(other.session().end_reason(), REASON_TOKEN_BOUND);
+        assert!(!first.session().is_closed());
+        // The same client again (a reconnect): the new session replaces the old one.
+        let again = open_from(&sessions, SessionProtocol::HttpTs, "192.0.2.1", "vlc");
+        supervise(sessions.access(), &request, &d, again.session());
+        assert_eq!(first.session().close_reason(), Some(REASON_REPLACED));
+        assert!(!again.session().is_closed());
+        // The binding outlives the sessions, until the token expires.
+        drop((first, other, again));
+        assert!(!sessions.token_client_allowed("fp", &from("192.0.2.2")));
+        // HLS and DASH tell clients behind one address apart by their User-Agent.
+        let mut hls = request.clone();
+        hls.protocol = AccessProtocol::Hls;
+        hls.ip = Some("192.0.2.1".parse().unwrap());
+        hls.user_agent = Some("other player".into());
+        assert!(sessions.token_client_allowed("fp", &TokenClient::of_request(&hls)));
+        let mut d2 = d.clone();
+        if let Some(g) = d2.grant.as_mut() {
+            g.token_fp = "fp2".into();
+        }
+        let tv = open_from(&sessions, SessionProtocol::Hls, "192.0.2.9", "tv");
+        supervise(sessions.access(), &hls, &d2, tv.session());
+        hls.ip = Some("192.0.2.9".parse().unwrap());
+        assert!(!sessions.token_client_allowed("fp2", &TokenClient::of_request(&hls)));
+        hls.user_agent = Some("tv".into());
+        assert!(sessions.token_client_allowed("fp2", &TokenClient::of_request(&hls)));
     }
 
     #[tokio::test]

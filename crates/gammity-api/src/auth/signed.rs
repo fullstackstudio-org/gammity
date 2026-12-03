@@ -16,10 +16,10 @@ use std::time::Duration;
 
 use gammity_config::model::{IpRule, OnViewerLimit, SignedAuthBackend, SigningAlg, SigningKey};
 use gammity_core::access::{
-    AccessProtocol, AccessRequest, Decision, DenyKind, NoticeTarget, OnLimit, ViewerGrant,
-    ViewerLimit,
+    AccessProtocol, AccessRequest, Decision, DenyKind, NoticeTarget, OnLimit, SessionBind,
+    ViewerGrant, ViewerLimit,
 };
-use gammity_core::{SessionRegistry, StreamId};
+use gammity_core::{SessionRegistry, StreamId, TokenClient};
 
 use super::backend::percent_decode;
 use super::crypto::random_hex;
@@ -96,6 +96,21 @@ impl SignedBackend {
         if !stream_allowed(claims.streams.as_deref(), r.stream.as_str()) {
             return Decision::forbidden("stream not allowed");
         }
+        let bind = match claims.bind.as_deref() {
+            None => None,
+            Some(viewer_token::BIND_SESSION) => Some(SessionBind {
+                until: std::time::UNIX_EPOCH + Duration::from_secs(claims.exp),
+            }),
+            Some(_) => return Decision::unauthorized("invalid token"),
+        };
+        // A token bound to one session refuses every other client up front (the session
+        // registry decides races when the session opens).
+        if bind.is_some()
+            && !r.recheck
+            && sessions.is_some_and(|s| !s.token_client_allowed(&fp, &TokenClient::of_request(r)))
+        {
+            return Decision::forbidden("token bound to another session");
+        }
         if let Some(bound) = &claims.ip {
             let Ok(rule) = bound.parse::<IpRule>() else {
                 return Decision::unauthorized("invalid token");
@@ -123,6 +138,7 @@ impl SignedBackend {
             viewer: claims.sub.clone(),
             token_fp: fp,
             limit: claims.sub.as_ref().and(limit),
+            bind,
         });
         d
     }
@@ -254,6 +270,10 @@ pub fn sign_for(
         streams: req.streams.clone(),
         ip: req.ip.clone(),
         max_streams: req.max_streams,
+        bind: req
+            .bind_session
+            .unwrap_or(false)
+            .then(|| viewer_token::BIND_SESSION.to_owned()),
         ..Claims::default()
     };
     let token = key.sign(&claims)?;

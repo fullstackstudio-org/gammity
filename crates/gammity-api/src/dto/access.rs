@@ -133,6 +133,10 @@ pub struct SignTokenRequest {
     /// Most streams the viewer may watch at once.
     #[serde(default)]
     pub max_streams: Option<u32>,
+    /// Bind the token to one play session (claim `bind: "session"`): the first session binds
+    /// it to its client and every other client is refused.
+    #[serde(default)]
+    pub bind_session: Option<bool>,
     /// Token id (`jti`) for revocation; default a random one.
     #[serde(default)]
     pub jti: Option<String>,

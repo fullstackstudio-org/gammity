@@ -31,9 +31,7 @@ use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use gammity_config::model::Cidr;
-use gammity_core::access::{
-    AccessProtocol, AccessRequest, NoticeTarget, OnLimit, REASON_REPLACED, supervise,
-};
+use gammity_core::access::{AccessProtocol, AccessRequest, NoticeTarget, OnLimit, supervise};
 use gammity_core::session::sanitize_query;
 use gammity_core::{SessionError, SupervisorView};
 use gammity_output::{ClientRequest, ClientStream, PlayRegistry};
@@ -435,7 +433,6 @@ async fn serve_once(
                 .is_some_and(|l| l.on_limit == OnLimit::Notice && l.notice.is_some())
                 .then(|| NoticeSwitch {
                     requests: client.session().notice_requests(),
-                    view: state.view.clone(),
                     sessions: state.registry.sessions().clone(),
                     splice: SourceSwitch::new(),
                 });
@@ -585,50 +582,20 @@ enum Source {
     /// The client's own session on the stream it asked for.
     Client(ClientStream),
     /// After a switch: a session of the notice stream on the same connection.
-    Notice {
-        queue: tokio::sync::mpsc::Receiver<Bytes>,
-        session: Arc<gammity_core::Session>,
-    },
+    Notice(gammity_output::notice::NoticeTs),
 }
 
 /// What a body needs to switch its connection to a notice stream (`on_limit: "notice"`).
 struct NoticeSwitch {
     requests: tokio::sync::watch::Receiver<Option<NoticeTarget>>,
-    view: SupervisorView,
     sessions: gammity_core::SessionRegistry,
     /// Keeps the connection one continuous stream across the switch.
     splice: SourceSwitch,
 }
 
-/// Queue of the notice feed, in chunks.
-const NOTICE_QUEUE_CHUNKS: usize = 256;
-
-/// The session of a notice feed: counts and closes it like any HTTP-TS session.
-struct NoticeFeed {
-    guard: gammity_core::SessionGuard,
-}
-
-impl gammity_output::http_ts::FeedObserver for NoticeFeed {
-    fn cancel_token(&self) -> &tokio_util::sync::CancellationToken {
-        self.guard.session().cancel_token()
-    }
-
-    fn dropped(&self, n: u64) {
-        self.guard.session().dropped_chunks.add(n);
-    }
-
-    fn lag_event(&self) {
-        self.guard.session().lag_events.inc();
-    }
-
-    fn closed(&self, reason: &'static str) {
-        self.guard.session().close(reason);
-    }
-}
-
 impl ClientBody {
     /// Switches the connection to the notice stream: a session of that stream (the same
-    /// client and viewer, not counted for the limit) takes over, the old session ends with
+    /// client, not counted for the limit) takes over, the old session ends with
     /// `replaced_by_newer_session`. Without the notice stream on air the old session just ends.
     fn switch_to_notice(&mut self, target: &NoticeTarget) {
         let Source::Client(client) = &self.inner else {
@@ -638,80 +605,23 @@ impl ClientBody {
         let Some(n) = self.notice.as_mut() else {
             return;
         };
-        let Some(info) = n.view.publisher(&target.stream) else {
-            tracing::warn!(session = %old.id(), notice = %target.stream, "the notice stream is not on air; ending the session");
-            old.close(REASON_REPLACED);
-            return;
-        };
-        let opened = n.sessions.open(
-            gammity_core::NewSession {
-                stream: target.stream.clone(),
-                output: old.output().clone(),
-                remote: old.remote(),
-                user_agent: old.user_agent().map(str::to_owned),
-                protocol: old.protocol(),
-                peer_info: None,
-                user: old.user().map(str::to_owned),
-                query: old.query().to_vec(),
-                parent_cancel: tokio_util::sync::CancellationToken::new(),
-            },
-            None,
-        );
-        let guard = match opened {
-            Ok(g) => g,
-            Err(_) => {
-                old.close(REASON_REPLACED);
-                return;
-            }
-        };
-        let session = Arc::clone(guard.session());
-        gammity_core::access::enforce_max_duration(&session, target.duration);
-        let queue = gammity_output::http_ts::feed(
-            &info.bus,
-            &info.psi,
-            NOTICE_QUEUE_CHUNKS,
-            None,
-            NoticeFeed { guard },
-        );
-        tracing::info!(
-            session = %old.id(),
-            notice_session = %session.id(),
-            notice = %target.stream,
-            "switched a session over the viewer limit to the notice stream"
-        );
-        n.splice.switch();
-        old.close(REASON_REPLACED);
-        self.inner = Source::Notice { queue, session };
+        if let Some(feed) = gammity_output::notice::switch(&n.sessions, &old, target) {
+            n.splice.switch();
+            self.inner = Source::Notice(feed);
+        }
     }
 
     fn poll_source(&mut self, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
         match &mut self.inner {
             Source::Client(c) => c.poll_next_chunk(cx),
-            Source::Notice { queue, session } => {
-                if session.is_closed() {
-                    return Poll::Ready(None);
-                }
-                queue.poll_recv(cx).map(|b| {
-                    b.inspect(|bytes| {
-                        session.bytes_sent.add(bytes.len() as u64);
-                        session.chunks_sent.inc();
-                    })
-                })
-            }
+            Source::Notice(feed) => feed.poll_chunk(cx),
         }
     }
 
     fn abort_reason(&self) -> Option<String> {
         match &self.inner {
             Source::Client(c) => c.abort_reason().map(str::to_owned),
-            Source::Notice { session, .. } => match session.close_reason() {
-                Some(
-                    gammity_core::session::REASON_STREAM_STOPPED
-                    | gammity_core::session::REASON_CLIENT_CLOSED,
-                )
-                | None => None,
-                Some(other) => Some(other.to_owned()),
-            },
+            Source::Notice(feed) => feed.abort_reason(),
         }
     }
 }

@@ -15,6 +15,7 @@
 //! | `streams` | Stream ids the token opens (`"*"` all, `"sport-*"` a prefix). Absent: all. |
 //! | `ip` | The client address (or network, or range) the token is bound to. |
 //! | `max_streams` | Most streams the viewer may watch at once. |
+//! | `bind` | `"session"`: the token belongs to one play session (see [`BIND_SESSION`]). |
 //!
 //! Other claims (`iat`, `iss`, `aud`, ...) are ignored. Nothing here does I/O or reads the
 //! clock: the caller passes the time.
@@ -62,7 +63,17 @@ pub struct Claims {
     /// Most streams the viewer may watch at the same time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_streams: Option<u32>,
+    /// What the token is bound to besides `ip`: [`BIND_SESSION`] is the only value; a token
+    /// with another value is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind: Option<String>,
 }
+
+/// The `bind` value that binds a token to one play session: the first session that presents
+/// it binds it to its client (address; for HLS and DASH also the `User-Agent`), and the token
+/// is refused for every other client until it expires. See
+/// [`gammity_core::access::SessionBind`].
+pub const BIND_SESSION: &str = "session";
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Header {
