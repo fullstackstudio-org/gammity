@@ -6,6 +6,7 @@ mod auth;
 mod cas;
 mod clients;
 mod cluster;
+mod custom_table;
 mod defaults;
 mod drm;
 mod dvr;
@@ -65,6 +66,13 @@ pub use cluster::{
     MAX_STANDBY_WITNESSES, MAX_TRANSPORT_RULES, MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS,
     MIN_STANDBY_DEAD_AFTER_MS, MuxPlacement, NodeCapacity, RebalanceMode, SchedulerSettings,
     StreamPlacement, TranscoderPlacement, TransportRule, WitnessTarget, ZONE_SELECTOR,
+};
+pub use custom_table::{
+    AitApplicationDef, AitDef, AppNameDef, AppProfileDef, BatDef, CatDef, ContentEntryDef,
+    CustomTable, CustomTableMode, DescriptorDef, EitDef, EitEventDef, ExtendedEventItemDef,
+    GenericLongDef, GenericShortDef, HttpUrlDef, LanguageEntryDef, LcnEntryDef,
+    LocalTimeOffsetRegionDef, NitDef, ParentalRatingDef, PatDef, PatProgram, PmtDef, PmtStreamDef,
+    SdtDef, SdtServiceDef, ServiceListEntryDef, TableDef, TdtDef, TotDef, TransportStreamDef,
 };
 pub use drm::{
     ClearKeyLicence, CpixDrmProvider, CpixPreset, DrmConfig, DrmProvider, DrmScheme, DrmSystem,

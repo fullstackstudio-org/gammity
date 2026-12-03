@@ -18,6 +18,7 @@ mod finish;
 mod ids;
 pub mod merge;
 mod report;
+pub mod tsduck;
 mod value;
 
 use std::{fmt, str::FromStr};

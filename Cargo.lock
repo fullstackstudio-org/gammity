@@ -1057,6 +1057,7 @@ name = "gammity-config"
 version = "0.7.0"
 dependencies = [
  "arc-swap",
+ "gammity-ts",
  "jiff",
  "notify",
  "proptest",
@@ -1183,6 +1184,7 @@ name = "gammity-import"
 version = "0.7.0"
 dependencies = [
  "gammity-config",
+ "quick-xml",
  "schemars",
  "serde",
  "serde_json",

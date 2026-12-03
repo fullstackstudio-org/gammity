@@ -273,6 +273,45 @@
         }
       ]
     },
+    "AitApplicationDef": {
+      "additionalProperties": false,
+      "description": "One application of the AIT.",
+      "properties": {
+        "application_control_code": {
+          "description": "`application_control_code`: 1 autostart, 2 present, 3 destroy, 4 kill, ...",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "application_id": {
+          "description": "`application_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "descriptors": {
+          "description": "Application descriptors.",
+          "items": {
+            "$ref": "#/$defs/DescriptorDef"
+          },
+          "type": "array"
+        },
+        "organization_id": {
+          "description": "`organisation_id`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "organization_id",
+        "application_id",
+        "application_control_code"
+      ],
+      "type": "object"
+    },
     "AllKeyword": {
       "description": "The keyword `all`, used where either a list or everything can be given.",
       "oneOf": [
@@ -324,6 +363,47 @@
         "name",
         "token_hash",
         "role"
+      ],
+      "type": "object"
+    },
+    "AppNameDef": {
+      "additionalProperties": false,
+      "description": "One name of an application name descriptor.",
+      "properties": {
+        "application_name": {
+          "description": "`application_name`.",
+          "type": "string"
+        },
+        "language_code": {
+          "description": "`ISO_639_language_code`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "language_code",
+        "application_name"
+      ],
+      "type": "object"
+    },
+    "AppProfileDef": {
+      "additionalProperties": false,
+      "description": "One profile of an application descriptor.",
+      "properties": {
+        "application_profile": {
+          "description": "`application_profile`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "description": "The version as major, minor and micro number, for example `1.1.1`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "application_profile",
+        "version"
       ],
       "type": "object"
     },
@@ -2057,6 +2137,38 @@
         }
       ]
     },
+    "ContentEntryDef": {
+      "additionalProperties": false,
+      "description": "One entry of a content descriptor.",
+      "properties": {
+        "content_nibble_level_1": {
+          "description": "`content_nibble_level_1`.",
+          "format": "uint8",
+          "maximum": 15,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "content_nibble_level_2": {
+          "description": "`content_nibble_level_2`.",
+          "format": "uint8",
+          "maximum": 15,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "user_byte": {
+          "description": "`user_byte`.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "content_nibble_level_1",
+        "content_nibble_level_2"
+      ],
+      "type": "object"
+    },
     "CopyMarker": {
       "description": "The marker value `\"copy\"`.",
       "oneOf": [
@@ -2123,6 +2235,88 @@
         "height"
       ],
       "type": "object"
+    },
+    "CustomTable": {
+      "additionalProperties": false,
+      "description": "One custom table. Give exactly one of `table`, `hex` or `base64`.",
+      "properties": {
+        "base64": {
+          "description": "The table as complete binary sections in base64, one string per section. The CRC is\nrecomputed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "description": "Off: the table is kept in the config but not sent.",
+          "type": "boolean"
+        },
+        "hex": {
+          "description": "The table as complete binary sections in hexadecimal, one string per section. Spaces\nare ignored; the CRC is recomputed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "interval_ms": {
+          "description": "How often the table is repeated, in milliseconds (25..60000). Empty: the usual\ninterval of the table type (PAT and PMT 100, SDT actual 500, TDT and TOT 5000, EIT\nschedule 10000, the rest 2000).",
+          "format": "uint32",
+          "maximum": 60000,
+          "minimum": 25,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/CustomTableMode",
+          "description": "`add` sends the table next to the generated ones; `replace` sends it instead of the\ngenerated table with the same `table_id` (and extension for PMT and EIT)."
+        },
+        "name": {
+          "description": "A name for the dashboard and the logs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pid": {
+          "description": "The PID the table is sent on (0..8190). Empty: the standard PID of the table type\n(PAT 0, CAT 1, NIT 16, SDT and BAT 17, EIT 18, TDT and TOT 20). Required for PMT, AIT,\ngeneric and binary tables.",
+          "format": "uint16",
+          "maximum": 8190,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "table": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TableDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The table as JSON, field by field."
+        }
+      },
+      "type": "object"
+    },
+    "CustomTableMode": {
+      "description": "Whether a custom table is sent next to the generated tables or instead of one.",
+      "oneOf": [
+        {
+          "const": "add",
+          "description": "Send the table next to the generated tables. A table with the same `table_id` and\nextension as a generated one is refused: say `replace` to send yours instead.",
+          "type": "string"
+        },
+        {
+          "const": "replace",
+          "description": "Send this table instead of the generated table with the same `table_id` (and the same\nextension for PMT and EIT).",
+          "type": "string"
+        }
+      ]
     },
     "DashAdMarkers": {
       "description": "How a DASH output carries SCTE-35 ad cues.",
@@ -2602,6 +2796,845 @@
           },
           "required": [
             "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DescriptorDef": {
+      "description": "A descriptor, by type. `generic` takes any descriptor as its tag and payload.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Any descriptor: `descriptor_tag` and its payload in hexadecimal.",
+          "properties": {
+            "data": {
+              "default": "",
+              "description": "The payload (after `descriptor_length`) in hexadecimal.",
+              "type": "string"
+            },
+            "tag": {
+              "description": "`descriptor_tag`.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "generic",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tag"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Registration descriptor (0x05).",
+          "properties": {
+            "additional_identification_info": {
+              "description": "`additional_identification_info` in hexadecimal.",
+              "type": "string"
+            },
+            "format_identifier": {
+              "description": "`format_identifier`, for example 0x48455643 (`HEVC`).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "registration",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "format_identifier"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "CA descriptor (0x09).",
+          "properties": {
+            "ca_pid": {
+              "description": "`CA_PID`.",
+              "format": "uint16",
+              "maximum": 8191,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ca_system_id": {
+              "description": "`CA_system_ID`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "private_data": {
+              "description": "`private_data_byte`s in hexadecimal.",
+              "type": "string"
+            },
+            "type": {
+              "const": "ca",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "ca_system_id",
+            "ca_pid"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "ISO 639 language descriptor (0x0A).",
+          "properties": {
+            "languages": {
+              "description": "The languages.",
+              "items": {
+                "$ref": "#/$defs/LanguageEntryDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "iso_639_language",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "languages"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Network name descriptor (0x40).",
+          "properties": {
+            "network_name": {
+              "description": "The name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "network_name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "network_name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Service list descriptor (0x41).",
+          "properties": {
+            "services": {
+              "description": "The services.",
+              "items": {
+                "$ref": "#/$defs/ServiceListEntryDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "service_list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "services"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Satellite delivery system descriptor (0x43). Codes as in EN 300 468.",
+          "properties": {
+            "east": {
+              "description": "`west_east_flag`: true for east.",
+              "type": "boolean"
+            },
+            "fec_inner": {
+              "description": "`FEC_inner`: 1 = 1/2, 2 = 2/3, 3 = 3/4, 4 = 5/6, 5 = 7/8, 6 = 8/9, 7 = 3/5,\n8 = 4/5, 9 = 9/10, 15 none.",
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "frequency": {
+              "description": "`frequency` in Hz (sent in 10 kHz steps).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "modulation_system": {
+              "description": "`modulation_system`: 0 DVB-S, 1 DVB-S2.",
+              "format": "uint8",
+              "maximum": 1,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "modulation_type": {
+              "description": "`modulation_type`: 0 auto, 1 QPSK, 2 8PSK, 3 16-QAM.",
+              "format": "uint8",
+              "maximum": 3,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "orbital_position": {
+              "description": "`orbital_position` in degrees, for example `19.2`.",
+              "type": "string"
+            },
+            "polarization": {
+              "description": "`polarization`: 0 horizontal, 1 vertical, 2 left, 3 right.",
+              "format": "uint8",
+              "maximum": 3,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "roll_off": {
+              "description": "`roll_off`: 0 = 0.35, 1 = 0.25, 2 = 0.20 (DVB-S2 only).",
+              "format": "uint8",
+              "maximum": 3,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "symbol_rate": {
+              "description": "`symbol_rate` in symbols per second (sent in 100 symbol/s steps).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "satellite_delivery_system",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "frequency",
+            "orbital_position",
+            "east",
+            "polarization",
+            "modulation_type",
+            "symbol_rate",
+            "fec_inner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Cable delivery system descriptor (0x44). Codes as in EN 300 468.",
+          "properties": {
+            "fec_inner": {
+              "description": "`FEC_inner` (see the satellite descriptor).",
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "fec_outer": {
+              "description": "`FEC_outer`: 0 undefined, 1 none, 2 RS(204/188).",
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "frequency": {
+              "description": "`frequency` in Hz (sent in 100 Hz steps).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "modulation": {
+              "description": "`modulation`: 1 16-QAM, 2 32-QAM, 3 64-QAM, 4 128-QAM, 5 256-QAM.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "symbol_rate": {
+              "description": "`symbol_rate` in symbols per second (sent in 100 symbol/s steps).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "cable_delivery_system",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "frequency",
+            "modulation",
+            "symbol_rate"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Bouquet name descriptor (0x47).",
+          "properties": {
+            "bouquet_name": {
+              "description": "The name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "bouquet_name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "bouquet_name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Service descriptor (0x48).",
+          "properties": {
+            "service_name": {
+              "default": "",
+              "description": "`service_name`.",
+              "type": "string"
+            },
+            "service_provider_name": {
+              "default": "",
+              "description": "`service_provider_name`.",
+              "type": "string"
+            },
+            "service_type": {
+              "description": "`service_type`: 1 TV, 2 radio, 25 HD TV, ...",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "service",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "service_type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Short event descriptor (0x4D).",
+          "properties": {
+            "event_name": {
+              "default": "",
+              "description": "`event_name`.",
+              "type": "string"
+            },
+            "language_code": {
+              "description": "`ISO_639_language_code`.",
+              "type": "string"
+            },
+            "text": {
+              "default": "",
+              "description": "`text`.",
+              "type": "string"
+            },
+            "type": {
+              "const": "short_event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "language_code"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Extended event descriptor (0x4E).",
+          "properties": {
+            "descriptor_number": {
+              "description": "`descriptor_number` (0..15).",
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "items": {
+              "description": "The items.",
+              "items": {
+                "$ref": "#/$defs/ExtendedEventItemDef"
+              },
+              "type": "array"
+            },
+            "language_code": {
+              "description": "`ISO_639_language_code`.",
+              "type": "string"
+            },
+            "last_descriptor_number": {
+              "description": "`last_descriptor_number` (0..15).",
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "text": {
+              "default": "",
+              "description": "`text`.",
+              "type": "string"
+            },
+            "type": {
+              "const": "extended_event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "language_code"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Stream identifier descriptor (0x52).",
+          "properties": {
+            "component_tag": {
+              "description": "`component_tag`.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "stream_identifier",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "component_tag"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Content descriptor (0x54).",
+          "properties": {
+            "contents": {
+              "description": "The genres.",
+              "items": {
+                "$ref": "#/$defs/ContentEntryDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "content",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "contents"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Parental rating descriptor (0x55).",
+          "properties": {
+            "countries": {
+              "description": "The countries.",
+              "items": {
+                "$ref": "#/$defs/ParentalRatingDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "parental_rating",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "countries"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Component descriptor (0x50).",
+          "properties": {
+            "component_tag": {
+              "description": "`component_tag`.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "component_type": {
+              "description": "`component_type`.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "language_code": {
+              "description": "`ISO_639_language_code`.",
+              "type": "string"
+            },
+            "stream_content": {
+              "description": "`stream_content` (0..15).",
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "stream_content_ext": {
+              "default": 15,
+              "description": "`stream_content_ext` (0..15). Default: 15.",
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "text": {
+              "description": "`text`.",
+              "type": "string"
+            },
+            "type": {
+              "const": "component",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "stream_content",
+            "component_type",
+            "language_code"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Local time offset descriptor (0x58).",
+          "properties": {
+            "regions": {
+              "description": "The regions.",
+              "items": {
+                "$ref": "#/$defs/LocalTimeOffsetRegionDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "local_time_offset",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "regions"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Terrestrial delivery system descriptor (0x5A). Codes as in EN 300 468.",
+          "properties": {
+            "bandwidth": {
+              "description": "`bandwidth`: 0 = 8 MHz, 1 = 7 MHz, 2 = 6 MHz, 3 = 5 MHz.",
+              "format": "uint8",
+              "maximum": 7,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "centre_frequency": {
+              "description": "`centre_frequency` in Hz (sent in 10 Hz steps).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "code_rate_hp_stream": {
+              "description": "`code_rate-HP_stream`: 0 = 1/2, 1 = 2/3, 2 = 3/4, 3 = 5/6, 4 = 7/8.",
+              "format": "uint8",
+              "maximum": 7,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "code_rate_lp_stream": {
+              "description": "`code_rate-LP_stream`.",
+              "format": "uint8",
+              "maximum": 7,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "constellation": {
+              "description": "`constellation`: 0 QPSK, 1 16-QAM, 2 64-QAM.",
+              "format": "uint8",
+              "maximum": 3,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "guard_interval": {
+              "description": "`guard_interval`: 0 = 1/32, 1 = 1/16, 2 = 1/8, 3 = 1/4.",
+              "format": "uint8",
+              "maximum": 3,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "hierarchy_information": {
+              "description": "`hierarchy_information` (0..7).",
+              "format": "uint8",
+              "maximum": 7,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "mpe_fec_indicator": {
+              "description": "`MPE-FEC_indicator`: true when MPE-FEC is not used.",
+              "type": "boolean"
+            },
+            "other_frequency_flag": {
+              "description": "`other_frequency_flag`.",
+              "type": "boolean"
+            },
+            "priority": {
+              "description": "`priority`: true for HP.",
+              "type": "boolean"
+            },
+            "time_slicing_indicator": {
+              "description": "`Time_Slicing_indicator`: true when time slicing is not used.",
+              "type": "boolean"
+            },
+            "transmission_mode": {
+              "description": "`transmission_mode`: 0 = 2k, 1 = 8k, 2 = 4k.",
+              "format": "uint8",
+              "maximum": 3,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "terrestrial_delivery_system",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "centre_frequency",
+            "constellation",
+            "code_rate_hp_stream",
+            "guard_interval",
+            "transmission_mode"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Private data specifier descriptor (0x5F).",
+          "properties": {
+            "private_data_specifier": {
+              "description": "`private_data_specifier`, for example 0x28 (EACEM) or 0x29 (NorDig).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "private_data_specifier",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "private_data_specifier"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Data broadcast id descriptor (0x66).",
+          "properties": {
+            "data_broadcast_id": {
+              "description": "`data_broadcast_id`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "selector_bytes": {
+              "description": "`id_selector_byte`s in hexadecimal.",
+              "type": "string"
+            },
+            "type": {
+              "const": "data_broadcast_id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "data_broadcast_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Logical channel number descriptor (0x83, EACEM; send a `private_data_specifier` of\n0x28 before it).",
+          "properties": {
+            "services": {
+              "description": "The services.",
+              "items": {
+                "$ref": "#/$defs/LcnEntryDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "logical_channel_number",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "services"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Application descriptor (AIT, 0x00).",
+          "properties": {
+            "application_priority": {
+              "description": "`application_priority`.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "profiles": {
+              "description": "The profiles.",
+              "items": {
+                "$ref": "#/$defs/AppProfileDef"
+              },
+              "type": "array"
+            },
+            "service_bound": {
+              "description": "`service_bound_flag`.",
+              "type": "boolean"
+            },
+            "transport_protocol_labels": {
+              "description": "`transport_protocol_label`s.",
+              "items": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "application",
+              "type": "string"
+            },
+            "visibility": {
+              "description": "`visibility` (0..3).",
+              "format": "uint8",
+              "maximum": 3,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "profiles",
+            "visibility"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Application name descriptor (AIT, 0x01).",
+          "properties": {
+            "names": {
+              "description": "The names.",
+              "items": {
+                "$ref": "#/$defs/AppNameDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "application_name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "names"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Transport protocol descriptor (AIT, 0x02). With `protocol_id` 3 (HTTP) give `urls`;\nany other protocol takes its `selector_bytes` in hexadecimal.",
+          "properties": {
+            "protocol_id": {
+              "description": "`protocol_id`: 1 object carousel, 3 HTTP.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "selector_bytes": {
+              "description": "`selector_byte`s in hexadecimal (other protocols).",
+              "type": "string"
+            },
+            "transport_protocol_label": {
+              "description": "`transport_protocol_label`.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "transport_protocol",
+              "type": "string"
+            },
+            "urls": {
+              "description": "HTTP URLs (`protocol_id` 3).",
+              "items": {
+                "$ref": "#/$defs/HttpUrlDef"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "protocol_id",
+            "transport_protocol_label"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Simple application location descriptor (AIT, 0x15).",
+          "properties": {
+            "initial_path": {
+              "description": "`initial_path_bytes`.",
+              "type": "string"
+            },
+            "type": {
+              "const": "simple_application_location",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "initial_path"
           ],
           "type": "object"
         }
@@ -3229,6 +4262,51 @@
         "host",
         "port",
         "channel_id"
+      ],
+      "type": "object"
+    },
+    "EitEventDef": {
+      "additionalProperties": false,
+      "description": "One event of the EIT.",
+      "properties": {
+        "descriptors": {
+          "description": "Event descriptors.",
+          "items": {
+            "$ref": "#/$defs/DescriptorDef"
+          },
+          "type": "array"
+        },
+        "duration": {
+          "description": "`duration`, `hh:mm:ss`.",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "`event_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "free_ca_mode": {
+          "description": "`free_CA_mode`.",
+          "type": "boolean"
+        },
+        "running_status": {
+          "description": "`running_status` (0..7, see the SDT).",
+          "format": "uint8",
+          "maximum": 7,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start_time": {
+          "description": "`start_time` in UTC, `YYYY-MM-DD hh:mm:ss`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "start_time",
+        "duration"
       ],
       "type": "object"
     },
@@ -4320,6 +5398,25 @@
         }
       ]
     },
+    "ExtendedEventItemDef": {
+      "additionalProperties": false,
+      "description": "`item` of an extended event descriptor.",
+      "properties": {
+        "description": {
+          "description": "`item_description`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "`item`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "description",
+        "name"
+      ],
+      "type": "object"
+    },
     "FailOn": {
       "description": "A condition that makes an input count as failed.",
       "oneOf": [
@@ -5334,6 +6431,27 @@
       },
       "required": [
         "url"
+      ],
+      "type": "object"
+    },
+    "HttpUrlDef": {
+      "additionalProperties": false,
+      "description": "One URL of an HTTP transport protocol descriptor.",
+      "properties": {
+        "base": {
+          "description": "`URL_base`.",
+          "type": "string"
+        },
+        "extensions": {
+          "description": "`URL_extension`s.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "base"
       ],
       "type": "object"
     },
@@ -7016,6 +8134,27 @@
       ],
       "type": "object"
     },
+    "LanguageEntryDef": {
+      "additionalProperties": false,
+      "description": "`language` entry of an ISO 639 language descriptor.",
+      "properties": {
+        "audio_type": {
+          "description": "`audio_type`.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "code": {
+          "description": "`ISO_639_language_code`, three letters.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "type": "object"
+    },
     "Languages": {
       "additionalProperties": false,
       "description": "Which languages to keep, most preferred first.",
@@ -7035,6 +8174,36 @@
           "type": "array"
         }
       },
+      "type": "object"
+    },
+    "LcnEntryDef": {
+      "additionalProperties": false,
+      "description": "One service of a logical channel number descriptor.",
+      "properties": {
+        "logical_channel_number": {
+          "description": "`logical_channel_number` (0..1023).",
+          "format": "uint16",
+          "maximum": 1023,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "service_id": {
+          "description": "`service_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "visible_service": {
+          "default": true,
+          "description": "`visible_service_flag`. Default: true.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "service_id",
+        "logical_channel_number"
+      ],
       "type": "object"
     },
     "LcnMode": {
@@ -7745,6 +8914,48 @@
         }
       ]
     },
+    "LocalTimeOffsetRegionDef": {
+      "additionalProperties": false,
+      "description": "One region of a local time offset descriptor.",
+      "properties": {
+        "country_code": {
+          "description": "`country_code`, three letters.",
+          "type": "string"
+        },
+        "country_region_id": {
+          "description": "`country_region_id` (0..63).",
+          "format": "uint8",
+          "maximum": 63,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "local_time_offset": {
+          "description": "`local_time_offset` in minutes, signed (east of UTC is positive).",
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768,
+          "type": "integer"
+        },
+        "next_time_offset": {
+          "description": "`next_time_offset` in minutes, signed.",
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768,
+          "type": "integer"
+        },
+        "time_of_change": {
+          "description": "`time_of_change` in UTC, `YYYY-MM-DD hh:mm:ss`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "country_code",
+        "local_time_offset",
+        "time_of_change",
+        "next_time_offset"
+      ],
+      "type": "object"
+    },
     "LogFile": {
       "additionalProperties": false,
       "description": "A rotating log file.",
@@ -8183,6 +9394,13 @@
             }
           ],
           "description": "In a cluster: the node that runs the multiplex (`nodes` with exactly one node id; on\nevery other node it is kept but not started). It is not a job of the scheduler and its\noutputs are not fenced: one node can never be a second sender. It does not move when\nthat node fails (use `placement` for that). Exclusive with `placement`."
+        },
+        "custom_tables": {
+          "description": "Your own tables, sent next to the generated ones or instead of one (expert). Each\nis given as JSON, as hexadecimal or as base64 sections; gammity computes the CRC and\nmoves the version on when the content changes.",
+          "items": {
+            "$ref": "#/$defs/CustomTable"
+          },
+          "type": "array"
         },
         "delay_ms": {
           "default": 250,
@@ -10440,6 +11658,28 @@
         }
       ]
     },
+    "ParentalRatingDef": {
+      "additionalProperties": false,
+      "description": "One country of a parental rating descriptor.",
+      "properties": {
+        "country_code": {
+          "description": "`country_code`, three letters.",
+          "type": "string"
+        },
+        "rating": {
+          "description": "`rating` (minimum age minus 3 for 0x01..0x0F).",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "country_code",
+        "rating"
+      ],
+      "type": "object"
+    },
     "PassDrop": {
       "description": "Pass or drop a table.",
       "oneOf": [
@@ -10469,6 +11709,31 @@
           "type": "string"
         }
       ]
+    },
+    "PatProgram": {
+      "additionalProperties": false,
+      "description": "One program of the PAT.",
+      "properties": {
+        "program_map_pid": {
+          "description": "`program_map_PID`.",
+          "format": "uint16",
+          "maximum": 8191,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "program_number": {
+          "description": "`program_number` (service id); 0 is the network PID entry, use `network_pid` for it.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "program_number",
+        "program_map_pid"
+      ],
+      "type": "object"
     },
     "PidFilterMode": {
       "description": "How hardware PID filters are used.",
@@ -10714,6 +11979,38 @@
           "type": "string"
         }
       ]
+    },
+    "PmtStreamDef": {
+      "additionalProperties": false,
+      "description": "One elementary stream of the PMT.",
+      "properties": {
+        "descriptors": {
+          "description": "ES info descriptors.",
+          "items": {
+            "$ref": "#/$defs/DescriptorDef"
+          },
+          "type": "array"
+        },
+        "elementary_pid": {
+          "description": "`elementary_PID`.",
+          "format": "uint16",
+          "maximum": 8191,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stream_type": {
+          "description": "`stream_type`.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "stream_type",
+        "elementary_pid"
+      ],
+      "type": "object"
     },
     "Polarization": {
       "description": "Polarization of a satellite signal.",
@@ -10985,6 +12282,13 @@
           "$ref": "#/$defs/PassDrop",
           "default": "drop",
           "description": "Pass the conditional access table (CAT) of the input on, or remove it. Default: removed."
+        },
+        "custom_tables": {
+          "description": "Your own tables, sent next to the generated ones or instead of one (expert). Each\nis given as JSON, as hexadecimal or as base64 sections; gammity computes the CRC and\nmoves the version on when the content changes. Needs `mode: \"regenerate\"`.",
+          "items": {
+            "$ref": "#/$defs/CustomTable"
+          },
+          "type": "array"
         },
         "eit": {
           "anyOf": [
@@ -11956,6 +13260,49 @@
       },
       "type": "object"
     },
+    "SdtServiceDef": {
+      "additionalProperties": false,
+      "description": "One service of the SDT.",
+      "properties": {
+        "descriptors": {
+          "description": "Service descriptors.",
+          "items": {
+            "$ref": "#/$defs/DescriptorDef"
+          },
+          "type": "array"
+        },
+        "eit_present_following": {
+          "description": "`EIT_present_following_flag`.",
+          "type": "boolean"
+        },
+        "eit_schedule": {
+          "description": "`EIT_schedule_flag`.",
+          "type": "boolean"
+        },
+        "free_ca_mode": {
+          "description": "`free_CA_mode`: the service is scrambled.",
+          "type": "boolean"
+        },
+        "running_status": {
+          "description": "`running_status`: 0 undefined, 1 not running, 2 starts in a few seconds, 3 pausing,\n4 running, 5 off-air.",
+          "format": "uint8",
+          "maximum": 7,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "service_id": {
+          "description": "`service_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "service_id"
+      ],
+      "type": "object"
+    },
     "Secret": {
       "description": "A secret value. Either a literal or a reference `${env:NAME}` to an environment variable that is resolved when the value is used.",
       "type": "string"
@@ -12024,6 +13371,31 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "ServiceListEntryDef": {
+      "additionalProperties": false,
+      "description": "`service` entry of a service list descriptor.",
+      "properties": {
+        "service_id": {
+          "description": "`service_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "service_type": {
+          "description": "`service_type`.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "service_id",
+        "service_type"
+      ],
       "type": "object"
     },
     "SessionStats": {
@@ -13890,6 +15262,465 @@
       ],
       "type": "object"
     },
+    "TableDef": {
+      "description": "A table, by type. Field names follow the table syntax.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Program association table (table_id 0x00).",
+          "properties": {
+            "network_pid": {
+              "description": "`network_PID` (program 0). Empty: no NIT entry.",
+              "format": "uint16",
+              "maximum": 8191,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "programs": {
+              "description": "The programs.",
+              "items": {
+                "$ref": "#/$defs/PatProgram"
+              },
+              "type": "array"
+            },
+            "transport_stream_id": {
+              "description": "`transport_stream_id`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "pat",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "transport_stream_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Program map table (table_id 0x02).",
+          "properties": {
+            "descriptors": {
+              "description": "Program info descriptors.",
+              "items": {
+                "$ref": "#/$defs/DescriptorDef"
+              },
+              "type": "array"
+            },
+            "pcr_pid": {
+              "default": 8191,
+              "description": "`PCR_PID`. Default: 0x1FFF (no PCR).",
+              "format": "uint16",
+              "maximum": 8191,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "program_number": {
+              "description": "`program_number`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "streams": {
+              "description": "The elementary streams.",
+              "items": {
+                "$ref": "#/$defs/PmtStreamDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "pmt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "program_number"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Conditional access table (table_id 0x01).",
+          "properties": {
+            "descriptors": {
+              "description": "The descriptors (usually CA descriptors with the EMM PIDs).",
+              "items": {
+                "$ref": "#/$defs/DescriptorDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "cat",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Network information table (table_id 0x40 actual, 0x41 other).",
+          "properties": {
+            "actual": {
+              "description": "NIT actual (0x40) or other (0x41). Default: actual.",
+              "type": "boolean"
+            },
+            "descriptors": {
+              "description": "Network descriptors.",
+              "items": {
+                "$ref": "#/$defs/DescriptorDef"
+              },
+              "type": "array"
+            },
+            "network_id": {
+              "description": "`network_id`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "transport_streams": {
+              "description": "The transport streams.",
+              "items": {
+                "$ref": "#/$defs/TransportStreamDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "nit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "network_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Bouquet association table (table_id 0x4A).",
+          "properties": {
+            "bouquet_id": {
+              "description": "`bouquet_id`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "descriptors": {
+              "description": "Bouquet descriptors.",
+              "items": {
+                "$ref": "#/$defs/DescriptorDef"
+              },
+              "type": "array"
+            },
+            "transport_streams": {
+              "description": "The transport streams.",
+              "items": {
+                "$ref": "#/$defs/TransportStreamDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "bat",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "bouquet_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Service description table (table_id 0x42 actual, 0x46 other).",
+          "properties": {
+            "actual": {
+              "description": "SDT actual (0x42) or other (0x46). Default: actual.",
+              "type": "boolean"
+            },
+            "original_network_id": {
+              "description": "`original_network_id`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "services": {
+              "description": "The services.",
+              "items": {
+                "$ref": "#/$defs/SdtServiceDef"
+              },
+              "type": "array"
+            },
+            "transport_stream_id": {
+              "description": "`transport_stream_id`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "sdt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "transport_stream_id",
+            "original_network_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Event information table (table_id 0x4E/0x4F present/following, 0x50.. schedule).",
+          "properties": {
+            "actual": {
+              "description": "EIT actual or other. Default: actual.",
+              "type": "boolean"
+            },
+            "events": {
+              "description": "The events. Present/following: the present event first, then the following one.",
+              "items": {
+                "$ref": "#/$defs/EitEventDef"
+              },
+              "type": "array"
+            },
+            "last_table_id": {
+              "description": "`last_table_id`. Empty: the table's own `table_id`.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "original_network_id": {
+              "description": "`original_network_id`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "schedule": {
+              "description": "Empty: present/following (0x4E, 0x4F); 0..15: the schedule table of that index\n(0x50.. actual, 0x60.. other).",
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "service_id": {
+              "description": "`service_id`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "transport_stream_id": {
+              "description": "`transport_stream_id`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "eit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "service_id",
+            "transport_stream_id",
+            "original_network_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Time and date table (table_id 0x70).",
+          "properties": {
+            "type": {
+              "const": "tdt",
+              "type": "string"
+            },
+            "utc_time": {
+              "description": "`UTC_time`, `YYYY-MM-DD hh:mm:ss`. Empty: the clock of the server at every repetition.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Time offset table (table_id 0x73).",
+          "properties": {
+            "descriptors": {
+              "description": "The descriptors (usually one `local_time_offset`).",
+              "items": {
+                "$ref": "#/$defs/DescriptorDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "tot",
+              "type": "string"
+            },
+            "utc_time": {
+              "description": "`UTC_time`, `YYYY-MM-DD hh:mm:ss`. Empty: the clock of the server at every repetition.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Application information table (table_id 0x74, TS 102 809).",
+          "properties": {
+            "application_type": {
+              "description": "`application_type` (15 bits), 0x10 for HbbTV.",
+              "format": "uint16",
+              "maximum": 32767,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "applications": {
+              "description": "The applications.",
+              "items": {
+                "$ref": "#/$defs/AitApplicationDef"
+              },
+              "type": "array"
+            },
+            "descriptors": {
+              "description": "Common descriptors.",
+              "items": {
+                "$ref": "#/$defs/DescriptorDef"
+              },
+              "type": "array"
+            },
+            "test_application_flag": {
+              "description": "`test_application_flag`.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "ait",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "application_type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Any long section table, with the payload of each section in hexadecimal.",
+          "properties": {
+            "private_indicator": {
+              "default": true,
+              "description": "The bit after `section_syntax_indicator`: false for MPEG tables, true for DVB and\nprivate tables. Default: true.",
+              "type": "boolean"
+            },
+            "sections": {
+              "description": "The payload of each section (between `last_section_number` and the CRC) in\nhexadecimal; one string per section.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "table_id": {
+              "description": "`table_id`.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "table_id_extension": {
+              "default": 65535,
+              "description": "`table_id_extension`. Default: 0xFFFF.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "generic_long",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "table_id",
+            "sections"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Any short section table, with its payload in hexadecimal.",
+          "properties": {
+            "payload": {
+              "default": "",
+              "description": "The payload (after `section_length`) in hexadecimal.",
+              "type": "string"
+            },
+            "private_indicator": {
+              "default": true,
+              "description": "The bit after `section_syntax_indicator`. Default: true.",
+              "type": "boolean"
+            },
+            "table_id": {
+              "description": "`table_id`.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "generic_short",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "table_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "TdtMode": {
       "description": "Handling of the time tables (TDT/TOT).",
       "oneOf": [
@@ -14697,6 +16528,38 @@
         "a",
         "b",
         "transport"
+      ],
+      "type": "object"
+    },
+    "TransportStreamDef": {
+      "additionalProperties": false,
+      "description": "One transport stream of a NIT or BAT.",
+      "properties": {
+        "descriptors": {
+          "description": "Transport descriptors.",
+          "items": {
+            "$ref": "#/$defs/DescriptorDef"
+          },
+          "type": "array"
+        },
+        "original_network_id": {
+          "description": "`original_network_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transport_stream_id": {
+          "description": "`transport_stream_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "transport_stream_id",
+        "original_network_id"
       ],
       "type": "object"
     },

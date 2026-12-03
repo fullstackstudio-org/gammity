@@ -97,6 +97,7 @@ impl Validator {
         self.mux_services(c, base, m);
         self.mux_pids(base, m);
         self.mux_outputs(base, m);
+        self.mux_custom_tables(base, m);
         self.mux_load(c, base, m);
         if let Some(play) = &m.play {
             self.play_policy(&format!("{base}.play"), play);
@@ -492,7 +493,7 @@ impl Validator {
             self.error(
                 &format!("{base}.bitrate_kbps"),
                 format!(
-                    "the fixed SI (PAT, PMT, SDT, NIT, TDT/TOT: about {overhead:.0} kbit/s with \
+                    "the fixed SI (PAT, PMT, SDT, NIT, TDT/TOT, custom tables: about {overhead:.0} kbit/s with \
                      eit.max_kbps included) exceeds {:.0}% of {} kbit/s: raise bitrate_kbps or \
                      lower eit.max_kbps",
                     MAX_SI_SHARE * 100.0,
@@ -631,5 +632,5 @@ fn si_overhead_kbps(c: &Config, m: &Multiplex) -> f64 {
     if m.services.iter().any(|s| s.eit != ServiceEit::Off) {
         total += f64::from(m.eit.max_kbps);
     }
-    total
+    total + super::custom_tables::custom_tables_kbps(&m.custom_tables)
 }
