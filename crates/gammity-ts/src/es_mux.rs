@@ -1,4 +1,4 @@
-//! A small MPEG-TS muxer for elementary streams (one program): H.264, H.265 and AAC.
+//! A small MPEG-TS muxer for elementary streams (one program): H.264, H.265, AV1 and AAC.
 //!
 //! Inputs that receive elementary streams instead of a transport stream (RTSP cameras send
 //! H.264/H.265 and AAC over RTP) use [`EsMuxer`] to turn access units into an SPTS that the
@@ -19,6 +19,7 @@
 //! All timestamps are 90 kHz ticks on one extended (unwrapped) timeline that the caller
 //! maintains; the muxer only masks them to 33 bits when writing.
 
+use crate::descriptor::Descriptor;
 use crate::packet::{SYNC_BYTE, TS_PACKET_SIZE};
 use crate::pcr::Pcr;
 use crate::psi::pat::{Pat, PatEntry};
@@ -55,6 +56,13 @@ pub enum EsCodec {
     H265,
     /// AAC in ADTS frames (stream type 0x0F).
     Aac(AacConfig),
+    /// AV1 in the start-code format of the AOM specification (stream type 0x06 with the
+    /// `AV01` registration descriptor and the AV1 video descriptor, `stream_id` 0xBD); see
+    /// [`crate::av1`]. Carries the payload of the AV1 video descriptor.
+    Av1 {
+        /// The AV1 video descriptor payload (4 bytes).
+        descriptor: [u8; 4],
+    },
 }
 
 impl EsCodec {
@@ -65,13 +73,32 @@ impl EsCodec {
             Self::H264 => 0x1B,
             Self::H265 => 0x24,
             Self::Aac(_) => 0x0F,
+            Self::Av1 { .. } => 0x06,
         }
     }
 
     /// Whether this is a video codec.
     #[must_use]
     pub fn is_video(&self) -> bool {
-        matches!(self, Self::H264 | Self::H265)
+        matches!(self, Self::H264 | Self::H265 | Self::Av1 { .. })
+    }
+
+    /// The ES descriptors of the PMT entry.
+    #[must_use]
+    pub fn descriptors(&self) -> Vec<Descriptor> {
+        match self {
+            Self::Av1 { descriptor } => vec![
+                Descriptor {
+                    tag: crate::descriptor::tag::REGISTRATION,
+                    data: crate::av1::REGISTRATION.to_vec(),
+                },
+                Descriptor {
+                    tag: crate::av1::VIDEO_DESCRIPTOR_TAG,
+                    data: descriptor.to_vec(),
+                },
+            ],
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -176,7 +203,9 @@ impl EsMuxer {
         let mut audio_ids = 0xC0u8;
         let mut tracks: Vec<Track> = Vec::with_capacity(codecs.len());
         for (i, codec) in codecs.iter().enumerate() {
-            let stream_id = if codec.is_video() {
+            let stream_id = if matches!(codec, EsCodec::Av1 { .. }) {
+                crate::av1::STREAM_ID
+            } else if codec.is_video() {
                 video_ids = video_ids.wrapping_add(1);
                 video_ids - 1
             } else {
@@ -194,10 +223,6 @@ impl EsMuxer {
         let pcr_index = codecs.iter().position(EsCodec::is_video).unwrap_or(0);
         // The PCR track goes first so `tracks[0]` is always the PCR carrier.
         tracks.swap(0, pcr_index);
-        let mut ordered: Vec<(u16, u8)> = Vec::with_capacity(codecs.len());
-        for (i, codec) in codecs.iter().enumerate() {
-            ordered.push((FIRST_ES_PID + i as u16, codec.stream_type()));
-        }
         let pat = Pat::new(
             1,
             0,
@@ -216,12 +241,13 @@ impl EsMuxer {
             last_section_number: 0,
             pcr_pid: tracks[0].pid,
             program_descriptors: Vec::new(),
-            streams: ordered
+            streams: codecs
                 .iter()
-                .map(|&(pid, stream_type)| PmtStream {
-                    stream_type,
-                    pid,
-                    descriptors: Vec::new(),
+                .enumerate()
+                .map(|(i, codec)| PmtStream {
+                    stream_type: codec.stream_type(),
+                    pid: FIRST_ES_PID + i as u16,
+                    descriptors: codec.descriptors(),
                 })
                 .collect(),
         }
@@ -305,7 +331,17 @@ impl EsMuxer {
             .iter()
             .find(|t| t.pid == pid)
             .map_or(0xE0, |t| t.stream_id);
-        write_pes_header(stream_id, frame.pts, dts, video, frame.data.len(), &mut pes);
+        // Only video stream ids may use the unbounded PES length; AV1 (private_stream_1)
+        // carries its length whenever it fits.
+        let unbounded = video && stream_id & 0xF0 == 0xE0;
+        write_pes_header(
+            stream_id,
+            frame.pts,
+            dts,
+            unbounded,
+            frame.data.len(),
+            &mut pes,
+        );
         pes.extend_from_slice(frame.data);
 
         let Some(track) = self.track_mut(frame.track) else {
@@ -847,6 +883,58 @@ mod tests {
             finish(&buf, &mut out);
         }
         out
+    }
+
+    #[test]
+    fn av1_tracks_carry_the_aom_descriptors_and_private_stream_id() {
+        let descriptor = [0x81, 0x00, 0x0c, 0xC0];
+        let mut mux = EsMuxer::new(&[EsCodec::Av1 { descriptor }, EsCodec::Aac(aac())]).unwrap();
+        let mut out = Vec::new();
+        let mut tu = Vec::new();
+        crate::av1::write_obu(&[crate::av1::OBU_FRAME << 3], &[0x10; 300], &mut tu);
+        let obus = crate::av1::parse_obus(&tu).unwrap();
+        let mut payload = Vec::new();
+        crate::av1::to_start_code(&obus, &mut payload);
+        assert!(mux.write(
+            &EsFrame {
+                track: 0,
+                pts: 93_600,
+                dts: 90_000,
+                keyframe: true,
+                data: &payload,
+            },
+            0,
+            &mut out
+        ));
+        let mut pmt = None;
+        let mut asm = SectionAssembler::new();
+        for p in packets(&out) {
+            if p.pid() == PMT_PID {
+                asm.push(&p, |s| pmt = Some(Pmt::parse(s).unwrap()));
+            }
+        }
+        let pmt = pmt.unwrap();
+        let s = &pmt.streams[0];
+        assert_eq!(s.stream_type, 0x06);
+        assert!(s.is_av1());
+        assert_eq!(s.descriptors[0].tag, crate::descriptor::tag::REGISTRATION);
+        assert_eq!(s.descriptors[1].tag, 0x80);
+        assert_eq!(s.descriptors[1].data, descriptor);
+        assert!(!pmt.streams[1].is_av1());
+        assert_eq!(pmt.pcr_pid, 0x100);
+        let pes = pes_of(&out, 0x100);
+        assert_eq!(pes.len(), 1);
+        assert_eq!(pes[0].0, 93_600);
+        assert_eq!(pes[0].1, Some(90_000));
+        assert_eq!(pes[0].2, payload);
+        // private_stream_1 with a bounded PES length.
+        let first = packets(&out)
+            .into_iter()
+            .find(|p| p.pid() == 0x100 && p.pusi())
+            .unwrap();
+        let head = first.payload().unwrap();
+        assert_eq!(head[3], 0xBD);
+        assert_ne!(u16::from_be_bytes([head[4], head[5]]), 0);
     }
 
     #[test]

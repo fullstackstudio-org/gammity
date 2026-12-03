@@ -854,3 +854,79 @@ fn play_client_is_held_to_the_small_limits() {
         .expect("write");
     assert!(s.push(&bytes).is_err());
 }
+
+/// A publisher that announces an enhanced RTMP codec, against servers that list various
+/// codecs (or none).
+fn negotiate(
+    client_fourccs: &[&str],
+    server_fourccs: &[&str],
+) -> (Amf0Object, Option<ServerVideoCodecs>) {
+    let url = RtmpUrl::parse("rtmp://example.net/live/cam1").expect("url");
+    let mut config = ClientConfig::from_url(&url, ClientRole::Publish).expect("cfg");
+    config.video_fourccs = client_fourccs.iter().map(|s| (*s).to_owned()).collect();
+    let mut c = ClientSession::new(config).expect("client");
+    let mut s = ServerSession::new(ServerConfig {
+        video_fourccs: server_fourccs.iter().map(|s| (*s).to_owned()).collect(),
+        ..ServerConfig::default()
+    });
+    let mut got = Collected::default();
+    let mut client_events = Vec::new();
+    pump(&mut c, &mut s, &mut got, &mut client_events);
+    let SessionEvent::ConnectRequest { command_object, .. } = &got.events[0] else {
+        panic!("connect request");
+    };
+    assert!(client_events.contains(&SessionEvent::Publishing { stream_id: 1 }));
+    (command_object.clone(), c.server_video_codecs().cloned())
+}
+
+#[test]
+fn enhanced_rtmp_codecs_are_negotiated_in_connect() {
+    let (object, server) = negotiate(&["av01"], &["av01", "hvc1", "avc1"]);
+    assert_eq!(
+        amf0::object_get(&object, "fourCcList"),
+        Some(&Amf0Value::StrictArray(vec![Amf0Value::string("av01")]))
+    );
+    let map = amf0::object_get(&object, "videoFourCcInfoMap")
+        .and_then(Amf0Value::as_object)
+        .expect("info map");
+    assert_eq!(
+        amf0::object_get(map, "av01").and_then(Amf0Value::as_number),
+        Some(2.0)
+    );
+    let server = server.expect("the server named its codecs");
+    assert!(server.accepts("av01") && server.accepts("hvc1"));
+    assert!(!server.accepts("vp09"));
+    assert_eq!(server.names(), vec!["av01", "hvc1", "avc1"]);
+
+    // A server without AV1 says so.
+    let (_, server) = negotiate(&["av01"], &["hvc1", "avc1"]);
+    assert!(!server.expect("named").accepts("av01"));
+
+    // A classic publisher sends no enhanced properties and the server names none.
+    let (object, server) = negotiate(&[], &["av01", "hvc1", "avc1"]);
+    assert!(amf0::object_get(&object, "fourCcList").is_none());
+    assert!(server.is_none());
+
+    // The `*` wildcard accepts every codec.
+    let wildcard = ServerVideoCodecs {
+        list: vec!["*".into()],
+        map: Vec::new(),
+    };
+    assert!(wildcard.accepts("hvc1"));
+    let flags = ServerVideoCodecs {
+        list: Vec::new(),
+        map: vec![("av01".into(), 0.0), ("hvc1".into(), 4.0)],
+    };
+    assert!(!flags.accepts("av01") && flags.accepts("hvc1"));
+}
+
+#[test]
+fn recorded_ffmpeg_server_names_no_enhanced_codecs() {
+    let mut c = client(ClientRole::Publish);
+    for part in PUBLISH_S2C.chunks(333) {
+        c.push(part).expect("valid server bytes");
+        while c.poll_event().is_some() {}
+    }
+    assert!(c.is_active());
+    assert!(c.server_video_codecs().is_none());
+}

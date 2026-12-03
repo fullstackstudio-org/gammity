@@ -178,6 +178,17 @@ impl PmtStream {
         Codec::classify(self.stream_type, &self.descriptors)
     }
 
+    /// Whether this is AV1 as the AOM specification "Carriage of AV1 in MPEG-2 TS" defines it:
+    /// private PES (0x06) with the `AV01` registration descriptor. [`Codec`] does not name
+    /// AV1: such a stream classifies as `Codec::Other(0x06)`.
+    #[must_use]
+    pub fn is_av1(&self) -> bool {
+        self.stream_type == stream_type::PRIVATE_PES
+            && self.descriptors.iter().any(|d| {
+                d.tag == tag::REGISTRATION && d.data.get(..4) == Some(&crate::av1::REGISTRATION[..])
+            })
+    }
+
     /// The broad role of the stream.
     #[must_use]
     pub fn kind(&self) -> StreamKind {

@@ -11,6 +11,11 @@
 //!   (4-byte lengths) with a composition time. H.264 uses the classic FLV layout, H.265 the
 //!   enhanced RTMP layout. A changed configuration (new SPS or PPS at a keyframe, another
 //!   encoder after an input switch) sends a new sequence header in front of the keyframe.
+//! - **AV1** (stream type 0x06 with the `AV01` registration descriptor, start-code format of
+//!   the AOM specification, [`gammity_ts::av1`]): start codes and emulation prevention bytes
+//!   come out, every OBU gets its size field and a temporal delimiter goes first (as ffmpeg
+//!   and OBS send it). The sequence header OBU gives the `av1C` sequence header (enhanced
+//!   RTMP `av01`), sent again when it changes. AV1 frames carry no composition time.
 //! - **Audio**: ADTS frames become raw AAC frames; the AudioSpecificConfig of the ADTS header
 //!   goes into a sequence header, again whenever it changes.
 //! - **Start**: nothing is sent before the first video keyframe that has a complete decoder
@@ -27,8 +32,8 @@
 //!   ([`CueTracker`]) that arrives after the start becomes a [`Tag::Cue`] in front of the
 //!   frames of the same chunk: an `onCuePoint` data message (name `scte35`) with the splice
 //!   time on the timeline of the frames and the section in base64.
-//! - **Unsupported codecs**: video other than H.264/H.265 and audio other than AAC (MPEG-2,
-//!   MP2, AC-3, ...) make [`Converter::readiness`] return [`Readiness::Unsupported`]; nothing
+//! - **Unsupported codecs**: video other than H.264/H.265/AV1 and audio other than AAC
+//!   (MPEG-2, MP2, AC-3, ...) make [`Converter::readiness`] return [`Readiness::Unsupported`]; nothing
 //!   is converted until the PMT changes.
 //!
 //! Nothing here does I/O or panics on broken input; damaged PES packets are dropped.
@@ -42,6 +47,7 @@ use gammity_segment::cmaf::nal::split_annex_b;
 use gammity_segment::demux::{Pes, PesDemux};
 use gammity_segment::psi::PsiTracker;
 use gammity_segment::scte35::{CueTracker, SegmentCue, base64};
+use gammity_ts::av1::{self, SequenceHeader};
 use gammity_ts::packet::TS_PACKET_SIZE;
 use gammity_ts::scte35::Cue;
 use gammity_ts::{Codec, Pmt, StreamKind};
@@ -62,6 +68,10 @@ const JUMP_FILL: i64 = 3_600;
 const MAX_CTS_MS: i64 = 0x7F_FFFF;
 /// The FourCC of HEVC, as OBS puts it in `videocodecid` of the metadata of enhanced RTMP.
 const FOURCC_HVC1: f64 = 0x6876_6331 as f64;
+/// The FourCC of AV1 in `videocodecid` (enhanced RTMP: the FourCC as a big-endian number).
+const FOURCC_AV01: f64 = 0x6176_3031 as f64;
+/// The temporal delimiter OBU that starts every AV1 frame sent.
+const AV1_TEMPORAL_DELIMITER: [u8; 2] = [0x12, 0x00];
 
 /// One message to send, in the order to send it.
 #[derive(Debug, Clone, PartialEq)]
@@ -145,7 +155,7 @@ pub(crate) enum Readiness {
     Unknown,
     /// The stream has codecs RTMP cannot carry.
     Unsupported(String),
-    /// H.264/H.265 and/or AAC.
+    /// H.264/H.265/AV1 and/or AAC.
     Supported,
 }
 
@@ -153,6 +163,7 @@ pub(crate) enum Readiness {
 enum VideoKind {
     H264,
     H265,
+    Av1,
 }
 
 impl VideoKind {
@@ -160,12 +171,13 @@ impl VideoKind {
         match self {
             Self::H264 => VideoCodec::Avc,
             Self::H265 => VideoCodec::Hevc,
+            Self::Av1 => VideoCodec::Av1,
         }
     }
 
     /// Whether the tag bodies use the enhanced RTMP layout.
     fn enhanced(self) -> bool {
-        self == Self::H265
+        self != Self::H264
     }
 }
 
@@ -180,6 +192,8 @@ struct Plan {
 enum Config {
     Avc(AvcConfig),
     Hevc(HevcConfig),
+    /// The `av1C` record and the fields of its sequence header.
+    Av1(Vec<u8>, SequenceHeader),
 }
 
 #[derive(Debug)]
@@ -188,6 +202,8 @@ struct VideoState {
     kind: VideoKind,
     avc: AvcParams,
     hevc: HevcParams,
+    /// AV1: the newest sequence header OBU (section 5 layout) and its fields.
+    av1: Option<(Vec<u8>, SequenceHeader)>,
     /// The configuration the last sequence header carried.
     sent: Option<Config>,
 }
@@ -199,6 +215,7 @@ impl VideoState {
             kind,
             avc: AvcParams::default(),
             hevc: HevcParams::default(),
+            av1: None,
             sent: None,
         }
     }
@@ -207,6 +224,10 @@ impl VideoState {
         match self.kind {
             VideoKind::H264 => self.avc.config().map(Config::Avc),
             VideoKind::H265 => self.hevc.config().map(Config::Hevc),
+            VideoKind::Av1 => self
+                .av1
+                .as_ref()
+                .map(|(obu, seq)| Config::Av1(av1::av1c(obu, seq), *seq)),
         }
     }
 }
@@ -404,6 +425,11 @@ impl Converter {
         &self.readiness
     }
 
+    /// The video codec that will be sent, once the PMT is known.
+    pub(crate) fn video_codec(&self) -> Option<VideoCodec> {
+        self.plan.and_then(|p| p.video).map(|(_, kind)| kind.flv())
+    }
+
     /// Follows only the PAT and PMT from now on, until [`Self::restart`]: nothing is
     /// converted while there is no connection to send to.
     pub(crate) fn idle(&mut self) {
@@ -422,6 +448,7 @@ impl Converter {
             v.sent = None;
             v.avc = AvcParams::default();
             v.hevc = HevcParams::default();
+            v.av1 = None;
         }
         if let Some(a) = &mut self.audio {
             a.carry.clear();
@@ -500,13 +527,18 @@ impl Converter {
         };
         let mut problem: Option<String> = None;
         let mut video = None;
-        if let Some(v) = pmt.streams.iter().find(|s| s.kind() == StreamKind::Video) {
+        if let Some(v) = pmt
+            .streams
+            .iter()
+            .find(|s| s.kind() == StreamKind::Video || s.is_av1())
+        {
             match v.codec() {
+                _ if v.is_av1() => video = Some((v.pid, VideoKind::Av1)),
                 Codec::H264 => video = Some((v.pid, VideoKind::H264)),
                 Codec::Hevc => video = Some((v.pid, VideoKind::H265)),
                 other => {
                     problem = Some(format!(
-                        "{} video cannot be sent over RTMP (H.264 and H.265 only)",
+                        "{} video cannot be sent over RTMP (H.264, H.265 and AV1 only)",
                         codec_name(other)
                     ));
                 }
@@ -594,8 +626,19 @@ impl Converter {
         let pts_raw = pes.pts.unwrap_or(dts_raw);
         let mut body = Vec::with_capacity(pes.data.len() + 16);
         let mut idr = false;
+        if v.kind == VideoKind::Av1 {
+            match av1_frame(&pes.data, &mut v.av1) {
+                Some((frame, key)) => {
+                    body = frame;
+                    idr = key;
+                }
+                None => return,
+            }
+        }
         for nal in split_annex_b(&pes.data) {
             match v.kind {
+                // Converted above.
+                VideoKind::Av1 => break,
                 VideoKind::H264 => match h264::nal_type(nal) {
                     h264::nal_type::SPS | h264::nal_type::PPS => v.avc.push(nal),
                     h264::nal_type::AUD | h264::nal_type::FILLER => {}
@@ -653,6 +696,10 @@ impl Converter {
                     codec: VideoCodec::Hevc,
                     config: Bytes::from(c.hvcc()),
                 },
+                Config::Av1(record, _) => VideoPacket::SequenceStart {
+                    codec: VideoCodec::Av1,
+                    config: Bytes::from(record.clone()),
+                },
             };
             if let Ok(body) = header.to_vec(v.kind.enhanced()) {
                 out.push(Tag::Video { ts, body });
@@ -664,7 +711,11 @@ impl Converter {
             // A frame without a sequence header in front of it cannot be decoded.
             return;
         }
-        let cts = ((pts - dts) / 90).clamp(0, MAX_CTS_MS);
+        let cts = if v.kind.flv().has_composition_time() {
+            ((pts - dts) / 90).clamp(0, MAX_CTS_MS)
+        } else {
+            0
+        };
         let frame = VideoPacket::CodedFrames {
             codec: v.kind.flv(),
             frame_type: if keyframe {
@@ -755,6 +806,42 @@ impl Converter {
     }
 }
 
+/// One AV1 temporal unit from a PES (start-code format, or section 5 as some muxers write
+/// it) as enhanced RTMP sends it: a temporal delimiter, then the OBUs with size fields.
+/// Updates the stored sequence header; returns the body and whether it is a key frame.
+/// `None` for a damaged or empty unit.
+fn av1_frame(
+    payload: &[u8],
+    stored: &mut Option<(Vec<u8>, SequenceHeader)>,
+) -> Option<(Vec<u8>, bool)> {
+    let mut body = AV1_TEMPORAL_DELIMITER.to_vec();
+    if av1::is_start_code_format(payload) {
+        if !av1::from_start_code(payload, &mut body) {
+            return None;
+        }
+    } else {
+        let obus = av1::parse_obus(payload)?;
+        for obu in obus
+            .iter()
+            .filter(|o| o.obu_type != av1::OBU_TEMPORAL_DELIMITER)
+        {
+            av1::write_obu(obu.header, obu.payload, &mut body);
+        }
+    }
+    let obus = av1::parse_obus(&body[AV1_TEMPORAL_DELIMITER.len()..])?;
+    if obus.is_empty() {
+        return None;
+    }
+    if let Some(found) = av1::find_sequence_header(&obus) {
+        *stored = Some(found);
+    }
+    let reduced = stored
+        .as_ref()
+        .is_some_and(|(_, seq)| seq.reduced_still_picture_header);
+    let key = av1::is_key_frame(&obus, reduced);
+    Some((body, key))
+}
+
 /// Appends a NAL unit with its 4-byte length.
 fn push_nal(body: &mut Vec<u8>, nal: &[u8]) {
     body.extend_from_slice(&(nal.len() as u32).to_be_bytes());
@@ -777,6 +864,14 @@ fn metadata(config: Option<&Config>, audio: bool) -> Amf0Value {
             fields.push(("width".into(), Amf0Value::Number(f64::from(c.info.width))));
             fields.push(("height".into(), Amf0Value::Number(f64::from(c.info.height))));
             fields.push(("videocodecid".into(), Amf0Value::Number(FOURCC_HVC1)));
+        }
+        Some(Config::Av1(_, seq)) => {
+            fields.push(("width".into(), Amf0Value::Number(f64::from(seq.max_width))));
+            fields.push((
+                "height".into(),
+                Amf0Value::Number(f64::from(seq.max_height)),
+            ));
+            fields.push(("videocodecid".into(), Amf0Value::Number(FOURCC_AV01)));
         }
         None => {}
     }
@@ -1049,5 +1144,142 @@ mod tests {
         let v = clock.place(0, v1 + 50 * 3600);
         let a = clock.place(1, a1 + 50 * 3600);
         assert_eq!(i64::from(clock.ms(1, a)) - i64::from(clock.ms(0, v)), 100);
+    }
+
+    /// The sequence header OBU ffmpeg's libsvtav1 writes for 160x90.
+    const AV1_SEQ: [u8; 13] = [
+        0x0a, 0x0b, 0x02, 0x00, 0x00, 0x05, 0x1d, 0xa7, 0xec, 0x80, 0x5f, 0x00, 0x08,
+    ];
+
+    /// An AV1 + AAC program as gammity's RTMP input muxes it: the sequence header in front
+    /// of key frames, start-code format. Key frames every 10 frames, 40 ms apart.
+    fn av1_ts(frames: u64) -> Vec<u8> {
+        use gammity_ts::es_mux::{AacConfig, EsCodec, EsFrame, EsMuxer, adts};
+        let aac = AacConfig::lc(48_000, 2).unwrap();
+        let mut mux = EsMuxer::new(&[
+            EsCodec::Av1 {
+                descriptor: [0x81, 0x00, 0x0c, 0xC0],
+            },
+            EsCodec::Aac(aac),
+        ])
+        .unwrap();
+        let mut out = Vec::new();
+        for i in 0..frames {
+            let key = i % 10 == 0;
+            let mut tu = Vec::new();
+            if key {
+                tu.extend_from_slice(&AV1_SEQ);
+            }
+            // A frame whose payload ends in a zero byte and holds a start-code-like run.
+            let first = if key { 0x10 } else { 0x30 };
+            av1::write_obu(&[av1::OBU_FRAME << 3], &[first, 0, 0, 1, 0, 0, 0], &mut tu);
+            let obus = av1::parse_obus(&tu).unwrap();
+            let mut payload = Vec::new();
+            av1::to_start_code(&obus, &mut payload);
+            let ts = 900_000 + i * 3600;
+            mux.write(
+                &EsFrame {
+                    track: 0,
+                    pts: ts,
+                    dts: ts,
+                    keyframe: key,
+                    data: &payload,
+                },
+                i * 3600,
+                &mut out,
+            );
+            let mut a = Vec::new();
+            adts(&aac, &[0x21; 40], &mut a);
+            mux.write(
+                &EsFrame {
+                    track: 1,
+                    pts: ts,
+                    dts: ts,
+                    keyframe: true,
+                    data: &a,
+                },
+                i * 3600,
+                &mut out,
+            );
+        }
+        out
+    }
+
+    #[test]
+    fn av1_becomes_enhanced_rtmp_av01() {
+        let mut c = Converter::new();
+        let mut tags = Vec::new();
+        // In small pieces, as the bus delivers it.
+        for piece in av1_ts(25).chunks(188 * 3) {
+            c.push(piece, &mut tags);
+        }
+        assert_eq!(c.readiness(), &Readiness::Supported);
+        assert_eq!(c.video_codec(), Some(VideoCodec::Av1));
+        let Some(Tag::Metadata(meta)) = tags.first() else {
+            panic!("metadata first: {tags:?}");
+        };
+        assert_eq!(
+            meta.get("videocodecid").and_then(Amf0Value::as_number),
+            Some(f64::from(u32::from_be_bytes(*b"av01")))
+        );
+        assert_eq!(
+            meta.get("width").and_then(Amf0Value::as_number),
+            Some(160.0)
+        );
+        assert_eq!(
+            meta.get("height").and_then(Amf0Value::as_number),
+            Some(90.0)
+        );
+        let videos: Vec<VideoPacket> = tags
+            .iter()
+            .filter_map(|t| match t {
+                Tag::Video { body, .. } => {
+                    Some(VideoPacket::parse(&Bytes::copy_from_slice(body)).unwrap())
+                }
+                _ => None,
+            })
+            .collect();
+        // The av1C ffmpeg writes for this sequence header.
+        let mut av1c = vec![0x81, 0x00, 0x0c, 0x00];
+        av1c.extend_from_slice(&AV1_SEQ);
+        assert_eq!(
+            videos[0],
+            VideoPacket::SequenceStart {
+                codec: VideoCodec::Av1,
+                config: Bytes::from(av1c)
+            }
+        );
+        let VideoPacket::CodedFrames {
+            codec: VideoCodec::Av1,
+            frame_type: VideoFrameType::Key,
+            composition_time_ms: 0,
+            data,
+        } = &videos[1]
+        else {
+            panic!("key frame: {:?}", videos[1]);
+        };
+        // A temporal delimiter, the sequence header and the frame with its zero byte, without
+        // emulation prevention.
+        let mut expected = vec![0x12, 0x00];
+        expected.extend_from_slice(&AV1_SEQ);
+        av1::write_obu(
+            &[av1::OBU_FRAME << 3],
+            &[0x10, 0, 0, 1, 0, 0, 0],
+            &mut expected,
+        );
+        assert_eq!(data.as_ref(), expected.as_slice());
+        assert!(matches!(
+            &videos[2],
+            VideoPacket::CodedFrames {
+                frame_type: VideoFrameType::Inter,
+                ..
+            }
+        ));
+        assert_eq!(c.sequence_headers, 2);
+        assert!(c.video_frames >= 20, "{}", c.video_frames);
+        // Every frame body is valid in the enhanced RTMP layout.
+        for v in &videos {
+            assert!(v.to_vec(true).is_ok());
+        }
     }
 }

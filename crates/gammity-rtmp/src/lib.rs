@@ -11,7 +11,7 @@
 //! - [`control`]: protocol control messages and User Control events.
 //! - [`amf0`]: AMF0 values with a bounded decoder.
 //! - [`command`]: typed NetConnection/NetStream commands and data messages.
-//! - [`flv`]: FLV audio/video tag bodies (AAC, AVC, enhanced RTMP HEVC/AVC).
+//! - [`flv`]: FLV audio/video tag bodies (AAC, AVC, enhanced RTMP AVC/HEVC/AV1/VP9).
 //! - [`url`]: `rtmp://` URL, `tcUrl` and stream-name-with-query parsing.
 //! - [`session`]: high-level sessions for the three roles (server accepting a publisher, client
 //!   playing, client publishing) that yield [`SessionEvent`]s.
@@ -40,7 +40,7 @@ pub use flv::{AudioPacket, VideoCodec, VideoFrameType, VideoPacket};
 pub use handshake::{ClientHandshake, HandshakeStatus, ServerHandshake};
 pub use session::{
     ClientConfig, ClientRole, ClientSession, Media, MediaKind, ServerConfig, ServerSession,
-    SessionEvent,
+    ServerVideoCodecs, SessionEvent,
 };
 pub use url::RtmpUrl;
 

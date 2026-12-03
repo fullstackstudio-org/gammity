@@ -41,7 +41,7 @@ use gammity_core::{
     Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId, OutputStatus,
     SessionRegistry, StreamId,
 };
-use gammity_rtmp::{ClientConfig, ClientRole, ClientSession, RtmpUrl, SessionEvent};
+use gammity_rtmp::{ClientConfig, ClientRole, ClientSession, RtmpUrl, SessionEvent, VideoCodec};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::MissedTickBehavior;
@@ -241,6 +241,20 @@ impl OutputFactory for RtmpOutputFactory {
 }
 
 /// reqwest-free: rustls needs a process-wide provider only when none is installed yet.
+/// The error for a server whose `connect` reply names its video codecs without `codec`.
+fn not_accepted(codec: VideoCodec, names: &[String]) -> String {
+    format!(
+        "the RTMP server does not accept {} ({}) video: its connect reply lists {}",
+        codec.name(),
+        codec.fourcc_str(),
+        if names.is_empty() {
+            "no video codecs".to_owned()
+        } else {
+            names.join(", ")
+        }
+    )
+}
+
 fn install_crypto_provider() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -307,10 +321,11 @@ impl Output for RtmpOutputTask {
             }
             ctx.set_status(OutputStatus::Starting);
             self.stats.attempts.inc();
+            let codec = conv.video_codec();
             let attempt = tokio::select! {
                 biased;
                 () = ctx.cancel.cancelled() => return Ok(()),
-                r = self.connect() => r,
+                r = self.connect(codec) => r,
             };
             let reason = match attempt {
                 Ok((io, session)) => {
@@ -321,7 +336,7 @@ impl Output for RtmpOutputTask {
                     }
                     connected_before = true;
                     ctx.set_status(OutputStatus::Running);
-                    match self.publish(io, session, &mut ctx, &mut conv).await {
+                    match self.publish(io, session, codec, &mut ctx, &mut conv).await {
                         End::Stop => return Ok(()),
                         End::Unsupported => continue,
                         End::Gated => {
@@ -411,7 +426,14 @@ impl RtmpOutputTask {
     }
 
     /// Opens the connection and runs the handshake, `connect`, `createStream` and `publish`.
-    async fn connect(&self) -> Result<(Box<dyn Io>, ClientSession), String> {
+    /// Connects and starts the publish. For video that needs enhanced RTMP (H.265, AV1) the
+    /// `connect` announces the codec (`fourCcList`, `videoFourCcInfoMap`); a server whose
+    /// reply names its codecs without this one is refused with a clear error. A server that
+    /// names none (most servers that predate enhanced RTMP) is tried anyway.
+    async fn connect(
+        &self,
+        codec: Option<VideoCodec>,
+    ) -> Result<(Box<dyn Io>, ClientSession), String> {
         let url = &self.url;
         let tcp = tokio::time::timeout(
             CONNECT_TIMEOUT,
@@ -436,8 +458,12 @@ impl RtmpOutputTask {
         } else {
             Box::new(tcp)
         };
-        let config = ClientConfig::from_url(url, ClientRole::Publish)
+        let mut config = ClientConfig::from_url(url, ClientRole::Publish)
             .map_err(|e| format!("RTMP url: {e}"))?;
+        let enhanced = codec.filter(|c| *c != VideoCodec::Avc);
+        if let Some(c) = enhanced {
+            config.video_fourccs = vec![c.fourcc_str().to_owned()];
+        }
         let mut session = ClientSession::new(config).map_err(|e| format!("RTMP session: {e}"))?;
         let mut buf = vec![0u8; READ_BUF];
         let setup = async {
@@ -450,12 +476,28 @@ impl RtmpOutputTask {
                 }
                 while let Some(event) = session.poll_event() {
                     match event {
+                        SessionEvent::Connected => {
+                            if let (Some(c), Some(server)) =
+                                (enhanced, session.server_video_codecs())
+                                && !server.accepts(c.fourcc_str())
+                            {
+                                return Err(self.clean(&not_accepted(c, &server.names())));
+                            }
+                        }
                         SessionEvent::Publishing { .. } => return Ok(()),
                         SessionEvent::Rejected { status } => {
-                            return Err(self.clean(&format!(
+                            let mut reason = format!(
                                 "the server refused: {} {}",
                                 status.code, status.description
-                            )));
+                            );
+                            if let Some(c) = enhanced {
+                                reason.push_str(&format!(
+                                    " (the stream is {} over enhanced RTMP, which the server may \
+                                     not accept)",
+                                    c.name()
+                                ));
+                            }
+                            return Err(self.clean(&reason));
                         }
                         _ => {}
                     }
@@ -483,6 +525,7 @@ impl RtmpOutputTask {
         &self,
         io: Box<dyn Io>,
         mut session: ClientSession,
+        codec: Option<VideoCodec>,
         ctx: &mut OutputCtx,
         conv: &mut Converter,
     ) -> End {
@@ -538,6 +581,13 @@ impl RtmpOutputTask {
                         conv.push(chunk.data(), &mut tags);
                         if let Readiness::Unsupported(reason) = conv.readiness() {
                             tracing::info!(stream = %self.stream, output = %self.output, "RTMP output stopped: {reason}");
+                            break End::Unsupported;
+                        }
+                        let now = conv.video_codec();
+                        if now != codec && now.is_some_and(|c| c != VideoCodec::Avc) {
+                            // Another enhanced codec than the connect announced: connect
+                            // again so the server can accept or refuse it.
+                            tracing::info!(stream = %self.stream, output = %self.output, "RTMP output reconnects: the video codec changed to {}", now.map_or("", VideoCodec::name));
                             break End::Unsupported;
                         }
                         if let Err(e) = send_tags(&mut session, &mut tags, stats) {

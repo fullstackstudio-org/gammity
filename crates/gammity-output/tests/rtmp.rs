@@ -48,6 +48,8 @@ enum Rec {
 struct Conn {
     name: String,
     recs: Vec<Rec>,
+    /// The command object of `connect`.
+    connect: Vec<(String, Amf0Value)>,
 }
 
 #[derive(Clone, Default)]
@@ -58,6 +60,8 @@ struct Behaviour {
     never_read: bool,
     /// Refuse the publish with this description.
     refuse: Option<&'static str>,
+    /// The enhanced RTMP video FourCCs the server names (`None`: the default list).
+    video_fourccs: Option<Vec<&'static str>>,
 }
 
 struct Sink {
@@ -109,6 +113,7 @@ impl Sink {
         Conn {
             name: conns[i].name.clone(),
             recs: conns[i].recs.clone(),
+            connect: conns[i].connect.clone(),
         }
     }
 
@@ -127,7 +132,11 @@ async fn serve(
     conns: Arc<Mutex<Vec<Conn>>>,
     index: usize,
 ) -> Result<(), std::io::Error> {
-    let mut session = ServerSession::new(ServerConfig::default());
+    let mut config = ServerConfig::default();
+    if let Some(list) = &behaviour.video_fourccs {
+        config.video_fourccs = list.iter().map(|s| (*s).to_owned()).collect();
+    }
+    let mut session = ServerSession::new(config);
     let mut buf = vec![0u8; 16 * 1024];
     let mut videos = 0usize;
     loop {
@@ -141,7 +150,10 @@ async fn serve(
         loop {
             while let Some(event) = session.poll_event() {
                 match event {
-                    SessionEvent::ConnectRequest { .. } => session.accept_connect().unwrap(),
+                    SessionEvent::ConnectRequest { command_object, .. } => {
+                        conns.lock().unwrap()[index].connect = command_object;
+                        session.accept_connect().unwrap();
+                    }
                     SessionEvent::PublishRequest {
                         stream_id, name, ..
                     } => {
@@ -248,8 +260,12 @@ fn start_gated(cfg: &RtmpOutput, gate: gammity_core::gate::SendGate) -> Running 
 impl Running {
     /// Feeds the fixture over and over at about `kbps` until the handle is aborted.
     fn feed(&self, name: &str, kbps: u64) -> tokio::task::JoinHandle<()> {
+        self.feed_bytes(read_fixture(name), kbps)
+    }
+
+    /// Feeds `data` over and over at about `kbps` until the handle is aborted.
+    fn feed_bytes(&self, data: Vec<u8>, kbps: u64) -> tokio::task::JoinHandle<()> {
         let bus = self.bus.clone();
-        let data = read_fixture(name);
         tokio::spawn(async move {
             let chunks: Vec<Bytes> = data
                 .as_chunks::<TS_PACKET_SIZE>()
@@ -565,6 +581,138 @@ async fn a_gated_push_publishes_only_while_its_gate_is_open() {
     assert_eq!(sink.videos(0), frames, "nothing after the deadline");
     assert_eq!(sink.accepted(), 1, "no new publish");
     assert_eq!(*run.status.borrow(), OutputStatus::Idle);
+    feeder.abort();
+    run.stop().await;
+}
+
+/// The sequence header OBU ffmpeg's libsvtav1 writes for 160x90.
+const AV1_SEQ: [u8; 13] = [
+    0x0a, 0x0b, 0x02, 0x00, 0x00, 0x05, 0x1d, 0xa7, 0xec, 0x80, 0x5f, 0x00, 0x08,
+];
+
+/// Ten seconds of AV1 (AOM start-code format, a key frame every second) and AAC, as
+/// gammity's RTMP input muxes an AV1 publisher.
+fn av1_aac_ts() -> Vec<u8> {
+    use gammity_ts::av1;
+    use gammity_ts::es_mux::{AacConfig, EsCodec, EsFrame, EsMuxer, adts};
+    let aac = AacConfig::lc(48_000, 2).unwrap();
+    let mut mux = EsMuxer::new(&[
+        EsCodec::Av1 {
+            descriptor: [0x81, 0x00, 0x0c, 0xC0],
+        },
+        EsCodec::Aac(aac),
+    ])
+    .unwrap();
+    let mut out = Vec::new();
+    for i in 0..250u64 {
+        let key = i % 25 == 0;
+        let mut tu = Vec::new();
+        if key {
+            tu.extend_from_slice(&AV1_SEQ);
+        }
+        let first = if key { 0x10 } else { 0x30 };
+        av1::write_obu(&[av1::OBU_FRAME << 3], &[first, 1, 2, 3, 0], &mut tu);
+        let mut payload = Vec::new();
+        av1::to_start_code(&av1::parse_obus(&tu).unwrap(), &mut payload);
+        let ts = 900_000 + i * 3600;
+        mux.write(
+            &EsFrame {
+                track: 0,
+                pts: ts,
+                dts: ts,
+                keyframe: key,
+                data: &payload,
+            },
+            i * 3600,
+            &mut out,
+        );
+        let mut a = Vec::new();
+        adts(&aac, &[0x21; 40], &mut a);
+        mux.write(
+            &EsFrame {
+                track: 1,
+                pts: ts,
+                dts: ts,
+                keyframe: true,
+                data: &a,
+            },
+            i * 3600,
+            &mut out,
+        );
+    }
+    out
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn av1_is_pushed_as_enhanced_rtmp_after_announcing_it_in_connect() {
+    let sink = Sink::start(Behaviour::default()).await;
+    let run = start(&config(sink.port, serde_json::json!({})));
+    let feeder = run.feed_bytes(av1_aac_ts(), 400);
+    assert!(wait_until(WAIT, || sink.accepted() > 0 && sink.videos(0) >= 10).await);
+    assert_eq!(*run.status.borrow(), OutputStatus::Running);
+    let conn = sink.conn(0);
+    assert_eq!(
+        gammity_rtmp::amf0::object_get(&conn.connect, "fourCcList"),
+        Some(&Amf0Value::StrictArray(vec![Amf0Value::string("av01")]))
+    );
+    let videos: Vec<VideoPacket> = conn
+        .recs
+        .iter()
+        .filter_map(|r| match r {
+            Rec::Video(_, body) => Some(video_packet(body)),
+            _ => None,
+        })
+        .collect();
+    let VideoPacket::SequenceStart {
+        codec: VideoCodec::Av1,
+        config,
+    } = &videos[0]
+    else {
+        panic!("AV1 sequence start first: {:?}", videos[0]);
+    };
+    assert_eq!(&config[..4], &[0x81, 0x00, 0x0c, 0x00]);
+    assert_eq!(&config[4..], &AV1_SEQ);
+    assert!(matches!(
+        &videos[1],
+        VideoPacket::CodedFrames {
+            codec: VideoCodec::Av1,
+            frame_type: VideoFrameType::Key,
+            composition_time_ms: 0,
+            ..
+        }
+    ));
+    feeder.abort();
+    run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_that_does_not_list_the_codec_is_refused_with_a_clear_error() {
+    let sink = Sink::start(Behaviour {
+        video_fourccs: Some(vec!["hvc1", "avc1"]),
+        ..Behaviour::default()
+    })
+    .await;
+    let run = start(&config(sink.port, serde_json::json!({})));
+    let feeder = run.feed_bytes(av1_aac_ts(), 400);
+    let status = run.status.clone();
+    assert!(
+        wait_until(WAIT, || matches!(
+            &*status.borrow(),
+            OutputStatus::Failed { .. }
+        ))
+        .await,
+        "{:?}",
+        *status.borrow()
+    );
+    let OutputStatus::Failed { reason } = status.borrow().clone() else {
+        panic!()
+    };
+    assert!(
+        reason.contains("the RTMP server does not accept AV1 (av01) video")
+            && reason.contains("hvc1, avc1"),
+        "{reason}"
+    );
+    assert_eq!(sink.videos(0), 0, "no media was sent");
     feeder.abort();
     run.stop().await;
 }

@@ -30,6 +30,7 @@
 #![forbid(unsafe_code)]
 
 pub mod aligner;
+pub mod av1;
 pub mod cea608;
 pub mod crc;
 pub mod delivery;

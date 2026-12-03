@@ -98,6 +98,7 @@ impl PublisherStats {
         match self.video_codec.load(Ordering::Relaxed) {
             remux::VIDEO_H264 => Some("h264"),
             remux::VIDEO_H265 => Some("h265"),
+            remux::VIDEO_AV1 => Some("av1"),
             _ => None,
         }
     }

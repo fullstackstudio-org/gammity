@@ -3,7 +3,8 @@
 gammity speaks RTMP in four ways:
 
 - **Listener input** (below): gammity runs one RTMP server for the whole process; a publisher (OBS, vMix, a hardware
-  encoder, ffmpeg) sends H.264 or H.265 with AAC to it.
+  encoder, ffmpeg) sends H.264, H.265 or AV1 with AAC to it (H.265 and AV1 over enhanced RTMP, see
+  [enhanced-rtmp.md](enhanced-rtmp.md)).
 - **Caller input** ([Pulling from an RTMP server](#pulling-from-an-rtmp-server)): gammity connects to an RTMP(S)
   server and plays a stream from it.
 - **Output** ([Pushing to an RTMP server](#pushing-to-an-rtmp-server)): gammity publishes a stream to YouTube, Twitch
@@ -39,8 +40,9 @@ With ffmpeg:
 
 ```sh
 ffmpeg -re -i in.mp4 -c:v libx264 -c:a aac -f flv 'rtmp://gammity.example/live/studio?key=KEY'
-# H.265 needs enhanced RTMP (ffmpeg 6.1 or newer):
+# H.265 and AV1 need enhanced RTMP (ffmpeg 6.1 or newer):
 ffmpeg -re -i in.mp4 -c:v libx265 -c:a aac -f flv 'rtmp://gammity.example/live/studio?key=KEY'
+ffmpeg -re -i in.mp4 -c:v libsvtav1 -g 50 -c:a aac -f flv 'rtmp://gammity.example/live/studio?key=KEY'
 ```
 
 ## The server (`rtmp`)
@@ -112,13 +114,16 @@ Logs show the publish name without its query; the key and the other parameters n
 |---|---|
 | H.264 (codec id 7, or enhanced RTMP `avc1`) | stream type 0x1B |
 | H.265 (enhanced RTMP `hvc1`) | stream type 0x24 |
-| AAC (sound format 10) | ADTS, stream type 0x0F |
-| MP3, Speex, G.711, Opus, VP6, VP9, AV1, HEVC with the non-standard codec id 12, ... | that track is ignored; logged once per connection |
+| AV1 (enhanced RTMP `av01`) | stream type 0x06 with the `AV01` registration and AV1 video descriptors (AOM "AV1 in MPEG-2 TS"), see [enhanced-rtmp.md](enhanced-rtmp.md) |
+| AAC (sound format 10, or enhanced RTMP `mp4a`) | ADTS, stream type 0x0F |
+| VP9 (`vp09`): no standard MPEG-TS mapping | that track is ignored; logged once per connection |
+| MP3, Speex, G.711, Opus, FLAC, AC-3, E-AC-3 (legacy or enhanced RTMP), VP6, H.266, multitrack, HEVC with the non-standard codec id 12, ... | that track is ignored; logged once per connection |
 
 gammity builds a single-program stream (program 1, PMT on PID 0x1000, video on 0x100, audio on 0x101):
 
 - the decoder configuration records (AVC/HEVC) give the parameter sets, which are put in front of every keyframe that
-  lacks them; the AudioSpecificConfig gives the ADTS headers;
+  lacks them; for AV1 the configuration record gives the sequence header OBU, put in front of every key frame that
+  lacks it; the AudioSpecificConfig gives the ADTS headers;
 - the stream starts once both sequence headers arrived, or 2 s after the first one (audio-only and video-only
   publishers); nothing is sent before the first keyframe;
 - RTMP millisecond timestamps are unwrapped onto one 90 kHz timeline; the composition time gives the PTS; a jump of
@@ -175,9 +180,14 @@ An `rtmp` output publishes the stream to a server with one TCP connection (TLS f
 
 What is sent:
 
-- H.264 as classic FLV (`avcC` decoder configuration), H.265 as enhanced RTMP (`hvc1`, `hvcC`), AAC (the
+- H.264 as classic FLV (`avcC` decoder configuration), H.265 as enhanced RTMP (`hvc1`, `hvcC`), AV1 as enhanced
+  RTMP (`av01`, `av1C`; AV1 in the transport stream as the AOM specification carries it), AAC (the
   AudioSpecificConfig from the ADTS headers). The first video stream of the program and its first AAC stream are used;
   other tracks are left out.
+- For H.265 and AV1 the `connect` announces the codec (`fourCcList`, `videoFourCcInfoMap`). A server whose reply names
+  its codecs without this one is not published to: the status is `failed` with "the RTMP server does not accept AV1
+  (av01) video: its connect reply lists ...". A server that names no codecs is tried anyway. A codec change of the
+  stream to another enhanced codec reconnects to announce it. See [enhanced-rtmp.md](enhanced-rtmp.md).
 - The connection starts with `@setDataFrame`/`onMetaData` (size and codecs), the sequence headers and a keyframe: the
   first frame sent is the first keyframe after the connection was made (at most one GOP of the stream is skipped; audio
   before it is dropped). Time stamps start at zero for every connection. Frames carry their composition time.
@@ -187,7 +197,7 @@ What is sent:
   and the audio/video offset of the new input is kept (no lip-sync error at YouTube or Twitch).
 - MPEG-2 and MPEG-4 part 2 video and MP2, AC-3, E-AC-3 and DTS audio cannot be carried: the output status is
   `unsupported_codec` with the reason, nothing connects (an open connection is closed), and the output sends again as
-  soon as the stream has H.264/H.265 and AAC (or one of them alone). The rest of the stream is not affected.
+  soon as the stream has H.264/H.265/AV1 and AAC (or one of them alone). The rest of the stream is not affected.
 - The output never holds up the stream. What the socket does not take waits in a buffer of at most 4 MiB; a server that
   takes nothing for 5 s, or lets the buffer fill, is a slow consumer: the connection is closed and opened again.
 - `on_demand` streams cannot have an `rtmp` output (it pushes data), and an `rtmp` output is not possible in a
@@ -235,8 +245,8 @@ only waits for clients, so an `on_demand` stream may have one (the first player 
 
 **What a player gets.** The server answers `play` with Stream Begin, `NetStream.Play.Reset` and
 `NetStream.Play.Start`, then sends `onMetaData` (size and codecs), the video and audio sequence headers and the frames.
-The conversion is the one of the push output ([Pushing](#pushing-to-an-rtmp-server): H.264 as classic FLV, H.265 as
-enhanced RTMP, AAC; the same timeline rules, so an input switch never makes a time stamp go back), done once for all
+The conversion is the one of the push output ([Pushing](#pushing-to-an-rtmp-server): H.264 as classic FLV, H.265 and
+AV1 as enhanced RTMP, AAC; the same timeline rules, so an input switch never makes a time stamp go back), done once for all
 players of the output. A player that joins later is sent the latest metadata and sequence headers and then starts at
 the next keyframe (for a stream without video at the next audio frame): its time stamps count from that keyframe, with
 audio and video on the same origin. While nobody plays, the output does no conversion.
@@ -271,8 +281,8 @@ changed `rtmp` section restarts the RTMP server and with it disconnects the play
 publishers do).
 
 **Codecs.** MPEG-2 and MPEG-4 part 2 video and MP2, AC-3, E-AC-3 and DTS audio cannot be carried: the output status is
-`unsupported_codec` with the reason, the players are closed and new ones are refused until the stream has H.264/H.265 and
-AAC (or one of them alone) again.
+`unsupported_codec` with the reason, the players are closed and new ones are refused until the stream has
+H.264/H.265/AV1 and AAC (or one of them alone) again.
 
 **Plain RTMP sends the token in clear text.** Use an RTMPS listener for players on an untrusted network.
 

@@ -315,6 +315,9 @@ pub struct ServerConfig {
     pub epoch: u32,
     /// Seed for the handshake random bytes.
     pub seed: u64,
+    /// Enhanced RTMP video FourCCs announced in the `connect` reply (`fourCcList` and
+    /// `videoFourCcInfoMap` with CanForward) to a client that announced enhanced RTMP itself.
+    pub video_fourccs: Vec<String>,
 }
 
 impl Default for ServerConfig {
@@ -324,7 +327,111 @@ impl Default for ServerConfig {
             window_ack_size: DEFAULT_WINDOW,
             epoch: 0,
             seed: 0x0067_616d_6d69_7479,
+            video_fourccs: ["av01", "hvc1", "avc1"].map(String::from).to_vec(),
         }
+    }
+}
+
+/// `FourCcInfoMask` of enhanced RTMP: the codec can be decoded.
+pub const FOURCC_CAN_DECODE: f64 = 1.0;
+/// `FourCcInfoMask`: the codec can be encoded.
+pub const FOURCC_CAN_ENCODE: f64 = 2.0;
+/// `FourCcInfoMask`: the codec can be forwarded.
+pub const FOURCC_CAN_FORWARD: f64 = 4.0;
+/// `CapsExMask` of enhanced RTMP: ModEx packets are understood.
+const CAPS_EX_MOD_EX: f64 = 4.0;
+
+/// Whether a `connect` command object announces enhanced RTMP.
+fn announces_enhanced(object: &[(String, Amf0Value)]) -> bool {
+    [
+        "fourCcList",
+        "videoFourCcInfoMap",
+        "audioFourCcInfoMap",
+        "capsEx",
+    ]
+    .iter()
+    .any(|k| crate::amf0::object_get(object, k).is_some())
+}
+
+/// The `fourCcList` and `videoFourCcInfoMap` properties for `fourccs` with `flags`.
+fn fourcc_properties(fourccs: &[String], flags: f64) -> [(String, Amf0Value); 2] {
+    [
+        (
+            "fourCcList".into(),
+            Amf0Value::StrictArray(fourccs.iter().map(Amf0Value::string).collect()),
+        ),
+        (
+            "videoFourCcInfoMap".into(),
+            Amf0Value::Object(
+                fourccs
+                    .iter()
+                    .map(|f| (f.clone(), Amf0Value::Number(flags)))
+                    .collect(),
+            ),
+        ),
+    ]
+}
+
+/// The video codecs a server named in its `connect` reply (enhanced RTMP).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ServerVideoCodecs {
+    /// `fourCcList` entries.
+    pub list: Vec<String>,
+    /// `videoFourCcInfoMap` entries with their `FourCcInfoMask`.
+    pub map: Vec<(String, f64)>,
+}
+
+impl ServerVideoCodecs {
+    /// Reads `fourCcList` and `videoFourCcInfoMap` from the properties and information
+    /// objects of a `connect` reply; `None` when neither names a codec.
+    fn from_reply(objects: &[&Amf0Value]) -> Option<Self> {
+        let mut found = Self::default();
+        let mut any = false;
+        for object in objects {
+            let Some(o) = object.as_object() else {
+                continue;
+            };
+            if let Some(Amf0Value::StrictArray(list)) = crate::amf0::object_get(o, "fourCcList") {
+                any = true;
+                found
+                    .list
+                    .extend(list.iter().filter_map(Amf0Value::as_str).map(str::to_owned));
+            }
+            if let Some(map) =
+                crate::amf0::object_get(o, "videoFourCcInfoMap").and_then(Amf0Value::as_object)
+            {
+                any = true;
+                found.map.extend(
+                    map.iter()
+                        .map(|(k, v)| (k.clone(), v.as_number().unwrap_or(0.0))),
+                );
+            }
+        }
+        any.then_some(found)
+    }
+
+    /// Whether the server accepts `fourcc` (the `*` wildcard included). A
+    /// `videoFourCcInfoMap` entry counts when it has any capability flag.
+    #[must_use]
+    pub fn accepts(&self, fourcc: &str) -> bool {
+        let listed = self.list.iter().any(|f| f == fourcc || f == "*");
+        let mapped = self
+            .map
+            .iter()
+            .any(|(f, flags)| (f == fourcc || f == "*") && *flags >= 1.0 && flags.fract() == 0.0);
+        listed || mapped
+    }
+
+    /// Every FourCC the server named, without duplicates.
+    #[must_use]
+    pub fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for f in self.list.iter().chain(self.map.iter().map(|(f, _)| f)) {
+            if !names.contains(f) {
+                names.push(f.clone());
+            }
+        }
+        names
     }
 }
 
@@ -366,7 +473,11 @@ impl std::fmt::Debug for ServerStream {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConnectState {
     Waiting,
-    Pending { transaction_id_bits: u64 },
+    Pending {
+        transaction_id_bits: u64,
+        /// The client announced enhanced RTMP: the reply names our codecs.
+        enhanced: bool,
+    },
     Accepted,
     Rejected,
 }
@@ -487,6 +598,7 @@ impl ServerSession {
     pub fn accept_connect(&mut self) -> Result<(), RtmpError> {
         let ConnectState::Pending {
             transaction_id_bits,
+            enhanced,
         } = self.connect
         else {
             return Err(RtmpError::InvalidState("no connect pending"));
@@ -507,14 +619,22 @@ impl ServerSession {
         }
         .to_object();
         info.push(("objectEncoding".into(), Amf0Value::Number(0.0)));
+        let mut properties = vec![
+            ("fmsVer".into(), Amf0Value::string("FMS/3,0,1,123")),
+            ("capabilities".into(), Amf0Value::Number(31.0)),
+        ];
+        if enhanced && !self.config.video_fourccs.is_empty() {
+            properties.extend(fourcc_properties(
+                &self.config.video_fourccs,
+                FOURCC_CAN_FORWARD,
+            ));
+            properties.push(("capsEx".into(), Amf0Value::Number(CAPS_EX_MOD_EX)));
+        }
         self.conn.send_command(
             0,
             &Command::Result {
                 transaction_id: f64::from_bits(transaction_id_bits),
-                command_object: Amf0Value::Object(vec![
-                    ("fmsVer".into(), Amf0Value::string("FMS/3,0,1,123")),
-                    ("capabilities".into(), Amf0Value::Number(31.0)),
-                ]),
+                command_object: Amf0Value::Object(properties),
                 args: vec![Amf0Value::Object(info)],
             },
         )?;
@@ -527,6 +647,7 @@ impl ServerSession {
     pub fn reject_connect(&mut self, description: &str) -> Result<(), RtmpError> {
         let ConnectState::Pending {
             transaction_id_bits,
+            ..
         } = self.connect
         else {
             return Err(RtmpError::InvalidState("no connect pending"));
@@ -830,6 +951,7 @@ impl ServerSession {
             let tc_url = get("tcUrl");
             self.connect = ConnectState::Pending {
                 transaction_id_bits: transaction_id.to_bits(),
+                enhanced: announces_enhanced(&command_object),
             };
             self.conn.events.push_back(SessionEvent::ConnectRequest {
                 app,
@@ -1000,6 +1122,10 @@ pub struct ClientConfig {
     pub epoch: u32,
     /// Seed for the handshake random bytes.
     pub seed: u64,
+    /// Enhanced RTMP video FourCCs announced in `connect` (`fourCcList`, and for a publisher
+    /// `videoFourCcInfoMap` with CanEncode). Empty sends a classic `connect`. A player gets
+    /// the codecs it can receive by default; a publisher sets the codec it will send.
+    pub video_fourccs: Vec<String>,
 }
 
 impl std::fmt::Debug for ClientConfig {
@@ -1014,6 +1140,7 @@ impl std::fmt::Debug for ClientConfig {
             .field("buffer_ms", &self.buffer_ms)
             .field("epoch", &self.epoch)
             .field("seed", &self.seed)
+            .field("video_fourccs", &self.video_fourccs)
             .finish()
     }
 }
@@ -1039,6 +1166,11 @@ impl ClientConfig {
             buffer_ms: 3000,
             epoch: 0,
             seed: 0x0072_746d_7063_6c69,
+            video_fourccs: match role {
+                // Enhanced RTMP: we can receive AV1, HEVC and AVC in the extended layout.
+                ClientRole::Play => ["av01", "hvc1", "avc1"].map(String::from).to_vec(),
+                ClientRole::Publish => Vec::new(),
+            },
         })
     }
 }
@@ -1064,6 +1196,7 @@ pub struct ClientSession {
     connect_txn: f64,
     create_stream_txn: f64,
     stream_id: Option<u32>,
+    server_codecs: Option<ServerVideoCodecs>,
 }
 
 impl ClientSession {
@@ -1081,6 +1214,7 @@ impl ClientSession {
             connect_txn: 0.0,
             create_stream_txn: 0.0,
             stream_id: None,
+            server_codecs: None,
         })
     }
 
@@ -1116,6 +1250,13 @@ impl ClientSession {
     /// The message stream id, once `createStream` succeeded.
     pub fn stream_id(&self) -> Option<u32> {
         self.stream_id
+    }
+
+    /// The video codecs the server named in its `connect` reply (enhanced RTMP `fourCcList`
+    /// or `videoFourCcInfoMap`); `None` before the reply and when it named none (a server
+    /// that does not speak enhanced RTMP, or does not say).
+    pub fn server_video_codecs(&self) -> Option<&ServerVideoCodecs> {
+        self.server_codecs.as_ref()
     }
 
     /// Whether publishing or playing has started.
@@ -1204,22 +1345,27 @@ impl ClientSession {
             ("flashVer".into(), Amf0Value::string(&self.config.flash_ver)),
             ("tcUrl".into(), Amf0Value::string(&self.config.tc_url)),
         ];
-        if self.config.role == ClientRole::Play {
-            object.extend([
-                ("fpad".into(), Amf0Value::Boolean(false)),
-                ("capabilities".into(), Amf0Value::Number(15.0)),
-                ("audioCodecs".into(), Amf0Value::Number(4071.0)),
-                ("videoCodecs".into(), Amf0Value::Number(252.0)),
-                ("videoFunction".into(), Amf0Value::Number(1.0)),
-                // Enhanced RTMP: we can receive HEVC and AVC in the extended layout.
-                (
-                    "fourCcList".into(),
-                    Amf0Value::StrictArray(vec![
-                        Amf0Value::string("hvc1"),
-                        Amf0Value::string("avc1"),
-                    ]),
-                ),
-            ]);
+        let fourccs = &self.config.video_fourccs;
+        match self.config.role {
+            ClientRole::Play => {
+                object.extend([
+                    ("fpad".into(), Amf0Value::Boolean(false)),
+                    ("capabilities".into(), Amf0Value::Number(15.0)),
+                    ("audioCodecs".into(), Amf0Value::Number(4071.0)),
+                    ("videoCodecs".into(), Amf0Value::Number(252.0)),
+                    ("videoFunction".into(), Amf0Value::Number(1.0)),
+                ]);
+                if !fourccs.is_empty() {
+                    object.push((
+                        "fourCcList".into(),
+                        Amf0Value::StrictArray(fourccs.iter().map(Amf0Value::string).collect()),
+                    ));
+                }
+            }
+            ClientRole::Publish if !fourccs.is_empty() => {
+                object.extend(fourcc_properties(fourccs, FOURCC_CAN_ENCODE));
+            }
+            ClientRole::Publish => {}
         }
         let txn = self.next_txn();
         self.connect_txn = txn;
@@ -1302,10 +1448,13 @@ impl ClientSession {
         match cmd {
             Command::Result {
                 transaction_id,
+                command_object,
                 args,
-                ..
             } => {
                 if self.state == ClientState::Connecting && transaction_id == self.connect_txn {
+                    let mut objects = vec![&command_object];
+                    objects.extend(args.iter());
+                    self.server_codecs = ServerVideoCodecs::from_reply(&objects);
                     self.conn.events.push_back(SessionEvent::Connected);
                     self.request_stream()?;
                 } else if self.state == ClientState::CreatingStream

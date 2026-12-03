@@ -5,8 +5,11 @@
 //!
 //! - **Sequence headers.** The AVCDecoderConfigurationRecord or HEVCDecoderConfigurationRecord
 //!   gives the NAL length size and the parameter sets (put in front of every keyframe that
-//!   lacks them, [`es_mux::annex_b`]); the AudioSpecificConfig gives the [`AacConfig`] for the
-//!   ADTS headers. The muxer is built once both tracks have their header, or
+//!   lacks them, [`es_mux::annex_b`]); the AV1CodecConfigurationRecord (or the AV1 video
+//!   descriptor of an MPEG2TSSequenceStart) gives the TS descriptor and the sequence header
+//!   OBU (put in front of every key frame that lacks it; AV1 goes into the TS in the AOM
+//!   start-code format, [`gammity_ts::av1`]); the AudioSpecificConfig gives the [`AacConfig`]
+//!   for the ADTS headers. The muxer is built once both tracks have their header, or
 //!   [`HEADER_WAIT`] after the first header (audio-only and video-only publishers). A header
 //!   that changes the set of codecs rebuilds the muxer with [`EsMuxer::continuing`]
 //!   (continuity counters go on, a new PMT version, `discontinuity_indicator`); new parameter
@@ -25,9 +28,10 @@
 //!   video waits for the next keyframe. After a stall of
 //!   the publisher, frames that are late go out at once, but at most [`LATE_REANCHOR`] worth;
 //!   the pace is anchored again from there.
-//! - **Unsupported codecs** (MP3, VP6, AV1, ...) are reported once per connection and that
-//!   track is ignored. Packet types of supported codecs that carry no frames (the enhanced
-//!   RTMP metadata ffmpeg sends after an HEVC header, command frames) are skipped quietly.
+//! - **Unsupported codecs** (MP3, VP6, VP9, Opus, ...) are reported once per connection and
+//!   that track is ignored. VP9 has no standard MPEG-TS mapping, so it cannot be turned into
+//!   TS. Packet types of supported codecs that carry no frames (the enhanced RTMP metadata
+//!   ffmpeg sends after an HEVC or AV1 header, command frames) are skipped quietly.
 //!
 //! Nothing here does I/O; the caller feeds [`FlvRemux::media`], calls [`FlvRemux::poll`]
 //! when [`FlvRemux::next_wake`] says so (and every [`TICK`] to keep the PCR running), and
@@ -39,6 +43,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use gammity_rtmp::{AudioPacket, MediaKind, VideoCodec, VideoPacket};
+use gammity_ts::av1;
 use gammity_ts::es_mux::{self, AacConfig, EsCodec, EsFrame, EsMuxer, NalCodec};
 
 use super::PublisherStats;
@@ -65,9 +70,10 @@ const MAX_PARAMETER_SETS: usize = 32;
 const MAX_BACKLOG_90K: u64 = MAX_BACKLOG.as_secs() * 90_000;
 const LATE_REANCHOR_90K: u64 = LATE_REANCHOR.as_secs() * 90_000;
 
-/// Video codec as stored in [`PublisherStats`]: 0 none, 1 H.264, 2 H.265.
+/// Video codec as stored in [`PublisherStats`]: 0 none, 1 H.264, 2 H.265, 3 AV1.
 pub(crate) const VIDEO_H264: u8 = 1;
 pub(crate) const VIDEO_H265: u8 = 2;
+pub(crate) const VIDEO_AV1: u8 = 3;
 /// Audio codec as stored in [`PublisherStats`]: 0 none, 1 AAC.
 pub(crate) const AUDIO_AAC: u8 = 1;
 
@@ -103,25 +109,79 @@ impl std::fmt::Display for Notice {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct VideoState {
-    codec: VideoCodec,
-    nal_length_size: usize,
-    params: Vec<Vec<u8>>,
+enum VideoState {
+    /// H.264 or H.265: length-prefixed NAL units.
+    Nal {
+        codec: VideoCodec,
+        nal_length_size: usize,
+        params: Vec<Vec<u8>>,
+    },
+    /// AV1: section 5 OBUs.
+    Av1 {
+        /// The AV1 video descriptor of the PMT.
+        descriptor: [u8; 4],
+        /// The newest sequence header OBU (section 5 layout), from the configuration record
+        /// or in-band.
+        sequence_header: Option<Vec<u8>>,
+        /// `reduced_still_picture_header` of that sequence header.
+        reduced_still_picture_header: bool,
+    },
 }
 
 impl VideoState {
-    fn nal_codec(&self) -> NalCodec {
-        match self.codec {
-            VideoCodec::Avc => NalCodec::H264,
-            VideoCodec::Hevc => NalCodec::H265,
+    fn codec(&self) -> VideoCodec {
+        match self {
+            Self::Nal { codec, .. } => *codec,
+            Self::Av1 { .. } => VideoCodec::Av1,
         }
     }
 
     fn es_codec(&self) -> EsCodec {
-        match self.codec {
-            VideoCodec::Avc => EsCodec::H264,
-            VideoCodec::Hevc => EsCodec::H265,
+        match self {
+            Self::Nal {
+                codec: VideoCodec::Hevc,
+                ..
+            } => EsCodec::H265,
+            Self::Nal { .. } => EsCodec::H264,
+            Self::Av1 { descriptor, .. } => EsCodec::Av1 {
+                descriptor: *descriptor,
+            },
         }
+    }
+
+    /// The state of an AV1CodecConfigurationRecord.
+    fn from_av1c(record: &[u8]) -> Result<Self, &'static str> {
+        const WHAT: &str = "AV1 configuration record";
+        let (head, config_obus) = av1::parse_av1c(record).ok_or(WHAT)?;
+        let obus = av1::parse_obus(config_obus).ok_or(WHAT)?;
+        let found = av1::find_sequence_header(&obus);
+        Ok(Self::Av1 {
+            descriptor: av1::ts_descriptor(head),
+            reduced_still_picture_header: found
+                .as_ref()
+                .is_some_and(|(_, seq)| seq.reduced_still_picture_header),
+            sequence_header: found.map(|(obu, _)| obu),
+        })
+    }
+
+    /// The state of an MPEG2TSSequenceStart: the AV1 video descriptor, with or without its
+    /// tag and length. The sequence header comes in-band.
+    fn from_av1_descriptor(d: &[u8]) -> Result<Self, &'static str> {
+        const WHAT: &str = "AV1 video descriptor";
+        let body = match d {
+            [av1::VIDEO_DESCRIPTOR_TAG, len, rest @ ..] if *len >= 4 => rest,
+            _ => d,
+        };
+        let descriptor: [u8; 4] = body.get(..4).and_then(|b| b.try_into().ok()).ok_or(WHAT)?;
+        // marker 1, version 1
+        if descriptor[0] != 0x81 {
+            return Err(WHAT);
+        }
+        Ok(Self::Av1 {
+            descriptor,
+            sequence_header: None,
+            reduced_still_picture_header: false,
+        })
     }
 }
 
@@ -263,32 +323,40 @@ impl FlvRemux {
             }
         };
         match packet {
+            VideoPacket::SequenceStart {
+                codec: VideoCodec::Vp9,
+                ..
+            }
+            | VideoPacket::Mpeg2TsSequenceStart {
+                codec: VideoCodec::Vp9,
+                ..
+            }
+            | VideoPacket::CodedFrames {
+                codec: VideoCodec::Vp9,
+                ..
+            } => self.notice_video(Notice::UnsupportedVideo(VP9_NAME.to_owned())),
             VideoPacket::SequenceStart { codec, config } => {
                 let parsed = match codec {
                     VideoCodec::Avc => parse_avcc(&config),
                     VideoCodec::Hevc => parse_hvcc(&config),
-                };
-                match parsed {
-                    Ok((nal_length_size, params)) => {
-                        let state = VideoState {
-                            codec,
-                            nal_length_size,
-                            params,
-                        };
-                        if self.video.as_ref() != Some(&state) {
-                            self.stats.video_codec.store(
-                                match codec {
-                                    VideoCodec::Avc => VIDEO_H264,
-                                    VideoCodec::Hevc => VIDEO_H265,
-                                },
-                                std::sync::atomic::Ordering::Relaxed,
-                            );
-                            self.video = Some(state);
-                            self.first_header.get_or_insert(now);
-                        }
-                        None
+                    VideoCodec::Av1 => {
+                        return self.video_header(VideoState::from_av1c(&config), now);
                     }
-                    Err(what) => self.notice_video(Notice::BadHeader(what)),
+                    VideoCodec::Vp9 => return None,
+                };
+                let state = parsed.map(|(nal_length_size, params)| VideoState::Nal {
+                    codec,
+                    nal_length_size,
+                    params,
+                });
+                self.video_header(state, now)
+            }
+            VideoPacket::Mpeg2TsSequenceStart { codec, descriptor } => {
+                if codec == VideoCodec::Av1 {
+                    self.video_header(VideoState::from_av1_descriptor(&descriptor), now)
+                } else {
+                    // Defined for AV1 only.
+                    None
                 }
             }
             VideoPacket::CodedFrames {
@@ -297,18 +365,50 @@ impl FlvRemux {
                 composition_time_ms,
                 data,
             } => {
-                let state = self.video.as_ref().filter(|v| v.codec == codec)?;
-                let nal_codec = state.nal_codec();
-                self.nals.clear();
-                if !split_nals(&data, state.nal_length_size, &mut self.nals) {
-                    self.stats.malformed.inc();
+                let (au, idr) = match self.video.as_mut().filter(|v| v.codec() == codec)? {
+                    VideoState::Nal {
+                        codec,
+                        nal_length_size,
+                        params,
+                    } => {
+                        let nal_codec = if *codec == VideoCodec::Hevc {
+                            NalCodec::H265
+                        } else {
+                            NalCodec::H264
+                        };
+                        self.nals.clear();
+                        if !split_nals(&data, *nal_length_size, &mut self.nals) {
+                            self.stats.malformed.inc();
+                            return None;
+                        }
+                        let nals: Vec<&[u8]> =
+                            self.nals.iter().map(|&(a, b)| &data[a..b]).collect();
+                        let params: Vec<&[u8]> = params.iter().map(Vec::as_slice).collect();
+                        let mut au = Vec::with_capacity(data.len() + 64);
+                        let idr = es_mux::annex_b(nal_codec, &nals, &params, &mut au);
+                        (au, idr)
+                    }
+                    VideoState::Av1 {
+                        sequence_header,
+                        reduced_still_picture_header,
+                        ..
+                    } => {
+                        let Some(au) = av1_access_unit(
+                            &data,
+                            frame_type.is_key(),
+                            sequence_header,
+                            reduced_still_picture_header,
+                        ) else {
+                            self.stats.malformed.inc();
+                            return None;
+                        };
+                        au
+                    }
+                };
+                if au.is_empty() {
                     return None;
                 }
-                let nals: Vec<&[u8]> = self.nals.iter().map(|&(a, b)| &data[a..b]).collect();
-                let params: Vec<&[u8]> = state.params.iter().map(Vec::as_slice).collect();
-                let mut au = Vec::with_capacity(data.len() + 64);
-                let idr = es_mux::annex_b(nal_codec, &nals, &params, &mut au);
-                let keyframe = idr || frame_type.is_key();
+                let keyframe = idr || (codec != VideoCodec::Av1 && frame_type.is_key());
                 if self.waiting_for_keyframe {
                     if !keyframe {
                         return None;
@@ -333,20 +433,24 @@ impl FlvRemux {
             // The end of a sequence carries no frame; a new header may follow.
             VideoPacket::SequenceEnd { .. } => None,
             VideoPacket::Unsupported {
-                codec_id, fourcc, ..
+                codec_id,
+                fourcc,
+                packet_type,
             } => {
                 let supported = matches!(codec_id, Some(7))
-                    || matches!(fourcc, Some(f) if &f == b"avc1" || &f == b"hvc1");
-                if supported {
-                    // Metadata, command frames and other packet types without a frame.
-                    None
-                } else {
-                    let name = match (codec_id, fourcc) {
-                        (_, Some(f)) => fourcc_name(f),
-                        (Some(id), None) => legacy_video_name(id),
-                        (None, None) => "unknown".to_owned(),
-                    };
-                    self.notice_video(Notice::UnsupportedVideo(name))
+                    || matches!(fourcc, Some(f) if matches!(&f, b"avc1" | b"hvc1" | b"av01"));
+                match (codec_id, fourcc) {
+                    // Metadata and other packet types of a supported codec without a frame.
+                    _ if supported => None,
+                    // Enhanced RTMP without a FourCC: multitrack video, or a command frame.
+                    (None, None) if packet_type == Some(6) => self.notice_video(
+                        Notice::UnsupportedVideo("multitrack enhanced RTMP video".to_owned()),
+                    ),
+                    (None, None) => None,
+                    (_, Some(f)) => self.notice_video(Notice::UnsupportedVideo(fourcc_name(f))),
+                    (Some(id), None) => {
+                        self.notice_video(Notice::UnsupportedVideo(legacy_video_name(id)))
+                    }
                 }
             }
         }
@@ -399,7 +503,43 @@ impl FlvRemux {
             AudioPacket::Unsupported { sound_format } => {
                 self.notice_audio(Notice::UnsupportedAudio(sound_format_name(sound_format)))
             }
+            // AAC packets without a frame (sequence end, ...).
+            AudioPacket::Enhanced {
+                fourcc: Some(f), ..
+            } if &f == b"mp4a" => None,
+            AudioPacket::Enhanced { fourcc, .. } => {
+                let name = match fourcc {
+                    Some(f) => audio_fourcc_name(f),
+                    None => "multitrack enhanced RTMP audio".to_owned(),
+                };
+                self.notice_audio(Notice::UnsupportedAudio(name))
+            }
         }
+    }
+
+    /// Takes over a parsed video sequence header (or reports a broken one).
+    fn video_header(
+        &mut self,
+        state: Result<VideoState, &'static str>,
+        now: Instant,
+    ) -> Option<Notice> {
+        let state = match state {
+            Ok(state) => state,
+            Err(what) => return self.notice_video(Notice::BadHeader(what)),
+        };
+        if self.video.as_ref() != Some(&state) {
+            let code = match state.codec() {
+                VideoCodec::Hevc => VIDEO_H265,
+                VideoCodec::Av1 => VIDEO_AV1,
+                _ => VIDEO_H264,
+            };
+            self.stats
+                .video_codec
+                .store(code, std::sync::atomic::Ordering::Relaxed);
+            self.video = Some(state);
+            self.first_header.get_or_insert(now);
+        }
+        None
     }
 
     fn notice_video(&mut self, notice: Notice) -> Option<Notice> {
@@ -674,6 +814,54 @@ pub(crate) fn parse_hvcc(b: &[u8]) -> Result<(usize, Vec<Vec<u8>>), &'static str
     Ok((nal_length_size, params))
 }
 
+/// What the notice calls VP9.
+const VP9_NAME: &str = "VP9 (vp09), which has no standard MPEG-TS mapping,";
+
+/// One AV1 temporal unit (section 5 OBUs, as enhanced RTMP carries them) in the TS
+/// start-code format, with the sequence header in front of a key frame that lacks it.
+/// Returns the payload and whether it is a key frame; `None` when the OBUs are malformed.
+///
+/// An in-band sequence header replaces the stored one. A key frame without any known
+/// sequence header cannot be decoded and does not count as a key frame.
+fn av1_access_unit(
+    data: &[u8],
+    flv_key: bool,
+    sequence_header: &mut Option<Vec<u8>>,
+    reduced_still_picture_header: &mut bool,
+) -> Option<(Vec<u8>, bool)> {
+    let obus = av1::parse_obus(data)?;
+    let in_band = av1::find_sequence_header(&obus);
+    if let Some((obu, seq)) = &in_band {
+        *sequence_header = Some(obu.clone());
+        *reduced_still_picture_header = seq.reduced_still_picture_header;
+    }
+    let key = flv_key || av1::is_key_frame(&obus, *reduced_still_picture_header);
+    let mut au = Vec::with_capacity(data.len() + 64);
+    if !key || in_band.is_some() {
+        av1::to_start_code(&obus, &mut au);
+        return Some((au, key));
+    }
+    let Some(stored) = sequence_header.as_deref() else {
+        av1::to_start_code(&obus, &mut au);
+        return Some((au, false));
+    };
+    let mut with_header = av1::parse_obus(stored)?;
+    with_header.extend(obus);
+    av1::to_start_code(&with_header, &mut au);
+    Some((au, true))
+}
+
+fn audio_fourcc_name(f: [u8; 4]) -> String {
+    match &f {
+        b"Opus" => "Opus (enhanced RTMP)".to_owned(),
+        b"ac-3" => "AC-3 (enhanced RTMP)".to_owned(),
+        b"ec-3" => "E-AC-3 (enhanced RTMP)".to_owned(),
+        b"fLaC" => "FLAC (enhanced RTMP)".to_owned(),
+        b".mp3" => "MP3 (enhanced RTMP)".to_owned(),
+        _ => format!("enhanced RTMP audio {}", fourcc_name(f)),
+    }
+}
+
 fn fourcc_name(f: [u8; 4]) -> String {
     let text: String = f
         .iter()
@@ -686,8 +874,8 @@ fn fourcc_name(f: [u8; 4]) -> String {
         })
         .collect();
     match &f {
-        b"av01" => "AV1 (av01)".to_owned(),
-        b"vp09" => "VP9 (vp09)".to_owned(),
+        b"vp09" => VP9_NAME.to_owned(),
+        b"vvc1" => "H.266 (vvc1)".to_owned(),
         b"vp08" => "VP8 (vp08)".to_owned(),
         _ => format!("FourCC {text}"),
     }
@@ -926,5 +1114,161 @@ mod tests {
         // The enhanced RTMP metadata packet of an HEVC stream is skipped quietly.
         let meta = Bytes::from_static(&[0x84, b'h', b'v', b'c', b'1', 0]);
         assert_eq!(r.media(MediaKind::Video, 60, &meta, t0), None);
+    }
+
+    /// The `av1C` ffmpeg 9 writes for libsvtav1 160x90 (main profile, 8-bit 4:2:0).
+    const AV1C: [u8; 17] = [
+        0x81, 0x00, 0x0c, 0x00, 0x0a, 0x0b, 0x02, 0x00, 0x00, 0x05, 0x1d, 0xa7, 0xec, 0x80, 0x5f,
+        0x00, 0x08,
+    ];
+
+    fn av1_tag(packet: &VideoPacket) -> Bytes {
+        Bytes::from(packet.to_vec(true).unwrap())
+    }
+
+    /// A temporal unit: a temporal delimiter and a frame OBU (key or inter frame header).
+    fn av1_frame(key: bool) -> Bytes {
+        let mut tu = vec![0x12, 0x00];
+        let first = if key { 0x10 } else { 0x30 };
+        av1::write_obu(&[av1::OBU_FRAME << 3], &[first, 0, 0, 0, 0x55], &mut tu);
+        av1_tag(&VideoPacket::CodedFrames {
+            codec: VideoCodec::Av1,
+            frame_type: if key {
+                gammity_rtmp::VideoFrameType::Key
+            } else {
+                gammity_rtmp::VideoFrameType::Inter
+            },
+            composition_time_ms: 0,
+            data: Bytes::from(tu),
+        })
+    }
+
+    fn pmt_of(ts: &[u8]) -> gammity_ts::Pmt {
+        let mut pmt = None;
+        let mut asm = gammity_ts::SectionAssembler::new();
+        for raw in ts.chunks(188) {
+            let p = gammity_ts::TsPacket::from_slice(raw).unwrap();
+            if p.pid() == es_mux::PMT_PID {
+                asm.push(&p, |s| pmt = Some(gammity_ts::Pmt::parse(s).unwrap()));
+            }
+        }
+        pmt.unwrap()
+    }
+
+    #[test]
+    fn av1_becomes_aom_ts_with_the_sequence_header_in_front_of_key_frames() {
+        let t0 = Instant::now();
+        let stats = Arc::new(PublisherStats::default());
+        let mut r = FlvRemux::new(Arc::clone(&stats), t0);
+        let header = av1_tag(&VideoPacket::SequenceStart {
+            codec: VideoCodec::Av1,
+            config: Bytes::from_static(&AV1C),
+        });
+        assert_eq!(r.media(MediaKind::Video, 0, &header, t0), None);
+        assert_eq!(stats.video_codec(), Some("av1"));
+        r.media(MediaKind::Audio, 0, &aac_header(), t0);
+        assert!(r.is_muxing());
+        // Inter frames before the first key frame are dropped.
+        r.media(MediaKind::Video, 0, &av1_frame(false), t0);
+        assert_eq!(r.queued(), 0);
+        for i in 0..5u32 {
+            r.media(MediaKind::Video, i * 40, &av1_frame(i == 0), t0);
+            r.media(MediaKind::Audio, i * 40, &aac_frame(), t0);
+        }
+        r.poll(t0 + Duration::from_secs(1));
+        let ts = r.take_output().unwrap();
+        assert_eq!(stats.keyframes.get(), 1);
+        assert_eq!(stats.video_frames.get(), 5);
+
+        let pmt = pmt_of(&ts);
+        let video = &pmt.streams[0];
+        assert!(video.is_av1(), "{video:?}");
+        assert_eq!(video.descriptors[1].data, vec![0x81, 0x00, 0x0c, 0xC0]);
+        assert_eq!(pmt.streams[1].stream_type, 0x0F);
+        // The sequence header went in front of the key frame (start-code format), the
+        // temporal delimiter was left out.
+        let sh = [0, 0, 1, 0x0a, 0x0b, 0x02, 0x00, 0x00, 0x05];
+        assert_eq!(ts.windows(sh.len()).filter(|w| *w == sh).count(), 1);
+        assert!(!ts.windows(5).any(|w| w == [0, 0, 1, 0x12, 0x00]));
+    }
+
+    #[test]
+    fn av1_from_an_mpeg2ts_sequence_start_waits_for_an_in_band_sequence_header() {
+        let t0 = Instant::now();
+        let stats = Arc::new(PublisherStats::default());
+        let mut r = FlvRemux::new(Arc::clone(&stats), t0);
+        let header = av1_tag(&VideoPacket::Mpeg2TsSequenceStart {
+            codec: VideoCodec::Av1,
+            descriptor: Bytes::from_static(&[0x80, 4, 0x81, 0x00, 0x0c, 0xC0]),
+        });
+        assert_eq!(r.media(MediaKind::Video, 0, &header, t0), None);
+        r.poll(t0 + HEADER_WAIT);
+        assert!(r.is_muxing());
+        // No sequence header known: a key frame cannot start the stream.
+        r.media(MediaKind::Video, 0, &av1_frame(true), t0);
+        assert_eq!(stats.video_frames.get(), 0);
+        // A key frame with its sequence header in-band does.
+        let mut tu = AV1C[4..].to_vec();
+        av1::write_obu(&[av1::OBU_FRAME << 3], &[0x10, 0, 0x55], &mut tu);
+        let key = av1_tag(&VideoPacket::CodedFrames {
+            codec: VideoCodec::Av1,
+            frame_type: gammity_rtmp::VideoFrameType::Key,
+            composition_time_ms: 0,
+            data: Bytes::from(tu),
+        });
+        r.media(MediaKind::Video, 40, &key, t0);
+        // Later key frames without it get the stored one.
+        r.media(MediaKind::Video, 80, &av1_frame(true), t0);
+        assert_eq!(stats.video_frames.get(), 2);
+        assert_eq!(stats.keyframes.get(), 2);
+        // Broken descriptors and OBUs are reported or counted, never a panic.
+        let bad = av1_tag(&VideoPacket::Mpeg2TsSequenceStart {
+            codec: VideoCodec::Av1,
+            descriptor: Bytes::from_static(&[1, 2]),
+        });
+        let mut r2 = FlvRemux::new(Arc::default(), t0);
+        assert!(matches!(
+            r2.media(MediaKind::Video, 0, &bad, t0),
+            Some(Notice::BadHeader(_))
+        ));
+        let garbage = av1_tag(&VideoPacket::CodedFrames {
+            codec: VideoCodec::Av1,
+            frame_type: gammity_rtmp::VideoFrameType::Key,
+            composition_time_ms: 0,
+            data: Bytes::from_static(&[0x32, 0x09, 1]),
+        });
+        r.media(MediaKind::Video, 120, &garbage, t0);
+        assert_eq!(stats.malformed.get(), 1);
+    }
+
+    #[test]
+    fn vp9_and_enhanced_audio_codecs_are_reported_once() {
+        let t0 = Instant::now();
+        let mut r = FlvRemux::new(Arc::default(), t0);
+        let vp9 = av1_tag(&VideoPacket::SequenceStart {
+            codec: VideoCodec::Vp9,
+            config: Bytes::from_static(&[1, 0, 0, 0]),
+        });
+        let Some(Notice::UnsupportedVideo(name)) = r.media(MediaKind::Video, 0, &vp9, t0) else {
+            panic!("VP9 is reported");
+        };
+        assert!(name.contains("no standard MPEG-TS mapping"), "{name}");
+        assert_eq!(r.media(MediaKind::Video, 0, &vp9, t0), None);
+        let mut opus = vec![0x90];
+        opus.extend_from_slice(b"Opus");
+        let Some(Notice::UnsupportedAudio(name)) =
+            r.media(MediaKind::Audio, 0, &Bytes::from(opus), t0)
+        else {
+            panic!("Opus is reported");
+        };
+        assert!(name.starts_with("Opus"), "{name}");
+        // Enhanced AAC (`mp4a`) is AAC.
+        let mut r = FlvRemux::new(Arc::default(), t0);
+        let mut seq = vec![0x90];
+        seq.extend_from_slice(b"mp4a");
+        seq.extend_from_slice(&[0x12, 0x10]);
+        assert_eq!(r.media(MediaKind::Audio, 0, &Bytes::from(seq), t0), None);
+        r.poll(t0 + HEADER_WAIT);
+        assert!(r.is_muxing());
     }
 }
