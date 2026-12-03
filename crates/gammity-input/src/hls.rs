@@ -769,7 +769,7 @@ impl Fetcher {
         let mut mirror = self.mirrors.best(tokio::time::Instant::now());
         loop {
             let url = self.mirrors.url(mirror).clone();
-            match self.get_playlist(&url, cancel, false).await {
+            match self.get_playlist(&url, mirror, cancel, false).await {
                 Ok((final_url, text)) => {
                     self.mirrors.success(mirror);
                     return Ok((mirror, final_url, text));
@@ -881,7 +881,10 @@ impl Fetcher {
                 } else {
                     src.url.clone()
                 };
-                match self.get_playlist(&reload, cancel, no_cache).await {
+                match self
+                    .get_playlist(&reload, src.mirror, cancel, no_cache)
+                    .await
+                {
                     Err(FetchError::Cancelled) => return Ended::Cancelled,
                     Err(FetchError::Failed(Failure::Denied(e))) => return Ended::Denied(e),
                     Err(FetchError::Failed(Failure::Other(e))) => {
@@ -991,7 +994,7 @@ impl Fetcher {
         let want = master.variants[*chosen].clone();
         if !self.mirror_masters.contains_key(&m) {
             let url = self.mirrors.url(m).clone();
-            let (final_url, text) = self.get_playlist(&url, cancel, false).await?;
+            let (final_url, text) = self.get_playlist(&url, m, cancel, false).await?;
             let Ok(Playlist::Master(other)) = hls_playlist::parse(&text) else {
                 return Err(FetchError::failed("the mirror has no master playlist"));
             };
@@ -1034,7 +1037,7 @@ impl Fetcher {
             return Ok(url);
         }
         let media_url = self.media_url_on(m, src, cancel).await?;
-        let (final_url, text) = self.get_playlist(&media_url, cancel, false).await?;
+        let (final_url, text) = self.get_playlist(&media_url, m, cancel, false).await?;
         let Ok(Playlist::Media(playlist)) = hls_playlist::parse(&text) else {
             return Err(FetchError::failed(
                 "the mirror's media playlist is not usable",
@@ -1091,7 +1094,7 @@ impl Fetcher {
         }
         self.stats.variant_bandwidth.set(variant.bandwidth);
         log_variant(variant);
-        let (url, text) = match self.get_playlist(&variant_url, cancel, false).await {
+        let (url, text) = match self.get_playlist(&variant_url, mirror, cancel, false).await {
             Ok(r) => r,
             Err(FetchError::Cancelled) => return Err(Ended::Cancelled),
             Err(FetchError::Failed(Failure::Denied(e))) => return Err(Ended::Denied(e)),
@@ -1157,7 +1160,7 @@ impl Fetcher {
         let Ok(url) = master_url.join(&variant.uri) else {
             return Ok(None);
         };
-        let (final_url, text) = self.get_playlist(&url, cancel, false).await?;
+        let (final_url, text) = self.get_playlist(&url, src.mirror, cancel, false).await?;
         let Ok(Playlist::Media(m)) = hls_playlist::parse(&text) else {
             return Ok(None);
         };
@@ -1327,11 +1330,12 @@ impl Fetcher {
         loop {
             let started = Instant::now();
             let result = if mirror == src.mirror {
-                self.get(url, MAX_SEGMENT_BYTES, cancel, self.timeout).await
+                self.get(url, mirror, MAX_SEGMENT_BYTES, cancel, self.timeout)
+                    .await
             } else {
                 match self.segment_url_on(mirror, src, seg, cancel).await {
                     Ok(other) => {
-                        self.get(&other, MAX_SEGMENT_BYTES, cancel, self.timeout)
+                        self.get(&other, mirror, MAX_SEGMENT_BYTES, cancel, self.timeout)
                             .await
                     }
                     Err(e) => Err(e),
@@ -1387,15 +1391,17 @@ impl Fetcher {
         }
     }
 
+    /// Loads a playlist of mirror `via` (see [`Fetcher::get_with`]).
     async fn get_playlist(
         &self,
         url: &Url,
+        via: usize,
         cancel: &CancellationToken,
         no_cache: bool,
     ) -> Result<(Url, String), FetchError> {
         let loaded = async {
             let (url, body) = self
-                .get_with(url, MAX_PLAYLIST_BYTES, cancel, self.timeout, no_cache)
+                .get_with(url, via, MAX_PLAYLIST_BYTES, cancel, self.timeout, no_cache)
                 .await?;
             let text = String::from_utf8(body)
                 .map_err(|_| FetchError::failed("playlist is not valid UTF-8"))?;
@@ -1411,18 +1417,25 @@ impl Fetcher {
     async fn get(
         &self,
         url: &Url,
+        via: usize,
         limit: usize,
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<(Url, Vec<u8>), FetchError> {
-        self.get_with(url, limit, cancel, timeout, false).await
+        self.get_with(url, via, limit, cancel, timeout, false).await
     }
 
     /// GET with an overall timeout and a size limit. Returns the final URL (after redirects,
     /// the base for relative URIs) and the body. `no_cache` asks caches for a fresh copy.
+    ///
+    /// `url` is the address of mirror `via` or one its playlists lead to. A bound input sends
+    /// it the headers of that mirror's address: a host the hook named directly gets them by
+    /// the per-host rule, a host the mirror's playlists refer to (variants, segments on a CDN)
+    /// inherits them, as the origin that holds the credentials chose it.
     async fn get_with(
         &self,
         url: &Url,
+        via: usize,
         limit: usize,
         cancel: &CancellationToken,
         timeout: Duration,
@@ -1431,7 +1444,7 @@ impl Fetcher {
         let work = async {
             let mut request = self.client.get(url.clone());
             if let Some(r) = &self.resolve {
-                request = request.headers(r.http.headers_for(url));
+                request = request.headers(r.http.headers_for(self.mirrors.url(via)));
             }
             if no_cache {
                 request = request

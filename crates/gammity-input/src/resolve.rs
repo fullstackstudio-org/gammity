@@ -231,9 +231,10 @@ impl HttpResolving {
         }
     }
 
-    /// The headers of a request to `url`: the configured headers only for a host that may
-    /// have them, the answer's headers only for the hosts the answer named. Any other host
-    /// (a segment on a third host, say) gets neither.
+    /// The headers of a request to `url`, an address the hook named (or the configured one):
+    /// the configured headers only for a host that may have them, the answer's headers only
+    /// for the hosts the answer named; another host gets neither. An address a playlist
+    /// refers to is asked with the headers of the address that playlist came from (HLS).
     pub(crate) fn headers_for(&self, url: &Url) -> HeaderMap {
         let Some(hosts) = &self.hosts else {
             return self.configured_headers.clone();
