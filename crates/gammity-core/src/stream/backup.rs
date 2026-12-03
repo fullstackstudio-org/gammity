@@ -49,12 +49,41 @@
 //! first) and stops the previous one; it never returns by itself. Mode `disabled` never switches
 //! by itself. A manual selection ([`BackupController::set_manual`]) overrides every mode until
 //! it is cleared.
+//!
+//! # External layer
+//!
+//! Systems outside the controller (hooks) steer it through two kinds of state, set by the stream
+//! task from the [`BackupHandle`](crate::stream::BackupHandle) and never awaited: both carry an
+//! end time and lapse through [`tick`](BackupController::tick), so a source that stops talking
+//! always decays to the automatic rules. Precedence, highest first: the manual selection, a
+//! timed override, the preference, the automatic rules (maintenance included).
+//!
+//! - Preference ([`BackupController::set_preference`]): `prefer` is the input on air while it
+//!   is healthy: it runs, and once it has been healthy for [`EXTERNAL_SETTLE`] the stream moves
+//!   to it ([`SwitchReason::Advice`]); while it is on air and not failing, no automatic return
+//!   takes the stream elsewhere. When it fails, the normal failover runs as if there were no
+//!   preference. The `avoid` inputs are treated like inputs in maintenance (they combine with
+//!   [`BackupController::set_avoided`]): used only when nothing else is healthy, and the
+//!   stream moves off them make-before-break. A preferred input that is avoided (either way)
+//!   is not preferred. It applies in every mode.
+//! - Timed override ([`BackupController::set_override`]): from `from` until `until` the stream
+//!   is on the named input ([`SwitchReason::Override`]), whatever the mode and the automatic
+//!   rules say. The input runs from the moment the override is set, so it is warm at `from`.
+//!   If it is unhealthy at `from` (past its initial delay), or unhealthy for `down_after`
+//!   during the override, the override ends. When it ends (time, failure, cleared), the stream
+//!   goes back ([`SwitchReason::OverrideEnd`]) to the preferred input if that is healthy, else
+//!   the input that was on air before if it is healthy, else the best healthy input, else the
+//!   input that was on air before; then the automatic rules continue.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::time::{Duration, Instant};
 
 /// How long the input a stream moves to for maintenance must be healthy before the switch.
 pub const MAINTENANCE_SETTLE: Duration = Duration::from_secs(2);
+
+/// How long the input a preference moves the stream to must be healthy before the switch.
+pub const EXTERNAL_SETTLE: Duration = Duration::from_secs(2);
 
 /// How the active input is chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -339,6 +368,13 @@ pub enum SwitchReason {
     /// The source of the active input went into maintenance; the stream moved to the next
     /// input make-before-break.
     Maintenance,
+    /// An external preference ([`BackupController::set_preference`]): the stream moved to the
+    /// preferred input, or off an input the preference avoids.
+    Advice,
+    /// A timed override began ([`BackupController::set_override`]).
+    Override,
+    /// A timed override ended; the stream went back.
+    OverrideEnd,
 }
 
 impl fmt::Display for SwitchReason {
@@ -352,6 +388,9 @@ impl fmt::Display for SwitchReason {
             Self::Maintenance => {
                 f.write_str("maintenance: the source of the input is in maintenance")
             }
+            Self::Advice => f.write_str("external input preference"),
+            Self::Override => f.write_str("timed override"),
+            Self::OverrideEnd => f.write_str("end of timed override"),
         }
     }
 }
@@ -393,6 +432,104 @@ pub enum BackupEvent {
         /// The selected input.
         input: Option<usize>,
     },
+    /// The preference reached its end time and no longer applies.
+    PreferenceLapsed,
+    /// A timed override took the stream to its input.
+    OverrideStart {
+        /// The input of the override.
+        input: usize,
+    },
+    /// A timed override ended or was dropped (also one that never started).
+    OverrideEnd {
+        /// Why.
+        cause: OverrideEndCause,
+    },
+}
+
+/// Why a timed override ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverrideEndCause {
+    /// Its end time passed.
+    Elapsed,
+    /// Its input was unhealthy at the start, or failed during the override.
+    Unhealthy,
+    /// It was cleared.
+    Cleared,
+    /// Another override replaced it.
+    Replaced,
+    /// Its input was removed from the stream.
+    InputRemoved,
+}
+
+impl OverrideEndCause {
+    /// Stable lowercase name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Elapsed => "elapsed",
+            Self::Unhealthy => "unhealthy",
+            Self::Cleared => "cleared",
+            Self::Replaced => "replaced",
+            Self::InputRemoved => "input_removed",
+        }
+    }
+}
+
+impl fmt::Display for OverrideEndCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The external preference (see the module docs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Pref {
+    prefer: Option<usize>,
+    /// Per input: avoided by the preference.
+    avoid: Vec<bool>,
+    until: Instant,
+}
+
+/// A timed override, scheduled or in force.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Ovr {
+    input: usize,
+    from: Instant,
+    until: Instant,
+}
+
+/// A timed override that is on air.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Brk {
+    /// The input of the override.
+    input: usize,
+    /// The input that was on air before.
+    resume: Option<usize>,
+}
+
+/// The preference in a [`BackupSnapshot`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreferenceState {
+    /// The preferred input.
+    pub prefer: Option<usize>,
+    /// The avoided inputs, in index order.
+    pub avoid: Vec<usize>,
+    /// When it lapses.
+    pub until: Instant,
+    /// The preferred input is on air.
+    pub on_air: bool,
+}
+
+/// The timed override in a [`BackupSnapshot`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverrideState {
+    /// Its input.
+    pub input: usize,
+    /// When it starts.
+    pub from: Instant,
+    /// When it ends.
+    pub until: Instant,
+    /// It is in force (the stream is on its input).
+    pub on_air: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -424,6 +561,10 @@ pub struct BackupSnapshot {
     pub preparing: bool,
     /// The input the stream moves to because its active input is avoided (maintenance).
     pub maintenance_target: Option<usize>,
+    /// The external preference, while it applies.
+    pub preference: Option<PreferenceState>,
+    /// The timed override, scheduled or in force.
+    pub timed_override: Option<OverrideState>,
     /// Per input.
     pub inputs: Vec<InputState>,
 }
@@ -468,6 +609,12 @@ pub struct BackupController {
     /// the target, so a candidate that failed keeps running (and is passed over) instead of
     /// being started again.
     maint_run: Vec<usize>,
+    /// The external preference.
+    pref: Option<Pref>,
+    /// The timed override, scheduled or in force.
+    ovr: Option<Ovr>,
+    /// The timed override on air.
+    brk: Option<Brk>,
     events: Vec<BackupEvent>,
 }
 
@@ -504,6 +651,9 @@ impl BackupController {
             avoided: vec![false; inputs.len()],
             maint_target: None,
             maint_run: Vec::new(),
+            pref: None,
+            ovr: None,
+            brk: None,
             events: Vec::new(),
         }
     }
@@ -575,6 +725,11 @@ impl BackupController {
                         input: input.and_then(remap),
                     },
                     BackupEvent::AllFailed => BackupEvent::AllFailed,
+                    BackupEvent::PreferenceLapsed => BackupEvent::PreferenceLapsed,
+                    BackupEvent::OverrideStart { input } => BackupEvent::OverrideStart {
+                        input: remap(input)?,
+                    },
+                    BackupEvent::OverrideEnd { cause } => BackupEvent::OverrideEnd { cause },
                 })
             })
             .collect();
@@ -587,6 +742,35 @@ impl BackupController {
                     .unwrap_or(false)
             })
             .collect();
+        // The external state follows its inputs; what names a removed input is dropped.
+        if let Some(p) = self.pref.take() {
+            let prefer = p.prefer.and_then(remap);
+            let avoid: Vec<bool> = kept
+                .iter()
+                .map(|k| k.and_then(|o| p.avoid.get(o).copied()).unwrap_or(false))
+                .collect();
+            if prefer.is_some() || avoid.contains(&true) {
+                self.pref = Some(Pref {
+                    prefer,
+                    avoid,
+                    until: p.until,
+                });
+            }
+        }
+        if let Some(o) = self.ovr.take() {
+            match remap(o.input) {
+                Some(input) => self.ovr = Some(Ovr { input, ..o }),
+                None => self.events.push(BackupEvent::OverrideEnd {
+                    cause: OverrideEndCause::InputRemoved,
+                }),
+            }
+        }
+        self.brk = self.brk.and_then(|b| {
+            Some(Brk {
+                input: remap(b.input)?,
+                resume: b.resume.and_then(remap),
+            })
+        });
         self.maint_target = None;
         self.maint_run.clear();
         self.slots = slots;
@@ -646,6 +830,79 @@ impl BackupController {
         self.avoided.get(i).copied().unwrap_or(false)
     }
 
+    /// Whether input `i` is avoided, by maintenance or by the preference: such an input is
+    /// used only when nothing else can serve.
+    fn shunned(&self, i: usize) -> bool {
+        self.avoided(i)
+            || self
+                .pref
+                .as_ref()
+                .is_some_and(|p| p.avoid.get(i).copied().unwrap_or(false))
+    }
+
+    /// Sets the external preference (see the module docs): `prefer` is on air while it is
+    /// healthy, `avoid` is used only when nothing else is healthy, until `until`. Replaces an
+    /// earlier preference; out-of-range indices are ignored. Takes effect at the next
+    /// [`tick`](Self::tick).
+    pub fn set_preference(
+        &mut self,
+        prefer: Option<usize>,
+        avoid: &BTreeSet<usize>,
+        until: Instant,
+    ) {
+        let n = self.slots.len();
+        let mut av = vec![false; n];
+        for &i in avoid.iter().filter(|&&i| i < n) {
+            av[i] = true;
+        }
+        self.pref = Some(Pref {
+            prefer: prefer.filter(|&i| i < n),
+            avoid: av,
+            until,
+        });
+    }
+
+    /// Drops the external preference.
+    pub fn clear_preference(&mut self) {
+        self.pref = None;
+    }
+
+    /// Schedules a timed override (see the module docs): from `from` until `until` the stream
+    /// is on `input`. An override for the same input and start only moves its end; any other
+    /// replaces the earlier one (an override on air stays on air until the new one starts, or
+    /// ends at the next [`tick`](Self::tick) when the new one is not due yet). Ignored when
+    /// `input` is out of range or `until` is not after `from`.
+    pub fn set_override(&mut self, input: usize, from: Instant, until: Instant) {
+        if input >= self.slots.len() || until <= from {
+            return;
+        }
+        if let Some(o) = &mut self.ovr {
+            if o.input == input && o.from == from {
+                o.until = until;
+                return;
+            }
+            self.events.push(BackupEvent::OverrideEnd {
+                cause: OverrideEndCause::Replaced,
+            });
+        }
+        self.ovr = Some(Ovr { input, from, until });
+    }
+
+    /// Ends the timed override; an override on air ends at the next [`tick`](Self::tick).
+    pub fn clear_override(&mut self) {
+        if self.ovr.take().is_some() {
+            self.events.push(BackupEvent::OverrideEnd {
+                cause: OverrideEndCause::Cleared,
+            });
+        }
+    }
+
+    /// The preferred input, unless it is avoided (by maintenance or the preference).
+    fn pref_target(&self) -> Option<usize> {
+        let p = self.pref.as_ref()?.prefer?;
+        (!self.shunned(p)).then_some(p)
+    }
+
     /// The input the stream moves to because its active input is avoided.
     pub fn maintenance_target(&self) -> Option<usize> {
         self.maint_target
@@ -668,9 +925,30 @@ impl BackupController {
 
     /// The input a switch would most likely go to while standby inputs are being prepared
     /// (`preparing`): the stream task warms it up (buffers it) so the switch can be
-    /// seamless. `None` while nothing is being prepared or under a manual selection.
+    /// seamless; also the input the external layer moves the stream to next (see the module
+    /// docs). `None` while nothing is being prepared or under a manual selection.
     pub fn standby_target(&self, now: Instant) -> Option<usize> {
         let a = self.active?;
+        if self.manual.is_none() {
+            // The external layer: the input to go back to while a timed override is on air;
+            // unless the active input is failing (then the failover target comes first), the
+            // input of a timed override before it starts and the preferred input before the
+            // move.
+            if let Some(b) = self.brk {
+                if let Some(r) = b.resume.filter(|&r| r != a) {
+                    return Some(r);
+                }
+            } else if let Some(o) = self.ovr.filter(|o| o.input != a && !self.preparing) {
+                return Some(o.input);
+            }
+            if let Some(p) = self.pref_target().filter(|&p| {
+                !self.preparing
+                    && p != a
+                    && !matches!(self.health(p, now), Health::Unhealthy(_) | Health::Stopped)
+            }) {
+                return Some(p);
+            }
+        }
         if self.manual.is_none() && self.maint_target.is_some() {
             return self.maint_target;
         }
@@ -777,6 +1055,19 @@ impl BackupController {
             all_failed: self.all_failed,
             preparing: self.preparing,
             maintenance_target: self.maint_target,
+            preference: self.pref.as_ref().map(|p| PreferenceState {
+                prefer: p.prefer,
+                avoid: (0..p.avoid.len()).filter(|&i| p.avoid[i]).collect(),
+                until: p.until,
+                on_air: p.prefer.is_some() && p.prefer == self.active,
+            }),
+            timed_override: self.ovr.map(|o| OverrideState {
+                input: o.input,
+                from: o.from,
+                until: o.until,
+                on_air: self.brk.is_some_and(|b| b.input == o.input)
+                    && self.active == Some(o.input),
+            }),
             inputs: (0..self.slots.len())
                 .map(|i| {
                     let health = self.health(i, now);
@@ -810,14 +1101,21 @@ impl BackupController {
             self.switch(first, reason);
         }
         self.health_events(now);
+        self.lapse_external(now);
         if let Some(m) = self.manual {
+            // The operator took over: a timed override on air is theirs now.
+            self.brk = None;
             self.preparing = false;
             self.maint_target = None;
             self.maint_run.clear();
             if self.active != Some(m) {
                 self.switch(m, SwitchReason::Manual);
             }
-        } else if !self.tick_maintenance(now) {
+        } else if self.tick_override(now) {
+            self.preparing = false;
+            self.maint_target = None;
+            self.maint_run.clear();
+        } else if !self.tick_preference(now) && !self.tick_maintenance(now) {
             match self.policy.mode {
                 BackupMode::Active => self.tick_active(now),
                 BackupMode::Passive => self.tick_passive(now),
@@ -825,6 +1123,101 @@ impl BackupController {
             }
         }
         self.apply_running(now);
+    }
+
+    /// Drops the preference and the timed override whose end time passed.
+    fn lapse_external(&mut self, now: Instant) {
+        if self.pref.as_ref().is_some_and(|p| now >= p.until) {
+            self.pref = None;
+            self.events.push(BackupEvent::PreferenceLapsed);
+        }
+        if self.ovr.is_some_and(|o| now >= o.until) {
+            self.ovr = None;
+            self.events.push(BackupEvent::OverrideEnd {
+                cause: OverrideEndCause::Elapsed,
+            });
+        }
+    }
+
+    /// The timed override (see the module docs). Returns true when it decided this tick (the
+    /// automatic rules are skipped).
+    fn tick_override(&mut self, now: Instant) -> bool {
+        let Some(t) = self.ovr.filter(|o| now >= o.from).map(|o| o.input) else {
+            // Nothing due: an override still on air ends.
+            return self.end_break(now);
+        };
+        if self.brk.is_some_and(|b| b.input == t) {
+            if self
+                .down_for(t, now)
+                .is_some_and(|d| d >= self.policy.down_after)
+            {
+                self.ovr = None;
+                self.events.push(BackupEvent::OverrideEnd {
+                    cause: OverrideEndCause::Unhealthy,
+                });
+                return self.end_break(now);
+            }
+            if self.active != Some(t) && self.health(t, now) == Health::Healthy {
+                self.switch(t, SwitchReason::Override);
+            }
+            return true;
+        }
+        match self.health(t, now) {
+            Health::Healthy => {
+                let resume = self.brk.map_or(self.active, |b| b.resume);
+                self.brk = Some(Brk { input: t, resume });
+                self.events.push(BackupEvent::OverrideStart { input: t });
+                if self.active != Some(t) {
+                    self.switch(t, SwitchReason::Override);
+                }
+                true
+            }
+            Health::Unhealthy(_) => {
+                self.ovr = None;
+                self.events.push(BackupEvent::OverrideEnd {
+                    cause: OverrideEndCause::Unhealthy,
+                });
+                self.end_break(now)
+            }
+            // Not ready yet: wait for it; an earlier override on air stays on air meanwhile.
+            Health::Starting | Health::Stopped => self.brk.is_some(),
+        }
+    }
+
+    /// Ends the timed override on air, if any: goes back (see the module docs). Returns true
+    /// when it switched.
+    fn end_break(&mut self, now: Instant) -> bool {
+        let Some(b) = self.brk.take() else {
+            return false;
+        };
+        let on = self.active;
+        let healthy = |i: usize| self.health(i, now) == Health::Healthy;
+        let back = self
+            .pref_target()
+            .filter(|&p| Some(p) != on && healthy(p))
+            .or_else(|| b.resume.filter(|&r| healthy(r)))
+            .or_else(|| self.best_healthy(on, now))
+            .or(b.resume);
+        match back {
+            Some(i) if on != Some(i) => {
+                self.switch(i, SwitchReason::OverrideEnd);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Moves the stream to the preferred input once it has been healthy for
+    /// [`EXTERNAL_SETTLE`]. Returns true when it switched.
+    fn tick_preference(&mut self, now: Instant) -> bool {
+        let Some(p) = self.pref_target() else {
+            return false;
+        };
+        if self.active == Some(p) || self.up_for(p, now).is_none_or(|u| u < EXTERNAL_SETTLE) {
+            return false;
+        }
+        self.switch(p, SwitchReason::Advice);
+        true
     }
 
     fn priority(&self, i: usize) -> u32 {
@@ -934,20 +1327,26 @@ impl BackupController {
         let Some(a) = self.active else {
             return false;
         };
-        if !self.avoided(a) {
+        if !self.shunned(a) {
             return false;
         }
-        let candidates: Vec<usize> = self
-            .order
-            .iter()
-            .copied()
-            .filter(|&i| i != a && !self.avoided(i))
+        // The preferred input first, then priority order.
+        let pref = self.pref_target();
+        let candidates: Vec<usize> = pref
+            .into_iter()
+            .chain(self.order.iter().copied().filter(|&i| Some(i) != pref))
+            .filter(|&i| i != a && !self.shunned(i))
             .collect();
         if let Some(&ready) = candidates
             .iter()
             .find(|&&i| self.up_for(i, now).is_some_and(|u| u >= MAINTENANCE_SETTLE))
         {
-            self.switch(ready, SwitchReason::Maintenance);
+            let reason = if self.avoided(a) {
+                SwitchReason::Maintenance
+            } else {
+                SwitchReason::Advice
+            };
+            self.switch(ready, reason);
             return true;
         }
         // The first candidate that is not failing runs (and warms up); a failing one is
@@ -963,14 +1362,17 @@ impl BackupController {
         false
     }
 
-    /// The healthy input with the highest priority, other than `except`; an avoided input
-    /// only when no other one is healthy.
+    /// The healthy input with the highest priority, other than `except` (the preferred input
+    /// first); an avoided input only when no other one is healthy.
     fn best_healthy(&self, except: Option<usize>, now: Instant) -> Option<usize> {
         let healthy = |i: usize| Some(i) != except && self.health(i, now) == Health::Healthy;
+        if let Some(p) = self.pref_target().filter(|&p| healthy(p)) {
+            return Some(p);
+        }
         self.order
             .iter()
             .copied()
-            .find(|&i| healthy(i) && !self.avoided(i))
+            .find(|&i| healthy(i) && !self.shunned(i))
             .or_else(|| self.order.iter().copied().find(|&i| healthy(i)))
     }
 
@@ -1020,11 +1422,15 @@ impl BackupController {
         if down.is_none() {
             self.all_failed = false;
         }
+        // The preferred input on air holds it until it has failed (`down_after`).
+        if self.pref_target() == Some(a) && down.is_none_or(|d| d < self.policy.down_after) {
+            return;
+        }
         // Return only to a strictly higher priority, healthy for `return_after`.
         let prio = self.priority(a);
         let back = self.order.iter().copied().find(|&i| {
             self.priority(i) < prio
-                && !self.avoided(i)
+                && !self.shunned(i)
                 && self
                     .up_for(i, now)
                     .is_some_and(|u| u >= self.policy.return_after)
@@ -1104,7 +1510,7 @@ impl BackupController {
                         // An avoided input runs only when it may be needed: the active input
                         // is failing, or nothing is on air.
                         let wanted = warm || prio.is_some_and(|p| self.slots[i].desc.priority < p);
-                        *w |= (wanted && !self.avoided[i]) || self.preparing || active.is_none();
+                        *w |= (wanted && !self.shunned(i)) || self.preparing || active.is_none();
                     }
                 }
                 BackupMode::Passive => {
@@ -1115,20 +1521,31 @@ impl BackupController {
                     }
                     if warm {
                         for (i, w) in want.iter_mut().enumerate() {
-                            *w |= !self.avoided[i];
+                            *w |= !self.shunned(i);
                         }
                     }
                 }
                 BackupMode::Disabled => {
                     if warm {
                         for (i, w) in want.iter_mut().enumerate() {
-                            *w |= !self.avoided[i];
+                            *w |= !self.shunned(i);
                         }
                     }
                 }
             }
             for &i in &self.maint_run {
                 want[i] = true;
+            }
+            // The external layer: the preferred input (to know its health), the input of a
+            // timed override (warm by its start) and the input to go back to after it.
+            if let Some(p) = self.pref_target() {
+                want[p] = true;
+            }
+            if let Some(o) = self.ovr {
+                want[o.input] = true;
+            }
+            if let Some(r) = self.brk.and_then(|b| b.resume) {
+                want[r] = true;
             }
         } else if warm {
             want.fill(true);
@@ -2119,5 +2536,337 @@ mod tests {
         assert!(ctl.reconcile(&[d(1)], &[Some(0)]));
         assert_eq!(ctl.manual(), None);
         assert_eq!(ctl.take_events(), vec![BackupEvent::Manual { input: None }]);
+    }
+
+    // The external layer (preference, timed override).
+
+    fn at(sim: &Sim, secs: f64) -> Instant {
+        sim.base + Duration::from_secs_f64(secs)
+    }
+
+    fn prefer(sim: &mut Sim, input: Option<usize>, avoid: &[usize], until_s: f64) {
+        let until = at(sim, until_s);
+        sim.ctl
+            .set_preference(input, &avoid.iter().copied().collect(), until);
+    }
+
+    fn override_to(sim: &mut Sim, input: usize, from_s: f64, until_s: f64) {
+        let (from, until) = (at(sim, from_s), at(sim, until_s));
+        sim.ctl.set_override(input, from, until);
+    }
+
+    fn has_event(sim: &Sim, e: BackupEvent) -> bool {
+        sim.events.iter().any(|(_, x)| *x == e)
+    }
+
+    #[test]
+    fn preference_wins_only_while_the_preferred_input_is_healthy() {
+        let pol = BackupPolicy {
+            return_after: Duration::from_secs(2),
+            ..policy()
+        };
+        let mut sim = Sim::new(vec![input(1, &[]), input(2, &[(10.0, 20.0)])], pol);
+        sim.run_to(3.0);
+        assert_eq!(sim.ctl.active(), Some(0));
+        assert!(!sim.ctl.wants_running(1), "cold standby");
+        prefer(&mut sim, Some(1), &[], 1000.0);
+        sim.step();
+        assert!(sim.ctl.wants_running(1), "the preferred input runs");
+        assert_eq!(sim.ctl.active(), Some(0), "not settled yet");
+        assert_eq!(sim.ctl.standby_target(at(&sim, sim.secs())), Some(1));
+        sim.run_to(6.0);
+        assert_eq!(sim.ctl.active(), Some(1));
+        // Held: no return to the healthy higher priority input (return_after is 2 s).
+        sim.run_to(9.9);
+        assert_eq!(sim.ctl.active(), Some(1));
+        assert!(
+            sim.ctl
+                .snapshot(at(&sim, 9.9))
+                .preference
+                .is_some_and(|p| p.on_air)
+        );
+        // The preferred input fails: plain failover after down_after.
+        sim.run_to(14.9);
+        assert_eq!(sim.ctl.active(), Some(1));
+        sim.run_to(15.5);
+        assert_eq!(sim.ctl.active(), Some(0));
+        // It recovers at 20 s: back to it once it has been healthy for the settle time.
+        sim.run_to(21.9);
+        assert_eq!(sim.ctl.active(), Some(0));
+        sim.run_to(22.5);
+        assert_eq!(sim.ctl.active(), Some(1));
+        assert_eq!(
+            sim.switches(),
+            vec![
+                (0, SwitchReason::Start),
+                (1, SwitchReason::Advice),
+                (0, SwitchReason::Failover(Cause::NoData)),
+                (1, SwitchReason::Advice),
+            ]
+        );
+    }
+
+    #[test]
+    fn preference_lapses_back_to_the_automatic_rules() {
+        let mut sim = Sim::new(vec![input(1, &[]), input(2, &[])], policy());
+        sim.run_to(1.0);
+        prefer(&mut sim, Some(1), &[], 8.0);
+        sim.run_to(7.9);
+        assert_eq!(sim.ctl.active(), Some(1));
+        assert!(
+            sim.ctl.wants_running(0),
+            "the higher priority input keeps running"
+        );
+        sim.run_to(8.1);
+        assert!(sim.ctl.snapshot(at(&sim, 8.1)).preference.is_none());
+        assert!(has_event(&sim, BackupEvent::PreferenceLapsed));
+        // The usual return: input 0 has been healthy for return_after (10 s) at 10.1 s.
+        sim.run_to(10.0);
+        assert_eq!(sim.ctl.active(), Some(1));
+        sim.run_to(10.2);
+        assert_eq!(sim.ctl.active(), Some(0), "automatic return");
+        assert_eq!(
+            sim.switches().last(),
+            Some(&(0, SwitchReason::Return)),
+            "{:?}",
+            sim.events
+        );
+        // A preference that has already ended does nothing.
+        prefer(&mut sim, Some(1), &[], 5.0);
+        sim.run_to(12.0);
+        assert_eq!(sim.ctl.active(), Some(0));
+        assert!(!sim.ctl.wants_running(1));
+    }
+
+    #[test]
+    fn avoided_inputs_are_a_last_resort() {
+        let mut sim = Sim::new(
+            vec![
+                input(1, &[]),
+                input(2, &[(10.0, 40.0)]),
+                input(3, &[(10.0, 40.0)]),
+            ],
+            policy(),
+        );
+        sim.run_to(1.0);
+        prefer(&mut sim, None, &[0], 1000.0);
+        // Make-before-break off the avoided active input.
+        sim.step();
+        assert_eq!(sim.ctl.active(), Some(0));
+        assert!(sim.ctl.wants_running(1));
+        sim.run_to(4.5);
+        assert_eq!(sim.ctl.active(), Some(1));
+        assert!(!sim.ctl.wants_running(0), "the avoided input stops");
+        // Every other input fails: the avoided one serves.
+        sim.run_to(16.0);
+        assert_eq!(sim.ctl.active(), Some(0));
+        // Another input recovers: the stream leaves the avoided input again.
+        sim.run_to(42.5);
+        assert_eq!(sim.ctl.active(), Some(1));
+        let reasons: Vec<SwitchReason> = sim.switches().into_iter().map(|(_, r)| r).collect();
+        assert_eq!(
+            reasons,
+            vec![
+                SwitchReason::Start,
+                SwitchReason::Advice,
+                SwitchReason::Failover(Cause::NoData),
+                SwitchReason::Advice,
+            ]
+        );
+        // Maintenance and the preference combine: input 1 in maintenance, 0 avoided.
+        sim.ctl.set_avoided(&[false, true, false]);
+        sim.run_to(46.0);
+        assert_eq!(sim.ctl.active(), Some(2));
+        assert_eq!(sim.switches().last(), Some(&(2, SwitchReason::Maintenance)));
+    }
+
+    #[test]
+    fn override_starts_and_ends_on_time_in_every_mode() {
+        for mode in [
+            BackupMode::Active,
+            BackupMode::Passive,
+            BackupMode::Disabled,
+        ] {
+            let pol = BackupPolicy { mode, ..policy() };
+            let mut sim = Sim::new(vec![input(1, &[]), input(2, &[]), input(3, &[])], pol);
+            sim.run_to(1.0);
+            assert!(!sim.ctl.wants_running(2), "{mode:?}");
+            override_to(&mut sim, 2, 10.0, 20.0);
+            sim.step();
+            assert!(sim.ctl.wants_running(2), "{mode:?}: warm before the start");
+            sim.run_to(9.9);
+            assert_eq!(sim.ctl.active(), Some(0), "{mode:?}");
+            assert_eq!(sim.ctl.standby_target(at(&sim, 9.9)), Some(2), "{mode:?}");
+            sim.run_to(10.0);
+            assert_eq!(sim.ctl.active(), Some(2), "{mode:?}");
+            assert!(sim.ctl.wants_running(0), "{mode:?}: kept for the return");
+            assert!(
+                sim.ctl
+                    .snapshot(at(&sim, 10.0))
+                    .timed_override
+                    .is_some_and(|o| o.on_air),
+                "{mode:?}"
+            );
+            sim.run_to(19.9);
+            assert_eq!(sim.ctl.active(), Some(2), "{mode:?}");
+            sim.run_to(20.0);
+            assert_eq!(sim.ctl.active(), Some(0), "{mode:?}");
+            assert!(sim.ctl.snapshot(at(&sim, 20.0)).timed_override.is_none());
+            sim.run_to(22.0);
+            assert!(!sim.ctl.wants_running(2), "{mode:?}");
+            assert_eq!(
+                sim.switches(),
+                vec![
+                    (0, SwitchReason::Start),
+                    (2, SwitchReason::Override),
+                    (0, SwitchReason::OverrideEnd),
+                ],
+                "{mode:?}"
+            );
+            assert!(has_event(&sim, BackupEvent::OverrideStart { input: 2 }));
+            assert!(has_event(
+                &sim,
+                BackupEvent::OverrideEnd {
+                    cause: OverrideEndCause::Elapsed
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn override_end_can_move_and_clear_ends_it_at_once() {
+        let mut sim = Sim::new(vec![input(1, &[]), input(2, &[])], policy());
+        sim.run_to(1.0);
+        override_to(&mut sim, 1, 5.0, 100.0);
+        sim.run_to(6.0);
+        assert_eq!(sim.ctl.active(), Some(1));
+        // The same override with an earlier end (a return cue).
+        override_to(&mut sim, 1, 5.0, 8.0);
+        sim.run_to(7.9);
+        assert_eq!(sim.ctl.active(), Some(1));
+        sim.run_to(8.0);
+        assert_eq!(sim.ctl.active(), Some(0));
+        override_to(&mut sim, 1, 10.0, 100.0);
+        sim.run_to(12.0);
+        assert_eq!(sim.ctl.active(), Some(1));
+        sim.ctl.clear_override();
+        sim.step();
+        assert_eq!(sim.ctl.active(), Some(0));
+        assert!(has_event(
+            &sim,
+            BackupEvent::OverrideEnd {
+                cause: OverrideEndCause::Cleared
+            }
+        ));
+    }
+
+    #[test]
+    fn an_unhealthy_override_input_ends_the_override() {
+        // Unhealthy at the start: the override never takes the stream.
+        let mut sim = Sim::new(
+            vec![input(1, &[]), input(2, &[]), input(3, &[(0.0, 100.0)])],
+            policy(),
+        );
+        sim.run_to(1.0);
+        override_to(&mut sim, 2, 10.0, 20.0);
+        sim.run_to(12.0);
+        assert_eq!(sim.ctl.active(), Some(0));
+        assert!(sim.ctl.snapshot(at(&sim, 12.0)).timed_override.is_none());
+        assert!(has_event(
+            &sim,
+            BackupEvent::OverrideEnd {
+                cause: OverrideEndCause::Unhealthy
+            }
+        ));
+        assert!(!sim.ctl.wants_running(2));
+        // Failing during the override: it ends after down_after and the stream goes back.
+        let mut sim = Sim::new(
+            vec![input(1, &[]), input(2, &[]), input(3, &[(15.0, 100.0)])],
+            policy(),
+        );
+        sim.run_to(1.0);
+        override_to(&mut sim, 2, 10.0, 60.0);
+        sim.run_to(19.9);
+        assert_eq!(sim.ctl.active(), Some(2), "still within down_after");
+        sim.run_to(20.1);
+        assert_eq!(sim.ctl.active(), Some(0));
+        assert_eq!(sim.switches().last(), Some(&(0, SwitchReason::OverrideEnd)));
+        // Starting when the override is due (an immediate cue): waits for it.
+        let mut sim = Sim::new(vec![input(1, &[]), input(2, &[]), input(3, &[])], policy());
+        sim.run_to(1.0);
+        override_to(&mut sim, 2, 1.0, 30.0);
+        sim.step();
+        assert_eq!(sim.ctl.active(), Some(0), "started, not measured yet");
+        assert_eq!(sim.ctl.health(2, at(&sim, 1.1)), Health::Starting);
+        sim.step();
+        assert_eq!(sim.ctl.active(), Some(2), "on its first healthy report");
+    }
+
+    #[test]
+    fn manual_beats_override_beats_preference() {
+        let mut sim = Sim::new(vec![input(1, &[]), input(2, &[]), input(3, &[])], policy());
+        sim.run_to(1.0);
+        prefer(&mut sim, Some(1), &[], 1000.0);
+        override_to(&mut sim, 2, 10.0, 20.0);
+        sim.run_to(6.0);
+        assert_eq!(sim.ctl.active(), Some(1), "the preference");
+        sim.run_to(10.5);
+        assert_eq!(
+            sim.ctl.active(),
+            Some(2),
+            "the override beats the preference"
+        );
+        sim.ctl.set_manual(Some(0));
+        sim.run_to(12.0);
+        assert_eq!(sim.ctl.active(), Some(0), "manual beats the override");
+        sim.ctl.set_manual(None);
+        sim.run_to(15.0);
+        assert_eq!(
+            sim.ctl.active(),
+            Some(2),
+            "the override again while in force"
+        );
+        // At its end the preferred input takes over.
+        sim.run_to(20.5);
+        assert_eq!(sim.ctl.active(), Some(1));
+        assert_eq!(sim.switches().last(), Some(&(1, SwitchReason::OverrideEnd)));
+        // Manual beats the preference.
+        sim.ctl.set_manual(Some(0));
+        sim.run_to(30.0);
+        assert_eq!(sim.ctl.active(), Some(0));
+    }
+
+    #[test]
+    fn removing_an_input_clears_the_external_state_that_names_it() {
+        let base = Instant::now();
+        let d = |priority| InputDesc {
+            priority,
+            initial_delay: Duration::from_secs(1),
+        };
+        let mut ctl = BackupController::new(&[d(1), d(2), d(3)], policy());
+        ctl.tick(base);
+        let until = base + Duration::from_secs(100);
+        ctl.set_preference(Some(1), &[2].into_iter().collect(), until);
+        ctl.set_override(2, base + Duration::from_secs(50), until);
+        ctl.take_events();
+        // The preferred input goes away; the avoided one moves to index 1.
+        assert!(ctl.reconcile(&[d(1), d(3)], &[Some(0), Some(2)]));
+        let snap = ctl.snapshot(base);
+        let pref = snap.preference.expect("the avoid list stays");
+        assert_eq!(pref.prefer, None);
+        assert_eq!(pref.avoid, vec![1]);
+        assert_eq!(snap.timed_override.map(|o| o.input), Some(1));
+        assert!(ctl.take_events().is_empty());
+        // The input of the override (and the last avoided one) goes away.
+        assert!(ctl.reconcile(&[d(1)], &[Some(0)]));
+        let snap = ctl.snapshot(base);
+        assert_eq!(snap.preference, None);
+        assert_eq!(snap.timed_override, None);
+        assert_eq!(
+            ctl.take_events(),
+            vec![BackupEvent::OverrideEnd {
+                cause: OverrideEndCause::InputRemoved
+            }]
+        );
     }
 }

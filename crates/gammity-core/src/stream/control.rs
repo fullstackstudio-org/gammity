@@ -7,6 +7,9 @@
 //!   `backup`); a change reaches the running controller without a restart;
 //! - the API selects an input by hand or returns to automatic operation (runtime state, never
 //!   written to the config);
+//! - hooks steer the controller from outside ([`BackupHandle::set_preference`],
+//!   [`BackupHandle::set_override`]): runtime state with an end time, picked up by the stream
+//!   task at once and never awaited by it (see [`crate::stream::backup`]);
 //! - the stream task publishes the controller state ([`BackupStatus`]) for the API and the
 //!   dashboard, and sends [`StreamEvent`]s (input switches with their reason) to the event bus.
 
@@ -204,7 +207,8 @@ pub struct StreamEvent {
 /// How an input switch went, as the stream task measured it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SwitchMetrics {
-    /// `start`, `failover`, `return`, `manual`, `recovered` or `maintenance`.
+    /// `start`, `failover`, `return`, `manual`, `recovered`, `maintenance`, `hook` (an
+    /// external preference), `override` or `override_end` (a timed override began or ended).
     pub cause: &'static str,
     /// Time between the last packet of the old input and the first packet of the new one in
     /// the output, in microseconds (`None` for the first input of the stream). For an input
@@ -291,6 +295,106 @@ pub struct SwitchRecord {
     pub metrics: Option<SwitchMetrics>,
 }
 
+/// The external preference in a [`BackupStatus`], while it applies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreferenceStatus {
+    /// Who set it, as shown in logs and switch reasons (for example `hook noc`).
+    pub source: String,
+    /// The preferred input.
+    pub prefer: Option<String>,
+    /// The inputs used only when nothing else is healthy.
+    pub avoid: Vec<String>,
+    /// When it lapses, Unix milliseconds.
+    pub until_ms: u64,
+    /// The preferred input is on air.
+    pub on_air: bool,
+}
+
+/// The timed override in a [`BackupStatus`], scheduled or in force.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverrideStatus {
+    /// Who set it, as shown in logs and switch reasons (for example `ad break`).
+    pub source: String,
+    /// Its input.
+    pub input: String,
+    /// When it starts, Unix milliseconds.
+    pub from_ms: u64,
+    /// When it ends, Unix milliseconds.
+    pub until_ms: u64,
+    /// It is in force (the stream is on its input).
+    pub on_air: bool,
+}
+
+/// An external input preference (`input.select`): `prefer` is on air while it is healthy,
+/// `avoid` is used only when nothing else is healthy, until `until`; then it lapses and the
+/// automatic rules apply again. See [`crate::stream::backup`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Preference {
+    /// Who sets it, for logs and switch reasons (for example `hook noc`).
+    pub source: String,
+    /// The preferred input id.
+    pub prefer: Option<String>,
+    /// Input ids to use only as a last resort.
+    pub avoid: BTreeSet<String>,
+    /// When it lapses.
+    pub until: tokio::time::Instant,
+}
+
+/// A timed override (`scte35.decide`): from `from` until `until` the stream is on `input`.
+/// See [`crate::stream::backup`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimedOverride {
+    /// Who sets it, for logs and switch reasons (for example `ad break`).
+    pub source: String,
+    /// The input id.
+    pub input: String,
+    /// When it starts.
+    pub from: tokio::time::Instant,
+    /// When it ends.
+    pub until: tokio::time::Instant,
+}
+
+/// A value of the external layer with its sequence number (unique per handle, so the stream
+/// task applies each value once) and its times as Unix milliseconds (for the status).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Stamped<T> {
+    pub(crate) value: T,
+    pub(crate) seq: u64,
+    pub(crate) from_ms: u64,
+    pub(crate) until_ms: u64,
+}
+
+/// The external layer of a handle.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct External {
+    pub(crate) preference: Option<Stamped<Preference>>,
+    pub(crate) timed_override: Option<Stamped<TimedOverride>>,
+    next_seq: u64,
+}
+
+impl External {
+    fn stamp<T>(
+        &mut self,
+        value: T,
+        from: tokio::time::Instant,
+        until: tokio::time::Instant,
+    ) -> Stamped<T> {
+        self.next_seq += 1;
+        let now = tokio::time::Instant::now();
+        let at = unix_ms();
+        let ms = |t: tokio::time::Instant| {
+            let d = u64::try_from(t.saturating_duration_since(now).as_millis()).unwrap_or(u64::MAX);
+            at.saturating_add(d)
+        };
+        Stamped {
+            value,
+            seq: self.next_seq,
+            from_ms: ms(from),
+            until_ms: ms(until),
+        }
+    }
+}
+
 /// Published state of a stream's failover controller.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BackupStatus {
@@ -310,6 +414,10 @@ pub struct BackupStatus {
     /// The input the stream is moving to because the source of its active input is in
     /// maintenance.
     pub maintenance_target: Option<String>,
+    /// The external preference, while it applies.
+    pub preference: Option<PreferenceStatus>,
+    /// The timed override, scheduled or in force.
+    pub timed_override: Option<OverrideStatus>,
     /// Per input, in config order.
     pub inputs: Vec<InputBackupStatus>,
     /// The last switch.
@@ -321,6 +429,8 @@ struct Inner {
     manual: watch::Sender<Option<String>>,
     /// Inputs (by id) whose source is in maintenance.
     avoided: ArcSwap<BTreeSet<String>>,
+    /// The external layer (preference, timed override).
+    external: watch::Sender<External>,
     status: ArcSwap<BackupStatus>,
     events: StreamEvents,
 }
@@ -351,6 +461,7 @@ impl BackupHandle {
             policy: watch::Sender::new(BackupPolicy::default()),
             manual: watch::Sender::new(None),
             avoided: ArcSwap::from_pointee(BTreeSet::new()),
+            external: watch::Sender::new(External::default()),
             status: ArcSwap::from_pointee(BackupStatus::default()),
             events,
         }))
@@ -394,6 +505,96 @@ impl BackupHandle {
     /// The inputs whose source is in maintenance.
     pub fn avoided(&self) -> Arc<BTreeSet<String>> {
         self.0.avoided.load_full()
+    }
+
+    /// Sets (`Some`) or drops (`None`) the external input preference. It replaces an earlier
+    /// one; the stream task applies it at once, and it lapses at its `until` without further
+    /// calls. Returns true if it changed.
+    pub fn set_preference(&self, preference: Option<Preference>) -> bool {
+        self.0.external.send_if_modified(|e| {
+            if e.preference.as_ref().map(|s| &s.value) == preference.as_ref() {
+                return false;
+            }
+            let stamped = preference.map(|p| {
+                let until = p.until;
+                e.stamp(p, tokio::time::Instant::now(), until)
+            });
+            e.preference = stamped;
+            true
+        })
+    }
+
+    /// The external input preference last set (also after it lapsed, until it is replaced or
+    /// the stream drops it).
+    pub fn preference(&self) -> Option<Preference> {
+        self.0
+            .external
+            .borrow()
+            .preference
+            .as_ref()
+            .map(|s| s.value.clone())
+    }
+
+    /// Schedules a timed override; it replaces an earlier one (one for the same input and start
+    /// only moves the end). The stream task applies it at once. Returns true if it changed.
+    pub fn set_override(&self, timed: TimedOverride) -> bool {
+        self.0.external.send_if_modified(|e| {
+            if e.timed_override.as_ref().map(|s| &s.value) == Some(&timed) {
+                return false;
+            }
+            let (from, until) = (timed.from, timed.until);
+            let stamped = e.stamp(timed, from, until);
+            e.timed_override = Some(stamped);
+            true
+        })
+    }
+
+    /// Ends the timed override (one on air ends at the stream's next control step). Returns
+    /// true if there was one.
+    pub fn clear_override(&self) -> bool {
+        self.0
+            .external
+            .send_if_modified(|e| e.timed_override.take().is_some())
+    }
+
+    /// The timed override, scheduled or in force. The stream drops it once it ended.
+    pub fn timed_override(&self) -> Option<TimedOverride> {
+        self.0
+            .external
+            .borrow()
+            .timed_override
+            .as_ref()
+            .map(|s| s.value.clone())
+    }
+
+    pub(crate) fn external(&self) -> External {
+        self.0.external.borrow().clone()
+    }
+
+    pub(crate) fn subscribe_external(&self) -> watch::Receiver<External> {
+        self.0.external.subscribe()
+    }
+
+    /// Drops the preference with sequence number `seq` (it lapsed), unless it was replaced.
+    pub(crate) fn drop_preference(&self, seq: u64) {
+        self.0.external.send_if_modified(|e| {
+            if e.preference.as_ref().is_some_and(|s| s.seq == seq) {
+                e.preference = None;
+                return true;
+            }
+            false
+        });
+    }
+
+    /// Drops the timed override with sequence number `seq` (it ended), unless it was replaced.
+    pub(crate) fn drop_override(&self, seq: u64) {
+        self.0.external.send_if_modified(|e| {
+            if e.timed_override.as_ref().is_some_and(|s| s.seq == seq) {
+                e.timed_override = None;
+                return true;
+            }
+            false
+        });
     }
 
     /// The manual selection, if any.
