@@ -190,6 +190,7 @@ impl ApiState {
         let audit = audit::AuditLog::new(config.clone());
         let scte35 = scte35::Scte35Hub::new(runtime.clone());
         let link = link::LinkPublisher::new(config.clone(), runtime.clone());
+        let hooks = Arc::new(hooks::HookSet::new(&config.boot_settings().hook_scripts));
         let state = Self {
             inner: Arc::new(ApiInner {
                 runtime,
@@ -223,7 +224,7 @@ impl ApiState {
                 media_variants: Arc::default(),
                 listener_guard: listener_guard::ListenerGuard::default(),
                 letsencrypt: letsencrypt::Manager::default(),
-                hooks: Arc::default(),
+                hooks,
             }),
         };
         (state, rx)

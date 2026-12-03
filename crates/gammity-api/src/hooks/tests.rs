@@ -10,12 +10,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use super::breaker::Breaker;
-use super::call::SCRIPTS_NOT_AVAILABLE;
+use super::exec::SCRIPTS_OFF;
 use super::*;
 
 /// One scripted answer.
 #[derive(Debug, Clone)]
-struct Reply {
+pub(super) struct Reply {
     status: u16,
     headers: Vec<(&'static str, String)>,
     body: Vec<u8>,
@@ -23,7 +23,7 @@ struct Reply {
 }
 
 impl Reply {
-    fn new(status: u16, body: impl Into<Vec<u8>>) -> Self {
+    pub(super) fn new(status: u16, body: impl Into<Vec<u8>>) -> Self {
         Self {
             status,
             headers: Vec::new(),
@@ -32,7 +32,7 @@ impl Reply {
         }
     }
 
-    fn delayed(mut self, delay: Duration) -> Self {
+    pub(super) fn delayed(mut self, delay: Duration) -> Self {
         self.delay = delay;
         self
     }
@@ -45,7 +45,7 @@ impl Reply {
 
 /// A request the server received.
 #[derive(Debug, Clone)]
-struct Seen {
+pub(super) struct Seen {
     method: String,
     /// Names in lower case.
     headers: Vec<(String, String)>,
@@ -60,13 +60,13 @@ impl Seen {
             .map(|(_, v)| v.as_str())
     }
 
-    fn json(&self) -> Value {
+    pub(super) fn json(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap()
     }
 }
 
 #[derive(Clone)]
-struct Server {
+pub(super) struct Server {
     addr: std::net::SocketAddr,
     seen: Arc<Mutex<Vec<Seen>>>,
     max_in_flight: Arc<AtomicUsize>,
@@ -74,7 +74,7 @@ struct Server {
 
 impl Server {
     /// A server that answers request `n` (from 0) with `reply(n)`.
-    async fn start(reply: impl Fn(usize) -> Reply + Send + Sync + 'static) -> Self {
+    pub(super) async fn start(reply: impl Fn(usize) -> Reply + Send + Sync + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -130,15 +130,15 @@ impl Server {
         }
     }
 
-    async fn fixed(reply: Reply) -> Self {
+    pub(super) async fn fixed(reply: Reply) -> Self {
         Self::start(move |_| reply.clone()).await
     }
 
-    fn url(&self) -> String {
+    pub(super) fn url(&self) -> String {
         format!("http://{}/hook", self.addr)
     }
 
-    fn seen(&self) -> Vec<Seen> {
+    pub(super) fn seen(&self) -> Vec<Seen> {
         self.seen
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -196,7 +196,7 @@ fn resolve_hook(url: &str, extra: Value) -> HookEndpoint {
 }
 
 fn caller(def: &HookEndpoint) -> HookCaller {
-    HookCaller::build(def, AlertSlot::default())
+    HookCaller::build(def, AlertSlot::default(), None)
 }
 
 fn fields() -> Value {
@@ -468,6 +468,7 @@ async fn the_breaker_opens_alerts_once_and_closes_after_a_good_trial() {
         &resolve_hook(&srv.url(), json!({})),
         alerts,
         Breaker::with_timing(Duration::from_millis(300), Duration::from_secs(1)),
+        None,
     );
     for _ in 0..5 {
         assert_eq!(
@@ -525,6 +526,7 @@ async fn a_failed_trial_reopens_without_a_second_alert() {
         &resolve_hook(&srv.url(), json!({})),
         alerts,
         Breaker::with_timing(Duration::from_millis(100), Duration::from_secs(1)),
+        None,
     );
     for _ in 0..5 {
         let _ = c.call(&fields(), CallOpts::resolve()).await;
@@ -586,7 +588,7 @@ async fn a_broken_definition_never_calls() {
     assert_eq!(c.broken().as_deref(), Some(why.as_str()));
     assert!(srv.seen().is_empty());
     assert_eq!(c.stats().snapshot().errors, 1);
-    // A script endpoint, until the script transport exists.
+    // A script endpoint while the switch is off.
     let script: HookEndpoint = serde_json::from_value(json!({
         "type": "epg_fetch", "id": "guide", "exec": { "file": "guide.py" }
     }))
@@ -594,7 +596,7 @@ async fn a_broken_definition_never_calls() {
     let c = caller(&script);
     assert_eq!(
         c.call(&json!({}), CallOpts::epg()).await,
-        Err(HookFailure::Broken(SCRIPTS_NOT_AVAILABLE.into()))
+        Err(HookFailure::Broken(SCRIPTS_OFF.into()))
     );
     assert_eq!(c.transport_name(), "script");
     assert_eq!(c.state(), HookState::Broken);

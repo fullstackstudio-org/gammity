@@ -290,6 +290,20 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     monitoring.apply(&config.monitoring.exporters);
     // Builds the hook callers now, so a definition that cannot be used is logged at start.
     api.hooks().sync(&store.config());
+    // Local scripts as hooks are insecure (AD-H2): say so at every start while they are on.
+    if let Some(scripts) = api.hooks().scripts() {
+        let count = store
+            .config()
+            .hooks
+            .endpoints
+            .iter()
+            .filter(|e| e.is_script())
+            .count();
+        tracing::warn!(
+            "{}",
+            gammity_api::hooks::exec::startup_warning(scripts, count)
+        );
+    }
     let failed = listeners
         .apply(&config.http.listeners, config.users.len())
         .await;

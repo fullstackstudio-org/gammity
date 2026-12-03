@@ -6,7 +6,7 @@
 //! the duration and the result only; never a URL, a body or a header value.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use gammity_config::model::{HookEndpoint, WebhookEvent};
@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
 
 use super::breaker::{Admit, Breaker};
+use super::exec::{KILL_GRACE, SCRIPTS_OFF, ScriptTransport, Scripts};
 use super::http::HttpTransport;
 use super::stats::{CallResult, HookStats, InFlight};
 use super::{AlertSlot, sign};
@@ -27,8 +28,6 @@ pub const EPG_ANSWER_CAP: usize = 32 * 1024 * 1024;
 pub const RESOLVE_SLOT_WAIT: Duration = Duration::from_secs(30);
 /// Longest reason or error text taken over from a hook.
 const MAX_TEXT: usize = 200;
-/// What a script endpoint answers until the script transport exists.
-pub(crate) const SCRIPTS_NOT_AVAILABLE: &str = "scripts are not available in this build step";
 
 /// What a hook said.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,8 +166,8 @@ impl CallOpts {
 /// How the hook is reached.
 pub(crate) enum Transport {
     Http(Box<HttpTransport>),
-    /// A local script (`exec`). Not available yet: every call is [`HookFailure::Broken`].
-    Script,
+    /// A local script (`exec`), only while the switch is on.
+    Script(Box<ScriptTransport>),
 }
 
 /// The state of a hook for the status page.
@@ -223,14 +222,30 @@ impl std::fmt::Debug for HookCaller {
 impl HookCaller {
     /// Builds the caller of `def`; a definition that cannot be used is logged once and makes
     /// every call [`HookFailure::Broken`].
-    pub(crate) fn build(def: &HookEndpoint, alerts: AlertSlot) -> Self {
-        Self::build_with(def, alerts, Breaker::default())
+    /// `scripts` is the script switch of the process (`None`: off).
+    pub(crate) fn build(
+        def: &HookEndpoint,
+        alerts: AlertSlot,
+        scripts: Option<&Arc<Scripts>>,
+    ) -> Self {
+        Self::build_with(def, alerts, Breaker::default(), scripts)
     }
 
-    pub(crate) fn build_with(def: &HookEndpoint, alerts: AlertSlot, breaker: Breaker) -> Self {
-        let transport = match (def.url(), def.exec()) {
-            (Some(url), None) => HttpTransport::new(def, url).map(|t| Transport::Http(Box::new(t))),
-            (None, Some(_)) => Ok(Transport::Script),
+    pub(crate) fn build_with(
+        def: &HookEndpoint,
+        alerts: AlertSlot,
+        breaker: Breaker,
+        scripts: Option<&Arc<Scripts>>,
+    ) -> Self {
+        let transport = match (def.url(), def.exec(), scripts) {
+            (Some(url), None, _) => {
+                HttpTransport::new(def, url).map(|t| Transport::Http(Box::new(t)))
+            }
+            (None, Some(exec), Some(scripts)) => {
+                ScriptTransport::new(def, exec, Arc::clone(scripts))
+                    .map(|t| Transport::Script(Box::new(t)))
+            }
+            (None, Some(_), None) => Err(SCRIPTS_OFF.to_owned()),
             _ => Err("exactly one of `url` and `exec` must be set".to_owned()),
         };
         if let Err(why) = &transport {
@@ -283,8 +298,7 @@ impl HookCaller {
     pub fn broken(&self) -> Option<String> {
         match &self.transport {
             Err(why) => Some(why.clone()),
-            Ok(Transport::Script) => Some(SCRIPTS_NOT_AVAILABLE.to_owned()),
-            Ok(Transport::Http(_)) => None,
+            Ok(_) => None,
         }
     }
 
@@ -353,10 +367,7 @@ impl HookCaller {
     ) -> Result<HookAnswer, HookFailure> {
         let transport = match &self.transport {
             Err(why) => return Err(HookFailure::Broken(why.clone())),
-            Ok(Transport::Script) => {
-                return Err(HookFailure::Broken(SCRIPTS_NOT_AVAILABLE.to_owned()));
-            }
-            Ok(Transport::Http(t)) => t,
+            Ok(t) => t,
         };
         let trial = if opts.test {
             None
@@ -375,37 +386,71 @@ impl HookCaller {
         let body = self.body(fields, &delivery, opts.test);
         let point = self.def.hook_point();
         let went_out = AtomicBool::new(false);
-        let request = async {
-            let _in_flight = InFlight::new(&self.stats);
-            went_out.store(true, Ordering::Relaxed);
-            transport
-                .send(point, &delivery, body, opts.answer_cap, DEFAULT_ANSWER_CAP)
-                .await
+        let (stats, went_out_ref, delivery_ref) = (&self.stats, &went_out, delivery.as_str());
+        // A script stops itself at the deadline (killing its process group and reaping it);
+        // the outer limit only catches what that could not end.
+        let grace = match transport {
+            Transport::Http(_) => Duration::ZERO,
+            Transport::Script(_) => KILL_GRACE,
+        };
+        let request = move |deadline: tokio::time::Instant| async move {
+            let _in_flight = InFlight::new(stats);
+            went_out_ref.store(true, Ordering::Relaxed);
+            match transport {
+                Transport::Http(t) => {
+                    t.send(
+                        point,
+                        delivery_ref,
+                        body,
+                        opts.answer_cap,
+                        DEFAULT_ANSWER_CAP,
+                    )
+                    .await
+                }
+                Transport::Script(t) => {
+                    t.send(
+                        point,
+                        delivery_ref,
+                        body,
+                        opts.answer_cap,
+                        DEFAULT_ANSWER_CAP,
+                        deadline,
+                    )
+                    .await
+                }
+            }
         };
         let result = match opts.slot_wait {
             SlotWait::Separate(wait) => {
                 match tokio::time::timeout(wait, self.slots.acquire()).await {
-                    Ok(Ok(_permit)) => tokio::time::timeout(self.timeout, request)
-                        .await
-                        .unwrap_or(Err(HookFailure::Timeout)),
+                    Ok(Ok(_permit)) => {
+                        let deadline = tokio::time::Instant::now() + self.timeout;
+                        tokio::time::timeout_at(deadline + grace, request(deadline))
+                            .await
+                            .unwrap_or(Err(HookFailure::Timeout))
+                    }
                     _ => Err(HookFailure::Timeout),
                 }
             }
-            SlotWait::WithinTimeout => tokio::time::timeout(self.timeout, async {
-                let _permit = self
-                    .slots
-                    .acquire()
-                    .await
-                    .map_err(|_| HookFailure::Timeout)?;
-                request.await
-            })
-            .await
-            .unwrap_or(Err(HookFailure::Timeout)),
+            SlotWait::WithinTimeout => {
+                let deadline = tokio::time::Instant::now() + self.timeout;
+                tokio::time::timeout_at(deadline + grace, async {
+                    let _permit = tokio::time::timeout_at(deadline, self.slots.acquire())
+                        .await
+                        .map_err(|_| HookFailure::Timeout)?
+                        .map_err(|_| HookFailure::Timeout)?;
+                    request(deadline).await
+                })
+                .await
+                .unwrap_or(Err(HookFailure::Timeout))
+            }
         };
         *sent = went_out.load(Ordering::Relaxed);
         if let Some(mut guard) = trial {
-            // A trial that never went out (no slot) tells nothing: let the next call try.
-            guard.done = *sent;
+            // A trial that never went out (no slot), or ended in a failure that is not the
+            // hook's (a script refused by the directory checks), tells nothing: let the next
+            // call try.
+            guard.done = *sent && !matches!(&result, Err(f) if !f.counts());
         }
         result
     }

@@ -25,6 +25,8 @@ pub mod stats;
 pub mod validate;
 
 #[cfg(test)]
+mod exec_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::HashMap;
@@ -65,6 +67,8 @@ impl AlertSlot {
 pub struct HookSet {
     state: Mutex<SetState>,
     alerts: AlertSlot,
+    /// The script switch of the process, from the boot settings (`None`: off).
+    scripts: Option<Arc<exec::Scripts>>,
 }
 
 #[derive(Default)]
@@ -104,6 +108,22 @@ pub struct HookSnapshot {
 }
 
 impl HookSet {
+    /// A set whose script endpoints run only when `boot.enabled` (the switch of the boot
+    /// settings; nothing at runtime changes it).
+    #[must_use]
+    pub fn new(boot: &gammity_config::model::HookScripts) -> Self {
+        Self {
+            scripts: exec::Scripts::from_settings(boot),
+            ..Self::default()
+        }
+    }
+
+    /// The script switch as this process runs it.
+    #[must_use]
+    pub fn scripts(&self) -> Option<&Arc<exec::Scripts>> {
+        self.scripts.as_ref()
+    }
+
     /// Publishes `hook_failing` and `hook_recovered` on `bus` from now on.
     pub fn set_alerts(&self, bus: AlertBus) {
         self.alerts.set(bus);
@@ -138,7 +158,11 @@ impl HookSet {
         for def in &config.hooks.endpoints {
             let caller = match state.built.get(def.id()) {
                 Some(old) if old.def() == def => Arc::clone(old),
-                _ => Arc::new(HookCaller::build(def, self.alerts.clone())),
+                _ => Arc::new(HookCaller::build(
+                    def,
+                    self.alerts.clone(),
+                    self.scripts.as_ref(),
+                )),
             };
             built.insert(def.id().to_owned(), caller);
         }
