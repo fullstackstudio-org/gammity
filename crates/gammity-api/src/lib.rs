@@ -141,6 +141,8 @@ struct ApiInner {
     pairing: Arc<pairing::Pairing>,
     /// The samples of the media of the streams, for `media_info.json` and `GET /streams/{id}/media`.
     media: Arc<play::media_sample::MediaCache>,
+    /// The jobs that make variants of media library files.
+    media_variants: Arc<media_library::variant::Jobs>,
     /// The listener change waiting for confirmation (lock-out protection).
     listener_guard: listener_guard::ListenerGuard,
 }
@@ -211,6 +213,7 @@ impl ApiState {
                 captures: routes::capture::Captures::default(),
                 pairing: Arc::new(pairing::Pairing::new()),
                 media: Arc::default(),
+                media_variants: Arc::default(),
                 listener_guard: listener_guard::ListenerGuard::default(),
             }),
         };
@@ -251,6 +254,7 @@ impl ApiState {
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
                 media: Arc::clone(&inner.media),
+                media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
             }),
         }
@@ -291,6 +295,7 @@ impl ApiState {
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
                 media: Arc::clone(&inner.media),
+                media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
             }),
         }
@@ -348,6 +353,7 @@ impl ApiState {
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
                 media: Arc::clone(&inner.media),
+                media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
             }),
         }
@@ -389,6 +395,7 @@ impl ApiState {
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
                 media: Arc::clone(&inner.media),
+                media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
             }),
         }
@@ -428,6 +435,7 @@ impl ApiState {
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
                 media: Arc::clone(&inner.media),
+                media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
             }),
         }
@@ -468,6 +476,7 @@ impl ApiState {
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
                 media: Arc::clone(&inner.media),
+                media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
             }),
         }
@@ -535,6 +544,7 @@ impl ApiState {
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
                 media: Arc::clone(&inner.media),
+                media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
             }),
         }
@@ -620,6 +630,7 @@ impl ApiState {
                 captures: inner.captures.clone(),
                 pairing: Arc::clone(&inner.pairing),
                 media: Arc::clone(&inner.media),
+                media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
             }),
         }
@@ -729,6 +740,11 @@ impl ApiState {
     #[must_use]
     pub fn listener_guard(&self) -> &listener_guard::ListenerGuard {
         &self.inner.listener_guard
+    }
+
+    /// The jobs that make variants of media library files.
+    pub(crate) fn media_variants(&self) -> &Arc<media_library::variant::Jobs> {
+        &self.inner.media_variants
     }
 
     /// The samples of the media of the streams.

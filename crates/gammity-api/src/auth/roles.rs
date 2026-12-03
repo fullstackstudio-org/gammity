@@ -92,6 +92,8 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Post, "/media", Level::Operate),
     (On::Patch, "/media/*", Level::Operate),
     (On::Delete, "/media/*", Level::Operate),
+    // Making a variant of a library file (ffmpeg in the background) is an operator action too.
+    (On::Post, "/media/*/variants", Level::Operate),
     // Multiplex actions, like the stream ones. Creating, replacing, patching and deleting a
     // multiplex is admin through the default for mutating methods.
     (On::Post, "/multiplexes/*/restart", Level::Operate),

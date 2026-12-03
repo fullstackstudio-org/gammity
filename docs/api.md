@@ -1204,7 +1204,10 @@ An item has `id`, `name`, `kind` (`picture` or `video`), `format` (`png`, `jpeg`
 `height` (when known), `duration_s` (videos, needs ffmpeg), `created_ms`, `converted_from` (`mp4`), `path` (the absolute
 path that goes in `path` of an `image` or `file` input), `thumbnail_url` and `used_by` (`[{ stream, input }]`).
 `cluster` is true on a cluster member: the files exist on this node only. `ffmpeg` says whether MP4 uploads, video
-thumbnails and durations are available.
+thumbnails, durations and variants are available. Every item also has `status` (`ready`, `processing`, `failed`),
+`variants` (ids, of an original) and `used_by_variants` (of an original); a [variant](media-library.md#variants) adds
+`parent`, `source`, `recipe`, and `progress` (0 to 1, while processing) or `error` (when failed). The list holds
+originals and variants; `?originals=true` leaves the variants out.
 
 ```endpoint
 GET /api/v1/media/{id}
@@ -1212,7 +1215,7 @@ GET /api/v1/media/{id}/thumbnail
 GET /api/v1/media/{id}/file
 ```
 
-One item; the stored file itself as a download (`Content-Disposition: attachment`); and a JPEG (320 pixels wide) of the picture or of a frame of the video. Without ffmpeg a small picture is sent
+One item (an original with its variants as full items in `variant_items`); the stored file itself as a download (`Content-Disposition: attachment`); and a JPEG (320 pixels wide) of the picture or of a frame of the video. Without ffmpeg a small picture is sent
 as it is and anything else is `404 thumbnail_unavailable`.
 
 ```endpoint
@@ -1245,9 +1248,23 @@ DELETE /api/v1/media/{id}
 
 Operator. `409 media_in_use` while the config uses the file: an `image` or `file` input of a stream, a
 `streams[].backup.fallback`, or `settings.failover.fallback`; the message names the streams and `details` has one entry
-per place. There is no override (`?force` is ignored). The answer is `{ id, affected: [] }`.
+per place. There is no override (`?force` is ignored). Deleting an original deletes all its variants and is refused
+while the original or any of its variants is in use. The answer is `{ id, variants: [ids removed with it], affected: [] }`.
 
-The actions are recorded in the [audit log](#audit-log) as `media.upload`, `media.rename` and `media.delete`.
+```endpoint
+POST /api/v1/media/{id}/variants
+```
+
+Operator. Makes a [variant](media-library.md#variants) of the file with ffmpeg in the background:
+`{ "recipe": { "kind": "picture", "format": "jpeg", "width": 1280, "height": 720 }, "name": "Slate 720p" }` (`name` is
+optional; the recipe may also be sent flat, with `kind` at the top level). `202` with the new item (`status:
+processing`); poll `GET /api/v1/media/{id}` of the variant until it is `ready` or `failed`. The same recipe on the same
+source again is `200` with the existing variant, or `202` with a failed one started again (the way to retry). Errors:
+`400 recipe_invalid`, `404 media_not_found`, `409 media_not_ready` (the source is a variant that is not ready),
+`422 ffmpeg_missing`, `503 variant_queue_full`, `507 insufficient_storage`.
+
+The actions are recorded in the [audit log](#audit-log) as `media.upload`, `media.rename`, `media.delete` and
+`media.variant`.
 
 ### DRM and monitoring endpoints
 

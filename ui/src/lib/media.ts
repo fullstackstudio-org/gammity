@@ -2,7 +2,42 @@
 // path of an input to a file, words the "used by" lines and sorts out which dropped files can be
 // sent. No Svelte imports: the unit tests load this file too (`npm run test:unit`).
 
-import type { MediaFile, MediaKind } from './api-types.ts';
+import type { MediaFile, MediaFit, MediaKind, MediaRecipe, MediaStatus } from './api-types.ts';
+import { recipeSummary } from './mediavariants.ts';
+
+// ---- Variants: the generated types, under the names the dashboard uses -----------------------
+
+export type MediaItem = MediaFile;
+/** `GET /media/{id}`: an original carries its variants as `variant_items`. */
+export type MediaDetail = MediaFile;
+export type Recipe = MediaRecipe;
+export type PictureRecipe = Extract<MediaRecipe, { kind: 'picture' }>;
+export type VideoRecipe = Extract<MediaRecipe, { kind: 'video' }>;
+export type PictureFit = MediaFit;
+export type { MediaStatus };
+
+export const statusOf = (item: Pick<MediaFile, 'status'>): MediaStatus => item.status ?? 'ready';
+export const isVariant = (item: Pick<MediaFile, 'parent'>): boolean => !!item.parent;
+export const isProcessing = (item: Pick<MediaFile, 'status'>): boolean => statusOf(item) === 'processing';
+export const anyProcessing = (items: Pick<MediaFile, 'status'>[]): boolean => items.some(isProcessing);
+
+/** The originals of a flat list (the list holds the variants too). */
+export function originalsOf<T extends MediaItem>(items: T[]): T[] {
+  return items.filter((m) => !m.parent);
+}
+
+/** The variants of one original, oldest first. */
+export function variantsOf<T extends MediaItem>(items: T[], id: string): T[] {
+  return items.filter((m) => m.parent === id).sort((a, b) => a.created_ms - b.created_ms);
+}
+
+/** The original of an item (the item itself when it is one, or when the original is not in the list). */
+export function rootOf<T extends MediaItem>(items: T[], item: T): T {
+  return (item.parent ? items.find((m) => m.id === item.parent) : undefined) ?? item;
+}
+
+/** The URL of the stored file (`GET /media/{id}/file`). */
+export const fileUrl = (item: Pick<MediaFile, 'thumbnail_url'>): string => item.thumbnail_url.replace(/\/thumbnail$/, '/file');
 
 /** What an input points to: the `path` of an `image` or a looping `file` input. */
 export type FallbackMode = 'none' | 'picture' | 'video';
@@ -17,8 +52,52 @@ export function findByPath(items: MediaFile[], path: unknown): MediaFile | undef
  * The display name of the library file stored at `path`, or the path itself when it is not a
  * library file (a hand-typed path, a deleted file, a library that is not loaded yet).
  */
-export function libraryName(items: MediaFile[], path: string): string {
-  return findByPath(items, path)?.name ?? path;
+export function libraryName(items: MediaItem[], path: string): string {
+  return displayName(items, path) ?? path;
+}
+
+/**
+ * What to call the file stored at `path` where it is chosen: the name of an original, and for a
+ * variant the name of its original and the variant in words (`slate · JPEG 720p`). Undefined when
+ * the path is not a library file.
+ */
+export function displayName(items: MediaItem[], path: unknown): string | undefined {
+  const item = findByPath(items, path) as MediaItem | undefined;
+  if (!item) return undefined;
+  if (!item.parent) return item.name;
+  const root = rootOf(items, item);
+  return `${root.name} · ${item.recipe ? recipeSummary(item.recipe) : item.name}`;
+}
+
+/** The places that use an original or any of its variants, each with the variant that is used (empty for the original). */
+export interface UseOfFamily {
+  stream: string;
+  input: string;
+  /** The summary of the variant that is used; empty when it is the original. */
+  via: string;
+}
+export function familyUse(item: MediaItem, variants: MediaItem[]): UseOfFamily[] {
+  const own = item.used_by.map((u) => ({ stream: u.stream, input: u.input, via: '' }));
+  const other = variants.flatMap((v) => v.used_by.map((u) => ({ stream: u.stream, input: u.input, via: v.recipe ? recipeSummary(v.recipe) : v.name })));
+  return [...own, ...other];
+}
+
+/** The original with the use of its variants added to its own: what "Used by" and "Unused" mean for a tile. */
+export function withFamilyUse(item: MediaItem, variants: MediaItem[]): MediaItem {
+  if (variants.length === 0) return item;
+  const seen = new Set<string>();
+  const used_by = familyUse(item, variants)
+    .map((u) => ({ stream: u.stream, input: u.input }))
+    .filter((u) => (seen.has(`${u.stream}\n${u.input}`) ? false : (seen.add(`${u.stream}\n${u.input}`), true)));
+  return { ...item, used_by };
+}
+
+/** `3 variants`, `1 variant, 1 processing`, or empty for an original without any. */
+export function variantNote(variants: MediaItem[]): string {
+  if (variants.length === 0) return '';
+  const base = `${variants.length} ${variants.length === 1 ? 'variant' : 'variants'}`;
+  const busy = variants.filter(isProcessing).length;
+  return busy > 0 ? `${base}, ${busy} processing` : base;
 }
 
 /** What `MediaUse.input` says for the global fallback (`settings.failover.fallback`); its stream is empty. */

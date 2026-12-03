@@ -71,10 +71,13 @@ is in use, with the reason and a list of the streams (each links to its Inputs t
 ## The Media page
 
 The Media page shows the files as tiles: a thumbnail, the name, a line with the type, size and (for a video) the
-length, and **Not used** or **Used by 3 streams**. A search, the filters **Pictures**, **Videos** and **Unused**, a sort
-(newest, name, size) and **Upload** (or drag files onto the page) sit above them. A tile opens the side panel of the
-file: a large preview, the name (editable), the type, resolution, duration, size and upload date, the path on this
-server (this is where the internal file name is shown), the **Used by** list, **Download** and **Delete**.
+length, and **Not used** or **Used by 3 streams**, plus a note such as **3 variants** when the file has variants (only originals are tiles). A search, the filters **Pictures**, **Videos** and **Unused**, a sort
+(newest, name, size) and **Upload** (or drag files onto the page) sit above them. A tile opens the page of the file
+(`#/media/<id>`): a large preview, the details (type, resolution, duration, size, upload date, the path on this
+server), the **Used by** list (also for its variants), the **Variants** list, **New variant**, and **Rename**,
+**Download** and **Delete** at the top. Where a file is picked (fallback controls, Add input, New stream, the bulk
+editor), a file with ready variants shows a **Version** choice under it: the original (the default) or a variant. The
+path of the chosen version is what the stream keeps.
 
 `GET /api/v1/media/{id}/file` sends the stored file itself as a download. A file cannot be replaced under the same name:
 upload the new file, choose it where the old one was used, then delete the old one.
@@ -96,6 +99,84 @@ review shows the result per stream before anything is saved, with the streams th
   recorded in the audit log as `stream.set_fallback`.
 
 The API is `POST /api/v1/bulk/streams` with `"action": "set_fallback"`, see [api.md](api.md#media-library-endpoints).
+
+## Variants
+
+A file can have **variants** made inside gammity, so it fits a stream or a transcoder without another tool: the same
+picture at another size or as a JPEG, the same video as H.264 + AAC at another resolution or bit rate. Wherever a file
+is picked (the fallback control, Add input, the bulk editor) you can choose the original or one of its variants.
+
+A variant is a library file of its own: an id of the same shape, stored as `<id>.<ext>` with its `<id>.json` and
+thumbnail, and a stream refers to it by its absolute path like to any other file. Its record adds:
+
+- `parent`: the original it belongs to. The tree is flat: a variant made from another variant is made from that
+  variant's file (`source`), but its `parent` is still the original.
+- `source`: the file it was made from.
+- `recipe`: how it is made (below).
+- `status`: `processing` while ffmpeg makes it (with `progress`, 0 to 1, for a video), then `ready` or `failed` (with
+  `error`). Uploads are always `ready`. A variant that is not ready has no file: it cannot be downloaded or chosen as a
+  fallback (`409 media_not_ready`).
+
+An original lists its variants in `variants` (ids) and counts in `used_by_variants` how many places of the config use
+one of them. `GET /api/v1/media/{id}` of an original embeds them as full items in `variant_items`.
+
+### Recipes
+
+A picture (from a PNG or JPEG):
+
+```json
+{ "kind": "picture", "format": "jpeg", "width": 1280, "height": 720, "fit": "contain", "quality": 85 }
+```
+
+| Field | Values | Meaning |
+|---|---|---|
+| `format` | `png`, `jpeg` | The output format. |
+| `width`, `height` | 16 to 7680 | Leave both out to keep the size; give one to keep the aspect ratio. |
+| `fit` | `contain` (default), `cover`, `stretch` | With both sizes: fit inside and pad black, fill and cut off, or stretch. |
+| `quality` | 1 to 100 | JPEG only; without it ffmpeg's default. |
+
+A video (from a library video; the result is always an MPEG transport stream with the first video and audio track):
+
+```json
+{ "kind": "video", "video": "h264", "height": 720, "fps": 25, "video_bitrate_kbps": 2500, "audio": "aac", "audio_bitrate_kbps": 128 }
+```
+
+| Field | Values | Meaning |
+|---|---|---|
+| `video` | `copy`, `h264`, `hevc` | Copy the video as it is, or encode it (libx264 / libx265, preset `veryfast`, a keyframe every 2 s). |
+| `width`, `height` | 16 to 7680, even | As for pictures (`fit` too). Needs `h264` or `hevc`. |
+| `fps` | 1 to 120 | Frame rate. Needs `h264` or `hevc`. |
+| `video_bitrate_kbps` | 100 to 50000 | Bit rate (also the maximum rate). Without it a constant quality (CRF 23 / 28). Needs `h264` or `hevc`. |
+| `audio` | `copy` (default), `aac`, `none` | Copy the first audio track, encode it to stereo AAC, or leave audio out. |
+| `audio_bitrate_kbps` | 32 to 512 | AAC only; default 128. |
+
+A recipe is checked strictly: a picture recipe on a video (or the other way round), a size, frame rate or bit rate with
+`copy`, an unknown field or a value out of range is `400 recipe_invalid`. Encoding is done in software (fine for files).
+
+### Making one
+
+`POST /api/v1/media/{id}/variants` with `{ "recipe": {...}, "name": "..." }` (operator; `name` is optional, by default
+it is the source name and a summary of the recipe). The answer is `202` with the new item, `processing`. The dashboard
+polls `GET /api/v1/media/{id}` of the variant about once a second while it is processing; there is no push over the
+WebSocket.
+
+- **The same recipe twice** on the same source gives the existing variant (`200`) instead of a copy.
+- **Retry**: post the same recipe again; a `failed` variant is started again under the same id (`202`). Deleting the
+  failed variant and posting again works too.
+- **Without ffmpeg** a variant is refused with `422 ffmpeg_missing`.
+- Jobs run in the background and never block the API: one picture and one video at a time (each kind has its own slot,
+  so a picture never waits behind a long transcode), at most 16 waiting or running (`503 variant_queue_full`). Before
+  a job starts the free space in `settings.data_dir` is checked (`507 insufficient_storage`).
+- ffmpeg writes to a hidden temporary file that is checked (format, size, a video stream) and then renamed into place.
+  A picture variant may be 16 MiB at most, a video variant `settings.media.max_video_mb`.
+- When gammity stops, running jobs are killed and their temporary files removed. A variant that was being made then
+  shows `failed` with the error `interrupted` and can be retried.
+
+### Deleting
+
+A variant is deleted like any other file, with the same `409 media_in_use` rule; a variant that is being made stops.
+Deleting an **original deletes all its variants** with it, and is refused while the original or any of its variants is
+in use (the message and `details` name the places). The answer lists the removed variants in `variants`.
 
 ## Cluster
 
@@ -120,4 +201,5 @@ The upload is streamed to disk and refused as soon as it passes the limit; nothi
 
 Every dashboard role can read the library and the thumbnails. Uploading, renaming and deleting are operator actions.
 Changing the fallback of streams is a config change (administrators). The audit log has `media.upload` (with the ids,
-names and sizes), `media.rename` (from and to) and `media.delete`.
+names and sizes), `media.rename` (from and to), `media.delete` (with the variants removed along) and `media.variant`
+(the source, the original and the recipe). Making a variant is an operator action.

@@ -562,11 +562,17 @@ export interface BackupInfo {
   all_failed: boolean;
   /** Automatic input selection (no manual selection). */
   automatic: boolean;
+  /** The inputs avoided because their source is a cluster node in maintenance
+   * ([maintenance.md](../docs/maintenance.md)). */
+  avoided?: string[];
   /** The fallback in force: the stream's own, its `backup.fallback`, the global
    * `settings.failover.fallback`, or none. Absent for a stream that is not configured. */
   fallback?: FallbackInfo | null;
   /** The last switch. */
   last_switch?: SwitchInfo | null;
+  /** The input the stream is moving to because the source of its active input is in
+   * maintenance. */
+  maintenance_target?: string | null;
   /** Input selected by hand, when not automatic. */
   manual?: string | null;
   /** Mode in force (`settings.failover` merged with the stream's `backup`). */
@@ -580,6 +586,16 @@ export interface BackupInfo {
 
 /** How a stream chooses its active input. */
 export type BackupModeInfo = "active" | "passive" | "disabled";
+
+/** A stream that cannot move off a node in maintenance. */
+export interface BlockedStream {
+  /** The node that runs the stream (filled in when the reports of the nodes are merged). */
+  node?: string;
+  /** Why: `no_other_input`, `no_healthy_input` or `manual`. */
+  reason?: string;
+  /** Stream id. */
+  stream?: string;
+}
 
 /** The fallback of the bulk action `set_fallback`. */
 export interface BulkFallback {
@@ -1171,6 +1187,9 @@ export interface ClusterNodeView {
   id: string;
   /** Milliseconds since the last answer; absent when never reached. */
   last_seen_ms_ago?: number | null;
+  /** Maintenance of the node: whether it is on, and the streams of the other nodes that
+   * pull from it (moved, moving, and those that cannot move). */
+  maintenance?: NodeMaintenance;
   /** Play URL (from the config). */
   play_url?: string | null;
   /** Roles (from the config). */
@@ -1605,6 +1624,14 @@ export interface DescriptorInfo {
   name: string;
   /** Descriptor tag. */
   tag: number;
+}
+
+/** The detected link speed of a node (`NodeStatus.detected`). */
+export interface DetectedLink {
+  /** The interface(s) it was read from (`eth0`, or `bond0` over its members). */
+  interfaces?: string[];
+  /** Link speed, Mbit/s (full duplex: the same in and out). */
+  mbps?: number;
 }
 
 /** The result of one decode or filter test on a device. */
@@ -3416,6 +3443,8 @@ export interface MediaDeleted {
   affected: MediaUse[];
   /** The id that was removed. */
   id: string;
+  /** Of an original: the ids of its variants that were removed with it. */
+  variants?: string[];
 }
 
 /** One file of the media library. */
@@ -3426,6 +3455,8 @@ export interface MediaFile {
   created_ms: number;
   /** Length of a video in seconds, when known (needs ffmpeg at upload time). */
   duration_s?: number | null;
+  /** Of a variant that `failed`: why (`interrupted` when gammity stopped while it was made). */
+  error?: string | null;
   /** The stored format: `png`, `jpeg` or `ts`. An uploaded MP4 is stored as `ts`. */
   format: string;
   /** Picture height in pixels, when known. */
@@ -3436,18 +3467,41 @@ export interface MediaFile {
   kind: MediaKind;
   /** The display name: the name of the uploaded file, or what it was renamed to. */
   name: string;
+  /** Of a variant: the id of the original it belongs to. Originals have none. The tree is
+   * flat: a variant made from another variant still names the original. */
+  parent?: string | null;
   /** The absolute path of the stored file on this node: what `path` of an `image` or `file`
    * input holds. */
   path: string;
+  /** Of a variant that is `processing`: how far it is, from 0 to 1, when known. */
+  progress?: number | null;
+  /** Of a variant: how it was made. */
+  recipe?: MediaRecipe | null;
   /** Size of the stored file. */
   size_bytes: number;
+  /** Of a variant: the id of the file it was made from (the original, or another variant of
+   * it). */
+  source?: string | null;
+  /** Whether the file can be used. Uploads are always `ready`; a variant is `processing`
+   * while ffmpeg makes it. */
+  status: MediaStatus;
   /** Where the thumbnail is (`GET`, a JPEG). A video without ffmpeg has none (404). */
   thumbnail_url: string;
   /** The stream inputs that use the file. */
   used_by: MediaUse[];
+  /** Of an original: how many places of the config use one of its variants (the sum of
+   * their `used_by`). 0 for a variant. */
+  used_by_variants: number;
+  /** Only in `GET /media/{id}` of an original: its variants as full items, newest first. */
+  variant_items?: MediaFile[] | null;
+  /** Of an original: the ids of its variants, newest first. Empty for a variant. */
+  variants: string[];
   /** Picture width in pixels, when known. */
   width?: number | null;
 }
+
+/** How a picture or video is fitted into a `width` and `height` that are both given. */
+export type MediaFit = "contain" | "cover" | "stretch";
 
 /** What a library file is. */
 export type MediaKind = "picture" | "video";
@@ -3473,6 +3527,41 @@ export interface MediaLimits {
   /** Largest video, in bytes (`settings.media.max_video_mb`). */
   max_video_bytes: number;
 }
+
+/** How a variant is made from its source. A picture recipe needs a picture, a video recipe a
+ * video. */
+export type MediaRecipe = {
+  /** How the picture fits when both `width` and `height` are given. */
+  fit?: MediaFit;
+  /** PNG or JPEG. */
+  format: PictureFormat;
+  /** Height in pixels (16 to 7680). */
+  height?: number | null;
+  kind: "picture";
+  /** JPEG quality, 1 (smallest) to 100 (best); `jpeg` only. Without it ffmpeg's default. */
+  quality?: number | null;
+  /** Width in pixels (16 to 7680). Without it the width follows from the height and the
+   * aspect ratio; without both the size stays. */
+  width?: number | null;
+} | {
+  /** Copy, AAC or none (default copy). */
+  audio?: VariantAudioCodec;
+  /** AAC bit rate in kbit/s (32 to 512); `aac` only. Default 128. */
+  audio_bitrate_kbps?: number | null;
+  /** How the video fits when both `width` and `height` are given. */
+  fit?: MediaFit;
+  /** Frame rate (1 to 120). */
+  fps?: number | null;
+  /** Height in pixels (16 to 7680, even). */
+  height?: number | null;
+  kind: "video";
+  /** Copy, H.264 or H.265. Size, frame rate and bit rate need `h264` or `hevc`. */
+  video: VariantVideoCodec;
+  /** Video bit rate in kbit/s (100 to 50000). Without it a constant quality is used. */
+  video_bitrate_kbps?: number | null;
+  /** Width in pixels (16 to 7680, even). */
+  width?: number | null;
+};
 
 /** A file an upload did not accept. */
 export interface MediaRejected {
@@ -3502,6 +3591,9 @@ export interface MediaRendition {
   /** Its video track (`id` is `v1` within the rendition); absent while nothing runs. */
   video?: MediaTrack | null;
 }
+
+/** Whether a library file can be used. */
+export type MediaStatus = "ready" | "processing" | "failed";
 
 /** One elementary stream of the programme. Fields gammity does not know (it has not seen enough
  * of the stream yet, or the codec does not tell) are left out, never guessed. */
@@ -3566,6 +3658,15 @@ export interface MediaUse {
   input: string;
   /** The stream. */
   stream: string;
+}
+
+/** Body of `POST /media/{id}/variants`: the recipe and an optional name. The recipe may also be
+ * sent flat (its fields, with `kind`, at the top level next to `name`). */
+export interface MediaVariantCreate {
+  /** The display name; without it one is made from the source name and the recipe. */
+  name?: string | null;
+  /** The recipe. */
+  recipe: MediaRecipe;
 }
 
 /** One URL (the main URL or a mirror) of an input. */
@@ -3974,6 +4075,22 @@ export interface NodeLoad {
   streams_onair?: number;
 }
 
+/** Maintenance of one node, merged from what every node reports (`ClusterNodeView`). */
+export interface NodeMaintenance {
+  /** The node is in maintenance (draining). */
+  active?: boolean;
+  /** Streams that stay on the node, with why. */
+  blocked?: BlockedStream[];
+  /** Would switch input when maintenance starts (before it starts: the preview). */
+  movable?: number;
+  /** Of those, moved to another input. */
+  moved?: number;
+  /** Switching now. */
+  moving?: number;
+  /** Streams elsewhere that pull from the node, or did before maintenance moved them. */
+  streams?: number;
+}
+
 /** An amount per resource, as capacity or as usage. Absent values are unknown or
  * unlimited. */
 export interface NodeResources {
@@ -4020,6 +4137,10 @@ export interface NodeStatus {
    * last heard from each node. A node extends the fence of its exclusive jobs only once it
    * holds at least this table. */
   controller_table?: AssignmentsRef | null;
+  /** The link speed of the network interface the node serves on, as detected (Linux
+   * sysfs). Without a declared `capacity.mbps_out` / `mbps_in` it is the node's
+   * bandwidth capacity. Absent when unknown (no limit). */
+  detected?: DetectedLink | null;
   /** Whether the node is moving its work away. */
   draining?: boolean;
   /** Generation of the DVR range table. */
@@ -4039,6 +4160,10 @@ export interface NodeStatus {
   now_ms?: number;
   /** Cluster protocol version, `major.minor`; another major version is `incompatible`. */
   protocol?: string;
+  /** Per other node: the streams of this node whose input pulls from it, for maintenance
+   * (how many would or did move to another input, and those that cannot). Only nodes
+   * with something to say are listed. */
+  pulls_from?: Record<string, PullsFrom>;
   /** Roles of the node (from its config). */
   roles?: ClusterRole[];
   /** The shared config of the cluster on this node. */
@@ -4284,6 +4409,9 @@ export interface PcrInfo {
   /** PCRs in the last second. */
   window_pcrs: number;
 }
+
+/** The output format of a picture variant. */
+export type PictureFormat = "png" | "jpeg";
 
 /** Broad role of a PID, for the PID table. */
 export type PidKind = "video" | "audio" | "subtitle" | "teletext" | "data" | "psi" | "null" | "unknown";
@@ -4575,6 +4703,20 @@ export interface PsiTree {
   transport_stream_id: number;
   /** PAT version. */
   version: number;
+}
+
+/** What one node's streams take from another node (`NodeStatus.pulls_from`). */
+export interface PullsFrom {
+  /** Streams that stay on the node in maintenance, with why (at most 100). */
+  blocked?: BlockedStream[];
+  /** Of those, the streams that have another input to move to. */
+  movable?: number;
+  /** Streams that moved to another input because the node is in maintenance. */
+  moved?: number;
+  /** Streams switching to another input now (maintenance). */
+  moving?: number;
+  /** Streams whose input on air pulls from the node now. */
+  on_node?: number;
 }
 
 /** The quality of a stream in the stream table. */
@@ -6691,6 +6833,12 @@ export interface ValidationResult {
   /** Warnings. */
   warnings: ConfigIssue[];
 }
+
+/** The audio of a video variant. */
+export type VariantAudioCodec = "copy" | "aac" | "none";
+
+/** The video codec of a video variant. */
+export type VariantVideoCodec = "copy" | "h264" | "hevc";
 
 /** A V4L2 video device. */
 export interface VideoDevice {

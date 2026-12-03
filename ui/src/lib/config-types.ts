@@ -2776,9 +2776,13 @@ export interface NodeCapacity {
   cpu?: number | null;
   /** Archive space, GB (default: the free space of the archive filesystem). */
   dvr_gb?: number | null;
-  /** Incoming bandwidth, Mbit/s. */
+  /** Incoming bandwidth, Mbit/s. Default: the link speed detected on the network interface
+   * the node serves on (Linux); nothing detected is no limit. The scheduler, the balancer
+   * and the nodes that pull from this one count against it. */
   mbps_in?: number | null;
-  /** Outgoing bandwidth, Mbit/s. */
+  /** Outgoing bandwidth, Mbit/s. Default: the link speed detected on the network interface
+   * the node serves on (Linux); nothing detected is no limit. The scheduler, the balancer
+   * and the nodes that pull from this one count against it. */
   mbps_out?: number | null;
   /** Viewer sessions. */
   sessions?: number | null;

@@ -15,7 +15,7 @@ use std::time::SystemTime;
 
 use axum::Json;
 use axum::body::Body;
-use axum::extract::{Multipart, Path, State};
+use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use gammity_config::model::Config;
@@ -23,19 +23,15 @@ use tokio::io::AsyncWriteExt;
 
 use crate::ApiState;
 use crate::dto::{
-    ErrorDetail, MediaDeleted, MediaFile, MediaKind, MediaLibrary, MediaLimits, MediaRejected,
-    MediaRename, MediaUploaded,
+    ErrorDetail, MediaDeleted, MediaFile, MediaKind, MediaLibrary, MediaLimits, MediaRecipe,
+    MediaRejected, MediaRename, MediaStatus, MediaUploaded,
 };
 use crate::media_library::sniff::{self, Format};
 use crate::media_library::{
-    self as lib, Library, MAX_PICTURE_BYTES, Meta, display_name, tool, valid_id,
+    self as lib, LIBRARY, Library, MAX_PICTURE_BYTES, Meta, display_name, tool, valid_id, variant,
 };
 use crate::router::{fail, ok};
 use crate::session_stats::record::unix_ms;
-
-/// Changes of the library run one at a time, so a delete never races with an upload that is
-/// putting its file in place.
-static LIBRARY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 const MIB: u64 = 1024 * 1024;
 
@@ -61,9 +57,61 @@ fn not_found(id: &str) -> Response {
     )
 }
 
-async fn to_file(library: &Library, config: &Config, meta: &Meta) -> MediaFile {
+/// Turns a variant left `processing` by a process that no longer runs its job (gammity stopped
+/// while it was made) into `failed` / `interrupted`, which can be retried.
+async fn settle(api: &ApiState, library: &Library, meta: Meta) -> Meta {
+    if meta.status != MediaStatus::Processing || api.media_variants().is_active(&meta.id) {
+        return meta;
+    }
+    let _one_at_a_time = LIBRARY.lock().await;
+    let Some(mut current) = library.get(&meta.id).await else {
+        return meta;
+    };
+    if current.status == MediaStatus::Processing && !api.media_variants().is_active(&current.id) {
+        current.status = MediaStatus::Failed;
+        current.error = Some(variant::INTERRUPTED.to_owned());
+        let _ = tokio::fs::remove_file(variant::temp_path(library, &current)).await;
+        if let Err(e) = library.save_meta(&current).await {
+            tracing::error!("media library: {e}");
+        }
+    }
+    current
+}
+
+/// Every record, newest first, with interrupted variants settled.
+async fn all(api: &ApiState, library: &Library) -> Vec<Meta> {
+    let mut out = Vec::new();
+    for meta in library.list().await {
+        out.push(settle(api, library, meta).await);
+    }
+    out
+}
+
+/// The answer for one record; `all` is every record (for the variants of an original).
+async fn to_file(
+    api: &ApiState,
+    library: &Library,
+    config: &Config,
+    meta: &Meta,
+    all: &[Meta],
+) -> MediaFile {
     let path = library.data_path(meta);
-    let size_bytes = tokio::fs::metadata(&path).await.map_or(0, |m| m.len());
+    let size_bytes = if meta.status == MediaStatus::Ready {
+        tokio::fs::metadata(&path).await.map_or(0, |m| m.len())
+    } else {
+        0
+    };
+    let children: Vec<&Meta> = if meta.parent.is_none() {
+        all.iter()
+            .filter(|m| m.parent.as_deref() == Some(meta.id.as_str()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let used_by_variants = children
+        .iter()
+        .map(|c| lib::uses(config, &library.data_path(c)).len())
+        .sum();
     MediaFile {
         id: meta.id.clone(),
         name: meta.name.clone(),
@@ -78,15 +126,40 @@ async fn to_file(library: &Library, config: &Config, meta: &Meta) -> MediaFile {
         thumbnail_url: format!("/api/v1/media/{}/thumbnail", meta.id),
         used_by: lib::uses(config, &path),
         path: path.to_string_lossy().into_owned(),
+        parent: meta.parent.clone(),
+        source: meta.source.clone(),
+        recipe: meta.recipe.clone(),
+        status: meta.status,
+        progress: if meta.status == MediaStatus::Processing {
+            api.media_variants().progress(&meta.id)
+        } else {
+            None
+        },
+        error: meta.error.clone(),
+        variants: children.iter().map(|c| c.id.clone()).collect(),
+        used_by_variants,
+        variant_items: None,
     }
 }
 
-/// `GET /media`.
-pub(crate) async fn list(State(api): State<ApiState>) -> Response {
+/// Query of `GET /media`.
+#[derive(Debug, Default, serde::Deserialize)]
+pub(crate) struct ListQuery {
+    /// Only originals (no variants).
+    #[serde(default)]
+    originals: bool,
+}
+
+/// `GET /media` (`?originals=true`: without the variants).
+pub(crate) async fn list(State(api): State<ApiState>, Query(query): Query<ListQuery>) -> Response {
     let (library, config) = library(&api);
+    let metas = all(&api, &library).await;
     let mut items = Vec::new();
-    for meta in library.list().await {
-        items.push(to_file(&library, &config, &meta).await);
+    for meta in metas
+        .iter()
+        .filter(|m| !query.originals || m.parent.is_none())
+    {
+        items.push(to_file(&api, &library, &config, meta, &metas).await);
     }
     ok(
         &api,
@@ -102,11 +175,27 @@ pub(crate) async fn list(State(api): State<ApiState>) -> Response {
     )
 }
 
+/// One item; an original comes with its variants as full items (`variant_items`).
+async fn detail(api: &ApiState, library: &Library, config: &Config, id: &str) -> Option<MediaFile> {
+    library.get(id).await?;
+    let metas = all(api, library).await;
+    let meta = metas.iter().find(|m| m.id == id)?;
+    let mut file = to_file(api, library, config, meta, &metas).await;
+    if meta.parent.is_none() {
+        let mut items = Vec::new();
+        for child in metas.iter().filter(|m| m.parent.as_deref() == Some(id)) {
+            items.push(to_file(api, library, config, child, &metas).await);
+        }
+        file.variant_items = Some(items);
+    }
+    Some(file)
+}
+
 /// `GET /media/{id}`.
 pub(crate) async fn get(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
     let (library, config) = library(&api);
-    match library.get(&id).await {
-        Some(meta) => ok(&api, &to_file(&library, &config, &meta).await),
+    match detail(&api, &library, &config, &id).await {
+        Some(file) => ok(&api, &file),
         None => not_found(&id),
     }
 }
@@ -389,6 +478,11 @@ async fn finish(
         duration_s: None,
         created_ms: unix_ms(SystemTime::now()),
         converted_from: None,
+        parent: None,
+        source: None,
+        recipe: None,
+        status: MediaStatus::Ready,
+        error: None,
     };
     let mut place = temp.to_path_buf();
     let mut thumb = None;
@@ -518,7 +612,7 @@ pub(crate) async fn upload(State(api): State<ApiState>, mut form: Multipart) -> 
         seen += 1;
         let name = lib::clean_name(&raw_name);
         match store(&library, &config, &mut field, name.clone()).await {
-            Ok(meta) => uploaded.push(to_file(&library, &config, &meta).await),
+            Ok(meta) => uploaded.push(to_file(&api, &library, &config, &meta, &[]).await),
             Err(r) => {
                 statuses.push(r.status);
                 rejected.push(MediaRejected {
@@ -601,28 +695,52 @@ pub(crate) async fn rename(
         );
     };
     let (library, config) = library(&api);
-    let _one_at_a_time = LIBRARY.lock().await;
-    let Some(mut meta) = library.get(&id).await else {
-        return not_found(&id);
-    };
-    let old = std::mem::replace(&mut meta.name, name);
-    if let Err(e) = library.save_meta(&meta).await {
-        let r = io_refusal(&e);
-        return fail(r.status, r.code, &r.message, &[]);
+    {
+        let _one_at_a_time = LIBRARY.lock().await;
+        let Some(mut meta) = library.get(&id).await else {
+            return not_found(&id);
+        };
+        let old = std::mem::replace(&mut meta.name, name);
+        if let Err(e) = library.save_meta(&meta).await {
+            let r = io_refusal(&e);
+            return fail(r.status, r.code, &r.message, &[]);
+        }
+        if let Some(request) = crate::audit::context::current() {
+            request.set_hint(crate::audit::Hint {
+                action: None,
+                target: Some(id.clone()),
+                detail: Some(serde_json::json!({ "from": old, "to": meta.name })),
+            });
+        }
     }
-    if let Some(request) = crate::audit::context::current() {
-        request.set_hint(crate::audit::Hint {
-            action: None,
-            target: Some(id),
-            detail: Some(serde_json::json!({ "from": old, "to": meta.name })),
-        });
+    match detail(&api, &library, &config, &id).await {
+        Some(file) => ok(&api, &file),
+        None => not_found(&id),
     }
-    ok(&api, &to_file(&library, &config, &meta).await)
+}
+
+fn use_detail(u: &crate::dto::MediaUse, what: &str) -> ErrorDetail {
+    ErrorDetail {
+        path: if u.stream.is_empty() {
+            u.input.clone()
+        } else {
+            format!("streams.{}.{}", u.stream, u.input)
+        },
+        message: if u.input == lib::USE_GLOBAL_FALLBACK {
+            format!("the global fallback uses {what}")
+        } else if u.input == lib::USE_STREAM_FALLBACK {
+            format!("the fallback of stream '{}' uses {what}", u.stream)
+        } else {
+            format!("input '{}' of stream '{}' uses {what}", u.input, u.stream)
+        },
+    }
 }
 
 /// `DELETE /media/{id}`: refused with 409 `media_in_use` while the config refers to the file
 /// (an `image` or `file` input, a `backup.fallback`, the global fallback). There is no way
-/// around it: the streams have to be changed first.
+/// around it: the streams have to be changed first. An original goes together with all its
+/// variants, so it is refused while it or any of its variants is in use. A variant that is
+/// being made stops (ffmpeg is killed).
 pub(crate) async fn delete(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
     let (library, config) = library(&api);
     let _one_at_a_time = LIBRARY.lock().await;
@@ -632,48 +750,62 @@ pub(crate) async fn delete(State(api): State<ApiState>, Path(id): Path<String>) 
     let Some(meta) = library.get(&id).await else {
         return not_found(&id);
     };
-    let affected = lib::uses(&config, &library.data_path(&meta));
+    let children: Vec<Meta> = if meta.parent.is_none() {
+        library
+            .list()
+            .await
+            .into_iter()
+            .filter(|m| m.parent.as_deref() == Some(id.as_str()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let own = lib::uses(&config, &library.data_path(&meta));
+    let mut affected = own.clone();
+    let mut details: Vec<ErrorDetail> = own.iter().map(|u| use_detail(u, "this file")).collect();
+    for child in &children {
+        let uses = lib::uses(&config, &library.data_path(child));
+        let what = format!("its variant '{}'", child.name);
+        details.extend(uses.iter().map(|u| use_detail(u, &what)));
+        affected.extend(uses);
+    }
     if !affected.is_empty() {
-        let details: Vec<ErrorDetail> = affected
-            .iter()
-            .map(|u| ErrorDetail {
-                path: if u.stream.is_empty() {
-                    u.input.clone()
-                } else {
-                    format!("streams.{}.{}", u.stream, u.input)
-                },
-                message: if u.input == lib::USE_GLOBAL_FALLBACK {
-                    "the global fallback uses this file".to_owned()
-                } else if u.input == lib::USE_STREAM_FALLBACK {
-                    format!("the fallback of stream '{}' uses this file", u.stream)
-                } else {
-                    format!(
-                        "input '{}' of stream '{}' uses this file",
-                        u.input, u.stream
-                    )
-                },
-            })
-            .collect();
-        return fail(
-            StatusCode::CONFLICT,
-            "media_in_use",
-            &format!(
+        let message = if own.is_empty() {
+            format!(
+                "a variant of the file is used by {}: remove it there first",
+                lib::describe_uses(&affected)
+            )
+        } else {
+            format!(
                 "the file is used by {}: remove it there first",
                 lib::describe_uses(&affected)
-            ),
-            &details,
-        );
+            )
+        };
+        return fail(StatusCode::CONFLICT, "media_in_use", &message, &details);
     }
+    let jobs = api.media_variants();
+    for child in &children {
+        jobs.cancel(&child.id);
+        let _ = tokio::fs::remove_file(variant::temp_path(&library, child)).await;
+        if let Err(e) = library.remove(child).await {
+            let r = io_refusal(&e);
+            return fail(r.status, r.code, &r.message, &[]);
+        }
+    }
+    jobs.cancel(&meta.id);
+    let _ = tokio::fs::remove_file(variant::temp_path(&library, &meta)).await;
     if let Err(e) = library.remove(&meta).await {
         let r = io_refusal(&e);
         return fail(r.status, r.code, &r.message, &[]);
     }
+    let variants: Vec<String> = children.iter().map(|c| c.id.clone()).collect();
     if let Some(request) = crate::audit::context::current() {
         request.set_hint(crate::audit::Hint {
             action: None,
             target: Some(id.clone()),
             detail: Some(serde_json::json!({
                 "name": meta.name,
+                "variants": variants,
             })),
         });
     }
@@ -681,7 +813,201 @@ pub(crate) async fn delete(State(api): State<ApiState>, Path(id): Path<String>) 
         &api,
         &MediaDeleted {
             id,
+            variants,
             affected: Vec::new(),
         },
     )
+}
+
+// ---- variants --------------------------------------------------------------------------
+
+/// `POST /media/{id}/variants`: makes a variant of `{id}` with the recipe in the body (and an
+/// optional `name`). 202 with the new item (`processing`); the same recipe on the same source
+/// again is 200 with the existing variant, or, when that one failed, 202 with it started again
+/// (the way to retry). A variant of a variant is made from that variant's file and belongs to
+/// the original (the tree is flat).
+pub(crate) async fn create_variant(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+    body: Result<Json<serde_json::Value>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let bad = |m: String| fail(StatusCode::BAD_REQUEST, "recipe_invalid", &m, &[]);
+    let Ok(Json(serde_json::Value::Object(mut body))) = body else {
+        return bad("send a recipe: {\"kind\": \"picture\", \"format\": \"jpeg\", ...} or {\"kind\": \"video\", \"video\": \"h264\", ...}".to_owned());
+    };
+    let name = match body.remove("name") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(n)) => match display_name(&n) {
+            Some(n) => Some(n),
+            None => return bad("the name must not be empty".to_owned()),
+        },
+        Some(_) => return bad("name must be text".to_owned()),
+    };
+    // The recipe either nested (`{"recipe": {...}, "name": ...}`) or flat with its `kind`.
+    let recipe_value = match body.remove("recipe") {
+        Some(nested) if body.is_empty() => nested,
+        Some(_) => {
+            return bad("send the recipe in \"recipe\" and nothing else but \"name\"".to_owned());
+        }
+        None => serde_json::Value::Object(body),
+    };
+    let recipe: MediaRecipe = match serde_json::from_value(recipe_value) {
+        Ok(r) => r,
+        Err(e) => return bad(format!("the recipe is not valid: {e}")),
+    };
+    let (library, config) = library(&api);
+    let Some(source) = library.get(&id).await else {
+        return not_found(&id);
+    };
+    if source.status != MediaStatus::Ready {
+        return fail(
+            StatusCode::CONFLICT,
+            "media_not_ready",
+            "the source is a variant that is not made yet (or failed)",
+            &[],
+        );
+    }
+    let recipe = match variant::normalize(&recipe, source.kind) {
+        Ok(r) => r,
+        Err(m) => return bad(m),
+    };
+    let Some(ffmpeg) = ffmpeg_of(&config) else {
+        return fail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "ffmpeg_missing",
+            "variants are made with ffmpeg, which was not found: install ffmpeg (or set settings.ffmpeg_path)",
+            &[],
+        );
+    };
+    let root = source.parent.clone().unwrap_or_else(|| source.id.clone());
+    let src_path = library.data_path(&source);
+    let source_bytes = tokio::fs::metadata(&src_path).await.map_or(0, |m| m.len());
+    let jobs = api.media_variants();
+    let (meta, token) = {
+        let _one_at_a_time = LIBRARY.lock().await;
+        let existing = library.list().await.into_iter().find(|m| {
+            m.parent.as_deref() == Some(root.as_str())
+                && m.source.as_deref() == Some(source.id.as_str())
+                && m.recipe.as_ref() == Some(&recipe)
+        });
+        if let Some(found) = &existing
+            && (found.status != MediaStatus::Failed || jobs.is_active(&found.id))
+        {
+            let found_id = found.id.clone();
+            drop(_one_at_a_time);
+            return match detail(&api, &library, &config, &found_id).await {
+                Some(file) => ok(&api, &file),
+                None => not_found(&found_id),
+            };
+        }
+        let estimate = variant::estimate_bytes(&recipe, source_bytes, source.duration_s);
+        if let Some((_, free)) = crate::sys::disk_usage(library.dir())
+            && free < estimate.saturating_add(64 * MIB)
+        {
+            return fail(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "insufficient_storage",
+                &format!(
+                    "there is not enough free space in settings.data_dir for the variant (about {} MiB needed)",
+                    estimate / MIB + 64
+                ),
+                &[],
+            );
+        }
+        let meta = match existing {
+            Some(mut failed) => {
+                failed.status = MediaStatus::Processing;
+                failed.error = None;
+                failed
+            }
+            None => {
+                let Some(new_id) = lib::new_id() else {
+                    return fail(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "media_write_failed",
+                        "no source of randomness for the file id",
+                        &[],
+                    );
+                };
+                let (kind, format, ext) = variant::output_of(&recipe);
+                Meta {
+                    id: new_id,
+                    name: name.clone().unwrap_or_else(|| {
+                        lib::display_name(&format!(
+                            "{} ({})",
+                            source.name,
+                            variant::summary(&recipe)
+                        ))
+                        .unwrap_or_else(|| "variant".to_owned())
+                    }),
+                    kind,
+                    format: format.to_owned(),
+                    ext: ext.to_owned(),
+                    width: None,
+                    height: None,
+                    duration_s: None,
+                    created_ms: unix_ms(SystemTime::now()),
+                    converted_from: None,
+                    parent: Some(root.clone()),
+                    source: Some(source.id.clone()),
+                    recipe: Some(recipe.clone()),
+                    status: MediaStatus::Processing,
+                    error: None,
+                }
+            }
+        };
+        let Some(token) = jobs.register(&meta.id, api.cancel()) else {
+            return fail(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "variant_queue_full",
+                &format!(
+                    "{} variants are waiting or being made: try again when some are done",
+                    variant::MAX_ACTIVE
+                ),
+                &[],
+            );
+        };
+        let saved = match library.ensure_dir().await {
+            Ok(()) => library.save_meta(&meta).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = saved {
+            jobs.release(&meta.id);
+            let r = io_refusal(&e);
+            return fail(r.status, r.code, &r.message, &[]);
+        }
+        (meta, token)
+    };
+    jobs.spawn(
+        variant::Job {
+            library: library.clone(),
+            ffmpeg,
+            src: src_path,
+            meta: meta.clone(),
+            max_bytes: match meta.kind {
+                MediaKind::Picture => MAX_PICTURE_BYTES,
+                MediaKind::Video => max_video_bytes(&config),
+            },
+            duration_s: source.duration_s,
+        },
+        token,
+    );
+    if let Some(request) = crate::audit::context::current() {
+        request.set_hint(crate::audit::Hint {
+            action: None,
+            target: Some(meta.id.clone()),
+            detail: Some(serde_json::json!({
+                "source": source.id,
+                "parent": root,
+                "name": meta.name,
+                "recipe": meta.recipe,
+            })),
+        });
+    }
+    let mut response = match detail(&api, &library, &config, &meta.id).await {
+        Some(file) => ok(&api, &file),
+        None => return not_found(&meta.id),
+    };
+    *response.status_mut() = StatusCode::ACCEPTED;
+    response
 }

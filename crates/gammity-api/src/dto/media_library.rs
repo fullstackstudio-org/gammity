@@ -54,6 +54,169 @@ pub struct MediaFile {
     pub thumbnail_url: String,
     /// The stream inputs that use the file.
     pub used_by: Vec<MediaUse>,
+    /// Of a variant: the id of the original it belongs to. Originals have none. The tree is
+    /// flat: a variant made from another variant still names the original.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// Of a variant: the id of the file it was made from (the original, or another variant of
+    /// it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Of a variant: how it was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<MediaRecipe>,
+    /// Whether the file can be used. Uploads are always `ready`; a variant is `processing`
+    /// while ffmpeg makes it.
+    pub status: MediaStatus,
+    /// Of a variant that is `processing`: how far it is, from 0 to 1, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f64>,
+    /// Of a variant that `failed`: why (`interrupted` when gammity stopped while it was made).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Of an original: the ids of its variants, newest first. Empty for a variant.
+    pub variants: Vec<String>,
+    /// Of an original: how many places of the config use one of its variants (the sum of
+    /// their `used_by`). 0 for a variant.
+    pub used_by_variants: usize,
+    /// Only in `GET /media/{id}` of an original: its variants as full items, newest first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant_items: Option<Vec<MediaFile>>,
+}
+
+/// Whether a library file can be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaStatus {
+    /// The file is in place.
+    #[default]
+    Ready,
+    /// ffmpeg is making the variant (or it waits for its turn).
+    Processing,
+    /// Making the variant failed; see `error`. Posting the same recipe again retries it.
+    Failed,
+}
+
+/// How a variant is made from its source. A picture recipe needs a picture, a video recipe a
+/// video.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MediaRecipe {
+    /// A picture: converted and/or resized.
+    Picture(PictureRecipe),
+    /// A video: transcoded and/or resized; always an MPEG transport stream.
+    Video(VideoRecipe),
+}
+
+/// The output format of a picture variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PictureFormat {
+    /// PNG (lossless).
+    Png,
+    /// JPEG; `quality` sets the compression.
+    Jpeg,
+}
+
+/// How a picture or video is fitted into a `width` and `height` that are both given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaFit {
+    /// Scaled to fit inside, keeping the aspect ratio; the rest is padded black.
+    #[default]
+    Contain,
+    /// Scaled to cover the whole size, keeping the aspect ratio; what sticks out is cut off.
+    Cover,
+    /// Scaled to exactly the size; the aspect ratio changes.
+    Stretch,
+}
+
+/// A picture variant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PictureRecipe {
+    /// PNG or JPEG.
+    pub format: PictureFormat,
+    /// Width in pixels (16 to 7680). Without it the width follows from the height and the
+    /// aspect ratio; without both the size stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// Height in pixels (16 to 7680).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// How the picture fits when both `width` and `height` are given.
+    #[serde(default)]
+    pub fit: MediaFit,
+    /// JPEG quality, 1 (smallest) to 100 (best); `jpeg` only. Without it ffmpeg's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<u8>,
+}
+
+/// The video codec of a video variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VariantVideoCodec {
+    /// The video is copied as it is (no size, frame rate or bit rate change).
+    Copy,
+    /// H.264 (libx264).
+    H264,
+    /// H.265 (libx265).
+    Hevc,
+}
+
+/// The audio of a video variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VariantAudioCodec {
+    /// The first audio track is copied as it is.
+    #[default]
+    Copy,
+    /// The first audio track is encoded to AAC (stereo).
+    Aac,
+    /// No audio.
+    None,
+}
+
+/// A video variant. The result is always an MPEG transport stream with the first video and
+/// the first audio track of the source.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VideoRecipe {
+    /// Copy, H.264 or H.265. Size, frame rate and bit rate need `h264` or `hevc`.
+    pub video: VariantVideoCodec,
+    /// Width in pixels (16 to 7680, even).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// Height in pixels (16 to 7680, even).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// How the video fits when both `width` and `height` are given.
+    #[serde(default)]
+    pub fit: MediaFit,
+    /// Frame rate (1 to 120).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<f64>,
+    /// Video bit rate in kbit/s (100 to 50000). Without it a constant quality is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_bitrate_kbps: Option<u32>,
+    /// Copy, AAC or none (default copy).
+    #[serde(default)]
+    pub audio: VariantAudioCodec,
+    /// AAC bit rate in kbit/s (32 to 512); `aac` only. Default 128.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_bitrate_kbps: Option<u32>,
+}
+
+/// Body of `POST /media/{id}/variants`: the recipe and an optional name. The recipe may also be
+/// sent flat (its fields, with `kind`, at the top level next to `name`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MediaVariantCreate {
+    /// The recipe.
+    pub recipe: MediaRecipe,
+    /// The display name; without it one is made from the source name and the recipe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// The limits the library applies to an upload.
@@ -114,6 +277,9 @@ pub struct MediaRename {
 pub struct MediaDeleted {
     /// The id that was removed.
     pub id: String,
+    /// Of an original: the ids of its variants that were removed with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<String>,
     /// With `?force=true` on a file that was in use: the inputs that now point to a file that
     /// is gone. They stay in the config and fail until they get another file.
     pub affected: Vec<MediaUse>,

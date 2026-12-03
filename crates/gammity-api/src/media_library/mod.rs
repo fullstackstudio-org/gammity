@@ -13,13 +13,18 @@
 
 pub mod sniff;
 pub mod tool;
+pub mod variant;
 
 use std::path::{Component, Path, PathBuf};
 
 use gammity_config::model::{Config, Fallback, Input};
 use serde::{Deserialize, Serialize};
 
-use crate::dto::{MediaKind, MediaUse};
+use crate::dto::{MediaKind, MediaRecipe, MediaStatus, MediaUse};
+
+/// Changes of the library run one at a time, so a delete never races with an upload or a
+/// variant job that is putting its file in place.
+pub(crate) static LIBRARY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Largest picture, like the picture input.
 pub const MAX_PICTURE_BYTES: u64 = 16 * 1024 * 1024;
@@ -55,6 +60,21 @@ pub struct Meta {
     /// The format an upload was converted from.
     #[serde(default)]
     pub converted_from: Option<String>,
+    /// Of a variant: the original it belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// Of a variant: the file it was made from (the original or another variant of it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Of a variant: how it is made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<MediaRecipe>,
+    /// Ready, processing or failed (an upload is always ready).
+    #[serde(default)]
+    pub status: MediaStatus,
+    /// Why making the variant failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Whether `id` has the shape of a library id: `m` and twelve lowercase hex digits.
@@ -158,6 +178,15 @@ impl Library {
         let meta: Meta = serde_json::from_slice(&text).ok()?;
         if meta.id != id || !matches!(meta.ext.as_str(), "png" | "jpg" | "ts") {
             return None;
+        }
+        if meta.parent.as_deref().is_some_and(|p| !valid_id(p))
+            || meta.source.as_deref().is_some_and(|p| !valid_id(p))
+        {
+            return None;
+        }
+        if meta.status != MediaStatus::Ready {
+            // A variant that is being made (or failed) has no file yet.
+            return Some(meta);
         }
         tokio::fs::metadata(self.data_path(&meta))
             .await

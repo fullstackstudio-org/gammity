@@ -1750,6 +1750,13 @@
           "description": "Automatic input selection (no manual selection).",
           "type": "boolean"
         },
+        "avoided": {
+          "description": "The inputs avoided because their source is a cluster node in maintenance\n([maintenance.md](../docs/maintenance.md)).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "fallback": {
           "anyOf": [
             {
@@ -1771,6 +1778,13 @@
             }
           ],
           "description": "The last switch."
+        },
+        "maintenance_target": {
+          "description": "The input the stream is moving to because the source of its active input is in\nmaintenance.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "manual": {
           "description": "Input selected by hand, when not automatic.",
@@ -1828,6 +1842,26 @@
           "type": "string"
         }
       ]
+    },
+    "BlockedStream": {
+      "description": "A stream that cannot move off a node in maintenance.",
+      "properties": {
+        "node": {
+          "description": "The node that runs the stream (filled in when the reports of the nodes are merged).",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "description": "Why: `no_other_input`, `no_healthy_input` or `manual`.",
+          "type": "string"
+        },
+        "stream": {
+          "default": "",
+          "description": "Stream id.",
+          "type": "string"
+        }
+      },
+      "type": "object"
     },
     "BulkFallback": {
       "additionalProperties": false,
@@ -3599,6 +3633,17 @@
             "null"
           ]
         },
+        "maintenance": {
+          "$ref": "#/$defs/NodeMaintenance",
+          "default": {
+            "active": false,
+            "movable": 0,
+            "moved": 0,
+            "moving": 0,
+            "streams": 0
+          },
+          "description": "Maintenance of the node: whether it is on, and the streams of the other nodes that\npull from it (moved, moving, and those that cannot move)."
+        },
         "play_url": {
           "description": "Play URL (from the config).",
           "type": [
@@ -4973,6 +5018,26 @@
         "length",
         "fields"
       ],
+      "type": "object"
+    },
+    "DetectedLink": {
+      "description": "The detected link speed of a node (`NodeStatus.detected`).",
+      "properties": {
+        "interfaces": {
+          "default": [],
+          "description": "The interface(s) it was read from (`eth0`, or `bond0` over its members).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mbps": {
+          "default": 0.0,
+          "description": "Link speed, Mbit/s (full duplex: the same in and out).",
+          "format": "double",
+          "type": "number"
+        }
+      },
       "type": "object"
     },
     "DeviceTest": {
@@ -10612,6 +10677,13 @@
         "id": {
           "description": "The id that was removed.",
           "type": "string"
+        },
+        "variants": {
+          "description": "Of an original: the ids of its variants that were removed with it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -10643,6 +10715,13 @@
             "null"
           ]
         },
+        "error": {
+          "description": "Of a variant that `failed`: why (`interrupted` when gammity stopped while it was made).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "format": {
           "description": "The stored format: `png`, `jpeg` or `ts`. An uploaded MP4 is stored as `ts`.",
           "type": "string"
@@ -10668,15 +10747,52 @@
           "description": "The display name: the name of the uploaded file, or what it was renamed to.",
           "type": "string"
         },
+        "parent": {
+          "description": "Of a variant: the id of the original it belongs to. Originals have none. The tree is\nflat: a variant made from another variant still names the original.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "path": {
           "description": "The absolute path of the stored file on this node: what `path` of an `image` or `file`\ninput holds.",
           "type": "string"
+        },
+        "progress": {
+          "description": "Of a variant that is `processing`: how far it is, from 0 to 1, when known.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "recipe": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MediaRecipe"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Of a variant: how it was made."
         },
         "size_bytes": {
           "description": "Size of the stored file.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "source": {
+          "description": "Of a variant: the id of the file it was made from (the original, or another variant of\nit).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/MediaStatus",
+          "description": "Whether the file can be used. Uploads are always `ready`; a variant is `processing`\nwhile ffmpeg makes it."
         },
         "thumbnail_url": {
           "description": "Where the thumbnail is (`GET`, a JPEG). A video without ffmpeg has none (404).",
@@ -10686,6 +10802,29 @@
           "description": "The stream inputs that use the file.",
           "items": {
             "$ref": "#/$defs/MediaUse"
+          },
+          "type": "array"
+        },
+        "used_by_variants": {
+          "description": "Of an original: how many places of the config use one of its variants (the sum of\ntheir `used_by`). 0 for a variant.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "variant_items": {
+          "description": "Only in `GET /media/{id}` of an original: its variants as full items, newest first.",
+          "items": {
+            "$ref": "#/$defs/MediaFile"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "variants": {
+          "description": "Of an original: the ids of its variants, newest first. Empty for a variant.",
+          "items": {
+            "type": "string"
           },
           "type": "array"
         },
@@ -10708,9 +10847,32 @@
         "created_ms",
         "path",
         "thumbnail_url",
-        "used_by"
+        "used_by",
+        "status",
+        "variants",
+        "used_by_variants"
       ],
       "type": "object"
+    },
+    "MediaFit": {
+      "description": "How a picture or video is fitted into a `width` and `height` that are both given.",
+      "oneOf": [
+        {
+          "const": "contain",
+          "description": "Scaled to fit inside, keeping the aspect ratio; the rest is padded black.",
+          "type": "string"
+        },
+        {
+          "const": "cover",
+          "description": "Scaled to cover the whole size, keeping the aspect ratio; what sticks out is cut off.",
+          "type": "string"
+        },
+        {
+          "const": "stretch",
+          "description": "Scaled to exactly the size; the aspect ratio changes.",
+          "type": "string"
+        }
+      ]
     },
     "MediaKind": {
       "description": "What a library file is.",
@@ -10779,6 +10941,136 @@
         "max_video_bytes"
       ],
       "type": "object"
+    },
+    "MediaRecipe": {
+      "description": "How a variant is made from its source. A picture recipe needs a picture, a video recipe a\nvideo.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A picture: converted and/or resized.",
+          "properties": {
+            "fit": {
+              "$ref": "#/$defs/MediaFit",
+              "default": "contain",
+              "description": "How the picture fits when both `width` and `height` are given."
+            },
+            "format": {
+              "$ref": "#/$defs/PictureFormat",
+              "description": "PNG or JPEG."
+            },
+            "height": {
+              "description": "Height in pixels (16 to 7680).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "picture",
+              "type": "string"
+            },
+            "quality": {
+              "description": "JPEG quality, 1 (smallest) to 100 (best); `jpeg` only. Without it ffmpeg's default.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "width": {
+              "description": "Width in pixels (16 to 7680). Without it the width follows from the height and the\naspect ratio; without both the size stays.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "format"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A video: transcoded and/or resized; always an MPEG transport stream.",
+          "properties": {
+            "audio": {
+              "$ref": "#/$defs/VariantAudioCodec",
+              "default": "copy",
+              "description": "Copy, AAC or none (default copy)."
+            },
+            "audio_bitrate_kbps": {
+              "description": "AAC bit rate in kbit/s (32 to 512); `aac` only. Default 128.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "fit": {
+              "$ref": "#/$defs/MediaFit",
+              "default": "contain",
+              "description": "How the video fits when both `width` and `height` are given."
+            },
+            "fps": {
+              "description": "Frame rate (1 to 120).",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "height": {
+              "description": "Height in pixels (16 to 7680, even).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "video",
+              "type": "string"
+            },
+            "video": {
+              "$ref": "#/$defs/VariantVideoCodec",
+              "description": "Copy, H.264 or H.265. Size, frame rate and bit rate need `h264` or `hevc`."
+            },
+            "video_bitrate_kbps": {
+              "description": "Video bit rate in kbit/s (100 to 50000). Without it a constant quality is used.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "width": {
+              "description": "Width in pixels (16 to 7680, even).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "video"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "MediaRejected": {
       "description": "A file an upload did not accept.",
@@ -10852,6 +11144,26 @@
         "bitrate_bps"
       ],
       "type": "object"
+    },
+    "MediaStatus": {
+      "description": "Whether a library file can be used.",
+      "oneOf": [
+        {
+          "const": "ready",
+          "description": "The file is in place.",
+          "type": "string"
+        },
+        {
+          "const": "processing",
+          "description": "ffmpeg is making the variant (or it waits for its turn).",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Making the variant failed; see `error`. Posting the same recipe again retries it.",
+          "type": "string"
+        }
+      ]
     },
     "MediaTrack": {
       "description": "One elementary stream of the programme. Fields gammity does not know (it has not seen enough\nof the stream yet, or the codec does not tell) are left out, never guessed.",
@@ -11061,6 +11373,27 @@
       "required": [
         "stream",
         "input"
+      ],
+      "type": "object"
+    },
+    "MediaVariantCreate": {
+      "additionalProperties": false,
+      "description": "Body of `POST /media/{id}/variants`: the recipe and an optional name. The recipe may also be\nsent flat (its fields, with `kind`, at the top level next to `name`).",
+      "properties": {
+        "name": {
+          "description": "The display name; without it one is made from the source name and the recipe.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recipe": {
+          "$ref": "#/$defs/MediaRecipe",
+          "description": "The recipe."
+        }
+      },
+      "required": [
+        "recipe"
       ],
       "type": "object"
     },
@@ -12350,6 +12683,52 @@
       },
       "type": "object"
     },
+    "NodeMaintenance": {
+      "description": "Maintenance of one node, merged from what every node reports (`ClusterNodeView`).",
+      "properties": {
+        "active": {
+          "default": false,
+          "description": "The node is in maintenance (draining).",
+          "type": "boolean"
+        },
+        "blocked": {
+          "description": "Streams that stay on the node, with why.",
+          "items": {
+            "$ref": "#/$defs/BlockedStream"
+          },
+          "type": "array"
+        },
+        "movable": {
+          "default": 0,
+          "description": "Would switch input when maintenance starts (before it starts: the preview).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "moved": {
+          "default": 0,
+          "description": "Of those, moved to another input.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "moving": {
+          "default": 0,
+          "description": "Switching now.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "streams": {
+          "default": 0,
+          "description": "Streams elsewhere that pull from the node, or did before maintenance moved them.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "NodeResources": {
       "description": "An amount per resource, as capacity or as usage. Absent values are unknown or\nunlimited.",
       "properties": {
@@ -12511,6 +12890,17 @@
           ],
           "description": "On the controller: the table it holds at the moment it answers, with how long ago it\nlast heard from each node. A node extends the fence of its exclusive jobs only once it\nholds at least this table."
         },
+        "detected": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DetectedLink"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The link speed of the network interface the node serves on, as detected (Linux\nsysfs). Without a declared `capacity.mbps_out` / `mbps_in` it is the node's\nbandwidth capacity. Absent when unknown (no limit)."
+        },
         "draining": {
           "default": false,
           "description": "Whether the node is moving its work away.",
@@ -12575,6 +12965,13 @@
           "default": "",
           "description": "Cluster protocol version, `major.minor`; another major version is `incompatible`.",
           "type": "string"
+        },
+        "pulls_from": {
+          "additionalProperties": {
+            "$ref": "#/$defs/PullsFrom"
+          },
+          "description": "Per other node: the streams of this node whose input pulls from it, for maintenance\n(how many would or did move to another input, and those that cannot). Only nodes\nwith something to say are listed.",
+          "type": "object"
         },
         "roles": {
           "default": [],
@@ -13369,6 +13766,21 @@
         "repetition_errors"
       ],
       "type": "object"
+    },
+    "PictureFormat": {
+      "description": "The output format of a picture variant.",
+      "oneOf": [
+        {
+          "const": "png",
+          "description": "PNG (lossless).",
+          "type": "string"
+        },
+        {
+          "const": "jpeg",
+          "description": "JPEG; `quality` sets the compression.",
+          "type": "string"
+        }
+      ]
     },
     "PidKind": {
       "description": "Broad role of a PID, for the PID table.",
@@ -14404,6 +14816,47 @@
         "version",
         "programs"
       ],
+      "type": "object"
+    },
+    "PullsFrom": {
+      "description": "What one node's streams take from another node (`NodeStatus.pulls_from`).",
+      "properties": {
+        "blocked": {
+          "description": "Streams that stay on the node in maintenance, with why (at most 100).",
+          "items": {
+            "$ref": "#/$defs/BlockedStream"
+          },
+          "type": "array"
+        },
+        "movable": {
+          "default": 0,
+          "description": "Of those, the streams that have another input to move to.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "moved": {
+          "default": 0,
+          "description": "Streams that moved to another input because the node is in maintenance.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "moving": {
+          "default": 0,
+          "description": "Streams switching to another input now (maintenance).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "on_node": {
+          "default": 0,
+          "description": "Streams whose input on air pulls from the node now.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
       "type": "object"
     },
     "QualityBadge": {
@@ -21291,6 +21744,46 @@
       ],
       "type": "object"
     },
+    "VariantAudioCodec": {
+      "description": "The audio of a video variant.",
+      "oneOf": [
+        {
+          "const": "copy",
+          "description": "The first audio track is copied as it is.",
+          "type": "string"
+        },
+        {
+          "const": "aac",
+          "description": "The first audio track is encoded to AAC (stereo).",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No audio.",
+          "type": "string"
+        }
+      ]
+    },
+    "VariantVideoCodec": {
+      "description": "The video codec of a video variant.",
+      "oneOf": [
+        {
+          "const": "copy",
+          "description": "The video is copied as it is (no size, frame rate or bit rate change).",
+          "type": "string"
+        },
+        {
+          "const": "h264",
+          "description": "H.264 (libx264).",
+          "type": "string"
+        },
+        {
+          "const": "hevc",
+          "description": "H.265 (libx265).",
+          "type": "string"
+        }
+      ]
+    },
     "VideoDevice": {
       "description": "A V4L2 video device.",
       "properties": {
@@ -21656,6 +22149,9 @@
     "media_uploaded": {
       "$ref": "#/$defs/MediaUploaded"
     },
+    "media_variant_create": {
+      "$ref": "#/$defs/MediaVariantCreate"
+    },
     "monitoring_status": {
       "$ref": "#/$defs/MonitoringStatus"
     },
@@ -21877,6 +22373,7 @@
     "media_uploaded",
     "media_rename",
     "media_deleted",
+    "media_variant_create",
     "bulk_op",
     "bulk_skip",
     "bulk_sessions",

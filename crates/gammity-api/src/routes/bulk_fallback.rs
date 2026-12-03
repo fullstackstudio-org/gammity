@@ -92,6 +92,13 @@ pub(crate) async fn prepare(
             format!("there is no media file '{id}'"),
         ));
     };
+    if meta.status != crate::dto::MediaStatus::Ready {
+        return Err(bad(
+            "media_not_ready",
+            StatusCode::CONFLICT,
+            format!("'{id}' is a variant that is not made yet (or failed)"),
+        ));
+    }
     let path = library.data_path(&meta).to_string_lossy().into_owned();
     match (fallback.kind, meta.kind) {
         (BulkFallbackKind::Picture, MediaKind::Picture) => Ok(Prepared::Picture {

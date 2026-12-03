@@ -1,6 +1,6 @@
 // Named zz- so it runs after the other specs: it adds its own streams and library files through the
 // API and removes them at the end, so the other tests keep their streams.
-// The media library: the Media page (upload, the side panel with rename, used by and delete), the picker in the fallback
+// The media library: the Media page (upload, the page of a file with rename, used by and delete), the picker in the fallback
 // control of a stream, and the bulk "Set fallback" with its review.
 
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
@@ -68,7 +68,8 @@ const png = join(FIXTURES, 'media_slate.png');
 const clip = join(FIXTURES, 'h264_aac_spts.ts');
 const card = (page: Page, name: string) => page.getByRole('listitem').filter({ hasText: name });
 
-const panel = (page: Page) => page.getByRole('dialog');
+// A tile is a link to the page of the file.
+const open = (page: Page, name: string) => card(page, name).getByRole('link', { name: `Open ${name}` });
 
 test('the Media page: upload by the drop zone, a refused file, rename in the panel, and the library after a reload', async ({ page }) => {
   await login(page);
@@ -101,19 +102,22 @@ test('the Media page: upload by the drop zone, a refused file, rename in the pan
   await page.getByLabel('Sort by').selectOption('name');
   await expect(page.getByRole('list', { name: 'Media files' }).getByRole('listitem').first()).toContainText('h264_aac_spts.ts');
 
-  // The tile opens the panel; the name is edited there.
-  await card(page, 'media_slate.png').getByRole('button', { name: 'Open media_slate.png' }).click();
-  const side = panel(page);
-  await expect(side).toContainText('Path on this server');
-  await expect(side.getByTestId('media-path')).toHaveText(/\/media\/m[0-9a-f]{12}\.png$/);
-  await expect(side).toContainText('64 × 36');
-  await expect(side).toContainText('Nothing uses this file yet');
+  // The tile opens the page of the file; the name is edited there.
+  await open(page, 'media_slate.png').click();
+  await expect(page).toHaveURL(/#\/media\/m[0-9a-f]{12}$/);
+  await expect(page.getByText('Path on this server')).toBeVisible();
+  await expect(page.getByTestId('media-path')).toHaveText(/\/media\/m[0-9a-f]{12}\.png$/);
+  await expect(page.getByText('64 × 36')).toBeVisible();
+  await expect(page.getByText('Nothing uses this file yet')).toBeVisible();
+  await expect(page.getByTestId('no-variants')).toBeVisible();
   await page.waitForTimeout(450);
-  await page.screenshot({ path: join(SHOTS, 'media-drawer.png') });
-  await side.getByRole('textbox', { name: 'Name' }).fill('No signal');
-  await side.getByRole('button', { name: 'Save name' }).click();
-  await expect(side.getByRole('heading', { name: 'No signal' })).toBeVisible();
-  await page.keyboard.press('Escape');
+  await page.screenshot({ path: join(SHOTS, 'media-item.png'), fullPage: true });
+  await page.getByRole('button', { name: 'Rename' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Rename file' });
+  await dialog.getByRole('textbox', { name: 'Name' }).fill('No signal');
+  await dialog.getByRole('button', { name: 'Save name' }).click();
+  await expect(page.getByRole('heading', { name: /No signal/ })).toBeVisible();
+  await page.getByRole('link', { name: 'Media', exact: true }).click();
   await expect(card(page, 'No signal')).toBeVisible();
   await page.reload();
   await expect(card(page, 'No signal')).toBeVisible();
@@ -225,11 +229,10 @@ test('a file in use cannot be deleted: the panel says by which streams; an unuse
 
   await page.goto('/#/media');
   await expect(card(page, 'No signal')).toContainText('Used by 1 stream');
-  await card(page, 'No signal').getByRole('button', { name: 'Open No signal' }).click();
-  const side = panel(page);
-  await expect(side.getByRole('link', { name: /mf-a/ })).toHaveAttribute('href', '#/streams/mf-a/inputs');
-  await expect(side).toContainText('Used by 1 stream: remove it there first');
-  await expect(side.getByRole('button', { name: 'Delete' })).toBeDisabled();
+  await open(page, 'No signal').click();
+  await expect(page.getByTestId('media-used-by').getByRole('link', { name: /mf-a/ })).toHaveAttribute('href', '#/streams/mf-a/inputs');
+  await expect(page.getByText('Used by 1 stream: remove it there first')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Delete', exact: true })).toBeDisabled();
   await page.waitForTimeout(450);
   await page.screenshot({ path: join(SHOTS, 'media-delete-in-use.png') });
 
@@ -243,7 +246,6 @@ test('a file in use cannot be deleted: the panel says by which streams; an unuse
     expect(((await refused.json()) as { error: { message: string } }).error.message).toContain("stream 'mf-a'");
   }
   await api.dispose();
-  await page.keyboard.press('Escape');
 
   // Take the fallback away again (bulk "None"); the file is free and goes.
   await page.goto('/#/streams/+bulk?ids=mf-a');
@@ -258,20 +260,18 @@ test('a file in use cannot be deleted: the panel says by which streams; an unuse
   await expect(card(page, 'No signal')).toContainText('Not used');
   await page.getByRole('group', { name: 'Show' }).getByRole('button', { name: 'Unused' }).click();
   await expect(card(page, 'No signal')).toBeVisible();
-  await card(page, 'No signal').getByRole('button', { name: 'Open No signal' }).click();
-  await panel(page).getByRole('button', { name: 'Delete', exact: true }).click();
+  await open(page, 'No signal').click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await page.getByRole('dialog', { name: 'Delete No signal?' }).getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(page).toHaveURL(/#\/media$/);
   await expect(card(page, 'No signal')).toHaveCount(0);
 
-  // Download from the panel.
-  await card(page, 'h264_aac_spts.ts').getByRole('button', { name: 'Open h264_aac_spts.ts' }).click();
-  const [download] = await Promise.all([page.waitForEvent('download'), panel(page).getByRole('button', { name: 'Download' }).click()]);
+  // Download from the page of the file.
+  await open(page, 'h264_aac_spts.ts').click();
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download', exact: true }).click()]);
   expect(download.suggestedFilename()).toBe('h264_aac_spts.ts');
-  await page.keyboard.press('Escape');
 
-  await page.getByRole('group', { name: 'Show' }).getByRole('button', { name: 'All' }).click();
-  await card(page, 'h264_aac_spts.ts').getByRole('button', { name: 'Open h264_aac_spts.ts' }).click();
-  await panel(page).getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await page.getByRole('dialog', { name: 'Delete h264_aac_spts.ts?' }).getByRole('button', { name: 'Delete', exact: true }).click();
   await expect(page.getByText('The library is empty.')).toBeVisible();
 });
@@ -286,11 +286,12 @@ test('an observer sees the library but cannot change it', async ({ page, playwri
   await expect(card(page, 'obs.png')).toBeVisible();
   await expect(page.getByLabel('Files to upload')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Upload', exact: true })).toHaveCount(0);
-  await card(page, 'obs.png').getByRole('button', { name: 'Open obs.png' }).click();
-  await expect(panel(page)).toContainText('Path on this server');
-  await expect(panel(page).getByRole('button', { name: 'Download' })).toBeVisible();
-  await expect(panel(page).getByRole('button', { name: 'Delete' })).toHaveCount(0);
-  await expect(panel(page).getByRole('textbox', { name: 'Name' })).toHaveCount(0);
+  await open(page, 'obs.png').click();
+  await expect(page.getByText('Path on this server')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Download', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Rename' })).toHaveCount(0);
+  await expect(page.getByTestId('variant-form')).toHaveCount(0);
 });
 
 test('an image input shows its library name and its picture is changed again from the input drawer', async ({ page, playwright }) => {

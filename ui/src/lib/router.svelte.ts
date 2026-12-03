@@ -130,6 +130,7 @@ const STREAM_PREFIX = '/streams/';
 const MUX_PREFIX = '/multiplexes/';
 const ADAPTER_PREFIX = '/adapters/';
 const TRANSCODER_PREFIX = '/transcoders/';
+const MEDIA_PREFIX = '/media/';
 
 /** Marks the bulk editor of streams (`#/streams/+bulk?ids=a,b`); `+` cannot appear in an id. */
 const BULK = '+bulk';
@@ -168,6 +169,8 @@ interface Location {
   transcodersView: TranscodersView;
   transcoderId: string | null;
   transcoderTab: TranscoderTab;
+  /** The media item whose page the address names (`#/media/<id>`); null on the library. */
+  mediaId: string | null;
 }
 
 /** Marks the "new" page of a stream, multiplex or adapter; `+` cannot appear in an id. */
@@ -216,6 +219,7 @@ function current(): Location {
     transcodersView: 'live',
     transcoderId: null,
     transcoderTab: 'overview',
+    mediaId: null,
   };
   if (path === '/transcoders' || path.startsWith(TRANSCODER_PREFIX)) {
     const [first, tab] = path.slice(TRANSCODER_PREFIX.length).split('/');
@@ -223,6 +227,9 @@ function current(): Location {
     if (first === 'profiles') return { ...here, transcodersView: 'profiles' };
     if (!first) return here;
     return { ...here, transcodersView: 'detail', transcoderId: decodeURIComponent(first), transcoderTab: pick(transcoderTabs, tab) };
+  }
+  if (path.startsWith(MEDIA_PREFIX) && path.length > MEDIA_PREFIX.length) {
+    return { ...base, path: '/media', mediaId: decodeURIComponent(path.slice(MEDIA_PREFIX.length).split('/')[0]) };
   }
   if (path === '/cluster' || path.startsWith('/cluster/')) {
     const tab = path.split('/')[2] ?? null;
@@ -301,6 +308,7 @@ class RouterState {
   transcodersView = $state<TranscodersView>('live');
   transcoderId = $state<string | null>(null);
   transcoderTab = $state<TranscoderTab>('overview');
+  mediaId = $state<string | null>(null);
 
   private guard: LeaveGuard | null = null;
   private last = window.location.hash;
@@ -340,6 +348,7 @@ class RouterState {
     this.transcodersView = here.transcodersView;
     this.transcoderId = here.transcoderId;
     this.transcoderTab = here.transcoderTab;
+    this.mediaId = here.mediaId;
   }
 
   /** Sets the question asked before leaving the page; returns the function that removes it. */
@@ -428,4 +437,9 @@ export function transcodersHref(view?: 'profiles'): string {
 export function transcoderHref(id: string, tab?: TranscoderTab): string {
   const suffix = tab && tab !== 'overview' ? `/${tab}` : '';
   return `#${TRANSCODER_PREFIX}${encodeURIComponent(id)}${suffix}`;
+}
+
+/** The page of one media item (an original, with its variants). */
+export function mediaHref(id: string): string {
+  return `#${MEDIA_PREFIX}${encodeURIComponent(id)}`;
 }

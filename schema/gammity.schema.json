@@ -8661,7 +8661,7 @@
           ]
         },
         "mbps_in": {
-          "description": "Incoming bandwidth, Mbit/s.",
+          "description": "Incoming bandwidth, Mbit/s. Default: the link speed detected on the network interface\nthe node serves on (Linux); nothing detected is no limit. The scheduler, the balancer\nand the nodes that pull from this one count against it.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -8670,7 +8670,7 @@
           ]
         },
         "mbps_out": {
-          "description": "Outgoing bandwidth, Mbit/s.",
+          "description": "Outgoing bandwidth, Mbit/s. Default: the link speed detected on the network interface\nthe node serves on (Linux); nothing detected is no limit. The scheduler, the balancer\nand the nodes that pull from this one count against it.",
           "format": "uint32",
           "minimum": 1,
           "type": [

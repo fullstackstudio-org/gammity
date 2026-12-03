@@ -19,7 +19,10 @@
   import SearchableSelect from '../form/SearchableSelect.svelte';
   import TagList from '../form/TagList.svelte';
   import { live } from '../live.svelte';
+  import { displayName } from '../media';
+  import { media } from '../media.svelte';
   import MediaLibrary from './MediaLibrary.svelte';
+  import MediaVariantSelect from './MediaVariantSelect.svelte';
   import Modal from './Modal.svelte';
 
   let {
@@ -118,7 +121,17 @@
             <SearchableSelect id="rc-{f.key}" label={f.label} options={refOptions('epg-sources', config)} bind:value={() => text(f.key) || undefined, (v) => (values[f.key] = v ?? '')} placeholder="Pick a source" />
           {:else if f.kind === 'media'}
             <div class="media" id="rc-{f.key}">
-              {#if text(f.key) !== ''}<p class="t-small chosen" role="status">Chosen: <strong>{text('media_name')}</strong></p>{/if}
+              {#if text(f.key) !== ''}
+                <p class="t-small chosen" role="status">Chosen: <strong>{text('media_name')}</strong></p>
+                <MediaVariantSelect
+                  path={text('media_path')}
+                  onchange={(file) => {
+                    values.media = file.id;
+                    values.media_path = file.path;
+                    values.media_name = displayName(media.items, file.path) ?? file.name;
+                  }}
+                />
+              {/if}
               <MediaLibrary
                 mode="pick"
                 kind={text('kind') === 'video' ? 'video' : 'picture'}

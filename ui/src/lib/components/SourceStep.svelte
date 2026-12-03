@@ -18,12 +18,13 @@
   import type { InputConfig } from '../prefill';
   import { typeBase, uniqueId } from '../ids';
   import { art } from '../illustrations/art';
-  import { detailText, findByPath } from '../media';
+  import { detailText, displayName, findByPath } from '../media';
   import { media } from '../media.svelte';
   import MoreOptions from '../form/MoreOptions.svelte';
   import ChoiceCards, { type Card } from './ChoiceCards.svelte';
   import MediaLibrary from './MediaLibrary.svelte';
   import MediaThumb from './MediaThumb.svelte';
+  import MediaVariantSelect from './MediaVariantSelect.svelte';
   import Modal from './Modal.svelte';
   import SourcePicker from './SourcePicker.svelte';
   import StreamInputPicker from './StreamInputPicker.svelte';
@@ -146,8 +147,9 @@
             {#if chosen}
               <MediaThumb file={chosen} size="small" />
               <div class="what">
-                <strong class="name">{chosen.name}</strong>
+                <strong class="name">{displayName(media.items, mediaPath)}</strong>
                 <span class="help">{detailText(chosen, bytes)}</span>
+                <MediaVariantSelect path={mediaPath} onchange={(f) => (mediaPath = f.path)} />
               </div>
             {:else if mediaPath.trim() !== ''}
               <div class="what"><span class="mono name">{mediaPath}</span></div>

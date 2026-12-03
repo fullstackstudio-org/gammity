@@ -6,10 +6,11 @@
   import { onMount } from 'svelte';
   import type { MediaFile, MediaKind } from '../api-types';
   import { bytes } from '../format';
-  import { detailText, findByPath } from '../media';
+  import { detailText, displayName, findByPath } from '../media';
   import { media } from '../media.svelte';
   import MediaLibrary from './MediaLibrary.svelte';
   import MediaThumb from './MediaThumb.svelte';
+  import MediaVariantSelect from './MediaVariantSelect.svelte';
   import Modal from './Modal.svelte';
 
   let {
@@ -43,8 +44,9 @@
   {#if current}
     <MediaThumb file={current} size="small" />
     <div class="what">
-      <strong class="name">{current.name}</strong>
+      <strong class="name" data-testid="media-name">{displayName(media.items, path)}</strong>
       <span class="t-meta">{detailText(current, bytes)}</span>
+      <MediaVariantSelect {path} {disabled} onchange={(f) => onchange(f.path)} />
     </div>
   {:else if path.trim() !== ''}
     <div class="what">

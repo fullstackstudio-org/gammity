@@ -1,20 +1,22 @@
 <script lang="ts">
   // The files of the media library as a calm grid of tiles with a toolbar (search, filter, sort,
   // upload) and a drop zone. Two uses:
-  //  - `mode="manage"` (the Media page): a tile opens the side panel of the file (rename, where it
-  //    is used, download, delete);
+  //  - `mode="manage"` (the Media page): a tile opens the page of the file (rename, where it is
+  //    used, its variants, download, delete);
   //  - `mode="pick"` (the dialog behind the fallback controls): a click picks the file, and an
-  //    upload picks the file that was just stored.
+  //    upload picks the file that was just stored. Which variant to use is chosen under the
+  //    chosen file (MediaVariantSelect), not here.
+  // Only originals are tiles: a variant belongs to its original and shows as a note on its tile.
   // `kind` limits the grid and the drop zone to pictures or videos.
   import { onMount } from 'svelte';
   import type { MediaFile, MediaKind, MediaRejected } from '../api-types';
   import { auth } from '../auth.svelte';
   import { bytes } from '../format';
-  import { acceptOf, arrange, metaText, pickFiles, usedStreams, usedText, type MediaFilter, type MediaSort } from '../media';
+  import { acceptOf, anyProcessing, arrange, metaText, pickFiles, usedStreams, usedText, variantNote, variantsOf, withFamilyUse, type MediaFilter, type MediaSort } from '../media';
   import { media } from '../media.svelte';
+  import { mediaHref } from '../router.svelte';
   import { toasts } from '../toast.svelte';
   import Icon from './Icon.svelte';
-  import MediaDrawer from './MediaDrawer.svelte';
   import MediaThumb from './MediaThumb.svelte';
   import Toolbar from './Toolbar.svelte';
 
@@ -33,7 +35,16 @@
 
   const canWrite = $derived(auth.canOperate);
   const manage = $derived(mode === 'manage');
-  const ofKind = $derived(media.items.filter((m) => !kind || m.kind === kind));
+  // A tile is an original that counts the use of its variants as its own ("Unused" means neither is used).
+  const ofKind = $derived(media.originals.filter((m) => !kind || m.kind === kind).map((m) => withFamilyUse(m, variantsOf(media.items, m.id))));
+  const variantsById = $derived(new Map(ofKind.map((m) => [m.id, variantsOf(media.items, m.id)])));
+
+  // A variant that is being made changes under the tile: read the library again while one is.
+  $effect(() => {
+    if (!anyProcessing(media.items)) return;
+    const timer = window.setInterval(() => void media.load(), 2000);
+    return () => window.clearInterval(timer);
+  });
 
   let over = $state(false);
   let problems = $state<{ name: string; reason: string }[]>([]);
@@ -83,18 +94,17 @@
     { key: 'unused', label: 'Unused' },
   ];
 
-  // ---- the side panel ----------------------------------------------------------------------
-
-  let openId = $state<string | null>(null);
-  let drawerOpen = $state(false);
-  // The panel shows the live copy of the file, so a rename shows at once.
-  const shown = $derived(media.items.find((m) => m.id === openId) ?? null);
-
-  function show(f: MediaFile) {
-    openId = f.id;
-    drawerOpen = true;
-  }
 </script>
+
+{#snippet body(f: MediaFile, inUse: boolean, note: string)}
+  <MediaThumb file={f} />
+  <span class="name" title={f.name}>{f.name}</span>
+  <span class="t-meta meta">{metaText(f, bytes)}</span>
+  <span class="t-meta used" class:in-use={inUse} title={usedStreams(f).join(', ')}>
+    {#if inUse}<span class="dot" aria-hidden="true"></span><Icon name="streams" size={13} />{/if}{usedText(f)}
+  </span>
+  {#if note}<span class="t-meta variants" data-testid="variant-note">{note}</span>{/if}
+{/snippet}
 
 <Toolbar bind:query placeholder="Search by name" searchLabel="Search files">
   {#snippet trailing()}
@@ -184,31 +194,20 @@
 {:else}
   <ul class="grid" aria-label="Media files">
     {#each files as f (f.id)}
-      {@const chosenNow = selected !== undefined && f.path === selected}
+      {@const kids = variantsById.get(f.id) ?? []}
+      {@const chosenNow = selected !== undefined && (f.path === selected || kids.some((v) => v.path === selected))}
       {@const inUse = f.used_by.length > 0}
+      {@const note = variantNote(kids)}
       <li class="tile" class:chosen={chosenNow}>
-        <button
-          type="button"
-          class="hit"
-          aria-label={manage ? `Open ${f.name}` : `Use ${f.name}`}
-          aria-pressed={manage ? undefined : chosenNow}
-          onclick={() => (manage ? show(f) : onpick?.(f))}
-        >
-          <MediaThumb file={f} />
-          <span class="name" title={f.name}>{f.name}</span>
-          <span class="t-meta meta">{metaText(f, bytes)}</span>
-          <span class="t-meta used" class:in-use={inUse} title={usedStreams(f).join(', ')}>
-            {#if inUse}<span class="dot" aria-hidden="true"></span><Icon name="streams" size={13} />{/if}{usedText(f)}
-          </span>
-        </button>
+        {#if manage}
+          <a class="hit" href={mediaHref(f.id)} aria-label="Open {f.name}">{@render body(f, inUse, note)}</a>
+        {:else}
+          <button type="button" class="hit" aria-label="Use {f.name}" aria-pressed={chosenNow} onclick={() => onpick?.(f)}>{@render body(f, inUse, note)}</button>
+        {/if}
         {#if chosenNow}<span class="mark t-small">In use here</span>{/if}
       </li>
     {/each}
   </ul>
-{/if}
-
-{#if manage}
-  <MediaDrawer file={shown} bind:open={drawerOpen} {canWrite} />
 {/if}
 
 <style>
@@ -327,7 +326,8 @@
     -webkit-box-orient: vertical;
     overflow-wrap: anywhere;
   }
-  .meta {
+  .meta,
+  .variants {
     color: var(--ink-3);
   }
   .used {

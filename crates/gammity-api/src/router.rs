@@ -426,6 +426,10 @@ pub fn router_with_api(
                     get(routes::media_library::thumbnail),
                 )
                 .route("/media/{id}/file", get(routes::media_library::file))
+                .route(
+                    "/media/{id}/variants",
+                    axum::routing::post(routes::media_library::create_variant),
+                )
                 .route("/rtmp", get(routes::rtmp::get))
                 .route("/rtmp/publishers/{id}", delete(routes::rtmp::disconnect))
                 .route(

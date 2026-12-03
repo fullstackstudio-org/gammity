@@ -3937,6 +3937,7 @@ struct ApiTypes {
     media_uploaded: MediaUploaded,
     media_rename: MediaRename,
     media_deleted: MediaDeleted,
+    media_variant_create: MediaVariantCreate,
     bulk_op: BulkOp,
     bulk_skip: BulkSkip,
     bulk_sessions: BulkSessionsResult,
