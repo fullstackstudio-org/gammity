@@ -219,7 +219,8 @@ fn build_srt(manifest: &Path, mbedtls: &Mbedtls, tc: &Toolchain) -> PathBuf {
         .define("SSL_LIBRARIES", &mbedtls.lib)
         .define("ENABLE_LOGGING", "ON")
         .define("ENABLE_HEAVY_LOGGING", "OFF")
-        .define("ENABLE_BONDING", "OFF")
+        // Socket groups (bonding): broadcast and main/backup over several paths.
+        .define("ENABLE_BONDING", "ON")
         .define("ENABLE_UNITTESTS", "OFF")
         .define("ENABLE_TESTING", "OFF")
         .define("ENABLE_EXAMPLES", "OFF")

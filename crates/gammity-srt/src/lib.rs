@@ -24,7 +24,11 @@
 //!   callers that do not set `pbkeylen` (ffmpeg and srt-live-transmit defaults) connect.
 //! - Encryption is enforced (`SRTO_ENFORCEDENCRYPTION`): a wrong passphrase or a passphrase on
 //!   one side only rejects the connection.
-//! - Live mode only (`SRTT_LIVE`), at most [`MAX_PAYLOAD`] bytes per message; no bonding.
+//! - Live mode only (`SRTT_LIVE`), at most [`MAX_PAYLOAD`] bytes per message.
+//! - Bonding (socket groups, `bond` module): [`connect_bonded`] and
+//!   [`SrtServer::bind_bonded`] connect over several paths in `broadcast` or `backup` mode;
+//!   the result is an ordinary [`SrtConnection`] with per-path state in
+//!   [`SrtConnection::paths`].
 //! - Optional libsrt packet filter (`packetfilter`, e.g. FEC `fec,cols:10,rows:5`) and
 //!   bandwidth limits (`maxbw_kbps`, `inputbw_kbps`, `oheadbw`). A listener's options are
 //!   inherited by the connections it accepts.
@@ -40,7 +44,6 @@ use std::future::{Future, poll_fn};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -470,9 +473,24 @@ impl SrtOptions {
     /// Creates a socket with these options. `caller` decides whether the key length and the
     /// stream id are set (they only matter on the initiating side).
     fn socket(&self, caller: bool) -> Result<Sock, SrtError> {
-        let ms = |d: Duration| i32::try_from(d.as_millis()).unwrap_or(i32::MAX);
         let s = Sock::create()?;
         s.set_int(ffi::SRTO_TRANSTYPE, ffi::SRTT_LIVE)?;
+        self.configure(&s, caller)?;
+        Ok(s)
+    }
+
+    /// Creates a caller socket group with these options (a group is always live mode; its
+    /// links take the options over).
+    fn group(&self, mode: BondMode) -> Result<Sock, SrtError> {
+        let s = Sock::create_group(mode.group_type())
+            .map_err(|e| SrtError::Io(format!("cannot create an SRT group (bonding): {e}")))?;
+        self.configure(&s, true)?;
+        Ok(s)
+    }
+
+    /// Sets the options on a socket or a group.
+    fn configure(&self, s: &Sock, caller: bool) -> Result<(), SrtError> {
+        let ms = |d: Duration| i32::try_from(d.as_millis()).unwrap_or(i32::MAX);
         s.set_int(ffi::SRTO_RCVLATENCY, ms(self.latency))?;
         s.set_int(ffi::SRTO_PEERLATENCY, ms(self.latency))?;
         s.set_int(ffi::SRTO_CONNTIMEO, ms(self.connect_timeout))?;
@@ -492,33 +510,19 @@ impl SrtOptions {
             s.set_bytes(ffi::SRTO_PACKETFILTER, filter.as_bytes())
                 .map_err(|e| SrtError::Invalid(format!("packetfilter: {e}")))?;
         }
-        self.set_bandwidth(&s)?;
+        self.set_bandwidth(s)?;
         if caller && let Some(sid) = &self.streamid {
             s.set_bytes(ffi::SRTO_STREAMID, sid.as_bytes())
                 .map_err(|e| SrtError::Invalid(format!("streamid: {e}")))?;
         }
-        Ok(s)
+        Ok(())
     }
 }
 
 /// Connects as caller to `remote` (`host:port`, the host may be a name).
 pub async fn connect(remote: &str, opts: &SrtOptions) -> Result<SrtConnection, SrtError> {
     opts.validate()?;
-    let resolve = tokio::net::lookup_host(remote);
-    let addrs: Vec<SocketAddr> = match tokio::time::timeout(opts.connect_timeout, resolve).await {
-        Err(_) => return Err(SrtError::Timeout),
-        Ok(Err(e)) => return Err(SrtError::Io(format!("cannot resolve {remote}: {e}"))),
-        Ok(Ok(a)) => a.collect(),
-    };
-    // Prefer an address of the same family as the local address, else the first (IPv4 first).
-    let want_v6 = opts.local_ip.map(|ip| ip.is_ipv6());
-    let target = addrs
-        .iter()
-        .find(|a| want_v6.is_none_or(|v6| a.is_ipv6() == v6))
-        .or_else(|| addrs.iter().find(|a| a.is_ipv4()))
-        .or_else(|| addrs.first())
-        .copied()
-        .ok_or_else(|| SrtError::Io(format!("{remote} has no address")))?;
+    let target = resolve(remote, opts.local_ip, opts.connect_timeout).await?;
     let sock = opts.socket(true)?;
     if opts.local_ip.is_some() {
         sock.bind(opts.local(0, target.is_ipv6()))?;
@@ -530,12 +534,42 @@ pub async fn connect(remote: &str, opts: &SrtOptions) -> Result<SrtConnection, S
             SrtConnection::new(conn, Some(target), opts.streamid.clone())
                 .with_stats_out(opts.stats_out()),
         ),
-        Err(ConnectError::Timeout) => Err(SrtError::Timeout),
-        Err(ConnectError::Rejected(code)) if code == ffi::SRT_REJ_TIMEOUT => Err(SrtError::Timeout),
-        Err(ConnectError::Rejected(code)) => Err(SrtError::Rejected(RejectKind::from_code(code))),
-        Err(ConnectError::Setup(e)) => Err(e.into()),
-        Err(ConnectError::Runtime(e)) => Err(SrtError::Io(e)),
+        Err(e) => Err(connect_error(e)),
     }
+}
+
+fn connect_error(e: ConnectError) -> SrtError {
+    match e {
+        ConnectError::Timeout => SrtError::Timeout,
+        ConnectError::Rejected(code) if code == ffi::SRT_REJ_TIMEOUT => SrtError::Timeout,
+        ConnectError::Rejected(code) => SrtError::Rejected(RejectKind::from_code(code)),
+        ConnectError::Setup(e) => e.into(),
+        ConnectError::Runtime(e) => SrtError::Io(e),
+    }
+}
+
+/// Resolves `remote` (`host:port`), preferring an address of the family of `local_ip`, else
+/// IPv4.
+async fn resolve(
+    remote: &str,
+    local_ip: Option<IpAddr>,
+    limit: Duration,
+) -> Result<SocketAddr, SrtError> {
+    let lookup = tokio::net::lookup_host(remote);
+    let addrs: Vec<SocketAddr> = match tokio::time::timeout(limit, lookup).await {
+        Err(_) => return Err(SrtError::Timeout),
+        Ok(Err(e)) => return Err(SrtError::Io(format!("cannot resolve {remote}: {e}"))),
+        Ok(Ok(a)) => a.collect(),
+    };
+    // Prefer an address of the same family as the local address, else the first (IPv4 first).
+    let want_v6 = local_ip.map(|ip| ip.is_ipv6());
+    addrs
+        .iter()
+        .find(|a| want_v6.is_none_or(|v6| a.is_ipv6() == v6))
+        .or_else(|| addrs.iter().find(|a| a.is_ipv4()))
+        .or_else(|| addrs.first())
+        .copied()
+        .ok_or_else(|| SrtError::Io(format!("{remote} has no address")))
 }
 
 /// Every IPv4 address of the interface called `name`, in the order the system lists them.
@@ -572,6 +606,15 @@ pub struct SrtServer {
     locals: Vec<SocketAddr>,
     /// Options of the listener; accepted connections take their `statsout` from it.
     opts: SrtOptions,
+    /// A bonded listener: its mode and which bound address belongs to which path.
+    bond: Option<BondInfo>,
+}
+
+/// The limits and hooks of a listener.
+struct Hooks {
+    max_peers: Option<usize>,
+    hook: Option<HandshakeHook>,
+    dropped: Option<DroppedHook>,
 }
 
 impl SrtServer {
@@ -613,41 +656,109 @@ impl SrtServer {
         dropped: Option<DroppedHook>,
     ) -> Result<Self, SrtError> {
         opts.validate()?;
-        let addrs: Vec<IpAddr> = if opts.listen_ips.is_empty() {
+        let ips: Vec<IpAddr> = if opts.listen_ips.is_empty() {
             vec![opts.local(port, false).ip()]
         } else {
             opts.listen_ips.clone()
         };
-        let active = Arc::new(AtomicUsize::new(0));
-        let mut port = port;
+        let hooks = Hooks {
+            max_peers,
+            hook,
+            dropped,
+        };
+        Self::bind_paths(&[(ips, port)], opts, hooks, None).await
+    }
+
+    /// A bonded listener: one listener per path (`paths[i]`: its addresses, empty for all
+    /// IPv4 addresses, and its port), all accepting the links of `mode` groups. Every link of
+    /// a caller's group may arrive on any path; the group is handed out once, as one
+    /// [`SrtConnection`] whose [`SrtConnection::paths`] tells the state of each path. A plain
+    /// (not bonded) caller is let in too, on the path it called. `max_peers` counts groups.
+    pub async fn bind_bonded(
+        mode: BondMode,
+        paths: &[BondPath],
+        opts: &SrtOptions,
+        max_peers: Option<usize>,
+        hook: Option<HandshakeHook>,
+        dropped: Option<DroppedHook>,
+    ) -> Result<Self, SrtError> {
+        opts.validate()?;
+        if paths.is_empty() {
+            return Err(SrtError::Invalid("bonding needs at least one path".into()));
+        }
+        let list: Vec<(Vec<IpAddr>, u16)> = paths
+            .iter()
+            .map(|p| {
+                let ips = if p.local_ips.is_empty() {
+                    vec![IpAddr::V4(Ipv4Addr::UNSPECIFIED)]
+                } else {
+                    p.local_ips.clone()
+                };
+                (ips, p.port)
+            })
+            .collect();
+        let hooks = Hooks {
+            max_peers,
+            hook,
+            dropped,
+        };
+        Self::bind_paths(&list, opts, hooks, Some(mode)).await
+    }
+
+    async fn bind_paths(
+        paths: &[(Vec<IpAddr>, u16)],
+        opts: &SrtOptions,
+        hooks: Hooks,
+        bond: Option<BondMode>,
+    ) -> Result<Self, SrtError> {
+        let siblings = rt::Siblings {
+            group: bond.map(BondMode::group_type),
+            ..rt::Siblings::default()
+        };
         let mut listeners = Vec::new();
         let mut incoming = Vec::new();
         let mut locals = Vec::new();
-        for ip in addrs {
-            let addr = SocketAddr::new(ip, port);
-            let sock = opts.socket(false)?;
-            let (listener, rx) = rt::Listener::bind(
-                sock,
-                addr,
-                max_peers,
-                hook.clone(),
-                dropped.clone(),
-                Arc::clone(&active),
-            )
-            .map_err(SrtError::Io)?;
-            let local = listener.local_addr().unwrap_or(addr);
-            // Port 0: the first listener picks a port, the others take the same one.
-            port = local.port();
-            listeners.push(listener);
-            incoming.push(rx);
-            locals.push(local);
+        let mut path_of = Vec::new();
+        for (index, (ips, port)) in paths.iter().enumerate() {
+            let mut port = *port;
+            for ip in ips {
+                let addr = SocketAddr::new(*ip, port);
+                let sock = opts.socket(false)?;
+                let (listener, rx) = rt::Listener::bind(
+                    sock,
+                    addr,
+                    hooks.max_peers,
+                    hooks.hook.clone(),
+                    hooks.dropped.clone(),
+                    siblings.clone(),
+                )
+                .map_err(SrtError::Io)?;
+                let local = listener.local_addr().unwrap_or(addr);
+                // Port 0: the first listener picks a port, the others take the same one.
+                port = local.port();
+                listeners.push(listener);
+                incoming.push(rx);
+                locals.push(local);
+                path_of.push(index);
+            }
         }
+        let bond = bond.map(|mode| BondInfo {
+            mode,
+            paths: PathMap::Listener(Arc::new(
+                locals
+                    .iter()
+                    .copied()
+                    .zip(path_of.iter().copied())
+                    .collect(),
+            )),
+        });
         Ok(Self {
             _listeners: listeners,
             incoming,
             start: 0,
             locals,
             opts: opts.clone(),
+            bond,
         })
     }
 
@@ -686,7 +797,9 @@ impl SrtServer {
                     peer,
                     stream_id,
                 } => Request::Connected(Box::new(
-                    SrtConnection::new(conn, peer, stream_id).with_stats_out(self.opts.stats_out()),
+                    SrtConnection::new(conn, peer, stream_id)
+                        .with_stats_out(self.opts.stats_out())
+                        .with_bond(self.bond.clone()),
                 )),
                 Incoming::Failed {
                     peer,
@@ -908,6 +1021,8 @@ pub struct SrtConnection {
     peer: Option<SocketAddr>,
     stream_id: Option<String>,
     stats_out: Option<StatsOut>,
+    /// Set for a bonded connection (a socket group, or a plain caller of a bonded listener).
+    bond: Option<BondInfo>,
 }
 
 /// Periodic statistics log of one connection (`statsout`).
@@ -928,7 +1043,62 @@ impl SrtConnection {
             peer,
             stream_id,
             stats_out: None,
+            bond: None,
         }
+    }
+
+    fn with_bond(mut self, bond: Option<BondInfo>) -> Self {
+        self.bond = bond;
+        self
+    }
+
+    /// The bonding mode of the connection, `None` when it is not bonded.
+    pub fn bonding(&self) -> Option<BondMode> {
+        self.bond.as_ref().map(|b| b.mode)
+    }
+
+    /// The state and statistics of every link of a bonded connection (empty when it is not
+    /// bonded). Paths without a link (not connected, or lost and not back yet) are missing.
+    pub fn paths(&self) -> Vec<SrtPathStats> {
+        let Some(bond) = &self.bond else {
+            return Vec::new();
+        };
+        let sock = self.conn.sock();
+        if !sock.is_group() {
+            // A plain caller of a bonded listener: one path.
+            let local = sock.local_addr();
+            return vec![SrtPathStats {
+                path: local.and_then(|l| bond.paths.index_of(None, l)),
+                peer: self.peer,
+                local,
+                state: if self.is_broken() {
+                    PathState::Broken
+                } else {
+                    PathState::Active
+                },
+                weight: 0,
+                link: self.stats().unwrap_or_default(),
+            }];
+        }
+        sock.members()
+            .into_iter()
+            .map(|m| {
+                let local = m.local_addr();
+                let token = usize::try_from(m.token).ok();
+                let any = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
+                SrtPathStats {
+                    path: bond.paths.index_of(token, local.unwrap_or(any)),
+                    peer: m.peer,
+                    local,
+                    state: PathState::from_member(m.memberstate, m.sockstate),
+                    weight: m.weight,
+                    link: m
+                        .stats()
+                        .map(|s| SrtLinkStats::from(&s))
+                        .unwrap_or_default(),
+                }
+            })
+            .collect()
     }
 
     fn with_stats_out(mut self, stats_out: Option<StatsOut>) -> Self {
@@ -1146,6 +1316,11 @@ impl SrtEndpoint {
         }
     }
 }
+
+mod bond;
+
+use bond::{BondInfo, PathMap};
+pub use bond::{BondMode, BondPath, PathState, SrtPathStats, connect_bonded, links_by_path};
 
 #[cfg(test)]
 mod tests;
