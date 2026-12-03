@@ -11,7 +11,7 @@ import { api, ApiFailure, errorText } from './api';
 import type { ConfigView } from './api-types';
 import { FormContext } from './form/context.svelte';
 import { PRIMARY } from './form/layout';
-import { pinDefaults, prefillDefaults } from './defaults';
+import { prefillDefaults } from './defaults';
 import { IdFollower, numberedId, slugId, uniqueId } from './ids';
 import { shortRevision } from './format';
 import { followersOf, serverList } from './linkrenames';
@@ -354,19 +354,6 @@ export class EditSession {
       if (e instanceof ApiFailure && e.code === this.kind.codes.notFound) this.missing = true;
       else this.failure = errorText(e);
     }
-  }
-
-  /**
-   * "Pin defaults": writes today's default into every setting of this entity that is empty, so a
-   * later update that changes a default cannot change what it does. The fill is an unsaved change:
-   * Save shows it in the review dialog like any other edit. Returns how many settings it filled.
-   */
-  pin(): number {
-    if (!this.model || !this.node) return 0;
-    const filled = pinDefaults(this.model, this.node, this.draft);
-    if (filled.length === 0) toasts.show('info', `Nothing to pin: every setting of this ${this.kind.noun} that has a default is set.`);
-    else toasts.show('ok', `${filled.length} ${filled.length === 1 ? 'setting' : 'settings'} filled with ${filled.length === 1 ? 'its' : 'their'} default. Review the change and save to keep it.`, 7000);
-    return filled.length;
   }
 
   /** Throws the edits away. */

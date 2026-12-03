@@ -3,13 +3,8 @@
   // tracks / overlays, with the rest of the rarely used settings in one Advanced section. The
   // controls come from the config schema, so every field of the transcoding config is reachable;
   // the hardware, device and codec choices are checked against the capability probe and flagged
-  // when they cannot work on this node. A profile has the same fields as a transcoder. In a
-  // stream (`list="stream"`, the Transcoding tab of the stream page) the same sections draw the
-  // `transcode` section of the stream: its identity, profile and switch are the tab's own, the
-  // rarely used settings (frame rate, deinterlacing, keyframes, overlays, placement) are grouped
-  // under Advanced.
+  // when they cannot work on this node. A profile has the same fields as a transcoder.
   import { codecChoice, deviceOptions, familyChoice, type Caps } from '../../transcode/caps';
-  import type { EditSession } from '../../editsession.svelte';
   import type { TranscodeEdit } from '../../transcode/edit.svelte';
   import { live } from '../../live.svelte';
   import { uniqueId } from '../../ids';
@@ -26,7 +21,6 @@
   import OverlaysSection from './OverlaysSection.svelte';
   import RenditionEditor from './RenditionEditor.svelte';
   import Segmented from './Segmented.svelte';
-  import TracksTable from './TracksTable.svelte';
   import OverrideMark from './OverrideMark.svelte';
   import ProfileUse from './ProfileUse.svelte';
   import RenditionOverrides from './RenditionOverrides.svelte';
@@ -41,8 +35,8 @@
     locked = false,
     showOverlays = true,
   }: {
-    s: TranscodeEdit | EditSession;
-    list: 'transcoders' | 'transcode_profiles' | 'stream';
+    s: TranscodeEdit;
+    list: 'transcoders' | 'transcode_profiles';
     index?: number;
     caps: Caps;
     /** The id cannot be changed (an entry that is stored: other settings refer to it). */
@@ -54,21 +48,18 @@
   type Obj = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
   const uid = $props.id();
-  const inline = $derived(list === 'stream');
-  const base = $derived(inline ? 'transcode' : `${list}[${index}]`);
+  const base = $derived(`${list}[${index}]`);
   const isTranscoder = $derived(list === 'transcoders');
-  const entry = $derived((inline ? s.draft.transcode : s.draft[list][index]) as Obj);
-  const itemNode = $derived<Node | undefined>(inline ? (s as EditSession).props.transcode : (s as TranscodeEdit).nodeOf(list as 'transcoders' | 'transcode_profiles'));
-  const profiles = $derived<Obj[]>(
-    inline ? (((live.configRaw as Obj | null)?.transcode_profiles as Obj[] | undefined) ?? []) : ((s as TranscodeEdit).draft.transcode_profiles as Obj[]),
-  );
+  const entry = $derived(s.draft[list][index] as Obj);
+  const itemNode = $derived<Node | undefined>(s.nodeOf(list));
+  const profiles = $derived<Obj[]>(s.draft.transcode_profiles as Obj[]);
   /** Problems whose path is `prefix` or below it. */
   const under = (prefix: string) => s.shown.filter((i) => i.path === prefix || i.path.startsWith(`${prefix}.`) || i.path.startsWith(`${prefix}[`)).length;
   const nodes = $derived<Record<string, any>>(s.model && itemNode ? (s.model.shape(itemNode).node.properties ?? {}) : {}); // eslint-disable-line @typescript-eslint/no-explicit-any
 
   /** The profile this transcoder uses (its settings stand in for the ones not set here). */
   const profile = $derived<Obj | undefined>(
-    (isTranscoder || inline) && entry.profile ? profiles.find((p) => p.id === entry.profile) : undefined,
+    isTranscoder && entry.profile ? profiles.find((p) => p.id === entry.profile) : undefined,
   );
   const hw = $derived<string | undefined>(entry.hw ?? profile?.hw);
 
@@ -148,20 +139,9 @@
     { value: 'drop', label: 'Drop' },
   ];
 
-  const HW_WORD: Record<string, string> = { auto: 'Automatic', none: 'Software', nvenc: 'NVENC', qsv: 'Quick Sync', vaapi: 'VAAPI', amf: 'AMF' };
-  /** The closed "Encoder and audio" section in one line: `Software · AAC 128 kbit/s · subtitles copied`. */
-  const encoderSummary = $derived.by(() => {
-    const a = (entry.audio ?? profile?.audio ?? {}) as Obj;
-    const audio = a.codec === 'copy' ? 'audio copied' : `${String(a.codec ?? 'aac').toUpperCase()} ${a.bitrate_kbps ?? 128} kbit/s`;
-    const dev = entry.device && entry.device !== 'auto' ? ` on ${entry.device}` : '';
-    const sub = (entry.subtitles ?? 'copy') === 'copy' ? 'subtitles copied' : 'subtitles dropped';
-    return `${HW_WORD[String(hw ?? 'auto')] ?? hw}${dev} · ${audio} · ${sub}`;
-  });
   const renditionCount = $derived((entry.renditions as Obj[] | undefined)?.length ?? 0);
   const advancedOpen = $derived(
-    inline
-      ? under(`${base}.crop`) + under(`${base}.open_gop`) + under(`${base}.gop_frames`) + under(`${base}.gop_s`) + under(`${base}.fps`) + under(`${base}.record`) + under(`${base}.logo`) + under(`${base}.burn`) + under(`${base}.fallback`) > 0
-      :     ['decode', 'deinterlace_rate', 'gop_frames', 'on_full', 'open_gop', 'crop', ...(inline ? ['deinterlace', 'gop_s', 'fps', 'record', 'logo', 'burn', 'placement'] : [])].some((k) => entry[k] !== undefined && entry[k] !== null) ||
+    ['decode', 'deinterlace_rate', 'gop_frames', 'on_full', 'open_gop', 'crop'].some((k) => entry[k] !== undefined && entry[k] !== null) ||
       under(`${base}.crop`) + under(`${base}.open_gop`) + under(`${base}.gop_frames`) + under(`${base}.record`) > 0,
   );
 </script>
@@ -179,7 +159,6 @@
         </div>
       {/if}
 
-      {#if !inline}
       <section class="panel" aria-label="General">
         <div class="panel-head">{isTranscoder ? 'Transcoder' : 'Profile'}</div>
         <div class="grid">
@@ -197,9 +176,8 @@
           </div>
         {/if}
       </section>
-      {/if}
 
-      {#if isTranscoder && !inline && clustered && nodes.placement}
+      {#if isTranscoder && clustered && nodes.placement}
         <section class="panel" aria-label="Placement" data-setting="placement">
           <div class="panel-head">Placement</div>
           <div class="stack">
@@ -226,11 +204,9 @@
             />
             {@render mark('device')}
           </div>
-          {#if !inline}
-            <div><Field node={nodes.deinterlace} bind:value={entry.deinterlace} path="{base}.deinterlace" inherit={fromProfile('deinterlace')} />{@render mark('deinterlace')}</div>
-            <div><Field node={nodes.gop_s} bind:value={entry.gop_s} path="{base}.gop_s" label="Keyframe interval (seconds)" inherit={fromProfile('gop_s')} placeholder={fromProfile('gop_s') ? `From profile: ${valueWords(profile?.gop_s, 's')}` : undefined} />{@render mark('gop_s')}</div>
-            <FpsInput id="{uid}-fps" label="Frame rate (all renditions)" bind:value={entry.fps} error={s.shown.find((i) => i.path === `${base}.fps`)?.message} />
-          {/if}
+          <div><Field node={nodes.deinterlace} bind:value={entry.deinterlace} path="{base}.deinterlace" inherit={fromProfile('deinterlace')} />{@render mark('deinterlace')}</div>
+          <div><Field node={nodes.gop_s} bind:value={entry.gop_s} path="{base}.gop_s" label="Keyframe interval (seconds)" inherit={fromProfile('gop_s')} placeholder={fromProfile('gop_s') ? `From profile: ${valueWords(profile?.gop_s, 's')}` : undefined} />{@render mark('gop_s')}</div>
+          <FpsInput id="{uid}-fps" label="Frame rate (all renditions)" bind:value={entry.fps} error={s.shown.find((i) => i.path === `${base}.fps`)?.message} />
         </div>
       {/snippet}
       {#snippet audioFields()}
@@ -256,30 +232,15 @@
         </div>
       {/snippet}
 
-      {#if !inline}
       <section class="panel" aria-label="Global settings">
         <div class="panel-head">Global</div>
         {@render globalFields()}
       </section>
-      {/if}
 
-      {#if inline}
-      <section class="panel" aria-label="Tracks">
-        <div class="panel-head">Tracks</div>
-        <div class="stack">
-          {#if nothingTranscoded}<p class="warnnote" role="status">{nothingTranscoded}</p>{/if}
-          <TracksTable {entry} {base} model={s.model} ctx={s.ctx} {caps} {hw} disabled={!s.editable} />
-        </div>
-      </section>
-      {:else}
       <section class="panel" aria-label="Video tracks">
         <div class="panel-head">Video tracks <span class="t-small count">{renditionCount} {renditionCount === 1 ? 'rendition' : 'renditions'}</span></div>
         <div class="stack">
-          {#if inline}
-            <p class="t-small intro">The first rendition is what the stream carries. With more than one, the HLS and DASH outputs of the stream offer all of them as an adaptive ladder.</p>
-          {:else}
-            <p class="t-small intro">Every rendition becomes a stream through a Transcoder rendition input. Keep the keyframe interval equal for ladders.</p>
-          {/if}
+          <p class="t-small intro">Every rendition becomes a stream through a Transcoder rendition input. Keep the keyframe interval equal for ladders.</p>
           {#if nothingTranscoded}<p class="warnnote" role="status">{nothingTranscoded}</p>{/if}
           {#if ladderFromProfile && profile}
             <RenditionOverrides {entry} {profile} {base} issues={s.shown} disabled={!s.editable} />
@@ -309,57 +270,24 @@
           {/if}
         </div>
       </section>
-      {/if}
 
-      {#if !inline}
       <section class="panel" aria-label="Audio tracks">
         <div class="panel-head">Audio and other tracks</div>
         {@render audioFields()}
       </section>
-      {:else}
-      <details class="panel adv" aria-label="Encoder and audio" open={under(`${base}.hw`) + under(`${base}.device`) + under(`${base}.audio`) + under(`${base}.audio_tracks`) + under(`${base}.subtitles`) + under(`${base}.data`) > 0}>
-        <summary class="panel-head"><span>Encoder</span><span class="t-small sumline">{encoderSummary}</span></summary>
-        <div class="inner">{@render globalFields()}</div>
-      </details>
-      {/if}
 
-      {#if showOverlays && !inline}<OverlaysSection {s} {base} {entry} {nodes} />{/if}
+      {#if showOverlays}<OverlaysSection {s} {base} {entry} {nodes} />{/if}
 
       <details class="panel adv" open={advancedOpen}>
         <summary class="panel-head">Advanced</summary>
         <div class="grid">
-          {#if inline}
-            <Field node={nodes.deinterlace} bind:value={entry.deinterlace} path="{base}.deinterlace" />
-            <Field node={nodes.gop_s} bind:value={entry.gop_s} path="{base}.gop_s" label="Keyframe interval (seconds)" />
-            <FpsInput id="{uid}-fps" label="Frame rate (all renditions)" bind:value={entry.fps} error={s.shown.find((i) => i.path === `${base}.fps`)?.message} />
-          {/if}
           <div><Field node={nodes.decode} bind:value={entry.decode} path="{base}.decode" inherit={fromProfile('decode')} />{@render mark('decode')}</div>
           <div><Field node={nodes.deinterlace_rate} bind:value={entry.deinterlace_rate} path="{base}.deinterlace_rate" inherit={fromProfile('deinterlace_rate')} />{@render mark('deinterlace_rate')}</div>
           <div><Field node={nodes.gop_frames} bind:value={entry.gop_frames} path="{base}.gop_frames" label="Keyframe interval (frames, instead of seconds)" inherit={fromProfile('gop_frames')} />{@render mark('gop_frames')}</div>
           <div><Field node={nodes.on_full} bind:value={entry.on_full} path="{base}.on_full" inherit={fromProfile('on_full')} />{@render mark('on_full')}</div>
           <div><Field node={nodes.open_gop} bind:value={entry.open_gop} path="{base}.open_gop" label="Open GOPs (software encoders, not in a ladder)" inherit={fromProfile('open_gop')} />{@render mark('open_gop')}</div>
           <div><Field node={nodes.crop} bind:value={entry.crop} path="{base}.crop" inherit={fromProfile('crop')} />{@render mark('crop')}</div>
-          {#if inline && nodes.record}
-            <Field node={nodes.record} bind:value={entry.record} path="{base}.record" label="What the archive records" />
-          {/if}
-          {#if inline && nodes.fallback}
-            <div data-setting="transcode.fallback">
-              <Field node={nodes.fallback} bind:value={entry.fallback} path="{base}.fallback" label="Fallback when the transcoder stops" />
-            </div>
-          {/if}
         </div>
-        {#if inline}
-          {#if showOverlays}
-            <div class="inner"><OverlaysSection {s} {base} {entry} {nodes} bare /></div>
-          {/if}
-          {#if clustered && nodes.placement}
-            <div class="inner" data-setting="transcode.placement">
-              <h3 class="t-label">Where the cluster runs the transcoder</h3>
-              <p class="t-small intro">The group of nodes that may run it and what the scheduler counts for it. Without a choice it runs where the stream is ingested.</p>
-              <PlacementForm kind="transcoder" bind:value={entry.placement} disabled={!s.editable} />
-            </div>
-          {/if}
-        {/if}
       </details>
     </div>
   </FormScope>
@@ -419,21 +347,6 @@
   }
   .stray p {
     margin: 2px 0;
-  }
-  .sumline {
-    margin-left: 12px;
-    font-weight: 400;
-    color: var(--muted);
-  }
-  .inner {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 14px 16px 16px;
-    border-top: 1px solid var(--line-soft);
-  }
-  .inner h3 {
-    margin: 0;
   }
   .adv > summary {
     cursor: pointer;

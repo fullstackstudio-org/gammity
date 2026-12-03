@@ -19,14 +19,6 @@ export interface PlayUrl {
   enabled: boolean;
 }
 
-export const GROUP_TITLE: Record<PlayGroup, string> = {
-  web: 'Playback over HTTP',
-  srt: 'Playback over SRT',
-  rtmp: 'Playback over RTMP',
-  rtsp: 'Playback over RTSP',
-  push: 'Sent to a destination',
-};
-
 interface Listener {
   bind?: string;
   roles?: string[];
@@ -169,18 +161,4 @@ export function playUrls(stream: CfgStream, config: unknown, here: { protocol: s
     }
   }
   return out;
-}
-
-/** Embed code for a player page: HLS plays natively in Safari, DASH needs dash.js. */
-export function embedCode(protocol: string, url: string): string | null {
-  switch (protocol) {
-    case 'Player':
-      return `<iframe src="${url}" allow="autoplay; fullscreen" style="border:0;width:100%;aspect-ratio:16/9"></iframe>`;
-    case 'HLS':
-      return `<video controls autoplay muted playsinline src="${url}"></video>`;
-    case 'DASH':
-      return `<video id="gammity-player" controls autoplay muted playsinline></video>\n<script src="https://cdn.dashjs.org/latest/dash.all.min.js"></script>\n<script>dashjs.MediaPlayer().create().initialize(document.getElementById('gammity-player'), '${url}', true);</script>`;
-    default:
-      return null;
-  }
 }

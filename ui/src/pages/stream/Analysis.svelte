@@ -149,7 +149,7 @@
   </div>
 
   {#if view === 'log'}
-    <LogView stream={st.id} height="calc(100vh - 360px)" flat />
+    <LogView stream={st.id} height="calc(100vh - 360px)" />
   {:else if view === 'debug'}
     <DebugTools {st} />
   {:else if !detail}

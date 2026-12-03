@@ -533,7 +533,7 @@ test('logs: a level control, a stream filter and a download', async ({ page }) =
   await level.getByRole('button', { name: 'Error', exact: true }).click();
   await expect(level.getByRole('button', { name: 'Error', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByLabel('Stream or adapter')).toBeVisible();
-  await level.getByRole('button', { name: 'Debug', exact: true }).click();
+  await level.getByRole('button', { name: 'All', exact: true }).click();
   await expect(page.getByRole('log', { name: 'Log lines' })).toContainText('starting');
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download' }).click();

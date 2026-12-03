@@ -362,7 +362,7 @@ test('the pinned defaults of a switch-on are settings the schema has, with a def
   }
 });
 
-test('the fallback setting: auto by default, a one-line hint, drawn under Advanced of the stream', () => {
+test('the fallback setting: auto by default, a one-line hint, drawn on the Transcoding tab of the stream', () => {
   const schema = JSON.parse(readFileSync(join(root, 'schema/gammity.schema.json'), 'utf8')) as { $defs: Record<string, Obj> };
   const prop = schema.$defs.StreamTranscode.properties.fallback as Obj;
   assert.equal(prop.default, 'auto');
@@ -377,12 +377,9 @@ test('the fallback setting: auto by default, a one-line hint, drawn under Advanc
   const flat = String(prop.description).replace(/`/g, '').replace(/\s*\n\s*/g, ' ').trim();
   const hint = flat.slice(0, flat.search(/[.!?](\s|$)/) + 1);
   assert.equal(hint, "When the transcoder stops, viewers get the stream's slate or fallback video instead of nothing.");
-  // Only the Transcoding tab of a stream draws it, in the Advanced section.
-  const form = readFileSync(join(root, 'ui/src/lib/components/transcode/TranscoderForm.svelte'), 'utf8');
-  const at = form.indexOf('<summary class="panel-head">Advanced</summary>');
-  assert.ok(at > 0);
-  assert.match(form.slice(at), /\{#if inline && nodes\.fallback\}[\s\S]*?path="\{base\}\.fallback"/);
-  assert.ok(form.indexOf('path="{base}.fallback"') > at);
+  // Only the Transcoding tab of a stream draws it.
+  const tab = readFileSync(join(root, 'ui/src/pages/stream/Transcoding.svelte'), 'utf8');
+  assert.match(tab, /\{#if nodes\.fallback\}[\s\S]*?path="transcode\.fallback"/);
 });
 
 test('the fallback of a rendition in the renditions table', () => {
