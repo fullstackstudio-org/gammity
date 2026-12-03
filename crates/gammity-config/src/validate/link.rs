@@ -172,7 +172,16 @@ impl Validator {
         let mut seen: HashMap<&str, usize> = HashMap::new();
         for (i, m) in c.link.mirrors.iter().enumerate() {
             let base = format!("link.mirrors[{i}]");
-            if !valid_id(&m.id) {
+            // The rule made from the `take` of an upstream has the reserved id `_node_<id>`;
+            // a written rule cannot start with `_`.
+            let id = match m.node.made() {
+                Some(crate::model::Made::Take(_)) => {
+                    m.id.strip_prefix(crate::model::TAKE_RULE_PREFIX)
+                        .unwrap_or(&m.id)
+                }
+                _ => &m.id,
+            };
+            if !valid_id(id) {
                 self.error(&format!("{base}.id"), ID_RULE);
             } else if let Some(first) = seen.insert(&m.id, i) {
                 self.error(

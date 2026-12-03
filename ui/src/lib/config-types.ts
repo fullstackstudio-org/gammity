@@ -493,8 +493,9 @@ export interface Cluster {
   /** Deprecated (advanced): a secret already accepted for a rotation by hand. gammity
    * rotates the cluster key by itself; this stays valid for clusters that rotate by hand. */
   next_secret?: Secret | null;
-  /** Every node of the cluster, this one included (at most 64). */
-  nodes: ClusterNode[];
+  /** Every node of the cluster, this one included (at most 64). They may also be written
+   * in `nodes[]` with `"relation": "neighbor"`. */
+  nodes?: ClusterNode[];
   /** Deprecated (advanced): a secret still accepted from a rotation by hand. gammity
    * rotates the cluster key by itself; this stays valid for clusters that rotate by hand. */
   previous_secret?: Secret | null;
@@ -573,6 +574,9 @@ export interface ClusterNode {
   fingerprint?: string | null;
   /** Node id, unique in the cluster (letters, digits, `-`, `_`, `.`). */
   id: string;
+  /** Dashboard access: also list this node in the server switcher and on All servers
+   * (`url` defaults to `api_url`). */
+  manage?: NodeManage | null;
   /** Base URL viewers use to reach the node (redirects of the balancer and of catch-up);
    * default: none. */
   play_url?: string | null;
@@ -2372,6 +2376,8 @@ export interface LinkPeer {
   /** The key this peer signs with (`${env:NAME}` recommended), at least 32 characters. One
    * key per peer, never shared between peers. */
   key: Secret;
+  /** Dashboard access: also list this server in the server switcher and on All servers. */
+  manage?: NodeManage | null;
   /** Concurrent TS pulls of this peer. Default: 1000. */
   max_streams?: number;
   /** The key before a rotation: still accepted (answers are signed with the key that
@@ -2437,6 +2443,12 @@ export interface LinkUpstream {
   id: string;
   /** The key of that peer entry (`${env:NAME}` recommended), at least 32 characters. */
   key: Secret;
+  /** Dashboard access: also list this server in the server switcher and on All servers. */
+  manage?: NodeManage | null;
+  /** The most any channel takes over from this upstream (name and logos, guide, preview,
+   * archive), whatever its input or mirror rule asks for. Default: no limit (everything
+   * on, archive `mirror`). */
+  mirror?: MirrorCeiling;
   /** The id this server has at the other one: the `id` of its entry in the other server's
    * `link.peers`. Sent as `X-Gammity-Node`. */
   peer: string;
@@ -2458,6 +2470,9 @@ export interface LinkUpstream {
    * another port than the one it announces (a port forward). Default: the port in the
    * upstream's descriptor. */
   srt_port?: number | null;
+  /** Channels of this upstream that this server takes by itself (one mirror rule
+   * `_node_<id>`). Absent: none; a `gammity` input names the channels. */
+  take?: NodeTake | null;
   /** How the transport stream is pulled from this upstream: `http`, `srt`, or `auto`
    * (HTTP-TS). A `gammity` input's own `transport` wins over this one. Default: `auto`. */
   transport?: LinkPull;
@@ -2595,6 +2610,22 @@ export interface MediaSettings {
   /** Largest video (TS or MP4) the library accepts, in MiB. Pictures are limited to
    * 16 MiB, like the picture input. */
   max_video_mb?: number;
+}
+
+/** The most the channels of an upstream take over from it (`link.upstreams[].mirror`, the
+ * `mirror` of an upstream node): a ceiling over the `mirror` of each `gammity` input and
+ * mirror rule. Unlike an input's `mirror`, every field defaults to the most (the archive to
+ * `mirror`), so an upstream that sets nothing limits nothing. */
+export interface MirrorCeiling {
+  /** The most of the archive: `mirror` (default: a copy may be kept), `proxy` (only
+   * relayed) or `off`. */
+  dvr?: GammityDvrMirror;
+  /** The programme guide may be taken over. */
+  epg?: boolean;
+  /** Name, description, category, tags, guide id and logo may be taken over. */
+  meta?: boolean;
+  /** The preview picture may be taken over. */
+  preview?: boolean;
 }
 
 /** Whether the streams a mirror rule derives run on demand. */
@@ -2822,6 +2853,140 @@ export type NitMode = "generate" | "off";
 /** Which transport streams the NIT lists. */
 export type NitScope = "network" | "self";
 
+/** One other gammity server and what it is to this one. The `relation` key selects the
+ * variant; it cannot change in place (remove the entry and add it again). */
+export type Node = {
+  /** Allow an `http://` URL. Requests and answers are signed either way, but over plain
+   * HTTP anyone on the path can read the streams. */
+  allow_plaintext?: boolean;
+  /** A PEM file with the CA certificates that sign the other server's certificate (for a
+   * private CA); only these are trusted for this upstream. Default: the system roots. */
+  ca?: string | null;
+  /** A disabled upstream is not contacted. */
+  enabled?: boolean;
+  /** The SHA-256 fingerprint of the other server's certificate (64 hex digits, `:` between
+   * the bytes allowed): only that certificate is accepted, whoever issued it. Set by
+   * pairing with a join code when the other server's certificate is not trusted by the
+   * system (a self-signed one). A renewed certificate has another fingerprint: pair again,
+   * or remove the pin once the certificate is signed by a trusted CA. Wins over `ca`. */
+  fingerprint?: string | null;
+  /** Upstream id, unique among the upstreams (a-z, 0-9, `_`, `-`); `gammity` inputs name
+   * it in `from`. */
+  id: string;
+  /** The key of that peer entry (`${env:NAME}` recommended), at least 32 characters. */
+  key: Secret;
+  /** Dashboard access: also list this server in the server switcher and on All servers. */
+  manage?: NodeManage | null;
+  /** The most any channel takes over from this upstream (name and logos, guide, preview,
+   * archive), whatever its input or mirror rule asks for. Default: no limit (everything
+   * on, archive `mirror`). */
+  mirror?: MirrorCeiling;
+  /** The id this server has at the other one: the `id` of its entry in the other server's
+   * `link.peers`. Sent as `X-Gammity-Node`. */
+  peer: string;
+  /** The key before a rotation: tried once when the current key is refused, so either
+   * side can be switched first. */
+  previous_key?: Secret | null;
+  /** The link id of the other server (its `link.id`): what every request is signed to.
+   * Default: the upstream's own `id`. */
+  publisher?: string | null;
+  relation: "upstream";
+  /** SRT latency in milliseconds for pulls from this upstream; the pull uses the largest
+   * of this, the input's `latency_ms` and what the upstream offers. Default: what the
+   * upstream offers. */
+  srt_latency_ms?: number | null;
+  /** The SRT passphrase of the other server's link (its `link.srt_passphrase`, 10 to 79
+   * characters), for SRT pulls when it has one. Default: this server's own
+   * `link.srt_passphrase` (the one of the cluster). */
+  srt_passphrase?: Secret | null;
+  /** The UDP port to call for SRT pulls when the upstream's SRT listener is reached on
+   * another port than the one it announces (a port forward). Default: the port in the
+   * upstream's descriptor. */
+  srt_port?: number | null;
+  /** Channels of this upstream that this server takes by itself (one mirror rule
+   * `_node_<id>`). Absent: none; a `gammity` input names the channels. */
+  take?: NodeTake | null;
+  /** How the transport stream is pulled from this upstream: `http`, `srt`, or `auto`
+   * (HTTP-TS). A `gammity` input's own `transport` wins over this one. Default: `auto`. */
+  transport?: LinkPull;
+  /** Base URL of the other server's link listener: `https://host:port`, without user info,
+   * path or query. `http://` needs `allow_plaintext`. */
+  url: string;
+} | {
+  /** Addresses the peer may connect from (addresses, CIDR networks or ranges, after `http.trusted_proxies`); empty: any. */
+  allow?: IpRule[];
+  /** A disabled peer is refused like an unknown one, and its running pulls end. */
+  enabled?: boolean;
+  /** Which components of every stream this peer reads travel to it, by type. Applied on
+   * top of the filter of the stream's `link` output (a component passes only when both let
+   * it through). */
+  filter?: ComponentFilter;
+  /** Peer id, unique among the peers (a-z, 0-9, `_`, `-`); the peer sends it in
+   * `X-Gammity-Node`. */
+  id: string;
+  /** The key this peer signs with (`${env:NAME}` recommended), at least 32 characters. One
+   * key per peer, never shared between peers. */
+  key: Secret;
+  /** Dashboard access: also list this server in the server switcher and on All servers. */
+  manage?: NodeManage | null;
+  /** Concurrent TS pulls of this peer. Default: 1000. */
+  max_streams?: number;
+  /** The key before a rotation: still accepted (answers are signed with the key that
+   * verified the request), so the peer can be switched later. */
+  previous_key?: Secret | null;
+  relation: "downstream";
+  /** What the peer may read of a granted stream. Default: `ts`, `meta`, `epg`, `preview`,
+   * `dvr`; `dvr_mirror` (raw archive copy) must be named explicitly. */
+  share?: LinkShare[];
+  /** Which streams the peer may see: `"linked"` (the streams with an enabled `link`
+   * output, default), `"all"`, or a selector. A stream outside the grant does not exist
+   * for the peer. */
+  streams?: LinkStreams;
+} | {
+  /** Base URL of the node's dashboard and API, for example `https://n1.example:8000`. A
+   * node that refuses a change of shared config (`409 not_controller`) names the
+   * controller's `api_url`, so the dashboard can send the operator there. */
+  api_url?: string | null;
+  /** Declared limits per resource; what is not declared is probed or unlimited. */
+  capacity?: NodeCapacity;
+  /** The SHA-256 fingerprint of the certificate the node's cluster listener presents (64
+   * hex digits, `:` between the bytes allowed). Filled in by joining with a join code:
+   * the cluster client accepts that certificate from any node even when the
+   * system does not trust it (a self-signed one); a certificate the system trusts is
+   * accepted as well, so a renewal by a trusted CA needs no change. Ignored with `tls`. */
+  fingerprint?: string | null;
+  /** Node id, unique in the cluster (letters, digits, `-`, `_`, `.`). */
+  id: string;
+  /** Dashboard access: also list this node in the server switcher and on All servers
+   * (`url` defaults to `api_url`). */
+  manage?: NodeManage | null;
+  /** Base URL viewers use to reach the node (redirects of the balancer and of catch-up);
+   * default: none. */
+  play_url?: string | null;
+  relation: "neighbor";
+  /** What the node may do. */
+  roles?: ClusterRole[];
+  /** Base URL of the node's cluster listener, for example `https://10.0.0.11:8443`. */
+  url: string;
+  /** Location label (a site or a data centre), for placement and the balancer. */
+  zone?: string | null;
+} | {
+  /** Node id, unique among the nodes (a-z, 0-9, `_`, `-`). */
+  id: string;
+  /** Display name in the server switcher and on All servers. Default: the id. */
+  name?: string | null;
+  relation: "managed";
+  /** API token of the other server (`gammity token create` there): what the All servers
+   * summary uses; dashboard users with the operator or admin role receive it to talk to
+   * the other API directly, observers never do. Use a token with the lowest role that is
+   * enough. */
+  token?: Secret | null;
+  /** Base URL of the other server's API listener, for example
+   * `https://tv2.example.net:8000`. The other server must list the origin of this
+   * dashboard in its `http.cors_origins`. */
+  url: string;
+};
+
 /** Declared capacity of a node. Every field is optional. */
 export interface NodeCapacity {
   /** CPU cores available to gammity (default: the cores of the machine). */
@@ -2839,6 +3004,49 @@ export interface NodeCapacity {
   /** Viewer sessions. */
   sessions?: number | null;
 }
+
+/** Dashboard access to a node (`manage`): it is also listed in the server switcher and on
+ * All servers. An API token is a different trust class than a link key or the cluster
+ * secret; pairing never creates one. */
+export interface NodeManage {
+  /** Display name in the server switcher. Default: the node's id. */
+  name?: string | null;
+  /** API token of the node (`gammity token create` there); see `ui.servers[].token`. */
+  token?: Secret | null;
+  /** Base URL of the node's API listener. Default for a neighbor: its `api_url`. */
+  url?: string | null;
+}
+
+/** Channels of an upstream that this server takes by itself (`take`): one mirror rule
+ * `_node_<id>` in `link.mirrors` that mirrors this upstream, then the `failover` ones.
+ * Absent: no channel is taken by itself (a `gammity` input names the channels). */
+export interface NodeTake {
+  /** The archive of every taken channel (like `streams[].dvr`): it records locally. */
+  dvr?: StreamDvr | null;
+  /** Off: no channel is taken by itself (the rule derives nothing). */
+  enabled?: boolean;
+  /** Channels that match this selector are left out (applied after `streams`). */
+  exclude?: LinkSelector;
+  /** Further upstreams (ids of upstream nodes or `link.upstreams`) the channels are pulled
+   * from when this one fails, best first. */
+  failover?: string[];
+  /** Which components the taken channels accept from the upstream. */
+  filter?: ComponentFilter;
+  /** Which facilities of the upstream the taken channels take over (like the `mirror` of a
+   * `gammity` input). */
+  mirror?: GammityMirror;
+  /** Whether the taken channels run on demand (like `link.mirrors[].on_demand`). */
+  on_demand?: MirrorOnDemand;
+  /** The outputs of every taken channel (like `link.mirrors[].outputs`). */
+  outputs?: Output[];
+  /** The play policy of every taken channel (like `streams[].play`). */
+  play?: PlayPolicy | null;
+  /** Which channels: `"all"` (default) or a selector by id, category or tag. */
+  streams?: NodeTakeStreams;
+}
+
+/** Which channels of an upstream `take` adds by itself: `"all"` or a selector. */
+export type NodeTakeStreams = AllKeyword | LinkSelector;
 
 /** Distance from the edge the position names, in pixels of the output picture. */
 export interface Offset {

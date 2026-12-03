@@ -100,7 +100,13 @@ pub struct Cluster {
     #[schemars(transform = lease_ms::schema)]
     #[schemars(range(min = 1000, max = 60_000))]
     pub lease_ms: u32,
-    /// Every node of the cluster, this one included (at most 64).
+    /// Every node of the cluster, this one included (at most 64). They may also be written
+    /// in `nodes[]` with `"relation": "neighbor"`.
+    #[serde(
+        default,
+        serialize_with = "super::node::serialize_written",
+        skip_serializing_if = "super::node::none_written"
+    )]
     pub nodes: Vec<ClusterNode>,
     /// Sets of nodes that share work for some roles. A role in a group must be held by every
     /// member.
@@ -786,6 +792,14 @@ pub struct ClusterNode {
     /// accepted as well, so a renewal by a trusted CA needs no change. Ignored with `tls`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
+    /// Dashboard access: also list this node in the server switcher and on All servers
+    /// (`url` defaults to `api_url`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manage: Option<super::NodeManage>,
+    /// Set by `Config::resolve` on an entry made from `nodes[]`; never from a config file.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub node: super::NodeMark,
 }
 
 impl ClusterNode {

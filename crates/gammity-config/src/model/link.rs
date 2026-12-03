@@ -82,12 +82,20 @@ pub struct Link {
     pub advertise: Option<String>,
     /// The peers that may read streams of this server (default closed: without peers,
     /// `/link/v1/` answers 404 on every listener). Served on listeners with the `link` role.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        serialize_with = "super::node::serialize_written",
+        skip_serializing_if = "super::node::none_written"
+    )]
     pub peers: Vec<LinkPeer>,
     /// The servers this one pulls streams from (`gammity` inputs name them in `from`). Every
     /// enabled upstream is contacted (`hello`, then one long-poll for changes) even while no
     /// input uses it, so its state shows in `GET /api/v1/link`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        serialize_with = "super::node::serialize_written",
+        skip_serializing_if = "super::node::none_written"
+    )]
     pub upstreams: Vec<LinkUpstream>,
     /// How peers may pull streams over SRT: `auto` (one listener for the whole server),
     /// `outputs` (a stream's own SRT output) or `off` (HTTP-TS only).
@@ -134,7 +142,11 @@ pub struct Link {
     /// that matches, this server derives a stream with one `gammity` input and the rule's
     /// outputs and policy. Derived streams are never written to this file and are read-only
     /// in the API; a configured stream with the same id wins.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        serialize_with = "super::node::serialize_written",
+        skip_serializing_if = "super::node::none_written"
+    )]
     pub mirrors: Vec<LinkMirror>,
 }
 
@@ -223,6 +235,13 @@ pub struct LinkPeer {
     #[serde(skip)]
     #[schemars(skip)]
     pub cluster_node: bool,
+    /// Dashboard access: also list this server in the server switcher and on All servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manage: Option<super::NodeManage>,
+    /// Set by `Config::resolve` on an entry made from `nodes[]`; never from a config file.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub node: super::NodeMark,
 }
 
 impl LinkPeer {
@@ -242,6 +261,8 @@ impl LinkPeer {
             enabled: true,
             filter: super::ComponentFilter::default(),
             cluster_node: true,
+            manage: None,
+            node: super::NodeMark::default(),
         }
     }
 
@@ -368,6 +389,23 @@ pub struct LinkUpstream {
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
+    /// Channels of this upstream that this server takes by itself (one mirror rule
+    /// `_node_<id>`). Absent: none; a `gammity` input names the channels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub take: Option<super::NodeTake>,
+    /// The most any channel takes over from this upstream (name and logos, guide, preview,
+    /// archive), whatever its input or mirror rule asks for. Default: no limit (everything
+    /// on, archive `mirror`).
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<super::MirrorCeiling>)]
+    pub mirror: super::MirrorCeiling,
+    /// Dashboard access: also list this server in the server switcher and on All servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manage: Option<super::NodeManage>,
+    /// Set by `Config::resolve` on an entry made from `nodes[]`; never from a config file.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub node: super::NodeMark,
 }
 
 impl LinkUpstream {
@@ -557,6 +595,11 @@ pub struct LinkMirror {
     /// `gammity` input).
     #[serde(default, skip_serializing_if = "super::ComponentFilter::is_empty")]
     pub filter: super::ComponentFilter,
+    /// Set by `Config::resolve` on the rule made from the `take` of an upstream; never from a
+    /// config file.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub node: super::NodeMark,
 }
 
 impl LinkSelector {

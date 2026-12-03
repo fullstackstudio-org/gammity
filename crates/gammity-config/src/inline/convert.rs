@@ -593,7 +593,9 @@ fn to_value(config: &Config) -> Value {
 }
 
 fn from_value(value: Value) -> Result<Config, ConvertError> {
-    serde_json::from_value(value).map_err(|e| ConvertError::Internal(e.to_string()))
+    serde_json::from_value::<Config>(value)
+        .map(Config::resolved)
+        .map_err(|e| ConvertError::Internal(e.to_string()))
 }
 
 /// The places that name stream `id` (outside the entry itself).

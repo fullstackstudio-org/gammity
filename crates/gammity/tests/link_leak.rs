@@ -115,6 +115,32 @@ fn config(token_hash: &str, link_output: &str, dvr: &str) -> String {
 
 const LINK_OUTPUT: &str = r#"{ "type": "link", "id": "link" }"#;
 
+/// `text` with the peers written as downstream nodes (`nodes[]`) when `nodes` is set.
+fn spelled(text: String, nodes: bool) -> String {
+    if !nodes {
+        return text;
+    }
+    let mut doc: Value = serde_json::from_str(&text).unwrap();
+    let peers = doc["link"]
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("peers")
+        .unwrap();
+    let nodes: Vec<Value> = peers
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            let mut n = serde_json::Map::new();
+            n.insert("relation".to_owned(), "downstream".into());
+            n.extend(p.as_object().unwrap().clone());
+            Value::Object(n)
+        })
+        .collect();
+    doc["nodes"] = Value::Array(nodes);
+    serde_json::to_string_pretty(&doc).unwrap()
+}
+
 fn keys(secret: &str) -> SigningKeys {
     SigningKeys::single(LINK, secret.as_bytes())
 }
@@ -165,17 +191,24 @@ struct Rig {
     base: String,
     seen: Mutex<Vec<Seen>>,
     dvr: String,
+    /// The peers are written in `nodes[]`.
+    nodes: bool,
 }
 
 impl Rig {
     async fn start(tag: &str) -> Self {
+        Self::start_as(tag, false).await
+    }
+
+    async fn start_as(tag: &str, nodes: bool) -> Self {
         let (_token, token_hash) = gammity_api::auth::new_api_token().unwrap();
         let dvr = std::env::temp_dir()
             .join(format!("gammity-DVRPATHMARK-{tag}-{}", std::process::id()))
             .display()
             .to_string();
         let _ = std::fs::remove_dir_all(&dvr);
-        let server = Server::start(tag, &config(&token_hash, LINK_OUTPUT, &dvr)).await;
+        let server =
+            Server::start(tag, &spelled(config(&token_hash, LINK_OUTPUT, &dvr), nodes)).await;
         let app = server
             .app
             .clone()
@@ -193,6 +226,7 @@ impl Rig {
             base,
             seen: Mutex::new(Vec::new()),
             dvr,
+            nodes,
         };
         rig.wait_for(
             "ch1 on air and recording",
@@ -315,7 +349,7 @@ impl Rig {
         let current: Value =
             serde_json::from_str(&std::fs::read_to_string(&self.server.path).unwrap()).unwrap();
         let token_hash = current["api_tokens"][0]["token_hash"].as_str().unwrap();
-        config(token_hash, link_output, &self.dvr)
+        spelled(config(token_hash, link_output, &self.dvr), self.nodes)
     }
 
     fn rewrite(&self, link_output: &str) {
@@ -339,7 +373,17 @@ fn assert_no(text: &str, markers: &[&str], who: &str, what: &str) {
 
 #[tokio::test]
 async fn no_link_answer_carries_a_secret_an_address_a_path_or_what_is_not_shared() {
-    let rig = Rig::start("link-leak").await;
+    scan_every_answer("link-leak", false).await;
+}
+
+/// The same with the peers written as downstream nodes (`nodes[]`).
+#[tokio::test]
+async fn no_link_answer_leaks_with_the_peers_written_as_nodes() {
+    scan_every_answer("link-leak-nodes", true).await;
+}
+
+async fn scan_every_answer(tag: &str, nodes: bool) {
+    let rig = Rig::start_as(tag, nodes).await;
     let others = |me: &str| -> Vec<&'static str> {
         [EDGE, PARTNER, NARROW, OFF]
             .into_iter()

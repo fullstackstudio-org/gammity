@@ -65,7 +65,7 @@ pub fn sort_keys(value: &mut Value) {
 
 /// Keys that select the variant of an object (serde tags: `type`, `system`, ...). When one of
 /// them changes, the object is another kind of thing and is taken as it is in `after`.
-const TAGS: &[&str] = &["type", "system", "source", "as"];
+const TAGS: &[&str] = &["type", "system", "source", "as", "relation"];
 
 /// The document `raw` (which loads to the canonical JSON `before`) changed so that it loads to
 /// `after`: every subtree whose value is unchanged keeps its raw form (explicit defaults, key
@@ -164,12 +164,16 @@ fn insert_position(r: &Map<String, Value>, keys: &[&String], p: usize) -> usize 
 
 /// A list whose entries have keys: an entry of `a` continues the entry of `b` with the same
 /// key; any other entry is taken as it is in `a`.
-fn rebase_keyed(r: &mut Vec<Value>, b: &[Value], a: &[Value], kb: &[&str], ka: &[&str]) {
-    let index: HashMap<&str, usize> = kb.iter().enumerate().map(|(j, k)| (*k, j)).collect();
+fn rebase_keyed(r: &mut Vec<Value>, b: &[Value], a: &[Value], kb: &[String], ka: &[String]) {
+    let index: HashMap<&str, usize> = kb
+        .iter()
+        .enumerate()
+        .map(|(j, k)| (k.as_str(), j))
+        .collect();
     let next: Vec<Value> = a
         .iter()
         .zip(ka)
-        .map(|(av, k)| match index.get(k) {
+        .map(|(av, k)| match index.get(k.as_str()) {
             Some(&j) => {
                 let mut v = r[j].clone();
                 rebase(&mut v, &b[j], av);
@@ -181,18 +185,26 @@ fn rebase_keyed(r: &mut Vec<Value>, b: &[Value], a: &[Value], kb: &[&str], ka: &
     *r = next;
 }
 
-/// The `id` (else `name`) of every entry, when all entries are objects with a unique one.
-fn keys_of(list: &[Value]) -> Option<Vec<&str>> {
+/// The `id` (else `name`) of every entry, when all entries are objects with a unique one. An
+/// entry with a `relation` (of `nodes[]`) is keyed by relation and id: an upstream and a
+/// downstream may share an id.
+fn keys_of(list: &[Value]) -> Option<Vec<String>> {
     let field = ["id", "name"].into_iter().find(|f| {
         list.first()
             .is_some_and(|e| e.get(f).is_some_and(Value::is_string))
     })?;
-    let keys: Vec<&str> = list
+    let keys: Vec<String> = list
         .iter()
-        .map(|e| e.get(field).and_then(Value::as_str))
+        .map(|e| {
+            let key = e.get(field).and_then(Value::as_str)?;
+            Some(match e.get("relation").and_then(Value::as_str) {
+                Some(relation) => format!("{relation}\u{1}{key}"),
+                None => key.to_owned(),
+            })
+        })
         .collect::<Option<_>>()?;
     let mut seen = std::collections::HashSet::new();
-    keys.iter().all(|k| seen.insert(*k)).then_some(keys)
+    keys.iter().all(|k| seen.insert(k.as_str())).then_some(keys)
 }
 
 /// A change in the making: the typed config and the document it came from, kept in step.
@@ -245,6 +257,9 @@ impl Draft {
 
     /// Brings the document in step with changes made on the typed config.
     fn sync(&mut self) {
+        // A typed change on an entry made from `nodes[]` goes back into its node, and a new
+        // node reaches its runtime list.
+        self.config.resolve();
         let now = canonical(&self.config);
         if now != self.synced {
             rebase(&mut self.document, &self.synced, &now);

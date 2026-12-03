@@ -236,6 +236,10 @@ pub enum Section {
     /// `drm`: the key providers (AD-67). The outputs that name a changed or removed
     /// provider restart (their streams are listed with [`StreamChange::ReconcileOutputs`]).
     Drm,
+    /// `nodes`: the changed entries are named in [`SectionDiff::fields`]. Always live: what a
+    /// node change does is applied through the runtime lists it resolves into, and reported
+    /// there too ([`Section::Link`], [`Section::Cluster`]).
+    Nodes,
 }
 
 impl Section {
@@ -259,6 +263,7 @@ impl Section {
             Self::Transcoders => "transcoders",
             Self::Cluster => "cluster",
             Self::Link => "link",
+            Self::Nodes => "nodes",
             Self::Drm => "drm",
         }
     }
@@ -800,6 +805,14 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
         SectionAction::RestartRtspServer,
     );
     whole(Section::Link, old.link != new.link, SectionAction::Live);
+    let nodes = node_fields(old, new);
+    if !nodes.is_empty() {
+        out.push(SectionDiff {
+            section: Section::Nodes,
+            action: SectionAction::Live,
+            fields: nodes,
+        });
+    }
     let providers = changed_providers(old, new)
         .into_iter()
         .chain(
@@ -959,6 +972,27 @@ fn cluster_sections(old: &Config, new: &Config, out: &mut Vec<SectionDiff>) {
             });
         }
     }
+}
+
+/// The nodes that were added, removed or changed, as `nodes[<id>]` (removed ones first, then
+/// the new order). An entry is the same node when relation and id match.
+fn node_fields(old: &Config, new: &Config) -> Vec<String> {
+    let same = |a: &crate::model::Node, b: &crate::model::Node| {
+        a.relation() == b.relation() && a.id() == b.id()
+    };
+    let mut out = Vec::new();
+    for o in &old.nodes {
+        if !new.nodes.iter().any(|n| same(o, n)) {
+            out.push(format!("nodes[{}]", o.id()));
+        }
+    }
+    for n in &new.nodes {
+        if old.nodes.iter().find(|o| same(o, n)) != Some(n) {
+            out.push(format!("nodes[{}]", n.id()));
+        }
+    }
+    out.dedup();
+    out
 }
 
 /// The CA systems that were added, removed or changed, as `cas[<id>]` (removed ones first,

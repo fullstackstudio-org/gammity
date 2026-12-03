@@ -38,16 +38,18 @@ pub enum IdKind {
     Transcoder,
     /// `transcode_profiles[].id`.
     TranscodeProfile,
-    /// `link.peers[].id`.
+    /// `link.peers[].id`, or the id of a downstream in `nodes[]`.
     LinkPeer,
-    /// `link.upstreams[].id`.
+    /// `link.upstreams[].id`, or the id of an upstream in `nodes[]`.
     LinkUpstream,
+    /// `cluster.nodes[].id`, or the id of a neighbor in `nodes[]`.
+    ClusterNode,
 }
 
 impl IdKind {
     /// The kind named `name` (`stream`, `input`, `adapter`, `multiplex`, `softcam`, `cas`,
     /// `auth_backend`, `epg_source`, `transcoder`, `transcode_profile`, `link_peer`,
-    /// `link_upstream`). An input needs the id of its `stream`.
+    /// `link_upstream`, `cluster_node`). An input needs the id of its `stream`.
     pub fn parse(name: &str, stream: Option<&str>) -> Result<Self, String> {
         Ok(match name {
             "stream" => Self::Stream,
@@ -66,6 +68,7 @@ impl IdKind {
             "transcode_profile" => Self::TranscodeProfile,
             "link_peer" => Self::LinkPeer,
             "link_upstream" => Self::LinkUpstream,
+            "cluster_node" => Self::ClusterNode,
             other => return Err(format!("unknown kind of id {other:?}")),
         })
     }
@@ -86,6 +89,7 @@ impl IdKind {
             Self::TranscodeProfile => "transcode_profile",
             Self::LinkPeer => "link_peer",
             Self::LinkUpstream => "link_upstream",
+            Self::ClusterNode => "cluster_node",
         }
     }
 }
@@ -98,7 +102,7 @@ pub fn rename_id(config: &Config, kind: &IdKind, old: &str, new: &str) -> Config
         return config.clone();
     };
     rename_id_json(&mut json, kind, old, new);
-    serde_json::from_value(json).unwrap_or_else(|_| config.clone())
+    serde_json::from_value::<Config>(json).map_or_else(|_| config.clone(), Config::resolved)
 }
 
 /// [`rename_id`] on the config as JSON. Returns the places that changed, the entry itself
@@ -133,6 +137,7 @@ fn rename_one(config: &mut Value, kind: &IdKind, old: &str, new: &str, own: bool
         IdKind::TranscodeProfile => transcode_profile(config, &mut ctx),
         IdKind::LinkPeer => link_peer(config, &mut ctx),
         IdKind::LinkUpstream => link_upstream(config, &mut ctx),
+        IdKind::ClusterNode => cluster_node(config, &mut ctx),
     }
     out
 }
@@ -152,6 +157,17 @@ fn own_place(kind: &IdKind, id: &str) -> String {
         IdKind::TranscodeProfile => format!("transcode_profiles[{id}].id"),
         IdKind::LinkPeer => format!("link.peers[{id}].id"),
         IdKind::LinkUpstream => format!("link.upstreams[{id}].id"),
+        IdKind::ClusterNode => format!("cluster.nodes[{id}].id"),
+    }
+}
+
+/// The relation of the entries of `nodes[]` that are of `kind`.
+fn node_relation(kind: &IdKind) -> Option<&'static str> {
+    match kind {
+        IdKind::LinkPeer => Some("downstream"),
+        IdKind::LinkUpstream => Some("upstream"),
+        IdKind::ClusterNode => Some("neighbor"),
+        _ => None,
     }
 }
 
@@ -159,7 +175,15 @@ fn own_place(kind: &IdKind, id: &str) -> String {
 #[must_use]
 pub fn has_entry(config: &Value, kind: &IdKind, id: &str) -> bool {
     let mut probe = config.clone();
-    rename_one(&mut probe, kind, id, "\u{1}probe", true).first() == Some(&own_place(kind, id))
+    let first = rename_one(&mut probe, kind, id, "\u{1}probe", true);
+    first.first().is_some_and(|place| {
+        *place == own_place(kind, id) || node_relation(kind).is_some() && *place == node_place(id)
+    })
+}
+
+/// The place [`rename_id_json`] reports for the entry itself when it is in `nodes[]`.
+fn node_place(id: &str) -> String {
+    format!("nodes[{id}].id")
 }
 
 /// How many entries of `kind` have this id in `config` (JSON).
@@ -200,8 +224,26 @@ pub fn entry_count(config: &Value, kind: &IdKind, id: &str) -> usize {
         IdKind::EpgSource => ids("epg.sources"),
         IdKind::Transcoder => ids("transcoders"),
         IdKind::TranscodeProfile => ids("transcode_profiles"),
-        IdKind::LinkPeer => ids("link.peers"),
-        IdKind::LinkUpstream => ids("link.upstreams"),
+        IdKind::LinkPeer | IdKind::LinkUpstream | IdKind::ClusterNode => {
+            let list = match kind {
+                IdKind::LinkPeer => "link.peers",
+                IdKind::LinkUpstream => "link.upstreams",
+                _ => "cluster.nodes",
+            };
+            let relation = node_relation(kind);
+            let in_nodes = config
+                .get("nodes")
+                .and_then(Value::as_array)
+                .map_or(0, |l| {
+                    l.iter()
+                        .filter(|e| {
+                            e.get("id").and_then(Value::as_str) == Some(id)
+                                && e.get("relation").and_then(Value::as_str) == relation
+                        })
+                        .count()
+                });
+            ids(list) + in_nodes
+        }
     }
 }
 
@@ -338,6 +380,42 @@ fn list_mut<'v>(config: &'v mut Value, path: &str) -> Vec<&'v mut Value> {
         Some(list) => list.iter_mut().collect(),
         None => Vec::new(),
     }
+}
+
+/// Renames the `id` of the first entry of the older spelling's list at `list` that has the
+/// old id, else of the first entry of `nodes[]` with that id and `relation`.
+fn own_entry(config: &mut Value, list: &str, relation: &str, ctx: &mut Ctx<'_>) {
+    if !ctx.own {
+        return;
+    }
+    let before = ctx.out.len();
+    own_id(config, list, ctx);
+    if ctx.out.len() > before {
+        return;
+    }
+    let Some(nodes) = config.get_mut("nodes").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let old = ctx.old;
+    for entry in nodes {
+        if entry.get("relation").and_then(Value::as_str) != Some(relation) {
+            continue;
+        }
+        if let Some(id) = entry.get_mut("id")
+            && id.as_str() == Some(old)
+        {
+            ctx.hit(id, || node_place(old));
+            return;
+        }
+    }
+}
+
+/// The entries of `nodes[]` with `relation`, mutably.
+fn nodes_of<'v>(config: &'v mut Value, relation: &str) -> Vec<&'v mut Value> {
+    list_mut(config, "nodes")
+        .into_iter()
+        .filter(|n| n.get("relation").and_then(Value::as_str) == Some(relation))
+        .collect()
 }
 
 /// Renames the `id` of the first entry of the list at `path` that has the old id.
@@ -647,7 +725,7 @@ fn transcode_profile(config: &mut Value, ctx: &mut Ctx<'_>) {
 }
 
 fn link_peer(config: &mut Value, ctx: &mut Ctx<'_>) {
-    own_id(config, "link.peers", ctx);
+    own_entry(config, "link.peers", "downstream", ctx);
     for s in list_mut(config, "streams") {
         let sid = label(s, "id");
         if let Some(outputs) = s.get_mut("outputs").and_then(Value::as_array_mut) {
@@ -662,7 +740,26 @@ fn link_peer(config: &mut Value, ctx: &mut Ctx<'_>) {
 }
 
 fn link_upstream(config: &mut Value, ctx: &mut Ctx<'_>) {
-    own_id(config, "link.upstreams", ctx);
+    own_entry(config, "link.upstreams", "upstream", ctx);
+    upstream_references(config, ctx);
+    // The failover upstreams of `take`, in either spelling.
+    for u in list_mut(config, "link.upstreams") {
+        let path = format!("link.upstreams[{}].take", label(u, "id"));
+        if let Some(take) = u.get_mut("take") {
+            ctx.hit_list(take, "failover", &path);
+        }
+    }
+    for u in nodes_of(config, "upstream") {
+        let path = format!("nodes[{}].take", label(u, "id"));
+        if let Some(take) = u.get_mut("take") {
+            ctx.hit_list(take, "failover", &path);
+        }
+    }
+}
+
+/// The places that name an upstream, a cluster node or a group as a source: `from` of mirror
+/// rules and `gammity` inputs, `from` of `dvr.sync`.
+fn upstream_references(config: &mut Value, ctx: &mut Ctx<'_>) {
     for m in list_mut(config, "link.mirrors") {
         let path = format!("link.mirrors[{}]", label(m, "id"));
         ctx.hit_list(m, "from", &path);
@@ -670,6 +767,48 @@ fn link_upstream(config: &mut Value, ctx: &mut Ctx<'_>) {
     for (path, input) in each_input(config) {
         if input.get("type").and_then(Value::as_str) == Some("gammity") {
             ctx.hit_list(input, "from", &path);
+        }
+    }
+    for s in list_mut(config, "streams") {
+        let path = format!("streams[{}].dvr.sync", label(s, "id"));
+        if let Some(sync) = s.get_mut("dvr").and_then(|d| d.get_mut("sync")) {
+            ctx.hit_list(sync, "from", &path);
+        }
+    }
+}
+
+/// A node of the cluster: its entry, this server's own id, and every place that names nodes.
+fn cluster_node(config: &mut Value, ctx: &mut Ctx<'_>) {
+    own_entry(config, "cluster.nodes", "neighbor", ctx);
+    upstream_references(config, ctx);
+    for m in list_mut(config, "link.mirrors") {
+        let path = format!("link.mirrors[{}]", label(m, "id"));
+        ctx.hit_list(m, "nodes", &path);
+    }
+    if let Some(cluster) = config.get_mut("cluster") {
+        string_field(cluster, "id", "cluster", ctx);
+        if let Some(standby) = cluster.get_mut("standby") {
+            string_field(standby, "peer", "cluster.standby", ctx);
+        }
+    }
+    for g in list_mut(config, "cluster.groups") {
+        let path = format!("cluster.groups[{}]", label(g, "id"));
+        ctx.hit_list(g, "nodes", &path);
+    }
+    for (n, r) in list_mut(config, "cluster.transport_rules")
+        .into_iter()
+        .enumerate()
+    {
+        let path = format!("cluster.transport_rules[{n}]");
+        ctx.hit_list(r, "a", &path);
+        ctx.hit_list(r, "b", &path);
+    }
+    for list in ["streams", "multiplexes"] {
+        for s in list_mut(config, list) {
+            let path = format!("{list}[{}].cluster", label(s, "id"));
+            if let Some(c) = s.get_mut("cluster") {
+                ctx.hit_list(c, "nodes", &path);
+            }
         }
     }
 }
