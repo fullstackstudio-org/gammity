@@ -30,6 +30,10 @@
   --navy-edge: #c2d0e6;
   --on-navy: #ffffff;
 
+  /* Kinds of track and PID (Analysis PID table, Media block): both pass AA as text on white. */
+  --kind-video: #c2185b;
+  --kind-audio: #1e6fd9;
+
   /* Status (tally) colours: text/mark and the tint behind a row or lamp. */
   --onair: #14804a;
   --onair-tint: #e8f5ee;

@@ -10,7 +10,16 @@
   import EmptyState from './EmptyState.svelte';
   import Icon from './Icon.svelte';
 
-  let { stream, height = 'calc(100vh - 210px)' }: { stream?: string; height?: string } = $props();
+  let {
+    stream,
+    height = 'calc(100vh - 210px)',
+    flat = false,
+  }: {
+    stream?: string;
+    height?: string;
+    /** No grey box: the lines sit between two hairlines, the level word is coloured only for warnings and errors. */
+    flat?: boolean;
+  } = $props();
 
   const levels: LogLevel[] = ['error', 'warn', 'info', 'debug', 'trace'];
   const levelName: Record<LogLevel, string> = {
@@ -28,6 +37,8 @@
     debug: 'var(--ink-3)',
     trace: 'var(--ink-3)',
   };
+  // Flat: the quiet levels are as quiet as the time.
+  const flatColor = (l: LogLevel) => (l === 'error' || l === 'warn' ? levelColor[l] : 'var(--ink-3)');
   /** Lines rendered at most; the buffer keeps more. */
   const SHOWN = 1000;
 
@@ -104,7 +115,7 @@
   });
 </script>
 
-<div class="wrap">
+<div class="wrap" class:flat>
   <div class="bar">
     <div class="seg" role="group" aria-label="Level, and everything more serious">
       {#each levels as l (l)}
@@ -156,7 +167,8 @@
   <div
     bind:this={box}
     onscroll={onScroll}
-    class="log sunk"
+    class="log"
+    class:sunk={!flat}
     class:dim={live.stale}
     style:height
     role="log"
@@ -165,7 +177,7 @@
     {#each shown as line (line.id)}
       <div class="ln">
         <span class="num ts">{clock(line.ts_ms)}</span>
-        <span class="lv" style:color={levelColor[line.level]}>{levelName[line.level]}</span>
+        <span class="lv" class:strong={line.level === 'error' || line.level === 'warn'} style:color={flat ? flatColor(line.level) : levelColor[line.level]}>{levelName[line.level]}</span>
         {#if line.stream && stream === undefined}
           <a href={streamHref(line.stream)} class="st">[{line.stream}]</a>
         {/if}
@@ -298,6 +310,45 @@
   }
   .to-bottom {
     align-self: flex-end;
+  }
+  /* Flat: time, level and message on a grid, the list between two hairlines. */
+  .flat {
+    gap: var(--s-4);
+  }
+  .flat .bar {
+    gap: var(--s-3) var(--s-4);
+  }
+  .flat .log {
+    padding: var(--s-2) 0;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    line-height: 1.7;
+  }
+  .flat .ln {
+    display: grid;
+    grid-template-columns: 5.5rem 4.5rem minmax(0, 1fr);
+    column-gap: var(--s-3);
+    padding: 1px var(--s-2);
+  }
+  .flat .ln:has(.st) {
+    grid-template-columns: 5.5rem 4.5rem auto minmax(0, 1fr);
+  }
+  .flat .ln:hover {
+    background: var(--sunk);
+  }
+  .flat .lv {
+    width: auto;
+    font-weight: 400;
+  }
+  .flat .lv.strong {
+    font-weight: 600;
+  }
+  .flat .note {
+    background: none;
+    padding: 0;
+  }
+  .flat .note.warn {
+    color: var(--warn);
   }
   @media (max-width: 640px) {
     .scope,

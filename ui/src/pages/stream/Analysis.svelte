@@ -14,6 +14,7 @@
   import LogView from '../../lib/components/LogView.svelte';
   import PidTable from '../../lib/components/PidTable.svelte';
   import Scte35Cues from '../../lib/components/Scte35Cues.svelte';
+  import Tabs from '../../lib/components/Tabs.svelte';
   import DebugTools from './DebugTools.svelte';
   import type { StreamState } from './state.svelte';
 
@@ -92,6 +93,27 @@
   const pidTotal = $derived(analyzer ? Math.max(analyzer.bitrate_bps, 1) : 1);
   const tree = $derived(part?.part ? partTree : live.psi[st.id]?.[source === 'out' ? OUT_SIDE : source]);
 
+  type View = 'analysis' | 'log' | 'debug';
+  const viewItems = $derived<{ key: View; label: string }[]>([
+    { key: 'analysis', label: 'Streams' },
+    { key: 'log', label: 'Log' },
+    ...(hasDebug ? [{ key: 'debug' as const, label: 'Debug tools' }] : []),
+  ]);
+  const viewHref = (key: View) => (key === 'analysis' ? streamHref(st.id, 'analysis') : streamHref(st.id, 'analysis', key));
+
+  /** The analyzers as buttons: what arrives (inputs) on one side, what leaves (the stream and its renditions) on the other. */
+  const choices = $derived.by((): { key: string; label: string }[] => {
+    if (!detail) return [];
+    if (sources) return sources;
+    return [
+      { key: 'out', label: 'Outgoing stream' },
+      ...detail.inputs.filter((i) => i.analyzer).map((i) => ({ key: i.id, label: `Input ${i.id}` })),
+    ];
+  });
+  const isInput = (key: string) => key !== 'out' && !key.startsWith('part:');
+  const inputChoices = $derived(choices.filter((c) => isInput(c.key)));
+  const outputChoices = $derived(choices.filter((c) => !isInput(c.key)));
+
   const ms = (us: number) => `${(us / 1000).toFixed(1)} ms`;
   function subtitleName(s: SubtitleTrackRow): string {
     switch (s.kind) {
@@ -108,152 +130,165 @@
 </script>
 
 <div class="an">
-<div class="views" role="group" aria-label="Analysis views">
-  <a class:on={view === 'analysis'} href={streamHref(st.id, 'analysis')} aria-current={view === 'analysis' ? 'page' : undefined}>Streams</a>
-  <a class:on={view === 'log'} href={streamHref(st.id, 'analysis', 'log')} aria-current={view === 'log' ? 'page' : undefined}>Log</a>
-  {#if hasDebug}<a class:on={view === 'debug'} href={streamHref(st.id, 'analysis', 'debug')} aria-current={view === 'debug' ? 'page' : undefined}>Debug tools</a>{/if}
-</div>
-
-{#if view === 'log'}
-  <LogView stream={st.id} height="calc(100vh - 340px)" />
-{:else if view === 'debug'}
-  <DebugTools {st} />
-{:else if !detail}
-  <p class="t-meta">{st.failure ? 'Details are not available.' : 'Loading details.'}</p>
-{:else}
-  <div class="bar">
-    <span class="t-label">Analysis of</span>
-    <div class="seg" role="group" aria-label="Analyzer source">
-      {#if sources}
-        {#each sources as x (x.key)}
-          <button type="button" aria-pressed={source === x.key} onclick={() => (source = x.key)}>{x.label}</button>
-        {/each}
-      {:else}
-        <button type="button" aria-pressed={source === 'out'} onclick={() => (source = 'out')}>Outgoing stream</button>
-        {#each detail.inputs.filter((i) => i.analyzer) as input (input.id)}
-          <button type="button" aria-pressed={source === input.id} onclick={() => (source = input.id)}>Input {input.id}</button>
-        {/each}
-      {/if}
-    </div>
+  <div class="views">
+    <Tabs items={viewItems} current={view} href={viewHref} label="Analysis views" />
   </div>
 
-  {#if analyzer}
-    <dl class="nums num">
-      <div><dt>Bit rate</dt><dd>{bitrate(analyzer.bitrate_bps)}</dd></div>
-      <div><dt>Packets</dt><dd>{int(analyzer.packets)}</dd></div>
-      <div><dt>CC errors</dt><dd class:bad={analyzer.cc_errors > 0}>{int(analyzer.cc_errors)}</dd></div>
-      <div title="PES start code and length errors"><dt>PES errors</dt><dd class:bad={analyzer.pes_start_errors + analyzer.pes_length_errors > 0}>{int(analyzer.pes_start_errors + analyzer.pes_length_errors)}</dd></div>
-      <div title="PCR jumps without discontinuity indicator"><dt>PCR jumps</dt><dd class:bad={analyzer.pcr_discontinuities > 0}>{int(analyzer.pcr_discontinuities)}</dd></div>
-      <div title="Largest PCR jitter of any PID in the last second, an estimate against arrival time"><dt>PCR jitter</dt><dd>{ms(analyzer.pcr_jitter_us)}</dd></div>
-      <div><dt>Sync errors</dt><dd class:bad={analyzer.sync_errors > 0}>{int(analyzer.sync_errors)}</dd></div>
-      <div><dt>TEI</dt><dd class:bad={analyzer.tei_errors > 0}>{int(analyzer.tei_errors)}</dd></div>
-      <div>
-        <dt>Signal</dt>
-        <dd>
-          {#if analyzer.onair}<span class="ok">Online</span>{:else}<span class="bad">No signal</span>{/if}
-          {#if analyzer.scrambled}<span class="warn"> Scrambled</span>{/if}
-        </dd>
+  {#if view === 'log'}
+    <LogView stream={st.id} height="calc(100vh - 360px)" flat />
+  {:else if view === 'debug'}
+    <DebugTools {st} />
+  {:else if !detail}
+    <p class="t-meta">{st.failure ? 'Details are not available.' : 'Loading details.'}</p>
+  {:else}
+    <div class="seg-row" role="group" aria-label="Analyzer source">
+      {#if inputChoices.length > 0}
+        <div class="side">
+          <span class="t-label">Input</span>
+          <div class="seg">
+            {#each inputChoices as x (x.key)}
+              <button type="button" aria-pressed={source === x.key} onclick={() => (source = x.key)}>{x.label}</button>
+            {/each}
+          </div>
+        </div>
+      {/if}
+      <div class="side">
+        <span class="t-label">Output</span>
+        <div class="seg">
+          {#each outputChoices as x (x.key)}
+            <button type="button" aria-pressed={source === x.key} onclick={() => (source = x.key)}>{x.label}</button>
+          {/each}
+        </div>
       </div>
-    </dl>
+    </div>
 
-    {#if (analyzer.subtitles ?? []).length > 0}
-      <div class="subs" aria-label="Subtitle tracks">
-        <span class="t-label">Subtitles</span>
-        {#each analyzer.subtitles ?? [] as sub (`${sub.kind}-${sub.pid}-${sub.page ?? ''}-${sub.channel ?? ''}`)}
-          <span class="subtrack" title={sub.convertible ? 'HLS and DASH outputs can offer this track as text' : 'Passed through in TS outputs; not converted to text'}>
-            <strong>{subtitleName(sub)}</strong>
-            {#if sub.language}<span class="num">{sub.language}</span>{/if}
-            {#if sub.hearing_impaired}<span>hard of hearing</span>{/if}
-            <span class="num muted">PID {sub.pid}</span>
-            <span class:muted={!sub.convertible}>{sub.convertible ? (sub.kind === 'dvb_subtitle' ? 'text (OCR)' : 'text') : 'passthrough'}</span>
-            {#if sub.kind === 'dvb_subtitle' && sub.ocr}
-              {@const ocr = sub.ocr}
-              <span class="ocr" class:ok={ocr.status === 'active'} class:muted={ocr.status === 'off'} class:warn={ocr.status.startsWith('unavailable')} title={`OCR ${ocr.status}`}>
-                {ocr.status === 'active' ? 'OCR active' : ocr.status === 'off' ? 'OCR off' : 'OCR unavailable'}
-              </span>
-              {#if ocr.status === 'active'}
-                {#if ocr.last_text}<span class="ocrtext" title={ocr.last_text}>{ocr.last_text}</span>{/if}
-                <span class="num muted" title="Average and last recognition time">avg {ocr.average_us != null ? (ocr.average_us / 1000).toFixed(1) : '-'} ms, last {ocr.last_us != null ? (ocr.last_us / 1000).toFixed(1) : '-'} ms</span>
-                <span class="num muted" title="Recognised, reused (cache or repeat), skipped (workers busy)">{int(ocr.events)} recognised, {int(ocr.reused)} reused, {int(ocr.skipped)} skipped</span>
-              {/if}
-            {/if}
-          </span>
-        {/each}
-      </div>
+    {#if analyzer}
+      <dl class="figs num">
+        <div class="fs-kv">
+          <dt>Signal</dt>
+          <dd>
+            {#if analyzer.onair}<span class="ok">Online</span>{:else}<span class="bad">No signal</span>{/if}
+            {#if analyzer.scrambled}<span class="warn">Scrambled</span>{/if}
+          </dd>
+        </div>
+        <div class="fs-kv"><dt>Bit rate</dt><dd>{bitrate(analyzer.bitrate_bps)}</dd></div>
+        <div class="fs-kv"><dt>Packets</dt><dd>{int(analyzer.packets)}</dd></div>
+        <div class="fs-kv"><dt>CC errors</dt><dd class:bad={analyzer.cc_errors > 0}>{int(analyzer.cc_errors)}</dd></div>
+        <div class="fs-kv" title="PES start code and length errors"><dt>PES errors</dt><dd class:bad={analyzer.pes_start_errors + analyzer.pes_length_errors > 0}>{int(analyzer.pes_start_errors + analyzer.pes_length_errors)}</dd></div>
+        <div class="fs-kv" title="PCR jumps without discontinuity indicator"><dt>PCR jumps</dt><dd class:bad={analyzer.pcr_discontinuities > 0}>{int(analyzer.pcr_discontinuities)}</dd></div>
+        <div class="fs-kv" title="Largest PCR jitter of any PID in the last second, an estimate against arrival time"><dt>PCR jitter</dt><dd>{ms(analyzer.pcr_jitter_us)}</dd></div>
+        <div class="fs-kv"><dt>Sync errors</dt><dd class:bad={analyzer.sync_errors > 0}>{int(analyzer.sync_errors)}</dd></div>
+        <div class="fs-kv"><dt>TEI</dt><dd class:bad={analyzer.tei_errors > 0}>{int(analyzer.tei_errors)}</dd></div>
+      </dl>
+
+      <section class="blk" aria-label="PIDs">
+        <h3>PIDs <span class="n num">{int(analyzer.pids.length)}</span></h3>
+        <PidTable pids={analyzer.pids} total={pidTotal} />
+      </section>
+
+      {#if (analyzer.subtitles ?? []).length > 0}
+        <section class="blk" aria-label="Subtitle tracks">
+          <h3>Subtitles</h3>
+          <ul class="subs">
+            {#each analyzer.subtitles ?? [] as sub (`${sub.kind}-${sub.pid}-${sub.page ?? ''}-${sub.channel ?? ''}`)}
+              <li title={sub.convertible ? 'HLS and DASH outputs can offer this track as text' : 'Passed through in TS outputs; not converted to text'}>
+                <strong>{subtitleName(sub)}</strong>
+                {#if sub.language}<span class="num">{sub.language}</span>{/if}
+                {#if sub.hearing_impaired}<span>hard of hearing</span>{/if}
+                <span class="num muted">PID {sub.pid}</span>
+                <span class:muted={!sub.convertible}>{sub.convertible ? (sub.kind === 'dvb_subtitle' ? 'text (OCR)' : 'text') : 'passthrough'}</span>
+                {#if sub.kind === 'dvb_subtitle' && sub.ocr}
+                  {@const ocr = sub.ocr}
+                  <span class:ok={ocr.status === 'active'} class:muted={ocr.status === 'off'} class:warn={ocr.status.startsWith('unavailable')} title={`OCR ${ocr.status}`}>
+                    {ocr.status === 'active' ? 'OCR active' : ocr.status === 'off' ? 'OCR off' : 'OCR unavailable'}
+                  </span>
+                  {#if ocr.status === 'active'}
+                    {#if ocr.last_text}<span class="ocrtext" title={ocr.last_text}>{ocr.last_text}</span>{/if}
+                    <span class="num muted" title="Average and last recognition time">avg {ocr.average_us != null ? (ocr.average_us / 1000).toFixed(1) : '-'} ms, last {ocr.last_us != null ? (ocr.last_us / 1000).toFixed(1) : '-'} ms</span>
+                    <span class="num muted" title="Recognised, reused (cache or repeat), skipped (workers busy)">{int(ocr.events)} recognised, {int(ocr.reused)} reused, {int(ocr.skipped)} skipped</span>
+                  {/if}
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        </section>
+      {/if}
     {/if}
 
-    <div class="scroll tracks"><PidTable pids={analyzer.pids} total={pidTotal} /></div>
+    {#if source === 'out'}<Scte35Cues streamId={st.id} events={st.events} />{/if}
+
+    <div class="charts">
+      <section class="blk">
+        <h3>Bit rate, last 10 minutes</h3>
+        <Chart times={st.hist?.times ?? []} series={st.rateHistory} domain={st.histDomain} height={170} left={{ kind: 'rate' }} empty="Collecting samples while this page is open." label="Bit rate of the outgoing stream and the input on air, last 10 minutes" />
+      </section>
+      <section class="blk">
+        <h3>Errors per second, last 10 minutes</h3>
+        <Chart times={st.hist?.times ?? []} series={st.errorHistory} domain={st.histDomain} height={170} left={{ kind: 'count', minTop: 2 }} empty="Collecting samples while this page is open." label="CC errors, PES errors and PCR jumps of the outgoing stream per second, last 10 minutes" />
+      </section>
+    </div>
   {/if}
-
-  {#if source === 'out'}<Scte35Cues streamId={st.id} events={st.events} />{/if}
-
-  <div class="charts">
-    <section>
-      <h3 class="t-label">Bit rate, last 10 minutes</h3>
-      <Chart times={st.hist?.times ?? []} series={st.rateHistory} domain={st.histDomain} height={170} left={{ kind: 'rate' }} empty="Collecting samples while this page is open." label="Bit rate of the outgoing stream and the input on air, last 10 minutes" />
-    </section>
-    <section>
-      <h3 class="t-label">Errors per second, last 10 minutes</h3>
-      <Chart times={st.hist?.times ?? []} series={st.errorHistory} domain={st.histDomain} height={170} left={{ kind: 'count', minTop: 2 }} empty="Collecting samples while this page is open." label="CC errors, PES errors and PCR jumps of the outgoing stream per second, last 10 minutes" />
-    </section>
-  </div>
-{/if}
 </div>
 
 <style>
   .an {
     display: flex;
     flex-direction: column;
-    gap: var(--s-4);
+    gap: var(--s-6);
   }
+  /* The views of the tab: the same underline as the tabs of the page, on a hairline. */
   .views {
-    display: inline-flex;
-    align-self: flex-start;
-    gap: var(--s-1);
-    padding: 3px;
-    border-radius: var(--r-control);
-    background: var(--frame-bg);
+    border-bottom: 1px solid var(--line);
+    margin-bottom: calc(var(--s-2) * -1);
   }
-  .views a {
-    padding: 5px var(--s-3);
-    border-radius: 4px;
-    color: var(--ink-2);
-    text-decoration: none;
-    font-weight: 500;
+  .views :global(a) {
+    padding-left: var(--s-4);
+    padding-right: var(--s-4);
   }
-  .views a.on {
-    background: var(--paper);
-    color: var(--ink);
-    box-shadow: 0 1px 2px rgb(20 50 94 / 0.12);
+  .views :global(a:first-child) {
+    padding-left: 0;
   }
-  .views a:focus-visible {
-    outline: 2px solid var(--navy);
+  .views :global(a.active::after) {
+    left: var(--s-4);
+    right: var(--s-4);
   }
-  .bar {
+  .views :global(a.active:first-child::after) {
+    left: 0;
+  }
+  .seg-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-3) var(--s-6);
+  }
+  .side {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
     gap: var(--s-3);
+    min-width: 0;
   }
-  .nums {
+  .side .seg {
+    flex-wrap: wrap;
+  }
+  /* The figures sit on a grid of fixed columns: a value that grows never moves its neighbours. */
+  .figs {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
-    gap: var(--s-3) var(--s-5);
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: var(--s-4) var(--s-5);
     margin: 0;
-    padding: var(--s-3) 0;
+    padding: var(--s-5) 0;
     border-top: 1px solid var(--line);
     border-bottom: 1px solid var(--line);
   }
-  .nums dt {
-    color: var(--ink-2);
-    font-size: var(--t-meta);
-  }
-  .nums dd {
-    margin: 0;
+  .figs dd {
+    font-size: var(--t-section);
     font-weight: 600;
     font-variant-numeric: tabular-nums;
-    min-width: 7.5ch;
     white-space: nowrap;
+    min-height: 22px;
+  }
+  .figs dd .warn {
+    margin-left: var(--s-2);
+    font-size: var(--t-body);
   }
   .bad {
     color: var(--alarm);
@@ -265,21 +300,37 @@
     color: var(--warn);
   }
   .muted {
-    color: var(--ink-2);
+    color: var(--ink-3);
+  }
+  .blk h3 {
+    display: flex;
+    align-items: baseline;
+    gap: var(--s-2);
+    margin: 0 0 var(--s-3);
+    font-size: var(--t-section);
+    font-weight: 600;
+  }
+  .blk h3 .n {
+    font-size: var(--t-meta);
+    font-weight: 400;
+    color: var(--ink-3);
   }
   .subs {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .subs li {
     display: flex;
     flex-wrap: wrap;
-    gap: var(--s-2) var(--s-4);
     align-items: baseline;
-  }
-  .subtrack {
-    display: inline-flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    align-items: baseline;
+    gap: 4px var(--s-4);
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
     min-width: 0;
-    max-width: 100%;
+  }
+  .subs li:last-child {
+    border-bottom: 0;
   }
   .ocrtext {
     max-width: 32ch;
@@ -288,16 +339,10 @@
     white-space: nowrap;
     font-style: italic;
   }
-  .scroll {
-    overflow-x: auto;
-  }
-  h3 {
-    margin: 0 0 var(--s-2);
-  }
   .charts {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--s-5);
+    gap: var(--s-6);
   }
   @media (max-width: 1100px) {
     .charts {

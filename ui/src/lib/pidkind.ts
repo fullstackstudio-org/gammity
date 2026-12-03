@@ -2,8 +2,8 @@
 import type { PidKind } from './api-types';
 
 export const kindColor: Record<PidKind, string> = {
-  video: 'var(--accent)',
-  audio: 'var(--onair)',
+  video: 'var(--kind-video)',
+  audio: 'var(--kind-audio)',
   subtitle: 'var(--caution)',
   teletext: 'var(--caution)',
   data: 'var(--muted)',
