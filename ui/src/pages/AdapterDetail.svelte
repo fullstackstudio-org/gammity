@@ -6,33 +6,24 @@
   // the WebSocket topic `adapter:<id>`; the first REST read only makes the page show something
   // before the first message and tells a missing adapter from a quiet one.
   import { onDestroy, onMount, untrack } from 'svelte';
-  import type { AdapterDetail, AdapterDevice, AdapterEventInfo, AdapterService } from '../lib/api-types';
-  import {
-    causeOf,
-    everLocked,
-    isSatellite,
-    serviceTypeLabel,
-    slug,
-    systemLabel,
-    tuneParts,
-    usesOf,
-  } from '../lib/adapters';
+  import type { AdapterDetail, AdapterDevice, AdapterEventInfo } from '../lib/api-types';
+  import { causeOf, everLocked, isSatellite, systemLabel, tuneParts, usesOf } from '../lib/adapters';
   import { adapterTitle, nextTrend, type Trend } from '../lib/adaptersignal';
   import { api, ApiFailure, errorText } from '../lib/api';
-  import { auth } from '../lib/auth.svelte';
-  import { bitrate, clock, dateTime, duration, hex, int } from '../lib/format';
-  import { uniqueId } from '../lib/ids';
+  import { bitrate, int } from '../lib/format';
   import { hasValue } from '../lib/streamkeys';
   import { live } from '../lib/live.svelte';
-  import { followLabel } from '../lib/descramble';
-  import { openNewStream, setPrefill } from '../lib/prefill';
-  import { adapterHref, adapterScanHref, adapterTabs, router, streamHref, type AdapterTab } from '../lib/router.svelte';
+  import { adapterHref, adapterTabs, router, type AdapterTab } from '../lib/router.svelte';
   import { toasts } from '../lib/toast.svelte';
+  import AdapterCi from '../lib/components/AdapterCi.svelte';
+  import AdapterCiStatus from '../lib/components/AdapterCiStatus.svelte';
   import AdapterCreateForm from '../lib/components/AdapterCreateForm.svelte';
   import AdapterDelete from '../lib/components/AdapterDelete.svelte';
   import AdapterFigures from '../lib/components/AdapterFigures.svelte';
+  import AdapterEvents from '../lib/components/AdapterEvents.svelte';
   import AdapterHeader from '../lib/components/AdapterHeader.svelte';
-  import AdapterStateMark from '../lib/components/AdapterStateMark.svelte';
+  import AdapterReception from '../lib/components/AdapterReception.svelte';
+  import AdapterServices from '../lib/components/AdapterServices.svelte';
   import AdapterStreams from '../lib/components/AdapterStreams.svelte';
   import DeviceIdentity from '../lib/components/DeviceIdentity.svelte';
   import DevicePicker from '../lib/components/DevicePicker.svelte';
@@ -41,9 +32,7 @@
   import EditBar from '../lib/components/EditBar.svelte';
   import EditNotices from '../lib/components/EditNotices.svelte';
   import EmptyState from '../lib/components/EmptyState.svelte';
-  import Icon from '../lib/components/Icon.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
-  import SignalMeter from '../lib/components/SignalMeter.svelte';
   import T2miPanel from '../lib/components/T2miPanel.svelte';
   import Tabs from '../lib/components/Tabs.svelte';
   import TuneFields from '../lib/components/TuneFields.svelte';
@@ -194,59 +183,6 @@
 
   const services = $derived(detail?.services.services ?? []);
 
-  /** A free stream id: streams and multiplexes share one namespace. */
-  const uniqueStreamId = (base: string) => uniqueId(base === '' ? `${id}-service` : base, [...live.order, ...live.muxes.map((m) => m.id)]);
-
-  /** Opens the new-stream wizard with this service as its source. */
-  function createStream(s: AdapterService) {
-    openNewStream({
-      sources: [{ type: 'dvb', id: 'dvb', adapter: id, pnr: s.pnr }],
-      name: s.name ?? `Service ${s.pnr}`,
-      id: uniqueStreamId(slug(s.name ?? '') || `${id}-${s.pnr}`),
-    });
-  }
-
-  const streamsOfPnr = (pnr: number) => uses.filter((u) => u.pnr === pnr);
-
-  function elementary(s: AdapterService): string {
-    const count = (kind: string) => s.streams.filter((e) => e.kind === kind).length;
-    const parts: string[] = [];
-    if (count('video') > 0) parts.push(`${count('video')} video`);
-    if (count('audio') > 0) parts.push(`${count('audio')} audio`);
-    return parts.length > 0 ? parts.join(', ') : '';
-  }
-
-  const eventText: Record<string, string> = {
-    lock: 'Locked',
-    lock_lost: 'Lost lock',
-    retune: 'Retuned',
-    restart: 'Restarted',
-    device_lost: 'Device lost',
-    filter_fallback: 'Filters fell back to the whole stream',
-  };
-  const eventBad = (e: AdapterEventInfo) => e.kind === 'lock_lost' || e.kind === 'device_lost';
-
-  const filterExplain = $derived.by(() => {
-    if (!status) return '';
-    if (status.filter_mode === 'pids') return `The demux passes ${status.filter_count} PIDs: only what the streams on this adapter need.`;
-    if (status.filter_mode === 'whole_ts') {
-      return 'The demux passes the whole transport stream. This happens when filtering is off in the config, when the card has too few filters, or when a stream needs everything.';
-    }
-    return 'No stream reads from this adapter, so nothing is filtered or read.';
-  });
-  const pids = $derived(detail?.filters.pids ?? []);
-  const CI_STATE: Record<string, string> = {
-    no_module: 'No module',
-    resetting: 'Resetting',
-    initialising: 'Starting up',
-    ready: 'Ready',
-    error: 'Error',
-  };
-  const CI_PROGRAM: Record<string, string> = {
-    waiting: 'Waiting',
-    descrambling: 'Descrambling',
-    ci_limit: 'Over max_services',
-  };
 
   // ---- settings (the edit session) --------------------------------------------------------
 
@@ -395,7 +331,6 @@
     s.draft.diseqc = { ...(s.draft.diseqc ?? {}), order: (e.currentTarget as HTMLSelectElement).value };
   }
 
-  const RECEPTION_KEYS = ['pid_filter', 'max_filters', 'lock_timeout_s', 'relock_grace_s', 'no_data_restart_s', 'dvr_buffer_kb'];
   /** How many of these settings hold a value (shown on a closed "More options"). */
   const countSet = (keys: string[]) => keys.filter((k) => hasValue(s.draft?.[k])).length;
   /** Problems in these settings (they open "More options"). */
@@ -447,42 +382,6 @@
       {/if}
     {/snippet}
 
-    {#snippet ciModule()}
-      {#if status?.ci}
-        {@const ci = status.ci}
-        <section class="block" aria-label="CI module">
-          <h2>
-            CI module
-            <span class="tag" class:ok={ci.state === 'ready'} class:bad={ci.state === 'error'}>{CI_STATE[ci.state]}</span>
-          </h2>
-          {#if ci.error}<p class="err">{ci.error}</p>{/if}
-          <dl class="facts">
-            <div><dt>Module</dt><dd>{ci.module ?? '-'}</dd></div>
-            <div><dt>CA systems</dt><dd class="mono">{ci.caids.length ? ci.caids.join(', ') : '-'}</dd></div>
-            <div><dt>ca_pmt sent</dt><dd class="num">{int(ci.ca_pmts)}</dd></div>
-            <div><dt>Slot resets</dt><dd class="num" class:warn={ci.resets > 0}>{int(ci.resets)}</dd></div>
-            <div><dt>Date-time answers</dt><dd class="num">{int(ci.date_times)}</dd></div>
-            <div><dt>Menus closed</dt><dd class="num">{int(ci.mmi_closed)}</dd></div>
-          </dl>
-          {#if ci.programs.length === 0}
-            <p class="t-small">No running stream wants a program of this adapter descrambled by the module.</p>
-          {:else}
-            <table class="tbl">
-              <thead><tr><th>Program</th><th>State</th></tr></thead>
-              <tbody>
-                {#each ci.programs as p (p.pnr)}
-                  <tr>
-                    <td class="num">{p.pnr}</td>
-                    <td><span class="tag" class:ok={p.state === 'descrambling'} class:bad={p.state === 'ci_limit'}>{CI_PROGRAM[p.state]}</span></td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          {/if}
-        </section>
-      {/if}
-    {/snippet}
-
     {#if creating}
       {#snippet createBody()}
         <AdapterCreateForm {s} devices={found} failure={devicesFailure} reading={readingDevices} onreload={() => void readDevices()} />
@@ -525,7 +424,7 @@
         {/if}
 
         {#if status.t2mi}<T2miPanel t2mi={status.t2mi} subject="adapter {id}" />{/if}
-        {@render ciModule()}
+        {#if status.ci}<AdapterCiStatus ci={status.ci} />{/if}
 
         <AdapterStreams {id} {uses} {services} />
       {/if}
@@ -673,162 +572,20 @@
       {@render settingsOnly(overviewSettings)}
     {:else if view === 'tuning'}
       {#if detail && status}
-        <section class="status now" aria-label="Signal now">
-          <div class="srow">
-            <AdapterStateMark state={status.state} />
-            {#if status.state !== 'disabled'}<span class="t-small num">for {duration(Math.max(0, (live.now - status.since_ms) / 1000))}</span>{/if}
-          </div>
-          {#if cause}<p class="cause">{cause}</p>{/if}
-          {#if signal}<SignalMeter {signal} system={detail.system} />{/if}
-        </section>
+        <AdapterReception {s} {detail} {status} {cause} {isSatip} now={live.now} />
       {/if}
-      {#snippet tuningBody()}
-        <div class="fs-list">
-          {#if !isSatip}
-            <FormSection
-              title="Reception"
-              intro="How the card filters PIDs, and when gammity retunes after the signal is lost. The defaults suit almost every card."
-              moreChanged={countSet(RECEPTION_KEYS.filter((k) => k !== 'pid_filter'))}
-              moreProblems={problems(...RECEPTION_KEYS.filter((k) => k !== 'pid_filter'))}
-              moreKey="adapter-reception"
-              more={receptionMore}
-            >
-              <div class="fs-grid">
-                <div data-setting="pid_filter"><Field node={s.props.pid_filter} bind:value={s.draft.pid_filter} path="pid_filter" label="PID filtering" /></div>
-              </div>
-            </FormSection>
-
-            <FormSection title="T2-MI" intro="For a transponder that carries a T2-MI feed: take the inner stream of one PLP out of it. Not verified on real hardware.">
-              <div data-setting="t2mi"><Field node={s.props.t2mi} bind:value={s.draft.t2mi} path="t2mi" label="T2-MI decapsulation" /></div>
-            </FormSection>
-          {/if}
-
-          {#if detail && status}
-            <FormSection title="Demux filters now" intro={filterExplain}>
-              {#if pids.length > 0}
-                <ul class="pids" aria-label="Filtered PIDs">
-                  {#each pids as p (p)}
-                    <li class="mono"><span>{hex(p)}</span> <span class="t-small">{p}</span></li>
-                  {/each}
-                </ul>
-              {:else}
-                <p class="t-small">No PID filters are set now.</p>
-              {/if}
-            </FormSection>
-          {/if}
-        </div>
-        {#snippet receptionMore()}
-          <div class="fs-grid">
-            <div data-setting="max_filters"><Field node={s.props.max_filters} bind:value={s.draft.max_filters} path="max_filters" /></div>
-            <div data-setting="lock_timeout_s"><Field node={s.props.lock_timeout_s} bind:value={s.draft.lock_timeout_s} path="lock_timeout_s" /></div>
-            <div data-setting="relock_grace_s"><Field node={s.props.relock_grace_s} bind:value={s.draft.relock_grace_s} path="relock_grace_s" /></div>
-            <div data-setting="no_data_restart_s"><Field node={s.props.no_data_restart_s} bind:value={s.draft.no_data_restart_s} path="no_data_restart_s" /></div>
-            <div data-setting="dvr_buffer_kb"><Field node={s.props.dvr_buffer_kb} bind:value={s.draft.dvr_buffer_kb} path="dvr_buffer_kb" /></div>
-          </div>
-        {/snippet}
-      {/snippet}
-      {@render settingsOnly(tuningBody)}
     {:else if view === 'services'}
       {#if detail && status}
-        <section class="block" aria-label="Services of the transponder">
-          <div class="bhead">
-            <h2>
-              Services on <span class="num">{detail.tune}</span>
-              {#if detail.services.transport_stream_id != null || detail.services.original_network_id != null}
-                <span class="t-small num">
-                  {#if detail.services.transport_stream_id != null}TSID {detail.services.transport_stream_id}{/if}{#if detail.services.original_network_id != null}, ONID {detail.services.original_network_id}{/if}
-                </span>
-              {/if}
-            </h2>
-            {#if auth.canAdmin}<a class="btn small" href={adapterScanHref(id)}><Icon name="search" size={14} /> Scan again</a>{/if}
-          </div>
-          {#if services.length === 0}
-            <EmptyState
-              art="adapters"
-              title={status.state === 'locked' ? 'The tables have not arrived yet.' : 'No services yet.'}
-              text={status.state === 'locked' ? 'The list fills in within a few seconds.' : 'The list fills in once the adapter has lock and the tables arrived.'}
-            />
-          {:else}
-            <div class="scroll">
-              <table class="tbl" data-table="services">
-                <thead>
-                  <tr><th class="r">Program</th><th>Name</th><th>Type</th><th>Access</th><th>Used by</th><th></th></tr>
-                </thead>
-                <tbody>
-                  {#each services as svc (svc.pnr)}
-                    {@const used = streamsOfPnr(svc.pnr)}
-                    <tr>
-                      <td class="r num">{svc.pnr}</td>
-                      <td>
-                        <span class="svc-name">{svc.name ?? `Service ${svc.pnr}`}</span>
-                        <div class="t-small">
-                          {#if svc.provider}<span>{svc.provider}</span>{/if}
-                          {#if elementary(svc)}<span class="num">{elementary(svc)}</span>{/if}
-                        </div>
-                      </td>
-                      <td>{serviceTypeLabel(svc.service_type)}</td>
-                      <td>
-                        {#if svc.scrambled}
-                          <span class="scr"><Icon name="lock" size={14} /> Scrambled</span>
-                          {#if svc.ca_system_ids.length > 0}<div class="t-small mono">CAID {svc.ca_system_ids.map((c) => hex(c)).join(', ')}</div>{/if}
-                        {:else}
-                          <span class="fta">Free to air</span>
-                        {/if}
-                      </td>
-                      <td>
-                        {#if used.length > 0}
-                          <a href={streamHref(used[0].stream)}>{used[0].stream}</a>{#if used.length > 1}<span class="t-small"> +{used.length - 1}</span>{/if}
-                        {:else}
-                          <span class="t-small">Free</span>
-                        {/if}
-                      </td>
-                      <td class="r">
-                        {#if used.length === 0 && live.canEditConfig}
-                          <button type="button" class="btn small" onclick={() => createStream(svc)}>Create stream</button>
-                        {/if}
-                      </td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
-            </div>
-            <p class="t-small">Names and providers come from the broadcast. They are shown as received.</p>
-          {/if}
-        </section>
+        <AdapterServices {id} {detail} {uses} locked={status.state === 'locked'} />
       {/if}
     {:else if view === 'ci'}
-      {#if detail && status}{@render ciModule()}{/if}
+      {#if status?.ci}<AdapterCiStatus ci={status.ci} />{/if}
       {#snippet ciBody()}
-        <div class="fs-list">
-          <FormSection title="Descrambling" intro="The default for the inputs of this adapter that set none of their own.">
-            <div data-setting="descramble"><Field node={s.props.descramble} bind:value={s.draft.descramble} path="descramble" label="Default descrambling" follow={followLabel(live.configRaw)} /></div>
-          </FormSection>
-          <FormSection title="CI slot" intro="A CAM in the CI slot of this card, with its own settings.">
-            <div data-setting="ci"><Field node={s.props.ci} bind:value={s.draft.ci} path="ci" label="CAM in the CI slot" /></div>
-          </FormSection>
-        </div>
+        <AdapterCi {s} />
       {/snippet}
       {@render settingsOnly(ciBody)}
     {:else if view === 'events'}
-      <section class="block" aria-label="Events">
-        <h2>Events</h2>
-        {#if events.length === 0}
-          <p class="t-small">No events since gammity started.</p>
-        {:else}
-          <table class="tbl" data-table="events">
-            <thead><tr><th>Time</th><th>Event</th><th>Detail</th></tr></thead>
-            <tbody>
-              {#each events as e (e.seq)}
-                <tr>
-                  <td class="num" title={dateTime(e.time_ms)}>{clock(e.time_ms)}</td>
-                  <td class:bad={eventBad(e)}>{eventText[e.kind] ?? e.kind}</td>
-                  <td class="t-small">{e.reason ?? ''}</td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        {/if}
-      </section>
+      <AdapterEvents {events} />
     {/if}
 
     {#if settingsTab || creating}<EditBar {s} />{/if}
@@ -897,11 +654,6 @@
     font-weight: 600;
     color: var(--ink-2);
   }
-  .block h2 {
-    display: flex;
-    align-items: center;
-    gap: var(--s-2);
-  }
   .hint {
     margin: 0;
     font-size: var(--t-meta);
@@ -919,47 +671,6 @@
     gap: var(--s-2);
     min-width: 0;
   }
-  .block {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-3);
-  }
-  .bhead {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--s-3);
-    flex-wrap: wrap;
-  }
-  .scroll {
-    overflow-x: auto;
-  }
-  .svc-name {
-    font-weight: 500;
-  }
-  .scr {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    color: var(--warn);
-    font-weight: 500;
-  }
-  .fta {
-    color: var(--ink-2);
-  }
-  .tag.ok {
-    color: var(--onair);
-  }
-  .tag.bad,
-  td.bad {
-    color: var(--alarm);
-  }
-  .warn {
-    color: var(--warn);
-  }
-  td .t-small span + span {
-    margin-left: var(--s-2);
-  }
   .note {
     margin: 0;
     padding: var(--s-3);
@@ -970,22 +681,6 @@
   .intro {
     margin: 0;
     color: var(--ink-2);
-  }
-  .pids {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-  .pids li {
-    display: inline-flex;
-    gap: 6px;
-    align-items: baseline;
-    background: var(--paper);
-    border-radius: 4px;
-    padding: 2px 8px;
   }
   .wide {
     grid-column: 1 / -1;

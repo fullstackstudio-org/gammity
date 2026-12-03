@@ -408,7 +408,7 @@ one line. The **Devices** tab lists the tuners found on the machine.
 ![The DVB adapters](images/dashboard/adapters.png)
 
 An adapter has the tabs Overview (state, the signal history once the card has had lock, the streams using it; the General, Hardware and Tuning settings sit here, tuning right after hardware), Reception (PID filters, relock, T2-MI),
-Services (the scanned services, with **Create stream**), CI & descrambling and Events. Softcams and
+Services (the services of the transponder as rows: name and provider, program number, TV or radio, free or scrambled with its CAIDs, the stream that reads it and its bit rate, **Create stream** for one no stream uses; a search and Type and Access filters narrow the list), CI & descrambling (the state of the CI module in plain rows, then the descrambling default and the CAM settings) and Events (time, level, what happened and why, newest first). Softcams and
 the descrambling default are in Settings > DVB & CAS, with their live state next to them.
 
 ## Media

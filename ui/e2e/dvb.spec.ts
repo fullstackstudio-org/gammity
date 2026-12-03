@@ -114,8 +114,19 @@ test('adapter detail: signal, services, events and the devices view', async ({ p
   await expect(services.getByText('Demo One')).toBeVisible();
   await expect(services.getByText('Demo Radio')).toBeVisible();
   await expect(services.getByText('Scrambled')).toBeVisible();
+  // Search and the Type / Access filters narrow the rows; a stream-less service offers Create stream.
+  await page.getByRole('searchbox', { name: 'Search the services' }).fill('radio');
+  await expect(services.getByRole('row').filter({ hasText: 'Demo One' })).toHaveCount(0);
+  await expect(services.getByRole('row').filter({ hasText: 'Demo Radio' })).toHaveCount(1);
+  await page.getByRole('searchbox', { name: 'Search the services' }).fill('');
+  await page.getByRole('group', { name: 'Access' }).getByRole('button', { name: /^Scrambled/ }).click();
+  await expect(services.getByText('Demo One')).toHaveCount(0);
+  await expect(services.getByText('Demo Radio')).toBeVisible();
+  await page.getByRole('group', { name: 'Access' }).getByRole('button', { name: /^Any/ }).click();
   await sections.getByRole('link', { name: /^Events/ }).click();
-  await expect(page.locator('table[data-table="events"]').getByText('Locked')).toBeVisible();
+  const events = page.locator('[data-table="events"]');
+  await expect(events.getByText('Locked')).toBeVisible();
+  await expect(events.getByText('Info').first()).toBeVisible();
 
   await page.goto('/#/adapters/+devices');
   const dev = page.locator('tr[data-device="2/0"]');
@@ -422,20 +433,46 @@ test('scan result: transponders in order, search across all, what is already rec
   expect(csv).toContain('Demo One');
   expect(csv.trim().split('\r\n').length).toBe(1 + 6);
 
-  // A newer scan takes the server's single slot; the finished one stays in the saved list and
-  // opens read-only (streams are made from a live scan only).
+  // Every finished scan is saved on the server: a newer scan takes the live slot, the earlier
+  // result stays in the list and opens with all its services; streams can be made from it.
   await page.goto('/#/adapters');
   await page.goto('/#/adapters/t1/scan');
   await page.getByRole('button', { name: 'Start scan' }).click();
   await expect(page.getByText('Scan finished')).toBeVisible({ timeout: 30_000 });
   await page.goto('/#/adapters/+scans');
   const saved = page.locator('table[data-table="saved-scans"]');
-  const six = saved.getByRole('row').filter({ has: page.getByRole('cell', { name: '6', exact: true }) });
-  await expect(six).toHaveCount(1);
+  const six = saved.getByRole('row').filter({ has: page.getByRole('cell', { name: '6', exact: true }) }).first();
+  await expect(six).toBeVisible();
+  const savedId = (await six.getAttribute('data-saved-scan')) as string;
+  expect(savedId).toMatch(/^t1-\d{8}T\d{6}Z/);
+  await expect(six).toContainText('498 to 506 MHz');
+  await expect(six).toContainText('Terrestrial demo');
+
+  // The CSV of a saved scan comes from the list.
+  const listed = page.waitForEvent('download');
+  await six.getByRole('button', { name: 'Export CSV' }).click();
+  const listedFile = await listed;
+  expect(listedFile.suggestedFilename()).toMatch(/^scan-t1-\d{4}-\d{2}-\d{2}\.csv$/);
+  expect(readFileSync((await listedFile.path()) as string, 'utf8').trim().split('\r\n').length).toBe(1 + 6);
+
+  // Open it: both transponders, services to choose, and a preview of the streams made from it.
   await six.getByRole('link', { name: 'Open' }).click();
   await expect(page.getByText(/Saved result from/)).toBeVisible();
-  await expect(page.getByRole('checkbox', { name: /^Select / })).toHaveCount(0);
   await expect(page.locator('table[data-table="scan-transponders"]').getByRole('row')).toHaveCount(3);
+  const previewed = page.waitForResponse((r) => r.url().includes('/adapters/t1/scan/streams') && r.request().method() === 'POST');
+  await page.getByRole('checkbox', { name: 'Select Demo One' }).check();
+  await page.getByRole('button', { name: 'Choose outputs' }).click();
+  await page.getByRole('button', { name: 'Review the streams' }).click();
+  const reply = await previewed;
+  expect(reply.request().postDataJSON()).toMatchObject({ scan: savedId, write: false });
+  expect(reply.status()).toBe(200);
+
+  // Removing it takes the file off the server.
+  await page.goto('/#/adapters/+scans');
+  const again = page.locator(`[data-saved-scan="${savedId}"]`);
+  await again.getByRole('button', { name: /^Remove/ }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Remove' }).click();
+  await expect(again).toHaveCount(0);
 });
 
 test('an observer sees the adapters but no controls to change them', async ({ browser }) => {
