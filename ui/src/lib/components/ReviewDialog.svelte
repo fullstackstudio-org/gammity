@@ -4,7 +4,9 @@
   // button names the impact ("Save and restart 3 channels"). An older server without the plan
   // endpoint gets the diff alone.
   import type { Snippet } from 'svelte';
+  import { reviewChangesOn } from '../directsave';
   import { live } from '../live.svelte';
+  import { followersOf, followersSentence } from '../linkrenames';
   import { describePath } from '../pathlabel';
   import { confirmLabel, fetchPlan, type Plan } from '../plan';
   import DiffView from './DiffView.svelte';
@@ -86,14 +88,21 @@
     showProblems = false;
   });
   const label = $derived(confirmLabel(plan, verb));
+  /**
+   * Review is off (`ui.review_changes`) and the server refuses the change: only the problems are
+   * shown, with the way to each field; the diff and the impact are what a review is for.
+   */
+  const problemsOnly = $derived(invalid && !reviewChangesOn());
+  /** A rename of a stream that other servers pull: they follow (the plan names them). */
+  const followers = $derived(followersOf(plan));
   const strong = $derived(plan?.severity === 'global' || plan?.severity === 'process_restart');
 </script>
 
-<Modal {title} bind:open wide fill>
+<Modal title={problemsOnly ? 'This cannot be saved yet' : title} bind:open wide={!problemsOnly} fill={!problemsOnly}>
   {#if loading}
     <p class="note" aria-busy="true">Checking what this change does to the running channels.</p>
   {:else if plan}
-    <div class="impact-cap"><ImpactBlock {plan} /></div>
+    {#if !problemsOnly}<div class="impact-cap"><ImpactBlock {plan} /></div>{/if}
     {#if invalid}
       {@const list = plan.validation?.problems ?? []}
       <section class="problems" role="alert" aria-label="Problems with this change">
@@ -139,16 +148,24 @@
       </ul>
     </div>
   {/if}
-  {#if note}<div class="note-cap">{@render note()}</div>{/if}
-  <!-- The one place that scrolls: the diff takes the height the dialog has left. -->
-  <div class="fills diffarea" data-review-diff>
-    {#if diff}{@render diff()}{:else}<DiffView {before} {after} label="Changes" flat />{/if}
-  </div>
+  {#if followers.length > 0}
+    <div class="panel followers" role="note" data-link-followers>
+      <strong>Other servers follow</strong>
+      <p>{followersSentence(followers)}</p>
+    </div>
+  {/if}
+  {#if !problemsOnly}
+    {#if note}<div class="note-cap">{@render note()}</div>{/if}
+    <!-- The one place that scrolls: the diff takes the height the dialog has left. -->
+    <div class="fills diffarea" data-review-diff>
+      {#if diff}{@render diff()}{:else}<DiffView {before} {after} label="Changes" flat />{/if}
+    </div>
+  {/if}
   {#snippet footer()}
-    <button type="button" class="btn" disabled={saving} onclick={() => (open = false)}>Back to editing</button>
-    <button type="button" class="btn primary" class:danger={strong} disabled={saving || loading || invalid || blocked} onclick={onconfirm}>
+    <button type="button" class="btn" class:primary={problemsOnly} disabled={saving} onclick={() => (open = false)}>Back to editing</button>
+    {#if !problemsOnly}<button type="button" class="btn primary" class:danger={strong} disabled={saving || loading || invalid || blocked} onclick={onconfirm}>
       {saving ? 'Saving' : label}
-    </button>
+    </button>{/if}
   {/snippet}
 </Modal>
 
@@ -204,6 +221,14 @@
   }
   .bad li {
     display: block;
+  }
+  .followers {
+    padding: 8px 12px;
+    font-size: 13.5px;
+  }
+  .followers p {
+    margin: 4px 0 0;
+    color: var(--muted);
   }
   .skipped {
     max-height: 18dvh;

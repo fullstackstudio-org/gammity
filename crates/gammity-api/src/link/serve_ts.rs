@@ -94,6 +94,9 @@ pub(crate) async fn serve(
 ) -> Response {
     let link = api.link().clone();
     let config = link.served_now(&api);
+    // The old id of a renamed stream reaches it for a while (see `super::renames`).
+    let requested = id;
+    let id = link.renames().resolve(&config, &requested);
     // A peer that is gone or a stream outside its grant: the same 404 as an unknown stream.
     let (Some(peer), Some(stream)) = (grants::peer(&config, &sender.0), config.stream(&id)) else {
         return not_found();
@@ -102,6 +105,7 @@ pub(crate) async fn serve(
     if !grants::visible(peer, stream) {
         return not_found();
     }
+    link.renames().pulled(&config, &sender.0, &requested, &id);
     if !grants::share(peer, stream, grants::facilities(stream)).contains(LinkShare::Ts) {
         return refuse(
             StatusCode::FORBIDDEN,

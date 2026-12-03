@@ -72,6 +72,11 @@ pub(crate) async fn put(State(api): State<ApiState>, headers: HeaderMap, body: B
         Ok(g) => g,
         Err(r) => return r,
     };
+    let renamed_streams: Vec<(String, String)> = renames
+        .iter()
+        .filter(|r| r.kind == gammity_config::IdKind::Stream && r.old != r.new)
+        .map(|r| (r.old.clone(), r.new.clone()))
+        .collect();
     let response = mutate::run(
         &api,
         revision,
@@ -87,6 +92,13 @@ pub(crate) async fn put(State(api): State<ApiState>, headers: HeaderMap, body: B
         },
     )
     .await;
+    // The old ids of renamed streams stay reachable on the link for its readers.
+    if response.status().is_success() && !renamed_streams.is_empty() {
+        let config = api.config().config();
+        for (old, new) in &renamed_streams {
+            api.link().stream_renamed(&config, old, new);
+        }
+    }
     crate::pairing::cluster::no_store(response)
 }
 

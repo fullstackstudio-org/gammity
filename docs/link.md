@@ -599,6 +599,53 @@ No URL, address or key is part of the answer.
 Of the `mirror` setting `dvr: "mirror"` (a byte-identical copy of the archive) is accepted and acts with a later
 version.
 
+## Renaming a stream
+
+When a stream that other servers pull is renamed (`POST /api/v1/streams/{id}/rename`, or the id on the stream's
+Settings tab), those servers follow by themselves. Nothing breaks in between, and no operator has to visit them.
+
+**On the server that renames (the publisher).** The old id stays an *alias* of the renamed stream on the link: a
+descriptor, TS (HTTP or SRT) or preview request for the old id is answered with the renamed stream. The descriptor
+names the new id in `stream.id`; that is the notice to the subscriber. The publisher knows who depends on the old id:
+the peers and cluster nodes that read it in the last seven days or pull it now, and every one that uses the alias
+later. A dependent has *followed* once it asks for the descriptor of the new id. The alias ends
+
+- once every known dependent followed, but not within 10 minutes of the rename (for a server that was offline);
+- after 24 hours at the latest;
+- when a stream takes the old id again, or the renamed stream is deleted.
+
+A stream renamed again moves its aliases along (`a` to `b` to `c`: both `a` and `b` reach `c`); renaming it back
+to its old id ends that alias. The aliases are kept in `<data_dir>/link/renames.json`, so a restart keeps them. The
+link stays read-only: the publisher never writes anything on another server.
+
+**On the servers that pull it (the subscribers).** When the watch (or, inside a cluster, the node's catalogue) says
+a stream left, the subscriber asks for its descriptor once more. A `404` means it is gone; a descriptor of another id
+means it was renamed. The subscriber then changes its own config, through its normal write path (a config version
+and an audit record by `system`, named `link:<upstream>`, action `link.rename_followed`):
+
+- the `stream` of every `gammity` input that pulls the old id from that upstream (an input without `stream` pulls the
+  stream of its own id: it gets `stream` with the new id; its own stream id and play URLs stay as they are);
+- the old id in the `include.ids` and `exclude.ids` of the mirror rules that read that upstream. Streams a mirror
+  rule derives follow by themselves: the catalogue lists the new id.
+
+An input with several providers in `from` follows only once every other provider renamed the stream the same way or
+said it does not have it: a rename on one origin must not cut the input off from the other ones. Until then it
+keeps pulling the old id through the alias.
+
+Inside a cluster a change of shared config is made on the controller only: a node that is not the controller leaves
+such a reference to the controller, which follows the same way (it is a subscriber of the other nodes too).
+
+**Where to see it.** The plan of a rename lists the servers that follow (`link_followers`), the review dialog and the
+message after the save name them, and the stream's header shows "Also reachable on the link as `<old>` until ..."
+with who followed. `GET /api/v1/link/renames` has the details on both sides ([api.md](api.md)).
+
+**Limits.** A subscriber that does not speak this (an older gammity, another client) keeps using the old id until
+the alias ends, and then gets `404`: change it by hand within the 24 hours. A server outside the grant learns
+nothing (the old id is `404` for it, like any stream it may not see). A shared stream renamed on the controller of
+a cluster keeps its old id as an alias on the controller only (the other nodes receive the new config, not the
+rename). An input that pulls it only from other nodes does not learn the rename; one whose `from` also names the
+controller (or a group with it) follows, because the other nodes then answer that they no longer have the old id.
+
 ## SRT as a transport
 
 HTTP-TS is the default way to pull a stream, and it is the right one on a good network. Over a lossy path (between

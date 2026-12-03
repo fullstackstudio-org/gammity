@@ -1047,6 +1047,13 @@ traffic only (there is no `/cluster/v1/streams` route and no `cluster` input typ
 - **Picking a source.** `GET /api/v1/sources?kind=gammity&q=` merges the catalogues of the other nodes and the link
   upstreams into one searchable list (name, provider, its health, codecs, stage); the new-stream wizard uses it.
 
+### Renaming a stream that other nodes pull
+
+A node that renames a stream keeps the old id as an alias for the nodes that pull it, and those nodes change their
+`gammity` inputs (and mirror rules) to the new id by themselves, exactly as between link servers; see
+[link.md](link.md#renaming-a-stream). A reference in shared config follows on the controller and reaches the
+nodes with the next shared revision.
+
 ### Transport per hop: SRT between sites
 
 A hop is one node pulling a stream from another. By default every hop is HTTP-TS on the cluster link: the cluster is

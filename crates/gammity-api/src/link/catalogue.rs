@@ -70,6 +70,11 @@ pub(crate) async fn describe(
     let link = api.link();
     let config = link.served_now(&api);
     link.ensure_current(&config);
+    // The old id of a renamed stream reaches it for a while; the descriptor then names the
+    // new id, which tells the peer to follow (see `super::renames`).
+    let requested = id;
+    let id = link.renames().resolve(&config, &requested);
+    let renamed = id != requested;
     // The grant is read from the config of this very moment, not from the last tick: a
     // stream that left the peer's grant is gone at once.
     let (Some(peer), Some(stream)) = (grants::peer(&config, &sender.0), config.stream(&id)) else {
@@ -79,6 +84,7 @@ pub(crate) async fn describe(
     if !grants::visible(peer, stream) {
         return not_found();
     }
+    link.renames().read(&config, &sender.0, &requested, &id);
     let share = grants::share(peer, stream, grants::facilities(stream));
     let Some(snapshot) = link.generations().snapshot(&id) else {
         return not_found();
@@ -92,7 +98,7 @@ pub(crate) async fn describe(
         .collect();
     let filter_tag =
         gammity_output::filter::combined(filters.iter().copied()).map_or(0, |f| f.fingerprint());
-    let tag = if filter_tag == 0 {
+    let mut tag = if filter_tag == 0 {
         etag(snapshot.generation, share)
     } else {
         format!(
@@ -101,6 +107,10 @@ pub(crate) async fn describe(
             share.bits()
         )
     };
+    // The answer for an old id is another document than the one cached under it.
+    if renamed {
+        tag.insert_str(1, "renamed-");
+    }
     if not_modified(request.headers(), &tag) {
         return json_with_etag(StatusCode::NOT_MODIFIED, &tag, Vec::new());
     }

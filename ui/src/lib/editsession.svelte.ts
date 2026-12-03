@@ -14,6 +14,7 @@ import { PRIMARY } from './form/layout';
 import { pinDefaults, prefillDefaults } from './defaults';
 import { IdFollower, numberedId, uniqueId } from './ids';
 import { shortRevision } from './format';
+import { followersOf, serverList } from './linkrenames';
 import { live } from './live.svelte';
 import { describePath } from './pathlabel';
 import { loadSchema, prune, validate, type Issue, type Node, type SchemaModel } from './schema';
@@ -445,11 +446,17 @@ export class EditSession {
       }
       const newId = reply.data.id ?? (mine.id as string);
       const cap = noun.charAt(0).toUpperCase() + noun.slice(1);
+      // Other servers that pull a renamed stream follow it by themselves; say which.
+      const followers = this.renamed ? followersOf(reply.plan) : [];
+      const following =
+        followers.length > 0
+          ? ` ${serverList(followers)} ${followers.length === 1 ? 'follows' : 'follow'} over the link; the old id works for ${followers.length === 1 ? 'it' : 'them'} until then.`
+          : '';
       if (quick && this.mode !== 'new') {
         // No review before: say what happened, with Undo (administrators: config versions) and the diff.
         const plan = (reply.plan ?? null) as Plan | null;
         this.lastChange = diff;
-        savedToast(`Saved${impactWords(plan)}.`, {
+        savedToast(`Saved${impactWords(plan)}.${following}`, {
           before: rev,
           after: reply.data.revision,
           reload: () => this.load(true),
@@ -458,7 +465,7 @@ export class EditSession {
           },
         });
       } else {
-        toasts.show('ok', this.mode === 'new' ? `${cap} ${newId} created.` : this.renamed ? `${cap} renamed to ${newId}.` : `${cap} ${newId} saved.`);
+        toasts.show('ok', this.mode === 'new' ? `${cap} ${newId} created.` : this.renamed ? `${cap} renamed to ${newId}.${following}` : `${cap} ${newId} saved.`);
       }
       this.baseObj = mine;
       if (this.ctx) this.ctx.pendingSources = [];

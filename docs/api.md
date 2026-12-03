@@ -1377,6 +1377,15 @@ same answer.
 
 Operator. Ends a pull of a link peer (the peer may pull again; writes nothing); `404 session_not_found`.
 
+`GET /api/v1/link/renames`
+
+Any dashboard role. Stream renames on the link (see [link.md](link.md#renaming-a-stream)): `aliases`, the old ids of
+streams of this server that still reach the renamed stream (`from`, `to`, `at_ms`, `until_ms`, and `dependents` by
+server id with `kind` as `peer`/`node`, `followed_ms` once it asked for the new id and `alias_used_ms` when it last
+used the old one); `followed`, the references of this server that followed a rename of an upstream lately (`at_ms`,
+`place` such as `streams[sport].inputs[main].stream`, `provider`, `from`, `to`); and `pending`, the references that
+wait, with the `reason`.
+
 `GET /api/v1/link/upstreams/{id}/catalogue`
 
 Any dashboard role. The streams a link upstream offers this server (at most 5000, cached for 5 s; for the stream
@@ -2183,6 +2192,13 @@ and EPG exports whose `channel_id` uses `{stream_id}` export the new id. Multipl
 that one service (a short gap on it). The plan (`POST /streams/{id}/plan?action=rename` before, `plan` of the answer
 after) shows all of this as one `rename` item: severity `local`, or `wide` when other streams or multiplexes refer
 to the stream, with the old and new URLs, the referring channels and the changed `fields`.
+
+**Other servers follow.** Servers that pull the stream over the gammity link (link peers and the other nodes of a
+cluster) change their own references to the new id by themselves, and the old id keeps reaching the renamed stream
+for them until they have (at most 24 hours); see [link.md](link.md#renaming-a-stream). The plan names them in
+`link_followers` (`server`, `kind` as `peer`/`node`, `state`: `follows` in the plan before, `pending` in the `plan`
+of the answer): the servers that read the stream in the last seven days or pull it now. `GET /api/v1/link/renames`
+shows how far they are.
 
 ## Config versions
 

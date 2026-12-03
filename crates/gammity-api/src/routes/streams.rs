@@ -461,12 +461,14 @@ async fn rename_with(
     };
     let reply_id = new.clone();
     let rename = (old != new).then(|| (old.clone(), new.clone()));
+    let writes = matches!(mode, Mode::Write(_));
     // The DVR archive moves with the stream: before the write (so the recorder that starts
     // under the new id finds it), and back when the write fails.
     let moved = match rename_archive(api, &mode, rename.as_ref()).await {
         Ok(moved) => moved,
         Err(response) => return response,
     };
+    let link_rename = rename.clone();
     let response = mutate::execute_with(
         api,
         mode,
@@ -530,7 +532,63 @@ async fn rename_with(
     {
         tracing::error!(from = %to, to = %from, "moving the DVR archive back failed: {e}");
     }
-    response
+    match link_rename {
+        Some((old, new)) if response.status().is_success() => {
+            link_followers(api, response, &old, &new, writes).await
+        }
+        _ => response,
+    }
+}
+
+/// Adds `link_followers` to the plan in the answer of a stream rename (`data` of a planned
+/// one, `plan` of a written one): the other servers (link peers and cluster nodes) that read
+/// the stream lately or pull it now, and so follow the rename. A written rename keeps the old
+/// id as an alias for them (see [`crate::link::renames`]).
+async fn link_followers(
+    api: &ApiState,
+    response: Response,
+    old: &str,
+    new: &str,
+    written: bool,
+) -> Response {
+    let config = api.config().config();
+    let readers = api.link().readers_of(&config, old);
+    if written {
+        api.link().stream_renamed(&config, old, new);
+    }
+    if readers.is_empty() {
+        return response;
+    }
+    let (parts, body) = response.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
+        return Response::from_parts(parts, axum::body::Body::empty());
+    };
+    let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) else {
+        return Response::from_parts(parts, axum::body::Body::from(bytes));
+    };
+    // Part of the plan: `data` of a planned rename, `plan` of a written one.
+    let target = if written { "plan" } else { "data" };
+    if let Some(Value::Object(map)) = value.get_mut(target) {
+        map.insert(
+            "link_followers".to_owned(),
+            Value::Array(
+                readers
+                    .into_iter()
+                    .map(|(server, kind)| {
+                        serde_json::json!({
+                            "server": server,
+                            "kind": kind,
+                            "state": if written { "pending" } else { "follows" },
+                        })
+                    })
+                    .collect(),
+            ),
+        );
+    }
+    let body = serde_json::to_vec(&value).unwrap_or_else(|_| bytes.to_vec());
+    let mut parts = parts;
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    Response::from_parts(parts, axum::body::Body::from(body))
 }
 
 /// Moves the DVR archive of a renamed stream (`Ok(Some((old, new)))` when it moved). Only a

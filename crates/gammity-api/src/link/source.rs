@@ -1220,16 +1220,18 @@ mod tests {
         })
         .await;
         assert_eq!(rig.next_pid().await, HQ);
-        // hq stops offering the stream to us: the watch says `removed`.
-        rig.hq
-            .script
-            .lock()
-            .unwrap()
-            .watches
-            .push_back(Ok(crate::link::state::testing::changed(
-                9,
-                &[("ch1", None)],
-            )));
+        // hq stops offering the stream to us: the watch says `removed` (and the descriptor
+        // answers 404).
+        {
+            let mut script = rig.hq.script.lock().unwrap();
+            script.descriptors.remove("ch1");
+            script
+                .watches
+                .push_back(Ok(crate::link::state::testing::changed(
+                    9,
+                    &[("ch1", None)],
+                )));
+        }
         assert_eq!(rig.next_pid().await, HQ2);
         assert_eq!(rig.stats.info().provider.as_deref(), Some("hq2"));
         // Now hq2 goes off air with nobody else to take over: the pull stays (it may still

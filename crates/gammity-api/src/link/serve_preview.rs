@@ -74,6 +74,8 @@ pub(crate) async fn serve(
     request: Request,
 ) -> Response {
     let config = api.config().config();
+    // The old id of a renamed stream reaches it for a while (see `super::renames`).
+    let id = api.link().renames().resolve(&config, &id);
     // A peer that is gone or a stream outside its grant: the same 404 as an unknown stream.
     let (Some(peer), Some(stream)) = (grants::peer(&config, &sender.0), config.stream(&id)) else {
         return not_found();

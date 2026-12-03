@@ -677,6 +677,11 @@ impl ApiState {
             .spawn_tick(self.clone(), self.inner.cancel.clone());
         // Link keys the upstreams rotate are adopted, interrupted rotations finished (18.6).
         link::rotation::spawn(self.clone(), self.inner.cancel.clone());
+        // Stream renames of the upstreams are followed in this server's config.
+        self.inner
+            .link
+            .follower()
+            .spawn(self.clone(), self.inner.cancel.clone());
         self.inner.audit.start(&self.inner.cancel);
         self.inner.hub.spawn(self.inner.cancel.clone())
     }

@@ -16,6 +16,7 @@
   import NowNext from '../../lib/components/NowNext.svelte';
   import QualityBadge from '../../lib/components/QualityBadge.svelte';
   import StatusMark from '../../lib/components/StatusMark.svelte';
+  import StreamAliases from '../../lib/components/StreamAliases.svelte';
   import type { StreamState } from './state.svelte';
 
   let { st, ondelete }: { st: StreamState; ondelete: () => void } = $props();
@@ -185,6 +186,7 @@
       {/each}
     </div>
   {/if}
+  <StreamAliases stream={st.id} />
   {#if st.guide}<NowNext source={st.guide.source} channel={st.guide.channel} />{/if}
 
 {/if}

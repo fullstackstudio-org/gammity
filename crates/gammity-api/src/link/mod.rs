@@ -43,11 +43,13 @@ pub mod descriptor;
 pub mod dvr_mirror;
 pub mod dvr_proxy;
 pub mod facts;
+pub mod follow;
 pub mod generation;
 pub mod grants;
 pub mod guard;
 pub mod mirror_epg;
 pub mod preview_relay;
+pub mod renames;
 pub mod resolver;
 pub mod rotation;
 pub mod serve_dvr;
@@ -276,6 +278,10 @@ struct Inner {
     generations: generation::Generations,
     collector: tokio::sync::Mutex<facts::Collector>,
     waits: watch::Waits,
+    /// The old ids of renamed streams that still reach them, and who read what lately.
+    renames: renames::Renames,
+    /// Follows the stream renames of the upstreams (see [`follow`]).
+    follower: Arc<follow::Follower>,
     /// Unix seconds of the start of this run (salt of the guide revision).
     boot_s: u64,
 }
@@ -427,6 +433,8 @@ impl LinkPublisher {
                 generations: generation::Generations::new(generation::clock_base()),
                 collector: tokio::sync::Mutex::default(),
                 waits: watch::Waits::default(),
+                renames: renames::Renames::default(),
+                follower: Arc::default(),
                 boot_s: std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs()),
@@ -618,6 +626,9 @@ impl LinkPublisher {
     /// disabled or whose stream left the peer's grant (or its TS share).
     pub fn apply(&self, config: &Arc<Config>) {
         self.refresh(config);
+        let data_dir = gammity_config::data_dir(config, self.inner.store.path());
+        self.inner.renames.attach(&data_dir, config);
+        self.inner.renames.forget_old_readers();
         let closed = self.inner.sessions.close_where(
             |s| {
                 let Some(peer) = grants::peer(config, s.peer()) else {
@@ -684,6 +695,11 @@ impl LinkPublisher {
     pub fn spawn(&self, cancel: CancellationToken) {
         let this = self.clone();
         let mut events = self.inner.store.subscribe();
+        {
+            let config = self.inner.store.config();
+            let data_dir = gammity_config::data_dir(&config, self.inner.store.path());
+            self.inner.renames.attach(&data_dir, &config);
+        }
         tokio::spawn(async move {
             loop {
                 let event = tokio::select! {
@@ -906,6 +922,54 @@ async fn hello(
 }
 
 impl LinkPublisher {
+    /// What follows the stream renames of the upstreams (see [`follow`]).
+    #[must_use]
+    pub fn follower(&self) -> &Arc<follow::Follower> {
+        &self.inner.follower
+    }
+
+    /// The old ids of renamed streams that still reach them (see [`renames`]).
+    #[must_use]
+    pub fn renames(&self) -> &renames::Renames {
+        &self.inner.renames
+    }
+
+    /// Records that stream `old` was renamed to `new` in the running `config`: `old` stays an
+    /// alias for the peers and nodes that read it (see [`renames`]).
+    pub fn stream_renamed(&self, config: &Config, old: &str, new: &str) {
+        let data_dir = gammity_config::data_dir(config, self.inner.store.path());
+        self.inner.renames.attach(&data_dir, config);
+        let pulling: Vec<String> = self
+            .inner
+            .sessions
+            .list()
+            .iter()
+            .filter(|s| s.stream() == old)
+            .map(|s| s.peer().to_owned())
+            .collect();
+        self.inner.renames.renamed(config, old, new, &pulling);
+    }
+
+    /// The servers that read stream `id` lately or pull it now, as [`renames`] knows them:
+    /// what a rename of it makes follow.
+    #[must_use]
+    pub fn readers_of(&self, config: &Config, id: &str) -> Vec<(String, renames::DependentKind)> {
+        let pulling: Vec<String> = self
+            .inner
+            .sessions
+            .list()
+            .iter()
+            .filter(|s| s.stream() == id)
+            .map(|s| s.peer().to_owned())
+            .collect();
+        self.inner
+            .renames
+            .dependents_of(config, id, &pulling)
+            .into_iter()
+            .map(|(peer, d)| (peer, d.kind))
+            .collect()
+    }
+
     /// The runtime (streams, on-demand state).
     pub(crate) fn runtime(&self) -> &RuntimeRegistry {
         &self.inner.runtime

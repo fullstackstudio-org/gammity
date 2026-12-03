@@ -302,6 +302,23 @@ impl Upstream {
         }
     }
 
+    /// The streams the upstream renamed, as `(old id, new id)`: the wanted streams whose
+    /// descriptor names another id than the one asked for (the publisher answers the old id
+    /// of a renamed stream with the renamed one for a while).
+    #[must_use]
+    pub fn renamed(&self) -> Vec<(String, String)> {
+        lock(&self.shared)
+            .descriptors
+            .iter()
+            .filter_map(|(id, slot)| match slot {
+                Slot::Present(c) if c.descriptor.stream.id != *id => {
+                    Some((id.clone(), c.descriptor.stream.id.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// What is cached of `stream`: `None` while it was not fetched yet.
     #[must_use]
     pub fn slot(&self, stream: &str) -> Option<Slot> {
@@ -836,6 +853,29 @@ impl LinkState {
     #[must_use]
     pub fn own_instance(&self) -> String {
         self.inner.instance.get(&self.inner.store.config())
+    }
+
+    /// The stream renames the upstreams announced, per upstream: `old id -> new id` (see
+    /// [`Upstream::renamed`]).
+    #[must_use]
+    pub fn announced_renames(&self) -> BTreeMap<String, BTreeMap<String, String>> {
+        let ups: Vec<Arc<Upstream>> = lock(&self.inner.upstreams).values().cloned().collect();
+        ups.iter()
+            .map(|u| {
+                (
+                    u.id.clone(),
+                    u.renamed().into_iter().collect::<BTreeMap<_, _>>(),
+                )
+            })
+            .filter(|(_, r)| !r.is_empty())
+            .collect()
+    }
+
+    /// Whether upstream `provider` said it does not have `stream` (a `404` for it).
+    #[must_use]
+    pub fn lacks(&self, provider: &str, stream: &str) -> bool {
+        self.upstream(provider)
+            .is_some_and(|u| matches!(u.slot(stream), Some(Slot::Absent)))
     }
 
     /// The running upstream `id`.
@@ -1713,11 +1753,10 @@ async fn session(
                 if !wanted.contains(&entry.id) {
                     continue;
                 }
-                if entry.removed {
-                    up.set_slot(&entry.id, Slot::Absent);
-                } else {
-                    refetch.push(entry.id.clone());
-                }
+                // A stream that left is asked for once more: a renamed one answers under its
+                // old id for a while, with a descriptor that names the new id (see
+                // `super::renames`); any other answers 404 and is absent.
+                refetch.push(entry.id.clone());
             }
             match up.guarded(fetch_descriptors(up, api, refetch)).await {
                 None => return Ended::Cancelled,
@@ -2479,15 +2518,48 @@ mod tests {
             2
         );
         // The stream leaves the grant: the descriptor is gone and the provider is `missing`.
-        hq.script
-            .lock()
-            .unwrap()
-            .watches
-            .push_back(Ok(changed(6, &[("ch1", None)])));
+        {
+            let mut s = hq.script.lock().unwrap();
+            s.descriptors.remove("ch1");
+            s.watches.push_back(Ok(changed(6, &[("ch1", None)])));
+        }
         tokio::time::sleep(Duration::from_secs(26)).await;
         settle().await;
         assert_eq!(rank_of(&state)[1].1, "missing");
         assert_eq!(rank_of(&state)[0], ("hq".to_owned(), "missing"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_renamed_stream_is_announced_by_the_descriptor_of_its_old_id() {
+        let (state, connector) = state("");
+        let hq = connector.fake("hq");
+        {
+            let mut s = hq.script.lock().unwrap();
+            s.hello = Some(hello(1, 0));
+            s.descriptors
+                .insert("ch1".into(), descriptor("ch1", 1, true, &["o"]));
+        }
+        connector.fake("hq2").script.lock().unwrap().hello = Some(hello(1, 0));
+        settle().await;
+        assert!(state.announced_renames().is_empty());
+        // The publisher renames ch1: the watch says it left, and the old id answers with the
+        // renamed stream for a while.
+        {
+            let mut s = hq.script.lock().unwrap();
+            s.descriptors
+                .insert("ch1".into(), descriptor("ch-one", 2, true, &["o"]));
+            s.watches.push_back(Ok(changed(5, &[("ch1", None)])));
+        }
+        tokio::time::sleep(Duration::from_secs(26)).await;
+        settle().await;
+        let announced = state.announced_renames();
+        assert_eq!(announced["hq"]["ch1"], "ch-one", "{announced:?}");
+        assert!(!announced.contains_key("hq2"));
+        // The stream stays pullable under its old id meanwhile.
+        assert!(state.upstream("hq").unwrap().descriptor("ch1").is_some());
+        // hq2 answered that it does not have the stream: it does not hold the input back.
+        assert!(state.lacks("hq2", "ch1"));
+        assert!(!state.lacks("hq", "ch1"));
     }
 
     #[tokio::test(start_paused = true)]

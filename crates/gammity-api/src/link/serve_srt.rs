@@ -458,7 +458,9 @@ impl LinkPublisher {
             };
             return Err(refuse(Some(reason), REJECT_UNAUTHORIZED, claimed));
         }
-        let stream = config.stream(&id.stream);
+        // The old id of a renamed stream reaches it for a while (see `super::renames`).
+        let resolved = self.inner.renames.resolve(&config, &id.stream);
+        let stream = config.stream(&resolved);
         let Some(stream) = stream.filter(|s| grants::visible(peer, s)) else {
             tracing::debug!(peer = %peer.id, "SRT link caller asked for a stream outside its grant");
             return Err(refuse(None, REJECT_FORBIDDEN, claimed));
@@ -469,6 +471,9 @@ impl LinkPublisher {
             tracing::debug!(peer = %peer.id, stream = %stream.id, "SRT link caller asked for a stream whose TS is not shared");
             return Err(refuse(None, REJECT_FORBIDDEN, claimed));
         }
+        self.inner
+            .renames
+            .pulled(&config, &peer.id, &id.stream, &stream.id);
         let filter = serve_ts::effective_filter(peer, stream);
         let max = usize::try_from(peer.max_streams).unwrap_or(usize::MAX);
         let Some(ticket) = self.inner.sessions.open(
