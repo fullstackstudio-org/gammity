@@ -4,7 +4,7 @@
 // player with `?mode=realtime` must play it over WebRTC (decoded video frames and audio), start
 // within about a second, end the session with a WHEP DELETE, and a token policy must hold.
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
@@ -60,7 +60,8 @@ test.beforeAll(async () => {
     const build = spawnSync('cargo', ['build', '-p', 'gammity'], { cwd: root, stdio: 'inherit' });
     expect(build.status).toBe(0);
   }
-  server = spawn(bin, ['run', '-c', join(run, 'config.json')], { cwd: root, stdio: 'inherit' });
+  const log = openSync(join(run, 'gammity.log'), 'w');
+  server = spawn(bin, ['run', '-c', join(run, 'config.json')], { cwd: root, stdio: ['ignore', log, log] });
   for (let i = 0; i < 100; i++) {
     const answer = await fetch(`${base}/hls/live/index.m3u8`).catch(() => null);
     if (answer?.ok) break;
@@ -127,9 +128,11 @@ test('the player plays the stream over WebRTC with video and audio', async ({ pa
     return peak;
   });
   expect(level).toBeGreaterThan(0.05);
-  // The server lists the session while it plays; leaving the page sends the WHEP DELETE.
+  // Leaving the page sends the WHEP DELETE, which ends the session at once (ICE consent alone would
+  // take much longer): the server logs the viewer leaving with the reason client_closed.
   await page.goto('about:blank');
-  await expect.poll(() => whep.some((w) => w.method === 'DELETE' && w.status === 200), { timeout: 5000 }).toBe(true);
+  const left = () => /WebRTC viewer \S+ left after [^:]+: client_closed/.test(readFileSync(join(run, 'gammity.log'), 'utf8'));
+  await expect.poll(left, { timeout: 4000 }).toBe(true);
 });
 
 test('a stream that only plays over WebRTC plays realtime without asking', async ({ page }) => {
