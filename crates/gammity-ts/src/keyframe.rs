@@ -1,4 +1,4 @@
-//! Keyframe detection for H.264, HEVC and MPEG-1/2 video, working packet by packet.
+//! Keyframe detection for H.264, HEVC, MPEG-1/2 video and AV1, working packet by packet.
 //!
 //! [`KeyframeScanner`] is fed the TS packets of one video PID. At every PES start
 //! (`payload_unit_start_indicator`) it skips the PES header and scans the elementary stream
@@ -11,6 +11,9 @@
 //!   (NAL 32..=34) and a recovery point SEI are hints.
 //! - MPEG-1/2 video: a picture header (start code `00 00 01 00`) with `picture_coding_type`
 //!   I is a keyframe; a sequence header (`0xB3`) is the parameter set hint.
+//! - AV1 (the start-code format of the AOM "Carriage of AV1 in MPEG-2 TS", [`crate::av1`]):
+//!   the first frame or frame header OBU decides; `show_existing_frame` 0 and `frame_type`
+//!   `KEY_FRAME` is a keyframe. A sequence header OBU is the parameter set hint.
 //!
 //! The adaptation field's `random_access_indicator` of the packets before the verdict is
 //! passed on as a hint too. The scanner keeps only fixed-size state and never allocates.
@@ -30,9 +33,21 @@ pub enum VideoCodec {
     Hevc,
     /// MPEG-1 or MPEG-2 video.
     Mpeg2,
+    /// AV1 in the AOM start-code format.
+    Av1,
 }
 
 impl VideoCodec {
+    /// The scanner codec of a PMT stream: [`VideoCodec::from_codec`], and AV1 (which
+    /// [`Codec`] does not name, see [`crate::psi::pmt::PmtStream::is_av1`]).
+    #[must_use]
+    pub fn from_stream(stream: &crate::psi::pmt::PmtStream) -> Option<Self> {
+        if stream.is_av1() {
+            return Some(Self::Av1);
+        }
+        Self::from_codec(stream.codec())
+    }
+
     /// The scanner codec for a PMT codec, if it is supported.
     #[must_use]
     pub fn from_codec(codec: Codec) -> Option<Self> {
@@ -75,6 +90,9 @@ impl FrameInfo {
 const START_CODE: u32 = 0x00_0001;
 /// Window value that cannot be (part of) a start code.
 const WINDOW_RESET: u32 = 0x00FF_FFFF;
+/// Most bytes after a start code the scanner looks at: an AV1 OBU header with its extension,
+/// an `obu_size` of up to eight bytes and the first payload byte.
+const UNIT_MAX: usize = 11;
 
 /// Incremental keyframe scanner for one video PID (see the module documentation).
 #[derive(Debug, Clone)]
@@ -86,7 +104,7 @@ pub struct KeyframeScanner {
     /// Last three bytes of elementary stream data.
     window: u32,
     /// Bytes after the current start code, collected so far.
-    unit: [u8; 3],
+    unit: [u8; UNIT_MAX],
     /// Number of valid bytes in `unit`.
     unit_len: u8,
     /// Number of bytes `unit` needs before it can be judged (0: not collecting).
@@ -108,7 +126,7 @@ impl KeyframeScanner {
             packets: 0,
             active: false,
             window: WINDOW_RESET,
-            unit: [0; 3],
+            unit: [0; UNIT_MAX],
             unit_len: 0,
             unit_need: 0,
             header_seen: 0,
@@ -241,7 +259,8 @@ impl KeyframeScanner {
                     }
                 }
             } else if self.window == START_CODE {
-                self.unit = [b, 0, 0];
+                self.unit = [0; UNIT_MAX];
+                self.unit[0] = b;
                 self.unit_len = 1;
                 self.unit_need = self.bytes_needed(b);
                 if self.unit_need <= 1 {
@@ -268,12 +287,38 @@ impl KeyframeScanner {
             // Picture start code value plus temporal_reference / picture_coding_type.
             VideoCodec::Mpeg2 if b == 0x00 => 3,
             VideoCodec::Mpeg2 => 1,
+            // A frame or frame header OBU: up to the first payload byte.
+            VideoCodec::Av1 if matches!((b >> 3) & 0x0F, 3 | 6) => UNIT_MAX as u8,
+            VideoCodec::Av1 => 1,
         }
+    }
+
+    /// The first payload byte of the AV1 OBU in `unit` (header, optional extension, optional
+    /// `obu_size`).
+    fn av1_payload_byte(&self) -> Option<u8> {
+        let header = self.unit[0];
+        let mut pos = 1 + usize::from(header & 0x04 != 0);
+        if header & 0x02 != 0 {
+            // obu_size: LEB128, at most eight bytes.
+            let mut ended = false;
+            for _ in 0..8 {
+                let byte = *self.unit.get(pos)?;
+                pos += 1;
+                if byte & 0x80 == 0 {
+                    ended = true;
+                    break;
+                }
+            }
+            if !ended {
+                return None;
+            }
+        }
+        self.unit.get(pos).copied()
     }
 
     /// Judges the collected unit; returns `true` if it was the first picture.
     fn judge(&mut self) -> bool {
-        let [b0, b1, b2] = self.unit;
+        let [b0, b1, b2, ..] = self.unit;
         match self.codec {
             VideoCodec::H264 => match b0 & 0x1F {
                 7 | 8 => self.current.parameter_sets = true,
@@ -297,6 +342,15 @@ impl KeyframeScanner {
                 0xB3 => self.current.parameter_sets = true,
                 0x00 => {
                     self.current.keyframe = (b2 >> 3) & 0x07 == 1;
+                    return true;
+                }
+                _ => {}
+            },
+            VideoCodec::Av1 => match (b0 >> 3) & 0x0F {
+                crate::av1::OBU_SEQUENCE_HEADER => self.current.parameter_sets = true,
+                crate::av1::OBU_FRAME_HEADER | crate::av1::OBU_FRAME => {
+                    // show_existing_frame 0 and frame_type KEY_FRAME (0).
+                    self.current.keyframe = self.av1_payload_byte().is_some_and(|p| p & 0xE0 == 0);
                     return true;
                 }
                 _ => {}
@@ -446,6 +500,69 @@ mod tests {
         let mut scrambled = pes_packets(&es, 184, false);
         scrambled[0][3] |= 0x80;
         assert!(run(VideoCodec::H264, &scrambled).is_empty());
+    }
+
+    /// A temporal unit in the TS start-code format: a sequence header (when `seq`) and a frame
+    /// OBU of 200 bytes (two-byte `obu_size`) whose payload starts with `first`.
+    fn av1_tu(seq: bool, first: u8) -> Vec<u8> {
+        let mut section5 = Vec::new();
+        if seq {
+            section5.extend_from_slice(&[
+                0x0a, 0x0b, 0x02, 0x00, 0x00, 0x05, 0x1d, 0xa7, 0xec, 0x80, 0x5f, 0x00, 0x08,
+            ]);
+        }
+        let mut payload = vec![first];
+        payload.resize(200, 0x55);
+        crate::av1::write_obu(&[0x32], &payload, &mut section5);
+        let obus = crate::av1::parse_obus(&section5).unwrap();
+        let mut out = Vec::new();
+        crate::av1::to_start_code(&obus, &mut out);
+        out
+    }
+
+    #[test]
+    fn av1_key_frame_with_sequence_header_and_split_start_codes() {
+        let es = av1_tu(true, 0x10);
+        for cut in 1..(14 + 40) {
+            let frames = run(VideoCodec::Av1, &pes_packets(&es, cut, false));
+            assert_eq!(frames.len(), 1, "cut {cut}");
+            assert!(frames[0].keyframe && frames[0].parameter_sets, "cut {cut}");
+        }
+        // An inter frame (frame_type 1), and a shown existing frame.
+        let f = run(
+            VideoCodec::Av1,
+            &pes_packets(&av1_tu(false, 0x20), 184, false),
+        )[0];
+        assert!(!f.keyframe && !f.parameter_sets);
+        let f = run(
+            VideoCodec::Av1,
+            &pes_packets(&av1_tu(false, 0x80), 184, false),
+        )[0];
+        assert!(!f.keyframe);
+        // A key frame without a sequence header in the same PES.
+        let f = run(
+            VideoCodec::Av1,
+            &pes_packets(&av1_tu(false, 0x10), 184, false),
+        )[0];
+        assert!(f.keyframe && !f.parameter_sets);
+    }
+
+    #[test]
+    fn av1_streams_map_by_their_registration() {
+        use crate::descriptor::Descriptor;
+        let mut stream = crate::psi::pmt::PmtStream {
+            stream_type: 0x06,
+            pid: 0x100,
+            descriptors: vec![Descriptor {
+                tag: 0x05,
+                data: b"AV01".to_vec(),
+            }],
+        };
+        assert_eq!(VideoCodec::from_stream(&stream), Some(VideoCodec::Av1));
+        stream.descriptors.clear();
+        assert_eq!(VideoCodec::from_stream(&stream), None);
+        stream.stream_type = 0x1B;
+        assert_eq!(VideoCodec::from_stream(&stream), Some(VideoCodec::H264));
     }
 
     #[test]

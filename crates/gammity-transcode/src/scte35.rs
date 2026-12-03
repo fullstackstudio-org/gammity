@@ -37,7 +37,7 @@ const SPLICE_TABLE_ID: u8 = 0xFC;
 /// `stream_type` of ISO/IEC 13818-1 metadata carried in PES packets.
 const METADATA_PES: u8 = 0x15;
 /// A PMT section is at most 1024 bytes: more packets than this are not one section.
-const MAX_PMT_PACKETS: usize = 8;
+pub(crate) const MAX_PMT_PACKETS: usize = 8;
 /// A PES packet of a cue is a few dozen bytes; more than this is not one.
 const MAX_PES_BYTES: usize = 64 * 1024;
 
@@ -65,18 +65,18 @@ struct Es {
     active: bool,
 }
 
-/// One PMT PID.
+/// One PMT PID (also used by [`crate::av1ts`]).
 #[derive(Debug, Default)]
-struct PmtPid {
-    asm: SectionAssembler,
+pub(crate) struct PmtPid {
+    pub(crate) asm: SectionAssembler,
     /// The packets of the section in flight, for a section that is passed on untouched.
-    held: Vec<u8>,
+    pub(crate) held: Vec<u8>,
     /// The PMT is written by us from the first rewrite on (own continuity counter).
-    owned: bool,
-    cc: u8,
+    pub(crate) owned: bool,
+    pub(crate) cc: u8,
     /// The rewritten content (with version 0) that went out last, and its version.
-    last: Option<Vec<u8>>,
-    version: u8,
+    pub(crate) last: Option<Vec<u8>>,
+    pub(crate) version: u8,
 }
 
 /// Rewrites the PMT and the cue packets of one rendition (see the module docs).
@@ -325,7 +325,13 @@ fn unwrap_pes(pid: u16, es: &mut Es, out: &mut Vec<u8>) -> u64 {
 
 /// A section that is not rewritten goes on as it came: the packets it came in, or (once the
 /// PMT PID is ours) the same bytes in packets of our own, which keeps the counter right.
-fn fall_back(pid: u16, section: &[u8], held: &[u8], state: &mut PmtPid, out: &mut Vec<u8>) {
+pub(crate) fn fall_back(
+    pid: u16,
+    section: &[u8],
+    held: &[u8],
+    state: &mut PmtPid,
+    out: &mut Vec<u8>,
+) {
     if state.owned {
         write_section(pid, section, &mut state.cc, out);
     } else {
@@ -334,7 +340,7 @@ fn fall_back(pid: u16, section: &[u8], held: &[u8], state: &mut PmtPid, out: &mu
 }
 
 /// Appends `section` as packets on `pid`, advancing the counter.
-fn write_section(pid: u16, section: &[u8], cc: &mut u8, out: &mut Vec<u8>) {
+pub(crate) fn write_section(pid: u16, section: &[u8], cc: &mut u8, out: &mut Vec<u8>) {
     if let Ok(packetizer) = SectionPacketizer::new(pid) {
         *cc = packetizer.packetize(section, *cc, out);
     }
@@ -366,7 +372,7 @@ fn mark_scte35(pmt: &mut Pmt, is_cue: impl Fn(u16) -> bool) -> Vec<(u16, Mode)> 
 }
 
 /// The `version_number` of a long section.
-fn section_version(section: &[u8]) -> u8 {
+pub(crate) fn section_version(section: &[u8]) -> u8 {
     section.get(5).map_or(0, |b| (b >> 1) & 0x1F)
 }
 

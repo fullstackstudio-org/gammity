@@ -483,8 +483,8 @@ impl Cutter {
             return;
         };
         let video = pmt.streams.iter().find_map(|s| {
-            (s.kind() == StreamKind::Video)
-                .then(|| VideoCodec::from_codec(s.codec()).map(|c| (s.pid, c)))
+            (s.kind() == StreamKind::Video || s.is_av1())
+                .then(|| VideoCodec::from_stream(s).map(|c| (s.pid, c)))
                 .flatten()
         });
         // The program: the first PMT seen, or one with video when the current one has none.
