@@ -29,6 +29,12 @@ pub struct Monitoring {
     #[schemars(transform = d::tls_expiry_days::schema)]
     #[schemars(range(max = 365))]
     pub tls_expiry_days: u32,
+    /// Alerts on the ETSI TR 101 290 indicators of every stream: per priority the number of
+    /// errors in the last minute (on the outgoing stream or one of its inputs) that raises an
+    /// alert. Applies live.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<Tr101290Alerts>)]
+    pub tr101290: Tr101290Alerts,
 }
 
 impl Default for Monitoring {
@@ -37,6 +43,52 @@ impl Default for Monitoring {
             exporters: Vec::new(),
             dashboard_url: None,
             tls_expiry_days: d::tls_expiry_days::get(),
+            tr101290: Tr101290Alerts::default(),
+        }
+    }
+}
+
+/// Thresholds of the TR 101 290 alerts (`monitoring.tr101290`). An alert goes out when the
+/// errors of a priority over the last minute reach the threshold, and again only after they
+/// fell below it. 0 turns the alert of that priority off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct Tr101290Alerts {
+    /// Priority 1 errors per minute (sync, PAT, PMT, continuity, missing PIDs) that raise
+    /// `tr101290_p1`. Default: 1.
+    #[serde(skip_serializing_if = "d::tr101290_p1_threshold::is")]
+    #[schemars(transform = d::tr101290_p1_threshold::schema)]
+    pub p1_threshold: u32,
+    /// Priority 2 errors per minute (TEI, CRC, PCR, PTS, CAT) that raise `tr101290_p2`.
+    /// Default: 10.
+    #[serde(skip_serializing_if = "d::tr101290_p2_threshold::is")]
+    #[schemars(transform = d::tr101290_p2_threshold::schema)]
+    pub p2_threshold: u32,
+    /// Priority 3 errors per minute (DVB SI repetition, unreferenced PIDs) that raise
+    /// `tr101290_p3`. Default: 0 (off): many IP streams carry no DVB SI.
+    #[serde(skip_serializing_if = "d::tr101290_p3_threshold::is")]
+    #[schemars(transform = d::tr101290_p3_threshold::schema)]
+    pub p3_threshold: u32,
+}
+
+impl Default for Tr101290Alerts {
+    fn default() -> Self {
+        Self {
+            p1_threshold: d::tr101290_p1_threshold::get(),
+            p2_threshold: d::tr101290_p2_threshold::get(),
+            p3_threshold: d::tr101290_p3_threshold::get(),
+        }
+    }
+}
+
+impl Tr101290Alerts {
+    /// The threshold of `priority` (1-3); 0 is off.
+    #[must_use]
+    pub fn threshold(&self, priority: u8) -> u32 {
+        match priority {
+            1 => self.p1_threshold,
+            2 => self.p2_threshold,
+            _ => self.p3_threshold,
         }
     }
 }
@@ -230,6 +282,17 @@ pub enum WebhookEvent {
     AllFailed,
     /// A stream's continuity errors over the last minute reached `errors_threshold`.
     ErrorsHigh,
+    /// The ETSI TR 101 290 priority 1 errors of a stream (outgoing or an input) over the last
+    /// minute reached `monitoring.tr101290.p1_threshold`. `input` names the input when it is
+    /// one, `value` is the number, `reason` names the indicators.
+    #[serde(rename = "tr101290_p1")]
+    Tr101290P1,
+    /// Same for priority 2 (`monitoring.tr101290.p2_threshold`).
+    #[serde(rename = "tr101290_p2")]
+    Tr101290P2,
+    /// Same for priority 3 (`monitoring.tr101290.p3_threshold`, off by default).
+    #[serde(rename = "tr101290_p3")]
+    Tr101290P3,
     /// A client session started. Only sent when listed in `events`.
     SessionStart,
     /// A client session ended, with its duration and bytes. Only sent when listed in `events`.
@@ -348,6 +411,9 @@ impl WebhookEvent {
             Self::InputUp => "input_up",
             Self::AllFailed => "all_failed",
             Self::ErrorsHigh => "errors_high",
+            Self::Tr101290P1 => "tr101290_p1",
+            Self::Tr101290P2 => "tr101290_p2",
+            Self::Tr101290P3 => "tr101290_p3",
             Self::SessionStart => "session_start",
             Self::SessionEnd => "session_end",
             Self::BlackStart => "black_start",
@@ -402,7 +468,7 @@ impl WebhookEvent {
     }
 
     /// Every event.
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 44] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -410,6 +476,9 @@ impl WebhookEvent {
         Self::InputUp,
         Self::AllFailed,
         Self::ErrorsHigh,
+        Self::Tr101290P1,
+        Self::Tr101290P2,
+        Self::Tr101290P3,
         Self::SessionStart,
         Self::SessionEnd,
         Self::BlackStart,

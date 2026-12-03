@@ -8153,6 +8153,11 @@
           "maximum": 365,
           "minimum": 0,
           "type": "integer"
+        },
+        "tr101290": {
+          "$ref": "#/$defs/Tr101290Alerts",
+          "default": {},
+          "description": "Alerts on the ETSI TR 101 290 indicators of every stream: per priority the number of\nerrors in the last minute (on the outgoing stream or one of its inputs) that raises an\nalert. Applies live."
         }
       },
       "type": "object"
@@ -14038,6 +14043,34 @@
         }
       ]
     },
+    "Tr101290Alerts": {
+      "additionalProperties": false,
+      "description": "Thresholds of the TR 101 290 alerts (`monitoring.tr101290`). An alert goes out when the\nerrors of a priority over the last minute reach the threshold, and again only after they\nfell below it. 0 turns the alert of that priority off.",
+      "properties": {
+        "p1_threshold": {
+          "default": 1,
+          "description": "Priority 1 errors per minute (sync, PAT, PMT, continuity, missing PIDs) that raise\n`tr101290_p1`. Default: 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p2_threshold": {
+          "default": 10,
+          "description": "Priority 2 errors per minute (TEI, CRC, PCR, PTS, CAT) that raise `tr101290_p2`.\nDefault: 10.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p3_threshold": {
+          "default": 0,
+          "description": "Priority 3 errors per minute (DVB SI repetition, unreferenced PIDs) that raise\n`tr101290_p3`. Default: 0 (off): many IP streams carry no DVB SI.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "TranscodeFallback": {
       "description": "What a stream that is transcoded inline sends while its transcoder is down\n(`streams[].transcode.fallback`).",
       "oneOf": [
@@ -15568,6 +15601,21 @@
         {
           "const": "errors_high",
           "description": "A stream's continuity errors over the last minute reached `errors_threshold`.",
+          "type": "string"
+        },
+        {
+          "const": "tr101290_p1",
+          "description": "The ETSI TR 101 290 priority 1 errors of a stream (outgoing or an input) over the last\nminute reached `monitoring.tr101290.p1_threshold`. `input` names the input when it is\none, `value` is the number, `reason` names the indicators.",
+          "type": "string"
+        },
+        {
+          "const": "tr101290_p2",
+          "description": "Same for priority 2 (`monitoring.tr101290.p2_threshold`).",
+          "type": "string"
+        },
+        {
+          "const": "tr101290_p3",
+          "description": "Same for priority 3 (`monitoring.tr101290.p3_threshold`, off by default).",
           "type": "string"
         },
         {

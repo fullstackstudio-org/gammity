@@ -242,6 +242,7 @@ pub fn router_with_api(
                 .route("/streams/{id}/quality", get(stream_quality))
                 .route("/streams/{id}/psi", get(stream_psi))
                 .route("/streams/{id}/pids", get(stream_pids))
+                .route("/streams/{id}/tr101290", get(routes::tr101290::get))
                 .route("/streams/{id}/pids/select", get(routes::pid_select::get))
                 .route("/streams/{id}/media", get(stream_media))
                 .route("/streams/{id}/preview.jpg", get(routes::preview::get))
@@ -299,6 +300,10 @@ pub fn router_with_api(
                 .route("/servers", get(routes::servers::list))
                 .route("/servers/overview", get(routes::servers::overview))
                 .route("/streams/{id}/restart", post(restart_stream))
+                .route(
+                    "/streams/{id}/tr101290/reset",
+                    post(routes::tr101290::reset),
+                )
                 .route("/streams/{id}/input", post(select_input))
                 .route(
                     "/streams/{id}/scte35",

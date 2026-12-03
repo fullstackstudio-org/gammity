@@ -77,6 +77,8 @@ const MATRIX: &[(On, &str, Level)] = &[
     // Stream actions. Enable/disable write `enabled` back to the file but count as stream
     // actions, like restart.
     (On::Post, "/streams/*/restart", Level::Operate),
+    // Clearing the TR 101 290 counters of a stream changes no config, like a restart.
+    (On::Post, "/streams/*/tr101290/reset", Level::Operate),
     (On::Post, "/streams/*/input", Level::Operate),
     // Inserting an SCTE-35 cue (an ad break now) is a stream action; reading the cues is for
     // every dashboard role through the default.
@@ -272,6 +274,11 @@ mod tests {
             required(&Method::POST, "/streams/a/restart"),
             Level::Operate
         );
+        assert_eq!(
+            required(&Method::POST, "/streams/a/tr101290/reset"),
+            Level::Operate
+        );
+        assert_eq!(required(&Method::GET, "/streams/a/tr101290"), Level::Read);
         assert_eq!(required(&Method::DELETE, "/sessions/7"), Level::Operate);
         assert_eq!(
             required(&Method::DELETE, "/rtmp/publishers/7"),

@@ -144,11 +144,11 @@ impl Feed {
     ) {
         for ms in (from..to).step_by(10) {
             let mut d = Vec::new();
-            if psi && ms % 100 == 0 {
+            if psi && ms.is_multiple_of(100) {
                 d.extend(self.pat());
                 d.extend(self.pmt());
             }
-            if ms % 40 == 0 {
+            if ms.is_multiple_of(40) {
                 d.extend(self.pes(VIDEO));
             } else {
                 d.extend(self.es(VIDEO));
@@ -249,7 +249,11 @@ fn pat_error_2_on_a_late_pat_a_wrong_table_and_scrambling() {
     f.run(0, 1000, true, none);
     // PAT stops for a second while the PMT goes on.
     f.run(1000, 2000, false, |f, ms| {
-        if ms % 100 == 0 { f.pmt() } else { Vec::new() }
+        if ms.is_multiple_of(100) {
+            f.pmt()
+        } else {
+            Vec::new()
+        }
     });
     f.run(2000, 2500, true, none);
     f.tick(2500);
@@ -283,7 +287,11 @@ fn pmt_error_2_when_the_pmt_stays_away() {
     let mut f = Feed::new();
     f.run(0, 500, true, none);
     f.run(500, 1500, false, |f, ms| {
-        if ms % 100 == 0 { f.pat() } else { Vec::new() }
+        if ms.is_multiple_of(100) {
+            f.pat()
+        } else {
+            Vec::new()
+        }
     });
     f.tick(1500);
     assert_eq!(f.count(Indicator::PmtError2), 1);
@@ -427,9 +435,9 @@ fn pts_error_on_a_long_pts_gap() {
     let mut f = Feed::new();
     f.run(0, 500, true, none);
     // 800 ms of video payload without a unit start.
-    for ms in (500..1300).step_by(10) {
+    for ms in (500u64..1300).step_by(10) {
         let mut d = Vec::new();
-        if ms % 100 == 0 {
+        if ms.is_multiple_of(100) {
             d.extend(f.pat());
             d.extend(f.pmt());
         }
@@ -535,7 +543,7 @@ fn eit_actual_other_and_pf_errors() {
     // EIT p/f actual: only section 0 for 3 s, then nothing; EIT other once.
     f.run(0, 12_000, true, |f, ms| {
         let mut d = Vec::new();
-        if ms < 3000 && ms % 500 == 0 {
+        if ms < 3000 && ms.is_multiple_of(500) {
             d.extend(f.section(0x12, &eit(0x4E, 0)));
         }
         if ms == 0 {

@@ -408,6 +408,21 @@ pub fn render(api: &ApiState) -> String {
         }
     }
     render_link(api, &mut out);
+    let sides: Vec<Tr101290Sides> = api
+        .hub()
+        .rows()
+        .into_iter()
+        .map(|row| {
+            let sides = api
+                .hub()
+                .analyzer_sides(&row.id)
+                .into_iter()
+                .filter_map(|(input, h)| Some((input, h.tr101290()?)))
+                .collect();
+            (row.id, sides)
+        })
+        .collect();
+    render_tr101290(&sides, &mut out);
     if let Some(transcoders) = api.hub().transcoders() {
         render_transcoders(
             &transcoders.list(),
@@ -950,6 +965,87 @@ fn render_rtmp(snapshot: &gammity_input::rtmp::RtmpSnapshot, out: &mut String) {
         dropped.add(&labels, p.stats.dropped_frames.get());
     }
     for family in [&publishers, &bytes, &dropped] {
+        family.render(out);
+    }
+}
+
+/// The TR 101 290 reports of one stream: per side (`None` = outgoing stream) the report.
+type Tr101290Sides = (
+    String,
+    Vec<(
+        Option<String>,
+        Arc<gammity_core::analyzer::tr101290::Tr101290Snapshot>,
+    )>,
+);
+
+/// ETSI TR 101 290 families. To keep the number of series bounded, the per-indicator counters
+/// only appear for indicators that counted an error (most streams have none), next to one
+/// state gauge per priority. Labels: `stream`, `input` (input families), `priority` (1-3) and
+/// `indicator` (the official name, a fixed set). The counters restart from zero when the
+/// counters are reset in the dashboard, like an input's counters after a restart.
+fn render_tr101290(streams: &[Tr101290Sides], out: &mut String) {
+    let mut stream_errors = counter(
+        "gammity_stream_tr101290_errors_total",
+        "ETSI TR 101 290 errors of the outgoing stream, per indicator that counted any.",
+    );
+    let mut stream_state = gauge(
+        "gammity_stream_tr101290_error",
+        "1 when a TR 101 290 indicator of this priority is in error on the outgoing stream.",
+    );
+    let mut input_errors = counter(
+        "gammity_input_tr101290_errors_total",
+        "ETSI TR 101 290 errors of the input, per indicator that counted any.",
+    );
+    let mut input_state = gauge(
+        "gammity_input_tr101290_error",
+        "1 when a TR 101 290 indicator of this priority is in error on the input.",
+    );
+    const PRIORITIES: [&str; 3] = ["1", "2", "3"];
+    for (stream, sides) in streams {
+        for (input, report) in sides {
+            let (errors, state) = match input {
+                None => (&mut stream_errors, &mut stream_state),
+                Some(_) => (&mut input_errors, &mut input_state),
+            };
+            for (p, name) in (1u8..=3).zip(PRIORITIES) {
+                let error = flag(report.priority_in_error(p));
+                match input {
+                    None => state.add(&[("stream", stream), ("priority", name)], error),
+                    Some(i) => state.add(
+                        &[("stream", stream), ("input", i), ("priority", name)],
+                        error,
+                    ),
+                }
+            }
+            for i in report.indicators.iter().filter(|i| i.count > 0) {
+                let priority = PRIORITIES
+                    .get(usize::from(i.indicator.priority().saturating_sub(1)))
+                    .copied()
+                    .unwrap_or("3");
+                let name = i.indicator.name();
+                match input {
+                    None => errors.add(
+                        &[
+                            ("stream", stream),
+                            ("priority", priority),
+                            ("indicator", name),
+                        ],
+                        i.count,
+                    ),
+                    Some(input) => errors.add(
+                        &[
+                            ("stream", stream),
+                            ("input", input),
+                            ("priority", priority),
+                            ("indicator", name),
+                        ],
+                        i.count,
+                    ),
+                }
+            }
+        }
+    }
+    for family in [&stream_errors, &stream_state, &input_errors, &input_state] {
         family.render(out);
     }
 }
@@ -1736,6 +1832,56 @@ impl MuxFamilies {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tr101290_series_are_bounded() {
+        use gammity_core::analyzer::tr101290::{
+            Indicator, IndicatorSnapshot, IndicatorStatus, Tr101290Snapshot,
+        };
+        let report = |cc: u64| {
+            Arc::new(Tr101290Snapshot {
+                indicators: Indicator::ALL
+                    .iter()
+                    .map(|&indicator| IndicatorSnapshot {
+                        indicator,
+                        status: if indicator == Indicator::ContinuityCountError && cc > 0 {
+                            IndicatorStatus::Error
+                        } else {
+                            IndicatorStatus::Ok
+                        },
+                        count: if indicator == Indicator::ContinuityCountError {
+                            cc
+                        } else {
+                            0
+                        },
+                        first_unix_ms: None,
+                        last_unix_ms: None,
+                        last_1m: 0,
+                        last_15m: 0,
+                        last_1h: 0,
+                    })
+                    .collect(),
+                ..Tr101290Snapshot::default()
+            })
+        };
+        let streams = vec![(
+            "news".to_owned(),
+            vec![(None, report(4)), (Some("main".to_owned()), report(0))],
+        )];
+        let mut out = String::new();
+        render_tr101290(&streams, &mut out);
+        assert!(out.contains(
+            "gammity_stream_tr101290_errors_total{stream=\"news\",priority=\"1\",indicator=\"Continuity_count_error\"} 4"
+        ));
+        assert!(out.contains("gammity_stream_tr101290_error{stream=\"news\",priority=\"1\"} 1"));
+        assert!(out.contains(
+            "gammity_input_tr101290_error{stream=\"news\",input=\"main\",priority=\"2\"} 0"
+        ));
+        // Indicators without errors add no series: 1 counter + 3 + 3 state gauges.
+        let samples = out.lines().filter(|l| !l.starts_with('#')).count();
+        assert_eq!(samples, 7);
+        assert!(!out.contains("gammity_input_tr101290_errors_total"));
+    }
 
     #[test]
     fn label_values_are_escaped() {

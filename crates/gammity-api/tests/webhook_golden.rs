@@ -33,6 +33,12 @@ fn sample(kind: WebhookEvent) -> Event {
             e.value = Some(42);
             e.reason = Some("42 continuity errors in the last minute (threshold 10)".into());
         }
+        K::Tr101290P1 | K::Tr101290P2 | K::Tr101290P3 => {
+            e.input = Some("main".into());
+            e.value = Some(3);
+            e.reason =
+                Some("3 TR 101 290 priority 1 errors in the last minute (threshold 1)".into());
+        }
         K::SessionStart => {
             e.session = Some(json!({
                 "id": "1-2", "output": "play", "protocol": "http-ts",
@@ -183,6 +189,9 @@ fn the_golden_table_covers_every_original_event() {
                 | WebhookEvent::DvrSyncLag
                 | WebhookEvent::TlsCertExpiring
                 | WebhookEvent::ListenerFailed
+                | WebhookEvent::Tr101290P1
+                | WebhookEvent::Tr101290P2
+                | WebhookEvent::Tr101290P3
         ) {
             continue;
         }

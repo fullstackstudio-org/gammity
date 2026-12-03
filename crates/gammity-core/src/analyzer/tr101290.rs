@@ -299,6 +299,62 @@ impl Indicator {
         )
     }
 
+    /// What the indicator means, in one line.
+    #[must_use]
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::TsSyncLoss => "Two or more consecutive packets without sync byte",
+            Self::SyncByteError => "A packet whose sync byte is not 0x47",
+            Self::PatError2 => {
+                "No PAT on PID 0 within 0.5 s, another table on PID 0, or PID 0 scrambled"
+            }
+            Self::ContinuityCountError => {
+                "Continuity counter out of order: a packet lost, repeated twice or reordered"
+            }
+            Self::PmtError2 => {
+                "No PMT within 0.5 s on a PMT PID of the PAT, or a scrambled PMT PID"
+            }
+            Self::PidError => "A PID the PMT refers to did not occur for 5 s",
+            Self::TransportError => {
+                "transport_error_indicator set (the source could not correct the packet)"
+            }
+            Self::CrcError => "CRC error in a PAT, CAT, PMT, NIT, SDT, BAT, EIT or TOT section",
+            Self::PcrRepetitionError => "More than 40 ms between two PCRs",
+            Self::PcrDiscontinuityIndicatorError => {
+                "PCR step outside 0 to 100 ms without discontinuity_indicator"
+            }
+            Self::PcrAccuracyError => {
+                "PCR inaccurate by more than 500 ns (constant bit rate TS only)"
+            }
+            Self::PtsError => "More than 700 ms between two PTS of a video or audio PID",
+            Self::CatError => "Scrambled packets without a CAT, or another table on PID 1",
+            Self::NitActualError => {
+                "NIT actual missing for 10 s, repeated within 25 ms, or another table on PID 0x10"
+            }
+            Self::NitOtherError => "A NIT other missing for 10 s",
+            Self::SiRepetitionError => {
+                "An SI section repeated within 25 ms, or a BAT or TOT missing"
+            }
+            Self::BufferError => "Buffer overflow in the T-STD model (not measured)",
+            Self::UnreferencedPid => "A PID that no PMT, the CAT or the PAT refers to",
+            Self::SdtActualError => {
+                "SDT actual missing for 2 s, repeated within 25 ms, or another table on PID 0x11"
+            }
+            Self::SdtOtherError => "An SDT other missing for 10 s",
+            Self::EitActualError => {
+                "EIT p/f actual missing for 2 s, repeated within 25 ms, or another table on PID 0x12"
+            }
+            Self::EitOtherError => "EIT p/f other missing for 10 s",
+            Self::EitPfError => "Section 0 or 1 of an EIT p/f actual sub-table missing",
+            Self::RstError => "RST repeated within 25 ms, or another table on PID 0x13",
+            Self::TdtError => {
+                "TDT missing for 30 s, repeated within 25 ms, or another table on PID 0x14"
+            }
+            Self::EmptyBufferError => "Transport buffer empty in the T-STD model (not measured)",
+            Self::DataDelayError => "Data delayed in the T-STD model (not measured)",
+        }
+    }
+
     /// The indicator with this official name.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
