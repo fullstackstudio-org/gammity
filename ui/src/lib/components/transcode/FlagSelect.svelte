@@ -49,16 +49,16 @@
     min-width: 0;
   }
   label {
-    font-size: 13px;
+    font-size: var(--t-body);
     font-weight: 500;
-    color: var(--muted);
+    color: var(--ink);
   }
   .m {
     margin: 0;
     min-height: 0;
-    font-size: 12px;
-    line-height: 1.35;
-    color: var(--muted);
+    font-size: var(--t-meta);
+    line-height: 18px;
+    color: var(--ink-3);
   }
   .m:empty {
     display: none;

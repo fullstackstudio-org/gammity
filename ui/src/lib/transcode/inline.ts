@@ -28,12 +28,12 @@ export interface InlinePreset {
 export const INLINE_PRESETS: InlinePreset[] = [
   {
     key: 'single',
-    label: 'Start from the source tracks',
-    text: 'Video and audio start as copies of the source. Then change a track or add video and audio tracks in the table.',
+    label: 'Copy the source tracks and change what you need',
+    text: 'Video and audio start as copies of the source. Then encode a track or add video and audio tracks in the table.',
   },
   {
     key: 'ladder',
-    label: 'Adaptive ladder',
+    label: 'Adaptive ladder (several qualities for HLS/DASH)',
     text: 'Several sizes of the same picture. HLS and DASH outputs offer all of them to players; other outputs carry the first one.',
   },
 ];
@@ -50,6 +50,19 @@ export function singleRendition(): Obj {
     id: SINGLE_RENDITION,
     video: { codec: 'h264', rc: 'vbr', bitrate_kbps: 5000, max_bitrate_kbps: 7500, profile: 'high' },
     audio: { codec: 'aac', bitrate_kbps: 128 },
+  };
+}
+
+/**
+ * What a plain switch-on starts with: the video encoded as H.264 at the source size (so something
+ * is transcoded and Save works at once) and the audio copied. `kbps` is the video bit rate, from
+ * the measured source when there is one.
+ */
+export function defaultSection(kbps?: number | null): Obj {
+  const rate = typeof kbps === 'number' && Number.isFinite(kbps) && kbps > 0 ? Math.min(20000, Math.max(1000, Math.round(kbps))) : 4000;
+  return {
+    renditions: [{ id: 'h264', video: { codec: 'h264', rc: 'vbr', bitrate_kbps: rate, max_bitrate_kbps: Math.round(rate * 1.5), profile: 'high' } }],
+    audio: { codec: 'copy' },
   };
 }
 

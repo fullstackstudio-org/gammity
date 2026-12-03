@@ -2,9 +2,13 @@
 // has no ffmpeg result worth relying on and no stream that is transcoded, so the stored stream, the
 // worker and its renditions come from routes of this file (and the WebSocket is filtered where it
 // would overwrite them). Nothing is saved: the review dialog shows what saving would write.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const PASSWORD = 'e2e-password-1';
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
 
 const CAPS = {
   probed_at_ms: Date.now(),
@@ -255,6 +259,68 @@ test('a queued worker says why it waits', async ({ page }) => {
   await expect(page.getByText('Queued', { exact: true })).toBeVisible();
 });
 
+test('a track opens in a drawer: copy or encode, a size preset, the bit rate in Mbit/s', async ({ page }) => {
+  await mockProbe(page);
+  await mockStoredTranscode(page);
+  await page.route('**/api/v1/streams/demo/transcode', (r) => r.fulfill(notTranscoded));
+  await login(page);
+  await page.goto('/#/streams/demo/transcoding');
+
+  // The tracks are one table: the kind word, where it comes from and what it becomes.
+  const tracks = page.getByRole('table', { name: 'Tracks' });
+  await expect(tracks.locator('tr[data-track="video"]')).toHaveCount(3);
+  await expect(tracks.locator('tr[data-track="video"]').first()).toContainText('H.264 · 1080p · 5 Mbit/s');
+  await expect(tracks.locator('tr[data-track="audio"]')).toContainText('AAC · 128 kbit/s');
+  await expect(page.getByRole('button', { name: 'Add video track' })).toBeVisible();
+
+  await tracks.getByRole('button', { name: 'Edit sd' }).click();
+  const drawer = page.getByRole('dialog').filter({ has: page.getByRole('button', { name: 'Done' }) });
+  await expect(drawer.getByRole('heading', { name: 'Video track' })).toBeVisible();
+  await expect(drawer.getByText('H.264 · 576p · 1.5 Mbit/s').first()).toBeVisible();
+
+  // Copy hides the encoder fields; Encode brings them back.
+  const video = drawer.getByRole('radiogroup', { name: 'What happens to the video' });
+  await video.getByRole('radio', { name: /^Copy from source/ }).check();
+  await expect(drawer.getByLabel('Picture size', { exact: true })).toHaveCount(0);
+  await video.getByRole('radio', { name: /^Encode/ }).check();
+  await expect(drawer.getByLabel('Picture size', { exact: true })).toBeVisible();
+
+  // A preset sets width and height; the bit rate is typed in Mbit/s and stored in kbit/s.
+  await drawer.getByLabel('Picture size', { exact: true }).selectOption('480p');
+  await drawer.getByLabel('Bit rate', { exact: true }).fill('1.2');
+  await drawer.getByRole('button', { name: 'Done' }).click();
+  await expect(tracks).toContainText('H.264 · 854×480 · 1.2 Mbit/s');
+
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  const diff = page.getByRole('dialog').getByRole('group', { name: 'Changes' });
+  await expect(diff).toContainText('"bitrate_kbps": 1200');
+  await expect(diff).toContainText('"width": 854');
+  await page.getByRole('dialog').getByRole('button', { name: 'Back to editing' }).click();
+});
+
+test('where it runs lists the GPUs of this node and software', async ({ page }) => {
+  await page.route('**/api/v1/transcoders', (r) => r.fulfill(json([])));
+  await page.route('**/api/v1/transcoding/capabilities', (r) =>
+    r.fulfill(
+      json({
+        ...CAPS,
+        devices: [{ id: 'nvidia:0', index: 0, name: 'NVIDIA GeForce GTX 1080 Ti', vendor: 'nvidia', source: 'nvidia-smi' }],
+        tests: [...CAPS.tests, { device: 'nvidia:0', family: 'nvenc', codec: 'h264', encoder: 'h264_nvenc', ok: true, took_ms: 5 }],
+      }),
+    ),
+  );
+  await mockStoredTranscode(page);
+  await page.route('**/api/v1/streams/demo/transcode', (r) => r.fulfill(notTranscoded));
+  await login(page);
+  await page.goto('/#/streams/demo/transcoding');
+  const where = page.getByLabel('Runs on');
+  await expect(where).toBeVisible();
+  await where.selectOption('nvenc');
+  await expect(page.getByLabel('GPU', { exact: true })).toContainText('GPU 0 · NVIDIA GeForce GTX 1080 Ti');
+  await where.selectOption('none');
+  await expect(page.getByLabel('GPU', { exact: true })).toHaveCount(0);
+});
+
 test('the analysis selector switches the part that is asked for', async ({ page }) => {
   await mockProbe(page);
   await mockStoredTranscode(page);
@@ -311,4 +377,78 @@ test('the stream list shows one row with a badge and the state of the transcoder
   await expect(tag).toBeVisible();
   await expect(tag).toHaveAttribute('href', '#/streams/demo/transcoding');
   await expect(page.getByRole('row').filter({ has: tag })).toHaveCount(1);
+});
+
+// What a plain switch-on writes must pass the server's own validation: the id is not a reserved one
+// and something is transcoded. Real streams, saved with the review dialog on and off.
+async function admin(playwright: { request: { newContext: (o: { baseURL: string }) => Promise<APIRequestContext> } }) {
+  const api = await playwright.request.newContext({ baseURL: `http://127.0.0.1:${port}` });
+  const reply = await api.post('/api/v1/auth/login', { data: { user: 'admin', password: PASSWORD } });
+  const csrf = ((await reply.json()) as { data: { csrf_token: string } }).data.csrf_token;
+  const rev = async () => ((await (await api.get('/api/v1/config')).json()) as { revision: string }).revision;
+  return { api, csrf, rev };
+}
+
+const ON_IDS = ['tc-on-a', 'tc-on-b'];
+
+async function setReview(api: APIRequestContext, csrf: string, review: boolean) {
+  const got = (await (await api.get('/api/v1/config')).json()) as { data: { config: { ui?: Record<string, unknown> } }; revision: string };
+  got.data.config.ui = { ...(got.data.config.ui ?? {}), review_changes: review };
+  const put = await api.put('/api/v1/config', { data: got.data.config, headers: { 'X-CSRF-Token': csrf, 'If-Match': got.revision } });
+  expect(put.ok(), await put.text()).toBe(true);
+}
+
+test.describe('the plain switch-on saves', () => {
+  test.beforeAll(async ({ playwright }) => {
+    const { api, csrf, rev } = await admin(playwright);
+    for (const id of ON_IDS) {
+      const data = {
+        id,
+        name: `Transcode ${id}`,
+        inputs: [{ type: 'file', id: 'main', path: join(root, 'tests', 'fixtures', 'h264_aac_spts.ts'), loop: true }],
+        outputs: [{ type: 'http_ts', id: 'ts' }],
+      };
+      const reply = await api.post('/api/v1/streams', { data, headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
+      expect(reply.ok(), await reply.text()).toBe(true);
+    }
+    await api.dispose();
+  });
+  test.afterAll(async ({ playwright }) => {
+    const { api, csrf, rev } = await admin(playwright);
+    await api.post('/api/v1/bulk/streams', { data: { action: 'delete', ids: ON_IDS }, headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
+    await setReview(api, csrf, true);
+    await api.dispose();
+  });
+
+  for (const review of [true, false]) {
+    test(`with the review dialog ${review ? 'on' : 'off'}`, async ({ page, playwright }) => {
+      const id = review ? 'tc-on-a' : 'tc-on-b';
+      const { api, csrf } = await admin(playwright);
+      await setReview(api, csrf, review);
+      await api.dispose();
+
+      await login(page);
+      await page.goto(`/#/streams/${id}/transcoding`);
+      await page.getByRole('switch', { name: 'Transcode this stream' }).click();
+      // The start is an encode, not a copy: nothing says "nothing is transcoded".
+      const tracks = page.getByRole('table', { name: 'Tracks' });
+      await expect(tracks.locator('tr[data-track="video"]')).toContainText('H.264');
+      await expect(page.getByText('nothing is transcoded')).toHaveCount(0);
+
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      if (review) {
+        const dialog = page.getByRole('dialog');
+        await expect(dialog.getByRole('group', { name: 'Changes' })).toContainText('"h264"');
+        await expect(dialog.getByRole('group', { name: 'Changes' })).not.toContainText('"source"');
+        await dialog.getByRole('button', { name: /^Save/ }).last().click();
+        await expect(dialog).toBeHidden({ timeout: 10_000 });
+      }
+      // Saved: no problem is shown and the change is no longer pending.
+      await expect(page.getByText(/unsaved change/)).toHaveCount(0, { timeout: 10_000 });
+      await expect(page.getByRole('switch', { name: 'Transcode this stream' })).toHaveAttribute('aria-checked', 'true');
+      const stored = () => page.request.get(`/api/v1/streams/${id}`).then((r) => r.json() as Promise<{ data: { transcode?: { renditions: { id: string }[]; audio: { codec: string } } } }>);
+      await expect.poll(async () => (await stored()).data.transcode?.renditions[0]?.id, { timeout: 10_000 }).toBe('h264');
+      expect((await stored()).data.transcode?.audio.codec).toBe('copy');
+    });
+  }
 });

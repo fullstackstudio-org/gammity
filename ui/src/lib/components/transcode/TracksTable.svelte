@@ -1,15 +1,19 @@
 <script lang="ts">
-  // The tracks of an inline transcode as one table: video tracks (renditions), audio tracks,
-  // and how subtitles and data tracks are handled. Each row opens an editor in a dialog.
+  // The tracks of an inline transcode as one table: video tracks (renditions) and audio tracks,
+  // each with where it comes from and what it becomes ("Copy", or the encode in one line). A row
+  // opens its editor in a drawer; new tracks are added with the quiet buttons under the table.
   import type { FormContext } from '../../form/context.svelte';
   import type { SchemaModel } from '../../schema';
   import type { Caps } from '../../transcode/caps';
+  import { copiesEverything } from '../../transcode/copy';
+  import { audioOutput, audioSource, videoOutput } from '../../transcode/track';
   import { uniqueId } from '../../ids';
+  import ConfirmButton from '../ConfirmButton.svelte';
+  import Drawer from '../Drawer.svelte';
   import Icon from '../Icon.svelte';
   import Modal from '../Modal.svelte';
-  import AudioEditor from './AudioEditor.svelte';
-  import RenditionEditor from './RenditionEditor.svelte';
-  import Segmented from './Segmented.svelte';
+  import AudioTrackForm from './AudioTrackForm.svelte';
+  import VideoTrackForm from './VideoTrackForm.svelte';
 
   type Obj = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -20,6 +24,7 @@
     ctx,
     caps,
     hw,
+    languages = [],
     disabled = false,
   }: {
     entry: Obj;
@@ -28,11 +33,14 @@
     ctx: FormContext;
     caps: Caps;
     hw: string | undefined;
+    /** Languages of the audio the input delivers now. */
+    languages?: { value: string; detail?: string }[];
     disabled?: boolean;
   } = $props();
 
   const renditions = $derived<Obj[]>((entry.renditions as Obj[] | undefined) ?? []);
   const audioTracks = $derived<Obj[]>((entry.audio_tracks as Obj[] | undefined) ?? []);
+  const allCopies = $derived(copiesEverything(entry));
 
   /** Which row's editor is open: `v3` is the fourth video track, `a0` the first audio track, `ad` the default audio. */
   let editing = $state<string | null>(null);
@@ -44,32 +52,7 @@
     editing = key;
     dialogOpen = true;
   }
-
-  function videoSummary(r: Obj): string {
-    const v = r.video;
-    if (v === 'copy' || v == null) return 'Copy';
-    const size = v.width && v.height ? `${v.width}×${v.height}` : v.height ? `${v.height}p` : 'source size';
-    const rate = v.bitrate_kbps ? ` · ${v.bitrate_kbps} kbit/s` : '';
-    return `${String(v.codec ?? 'h264').toUpperCase()} · ${size}${rate}`;
-  }
-  function audioSummary(a: Obj | undefined, fallback: Obj | undefined): string {
-    const p = a ?? fallback ?? {};
-    if (p.codec === 'copy') return 'Copy';
-    const ch = p.channels ? ` · ${p.channels} ch` : p.layout ? ` · ${p.layout}` : '';
-    return `${String(p.codec ?? 'aac').toUpperCase()} · ${p.bitrate_kbps ?? 128} kbit/s${ch}`;
-  }
-  function audioSource(t: Obj): string {
-    if (t.pid != null) return `PID ${t.pid}`;
-    const parts: string[] = [];
-    if (t.index != null) parts.push(`${ordinal(Number(t.index) + 1)} audio track`);
-    if (t.language) parts.push(String(t.language));
-    return parts.length > 0 ? parts.join(' · ') : 'Any audio track';
-  }
-  function ordinal(n: number): string {
-    const s = ['th', 'st', 'nd', 'rd'];
-    const v = n % 100;
-    return `${n}${s[(v - 20) % 10] ?? s[v] ?? s[0]}`;
-  }
+  const editIndex = $derived(editing ? Number(editing.slice(1)) : -1);
 
   function addVideo() {
     const list = [...renditions];
@@ -99,27 +82,31 @@
     entry.renditions = list;
   }
 
-  // Source selection of an audio track: by position, by language, or by PID.
-  type SourceMode = 'index' | 'language' | 'pid';
-  function sourceMode(t: Obj): SourceMode {
-    return t.pid != null ? 'pid' : t.language && t.index == null ? 'language' : 'index';
+  // A row asks before it is removed.
+  let removing = $state<{ kind: 'v' | 'a'; i: number; name: string } | null>(null);
+  let removeOpen = $state(false);
+  function ask(kind: 'v' | 'a', i: number, name: string) {
+    removing = { kind, i, name };
+    removeOpen = true;
   }
-  function setSourceMode(t: Obj, m: SourceMode) {
-    if (m === 'pid') {
-      t.pid = t.pid ?? 256;
-      delete t.index;
-      delete t.language;
-    } else if (m === 'language') {
-      t.language = t.language ?? 'nld';
-      delete t.index;
-      delete t.pid;
-    } else {
-      t.index = t.index ?? 0;
-      delete t.language;
-      delete t.pid;
-    }
+  function confirmRemove() {
+    if (removing) (removing.kind === 'v' ? removeVideo : removeAudio)(removing.i);
+    removeOpen = false;
   }
-  const editIndex = $derived(editing ? Number(editing.slice(1)) : -1);
+
+  /** A click on the row opens the editor; the buttons inside keep their own action. */
+  function rowClick(e: MouseEvent, key: string) {
+    if (disabled || (e.target as HTMLElement).closest('button, a, input, select')) return;
+    edit(key);
+  }
+
+  const title = $derived(editing?.startsWith('v') ? 'Video track' : editing === 'ad' ? 'Audio of every track' : 'Audio track');
+  const subtitle = $derived.by(() => {
+    if (editing?.startsWith('v') && renditions[editIndex]) return videoOutput(renditions[editIndex]) ?? 'Copied from the source';
+    if (editing === 'ad') return audioOutput(entry.audio) ?? 'Copied from the source';
+    if (editing?.startsWith('a') && audioTracks[editIndex]) return audioOutput(audioTracks[editIndex].audio, entry.audio) ?? 'Copied from the source';
+    return undefined;
+  });
 </script>
 
 <div class="tracks">
@@ -134,134 +121,132 @@
     </thead>
     <tbody>
       {#each renditions as r, i (i)}
-        <tr data-track="video">
-          <td class="kind"><span class="kchip video">Video</span> <span class="mono id">{r.id}</span>{#if i === 0 && renditions.length > 1}<span class="t-meta"> carried by the stream</span>{/if}</td>
+        {@const out = videoOutput(r)}
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+        <tr data-track="video" class:row={!disabled} onclick={(e) => rowClick(e, `v${i}`)}>
+          <td class="kind"><span class="kw video">Video</span>{#if renditions.length > 1}<span class="t-meta"> {r.id}{i === 0 ? ', carried by the stream' : ''}</span>{/if}</td>
           <td class="t-meta">Source video</td>
-          <td>{videoSummary(r)}</td>
+          <td>{#if out}{out}{:else}<span class="copy">Copy</span>{/if}</td>
           <td class="acts">
             {#if !disabled}
               {#if renditions.length > 1}
                 <button type="button" class="icon" aria-label="Move {r.id} up" disabled={i === 0} onclick={() => moveVideo(i, -1)}><Icon name="chevron-up" size={14} /></button>
+                <button type="button" class="icon" aria-label="Move {r.id} down" disabled={i === renditions.length - 1} onclick={() => moveVideo(i, 1)}><Icon name="chevron-down" size={14} /></button>
               {/if}
-              <button type="button" class="btn small" onclick={() => edit(`v${i}`)}>Edit</button>
-              <button type="button" class="icon danger" aria-label="Remove {r.id}" onclick={() => removeVideo(i)}><Icon name="trash" size={14} /></button>
+              <button type="button" class="quiet" aria-label="Edit {r.id}" onclick={() => edit(`v${i}`)}>Edit</button>
+              {#if renditions.length > 1}
+                <button type="button" class="icon danger" aria-label="Remove {r.id}" onclick={() => ask('v', i, String(r.id))}><Icon name="trash" size={14} /></button>
+              {/if}
             {/if}
           </td>
         </tr>
       {:else}
         <tr data-track="video">
-          <td class="kind"><span class="kchip video">Video</span></td>
+          <td class="kind"><span class="kw video">Video</span></td>
           <td class="t-meta">Source video</td>
-          <td>Copy</td>
+          <td><span class="copy">Copy</span></td>
           <td class="acts"></td>
         </tr>
       {/each}
 
       {#if audioTracks.length === 0}
-        <tr data-track="audio">
-          <td class="kind"><span class="kchip audio">Audio</span></td>
+        {@const out = audioOutput(entry.audio)}
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+        <tr data-track="audio" class:row={!disabled} onclick={(e) => rowClick(e, 'ad')}>
+          <td class="kind"><span class="kw audio">Audio</span></td>
           <td class="t-meta">Every source audio track</td>
-          <td>{audioSummary(entry.audio, undefined)}</td>
-          <td class="acts">{#if !disabled}<button type="button" class="btn small" onclick={() => edit('ad')}>Edit</button>{/if}</td>
+          <td>{#if out}{out}{:else}<span class="copy">Copy</span>{/if}</td>
+          <td class="acts">{#if !disabled}<button type="button" class="quiet" aria-label="Edit the audio" onclick={() => edit('ad')}>Edit</button>{/if}</td>
         </tr>
       {:else}
         {#each audioTracks as t, i (i)}
-          <tr data-track="audio">
-            <td class="kind"><span class="kchip audio">Audio</span>{#if t.out_language}<span class="t-meta"> {t.out_language}</span>{/if}</td>
+          {@const out = audioOutput(t.audio, entry.audio)}
+          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+          <tr data-track="audio" class:row={!disabled} onclick={(e) => rowClick(e, `a${i}`)}>
+            <td class="kind"><span class="kw audio">Audio</span>{#if t.out_language}<span class="t-meta"> {t.out_language}</span>{/if}</td>
             <td>{audioSource(t)}</td>
-            <td>{audioSummary(t.audio, entry.audio)}</td>
+            <td>{#if out}{out}{:else}<span class="copy">Copy</span>{/if}</td>
             <td class="acts">
               {#if !disabled}
-                <button type="button" class="btn small" onclick={() => edit(`a${i}`)}>Edit</button>
-                <button type="button" class="icon danger" aria-label="Remove audio track {i + 1}" onclick={() => removeAudio(i)}><Icon name="trash" size={14} /></button>
+                <button type="button" class="quiet" aria-label="Edit audio track {i + 1}" onclick={() => edit(`a${i}`)}>Edit</button>
+                <button type="button" class="icon danger" aria-label="Remove audio track {i + 1}" onclick={() => ask('a', i, `audio track ${i + 1}`)}><Icon name="trash" size={14} /></button>
               {/if}
             </td>
           </tr>
         {/each}
       {/if}
-
     </tbody>
   </table>
 
+  {#if allCopies}
+    <p class="t-small note">All tracks are copies: nothing is transcoded yet. Change a track to encode it.</p>
+  {/if}
+
   {#if !disabled}
     <div class="add">
-      <button type="button" class="btn primary" onclick={addVideo}><Icon name="plus" size={14} /> Add video track</button>
-      <button type="button" class="btn primary" onclick={addAudio}><Icon name="plus" size={14} /> Add audio track</button>
+      <button type="button" class="btn" onclick={addVideo}><Icon name="plus" size={14} /> Add video track</button>
+      <button type="button" class="btn" onclick={addAudio}><Icon name="plus" size={14} /> Add audio track</button>
     </div>
   {/if}
-  <p class="t-meta note">
+  <p class="t-meta">
     Audio tracks all go into the stream. With more than one video track, the first is what the stream carries and its HLS and DASH outputs offer all of them as an
     adaptive ladder.
   </p>
 </div>
 
-<Modal
-  title={editing?.startsWith('v') ? 'Video track' : editing === 'ad' ? 'Audio of every track' : 'Audio track'}
-  bind:open={dialogOpen}
-  wide
->
+<Drawer {title} {subtitle} bind:open={dialogOpen} wide>
   {#if editing?.startsWith('v') && renditions[editIndex]}
-    <RenditionEditor
+    <VideoTrackForm
       bind:value={entry.renditions[editIndex]}
       path="{base}.renditions[{editIndex}]"
       {model}
       {ctx}
       {caps}
       {hw}
-      index={editIndex}
-      count={renditions.length}
-      onmove={(by) => moveVideo(editIndex, by)}
-      onremove={() => {
-        removeVideo(editIndex);
-        dialogOpen = false;
-      }}
-      open
+      siblings={renditions.filter((_, n) => n !== editIndex).map((r) => String(r.id))}
       {disabled}
     />
   {:else if editing === 'ad'}
-    <AudioEditor bind:value={entry.audio} path="{base}.audio" label="How the audio is made" {caps} {disabled} />
+    <AudioTrackForm bind:audio={entry.audio} path="{base}.audio" {model} {ctx} {caps} {languages} {disabled} />
   {:else if editing?.startsWith('a') && audioTracks[editIndex]}
-    {@const t = entry.audio_tracks[editIndex]}
-    <div class="stack">
-      <Segmented
-        label="Source track"
-        value={sourceMode(t)}
-        options={[
-          { value: 'index', label: 'By position' },
-          { value: 'language', label: 'By language' },
-          { value: 'pid', label: 'By PID' },
-        ]}
-        {disabled}
-        onchange={(v) => setSourceMode(t, v as SourceMode)}
-      />
-      {#if sourceMode(t) === 'index'}
-        <label class="fld">
-          <span class="t-label">Position among the audio tracks</span>
-          <select class="field" bind:value={t.index} {disabled}>
-            {#each [0, 1, 2, 3, 4, 5, 6, 7] as n (n)}<option value={n}>{ordinal(n + 1)} audio track</option>{/each}
-          </select>
-        </label>
-      {:else if sourceMode(t) === 'language'}
-        <label class="fld">
-          <span class="t-label">Language of the source track</span>
-          <input class="field" bind:value={t.language} placeholder="nld" maxlength="3" {disabled} />
-          <span class="t-meta">Three letters (ISO 639-2), for example nld, eng, deu.</span>
-        </label>
-      {:else}
-        <label class="fld">
-          <span class="t-label">PID of the source track</span>
-          <input class="field" type="number" min="16" max="8190" bind:value={t.pid} {disabled} />
-        </label>
-      {/if}
-      <label class="fld">
-        <span class="t-label">Language written on the output track</span>
-        <input class="field" bind:value={t.out_language} placeholder="Same as the source" maxlength="3" {disabled} />
-      </label>
-      <AudioEditor bind:value={t.audio} path="{base}.audio_tracks[{editIndex}].audio" label="How this track is made" inheritable {caps} {disabled} />
-    </div>
+    <AudioTrackForm
+      track={entry.audio_tracks[editIndex]}
+      bind:audio={entry.audio_tracks[editIndex].audio}
+      path="{base}.audio_tracks[{editIndex}].audio"
+      {model}
+      {ctx}
+      {caps}
+      {languages}
+      inheritable
+      {disabled}
+    />
   {/if}
   {#snippet footer()}
+    {#if !disabled && editing && editing !== 'ad' && (editing.startsWith('a') || renditions.length > 1)}
+      <span class="left">
+        <ConfirmButton
+          label="Remove track"
+          confirmText="Remove this track?"
+          danger
+          small
+          onconfirm={() => {
+            if (editing?.startsWith('v')) removeVideo(editIndex);
+            else removeAudio(editIndex);
+            dialogOpen = false;
+          }}
+        />
+      </span>
+    {/if}
     <button type="button" class="btn primary" onclick={() => (dialogOpen = false)}>Done</button>
+  {/snippet}
+</Drawer>
+
+<Modal title="Remove this track?" bind:open={removeOpen}>
+  <p class="t-meta">{removing ? `The ${removing.name} is removed when you save the page.` : ''}</p>
+  {#snippet footer()}
+    <button type="button" class="btn ghost" onclick={() => (removeOpen = false)}>Cancel</button>
+    <span class="sp"></span>
+    <button type="button" class="btn danger solid" data-confirm-action onclick={confirmRemove}>Remove</button>
   {/snippet}
 </Modal>
 
@@ -288,8 +273,26 @@
     border-bottom: 1px solid var(--line);
     vertical-align: middle;
   }
+  tr.row {
+    cursor: pointer;
+  }
+  tr.row:hover {
+    background: var(--sunk);
+  }
   .kind {
     white-space: nowrap;
+  }
+  .kw {
+    font-weight: 500;
+  }
+  .kw.video {
+    color: var(--kind-video);
+  }
+  .kw.audio {
+    color: var(--kind-audio);
+  }
+  .copy {
+    color: var(--ink-3);
   }
   .acts {
     text-align: right;
@@ -298,28 +301,20 @@
   .acts > * + * {
     margin-left: var(--s-1);
   }
-  .kchip {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    height: 22px;
-    min-width: 64px;
-    padding: 0 10px;
-    border-radius: 999px;
-    font-size: var(--t-small);
-    font-weight: 600;
-    line-height: 1;
+  .quiet {
+    all: unset;
+    cursor: pointer;
+    padding: 2px 8px;
+    border-radius: var(--r-control);
+    font-size: var(--t-meta);
+    font-weight: 500;
+    color: var(--navy);
   }
-  .kchip.video {
-    background: #e6effa;
-    color: #1f4f8a;
+  .quiet:hover {
+    background: var(--sunk);
   }
-  .kchip.audio {
-    background: #e7f4ec;
-    color: #1d6b40;
-  }
-  .id {
-    margin-left: 6px;
+  .quiet:focus-visible {
+    outline: 2px solid var(--navy);
   }
   .icon {
     display: inline-grid;
@@ -333,6 +328,10 @@
     color: var(--ink-3);
     cursor: pointer;
     vertical-align: middle;
+  }
+  .icon:disabled {
+    opacity: 0.4;
+    cursor: default;
   }
   .icon:hover:not(:disabled) {
     background: var(--sunk);
@@ -348,20 +347,16 @@
   }
   .note {
     margin: 0;
-  }
-  .stack {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-4);
-  }
-  .fld {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    max-width: 360px;
-  }
-  .icon.danger {
     color: var(--ink-2);
+  }
+  p {
+    margin: 0;
+  }
+  .left {
+    margin-right: auto;
+  }
+  .sp {
+    flex: 1;
   }
   .sr {
     position: absolute;
