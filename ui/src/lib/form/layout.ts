@@ -124,7 +124,7 @@ export function bothListed(value: unknown, layout: string): boolean {
 export const OFFERED: Record<string, string[]> = {
   // A DRM service is what most providers are: its key server first.
   DrmProvider: ['cpix', 'static', 'widevine', 'playready'],
-  Input: ['udp', 'http', 'hls', 'srt', 'rtsp', 'rtmp', 'file', 'dvb', 'capture', 'gammity', 'stream', 'transcode'],
+  Input: ['udp', 'http', 'hls', 'srt', 'rtsp', 'rtmp', 'file', 'pcap', 'dvb', 'capture', 'gammity', 'stream', 'transcode'],
   Output: ['udp', 'http_ts', 'hls', 'dash', 'icecast', 'srt', 'rtmp', 'rtsp', 'http_push', 'preview', 'link', 'modulator'],
 };
 

@@ -283,7 +283,7 @@ on that opens the review dialog, off it saves at once and lands on the new strea
 
 1. **Source.** First the kind of source as illustrated choice cards: DVB, SRT, UDP / multicast, HTTP / HLS, File, Media
    (a picture or video of the [media library](media-library.md)), External gammity (a stream of a server outside this
-   cluster, over the link), Another stream, Capture device (see [capture.md](capture.md)) and RTSP / RTMP. A card opens
+   cluster, over the link), Another stream, Capture device (see [capture.md](capture.md)), Capture file (pcap, see [pcap.md](pcap.md)) and RTSP / RTMP. A card opens
    only the essential fields of that kind (for DVB the adapter and service with name, program number and whether it is
    scrambled; for a network source the address with the protocol's settings and, when the server can, a **Probe** that
    reads what the source carries). **Choose another kind** goes back to the cards. A scrambled service shows a

@@ -333,6 +333,7 @@ fn descramble_mut(input: &mut Input) -> Option<&mut Descramble> {
         | Input::Rtmp(_)
         | Input::Transcode(_)
         | Input::Capture(_)
+        | Input::Pcap(_)
         | Input::Gammity(_)
         | Input::Fallback(_) => None,
     }

@@ -1981,6 +1981,29 @@ export type Input = {
   timeout_s?: number | null;
   type: "file";
 } | {
+  /** Use this input. Off: the input is kept in the list but never started or switched to. */
+  enabled?: boolean;
+  /** The flow to replay, as the destination `address:port` of its datagrams (for example
+   * `239.1.1.1:5000` or `[ff02::1]:5000`). Empty: the first flow in the file that carries
+   * transport stream. */
+  flow?: string | null;
+  /** A short name for this input, unique within the stream. Logs, alerts and the failover
+   * history use it. */
+  id: string;
+  /** Start over at the end of the file. */
+  loop?: boolean;
+  /** Path of the capture file (pcap or pcapng). */
+  path: string;
+  /** The program (service) to take from a source that carries several. Empty: the source
+   * is taken as it is. */
+  pnr?: number | null;
+  /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+   * in the list. */
+  priority?: number | null;
+  /** How long the input may deliver no data before it counts as failed. Default: 5 s. */
+  timeout_s?: number | null;
+  type: "pcap";
+} | {
   /** The DVB adapter (tuner) this input receives from. Without a program number the whole
    * transponder is taken as a multi-program stream. */
   adapter: string;

@@ -9,6 +9,11 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- **pcap input**: a `pcap` input replays a pcap or pcapng recording as a live source: the TS of one UDP or RTP flow (the
+  first flow that carries TS, or `flow: "239.1.1.1:5000"`), RTP stripped, paced on the capture timestamps, optionally
+  looping with continuous counters. A small pure-Rust parser (`gammity_ts::pcap`) reads Ethernet, VLAN, Linux cooked,
+  raw IP and loopback frames with IPv4 or IPv6. In the dashboard: Add input, "Capture file (pcap)". See
+  [docs/pcap.md](docs/pcap.md).
 - **Saved DVB scans on the server**: every scan that ends with services is written to `<data_dir>/scans/<adapter>-<UTC time>.json`
   (atomically, readable by the server's user only) with its metadata (adapter, device, delivery system, frequency range,
   times, transponder and service counts) and the whole result; the newest 50 are kept. New API: `GET /scans` (newest first,

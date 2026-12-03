@@ -6,6 +6,7 @@
 //! - [`packet`]: a zero-copy [`TsPacket`] view on a 188-byte packet plus in-place mutators.
 //! - [`aligner`]: [`TsAligner`] turns an arbitrary byte stream into whole, sync-aligned packets.
 //! - [`crc`]: the CRC-32/MPEG-2 used by PSI/SI sections.
+//! - [`pcap`]: pcap/pcapng reading, UDP/RTP decoding of frames, and a pcap writer.
 //! - [`pcr`]: the program clock reference value type.
 //! - [`section`]: reassembly of PSI sections from packets and packetization of sections.
 //! - [`psi`]: table models (PAT, PMT, CAT, SDT, NIT, EIT, TDT, TOT) with byte-exact parse
@@ -39,6 +40,7 @@ pub mod dvbsub;
 pub mod es_mux;
 pub mod keyframe;
 pub mod packet;
+pub mod pcap;
 pub mod pcr;
 pub mod pes;
 pub mod psi;

@@ -11,6 +11,7 @@
   import { serviceTypeLabel } from '../adapters';
   import { api, errorText } from '../api';
   import { typeBase, uniqueId } from '../ids';
+  import { flowProblem, pcapInput } from '../pcap';
   import type { InputConfig } from '../prefill';
   import { features } from '../features.svelte';
   import { live } from '../live.svelte';
@@ -20,7 +21,7 @@
   import StatusMark from './StatusMark.svelte';
   import TestResult, { type TestOutcome } from './TestResult.svelte';
 
-  type Tab = 'dvb' | 'network' | 'file' | 'capture' | 'gammity';
+  type Tab = 'dvb' | 'network' | 'file' | 'pcap' | 'capture' | 'gammity';
   type Obj = Record<string, unknown>;
 
   let {
@@ -162,6 +163,17 @@
     if (tab !== 'file') return;
     value = path.trim() === '' ? null : ({ type: 'file', id: freeId('file'), path: path.trim(), loop } as InputConfig);
   });
+
+  // ---- capture file (pcap) -----------------------------------------------------------------
+
+  let pcapPath = $state('');
+  let pcapFlow = $state('');
+  let pcapLoop = $state(true);
+  $effect(() => {
+    if (tab !== 'pcap') return;
+    value = flowProblem(pcapFlow) ? null : (pcapInput(freeId('pcap'), pcapPath, pcapFlow, pcapLoop) as InputConfig | null);
+  });
+  const flowError = $derived(flowProblem(pcapFlow));
 
   // ---- capture device -----------------------------------------------------------------------
   // The V4L2 devices and ALSA capture devices of this server (`GET /capture/devices`), a
@@ -376,6 +388,12 @@
     <div class="form">
       <label class="f"><span class="t-label">File path<span class="req" aria-hidden="true"> *</span></span><input class="field mono" placeholder="/var/lib/gammity/media/demo.ts" bind:value={path} autocomplete="off" spellcheck="false" /><span class="help">The full path of a transport stream file on this server. It is played at its own pace.</span></label>
       <Toggle checked={loop} onchange={(v) => (loop = v)} label="Play in a loop" help="On: it starts again when it ends." />
+    </div>
+  {:else if tab === 'pcap'}
+    <div class="form">
+      <label class="f"><span class="t-label">Capture file<span class="req" aria-hidden="true"> *</span></span><input class="field mono" placeholder="/var/lib/gammity/captures/news.pcap" bind:value={pcapPath} autocomplete="off" spellcheck="false" /><span class="help">The full path of a pcap or pcapng file on this server. Its datagrams are replayed at the pace they were captured.</span></label>
+      <label class="f"><span class="t-label">Flow</span><input class="field mono" placeholder="239.1.1.1:5000" bind:value={pcapFlow} autocomplete="off" spellcheck="false" /><span class="help" class:err={flowError}>{flowError ?? 'The destination address and port of the datagrams to play. Empty: the first flow in the file that carries a transport stream.'}</span></label>
+      <Toggle checked={pcapLoop} onchange={(v) => (pcapLoop = v)} label="Play in a loop" help="On: it starts again when it ends." />
     </div>
   {:else if tab === 'capture'}
     {#if capError}
