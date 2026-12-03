@@ -3624,6 +3624,31 @@ pub struct AdapterDevice {
     pub access_error: Option<String>,
     /// The id of the adapter that uses this frontend.
     pub used_by: Option<String>,
+    /// Further adapters whose settings name this frontend too: a conflict (only one can have
+    /// it; the others report it as in use).
+    #[serde(default)]
+    pub also_wanted_by: Vec<String>,
+    /// Which adapter of its card this is, counted from 0 in adapter-number order: the
+    /// `device_index` that goes with `device_path`.
+    #[serde(default)]
+    pub device_index: Option<u32>,
+    /// How many adapters the card has; more than one is a multi-tuner card.
+    #[serde(default = "one")]
+    pub card_adapters: u32,
+    /// Other processes that hold the frontend open (`name (pid)`), as far as visible.
+    #[serde(default)]
+    pub held_by: Vec<String>,
+    /// The last driver error of the frontend since gammity started (a failed open, tune or
+    /// status read).
+    #[serde(default)]
+    pub last_error: Option<String>,
+    /// When that was, in ms since the Unix epoch.
+    #[serde(default)]
+    pub last_error_ms: Option<u64>,
+}
+
+fn one() -> u32 {
+    1
 }
 
 /// All adapters; sent after subscribing to `adapters` and after a resync.

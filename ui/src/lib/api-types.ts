@@ -79,6 +79,14 @@ export interface AdapterDevice {
   accessible: boolean;
   /** The adapter number (`/dev/dvb/adapterN`). */
   adapter: number;
+  /** Further adapters whose settings name this frontend too: a conflict (only one can have
+   * it; the others report it as in use). */
+  also_wanted_by?: string[];
+  /** How many adapters the card has; more than one is a multi-tuner card. */
+  card_adapters?: number;
+  /** Which adapter of its card this is, counted from 0 in adapter-number order: the
+   * `device_index` that goes with `device_path`. */
+  device_index?: number | null;
   /** A stable sysfs path of the card, when known. */
   device_path?: string | null;
   /** Highest frequency in kHz. */
@@ -87,6 +95,13 @@ export interface AdapterDevice {
   frequency_min_khz: number;
   /** The frontend number. */
   frontend: number;
+  /** Other processes that hold the frontend open (`name (pid)`), as far as visible. */
+  held_by?: string[];
+  /** The last driver error of the frontend since gammity started (a failed open, tune or
+   * status read). */
+  last_error?: string | null;
+  /** When that was, in ms since the Unix epoch. */
+  last_error_ms?: number | null;
   /** The name the driver reports. */
   name: string;
   /** The delivery systems it supports. */

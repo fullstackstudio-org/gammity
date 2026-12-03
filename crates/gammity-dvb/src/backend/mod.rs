@@ -497,6 +497,12 @@ pub trait TunerBackend: Send + Sync + 'static {
     ///
     /// The I/O error of the open; [`is_device_gone`] tells a vanished card.
     fn open(&self, dev: &DeviceRef) -> io::Result<Box<dyn Tuner>>;
+
+    /// Other processes that hold a frontend open, as `comm (pid)`: a hint for the devices
+    /// listing and for the reason of an `EBUSY`. May be incomplete. None by default.
+    fn holders(&self) -> Vec<(DeviceRef, String)> {
+        Vec::new()
+    }
 }
 
 /// One opened frontend plus demux plus DVR. All calls are blocking and run on the adapter's

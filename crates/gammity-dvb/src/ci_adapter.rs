@@ -184,7 +184,10 @@ impl CiControl {
             ControlCmd::ReadFailed(failure) => {
                 let reason = match failure {
                     Failure::DeviceGone => "the CI card vanished".to_owned(),
-                    Failure::Unsupported(r) | Failure::Other(r) => r,
+                    Failure::Unsupported(r)
+                    | Failure::Busy(r)
+                    | Failure::Config(r)
+                    | Failure::Other(r) => r,
                 };
                 self.restart(&reason);
             }
@@ -239,7 +242,10 @@ impl CiControl {
                 let failure = Failure::of(&err);
                 let (state, reason) = match failure {
                     Failure::DeviceGone => (AdapterState::NoDevice, "no such CI card".to_owned()),
-                    Failure::Unsupported(r) | Failure::Other(r) => (AdapterState::Error, r),
+                    Failure::Unsupported(r)
+                    | Failure::Busy(r)
+                    | Failure::Config(r)
+                    | Failure::Other(r) => (AdapterState::Error, r),
                 };
                 if self.error.as_ref().map(|e| &e.1) != Some(&reason) {
                     tracing::warn!(adapter = %self.shared.id, "cannot open the CI card: {reason}");

@@ -3,6 +3,7 @@
 // which setting, and the checks that need more than the schema.
 
 import { isSatellite } from './adapters';
+import { adapterIdBase } from './devicepick';
 import { api } from './api';
 import type { AdapterDetail, ConfigView } from './api-types';
 import { copyOf, type EditKind } from './editsession.svelte';
@@ -135,14 +136,16 @@ export const adapterKind: EditKind = {
   hrefOf: (id) => adapterHref(id),
   rename: true,
   takenIds: () => configIds('adapters', live.adapters.map((a) => a.id)),
-  // A tuner starts as `dvbt2-1`, `dvbs2-1`, ...: its delivery system.
+  // A tuner is named after what it receives: `dvbc-346`, `dvbt2-498`, `dvbs2-11778v`. The id
+  // follows the delivery system and frequency in the form until it is typed by hand.
   idBase: (draft) => ((draft.tune as { system?: string } | undefined)?.system ?? 'adapter'),
+  autoId: (draft) => adapterIdBase(draft),
   read: async (id) => {
     const r = await api.read<AdapterDetail>(`/adapters/${encodeURIComponent(id)}`);
     return { data: r.data.config as Obj, revision: r.revision };
   },
   starter: async () => {
-    const hint = takePrefill<{ adapter?: number; frontend?: number; device_path?: string; system?: string[]; tune?: Obj }>('adapter');
+    const hint = takePrefill<{ adapter?: number; frontend?: number; device_path?: string; device_index?: number; system?: string[]; tune?: Obj }>('adapter');
     const systems = (hint?.system ?? []).map((s) => (s.startsWith('dvbc') ? 'dvbc' : s));
     const first = ['dvbs2', 'dvbt2', 'dvbc'].find((s) => systems.includes(s)) ?? 'dvbt2';
     const data: Obj = { id: '', tune: hint?.tune ? clone(hint.tune) : clone(START[first]) };
@@ -150,6 +153,7 @@ export const adapterKind: EditKind = {
       if (hint.adapter !== undefined) data.adapter = hint.adapter;
       if (hint.frontend) data.frontend = hint.frontend;
       if (hint.device_path) data.device_path = hint.device_path;
+      if (hint.device_path && hint.device_index !== undefined) data.device_index = hint.device_index;
     }
     return { data, revision: await configRevision() };
   },

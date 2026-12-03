@@ -11,7 +11,9 @@
   import EntityBulkBar from '../lib/components/EntityBulkBar.svelte';
   import SelectCheck from '../lib/components/SelectCheck.svelte';
   import { live } from '../lib/live.svelte';
-  import { muxSwitchReason, setMuxEnabled } from '../lib/muxactions';
+  import { deleteMux, muxSwitchReason, setMuxEnabled } from '../lib/muxactions';
+  import DeleteReview from '../lib/components/DeleteReview.svelte';
+  import { tick } from 'svelte';
   import { muxHref, newMuxHref } from '../lib/router.svelte';
   import { kindLabel } from '../lib/streamcfg';
   import EmptyState from '../lib/components/EmptyState.svelte';
@@ -24,6 +26,16 @@
   import Toolbar from '../lib/components/Toolbar.svelte';
 
   let search = $state('');
+
+  // Delete from the row: the same review as on the multiplex page.
+  let del = $state<DeleteReview | undefined>();
+  let delId = $state('');
+  const delName = $derived(live.muxes.find((m) => m.id === delId)?.name ?? delId);
+  async function askDelete(id: string) {
+    delId = id;
+    await tick();
+    void del?.start();
+  }
   let filter = $state<'all' | MuxState>('all');
 
   const rank: Record<MuxState, number> = { error: 0, starting: 1, onair: 2, off: 3 };
@@ -220,6 +232,9 @@
                     onchange={(next) => void setMuxEnabled(m.id, m.name, next)}
                   />
                   <a class="rl-ibtn" href={muxHref(m.id)} title="Open {m.name}" aria-label="Open {m.name}"><Icon name="external" size={17} /></a>
+                  {#if auth.canAdmin && live.canEditConfig}
+                    <button type="button" class="rl-ibtn del" title="Delete {m.name}" aria-label="Delete {m.name}" onclick={() => void askDelete(m.id)}><Icon name="trash" size={17} /></button>
+                  {/if}
                 </div>
               </td>
             </tr>
@@ -229,6 +244,13 @@
     </div>
   {/if}
 </div>
+
+{#snippet deleteNote()}
+  <p><strong>{delName}</strong> and its outputs are removed from the config. The config history keeps the previous version.</p>
+{/snippet}
+{#if delId}
+  <DeleteReview bind:this={del} base="/multiplexes" id={delId} noun="multiplex" note={deleteNote} remove={(rev) => deleteMux(delId, delName, rev)} ondeleted={() => (delId = '')} />
+{/if}
 
 <style>
   .pg {
@@ -283,6 +305,14 @@
   }
   td.dim {
     opacity: 0.6;
+  }
+  /* Quiet until pointed at: the review or the refusal comes before anything is removed. */
+  @media (hover: hover) {
+    .rl-ibtn.del:hover:not(:disabled) {
+      color: var(--alarm);
+      background: var(--alarm-tint);
+      border-color: var(--alarm);
+    }
   }
   .warn-line {
     color: var(--warn);

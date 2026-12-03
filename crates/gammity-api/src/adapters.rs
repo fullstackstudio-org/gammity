@@ -671,6 +671,15 @@ impl AdapterHub {
                 accessible: d.info.accessible,
                 access_error: d.info.access_error,
                 used_by: d.used_by,
+                also_wanted_by: d.also_wanted_by,
+                device_index: d.device_index,
+                card_adapters: d.card_adapters,
+                held_by: d.held_by,
+                last_error_ms: d.last_error.as_ref().map(|e| {
+                    e.at.duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |t| u64::try_from(t.as_millis()).unwrap_or(u64::MAX))
+                }),
+                last_error: d.last_error.map(|e| e.message),
             })
             .collect()
     }

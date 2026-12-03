@@ -28,8 +28,10 @@
   import { live } from '../lib/live.svelte';
   import { followLabel } from '../lib/descramble';
   import { openNewStream, setPrefill } from '../lib/prefill';
-  import { adapterHref, adapterScanHref, adapterTabs, newAdapterHref, newStreamHref, router, streamHref, type AdapterTab } from '../lib/router.svelte';
+  import { adapterHref, adapterScanHref, adapterTabs, newStreamHref, router, streamHref, type AdapterTab } from '../lib/router.svelte';
   import { toasts } from '../lib/toast.svelte';
+  import AdapterCreateForm from '../lib/components/AdapterCreateForm.svelte';
+  import AdapterDelete from '../lib/components/AdapterDelete.svelte';
   import AdapterStateMark from '../lib/components/AdapterStateMark.svelte';
   import FormSection from '../lib/form/FormSection.svelte';
   import Chart, { type ChartSeries } from '../lib/components/Chart.svelte';
@@ -43,6 +45,7 @@
   import T2miPanel from '../lib/components/T2miPanel.svelte';
   import Tabs from '../lib/components/Tabs.svelte';
   import TuneFields from '../lib/components/TuneFields.svelte';
+  import { deviceFields, deviceStateText, namesDevice } from '../lib/devicepick';
   import { EditSession } from '../lib/editsession.svelte';
   import { adapterKind } from '../lib/editkinds';
   import Field from '../lib/form/Field.svelte';
@@ -209,7 +212,8 @@
   // svelte-ignore state_referenced_locally
   const s = creating ? new EditSession(adapterKind, 'new') : new EditSession(adapterKind, 'edit', id);
   s.goTab = (t) => {
-    window.location.hash = creating ? newAdapterHref(t as AdapterTab) : adapterHref(id, t as AdapterTab);
+    // A new adapter is one form: every field it shows is on the page already.
+    if (!creating) window.location.hash = adapterHref(id, t as AdapterTab);
   };
   $effect(() => s.syncCtx());
 
@@ -236,7 +240,8 @@
   // adapter has one page of settings and no tuner, services or filters.
   const TAB_ORDER: AdapterTab[] = ['overview', 'services', 'tuning', 'ci', 'events'];
   const tabItems = $derived(
-    TAB_ORDER.map((k) => adapterTabs.find((t) => t.key === k)!)
+    TAB_ORDER.filter(() => !creating)
+      .map((k) => adapterTabs.find((t) => t.key === k)!)
       .filter((t) => (!creating || t.settings) && !(isCi && ['tuning', 'ci', 'services'].includes(t.key)))
       .map((t) => ({
         key: t.key,
@@ -250,21 +255,44 @@
 
   // ---- hardware ---------------------------------------------------------------------------
 
-  let devices = $state.raw<AdapterDevice[]>([]);
-  onMount(() => {
-    void api
-      .get<AdapterDevice[]>('/adapters/devices')
-      .then((d) => (devices = d))
-      .catch(() => undefined);
-  });
-  const deviceKey = $derived(`${s.draft?.adapter ?? 0}/${s.draft?.frontend ?? 0}`);
-  const picked = $derived(devices.find((d) => `${d.adapter}/${d.frontend}` === deviceKey));
+  /** The tuners of this machine; null until read. */
+  let found = $state.raw<AdapterDevice[] | null>(null);
+  let devicesFailure = $state<string | null>(null);
+  let readingDevices = $state(false);
+  async function readDevices() {
+    readingDevices = true;
+    devicesFailure = null;
+    try {
+      found = await api.get<AdapterDevice[]>('/adapters/devices');
+    } catch (e) {
+      devicesFailure = errorText(e);
+      found = found ?? [];
+    } finally {
+      readingDevices = false;
+    }
+  }
+  onMount(() => void readDevices());
+  const devices = $derived(found ?? []);
+  const picked = $derived(
+    devices.find((d) =>
+      namesDevice(
+        {
+          adapter: s.draft?.adapter as number | undefined,
+          frontend: s.draft?.frontend as number | undefined,
+          device_path: s.draft?.device_path as string | undefined,
+          device_index: s.draft?.device_index as number | undefined,
+        },
+        d,
+      ),
+    ),
+  );
+  const deviceKey = $derived(picked ? `${picked.adapter}/${picked.frontend}` : '');
 
   /** The numbers follow the device list until the user asks to edit them by hand. */
   let handEdit = $state(false);
   const lockedNums = $derived(!isSatip && picked !== undefined && !handEdit);
 
-  function setNum(key: 'adapter' | 'frontend', e: Event) {
+  function setNum(key: 'adapter' | 'frontend' | 'device_index', e: Event) {
     const v = (e.currentTarget as HTMLInputElement).value.trim();
     s.draft[key] = v === '' ? undefined : Number(v);
   }
@@ -287,11 +315,15 @@
     if (value === '') return;
     const d = devices.find((x) => `${x.adapter}/${x.frontend}` === value);
     if (!d) return;
-    s.draft.adapter = d.adapter;
-    s.draft.frontend = d.frontend === 0 ? undefined : d.frontend;
-    s.draft.device_path = d.device_path ?? undefined;
+    const f = deviceFields(d);
+    s.draft.adapter = f.adapter;
+    s.draft.frontend = f.frontend;
+    s.draft.device_path = f.device_path;
+    s.draft.device_index = f.device_index;
     handEdit = false;
   }
+
+  let deleter = $state<AdapterDelete | undefined>();
 
   // ---- tuning: key settings ---------------------------------------------------------------
 
@@ -356,19 +388,17 @@
   </div>
 {/snippet}
 
+{#snippet pageTabs()}
+  <Tabs items={tabItems} current={view} href={(key) => adapterHref(id, key)} label="Adapter sections" />
+{/snippet}
+
+<!-- A new adapter is one form without tabs. -->
 <PageHeader
   plain
   crumbs={[{ label: 'DVB', href: '#/adapters' }, { label: creating ? 'New adapter' : (detail?.name ?? id) }]}
   {lead}
+  tabs={creating ? undefined : pageTabs}
 >
-  {#snippet tabs()}
-    <Tabs
-      items={tabItems}
-      current={view}
-      href={(key) => (creating ? newAdapterHref(key) : adapterHref(id, key))}
-      label="Adapter sections"
-    />
-  {/snippet}
   {#snippet actions()}
     {#if !creating}
       <div class="acts">
@@ -383,6 +413,9 @@
           >
             {#snippet icon()}<Icon name="restart" size={14} />{/snippet}
           </ConfirmButton>
+        {/if}
+        {#if auth.canAdmin && live.canEditConfig}
+          <button type="button" class="btn danger" onclick={() => deleter?.start()}><Icon name="trash" size={15} /> Delete</button>
         {/if}
       </div>
     {/if}
@@ -402,7 +435,7 @@
     <EditNotices {s} />
     <p class="quiet">Adapters are added by an administrator.</p>
   {:else}
-    {#if settingsTab}<EditNotices {s} />{/if}
+    {#if settingsTab || creating}<EditNotices {s} />{/if}
 
     {#snippet settingsOnly(body: import('svelte').Snippet)}
       {#if s.failure}
@@ -450,7 +483,12 @@
       {/if}
     {/snippet}
 
-    {#if view === 'overview'}
+    {#if creating}
+      {#snippet createBody()}
+        <AdapterCreateForm {s} devices={found} failure={devicesFailure} reading={readingDevices} onreload={() => void readDevices()} />
+      {/snippet}
+      {@render settingsOnly(createBody)}
+    {:else if view === 'overview'}
       {#if detail && status}
         <section class="status" aria-label="State and signal">
           <div class="srow">
@@ -571,8 +609,8 @@
             <FormSection
               title="Hardware"
               intro={isSatip ? 'The SAT>IP server on the network that this adapter takes its frontend from.' : 'The tuner on this machine that this adapter uses. Picking a device fills in its numbers.'}
-              moreChanged={countSet(['adapter', 'frontend', 'device_path'])}
-              moreProblems={problems('adapter', 'frontend', 'device_path')}
+              moreChanged={countSet(['adapter', 'frontend', 'device_path', 'device_index'])}
+              moreProblems={problems('adapter', 'frontend', 'device_path', 'device_index')}
               moreKey="adapter-hardware"
               more={deviceNumbers}
             >
@@ -586,7 +624,7 @@
                     <option value="">{devices.length === 0 ? 'No devices found' : 'Pick a device to fill in the numbers'}</option>
                     {#each devices as d (`${d.adapter}/${d.frontend}`)}
                       <option value={`${d.adapter}/${d.frontend}`} selected={`${d.adapter}/${d.frontend}` === deviceKey}>
-                        {d.name} ({devicePath(d.adapter, d.frontend)}){d.used_by && d.used_by !== id ? `, used by ${d.used_by}` : ' free'}{d.accessible ? '' : ', not accessible'}
+                        {d.name} ({devicePath(d.adapter, d.frontend)}), {deviceStateText(d, id).toLowerCase()}
                       </option>
                     {/each}
                   </select>
@@ -596,6 +634,11 @@
                     <p class="err">This device supports {picked.systems.map(systemLabel).join(', ')}, not {systemLabel(s.draft?.tune?.system ?? '')}.</p>
                   {:else if picked && picked.used_by && picked.used_by !== id}
                     <p class="err">Adapter {picked.used_by} already uses this device.</p>
+                  {:else if picked && (picked.held_by ?? []).length > 0}
+                    <p class="err">Another program holds this device open: {(picked.held_by ?? []).join(', ')}.</p>
+                  {/if}
+                  {#if picked && (picked.also_wanted_by ?? []).length > 0}
+                    <p class="err">Also named by {(picked.also_wanted_by ?? []).join(', ')}: only one adapter can have a tuner.</p>
                   {/if}
                 </div>
               {/if}
@@ -648,11 +691,16 @@
               </div>
               <p class="t-small">Set by the device you pick above; change only to point at another tuner by hand.</p>
             {/if}
-            {#each s.shown.filter((i) => ['adapter', 'frontend', 'device_path'].includes(i.path)) as i (i.path + i.message)}<p class="err">{i.message}</p>{/each}
+            {#each s.shown.filter((i) => ['adapter', 'frontend', 'device_path', 'device_index'].includes(i.path)) as i (i.path + i.message)}<p class="err">{i.message}</p>{/each}
             <div class="f">
               <label for="hw-path">Device path (optional)</label>
               <input id="hw-path" class="field mono" type="text" spellcheck="false" disabled={s.saving || !s.editable} value={s.draft.device_path ?? ''} oninput={(e) => setText('device_path', e)} />
               <p class="t-small">A stable sysfs path survives renumbering after a reboot; the device list fills it in.</p>
+            </div>
+            <div class="f">
+              <label for="hw-index">Tuner on the card (optional)</label>
+              <input id="hw-index" class="field num mini" type="number" min="0" step="1" disabled={s.saving || !s.editable || !s.draft.device_path} value={s.draft.device_index ?? ''} oninput={(e) => setNum('device_index', e)} />
+              <p class="t-small">Which tuner of a multi-tuner card at the device path this is, counted from 0; the device list fills it in.</p>
             </div>
           </div>
         {/snippet}
@@ -848,9 +896,13 @@
       </section>
     {/if}
 
-    {#if settingsTab}<EditBar {s} />{/if}
+    {#if settingsTab || creating}<EditBar {s} />{/if}
   {/if}
 </div>
+
+{#if !creating}
+  <AdapterDelete bind:this={deleter} {id} name={detail?.name ?? id} ondeleted={() => (window.location.hash = '#/adapters')} />
+{/if}
 
 <style>
   .context {

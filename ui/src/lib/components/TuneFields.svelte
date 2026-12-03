@@ -15,8 +15,11 @@
     disabled = false,
     issues = [],
     showPlp = true,
+    long = false,
   }: {
     tune: Obj;
+    /** Full names on the system switch (`DVB-C`), for a form with room; short ones (`C`) on cards. */
+    long?: boolean;
     /** Delivery systems the device supports (device keys such as `dvbc_annex_a` are fine); all when unknown. */
     systems?: string[];
     disabled?: boolean;
@@ -61,7 +64,7 @@
     {:else}
       <div class="seg" role="group" aria-labelledby="{uid}-sys">
         {#each offered as s (s.key)}
-          <button type="button" aria-pressed={s.key === system} aria-label={s.label} title={s.label} {disabled} onclick={() => pickSystem(s.key)}>{s.short}</button>
+          <button type="button" aria-pressed={s.key === system} aria-label={s.label} title={s.label} {disabled} onclick={() => pickSystem(s.key)}>{long ? s.label : s.short}</button>
         {/each}
       </div>
     {/if}

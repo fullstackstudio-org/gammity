@@ -15,15 +15,17 @@ use std::{
 
 use gammity_config::{
     diff::{AdapterChange, AdapterDiff},
-    model::{Adapter, DvbInput},
+    model::{Adapter, AdapterType, DvbInput},
 };
 use gammity_core::SourceFactory;
 use tokio::sync::{broadcast, watch};
 
 use crate::{
     adapter::{AdapterTask, Shared, TaskEnv},
-    backend::{DeviceInfo, FilterPlan, TunerBackend},
+    backend::{DeviceInfo, DeviceRef, FilterPlan, TunerBackend},
     ci_adapter::MuxFeeds,
+    detect::{self, CardRef},
+    registry::{DeviceError, DeviceRegistry},
     scan::{
         MAX_TIMEOUT_S, MAX_TRANSPONDERS, ScanError, ScanJob, ScanMode, ScanProgress, ScanRequest,
         ScanState, band_tunes,
@@ -89,8 +91,22 @@ pub enum ManagerError {
 pub struct DeviceUse {
     /// The device.
     pub info: DeviceInfo,
-    /// The id of the running adapter on it, if any.
+    /// The id of the running adapter on it, if any: the one that has it open, else the first
+    /// whose config names it.
     pub used_by: Option<String>,
+    /// Further running adapters whose config names this frontend too (they cannot all have
+    /// it: a conflict to fix).
+    pub also_wanted_by: Vec<String>,
+    /// Which adapter of its card this is (counted from 0 in adapter-number order), for
+    /// `device_index`; `None` without a sysfs path.
+    pub device_index: Option<u32>,
+    /// How many adapters the card has (more than one: a multi-tuner card, which needs
+    /// `device_index` next to `device_path`).
+    pub card_adapters: u32,
+    /// Other processes that hold the frontend open (`comm (pid)`), as far as visible.
+    pub held_by: Vec<String>,
+    /// The last driver error of the frontend since gammity started.
+    pub last_error: Option<DeviceError>,
 }
 
 /// What [`AdapterManager::shutdown`] found.
@@ -154,6 +170,7 @@ impl AdapterManager {
                     events,
                     scan_updates,
                     runtime: tokio::runtime::Handle::current(),
+                    devices: Arc::new(DeviceRegistry::default()),
                 },
                 adapters: Mutex::new(BTreeMap::new()),
                 next_scan: AtomicU64::new(0),
@@ -330,34 +347,66 @@ impl AdapterManager {
     /// one read-only open per frontend): call it off the runtime threads.
     #[must_use]
     pub fn devices(&self) -> Vec<DeviceUse> {
-        let used: Vec<(String, u32, u32, Option<String>)> = self
+        let configs: Vec<Arc<Adapter>> = self
             .inner
             .adapters()
             .values()
-            .map(|t| {
-                let c = t.shared.config.borrow();
-                (c.id.clone(), c.adapter, c.frontend, c.device_path.clone())
+            .map(|t| Arc::clone(&t.shared.config.borrow()))
+            .collect();
+        let probed = self.inner.env.backend.probe();
+        let holders = self.inner.env.backend.holders();
+        let registry = &self.inner.env.devices;
+        // The frontend each running adapter's config names, resolved the way the adapter
+        // itself resolves it (an adapter whose device_path names no single frontend wants
+        // none).
+        let wanted: Vec<(String, DeviceRef)> = configs
+            .iter()
+            .filter(|c| c.kind == AdapterType::Linux)
+            .filter_map(|c| {
+                let dev = match &c.device_path {
+                    None => DeviceRef {
+                        adapter: c.adapter,
+                        frontend: c.frontend,
+                    },
+                    Some(path) => detect::resolve_card(
+                        &probed,
+                        CardRef {
+                            path,
+                            index: c.device_index,
+                            adapter: c.adapter,
+                            frontend: c.frontend,
+                        },
+                    )
+                    .ok()?,
+                };
+                Some((c.id.clone(), dev))
             })
             .collect();
-        self.inner
-            .env
-            .backend
-            .probe()
-            .into_iter()
+        probed
+            .iter()
             .map(|info| {
-                let used_by = used
+                let dev = info.device;
+                let mut wanting: Vec<String> = wanted
                     .iter()
-                    .find(|(_, adapter, frontend, path)| match path {
-                        Some(p) => {
-                            info.device_path.as_deref() == Some(p.as_str())
-                                && info.device.frontend == *frontend
-                        }
-                        None => {
-                            info.device.adapter == *adapter && info.device.frontend == *frontend
-                        }
-                    })
-                    .map(|(id, ..)| id.clone());
-                DeviceUse { info, used_by }
+                    .filter(|(_, d)| *d == dev)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                let used_by = registry.holder(dev).or_else(|| wanting.first().cloned());
+                wanting.retain(|id| Some(id) != used_by.as_ref());
+                let position = detect::card_position(&probed, dev);
+                DeviceUse {
+                    info: info.clone(),
+                    used_by,
+                    also_wanted_by: wanting,
+                    device_index: position.as_ref().map(|(_, index, _)| *index),
+                    card_adapters: position.map_or(1, |(_, _, count)| count),
+                    held_by: holders
+                        .iter()
+                        .filter(|(d, _)| *d == dev)
+                        .map(|(_, who)| who.clone())
+                        .collect(),
+                    last_error: registry.last_error(dev),
+                }
             })
             .collect()
     }

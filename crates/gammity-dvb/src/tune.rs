@@ -149,6 +149,13 @@ pub enum Failure {
     DeviceGone,
     /// The platform has no DVB API.
     Unsupported(String),
+    /// The frontend is open elsewhere (`EBUSY`): another process, or another adapter of this
+    /// config. The reason says which when it is known.
+    Busy(String),
+    /// The config does not name exactly one present frontend (a `device_path` of a multi-tuner
+    /// card without a way to tell its adapters apart). Nothing changes until the config or the
+    /// hardware does.
+    Config(String),
     /// Anything else, with a readable reason.
     Other(String),
 }
@@ -159,6 +166,8 @@ impl Failure {
     pub fn of(err: &io::Error) -> Self {
         if is_device_gone(err) {
             Self::DeviceGone
+        } else if err.raw_os_error() == Some(libc::EBUSY) {
+            Self::Busy(BUSY_ELSEWHERE.to_owned())
         } else if err.kind() == io::ErrorKind::Unsupported {
             Self::Unsupported(err.to_string())
         } else {
@@ -169,10 +178,14 @@ impl Failure {
     fn reason(&self) -> String {
         match self {
             Self::DeviceGone => "device lost".to_owned(),
-            Self::Unsupported(m) | Self::Other(m) => m.clone(),
+            Self::Unsupported(m) | Self::Busy(m) | Self::Config(m) | Self::Other(m) => m.clone(),
         }
     }
 }
+
+/// The reason of [`Failure::Busy`] when the holder is not another adapter of this config.
+pub const BUSY_ELSEWHERE: &str =
+    "the device is in use by another process (EBUSY); stop it or pick another tuner";
 
 /// Something the outside world hears about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -407,6 +420,14 @@ impl Machine {
                 self.deadline = now + self.timing.backoff.last().copied().unwrap_or_default();
                 self.set_state(AdapterState::Error, Some(m.clone()));
             }
+            Failure::Busy(m) | Failure::Config(m) => {
+                // Someone else holds the frontend, or the config names none: it frees up or
+                // gets fixed on a human time scale, so back off like for a missing card
+                // instead of knocking every second.
+                self.deadline =
+                    now + Self::step(&self.timing.no_device_backoff, &mut self.no_device_level);
+                self.set_state(AdapterState::Error, Some(m.clone()));
+            }
             Failure::Other(m) => {
                 self.deadline = now + self.backoff();
                 self.set_state(AdapterState::Error, Some(m.clone()));
@@ -542,7 +563,7 @@ impl Machine {
                 self.missing = true;
                 self.set_state(AdapterState::NoDevice, Some(failure.reason()));
             }
-            Failure::Unsupported(_) | Failure::Other(_) => {
+            Failure::Unsupported(_) | Failure::Busy(_) | Failure::Config(_) | Failure::Other(_) => {
                 // The state shows why until the device is open again (a refused tune of a
                 // SAT>IP server, an ioctl error).
                 self.set_state(AdapterState::Error, Some(failure.reason()));

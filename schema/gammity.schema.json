@@ -44,8 +44,18 @@
           ],
           "description": "Default descrambling for the `dvb` inputs of this adapter that have no `descramble` of\ntheir own: `biss`, `biss_e`, `ci` or `cam` (a `cam` input without a `pnr` descrambles the program\nthe stream takes). `{ \"type\": \"none\" }` switches the global default off for them. Descrambling is only lawful for content you\nhold the rights to or have the provider's permission for; see docs/cas.md."
         },
+        "device_index": {
+          "description": "Which adapter of the card at `device_path` this is, counted from 0 in the order of the\nadapter numbers (an eight-tuner card has 0 to 7). Without it, the `adapter` number must\nbe one of the card's adapters when the card has more than one. Requires `device_path`.",
+          "format": "uint32",
+          "maximum": 63,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "device_path": {
-          "description": "Stable sysfs path of the card (from the devices listing). When set, it decides the\n`adapter` number at start-up: USB cards change number between boots. It is only\ncompared with sysfs, never opened.",
+          "description": "Stable sysfs path of the card (from the devices listing). When set, it decides the\n`adapter` number at start-up: USB cards change number between boots. It is only\ncompared with sysfs, never opened. A card with several tuners has one path for all of\nthem: `device_index` (or else `adapter`) says which of its adapters this is.",
           "type": [
             "string",
             "null"

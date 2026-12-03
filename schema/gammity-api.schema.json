@@ -233,6 +233,31 @@
           "minimum": 0,
           "type": "integer"
         },
+        "also_wanted_by": {
+          "default": [],
+          "description": "Further adapters whose settings name this frontend too: a conflict (only one can have\nit; the others report it as in use).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "card_adapters": {
+          "default": 1,
+          "description": "How many adapters the card has; more than one is a multi-tuner card.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "device_index": {
+          "default": null,
+          "description": "Which adapter of its card this is, counted from 0 in adapter-number order: the\n`device_index` that goes with `device_path`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "device_path": {
           "description": "A stable sysfs path of the card, when known.",
           "type": [
@@ -257,6 +282,32 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "held_by": {
+          "default": [],
+          "description": "Other processes that hold the frontend open (`name (pid)`), as far as visible.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "last_error": {
+          "default": null,
+          "description": "The last driver error of the frontend since gammity started (a failed open, tune or\nstatus read).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_error_ms": {
+          "default": null,
+          "description": "When that was, in ms since the Unix epoch.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "name": {
           "description": "The name the driver reports.",

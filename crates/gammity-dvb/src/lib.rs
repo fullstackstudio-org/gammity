@@ -34,6 +34,7 @@ pub mod manager;
 pub mod modulator;
 pub mod params;
 pub mod pidplan;
+mod registry;
 pub mod scan;
 pub mod si;
 pub mod source;
@@ -55,6 +56,7 @@ pub use ci_adapter::MuxFeeds;
 pub use diseqc::{SecOutcome, sec_sequence, timeline};
 pub use manager::{AdapterManager, DeviceUse, ManagerError, ManagerOptions, ShutdownReport};
 pub use params::{DeliverySystem, DtvProp, ParamError, Prepared, SatSetup, TuneProps, prepare};
+pub use registry::DeviceError;
 pub use scan::{
     AnnouncedTransponder, Band, ScanError, ScanMode, ScanProgress, ScanRequest, ScanService,
     ScanState, ScanTransponder, TransponderOrigin,

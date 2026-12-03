@@ -969,7 +969,10 @@ Any dashboard role. The DVB adapters of the config, each with its status.
 `GET /api/v1/adapters/devices`
 
 Any dashboard role. The frontends found on this machine: name, systems, frequency range, `device_path`, `accessible`
-(with the reason when not), `used_by` (the adapter id).
+(with the reason when not), `used_by` (the adapter id), `device_index` and `card_adapters` (the frontend's place on
+a multi-tuner card, for the `device_index` setting), `also_wanted_by` (further adapters whose settings name it: a
+conflict), `held_by` (other programs that hold it open, as `name (pid)`), and `last_error` with `last_error_ms`
+(its last driver error since gammity started).
 
 `GET /api/v1/adapters/{id}`
 

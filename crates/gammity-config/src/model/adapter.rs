@@ -77,9 +77,16 @@ pub struct Adapter {
     pub frontend: u32,
     /// Stable sysfs path of the card (from the devices listing). When set, it decides the
     /// `adapter` number at start-up: USB cards change number between boots. It is only
-    /// compared with sysfs, never opened.
+    /// compared with sysfs, never opened. A card with several tuners has one path for all of
+    /// them: `device_index` (or else `adapter`) says which of its adapters this is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_path: Option<String>,
+    /// Which adapter of the card at `device_path` this is, counted from 0 in the order of the
+    /// adapter numbers (an eight-tuner card has 0 to 7). Without it, the `adapter` number must
+    /// be one of the card's adapters when the card has more than one. Requires `device_path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 63))]
+    pub device_index: Option<u32>,
     /// What to tune to. Required for `linux` and `satip` adapters; not allowed on `ci`
     /// adapters.
     #[serde(default, skip_serializing_if = "Option::is_none")]

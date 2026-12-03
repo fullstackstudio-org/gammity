@@ -14,6 +14,7 @@
   import { adapterHref, adapterScanHref, streamHref } from '../router.svelte';
   import type { Selection } from '../selection.svelte';
   import { toasts } from '../toast.svelte';
+  import AdapterDelete from './AdapterDelete.svelte';
   import AdapterStateMark from './AdapterStateMark.svelte';
   import ConfirmButton from './ConfirmButton.svelte';
   import EditNotices from './EditNotices.svelte';
@@ -41,7 +42,8 @@
 
   const st = $derived(row.status);
   const meta = $derived(STATE_META[st.state]);
-  const device = $derived(devices.find((d) => d.adapter === row.adapter && d.frontend === row.frontend));
+  // The tuner the adapter has open (or would): the devices listing says who uses each.
+  const device = $derived(devices.find((d) => d.used_by === row.id) ?? devices.find((d) => d.adapter === row.adapter && d.frontend === row.frontend));
   const uses = $derived(usesOf(row.id));
   const cause = $derived(causeOf(st, row.system));
   const parts = $derived(tuneParts(tuneOf(row.id)));
@@ -85,6 +87,8 @@
   const tuneIssues = $derived((s?.shown ?? []).filter((i) => i.path === 'tune' || i.path.startsWith('tune.')));
 
   // ---- restart ---------------------------------------------------------------------------
+
+  let deleter = $state<AdapterDelete | undefined>();
 
   let restarting = $state(false);
   async function restart() {
@@ -174,16 +178,27 @@
         {#each uses.slice(0, 2) as u, i (u.stream + u.input)}<a href={streamHref(u.stream)}>{u.stream}</a>{i < Math.min(uses.length, 2) - 1 ? ',' : ''}{/each}{uses.length > 2 ? ` +${uses.length - 2}` : ''}
       {/if}
     </p>
-    {#if auth.canAdmin && st.state !== 'disabled'}
+    {#if auth.canAdmin}
       <div class="acts">
-        {#if tunable}
-          <a class="btn small" href={adapterScanHref(row.id)}><Icon name="search" size={14} /> Scan</a>
+        {#if st.state !== 'disabled'}
+          {#if tunable}
+            <a class="btn small" href={adapterScanHref(row.id)}><Icon name="search" size={14} /> Scan</a>
+          {/if}
+          <ConfirmButton small label="Restart" confirmText="Reception stops for a moment. Restart?" busy={restarting} onconfirm={restart} />
         {/if}
-        <ConfirmButton small label="Restart" confirmText="Reception stops for a moment. Restart?" busy={restarting} onconfirm={restart} />
+        {#if live.canEditConfig}
+          <button type="button" class="btn small ghost icon del" aria-label="Delete {row.name ?? row.id}" title="Delete" onclick={() => deleter?.start()}>
+            <Icon name="trash" size={14} />
+          </button>
+        {/if}
       </div>
     {/if}
   </footer>
 </article>
+
+{#if auth.canAdmin && live.canEditConfig}
+  <AdapterDelete bind:this={deleter} id={row.id} name={row.name ?? row.id} />
+{/if}
 
 {#if s}
   <ReviewDialog
@@ -342,4 +357,15 @@
     display: flex;
     gap: var(--s-2);
   }
+  /* A quiet icon until pointed at: the review or the refusal comes before anything is removed. */
+  .del {
+    color: var(--ink-3);
+  }
+  @media (hover: hover) {
+    .del:hover:not(:disabled) {
+      color: var(--alarm);
+      background: var(--alarm-tint);
+    }
+  }
+
 </style>

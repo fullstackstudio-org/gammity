@@ -47,6 +47,7 @@ use crate::{
     diseqc::{SecOutcome, run_sequence},
     params::{ParamError, Prepared, prepare},
     pidplan::{PlanInput, Planned, plan},
+    registry::DeviceRegistry,
     scan::{
         Queue, ScanJob, ScanMode, ScanProgress, ScanState, ScanTransponder, TransponderOrigin,
         announced_transponders, band_tunes, is_complete, lcn_map, nit_transponders,
@@ -80,6 +81,8 @@ pub(crate) struct TaskEnv {
     pub events: broadcast::Sender<AdapterEvent>,
     pub scan_updates: broadcast::Sender<Arc<ScanProgress>>,
     pub runtime: tokio::runtime::Handle,
+    /// Which adapter holds which frontend, and the last error of each.
+    pub devices: Arc<DeviceRegistry>,
 }
 
 /// A source attached to the adapter: where the pump publishes, and what it wants.
@@ -490,6 +493,13 @@ struct Control {
     last_status: FeStatus,
     unc: UncCounter,
     stop: bool,
+    /// Who holds which frontend (shared by all adapters of the manager).
+    devices: Arc<DeviceRegistry>,
+    /// The frontend this adapter claimed in [`Self::devices`] (and has open, or is opening).
+    claimed: Option<DeviceRef>,
+    /// The reason of the last failed open, so a retry that fails the same way is not logged
+    /// again.
+    open_error: Option<String>,
 }
 
 impl Control {
@@ -528,7 +538,32 @@ impl Control {
             last_status: FeStatus::default(),
             unc: UncCounter::default(),
             stop: false,
+            devices: Arc::clone(&env.devices),
+            claimed: None,
+            open_error: None,
         }
+    }
+
+    /// Gives the claimed frontend back (the device is closed or never opened).
+    fn release_device(&mut self) {
+        if let Some(dev) = self.claimed.take() {
+            self.devices.release(dev, &self.shared.id);
+        }
+    }
+
+    /// Remembers a driver error of the frontend in use, for the devices listing.
+    fn record_error(&self, message: String) {
+        if let Some(dev) = self.claimed {
+            self.devices.record_error(dev, &self.shared.id, message);
+        }
+    }
+
+    /// A failed device call while open: remembered for the devices listing, then handed to
+    /// the machine.
+    fn failed(&mut self, what: &str, err: &io::Error) {
+        let failure = Failure::of(err);
+        self.record_error(format!("{what}: {err}"));
+        self.machine.on_failure(self.origin.elapsed(), &failure);
     }
 
     fn now(&self) -> Duration {
@@ -562,6 +597,7 @@ impl Control {
             let _ = self.pump.send(PumpMsg::Drop);
             self.tuner = None;
         }
+        self.release_device();
         tracing::debug!(adapter = %self.shared.id, "control thread stopped");
     }
 
@@ -641,8 +677,56 @@ impl Control {
         let Some(path) = &self.adapter.device_path else {
             return Ok(configured);
         };
-        detect::resolve_device_path(&self.backend.probe(), path, self.adapter.frontend)
-            .ok_or(Failure::DeviceGone)
+        let card = detect::CardRef {
+            path,
+            index: self.adapter.device_index,
+            adapter: self.adapter.adapter,
+            frontend: self.adapter.frontend,
+        };
+        detect::resolve_card(&self.backend.probe(), card).map_err(|err| match err {
+            // An unplugged USB card: wait for it like for any missing device.
+            detect::ResolveError::NotPresent { .. } => Failure::DeviceGone,
+            other => Failure::Config(other.to_string()),
+        })
+    }
+
+    /// Refines an `EBUSY` from the kernel with who holds the frontend, when that is known.
+    fn busy_reason(&self, dev: DeviceRef) -> String {
+        let node = format!("adapter{}/frontend{}", dev.adapter, dev.frontend);
+        let holders: Vec<String> = self
+            .backend
+            .holders()
+            .into_iter()
+            .filter(|(d, _)| *d == dev)
+            .map(|(_, who)| who)
+            .collect();
+        if holders.is_empty() {
+            format!("{node} is in use by another process (EBUSY); stop it or pick another tuner")
+        } else {
+            format!(
+                "{node} is in use by another process: {} (EBUSY)",
+                holders.join(", ")
+            )
+        }
+    }
+
+    /// Logs a failed open once per distinct reason (a retry that fails the same way is quiet).
+    fn open_failed(&mut self, now: Duration, failure: &Failure) {
+        let reason = match failure {
+            Failure::DeviceGone => "device not found".to_owned(),
+            Failure::Unsupported(m) | Failure::Busy(m) | Failure::Config(m) | Failure::Other(m) => {
+                m.clone()
+            }
+        };
+        if self.open_error.as_deref() != Some(reason.as_str()) {
+            if *failure == Failure::DeviceGone {
+                tracing::info!(adapter = %self.shared.id, "cannot open the device: {reason}");
+            } else {
+                tracing::warn!(adapter = %self.shared.id, "cannot open the device: {reason}");
+            }
+            self.open_error = Some(reason);
+        }
+        self.machine.on_open_failed(now, failure);
     }
 
     fn open(&mut self) {
@@ -651,10 +735,23 @@ impl Control {
         let dev = match self.device() {
             Ok(dev) => dev,
             Err(failure) => {
-                self.machine.on_open_failed(now, &failure);
+                self.open_failed(now, &failure);
                 return;
             }
         };
+        if !satip {
+            // Another adapter of this config on the same frontend: say which, and leave the
+            // device alone (the kernel would only answer EBUSY).
+            if let Err(holder) = self.devices.claim(dev, &self.shared.id) {
+                let failure = Failure::Busy(format!(
+                    "adapter{}/frontend{} is in use by adapter {holder}",
+                    dev.adapter, dev.frontend
+                ));
+                self.open_failed(now, &failure);
+                return;
+            }
+            self.claimed = Some(dev);
+        }
         let opening = if satip {
             // The server of a SAT>IP adapter comes from its own settings, not from the
             // device list of the backend.
@@ -678,18 +775,23 @@ impl Control {
                     "device opened"
                 );
                 self.tuner = Some(tuner);
+                self.open_error = None;
                 let _ = self.pump.send(PumpMsg::Reader(reader));
                 self.machine.on_opened(now);
                 self.forced_whole = false;
                 self.apply_filters();
             }
             Err(err) => {
-                let failure = Failure::of(&err);
-                if self.machine.state() != AdapterState::NoDevice || failure != Failure::DeviceGone
-                {
-                    tracing::warn!(adapter = %self.shared.id, "cannot open the device: {err}");
-                }
-                self.machine.on_open_failed(now, &failure);
+                let failure = match Failure::of(&err) {
+                    Failure::Busy(_) => Failure::Busy(self.busy_reason(dev)),
+                    Failure::Other(m) => {
+                        self.record_error(format!("open failed: {m}"));
+                        Failure::Other(m)
+                    }
+                    other => other,
+                };
+                self.release_device();
+                self.open_failed(now, &failure);
             }
         }
     }
@@ -745,6 +847,7 @@ impl Control {
             Ok(false) => {}
             Err(err) => {
                 tracing::warn!(adapter = %self.shared.id, "tune failed: {err}");
+                self.record_error(format!("tune failed: {err}"));
                 self.machine.on_failure(now, &Failure::of(&err));
             }
         }
@@ -784,8 +887,7 @@ impl Control {
         let status = match tuner.status() {
             Ok(s) => s,
             Err(err) => {
-                self.machine
-                    .on_failure(self.origin.elapsed(), &Failure::of(&err));
+                self.failed("reading the status failed", &err);
                 return;
             }
         };
@@ -796,8 +898,7 @@ impl Control {
                     Some(SignalStatus::from_reading(status, &reading, unc, total))
                 }
                 Err(err) => {
-                    self.machine
-                        .on_failure(self.origin.elapsed(), &Failure::of(&err));
+                    self.failed("reading the signal failed", &err);
                     return;
                 }
             }
@@ -820,6 +921,7 @@ impl Control {
     fn close(&mut self) {
         let _ = self.pump.send(PumpMsg::Drop);
         self.tuner = None;
+        self.release_device();
         self.machine.on_closed(self.now());
         self.shared.applied.send_replace(FilterPlan::none());
         self.shared.update(|s| {

@@ -12,7 +12,7 @@ import type { ConfigView } from './api-types';
 import { FormContext } from './form/context.svelte';
 import { PRIMARY } from './form/layout';
 import { pinDefaults, prefillDefaults } from './defaults';
-import { IdFollower, numberedId, uniqueId } from './ids';
+import { IdFollower, numberedId, slugId, uniqueId } from './ids';
 import { shortRevision } from './format';
 import { followersOf, serverList } from './linkrenames';
 import { live } from './live.svelte';
@@ -57,6 +57,11 @@ export interface EditKind {
   takenIds?: () => string[];
   /** What the id of a new entity starts with before it is numbered: `stream`, `multiplex`, `dvbt2`. */
   idBase?: (draft: Obj) => string;
+  /**
+   * The id a new entity has while nothing was typed into its id or name, from its settings now
+   * (an adapter: `dvbc-346`). It follows the settings until the id is edited; made unique.
+   */
+  autoId?: (draft: Obj) => string;
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -111,6 +116,12 @@ export class EditSession {
   draft = $state<any>({});
   /** The pruned entity as it was loaded: what "changed" is measured against and merged from. */
   baseObj = $state.raw<Obj>({});
+  /**
+   * A new entity only: what the form filled in by itself after loading (a tuner picked, the id
+   * that follows it), set by `settle()`. Unsaved edits are counted from here, so an untouched
+   * form is not dirty; the review of the create still shows everything against `baseObj`.
+   */
+  private clean = $state.raw<Obj | null>(null);
   /** The entity as the server sent it, for Discard. */
   private raw: Obj = {};
   revision = $state('');
@@ -163,7 +174,9 @@ export class EditSession {
 
   /** The settings that differ from what is stored. */
   readonly changes = $derived(changedPaths(this.baseObj, this.mine));
-  readonly dirty = $derived(this.changes.length > 0);
+  /** The edits of the person: `changes`, but for a new entity counted from what the form filled in. */
+  readonly edits = $derived(this.clean ? changedPaths(this.clean, this.mine) : this.changes);
+  readonly dirty = $derived(this.edits.length > 0);
 
   /** The tabs that hold unsaved changes. */
   readonly dirtyTabs = $derived(new Set(this.changes.map((p) => this.kind.tabOf(p, this.draft))));
@@ -215,11 +228,24 @@ export class EditSession {
     this.followName();
   }
 
+  /**
+   * A new entity: takes what the form filled in by itself so far (and the id that follows it) as
+   * its starting point, so leaving the form untouched asks nothing. Call it once the page made its
+   * own choices, before the person touches anything.
+   */
+  settle() {
+    if (this.mode !== 'new' || !this.loaded) return;
+    this.followName();
+    this.clean = clone(this.mine);
+  }
+
   /** A new entity: its id follows the slug of its name until the person edits the id. */
   private followName() {
     if (this.mode !== 'new' || !this.follower || !this.loaded) return;
     const taken = (this.kind.takenIds?.() ?? []).filter((id) => id !== this.draft.id);
-    const id = this.follower.next(this.draft.id, this.draft.name, taken);
+    const auto = this.kind.autoId?.(this.draft);
+    const fallback = auto !== undefined ? uniqueId(slugId(auto) || this.kind.noun, taken) : undefined;
+    const id = this.follower.next(this.draft.id, this.draft.name, taken, fallback);
     if (id !== null) this.draft.id = id;
   }
 
@@ -294,9 +320,13 @@ export class EditSession {
       this.raw = clone(reply.data);
       this.draft = clone(reply.data);
       this.follower = null;
+      this.clean = null;
       if (this.mode === 'new' && !this.from && (this.draft.id === undefined || this.draft.id === '')) {
         // A new entity starts with an id of its own, which follows its name until it is edited.
-        const first = numberedId(this.kind.idBase?.(this.draft) ?? this.kind.noun, this.kind.takenIds?.() ?? []);
+        const taken = this.kind.takenIds?.() ?? [];
+        const auto = this.kind.autoId?.(this.draft);
+        const first =
+          auto !== undefined ? uniqueId(slugId(auto) || this.kind.noun, taken) : numberedId(this.kind.idBase?.(this.draft) ?? this.kind.noun, taken);
         this.draft.id = first;
         reply.data.id = first;
         this.raw.id = first;
@@ -468,6 +498,7 @@ export class EditSession {
         toasts.show('ok', this.mode === 'new' ? `${cap} ${newId} created.` : this.renamed ? `${cap} renamed to ${newId}.${following}` : `${cap} ${newId} saved.`);
       }
       this.baseObj = mine;
+      this.clean = null;
       if (this.ctx) this.ctx.pendingSources = [];
       this.revision = reply.data.revision;
       if (this.mode === 'new' || this.renamed) {
