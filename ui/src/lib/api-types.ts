@@ -4448,6 +4448,95 @@ export interface OutputPush {
 /** State of an output. */
 export type OutputState = "idle" | "starting" | "running" | "failed" | "stopped" | "unavailable" | "unsupported_codec" | "disabled";
 
+/** One capture. */
+export interface PacketCapture {
+  /** Who started it. */
+  by?: string | null;
+  /** What the file holds; known once data came in. */
+  content?: PacketCaptureContent | null;
+  /** Records dropped because the writer could not keep up (the stream is never held back). */
+  dropped: number;
+  /** Why it ended. */
+  ended_by?: PacketCaptureEnd | null;
+  /** What went wrong, for a failed capture. */
+  error?: string | null;
+  /** The name of the download. */
+  file_name: string;
+  /** End, milliseconds since the Unix epoch; empty while running. */
+  finished_ms?: number | null;
+  /** The file format. */
+  format: PacketCaptureFormat;
+  /** The id; also the name of the file without its extension. */
+  id: string;
+  /** The size limit, in bytes. */
+  max_bytes: number;
+  /** Records in the file: datagrams for a pcap file, TS packets for a `.ts` file. */
+  records: number;
+  /** The time asked for, in seconds. */
+  seconds: number;
+  /** Input or output. */
+  side: PacketCaptureSide;
+  /** Bytes in the file so far. */
+  size_bytes: number;
+  /** Start, milliseconds since the Unix epoch. */
+  started_ms: number;
+  /** Where the capture is. */
+  state: PacketCaptureState;
+  /** The stream. */
+  stream: string;
+  /** The id of the input or output. */
+  target: string;
+}
+
+/** What the file of a capture holds. */
+export type PacketCaptureContent = "udp" | "ts_in_udp" | "ts";
+
+/** Why a capture ended. */
+export type PacketCaptureEnd = "time" | "size" | "stopped" | "error";
+
+/** The file format of a capture. */
+export type PacketCaptureFormat = "pcap" | "ts";
+
+/** The list of captures (`GET /captures`), newest first, and the limits of this server. */
+export interface PacketCaptureList {
+  /** The captures. */
+  captures: PacketCapture[];
+  /** The directory the files are in on the server, for the `pcap` input. */
+  dir: string;
+  /** How many may run at the same time. */
+  max_running: number;
+  /** The longest capture, in seconds. */
+  max_seconds: number;
+  /** The disk all captures together may use, in bytes. */
+  max_total_bytes: number;
+  /** How long a finished capture is kept, in hours. */
+  retention_hours: number;
+  /** Bytes the captures use now. */
+  used_bytes: number;
+}
+
+/** Which side of a stream is captured. */
+export type PacketCaptureSide = "input" | "output";
+
+/** The body of `POST /captures`. */
+export interface PacketCaptureStart {
+  /** The file format. Default: `pcap`. */
+  format?: PacketCaptureFormat | null;
+  /** The size limit in MiB: 1 to 1024. Default: 128. */
+  max_mb?: number | null;
+  /** How long to record, in seconds: 1 to 600. Default: 30. */
+  seconds?: number | null;
+  /** Input or output. */
+  side: PacketCaptureSide;
+  /** The stream. */
+  stream: string;
+  /** The id of the input or output. */
+  target: string;
+}
+
+/** Where a capture is in its life. */
+export type PacketCaptureState = "running" | "done" | "stopped" | "failed";
+
 /** The PAT. */
 export interface PatInfo {
   /** Network PID (program 0), if listed. */

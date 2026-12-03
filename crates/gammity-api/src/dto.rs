@@ -19,6 +19,7 @@ mod media;
 mod media_library;
 mod monitoring;
 mod mux;
+mod packet_capture;
 mod rtmp;
 mod scte35;
 mod srt;
@@ -36,6 +37,7 @@ pub use media::*;
 pub use media_library::*;
 pub use monitoring::*;
 pub use mux::*;
+pub use packet_capture::*;
 pub use rtmp::*;
 pub use scte35::*;
 pub use srt::*;
@@ -4026,6 +4028,9 @@ struct ApiTypes {
     bulk_write: BulkWrite,
     bulk_fallback: BulkFallback,
     media_library: MediaLibrary,
+    packet_capture: PacketCapture,
+    packet_capture_start: PacketCaptureStart,
+    packet_capture_list: PacketCaptureList,
     media_file: MediaFile,
     media_uploaded: MediaUploaded,
     media_rename: MediaRename,

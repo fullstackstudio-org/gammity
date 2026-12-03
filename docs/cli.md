@@ -28,6 +28,7 @@ Operate
   restart        Restart the service and wait until it is healthy
   reload         Re-read the config file without restarting
   cluster        Show the cluster this gammity belongs to
+  capture        Record what a stream receives or sends
 
 Diagnose
   doctor         Check the host: network settings, Let's Encrypt readiness
@@ -146,6 +147,12 @@ hash) as JSON on stdout. The roles are `admin`, `operator`, `observer` and `stre
 For a user who is locked out, on the server itself: `gammity user reset-password <name> -c <config>` gives a new random
 password (printed once, line `New password of '<name>': ...`) that must be changed at the next login, and
 `gammity user reset-2fa <name> -c <config>` turns off two-factor authentication. See [the API](api.md#authentication).
+
+## `gammity capture`
+
+`gammity capture start|list|download|stop|delete` record what an input receives or an output sends, as a pcap or `.ts`
+file, through the API of the running gammity (`-c <config>`, `--url`, `--token` or `GAMMITY_TOKEN`; an operator token).
+See [packet-capture.md](packet-capture.md).
 
 ## `gammity ts`
 

@@ -247,6 +247,13 @@ impl Output for UdpOutputTask {
     async fn run(self: Box<Self>, mut ctx: OutputCtx) -> Result<(), OutputError> {
         let p = &self.params;
         let socket = open_socket(p)?;
+        // A packet capture of this output records the datagrams as they are sent.
+        ctx.stats.tap.provides_datagrams();
+        let tap = DatagramTap {
+            stats: Arc::clone(&ctx.stats),
+            src: socket.local_addr().ok(),
+            dst: p.dest,
+        };
         // A deletion is sent only for a session that was announced (a gated output may never
         // have announced).
         let mut announced = false;
@@ -279,7 +286,9 @@ impl Output for UdpOutputTask {
                     shaping: cbr.shaping,
                 };
                 let name = format!("{}/{}", ctx.stream_id.as_str(), ctx.output_id.as_str());
-                let sink = Box::new(cbr_sink(p, cbr, socket, &self.stats, &name, &ctx.gate));
+                let sink = Box::new(
+                    cbr_sink(p, cbr, socket, &self.stats, &name, &ctx.gate).with_tap(tap.clone()),
+                );
                 let key = handover_key(&ctx);
                 let adopted = (cbr.shaping == Shaping::PreShaped)
                     .then(|| handover::take(&key, &cfg, &ctx.bus))
@@ -314,6 +323,7 @@ impl Output for UdpOutputTask {
                 stats: &self.stats,
                 errors_logged: 0,
                 gate: ctx.gate.clone(),
+                tap: tap.clone(),
             }),
         };
         ctx.set_status(OutputStatus::Running);
@@ -621,6 +631,30 @@ struct Sender<'a> {
     errors_logged: u64,
     /// The cluster fence of the output (task 15.7): checked at every flush.
     gate: SendGate,
+    /// Where a packet capture of this output attaches.
+    tap: DatagramTap,
+}
+
+/// What a UDP output needs to hand its datagrams to a packet capture.
+#[derive(Clone)]
+struct DatagramTap {
+    stats: Arc<gammity_core::stats::OutputStats>,
+    /// The local address of the socket.
+    src: Option<SocketAddr>,
+    /// Where the datagrams go.
+    dst: SocketAddr,
+}
+
+impl DatagramTap {
+    /// Copies the datagrams that were sent to the capture, if one is attached.
+    fn sent(&self, datagrams: &[&[u8]]) {
+        if !self.stats.tap.is_active() {
+            return;
+        }
+        for d in datagrams {
+            self.stats.tap.datagram(self.src, Some(self.dst), d);
+        }
+    }
 }
 
 impl Sender<'_> {
@@ -710,6 +744,7 @@ impl Sender<'_> {
             };
             match result {
                 Ok(sent) => {
+                    self.tap.sent(&batch[..sent.min(batch.len())]);
                     self.stats.datagrams.add(sent as u64);
                     if self.gso {
                         self.stats.gso_datagrams.add(sent as u64);
@@ -874,6 +909,8 @@ struct UdpSink {
     txtimes: Vec<u64>,
     /// The cluster fence of the output (task 15.7): checked for every batch.
     gate: SendGate,
+    /// Where a packet capture of this output attaches.
+    tap: Option<DatagramTap>,
 }
 
 impl UdpSink {
@@ -891,7 +928,14 @@ impl UdpSink {
             txtime,
             txtimes: Vec::with_capacity(MAX_BATCH),
             gate: SendGate::open(),
+            tap: None,
         }
+    }
+
+    /// Hands the sent datagrams to a packet capture.
+    fn with_tap(mut self, tap: DatagramTap) -> Self {
+        self.tap = Some(tap);
+        self
     }
 
     /// A gate for the sink.
@@ -974,6 +1018,9 @@ impl PacedSink for UdpSink {
             return r;
         }
         let r = pacer::sys::send_batch(&self.socket, datagrams);
+        if let Some(tap) = &self.tap {
+            tap.sent(&datagrams[..r.sent.min(datagrams.len())]);
+        }
         self.account(r)
     }
 
@@ -998,6 +1045,9 @@ impl PacedSink for UdpSink {
         transmit_times(departures, base, base_ns, floor_ns, &mut times);
         let r = pacer::sys::send_batch_at(&self.socket, datagrams, Some(&times));
         self.txtimes = times;
+        if let Some(tap) = &self.tap {
+            tap.sent(&datagrams[..r.sent.min(datagrams.len())]);
+        }
         self.account(r)
     }
 }

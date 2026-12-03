@@ -134,6 +134,8 @@ pub struct SourceStats {
     pub failures: Counter,
     /// Current number of subscribers (gauge).
     pub subscribers: Counter,
+    /// Where a packet capture attaches to what this source publishes.
+    pub tap: crate::tap::TapPoint,
 }
 
 /// Plain copy of [`SourceStats`].
@@ -255,6 +257,9 @@ pub struct OutputStats {
     pub gated_chunks: Counter,
     /// Where a listening output (SRT listener) is bound; empty for every other output.
     pub listening: ListenAddrs,
+    /// Where a packet capture attaches to what this output takes from the stream bus (or, for
+    /// a UDP output, sends).
+    pub tap: crate::tap::TapPoint,
 }
 
 /// Plain copy of [`OutputStats`].

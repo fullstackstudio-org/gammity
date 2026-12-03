@@ -274,6 +274,9 @@ impl SourceCtx {
     #[inline]
     pub fn publish(&self, chunk: TsChunk) {
         self.stats.record_chunk(chunk.packet_count());
+        if self.stats.tap.is_active() {
+            self.stats.tap.ts(chunk.data());
+        }
         self.bus.send(chunk);
     }
 

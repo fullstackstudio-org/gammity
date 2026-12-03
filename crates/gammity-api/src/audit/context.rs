@@ -158,6 +158,10 @@ const ACTIONS: &[(&str, &str, &str)] = &[
         "adapter.scan_streams",
     ),
     ("DELETE", "/scans/{id}", "scan.delete"),
+    ("POST", "/captures", "capture.start"),
+    ("POST", "/captures/{id}/stop", "capture.stop"),
+    ("DELETE", "/captures/{id}", "capture.delete"),
+    ("GET", "/captures/{id}/download", "capture.download"),
     ("POST", "/users", "user.create"),
     ("PUT", "/users/{name}", "user.update"),
     ("DELETE", "/users/{name}", "user.delete"),
@@ -206,6 +210,10 @@ fn is_exempt(template: &str) -> bool {
 /// Whether a request is a mutation the audit log covers.
 #[must_use]
 pub fn is_audited(method: &Method, template: &str) -> bool {
+    // A download of stream content is recorded like a change.
+    if *method == Method::GET && template == "/captures/{id}/download" {
+        return true;
+    }
     !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) && !is_exempt(template)
 }
 

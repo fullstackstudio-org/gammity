@@ -446,6 +446,19 @@ pub fn router_with_api(
                     "/adapters/{id}/scan/streams",
                     post(routes::adapters::scan_streams),
                 )
+                .route(
+                    "/captures",
+                    get(routes::packet_captures::list).post(routes::packet_captures::start),
+                )
+                .route(
+                    "/captures/{id}",
+                    get(routes::packet_captures::get).delete(routes::packet_captures::delete),
+                )
+                .route("/captures/{id}/stop", post(routes::packet_captures::stop))
+                .route(
+                    "/captures/{id}/download",
+                    get(routes::packet_captures::download),
+                )
                 .route("/scans", get(routes::scans::list))
                 .route(
                     "/scans/{id}",

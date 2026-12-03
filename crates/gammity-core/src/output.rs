@@ -144,6 +144,9 @@ impl OutputCtx {
             Ok(chunk) => {
                 self.stats.chunks.inc();
                 self.stats.bytes.add(chunk.len() as u64);
+                if self.stats.tap.is_active() {
+                    self.stats.tap.ts(chunk.data());
+                }
                 OutputEvent::Chunk(chunk)
             }
             Err(RecvError::Lagged(n)) => {
@@ -174,6 +177,9 @@ impl OutputCtx {
             Ok(chunk) => {
                 self.stats.chunks.inc();
                 self.stats.bytes.add(chunk.len() as u64);
+                if self.stats.tap.is_active() {
+                    self.stats.tap.ts(chunk.data());
+                }
                 Some(OutputEvent::Chunk(chunk))
             }
             Err(TryRecvError::Lagged(n)) => {

@@ -6,12 +6,13 @@
   // SourceStep): `tab` says which form shows. It returns the config of one input, reads nothing it
   // does not show and writes nothing: the caller puts the input in its draft.
   import { onMount, untrack } from 'svelte';
-  import type { AdapterRow, AdapterServicesInfo, CaptureDevices, SourceCatalogue, SourceEntry, VideoDevice } from '../api-types';
+  import type { AdapterRow, AdapterServicesInfo, CaptureDevices, PacketCaptureList, SourceCatalogue, SourceEntry, VideoDevice } from '../api-types';
   import { COMMON_FPS, formatsOf, deviceDetail, loadCaptureDevices, sizeText, sizesOf, suggestedFormat, videoPath, audioChoices } from '../capture';
   import { serviceTypeLabel } from '../adapters';
   import { api, errorText } from '../api';
   import { typeBase, uniqueId } from '../ids';
   import { flowProblem, pcapInput } from '../pcap';
+  import { bytes, dateTime } from '../format';
   import type { InputConfig } from '../prefill';
   import { features } from '../features.svelte';
   import { live } from '../live.svelte';
@@ -174,6 +175,22 @@
     value = flowProblem(pcapFlow) ? null : (pcapInput(freeId('pcap'), pcapPath, pcapFlow, pcapLoop) as InputConfig | null);
   });
   const flowError = $derived(flowProblem(pcapFlow));
+  // The pcap captures this server made itself (docs/packet-capture.md) can be replayed as they are.
+  let ownCaptures = $state<{ path: string; label: string }[]>([]);
+  $effect(() => {
+    if (tab !== 'pcap') return;
+    let alive = true;
+    api
+      .get<PacketCaptureList>('/captures')
+      .then((list) => {
+        if (!alive) return;
+        ownCaptures = list.captures
+          .filter((c) => c.format === 'pcap' && c.state !== 'failed' && c.size_bytes > 0)
+          .map((c) => ({ path: `${list.dir}/${c.file_name}`, label: `${c.stream} ${c.side} ${c.target}, ${bytes(c.size_bytes)}, ${dateTime(c.started_ms)}` }));
+      })
+      .catch(() => alive && (ownCaptures = []));
+    return () => (alive = false);
+  });
 
   // ---- capture device -----------------------------------------------------------------------
   // The V4L2 devices and ALSA capture devices of this server (`GET /capture/devices`), a
@@ -392,6 +409,15 @@
   {:else if tab === 'pcap'}
     <div class="form">
       <label class="f"><span class="t-label">Capture file<span class="req" aria-hidden="true"> *</span></span><input class="field mono" placeholder="/var/lib/gammity/captures/news.pcap" bind:value={pcapPath} autocomplete="off" spellcheck="false" /><span class="help">The full path of a pcap or pcapng file on this server. Its datagrams are replayed at the pace they were captured.</span></label>
+      {#if ownCaptures.length > 0}
+        <label class="f"><span class="t-label">Or a capture of this server</span>
+          <select class="field" value="" onchange={(e) => { if (e.currentTarget.value !== '') pcapPath = e.currentTarget.value; e.currentTarget.value = ''; }}>
+            <option value="">Choose a capture</option>
+            {#each ownCaptures as c (c.path)}<option value={c.path}>{c.label}</option>{/each}
+          </select>
+          <span class="help">The pcap files of Capture... on a stream, kept for a day.</span>
+        </label>
+      {/if}
       <label class="f"><span class="t-label">Flow</span><input class="field mono" placeholder="239.1.1.1:5000" bind:value={pcapFlow} autocomplete="off" spellcheck="false" /><span class="help" class:err={flowError}>{flowError ?? 'The destination address and port of the datagrams to play. Empty: the first flow in the file that carries a transport stream.'}</span></label>
       <Toggle checked={pcapLoop} onchange={(v) => (pcapLoop = v)} label="Play in a loop" help="On: it starts again when it ends." />
     </div>

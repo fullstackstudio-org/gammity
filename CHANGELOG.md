@@ -9,6 +9,15 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- **Packet captures of a stream**: record what one input receives or one output sends, for 1 to 600 seconds (default 30)
+  and up to 1 GiB, as a **pcap** file (the real UDP or RTP datagrams with their times for a UDP input or output; the TS as
+  gammity sees it in synthetic UDP/IP for SRT, HTTP, HLS, DVB and the rest, readable by Wireshark and TSDuck) or as a plain
+  `.ts` file. A bounded, non-blocking tap: when the disk cannot keep up the capture drops data (counted), never the stream.
+  Files live in `<data_dir>/captures`; per server three captures at a time and 4 GiB in all, finished ones are removed after
+  24 hours. API `POST /captures`, `GET /captures`, `GET /captures/{id}`, `GET /captures/{id}/download`, `POST
+  /captures/{id}/stop`, `DELETE /captures/{id}` (operators; start, stop, delete and download are audited); command
+  `gammity capture start|list|download|stop|delete`; **Capture...** on the Inputs and Outputs tabs with a list of captures
+  and their download. See [docs/packet-capture.md](docs/packet-capture.md).
 - **TS file tools**: `gammity ts fix IN OUT` repairs continuity counters and drops broken and duplicate packets,
   `gammity ts resync IN OUT` cuts a file into 188-byte packets again (also from 192-byte `.m2ts` and 204-byte input, and
   past damaged stretches) and `gammity ts retime IN OUT --offset T|--start T` shifts PCR, PTS and DTS. They never change

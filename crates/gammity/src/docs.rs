@@ -64,6 +64,8 @@ pub const DVB: &str = "dvb";
 pub const EPG: &str = "epg";
 /// Clusters.
 pub const CLUSTER: &str = "cluster";
+/// Packet captures of a stream.
+pub const PACKET_CAPTURE: &str = "packet-capture";
 /// The transport stream file tools.
 pub const TS_TOOLS: &str = "ts-tools";
 
@@ -99,6 +101,7 @@ pub const ALL: &[&str] = &[
     EPG,
     CLUSTER,
     TS_TOOLS,
+    PACKET_CAPTURE,
 ];
 
 /// The full address of a page.

@@ -2,6 +2,7 @@
 
 use gammity_config::{ConfigError, Issue};
 
+pub mod capture;
 pub mod check;
 pub mod cluster;
 pub mod ctl;
