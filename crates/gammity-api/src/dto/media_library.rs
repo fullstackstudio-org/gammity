@@ -106,6 +106,11 @@ pub enum MediaRecipe {
     Picture(PictureRecipe),
     /// A video: transcoded and/or resized; always an MPEG transport stream.
     Video(VideoRecipe),
+    /// A video made of a picture: the picture held for a while, as a looping clip. The result
+    /// is a video.
+    PictureToVideo(PictureToVideoRecipe),
+    /// A picture made of a video: one frame. The result is a picture.
+    VideoToPicture(VideoToPictureRecipe),
 }
 
 /// The output format of a picture variant.
@@ -205,6 +210,86 @@ pub struct VideoRecipe {
     /// AAC bit rate in kbit/s (32 to 512); `aac` only. Default 128.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_bitrate_kbps: Option<u32>,
+}
+
+/// The video codec of a video made of a picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PictureVideoCodec {
+    /// H.264 (libx264).
+    H264,
+    /// H.265 (libx265).
+    Hevc,
+}
+
+/// The audio of a video made of a picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PictureVideoAudio {
+    /// A silent AAC track (stereo, 48 kHz), so players and outputs that expect audio work.
+    #[default]
+    Silence,
+    /// No audio track.
+    None,
+}
+
+fn default_clip_seconds() -> u32 {
+    10
+}
+
+/// A video made of a picture: the picture shown for `duration_s`, encoded as an MPEG transport
+/// stream with a keyframe every 2 s that loops seamlessly (a `file` input repeats it).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PictureToVideoRecipe {
+    /// Length of the clip in seconds (1 to 3600). Default 10.
+    #[serde(default = "default_clip_seconds")]
+    pub duration_s: u32,
+    /// H.264 or H.265.
+    pub video: PictureVideoCodec,
+    /// Width in pixels (16 to 7680, even). Without both sizes the picture's size is used
+    /// (rounded down to even); one size keeps the aspect ratio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// Height in pixels (16 to 7680, even).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// How the picture fits when both `width` and `height` are given.
+    #[serde(default)]
+    pub fit: MediaFit,
+    /// Frame rate (1 to 120). Default 25.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<f64>,
+    /// Video bit rate in kbit/s (100 to 50000). Without it a constant quality is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_bitrate_kbps: Option<u32>,
+    /// Silent AAC (default) or no audio.
+    #[serde(default)]
+    pub audio: PictureVideoAudio,
+}
+
+/// A picture made of a video: the frame at `at_s`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VideoToPictureRecipe {
+    /// The position of the frame in seconds (0 to 86400). Default 0 (the first frame).
+    #[serde(default)]
+    pub at_s: f64,
+    /// PNG or JPEG.
+    pub format: PictureFormat,
+    /// Width in pixels (16 to 7680). Without it the width follows from the height and the
+    /// aspect ratio; without both the size stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// Height in pixels (16 to 7680).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// How the frame fits when both `width` and `height` are given.
+    #[serde(default)]
+    pub fit: MediaFit,
+    /// JPEG quality, 1 (smallest) to 100 (best); `jpeg` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<u8>,
 }
 
 /// Body of `POST /media/{id}/variants`: the recipe and an optional name. The recipe may also be

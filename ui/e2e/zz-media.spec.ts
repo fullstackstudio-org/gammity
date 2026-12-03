@@ -176,7 +176,6 @@ test('bulk "Set fallback": review per stream, save, and remove again', async ({ 
   await page.getByRole('region', { name: 'Common changes' }).getByRole('button', { name: 'Set fallback' }).click();
   const form = page.getByRole('dialog', { name: 'Set the fallback' });
   await expect(form.getByRole('button', { name: 'Review' })).toBeDisabled();
-  await form.getByLabel('Text on the picture').fill('Back soon');
   await form.getByRole('button', { name: 'Use No signal' }).click();
   await expect(form).toContainText('Chosen: No signal');
   // The dialogs fade in; the picture is taken when they have settled.

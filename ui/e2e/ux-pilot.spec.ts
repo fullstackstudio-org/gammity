@@ -69,7 +69,7 @@ test.beforeAll(async ({ playwright }) => {
       { type: 'file', id: 'backup', path: join(root, 'tests', 'fixtures', 'h264_aac_spts.ts'), loop: true },
       { type: 'udp', id: 'spare', address: '127.0.0.1', port: 15999 },
       // A still picture as the fallback: its file does not exist, so it shows as failing.
-      { type: 'image', id: 'slate', path: '/nonexistent/slate.png', text: 'Back soon' },
+      { type: 'image', id: 'slate', path: '/nonexistent/slate.png' },
     ],
     outputs: [{ type: 'http_ts', id: 'ts' }],
     processing: { set_pnr: 101, service: { name: 'MTV', provider: 'Demo' } },

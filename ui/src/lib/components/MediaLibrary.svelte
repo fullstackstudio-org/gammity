@@ -16,7 +16,7 @@
   import { errorText, api } from '../api';
   import { deleteResult, planDelete, skipText, splitKinds } from '../mediabulk';
   import { Selection } from '../selection.svelte';
-  import { acceptOf, anyProcessing, arrange, metaText, pickFiles, usedStreams, usedText, variantNote, variantsOf, withFamilyUse, type MediaFilter, type MediaSort } from '../media';
+  import { acceptOf, anyProcessing, arrange, metaText, pickFiles, rootOf, statusOf, usedStreams, usedText, variantNote, variantsOf, withFamilyUse, type MediaFilter, type MediaSort } from '../media';
   import { media } from '../media.svelte';
   import { mediaHref } from '../router.svelte';
   import { toasts } from '../toast.svelte';
@@ -45,7 +45,11 @@
   const canWrite = $derived(auth.canOperate);
   const manage = $derived(mode === 'manage');
   // A tile is an original that counts the use of its variants as its own ("Unused" means neither is used).
-  const ofKind = $derived(media.originals.filter((m) => !kind || m.kind === kind).map((m) => withFamilyUse(m, variantsOf(media.items, m.id))));
+  // A picker that wants one kind also lists the ready variants that are of that kind though their original is not (a video made of a picture).
+  const converted = $derived(
+    !manage && kind ? media.items.filter((m) => m.parent && m.kind === kind && statusOf(m) === 'ready' && rootOf(media.items, m).kind !== kind) : [],
+  );
+  const ofKind = $derived([...media.originals.filter((m) => !kind || m.kind === kind), ...converted].map((m) => withFamilyUse(m, variantsOf(media.items, m.id))));
   const variantsById = $derived(new Map(ofKind.map((m) => [m.id, variantsOf(media.items, m.id)])));
 
   // A variant that is being made changes under the tile: read the library again while one is.

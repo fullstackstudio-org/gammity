@@ -14,17 +14,15 @@
   // way back to the cards.
   import { onMount, untrack } from 'svelte';
   import type { MediaFile } from '../api-types';
-  import { bytes } from '../format';
   import type { InputConfig } from '../prefill';
   import { typeBase, uniqueId } from '../ids';
   import { art } from '../illustrations/art';
-  import { detailText, displayName, findByPath } from '../media';
+  import { findByPath } from '../media';
   import { media } from '../media.svelte';
   import MoreOptions from '../form/MoreOptions.svelte';
   import ChoiceCards, { type Card } from './ChoiceCards.svelte';
   import MediaLibrary from './MediaLibrary.svelte';
-  import MediaThumb from './MediaThumb.svelte';
-  import MediaVariantSelect from './MediaVariantSelect.svelte';
+  import MediaChosen from './MediaChosen.svelte';
   import Modal from './Modal.svelte';
   import SourcePicker from './SourcePicker.svelte';
   import StreamInputPicker from './StreamInputPicker.svelte';
@@ -71,7 +69,6 @@
   // or a free path or URL under "More options". The SourcePicker has no form for it.
   let mediaPath = $state('');
   let mediaKind = $state<'picture' | 'video'>('picture');
-  let picText = $state('');
   let libraryOpen = $state(false);
   let freeOpen = $state(false);
   const chosen = $derived(findByPath(media.items, mediaPath));
@@ -111,7 +108,6 @@
   $effect(() => {
     if (kind !== 'media') return;
     const where = mediaPath.trim();
-    const text = picText.trim();
     if (where === '') {
       value = null;
       return;
@@ -124,7 +120,6 @@
         type: 'image',
         id: untrack(() => uniqueId(typeBase('image'), takenIds)),
         ...(url ? { url: where } : { path: where }),
-        ...(text ? { text } : {}),
       } as InputConfig;
     }
   });
@@ -145,28 +140,16 @@
           <span class="lbl">Picture or video<span class="req" aria-hidden="true"> *</span></span>
           <div class="mp" data-testid="source-media">
             {#if chosen}
-              <MediaThumb file={chosen} size="small" />
-              <div class="what">
-                <strong class="name">{displayName(media.items, mediaPath)}</strong>
-                <span class="help">{detailText(chosen, bytes)}</span>
-                <MediaVariantSelect path={mediaPath} onchange={(f) => (mediaPath = f.path)} />
-              </div>
+              <MediaChosen file={chosen} path={mediaPath} onversion={(f) => (mediaPath = f.path)} onchange={() => (libraryOpen = true)} />
             {:else if mediaPath.trim() !== ''}
               <div class="what"><span class="mono name">{mediaPath}</span></div>
             {:else}
               <div class="what"><span class="help">Nothing chosen yet.</span></div>
             {/if}
-            <button type="button" class="btn" onclick={() => (libraryOpen = true)}>{mediaPath.trim() === '' ? 'Choose from the library' : 'Change'}</button>
+            {#if !chosen}<button type="button" class="btn" onclick={() => (libraryOpen = true)}>{mediaPath.trim() === '' ? 'Choose from the library' : 'Change'}</button>{/if}
           </div>
           <span class="help">A picture is shown as a still; a video plays in a loop. Upload a new file in the library.</span>
         </div>
-        {#if mediaKind === 'picture'}
-          <label class="f">
-            <span class="lbl">Text on the picture</span>
-            <input class="field" placeholder="We'll be right back" bind:value={picText} />
-            <span class="help">Optional. Empty: the picture alone.</span>
-          </label>
-        {/if}
         <MoreOptions bind:open={freeOpen}>
           <label class="f">
             <span class="lbl">Use a file path or URL instead</span>

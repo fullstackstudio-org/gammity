@@ -7,7 +7,7 @@
   import { clockOf } from '../media';
   import Icon from './Icon.svelte';
 
-  let { file, size = 'card' }: { file: Pick<MediaFile, 'id' | 'kind' | 'thumbnail_url' | 'name'> & { duration_s?: number | null }; size?: 'card' | 'small' } = $props();
+  let { file, size = 'card' }: { file: Pick<MediaFile, 'id' | 'kind' | 'thumbnail_url' | 'name'> & { duration_s?: number | null }; size?: 'card' | 'small' | 'row' } = $props();
 
   let src = $state<string | null>(null);
   let failed = $state(false);
@@ -40,11 +40,11 @@
   {#if src}
     <img {src} alt="" decoding="async" />
   {:else}
-    <span class="tile" aria-hidden="true"><Icon name={file.kind === 'video' ? 'film' : 'grid'} size={size === 'small' ? 18 : 26} /></span>
+    <span class="tile" aria-hidden="true"><Icon name={file.kind === 'video' ? 'film' : 'grid'} size={size === 'card' ? 26 : 18} /></span>
     {#if failed}<span class="none t-small">No preview</span>{/if}
   {/if}
   {#if file.kind === 'video'}
-    <span class="play" aria-hidden="true"><Icon name="play" size={size === 'small' ? 12 : 18} /></span>
+    <span class="play" aria-hidden="true"><Icon name="play" size={size === 'card' ? 18 : 12} /></span>
     {#if file.duration_s != null && file.duration_s > 0}<span class="badge t-small">{clockOf(file.duration_s)}</span>{/if}
   {/if}
 </div>
@@ -64,6 +64,14 @@
   .thumb.small {
     width: 64px;
     flex: none;
+  }
+  .thumb.row {
+    width: 112px;
+    flex: none;
+  }
+  .thumb.row .none,
+  .thumb.row .badge {
+    display: none;
   }
   .thumb.card {
     width: 100%;
@@ -98,7 +106,8 @@
     color: #fff;
     pointer-events: none;
   }
-  .thumb.small .play {
+  .thumb.small .play,
+  .thumb.row .play {
     width: 24px;
     height: 24px;
   }

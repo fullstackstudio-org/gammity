@@ -85,7 +85,7 @@ test('dropped files are sorted before anything is sent', () => {
 });
 
 const udp = (id: string, more: Record<string, unknown> = {}) => ({ type: 'udp', id, address: '239.1.1.1', port: 5000, ...more });
-const pic: FallbackSpec = { kind: 'picture', path: '/m/p.png', text: 'Back soon' };
+const pic: FallbackSpec = { kind: 'picture', path: '/m/p.png' };
 const vid: FallbackSpec = { kind: 'video', path: '/m/v.ts' };
 
 test('a fallback is the last slate, or the last looping file behind another input', () => {
@@ -99,7 +99,7 @@ test('a fallback is the last slate, or the last looping file behind another inpu
 test('set fallback appends, replaces and removes', () => {
   const plain = { id: 'a', inputs: [udp('main')] };
   const added = applyFallback(plain, pic) as { inputs: Record<string, unknown>[] };
-  assert.deepEqual(added.inputs[1], { id: 'fallback', type: 'image', path: '/m/p.png', text: 'Back soon' });
+  assert.deepEqual(added.inputs[1], { id: 'fallback', type: 'image', path: '/m/p.png' });
   assert.equal(plain.inputs.length, 1, 'the stream itself is not changed');
 
   const had = { id: 'b', inputs: [udp('main'), { type: 'image', id: 'slate', path: '/old.png', timeout_s: 9, priority: 7, enabled: false }] };
@@ -144,12 +144,12 @@ test('the recipe builds the request and leaves streams out', () => {
   assert.ok(def);
   const none = def.build({ ...initialValues(def), kind: 'picture' }, { count: 2 });
   assert.match(none.errors[0], /choose a picture/);
-  const ok = def.build({ ...initialValues(def), kind: 'picture', media: 'm0123456789ab', media_path: '/m/p.png', text: ' Back soon ' }, { count: 2 });
+  const ok = def.build({ ...initialValues(def), kind: 'picture', media: 'm0123456789ab', media_path: '/m/p.png' }, { count: 2 });
   assert.deepEqual(ok.errors, []);
   assert.deepEqual(ok.action, {
     action: 'set_fallback',
-    fallback: { kind: 'picture', media: 'm0123456789ab', text: 'Back soon' },
-    spec: { kind: 'picture', path: '/m/p.png', text: 'Back soon' },
+    fallback: { kind: 'picture', media: 'm0123456789ab' },
+    spec: { kind: 'picture', path: '/m/p.png' },
   });
   const config = { streams: [{ id: 'a', inputs: [udp('main')] }, { id: 'r', inputs: [{ type: 'transcode', id: 't', transcoder: 'x' }] }] };
   const { keep, skipped } = splitStreams(config, ['a', 'r'], ok);

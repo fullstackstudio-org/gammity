@@ -833,7 +833,7 @@ pub(crate) async fn create_variant(
 ) -> Response {
     let bad = |m: String| fail(StatusCode::BAD_REQUEST, "recipe_invalid", &m, &[]);
     let Ok(Json(serde_json::Value::Object(mut body))) = body else {
-        return bad("send a recipe: {\"kind\": \"picture\", \"format\": \"jpeg\", ...} or {\"kind\": \"video\", \"video\": \"h264\", ...}".to_owned());
+        return bad("send a recipe: {\"kind\": \"picture\", \"format\": \"jpeg\", ...} or {\"kind\": \"video\", \"video\": \"h264\", ...}, {\"kind\": \"picture_to_video\", \"video\": \"h264\", ...} or {\"kind\": \"video_to_picture\", \"format\": \"jpeg\", ...}".to_owned());
     };
     let name = match body.remove("name") {
         None | Some(serde_json::Value::Null) => None,
@@ -871,6 +871,15 @@ pub(crate) async fn create_variant(
         Ok(r) => r,
         Err(m) => return bad(m),
     };
+    if let MediaRecipe::VideoToPicture(p) = &recipe
+        && let Some(d) = source.duration_s
+        && p.at_s > 0.0
+        && p.at_s >= d
+    {
+        return bad(format!(
+            "at_s is beyond the end of the video ({d:.1} s long)"
+        ));
+    }
     let Some(ffmpeg) = ffmpeg_of(&config) else {
         return fail(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -988,7 +997,11 @@ pub(crate) async fn create_variant(
                 MediaKind::Picture => MAX_PICTURE_BYTES,
                 MediaKind::Video => max_video_bytes(&config),
             },
-            duration_s: source.duration_s,
+            // A clip made of a picture has the length of the recipe; the progress follows it.
+            duration_s: match &recipe {
+                MediaRecipe::PictureToVideo(v) => Some(f64::from(v.duration_s)),
+                _ => source.duration_s,
+            },
         },
         token,
     );

@@ -63,7 +63,7 @@
   {#each variants as v (v.id)}
     {@const status = statusOf(v)}
     {@const block = deleteBlock(v)}
-    <li class="row" data-status={status} data-testid="variant-row">
+    <li class="row" id="variant-{v.id}" data-status={status} data-testid="variant-row">
       <MediaThumb file={v} size="small" />
       <div class="what">
         <strong class="title" title={v.name}>{summary(v)}</strong>

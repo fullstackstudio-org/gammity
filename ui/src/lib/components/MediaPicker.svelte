@@ -5,12 +5,10 @@
   // the library (typed by hand, or a file that was deleted) is shown as it is.
   import { onMount } from 'svelte';
   import type { MediaFile, MediaKind } from '../api-types';
-  import { bytes } from '../format';
-  import { detailText, displayName, findByPath } from '../media';
+  import { findByPath } from '../media';
   import { media } from '../media.svelte';
   import MediaLibrary from './MediaLibrary.svelte';
-  import MediaThumb from './MediaThumb.svelte';
-  import MediaVariantSelect from './MediaVariantSelect.svelte';
+  import MediaChosen from './MediaChosen.svelte';
   import Modal from './Modal.svelte';
 
   let {
@@ -42,23 +40,20 @@
 
 <div class="mp">
   {#if current}
-    <MediaThumb file={current} size="small" />
-    <div class="what">
-      <strong class="name" data-testid="media-name">{displayName(media.items, path)}</strong>
-      <span class="t-meta">{detailText(current, bytes)}</span>
-      <MediaVariantSelect {path} {disabled} onchange={(f) => onchange(f.path)} />
-    </div>
+    <MediaChosen file={current} {path} {disabled} onversion={(f) => onchange(f.path)} onchange={() => (open = true)} />
   {:else if path.trim() !== ''}
     <div class="what">
       <span class="mono path">{path}</span>
       <span class="t-meta">{media.loaded ? 'Not in the media library.' : 'Looking it up in the media library.'}</span>
     </div>
   {:else}
-    <div class="what"><span class="t-meta">No {noun} chosen yet.</span></div>
+    <div class="what"><span class="t-meta">No {noun} chosen yet. {kind === 'picture' ? 'From the media library: a PNG or JPEG.' : 'From the media library, played in a loop.'}</span></div>
   {/if}
-  <button type="button" class="btn" {disabled} onclick={() => (open = true)}>
-    {path.trim() === '' ? `Choose a ${noun}` : 'Change'}
-  </button>
+  {#if !current}
+    <button type="button" class="btn" {disabled} onclick={() => (open = true)}>
+      {path.trim() === '' ? `Choose a ${noun}` : 'Change'}
+    </button>
+  {/if}
 </div>
 
 <Modal title={kind === 'picture' ? 'Choose a picture' : 'Choose a video'} bind:open wide>
@@ -78,13 +73,8 @@
     min-width: 0;
     flex: 1;
   }
-  .name,
   .path {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .path {
+    overflow-wrap: anywhere;
     font-size: var(--t-meta);
   }
 </style>

@@ -74,23 +74,14 @@
   {/if}
 
   {#if mode === 'picture'}
-    <div class="grid">
-      <div class="f">
-        <span class="t-label">Picture</span>
-        <MediaPicker kind="picture" path={String(image.path ?? image.url ?? '')} {disabled} onchange={(p) => setInner('image', 'path', p)} />
-        <span class="t-meta">From the media library: a PNG or JPEG.</span>
-      </div>
-      <label class="f">
-        <span class="t-label">Text on the picture</span>
-        <input class="field" type="text" placeholder="No signal" value={String(image.text ?? '')} {disabled} oninput={(e) => setInner('image', 'text', e.currentTarget.value)} />
-        <span class="t-meta">Optional.</span>
-      </label>
+    <div class="f">
+      <span class="t-label">Picture</span>
+      <MediaPicker kind="picture" path={String(image.path ?? image.url ?? '')} {disabled} onchange={(p) => setInner('image', 'path', p)} />
     </div>
   {:else if mode === 'video'}
     <div class="f">
       <span class="t-label">Video</span>
       <MediaPicker kind="video" path={String(file.path ?? '')} {disabled} onchange={(p) => setInner('file', 'path', p)} />
-      <span class="t-meta">From the media library, played in a loop.</span>
     </div>
   {:else if mode === 'stream'}
     <p class="t-meta">
@@ -109,11 +100,6 @@
   }
   .seg {
     align-self: flex-start;
-  }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-    gap: var(--s-4);
   }
   .f {
     display: flex;

@@ -20,8 +20,6 @@ export interface FallbackSpec {
   kind: 'picture' | 'video' | 'none';
   /** The absolute path of the library file (not for `none`). */
   path?: string;
-  /** Text drawn on a picture. */
-  text?: string;
 }
 
 const inputsOf = (stream: Obj): Obj[] => (Array.isArray(stream.inputs) ? (stream.inputs as Obj[]) : []);
@@ -61,7 +59,6 @@ export function applyFallback(stream: Obj, spec: FallbackSpec): Obj {
   const next: Obj = { id: old?.id ?? uniqueId('fallback', inputs.map((i) => String(i.id))) };
   next.type = spec.kind === 'picture' ? 'image' : 'file';
   next.path = spec.path ?? '';
-  if (spec.kind === 'picture' && spec.text) next.text = spec.text;
   for (const key of ['enabled', 'timeout_s']) if (old && old[key] !== undefined) next[key] = old[key];
   if (old && old.priority !== undefined) next.priority = old.priority;
   else if (!old) {

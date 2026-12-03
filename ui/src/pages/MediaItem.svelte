@@ -237,7 +237,13 @@
 
       {#if canWrite}
         <FormSection title="New variant" intro="Makes a new file from this one. The original stays as it is.">
-          <MediaVariantForm item={detail} {variants} ffmpeg={media.ffmpeg} onmade={() => void load()} />
+          <MediaVariantForm
+            item={detail}
+            {variants}
+            ffmpeg={media.ffmpeg}
+            onmade={() => void load()}
+            onopen={(v) => document.getElementById(`variant-${v.id}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })}
+          />
         </FormSection>
       {/if}
     </div>

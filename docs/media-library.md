@@ -150,7 +150,40 @@ A video (from a library video; the result is always an MPEG transport stream wit
 | `audio` | `copy` (default), `aac`, `none` | Copy the first audio track, encode it to stereo AAC, or leave audio out. |
 | `audio_bitrate_kbps` | 32 to 512 | AAC only; default 128. |
 
-A recipe is checked strictly: a picture recipe on a video (or the other way round), a size, frame rate or bit rate with
+A picture made into a video (from a library picture; the result is a **video** item whose `parent` is the picture, so it
+can be a video fallback or the file of a looping `file` input):
+
+```json
+{ "kind": "picture_to_video", "duration_s": 10, "video": "h264", "width": 1920, "height": 1080, "fit": "contain", "audio": "silence" }
+```
+
+| Field | Values | Meaning |
+|---|---|---|
+| `duration_s` | 1 to 3600 (default 10) | Length of the clip. It loops seamlessly (the `file` input repeats it). |
+| `video` | `h264`, `hevc` | libx264 / libx265, preset `veryfast`, yuv420p, a keyframe every 2 s. |
+| `width`, `height`, `fit` | as for videos (even) | Without both sizes the picture's own size is used, rounded down to even. |
+| `fps` | 1 to 120 (default 25) | Frame rate. |
+| `video_bitrate_kbps` | 100 to 50000 | Bit rate; without it a constant quality (CRF 23 / 28). |
+| `audio` | `silence` (default), `none` | A silent stereo AAC track at 48 kHz, so players and outputs that expect audio work, or no audio. |
+
+A video made into a picture (from a library video; the result is a **picture** item whose `parent` is the video):
+
+```json
+{ "kind": "video_to_picture", "at_s": 5, "format": "jpeg", "width": 1280, "height": 720, "fit": "contain", "quality": 85 }
+```
+
+| Field | Values | Meaning |
+|---|---|---|
+| `at_s` | 0 to 86400 (default 0) | The position of the frame. A position beyond the end of a video whose length is known is `400`. |
+| `format`, `width`, `height`, `fit`, `quality` | as for pictures | The output, a still frame such as a thumbnail or a slate. |
+
+Both go through the same queue, progress, de-duplication, delete rules and disk check as the other variants: a picture
+made into a video uses the video slot (progress follows `duration_s`), a frame the picture slot. In the dashboard
+pickers a video made of a picture is listed wherever a video is wanted (with the videos of the library, and among the
+versions of such a video); a picture picker lists only picture versions.
+
+A recipe is checked strictly: a picture recipe on a video (or the other way round, and `picture_to_video` on a video or
+`video_to_picture` on a picture), a size, frame rate or bit rate with
 `copy`, an unknown field or a value out of range is `400 recipe_invalid`. Encoding is done in software (fine for files).
 
 ### Making one

@@ -163,23 +163,14 @@
           {/if}
         </p>
       {:else if v === 'picture' && last}
-        <div class="grid">
-          <div class="f">
-            <span class="t-label">Picture</span>
-            <MediaPicker kind="picture" path={String(last.path ?? '')} disabled={!s.editable} onchange={(p) => set('path', p)} />
-            <span class="t-meta">From the media library: a PNG or JPEG.</span>
-          </div>
-          <label class="f">
-            <span class="t-label">Text on the picture</span>
-            <input class="field" type="text" placeholder="No signal" value={String(last.text ?? '')} disabled={!s.editable} oninput={(e) => set('text', e.currentTarget.value)} />
-            <span class="t-meta">Optional.</span>
-          </label>
+        <div class="f">
+          <span class="t-label">Picture</span>
+          <MediaPicker kind="picture" path={String(last.path ?? '')} disabled={!s.editable} onchange={(p) => set('path', p)} />
         </div>
       {:else if v === 'video' && last}
         <div class="f">
           <span class="t-label">Video</span>
           <MediaPicker kind="video" path={String(last.path ?? '')} disabled={!s.editable} onchange={(p) => set('path', p)} />
-          <span class="t-meta">From the media library, played in a loop.</span>
         </div>
       {:else if v === 'stream'}
         <p class="t-meta">
@@ -233,11 +224,6 @@
   h2 {
     margin: 0;
     font-size: var(--t-body);
-  }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-    gap: var(--s-4);
   }
   .f {
     display: flex;

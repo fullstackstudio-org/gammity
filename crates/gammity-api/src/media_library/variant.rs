@@ -24,8 +24,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::{LIBRARY, Library, MAX_PICTURE_BYTES, Meta, sniff, tool};
 use crate::dto::{
-    MediaFit, MediaKind, MediaRecipe, MediaStatus, PictureFormat, PictureRecipe, VariantAudioCodec,
-    VariantVideoCodec, VideoRecipe,
+    MediaFit, MediaKind, MediaRecipe, MediaStatus, PictureFormat, PictureRecipe,
+    PictureToVideoRecipe, PictureVideoAudio, PictureVideoCodec, VariantAudioCodec,
+    VariantVideoCodec, VideoRecipe, VideoToPictureRecipe,
 };
 
 /// Smallest width or height.
@@ -44,6 +45,51 @@ const VIDEO_TIMEOUT: Duration = Duration::from_secs(6 * 3600);
 const STDERR_LIMIT: u64 = 64 * 1024;
 /// AAC bit rate when the recipe has none.
 pub const DEFAULT_AAC_KBPS: u32 = 128;
+/// Bit rate of the silent AAC track of a video made of a picture.
+const SILENCE_AAC_KBPS: u32 = 64;
+/// Frame rate of a video made of a picture when the recipe has none.
+pub const DEFAULT_PICTURE_FPS: f64 = 25.0;
+/// Longest a video made of a picture may be, in seconds.
+pub const MAX_CLIP_SECONDS: u32 = 3600;
+/// Latest position of the frame of a video made of a picture, in seconds.
+pub const MAX_FRAME_AT_SECONDS: f64 = 86_400.0;
+
+fn check_fps(fps: Option<f64>) -> Result<(), String> {
+    if let Some(fps) = fps
+        && !(fps.is_finite() && (1.0..=120.0).contains(&fps))
+    {
+        return Err("fps must be 1 to 120".to_owned());
+    }
+    Ok(())
+}
+
+fn check_video_bitrate(kbps: Option<u32>) -> Result<(), String> {
+    if let Some(b) = kbps
+        && !(100..=50_000).contains(&b)
+    {
+        return Err("video_bitrate_kbps must be 100 to 50000".to_owned());
+    }
+    Ok(())
+}
+
+fn check_picture_options(
+    format: PictureFormat,
+    width: Option<u32>,
+    height: Option<u32>,
+    quality: Option<u8>,
+) -> Result<(), String> {
+    check_size("width", width, false)?;
+    check_size("height", height, false)?;
+    if let Some(q) = quality {
+        if format != PictureFormat::Jpeg {
+            return Err("quality is for jpeg only".to_owned());
+        }
+        if !(1..=100).contains(&q) {
+            return Err("quality must be 1 to 100".to_owned());
+        }
+    }
+    Ok(())
+}
 
 fn check_size(name: &str, value: Option<u32>, even: bool) -> Result<(), String> {
     let Some(v) = value else { return Ok(()) };
@@ -65,16 +111,7 @@ pub fn normalize(recipe: &MediaRecipe, source: MediaKind) -> Result<MediaRecipe,
             if source != MediaKind::Picture {
                 return Err("a picture recipe needs a picture".to_owned());
             }
-            check_size("width", p.width, false)?;
-            check_size("height", p.height, false)?;
-            if let Some(q) = p.quality {
-                if p.format != PictureFormat::Jpeg {
-                    return Err("quality is for jpeg only".to_owned());
-                }
-                if !(1..=100).contains(&q) {
-                    return Err("quality must be 1 to 100".to_owned());
-                }
-            }
+            check_picture_options(p.format, p.width, p.height, p.quality)?;
             let mut out = p.clone();
             if p.width.is_none() || p.height.is_none() {
                 out.fit = MediaFit::default();
@@ -87,16 +124,8 @@ pub fn normalize(recipe: &MediaRecipe, source: MediaKind) -> Result<MediaRecipe,
             }
             check_size("width", v.width, true)?;
             check_size("height", v.height, true)?;
-            if let Some(fps) = v.fps
-                && !(fps.is_finite() && (1.0..=120.0).contains(&fps))
-            {
-                return Err("fps must be 1 to 120".to_owned());
-            }
-            if let Some(b) = v.video_bitrate_kbps
-                && !(100..=50_000).contains(&b)
-            {
-                return Err("video_bitrate_kbps must be 100 to 50000".to_owned());
-            }
+            check_fps(v.fps)?;
+            check_video_bitrate(v.video_bitrate_kbps)?;
             if v.video == VariantVideoCodec::Copy
                 && (v.width.is_some()
                     || v.height.is_some()
@@ -125,6 +154,40 @@ pub fn normalize(recipe: &MediaRecipe, source: MediaKind) -> Result<MediaRecipe,
             }
             Ok(MediaRecipe::Video(out))
         }
+        MediaRecipe::PictureToVideo(v) => {
+            if source != MediaKind::Picture {
+                return Err("a picture_to_video recipe needs a picture".to_owned());
+            }
+            if !(1..=MAX_CLIP_SECONDS).contains(&v.duration_s) {
+                return Err(format!("duration_s must be 1 to {MAX_CLIP_SECONDS}"));
+            }
+            check_size("width", v.width, true)?;
+            check_size("height", v.height, true)?;
+            check_fps(v.fps)?;
+            check_video_bitrate(v.video_bitrate_kbps)?;
+            let mut out = v.clone();
+            if v.width.is_none() || v.height.is_none() {
+                out.fit = MediaFit::default();
+            }
+            if v.fps.is_none() {
+                out.fps = Some(DEFAULT_PICTURE_FPS);
+            }
+            Ok(MediaRecipe::PictureToVideo(out))
+        }
+        MediaRecipe::VideoToPicture(p) => {
+            if source != MediaKind::Video {
+                return Err("a video_to_picture recipe needs a video".to_owned());
+            }
+            if !(p.at_s.is_finite() && (0.0..=MAX_FRAME_AT_SECONDS).contains(&p.at_s)) {
+                return Err(format!("at_s must be 0 to {MAX_FRAME_AT_SECONDS}"));
+            }
+            check_picture_options(p.format, p.width, p.height, p.quality)?;
+            let mut out = p.clone();
+            if p.width.is_none() || p.height.is_none() {
+                out.fit = MediaFit::default();
+            }
+            Ok(MediaRecipe::VideoToPicture(out))
+        }
     }
 }
 
@@ -136,7 +199,11 @@ pub fn output_of(recipe: &MediaRecipe) -> (MediaKind, &'static str, &'static str
             PictureFormat::Png => (MediaKind::Picture, "png", "png"),
             PictureFormat::Jpeg => (MediaKind::Picture, "jpeg", "jpg"),
         },
-        MediaRecipe::Video(_) => (MediaKind::Video, "ts", "ts"),
+        MediaRecipe::Video(_) | MediaRecipe::PictureToVideo(_) => (MediaKind::Video, "ts", "ts"),
+        MediaRecipe::VideoToPicture(p) => match p.format {
+            PictureFormat::Png => (MediaKind::Picture, "png", "png"),
+            PictureFormat::Jpeg => (MediaKind::Picture, "jpeg", "jpg"),
+        },
     }
 }
 
@@ -163,6 +230,46 @@ pub fn summary(recipe: &MediaRecipe) -> String {
                 Some(s) => format!("{s} {format}"),
                 None => format.to_owned(),
             }
+        }
+        MediaRecipe::PictureToVideo(v) => {
+            let mut parts = vec![
+                format!("{} s", v.duration_s),
+                match v.video {
+                    PictureVideoCodec::H264 => "H.264",
+                    PictureVideoCodec::Hevc => "H.265",
+                }
+                .to_owned(),
+            ];
+            if let Some(s) = size_text(v.width, v.height) {
+                parts.push(s);
+            }
+            if let Some(fps) = v
+                .fps
+                .filter(|f| (*f - DEFAULT_PICTURE_FPS).abs() > f64::EPSILON)
+            {
+                parts.push(format!("{fps} fps"));
+            }
+            if let Some(b) = v.video_bitrate_kbps {
+                parts.push(format!("{b} kb/s"));
+            }
+            let audio = match v.audio {
+                PictureVideoAudio::Silence => "silent AAC",
+                PictureVideoAudio::None => "no audio",
+            };
+            format!("{}, {audio}", parts.join(" "))
+        }
+        MediaRecipe::VideoToPicture(p) => {
+            let format = match p.format {
+                PictureFormat::Png => "PNG",
+                PictureFormat::Jpeg => "JPEG",
+            };
+            let mut text = format!("frame at {} s, ", p.at_s);
+            if let Some(s) = size_text(p.width, p.height) {
+                text.push_str(&s);
+                text.push(' ');
+            }
+            text.push_str(format);
+            text
         }
         MediaRecipe::Video(v) => {
             let mut parts = vec![
@@ -224,17 +331,55 @@ pub fn jpeg_qscale(quality: u8) -> u32 {
 /// The arguments that make a picture variant of `src` in `dst`.
 #[must_use]
 pub fn picture_args(recipe: &PictureRecipe, src: &Path, dst: &Path) -> Vec<String> {
-    let mut args: Vec<String> = ["-nostdin", "-v", "error", "-y", "-i"]
+    still_args(
+        recipe.format,
+        (recipe.width, recipe.height, recipe.fit),
+        recipe.quality,
+        None,
+        src,
+        dst,
+    )
+}
+
+/// The arguments that make a picture of the frame at `recipe.at_s` of the video `src` in `dst`.
+#[must_use]
+pub fn frame_args(recipe: &VideoToPictureRecipe, src: &Path, dst: &Path) -> Vec<String> {
+    still_args(
+        recipe.format,
+        (recipe.width, recipe.height, recipe.fit),
+        recipe.quality,
+        Some(recipe.at_s),
+        src,
+        dst,
+    )
+}
+
+/// One picture of `src` (at `seek` seconds when `src` is a video).
+fn still_args(
+    format: PictureFormat,
+    (width, height, fit): (Option<u32>, Option<u32>, MediaFit),
+    quality: Option<u8>,
+    seek: Option<f64>,
+    src: &Path,
+    dst: &Path,
+) -> Vec<String> {
+    let mut args: Vec<String> = ["-nostdin", "-v", "error", "-y"]
         .into_iter()
         .map(str::to_owned)
         .collect();
-    args.push(src.to_string_lossy().into_owned());
+    if let Some(at) = seek.filter(|at| *at > 0.0) {
+        args.extend(["-ss".to_owned(), at.to_string()]);
+    }
+    args.extend(["-i".to_owned(), src.to_string_lossy().into_owned()]);
+    if seek.is_some() {
+        args.extend(["-map", "0:v:0"].map(str::to_owned));
+    }
     args.extend(["-frames:v".to_owned(), "1".to_owned()]);
     let mut filters: Vec<String> = Vec::new();
-    if let Some(f) = fit_filter(recipe.width, recipe.height, recipe.fit, false) {
+    if let Some(f) = fit_filter(width, height, fit, false) {
         filters.push(f);
     }
-    match recipe.format {
+    match format {
         PictureFormat::Png => {
             if !filters.is_empty() {
                 filters.push("setsar=1".to_owned());
@@ -249,11 +394,11 @@ pub fn picture_args(recipe: &PictureRecipe, src: &Path, dst: &Path) -> Vec<Strin
     if !filters.is_empty() {
         args.extend(["-vf".to_owned(), filters.join(",")]);
     }
-    match recipe.format {
+    match format {
         PictureFormat::Png => args.extend(["-c:v".to_owned(), "png".to_owned()]),
         PictureFormat::Jpeg => {
             args.extend(["-c:v".to_owned(), "mjpeg".to_owned()]);
-            if let Some(q) = recipe.quality {
+            if let Some(q) = quality {
                 args.extend(["-q:v".to_owned(), jpeg_qscale(q).to_string()]);
             }
         }
@@ -351,6 +496,130 @@ pub fn video_args(recipe: &VideoRecipe, src: &Path, dst: &Path, max_bytes: u64) 
     args
 }
 
+/// The arguments that make a video of the picture `src` in `dst`: the picture looped for
+/// `duration_s`, a silent AAC track unless `audio` is none, a keyframe every 2 s, an MPEG
+/// transport stream of at most `max_bytes`, with progress on stdout.
+#[must_use]
+pub fn picture_video_args(
+    recipe: &PictureToVideoRecipe,
+    src: &Path,
+    dst: &Path,
+    max_bytes: u64,
+) -> Vec<String> {
+    let s = str::to_owned;
+    let fps = recipe.fps.unwrap_or(DEFAULT_PICTURE_FPS);
+    let mut args: Vec<String> = [
+        "-nostdin",
+        "-v",
+        "error",
+        "-nostats",
+        "-progress",
+        "pipe:1",
+        "-y",
+        "-loop",
+        "1",
+        "-framerate",
+    ]
+    .map(s)
+    .to_vec();
+    args.push(fps.to_string());
+    args.extend([s("-i"), src.to_string_lossy().into_owned()]);
+    if recipe.audio == PictureVideoAudio::Silence {
+        args.extend(
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=channel_layout=stereo:sample_rate=48000",
+            ]
+            .map(s),
+        );
+    }
+    args.extend(["-map", "0:v:0"].map(s));
+    if recipe.audio == PictureVideoAudio::Silence {
+        args.extend(["-map", "1:a:0"].map(s));
+    }
+    let mut filters: Vec<String> = Vec::new();
+    match fit_filter(recipe.width, recipe.height, recipe.fit, true) {
+        Some(f) => filters.push(f),
+        // The size of the picture, rounded down to even (4:2:0).
+        None => filters.push("scale=trunc(iw/2)*2:trunc(ih/2)*2".to_owned()),
+    }
+    filters.push(format!("fps={fps}"));
+    filters.push("setsar=1".to_owned());
+    filters.push("format=yuv420p".to_owned());
+    args.extend([s("-vf"), filters.join(",")]);
+    match recipe.video {
+        PictureVideoCodec::Hevc => args.extend(
+            [
+                "-c:v",
+                "libx265",
+                "-preset",
+                "veryfast",
+                "-x265-params",
+                "log-level=error",
+            ]
+            .map(s),
+        ),
+        PictureVideoCodec::H264 => {
+            args.extend(
+                [
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-tune",
+                    "stillimage",
+                ]
+                .map(s),
+            );
+        }
+    }
+    match recipe.video_bitrate_kbps {
+        Some(b) => args.extend([
+            s("-b:v"),
+            format!("{b}k"),
+            s("-maxrate"),
+            format!("{b}k"),
+            s("-bufsize"),
+            format!("{}k", u64::from(b) * 2),
+        ]),
+        None => args.extend([
+            s("-crf"),
+            s(if recipe.video == PictureVideoCodec::Hevc {
+                "28"
+            } else {
+                "23"
+            }),
+        ]),
+    }
+    // A keyframe every 2 s (and at the start): the clip loops, can be switched to and segmented.
+    args.extend(["-force_key_frames", "expr:gte(t,n_forced*2)"].map(s));
+    match recipe.audio {
+        PictureVideoAudio::Silence => args.extend([
+            s("-c:a"),
+            s("aac"),
+            s("-ac"),
+            s("2"),
+            s("-ar"),
+            s("48000"),
+            s("-b:a"),
+            format!("{SILENCE_AAC_KBPS}k"),
+        ]),
+        PictureVideoAudio::None => args.push(s("-an")),
+    }
+    args.extend([
+        s("-t"),
+        recipe.duration_s.to_string(),
+        s("-fs"),
+        max_bytes.to_string(),
+        s("-f"),
+        s("mpegts"),
+    ]);
+    args.push(dst.to_string_lossy().into_owned());
+    args
+}
+
 /// The position in seconds from a line of `-progress` output (`out_time_us=` or the older,
 /// equally microsecond `out_time_ms=`).
 #[must_use]
@@ -368,7 +637,16 @@ pub fn progress_seconds(line: &str) -> Option<f64> {
 #[must_use]
 pub fn estimate_bytes(recipe: &MediaRecipe, source_bytes: u64, duration_s: Option<f64>) -> u64 {
     match recipe {
-        MediaRecipe::Picture(_) => MAX_PICTURE_BYTES,
+        MediaRecipe::Picture(_) | MediaRecipe::VideoToPicture(_) => MAX_PICTURE_BYTES,
+        MediaRecipe::PictureToVideo(v) => {
+            // A still picture needs little, but the estimate stays generous.
+            let kbps = u64::from(v.video_bitrate_kbps.unwrap_or(2000))
+                + match v.audio {
+                    PictureVideoAudio::Silence => u64::from(SILENCE_AAC_KBPS),
+                    PictureVideoAudio::None => 0,
+                };
+            (kbps * 1000 / 8 * u64::from(v.duration_s) * 12 / 10).max(1024 * 1024)
+        }
         MediaRecipe::Video(v) => {
             if let (Some(vb), Some(d)) = (v.video_bitrate_kbps, duration_s) {
                 let ab = match v.audio {
@@ -549,8 +827,8 @@ impl Jobs {
             return Ending::Failed("the variant has no recipe".to_owned());
         };
         let slot = match recipe {
-            MediaRecipe::Picture(_) => &self.picture_slot,
-            MediaRecipe::Video(_) => &self.video_slot,
+            MediaRecipe::Picture(_) | MediaRecipe::VideoToPicture(_) => &self.picture_slot,
+            MediaRecipe::Video(_) | MediaRecipe::PictureToVideo(_) => &self.video_slot,
         };
         let Ok(_permit) = slot.acquire().await else {
             return Ending::Cancelled;
@@ -559,7 +837,12 @@ impl Jobs {
         self.set_progress(&id, 0.0);
         let (args, timeout) = match &recipe {
             MediaRecipe::Picture(p) => (picture_args(p, &job.src, temp), PICTURE_TIMEOUT),
+            MediaRecipe::VideoToPicture(p) => (frame_args(p, &job.src, temp), PICTURE_TIMEOUT),
             MediaRecipe::Video(v) => (video_args(v, &job.src, temp, job.max_bytes), VIDEO_TIMEOUT),
+            MediaRecipe::PictureToVideo(v) => (
+                picture_video_args(v, &job.src, temp, job.max_bytes),
+                VIDEO_TIMEOUT,
+            ),
         };
         let duration = job.duration_s.filter(|d| *d > 0.0);
         let progress = |seconds: f64| {
@@ -617,16 +900,23 @@ async fn check(job: &Job, recipe: &MediaRecipe, temp: &Path) -> Result<Meta, Str
         .await
         .map_err(|e| e.to_string())?;
     match recipe {
-        MediaRecipe::Picture(p) => {
+        MediaRecipe::Picture(_) | MediaRecipe::VideoToPicture(_) => {
             if size > MAX_PICTURE_BYTES {
                 return Err(format!(
                     "the picture is larger than {} MiB",
                     MAX_PICTURE_BYTES / (1024 * 1024)
                 ));
             }
-            let want = match p.format {
-                PictureFormat::Png => sniff::Format::Png,
-                PictureFormat::Jpeg => sniff::Format::Jpeg,
+            let want = match recipe {
+                MediaRecipe::Picture(PictureRecipe {
+                    format: PictureFormat::Jpeg,
+                    ..
+                })
+                | MediaRecipe::VideoToPicture(VideoToPictureRecipe {
+                    format: PictureFormat::Jpeg,
+                    ..
+                }) => sniff::Format::Jpeg,
+                _ => sniff::Format::Png,
             };
             if sniff::sniff(&head) != Some(want) {
                 return Err("ffmpeg did not make the expected picture".to_owned());
@@ -636,7 +926,7 @@ async fn check(job: &Job, recipe: &MediaRecipe, temp: &Path) -> Result<Meta, Str
             meta.width = Some(w);
             meta.height = Some(h);
         }
-        MediaRecipe::Video(_) => {
+        MediaRecipe::Video(_) | MediaRecipe::PictureToVideo(_) => {
             if size >= job.max_bytes {
                 return Err(format!(
                     "the video is larger than settings.media.max_video_mb ({} MiB)",
@@ -942,5 +1232,173 @@ mod tests {
         assert_eq!(summary(&v), "H.264 720p 2500 kb/s, AAC");
         assert_eq!(output_of(&v), (MediaKind::Video, "ts", "ts"));
         assert_eq!(estimate_bytes(&v, 10, Some(10.0)), 3_942_000);
+    }
+
+    #[test]
+    fn conversion_recipes_are_checked() {
+        use serde_json::json;
+        let make = |json: serde_json::Value, source| -> Result<MediaRecipe, String> {
+            let r: MediaRecipe = serde_json::from_value(json).map_err(|e| e.to_string())?;
+            normalize(&r, source)
+        };
+        let clip = |j| make(j, MediaKind::Picture);
+        // Defaults are filled in: 10 s, 25 fps, silent audio; both forms are one recipe.
+        assert_eq!(
+            clip(json!({ "kind": "picture_to_video", "video": "h264" })),
+            clip(
+                json!({ "kind": "picture_to_video", "video": "h264", "duration_s": 10, "fps": 25, "audio": "silence", "fit": "cover" })
+            )
+        );
+        assert!(
+            clip(json!({ "kind": "picture_to_video", "video": "hevc", "duration_s": 3600, "width": 1920, "height": 1080, "fps": 30, "video_bitrate_kbps": 4000, "audio": "none" }))
+                .is_ok()
+        );
+        for bad in [
+            json!({ "kind": "picture_to_video", "video": "h264", "duration_s": 0 }),
+            json!({ "kind": "picture_to_video", "video": "h264", "duration_s": 3601 }),
+            json!({ "kind": "picture_to_video", "video": "h264", "width": 1281 }),
+            json!({ "kind": "picture_to_video", "video": "h264", "height": 15 }),
+            json!({ "kind": "picture_to_video", "video": "h264", "fps": 0 }),
+            json!({ "kind": "picture_to_video", "video": "h264", "fps": 121 }),
+            json!({ "kind": "picture_to_video", "video": "h264", "video_bitrate_kbps": 99 }),
+            json!({ "kind": "picture_to_video", "video": "copy" }),
+            json!({ "kind": "picture_to_video", "video": "h264", "audio": "aac" }),
+            json!({ "kind": "picture_to_video" }),
+            json!({ "kind": "picture_to_video", "video": "h264", "extra": 1 }),
+        ] {
+            assert!(clip(bad.clone()).is_err(), "{bad}");
+        }
+        // Only a picture can become a video, only a video a picture.
+        let p2v = json!({ "kind": "picture_to_video", "video": "h264" });
+        assert!(make(p2v, MediaKind::Video).is_err());
+        let v2p = json!({ "kind": "video_to_picture", "format": "jpeg", "at_s": 2.5 });
+        assert!(make(v2p.clone(), MediaKind::Video).is_ok());
+        assert!(make(v2p, MediaKind::Picture).is_err());
+        let frame = |j| make(j, MediaKind::Video);
+        assert_eq!(
+            frame(json!({ "kind": "video_to_picture", "format": "png" })),
+            frame(
+                json!({ "kind": "video_to_picture", "format": "png", "at_s": 0, "fit": "cover", "width": null })
+            )
+        );
+        for bad in [
+            json!({ "kind": "video_to_picture", "format": "png", "at_s": -1 }),
+            json!({ "kind": "video_to_picture", "format": "png", "at_s": 86401 }),
+            json!({ "kind": "video_to_picture", "format": "png", "quality": 80 }),
+            json!({ "kind": "video_to_picture", "format": "jpeg", "quality": 101 }),
+            json!({ "kind": "video_to_picture", "format": "jpeg", "width": 8000 }),
+            json!({ "kind": "video_to_picture", "format": "gif" }),
+            json!({ "kind": "video_to_picture" }),
+        ] {
+            assert!(frame(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn picture_to_video_arguments() {
+        let src = Path::new("/m/a.png");
+        let dst = Path::new("/m/.variant-b.ts");
+        let mut r = PictureToVideoRecipe {
+            duration_s: 10,
+            video: PictureVideoCodec::H264,
+            width: Some(1920),
+            height: Some(1080),
+            fit: MediaFit::Contain,
+            fps: Some(25.0),
+            video_bitrate_kbps: None,
+            audio: PictureVideoAudio::Silence,
+        };
+        let a = joined(&picture_video_args(&r, src, dst, 1000));
+        assert!(
+            a.starts_with(
+                "-nostdin -v error -nostats -progress pipe:1 -y -loop 1 -framerate 25 -i /m/a.png -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=48000 -map 0:v:0 -map 1:a:0"
+            ),
+            "{a}"
+        );
+        assert!(a.contains("force_divisible_by=2"), "{a}");
+        assert!(a.contains("fps=25,setsar=1,format=yuv420p"), "{a}");
+        assert!(
+            a.contains("-c:v libx264 -preset veryfast -tune stillimage -crf 23"),
+            "{a}"
+        );
+        assert!(
+            a.contains("-force_key_frames expr:gte(t,n_forced*2)"),
+            "{a}"
+        );
+        assert!(a.contains("-c:a aac -ac 2 -ar 48000 -b:a 64k"), "{a}");
+        assert!(
+            a.ends_with("-t 10 -fs 1000 -f mpegts /m/.variant-b.ts"),
+            "{a}"
+        );
+
+        // No size: the picture's own, rounded down to even. No audio: no second input.
+        r.width = None;
+        r.height = None;
+        r.video = PictureVideoCodec::Hevc;
+        r.video_bitrate_kbps = Some(1500);
+        r.audio = PictureVideoAudio::None;
+        let a = joined(&picture_video_args(&r, src, dst, 1000));
+        assert!(
+            a.contains("-vf scale=trunc(iw/2)*2:trunc(ih/2)*2,fps=25"),
+            "{a}"
+        );
+        assert!(a.contains("-c:v libx265"), "{a}");
+        assert!(
+            a.contains("-b:v 1500k -maxrate 1500k -bufsize 3000k"),
+            "{a}"
+        );
+        assert!(!a.contains("lavfi") && !a.contains("1:a:0"), "{a}");
+        assert!(a.contains("-an"), "{a}");
+    }
+
+    #[test]
+    fn frame_arguments() {
+        let src = Path::new("/m/a.ts");
+        let dst = Path::new("/m/.variant-b.jpg");
+        let r = VideoToPictureRecipe {
+            at_s: 2.5,
+            format: PictureFormat::Jpeg,
+            width: Some(640),
+            height: None,
+            fit: MediaFit::Contain,
+            quality: Some(90),
+        };
+        let a = joined(&frame_args(&r, src, dst));
+        assert!(
+            a.starts_with("-nostdin -v error -y -ss 2.5 -i /m/a.ts -map 0:v:0 -frames:v 1"),
+            "{a}"
+        );
+        assert!(a.contains("scale=640:-1"), "{a}");
+        assert!(a.contains("-c:v mjpeg -q:v 5"), "{a}");
+        // The first frame needs no seek.
+        let first = VideoToPictureRecipe { at_s: 0.0, ..r };
+        assert!(!joined(&frame_args(&first, src, dst)).contains("-ss"));
+    }
+
+    #[test]
+    fn conversions_summaries_and_outputs() {
+        let p2v = MediaRecipe::PictureToVideo(PictureToVideoRecipe {
+            duration_s: 10,
+            video: PictureVideoCodec::H264,
+            width: Some(1920),
+            height: Some(1080),
+            fit: MediaFit::Contain,
+            fps: Some(25.0),
+            video_bitrate_kbps: None,
+            audio: PictureVideoAudio::Silence,
+        });
+        assert_eq!(summary(&p2v), "10 s H.264 1920x1080, silent AAC");
+        assert_eq!(output_of(&p2v), (MediaKind::Video, "ts", "ts"));
+        assert!(estimate_bytes(&p2v, 100, None) >= 1024 * 1024);
+        let v2p = MediaRecipe::VideoToPicture(VideoToPictureRecipe {
+            at_s: 5.0,
+            format: PictureFormat::Jpeg,
+            width: Some(640),
+            height: Some(360),
+            fit: MediaFit::Contain,
+            quality: None,
+        });
+        assert_eq!(summary(&v2p), "frame at 5 s, 640x360 JPEG");
+        assert_eq!(output_of(&v2p), (MediaKind::Picture, "jpeg", "jpg"));
     }
 }

@@ -14,7 +14,7 @@ test('the mode follows the shape of the value', () => {
 });
 
 test('switching the mode keeps the value when the mode stays', () => {
-  const pic = { image: { path: '/m/a.png', text: 'No signal' } };
+  const pic = { image: { path: '/m/a.png' } };
   assert.equal(withMode(pic, 'picture'), pic);
   assert.deepEqual(withMode(pic, 'video'), { file: { path: '' } });
   assert.equal(withMode(pic, 'unset'), undefined);

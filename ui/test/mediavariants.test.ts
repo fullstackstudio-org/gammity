@@ -5,6 +5,12 @@ import { test } from 'node:test';
 import type { MediaItem, Recipe } from '../src/lib/media.ts';
 import { displayName, familyUse, variantNote, variantsOf, withFamilyUse } from '../src/lib/media.ts';
 import {
+  clipDefaults,
+  clipRecipe,
+  confirmDetail,
+  confirmQuestion,
+  frameDefaults,
+  frameRecipe,
   kbpsText,
   pictureDefaults,
   pictureRecipe,
@@ -88,12 +94,12 @@ test('the bit rate follows the size', () => {
 });
 
 test('suggestions skip what is bigger than the file and what already exists', () => {
-  assert.deepEqual(suggestions(item(), []).map((s) => s.label), ['JPEG', 'JPEG 720p']);
+  assert.deepEqual(suggestions(item(), []).map((s) => s.label), ['JPEG', 'JPEG 720p', 'Video loop 10 s (H.264 1080p)']);
   const made = [item({ id: 'v', parent: 'm0', recipe: jpeg720 })];
-  assert.deepEqual(suggestions(item(), made).map((s) => s.label), ['JPEG']);
-  assert.deepEqual(suggestions(item({ format: 'jpeg', height: 600 }), []).map((s) => s.label), []);
+  assert.deepEqual(suggestions(item(), made).map((s) => s.label), ['JPEG', 'Video loop 10 s (H.264 1080p)']);
+  assert.deepEqual(suggestions(item({ format: 'jpeg', height: 600 }), []).map((s) => s.label), ['Video loop 10 s (H.264 1080p)']);
   const video = item({ kind: 'video', format: 'ts', height: 1080 });
-  assert.deepEqual(suggestions(video, []).map((s) => s.label), ['H.264 + AAC for transcoding', 'H.264 + AAC 720p', 'H.264 + AAC 576p']);
+  assert.deepEqual(suggestions(video, []).map((s) => s.label), ['Still frame (JPEG)', 'H.264 + AAC for transcoding', 'H.264 + AAC 720p', 'H.264 + AAC 576p']);
 });
 
 test('pickers offer the original and the ready variants, and name the one in use', () => {
@@ -117,4 +123,62 @@ test('an original counts the use of its variants', () => {
   assert.equal(familyUse(root, [v]).length, 3);
   assert.equal(withFamilyUse(root, [v]).used_by.length, 2);
   assert.equal(familyUse(root, [v])[1].via, 'JPEG · 1280×720');
+});
+
+const loop: Recipe = { kind: 'picture_to_video', video: 'h264', duration_s: 10, width: 1920, height: 1080, fit: 'contain', audio: 'silence' };
+const frameJpeg: Recipe = { kind: 'video_to_picture', at_s: 5, format: 'jpeg', fit: 'contain' };
+
+test('conversions read as one line, from what they were made of', () => {
+  assert.equal(recipeSummary(loop), 'Video 10 s · H.264 1080p from picture');
+  assert.equal(recipeSummary({ kind: 'picture_to_video', video: 'hevc', duration_s: 30, fps: 30, audio: 'none' }), 'Video 30 s · H.265 · 30 fps · no audio from picture');
+  assert.equal(recipeSummary(frameJpeg), 'Picture · JPEG · frame at 5 s from video');
+  assert.equal(recipeSummary({ kind: 'video_to_picture', format: 'png', width: 640, height: 360 }), 'Picture · PNG 640×360 · first frame from video');
+  // The server's defaults do not make a different recipe.
+  assert.ok(sameRecipe(loop, { ...loop, fps: 25 }));
+  assert.ok(!sameRecipe(loop, { ...loop, duration_s: 20 }));
+  assert.ok(sameRecipe({ kind: 'video_to_picture', format: 'png' }, { kind: 'video_to_picture', format: 'png', at_s: 0, fit: 'cover' }));
+});
+
+test('the conversion forms make a recipe or say what is wrong', () => {
+  assert.deepEqual(clipRecipe(clipDefaults()), { recipe: { kind: 'picture_to_video', video: 'h264', duration_s: 10, width: 1920, height: 1080, fit: 'contain', audio: 'silence' } });
+  assert.ok('problem' in clipRecipe({ ...clipDefaults(), duration: '0' }));
+  assert.ok('problem' in clipRecipe({ ...clipDefaults(), duration: '3601' }));
+  assert.ok('problem' in clipRecipe({ ...clipDefaults(), size: 'custom', width: '1281' }));
+  assert.ok('problem' in clipRecipe({ ...clipDefaults(), fps: '200' }));
+  assert.ok('problem' in clipRecipe({ ...clipDefaults(), bitrate: '50' }));
+  const custom = clipRecipe({ ...clipDefaults(), size: 'original', fps: '30', bitrate: '1500', audio: 'none', video: 'hevc' });
+  assert.deepEqual(custom, { recipe: { kind: 'picture_to_video', video: 'hevc', duration_s: 10, fit: 'contain', audio: 'none', fps: 30, video_bitrate_kbps: 1500 } });
+  assert.deepEqual(frameRecipe(frameDefaults()), { recipe: { kind: 'video_to_picture', at_s: 0, format: 'jpeg', fit: 'contain' } });
+  assert.deepEqual(frameRecipe({ ...frameDefaults(), at: '2,5', format: 'png' }), { recipe: { kind: 'video_to_picture', at_s: 2.5, format: 'png', fit: 'contain' } });
+  assert.ok('problem' in frameRecipe({ ...frameDefaults(), at: 'soon' }));
+  assert.ok('recipe' in frameRecipe({ ...frameDefaults(), format: 'png', quality: '80' }));
+  assert.ok('problem' in frameRecipe({ ...frameDefaults(), quality: '101' }));
+});
+
+test('one-click suggestions of a conversion ask first, in words', () => {
+  const picture = item({ name: 'slate.png' });
+  const clipIdea = suggestions(picture, []).find((s) => s.key === 'clip');
+  assert.ok(clipIdea);
+  assert.equal(confirmQuestion('slate.png', clipIdea.recipe), 'Make a 10 s H.264 1080p video with silent audio from slate.png?');
+  assert.match(confirmDetail(clipIdea.recipe), /background/);
+  assert.equal(confirmQuestion('slate.png', { kind: 'picture', format: 'jpeg', width: 1920, height: 1080 }), 'Make a JPEG 1920×1080 of slate.png?');
+  const video = item({ kind: 'video', format: 'ts', name: 'clip.ts', duration_s: 60 });
+  const frameIdea = suggestions(video, []).find((s) => s.key === 'frame');
+  assert.equal(frameIdea?.label, 'Still frame (JPEG)');
+  assert.equal(confirmQuestion('clip.ts', frameIdea!.recipe), 'Make a JPEG still frame at 1 s of clip.ts?');
+  // Once made it is not offered again.
+  const made = [item({ id: 'v', parent: 'm0', kind: 'video', recipe: loop })];
+  assert.ok(!suggestions(picture, made).some((s) => s.key === 'clip'));
+});
+
+test('a video made of a picture is a version where a video is wanted, not where a picture is', () => {
+  const root = item();
+  const jpeg = item({ id: 'v1', parent: 'm0', path: '/m/v1.jpg', format: 'jpeg', recipe: jpeg720, created_ms: 2 });
+  const clip1 = item({ id: 'c1', parent: 'm0', kind: 'video', format: 'ts', path: '/m/c1.ts', recipe: loop, created_ms: 3 });
+  const clip2 = item({ id: 'c2', parent: 'm0', kind: 'video', format: 'ts', path: '/m/c2.ts', recipe: { ...loop, duration_s: 30 }, created_ms: 4 });
+  const items = [root, jpeg, clip1, clip2];
+  assert.deepEqual(versionChoices(items, '/m/m0.png').map((c) => c.item.id), ['m0', 'v1']);
+  assert.deepEqual(versionChoices(items, '/m/c1.ts').map((c) => c.item.id), ['c1', 'c2']);
+  // A single video version leaves nothing to choose (the picker draws nothing for one).
+  assert.equal(versionChoices([root, clip1], '/m/c1.ts').length, 1);
 });

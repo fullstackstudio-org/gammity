@@ -39,7 +39,7 @@ export type ActionRequest =
   | { action: 'enable' | 'disable' }
   | { action: 'add_tags' | 'remove_tags' | 'set_tags'; tags: string[] }
   /** `fallback` goes to the server as it is; `spec` is the same change with the file's path, for the review. */
-  | { action: 'set_fallback'; fallback: { kind: 'picture' | 'video' | 'none'; media?: string; text?: string }; spec: FallbackSpec };
+  | { action: 'set_fallback'; fallback: { kind: 'picture' | 'video' | 'none'; media?: string }; spec: FallbackSpec };
 
 export interface RecipeResult {
   /** What the recipe changes, as `edit` operations. */
@@ -412,7 +412,6 @@ const RECIPES_LIST: RecipeDef[] = [
         ],
       },
       { key: 'media', label: 'File from the media library', kind: 'media', when: (v) => text(v, 'kind') !== 'none' },
-      { key: 'text', label: 'Text on the picture', kind: 'text', placeholder: 'No signal', hint: 'Optional.', when: (v) => text(v, 'kind') === 'picture' },
     ],
     build(v) {
       const errors: string[] = [];
@@ -423,10 +422,9 @@ const RECIPES_LIST: RecipeDef[] = [
       }
       const media = text(v, 'media');
       if (media === '') errors.push(`File: choose a ${kind} from the library, or upload one`);
-      const caption = kind === 'picture' ? text(v, 'text') : '';
-      const spec: FallbackSpec = { kind, path: text(v, 'media_path'), ...(caption ? { text: caption } : {}) };
+      const spec: FallbackSpec = { kind, path: text(v, 'media_path') };
       return {
-        action: { action: 'set_fallback', fallback: { kind, media, ...(caption ? { text: caption } : {}) }, spec },
+        action: { action: 'set_fallback', fallback: { kind, media }, spec },
         errors,
         skip: (s) => fallbackSkip(s, spec),
       };

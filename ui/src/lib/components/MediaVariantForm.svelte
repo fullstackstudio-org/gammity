@@ -1,14 +1,22 @@
 <script lang="ts">
-  // "New variant" of an original: one-click suggestions on top, then a short form for the same
-  // thing in detail. A picture: format and size (fit and JPEG quality under More options). A
-  // video: video, size and bit rate, audio (frame rate and audio bit rate under More options).
-  // Making one is a request that returns at once; ffmpeg works in the background and the page
-  // shows the progress in the list of variants.
+  // "New variant" of an original: one-click suggestions on top (each asks for a confirmation
+  // first), then a short form for the same thing in detail. "Make" chooses between the same
+  // kind and the other: a picture becomes a picture or a video (a loop), a video a video or a
+  // still frame. A picture: format and size (fit and JPEG quality under More options). A video:
+  // video, size and bit rate, audio (frame rate and audio bit rate under More options). Making
+  // one is a request that returns at once; ffmpeg works in the background and the page shows the
+  // progress in the list of variants.
   import { ApiFailure, errorText } from '../api';
   import { media } from '../media.svelte';
   import type { MediaItem, PictureFit, Recipe } from '../media';
   import {
     FFMPEG_MISSING,
+    clipDefaults,
+    clipRecipe,
+    confirmDetail,
+    confirmQuestion,
+    frameDefaults,
+    frameRecipe,
     SIZES,
     SIZE_MAX,
     SIZE_MIN,
@@ -23,16 +31,19 @@
     videoDefaults,
     videoRecipe,
     type SizeKey,
+    type Suggestion,
   } from '../mediavariants';
   import { toasts } from '../toast.svelte';
   import MoreOptions from '../form/MoreOptions.svelte';
   import Icon from './Icon.svelte';
+  import Modal from './Modal.svelte';
 
   let {
     item,
     variants,
     ffmpeg,
     onmade,
+    onopen,
   }: {
     /** The original the variant is made from. */
     item: MediaItem;
@@ -41,12 +52,20 @@
     /** Whether the server found ffmpeg. */
     ffmpeg: boolean;
     onmade?: (variant: MediaItem) => void;
+    /** Shows a variant that exists already (the dialog's "Open it"). */
+    onopen?: (variant: MediaItem) => void;
   } = $props();
 
   // The form starts from the original; the page keys it by item so it starts again for another one.
   // svelte-ignore state_referenced_locally
   let pic = $state(pictureDefaults(item));
   let vid = $state(videoDefaults());
+  let clip = $state(clipDefaults());
+  let frame = $state(frameDefaults());
+  /** What is made: the same kind of file, or the other (a picture as a video, a video as a still frame). */
+  let target = $state<'same' | 'other'>('same');
+  /** The suggestion the person clicked, waiting for the confirmation. */
+  let pending = $state<Suggestion | null>(null);
   /** Whether the person typed a bit rate; until then it follows the size. */
   let rateTouched = $state(false);
   let rateText = $state('');
@@ -60,7 +79,12 @@
   const suggested = $derived(suggestedBitrate(outputHeight(vid.size, vid.width, vid.height, item), vid.video === 'hevc' ? 'hevc' : 'h264'));
   const rate = $derived(rateTouched ? rateText : String(suggested));
 
-  const made = $derived(isPicture ? pictureRecipe(pic, item) : videoRecipe({ ...vid, bitrate: rate }));
+  const made = $derived(
+    target === 'other' ? (isPicture ? clipRecipe(clip) : frameRecipe(frame)) : isPicture ? pictureRecipe(pic, item) : videoRecipe({ ...vid, bitrate: rate }),
+  );
+  const pendingTwin = $derived(pending ? variants.find((v) => v.recipe && sameRecipe(v.recipe, pending!.recipe)) : undefined);
+  /** Whether the size presets fit the picture or video into both sizes (everything but a video that stays a video). */
+  const fitted = $derived(target === 'other' || isPicture);
   const recipe = $derived('recipe' in made ? made.recipe : null);
   const twin = $derived(recipe ? variants.find((v) => v.recipe && sameRecipe(v.recipe, recipe)) : undefined);
   const problem = $derived('problem' in made ? made.problem : '');
@@ -73,6 +97,7 @@
 
   async function make(r: Recipe, key: string) {
     if (busy) return;
+    pending = null;
     busy = key;
     failure = '';
     try {
@@ -107,7 +132,7 @@
     {:else if current === 'original'}
       <p class="t-meta help">{isPicture ? 'Keeps the size of the picture.' : 'Keeps the size of the video.'}</p>
     {:else}
-      <p class="t-meta help">{isPicture ? 'The picture is fitted into this size.' : 'The height; the width follows the shape of the video.'}</p>
+      <p class="t-meta help">{fitted ? `The ${isPicture ? 'picture' : 'video'} is fitted into this size.` : 'The height; the width follows the shape of the video.'}</p>
     {/if}
   </div>
 {/snippet}
@@ -123,7 +148,7 @@
   {#if ideas.length > 0}
     <div class="ideas" role="group" aria-label="Suggested variants">
       {#each ideas as s (s.key)}
-        <button type="button" class="idea" disabled={!ffmpeg || busy !== null} title={recipeSummary(s.recipe)} onclick={() => void make(s.recipe, s.key)}>
+        <button type="button" class="idea" disabled={!ffmpeg || busy !== null} title={recipeSummary(s.recipe)} onclick={() => (pending = s)}>
           <span class="idea-t">{busy === s.key ? 'Starting' : s.label}</span>
           <span class="t-meta">{s.hint}</span>
         </button>
@@ -138,7 +163,17 @@
       if (recipe && !twin) void make(recipe, 'form');
     }}
   >
-    {#if isPicture}
+    <div class="f">
+      <span class="t-label" id="{uid}-make">Make</span>
+      <div class="seg" role="group" aria-labelledby="{uid}-make">
+        <button type="button" aria-pressed={target === 'same'} onclick={() => (target = 'same')}>{isPicture ? 'Picture' : 'Video'}</button>
+        <button type="button" aria-pressed={target === 'other'} onclick={() => (target = 'other')}>{isPicture ? 'Video' : 'Picture'}</button>
+      </div>
+      {#if target === 'other'}
+        <p class="t-meta help">{isPicture ? 'A video of this picture: it is shown for a while and loops, with silent audio.' : 'A picture of one moment of this video.'}</p>
+      {/if}
+    </div>
+    {#if target === 'same' && isPicture}
       <div class="f">
         <span class="t-label" id="{uid}-format">Format</span>
         <div class="seg" role="group" aria-labelledby="{uid}-format">
@@ -166,7 +201,7 @@
           {/if}
         </div>
       </MoreOptions>
-    {:else}
+    {:else if target === 'same'}
       <div class="f">
         <span class="t-label" id="{uid}-video">Video</span>
         <div class="seg" role="group" aria-labelledby="{uid}-video">
@@ -228,6 +263,77 @@
           </div>
         </MoreOptions>
       {/if}
+    {:else if isPicture}
+      <div class="f">
+        <span class="t-label" id="{uid}-cv">Video</span>
+        <div class="seg" role="group" aria-labelledby="{uid}-cv">
+          <button type="button" aria-pressed={clip.video === 'h264'} onclick={() => (clip.video = 'h264')}>H.264</button>
+          <button type="button" aria-pressed={clip.video === 'hevc'} onclick={() => (clip.video = 'hevc')}>H.265</button>
+        </div>
+      </div>
+      <label class="f">
+        <span class="t-label">Length</span>
+        <span class="unit"><input class="field num" inputmode="numeric" bind:value={clip.duration} /><span class="t-meta">seconds, 1 to 3600</span></span>
+        <span class="t-meta help">The clip loops seamlessly when a stream plays it.</span>
+      </label>
+      {@render sizes(clip.size, (k) => (clip.size = k), clip.width, clip.height, (v) => (clip.width = v), (v) => (clip.height = v))}
+      <div class="f">
+        <span class="t-label" id="{uid}-ca">Audio</span>
+        <div class="seg" role="group" aria-labelledby="{uid}-ca">
+          <button type="button" aria-pressed={clip.audio === 'silence'} onclick={() => (clip.audio = 'silence')}>Silence</button>
+          <button type="button" aria-pressed={clip.audio === 'none'} onclick={() => (clip.audio = 'none')}>None</button>
+        </div>
+        <p class="t-meta help">{clip.audio === 'silence' ? 'A silent AAC track, so players and outputs that expect audio work.' : 'No audio track.'}</p>
+      </div>
+      <MoreOptions bind:open={moreOpen} changed={(clip.fit !== 'contain' ? 1 : 0) + (clip.fps.trim() !== '' ? 1 : 0) + (clip.bitrate.trim() !== '' ? 1 : 0)}>
+        <div class="stack">
+          <div class="f">
+            <span class="t-label" id="{uid}-cfit">When the shape differs</span>
+            <div class="seg" role="group" aria-labelledby="{uid}-cfit">
+              {#each FITS as f (f.key)}<button type="button" aria-pressed={clip.fit === f.key} onclick={() => (clip.fit = f.key)}>{f.label}</button>{/each}
+            </div>
+          </div>
+          <label class="f">
+            <span class="t-label">Frame rate</span>
+            <span class="unit"><input class="field num" inputmode="numeric" placeholder="25" bind:value={clip.fps} /><span class="t-meta">fps</span></span>
+          </label>
+          <label class="f">
+            <span class="t-label">Bit rate</span>
+            <span class="unit"><input class="field num" inputmode="numeric" placeholder="automatic" bind:value={clip.bitrate} /><span class="t-meta">kbit/s</span></span>
+            <span class="t-meta help">Empty: a constant quality; a still picture needs very little.</span>
+          </label>
+        </div>
+      </MoreOptions>
+    {:else}
+      <label class="f">
+        <span class="t-label">Position</span>
+        <span class="unit"><input class="field num" inputmode="decimal" bind:value={frame.at} /><span class="t-meta">seconds into the video</span></span>
+        <span class="t-meta help">0 is the first frame.</span>
+      </label>
+      <div class="f">
+        <span class="t-label" id="{uid}-ff">Format</span>
+        <div class="seg" role="group" aria-labelledby="{uid}-ff">
+          <button type="button" aria-pressed={frame.format === 'jpeg'} onclick={() => (frame.format = 'jpeg')}>JPEG</button>
+          <button type="button" aria-pressed={frame.format === 'png'} onclick={() => (frame.format = 'png')}>PNG</button>
+        </div>
+      </div>
+      {@render sizes(frame.size, (k) => (frame.size = k), frame.width, frame.height, (v) => (frame.width = v), (v) => (frame.height = v))}
+      <MoreOptions bind:open={moreOpen} changed={(frame.fit !== 'contain' ? 1 : 0) + (frame.quality.trim() !== '' ? 1 : 0)}>
+        <div class="stack">
+          <div class="f">
+            <span class="t-label" id="{uid}-ffit">When the shape differs</span>
+            <div class="seg" role="group" aria-labelledby="{uid}-ffit">
+              {#each FITS as f (f.key)}<button type="button" aria-pressed={frame.fit === f.key} onclick={() => (frame.fit = f.key)}>{f.label}</button>{/each}
+            </div>
+          </div>
+          {#if frame.format === 'jpeg'}
+            <label class="f">
+              <span class="t-label">JPEG quality</span>
+              <span class="unit"><input class="field num" inputmode="numeric" placeholder="default" bind:value={frame.quality} /><span class="t-meta">1 to 100</span></span>
+            </label>
+          {/if}
+        </div>
+      </MoreOptions>
     {/if}
 
     <div class="go">
@@ -246,7 +352,40 @@
   </form>
 </div>
 
+<Modal title={pendingTwin ? 'This variant exists already' : pending ? confirmQuestion(item.name, pending.recipe) : 'Make variant?'} open={pending !== null} onclose={() => (pending = null)}>
+  {#if pending}
+    {#if pendingTwin}
+      <p class="plain">{recipeSummary(pending.recipe)} is already made from {item.name}.</p>
+    {:else}
+      <p class="plain">{confirmDetail(pending.recipe)}</p>
+    {/if}
+  {/if}
+  {#snippet footer()}
+    <button type="button" class="btn ghost" onclick={() => (pending = null)}>{pendingTwin ? 'Close' : 'Cancel'}</button>
+    <span class="sp"></span>
+    {#if pendingTwin}
+      <button
+        type="button"
+        class="btn primary"
+        onclick={() => {
+          const twin = pendingTwin;
+          pending = null;
+          if (twin) onopen?.(twin);
+        }}>Open it</button
+      >
+    {:else if pending}
+      <button type="button" class="btn primary" disabled={busy !== null} onclick={() => pending && void make(pending.recipe, pending.key)}>Make variant</button>
+    {/if}
+  {/snippet}
+</Modal>
+
 <style>
+  .plain {
+    margin: 0;
+  }
+  .sp {
+    flex: 1;
+  }
   .vf {
     display: flex;
     flex-direction: column;

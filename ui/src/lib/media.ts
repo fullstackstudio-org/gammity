@@ -13,6 +13,8 @@ export type MediaDetail = MediaFile;
 export type Recipe = MediaRecipe;
 export type PictureRecipe = Extract<MediaRecipe, { kind: 'picture' }>;
 export type VideoRecipe = Extract<MediaRecipe, { kind: 'video' }>;
+export type PictureToVideoRecipe = Extract<MediaRecipe, { kind: 'picture_to_video' }>;
+export type VideoToPictureRecipe = Extract<MediaRecipe, { kind: 'video_to_picture' }>;
 export type PictureFit = MediaFit;
 export type { MediaStatus };
 

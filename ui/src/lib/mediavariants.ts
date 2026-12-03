@@ -4,7 +4,7 @@
 //
 // The types live in ./media.ts (temporary, see the TODO-generated block there).
 
-import type { MediaItem, PictureFit, PictureRecipe, Recipe, VideoRecipe } from './media.ts';
+import type { MediaItem, PictureFit, PictureRecipe, PictureToVideoRecipe, Recipe, VideoRecipe, VideoToPictureRecipe } from './media.ts';
 
 // ---- sizes ------------------------------------------------------------------------------------
 
@@ -43,10 +43,28 @@ export function kbpsText(kbps: number): string {
 
 // ---- a recipe in words ------------------------------------------------------------------------
 
+/** The defaults of a video made of a picture (the server's too). */
+export const DEFAULT_CLIP_S = 10;
+export const DEFAULT_FPS = 25;
+
 const VIDEO_WORD = { copy: 'Original video', h264: 'H.264', hevc: 'H.265' } as const;
 
 /** `JPEG · 1280×720`, `H.264 + AAC · 720p · 3 Mbit/s`: what a variant is, on one line. */
 export function recipeSummary(recipe: Recipe): string {
+  if (recipe.kind === 'picture_to_video') {
+    const codec = recipe.video === 'hevc' ? 'H.265' : 'H.264';
+    const size = recipe.width || recipe.height ? ` ${sizeText(recipe.width, recipe.height, false)}` : '';
+    const parts = [`Video ${recipe.duration_s ?? DEFAULT_CLIP_S} s`, `${codec}${size}`];
+    if (recipe.fps && recipe.fps !== DEFAULT_FPS) parts.push(`${recipe.fps} fps`);
+    if (recipe.video_bitrate_kbps) parts.push(kbpsText(recipe.video_bitrate_kbps));
+    if (recipe.audio === 'none') parts.push('no audio');
+    return `${parts.join(' · ')} from picture`;
+  }
+  if (recipe.kind === 'video_to_picture') {
+    const at = recipe.at_s ?? 0;
+    const parts = ['Picture', `${recipe.format === 'jpeg' ? 'JPEG' : 'PNG'}${recipe.width || recipe.height ? ` ${sizeText(recipe.width, recipe.height, true)}` : ''}`, at > 0 ? `frame at ${at} s` : 'first frame'];
+    return `${parts.join(' · ')} from video`;
+  }
   if (recipe.kind === 'picture') {
     const parts = [recipe.format === 'jpeg' ? 'JPEG' : 'PNG', sizeText(recipe.width, recipe.height, true)];
     if (recipe.width && recipe.height && recipe.fit && recipe.fit !== 'contain') parts.push(recipe.fit === 'cover' ? 'cropped to fill' : 'stretched');
@@ -77,11 +95,16 @@ function pictureTitle(r: PictureRecipe): string {
 
 /** Whether two recipes make the same file (what the server calls "the same variant"). */
 export function sameRecipe(a: Recipe, b: Recipe): boolean {
+  const fit = (r: { width?: number | null; height?: number | null; fit?: PictureFit }) => (r.width && r.height ? (r.fit ?? 'contain') : '');
   const norm = (r: Recipe) =>
     JSON.stringify(
       r.kind === 'picture'
-        ? ['p', r.format, r.width ?? 0, r.height ?? 0, r.width && r.height ? r.fit : '', r.format === 'jpeg' ? (r.quality ?? 0) : 0]
-        : ['v', r.video, r.width ?? 0, r.height ?? 0, r.fps ?? 0, r.video_bitrate_kbps ?? 0, r.audio, r.audio_bitrate_kbps ?? 0],
+        ? ['p', r.format, r.width ?? 0, r.height ?? 0, fit(r), r.format === 'jpeg' ? (r.quality ?? 0) : 0]
+        : r.kind === 'picture_to_video'
+          ? ['pv', r.video, r.duration_s ?? DEFAULT_CLIP_S, r.width ?? 0, r.height ?? 0, fit(r), r.fps ?? DEFAULT_FPS, r.video_bitrate_kbps ?? 0, r.audio ?? 'silence']
+          : r.kind === 'video_to_picture'
+            ? ['vp', r.at_s ?? 0, r.format, r.width ?? 0, r.height ?? 0, fit(r), r.format === 'jpeg' ? (r.quality ?? 0) : 0]
+            : ['v', r.video, r.width ?? 0, r.height ?? 0, r.fps ?? 0, r.video_bitrate_kbps ?? 0, r.audio, r.audio_bitrate_kbps ?? 0],
     );
   return norm(a) === norm(b);
 }
@@ -128,6 +151,29 @@ export const pictureDefaults = (item?: Pick<MediaItem, 'format'>): PictureForm =
   quality: '',
 });
 export const videoDefaults = (): VideoForm => ({ video: 'h264', size: 'original', width: '', height: '', bitrate: '', audio: 'aac', audioBitrate: '', fps: '' });
+
+export interface ClipForm {
+  video: 'h264' | 'hevc';
+  duration: string;
+  size: SizeKey;
+  width: string;
+  height: string;
+  fit: PictureFit;
+  fps: string;
+  bitrate: string;
+  audio: 'silence' | 'none';
+}
+export interface FrameForm {
+  at: string;
+  format: 'png' | 'jpeg';
+  size: SizeKey;
+  width: string;
+  height: string;
+  fit: PictureFit;
+  quality: string;
+}
+export const clipDefaults = (): ClipForm => ({ video: 'h264', duration: String(DEFAULT_CLIP_S), size: '1080', width: '', height: '', fit: 'contain', fps: '', bitrate: '', audio: 'silence' });
+export const frameDefaults = (): FrameForm => ({ at: '0', format: 'jpeg', size: 'original', width: '', height: '', fit: 'contain', quality: '' });
 
 export type Made = { recipe: Recipe } | { problem: string };
 
@@ -213,6 +259,44 @@ export function videoRecipe(form: VideoForm): Made {
   return { recipe };
 }
 
+/** The recipe of a picture made into a video, or what is wrong with the form. */
+export function clipRecipe(form: ClipForm): Made {
+  const seconds = whole(form.duration);
+  if (seconds === undefined || Number.isNaN(seconds) || seconds < 1 || seconds > 3600) return { problem: 'The length is a whole number of seconds from 1 to 3600.' };
+  const size = sizeOf(form.size, form.width, form.height, true);
+  if (typeof size === 'string') return { problem: size };
+  const recipe: PictureToVideoRecipe = { kind: 'picture_to_video', video: form.video, duration_s: seconds, ...size, fit: form.fit, audio: form.audio };
+  const fps = whole(form.fps);
+  if (fps !== undefined) {
+    if (Number.isNaN(fps) || fps < 1 || fps > 120) return { problem: 'The frame rate is a whole number from 1 to 120.' };
+    recipe.fps = fps;
+  }
+  const rate = whole(form.bitrate);
+  if (rate !== undefined) {
+    if (Number.isNaN(rate) || rate < 100 || rate > 50_000) return { problem: 'The bit rate is a whole number from 100 to 50000 kbit/s.' };
+    recipe.video_bitrate_kbps = rate;
+  }
+  return { recipe };
+}
+
+/** The recipe of a still frame of a video, or what is wrong with the form. */
+export function frameRecipe(form: FrameForm): Made {
+  const t = form.at.trim().replace(',', '.');
+  const at = t === '' ? 0 : /^\d+(\.\d+)?$/.test(t) ? Number(t) : Number.NaN;
+  if (Number.isNaN(at) || at > 86_400) return { problem: 'The position is a number of seconds from 0 to 86400.' };
+  const size = sizeOf(form.size, form.width, form.height);
+  if (typeof size === 'string') return { problem: size };
+  const recipe: VideoToPictureRecipe = { kind: 'video_to_picture', at_s: at, format: form.format, ...size, fit: form.fit };
+  if (form.format === 'jpeg') {
+    const q = whole(form.quality);
+    if (q !== undefined) {
+      if (Number.isNaN(q) || q < 1 || q > 100) return { problem: 'The quality is a whole number from 1 to 100.' };
+      recipe.quality = q;
+    }
+  }
+  return { recipe };
+}
+
 // ---- one-click suggestions --------------------------------------------------------------------
 
 export interface Suggestion {
@@ -239,7 +323,19 @@ export function suggestions(item: MediaItem, existing: MediaItem[]): Suggestion[
         out.push({ key: `jpeg-${key}`, label: `JPEG ${p.label}`, hint: 'Fits the picture into this size', recipe: { kind: 'picture', format: 'jpeg', width: p.width, height: p.height, fit: 'contain' } });
       }
     }
+    out.push({
+      key: 'clip',
+      label: 'Video loop 10 s (H.264 1080p)',
+      hint: 'The picture as a video with silent audio',
+      recipe: { kind: 'picture_to_video', video: 'h264', duration_s: DEFAULT_CLIP_S, width: 1920, height: 1080, fit: 'contain', audio: 'silence' },
+    });
   } else {
+    out.push({
+      key: 'frame',
+      label: 'Still frame (JPEG)',
+      hint: 'A picture of one moment of the video',
+      recipe: { kind: 'video_to_picture', at_s: (item.duration_s ?? 0) >= 3 ? 1 : 0, format: 'jpeg', fit: 'contain' },
+    });
     out.push({
       key: 'h264',
       label: 'H.264 + AAC for transcoding',
@@ -258,6 +354,9 @@ export function suggestions(item: MediaItem, existing: MediaItem[]): Suggestion[
 
 /** The title of a suggestion made from a recipe (used for the toast). */
 export const recipeTitle = (recipe: Recipe): string => (recipe.kind === 'picture' ? pictureTitle(recipe) : recipeSummary(recipe));
+
+/** What a recipe makes: a picture or a video. */
+export const resultKind = (recipe: Recipe): 'picture' | 'video' => (recipe.kind === 'picture' || recipe.kind === 'video_to_picture' ? 'picture' : 'video');
 
 // ---- progress ---------------------------------------------------------------------------------
 
@@ -290,10 +389,38 @@ export function versionChoices(items: MediaItem[], path: string): VersionChoice[
   const here = items.find((m) => m.path === path);
   if (!here) return [];
   const root = here.parent ? (items.find((m) => m.id === here.parent) ?? here) : here;
-  const ready = items.filter((m) => m.parent === root.id && (m.status ?? 'ready') === 'ready' && m.recipe).sort((a, b) => a.created_ms - b.created_ms);
-  if (ready.length === 0) return [];
-  return [
-    { item: root, label: 'Original' },
-    ...ready.map((v) => ({ item: v, label: recipeSummary(v.recipe as Recipe) })),
-  ];
+  // Only versions of the kind that is wanted here: a picture picker lists the pictures of the
+  // family, a video picker the videos (a video made of a picture is one, the picture is not).
+  const ready = items
+    .filter((m) => m.parent === root.id && m.kind === here.kind && (m.status ?? 'ready') === 'ready' && m.recipe)
+    .sort((a, b) => a.created_ms - b.created_ms);
+  const first: VersionChoice[] = root.kind === here.kind ? [{ item: root, label: 'Original' }] : [];
+  const all = [...first, ...ready.map((v) => ({ item: v, label: recipeSummary(v.recipe as Recipe) }))];
+  return ready.length === 0 ? [] : all;
+}
+
+// ---- the question before a one-click variant --------------------------------------------------
+
+/** `Make a JPEG 1920×1080 of slate.png?`, `Make a 10 s H.264 1080p video with silent audio from slate.png?`. */
+export function confirmQuestion(name: string, recipe: Recipe): string {
+  const size = (w?: number | null, h?: number | null, pixels = true) => (w || h ? ` ${sizeText(w, h, pixels)}` : '');
+  switch (recipe.kind) {
+    case 'picture':
+      return `Make a ${recipe.format === 'jpeg' ? 'JPEG' : 'PNG'}${size(recipe.width, recipe.height)} of ${name}?`;
+    case 'picture_to_video': {
+      const audio = recipe.audio === 'none' ? 'without audio' : 'with silent audio';
+      return `Make a ${recipe.duration_s ?? DEFAULT_CLIP_S} s ${recipe.video === 'hevc' ? 'H.265' : 'H.264'}${size(recipe.width, recipe.height, false)} video ${audio} from ${name}?`;
+    }
+    case 'video_to_picture': {
+      const at = recipe.at_s ?? 0;
+      return `Make a ${recipe.format === 'jpeg' ? 'JPEG' : 'PNG'}${size(recipe.width, recipe.height)} still frame ${at > 0 ? `at ${at} s ` : 'at the start '}of ${name}?`;
+    }
+    default:
+      return `Make ${recipeSummary(recipe)} of ${name}?`;
+  }
+}
+
+/** What the dialog adds: a video is made in the background and takes a while, a picture a moment. */
+export function confirmDetail(recipe: Recipe): string {
+  return resultKind(recipe) === 'video' ? 'This runs in the background; you can follow it in the list of variants.' : 'This takes a few seconds, in the background.';
 }

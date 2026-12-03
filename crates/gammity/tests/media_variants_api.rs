@@ -742,3 +742,106 @@ async fn ffmpeg_makes_a_jpeg_resize_and_an_h264_aac_stream() {
     assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
     assert!(h.stored_files().iter().all(|n| !n.starts_with('.')));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ffmpeg_converts_between_a_picture_and_a_video() {
+    let Some(ffmpeg) = real_ffmpeg() else {
+        eprintln!("skipped: no ffmpeg");
+        return;
+    };
+    let h = Harness::start("convert", None).await;
+    let src = h.dir.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let png_path = src.join("slate.png");
+    generate(
+        &ffmpeg,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=320x240:rate=1",
+            "-frames:v",
+            "1",
+            png_path.to_str().unwrap(),
+        ],
+    );
+    let png = h
+        .upload("slate.png", &std::fs::read(&png_path).unwrap())
+        .await;
+
+    // Only a picture can become a video, and the bounds are checked.
+    for bad in [
+        json!({ "recipe": { "kind": "picture_to_video", "video": "h264", "duration_s": 0 } }),
+        json!({ "recipe": { "kind": "picture_to_video", "video": "h264", "width": 321 } }),
+        json!({ "recipe": { "kind": "video_to_picture", "format": "png" } }),
+    ] {
+        let r = h.variant(&png, bad.clone()).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}: {}", r.body);
+    }
+
+    // A 10 s H.264 loop with silent AAC, 320x240.
+    let ask = json!({ "recipe": { "kind": "picture_to_video", "video": "h264", "duration_s": 10, "width": 320, "height": 240 } });
+    let r = h.variant(&png, ask.clone()).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    assert_eq!(r.body["data"]["kind"], "video");
+    assert_eq!(r.body["data"]["parent"], json!(png));
+    let video = h.settled(r.body["data"]["id"].as_str().unwrap()).await;
+    assert_eq!(video["status"], "ready", "{video}");
+    assert_eq!(video["format"], "ts");
+    assert_eq!(video["kind"], "video");
+    let seconds = video["duration_s"].as_f64().unwrap();
+    assert!((9.0..=11.0).contains(&seconds), "{seconds}");
+    let out = std::process::Command::new(&ffmpeg)
+        .args([
+            "-hide_banner",
+            "-nostdin",
+            "-i",
+            video["path"].as_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let info = String::from_utf8_lossy(&out.stderr);
+    assert!(info.contains("Video: h264"), "{info}");
+    assert!(info.contains("Audio: aac"), "{info}");
+    // The same recipe again is the same variant.
+    let r = h.variant(&png, ask).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["id"], video["id"]);
+
+    // A still frame of that video, as a JPEG.
+    let r = h
+        .variant(
+            video["id"].as_str().unwrap(),
+            json!({ "recipe": { "kind": "video_to_picture", "at_s": 3, "format": "jpeg", "width": 160, "height": 120 } }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    assert_eq!(r.body["data"]["kind"], "picture");
+    let frame = h.settled(r.body["data"]["id"].as_str().unwrap()).await;
+    assert_eq!(frame["status"], "ready", "{frame}");
+    assert_eq!(
+        (frame["width"].clone(), frame["height"].clone()),
+        (json!(160), json!(120))
+    );
+    assert!(
+        std::fs::read(frame["path"].as_str().unwrap())
+            .unwrap()
+            .starts_with(&[0xFF, 0xD8])
+    );
+    // A frame beyond the end of the video is refused.
+    let r = h
+        .variant(
+            video["id"].as_str().unwrap(),
+            json!({ "recipe": { "kind": "video_to_picture", "at_s": 600, "format": "png" } }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+
+    // The video is usable as a video fallback; its original is then kept.
+    let ask = json!({ "action": "set_fallback", "ids": ["a"], "fallback": { "kind": "video", "media": video["id"] } });
+    let r = h
+        .json(&h.admin, Method::POST, "/api/v1/bulk/streams", Some(ask))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(h.item(&png).await["used_by_variants"], 1);
+}

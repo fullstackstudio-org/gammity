@@ -6,12 +6,10 @@
   // "More options". `kind` limits the library to pictures or videos (both when unknown).
   import { onMount } from 'svelte';
   import type { MediaFile, MediaKind } from '../api-types';
-  import { bytes } from '../format';
-  import { displayName, findByPath, metaText } from '../media';
+  import { findByPath } from '../media';
   import { media } from '../media.svelte';
   import MediaLibrary from './MediaLibrary.svelte';
-  import MediaThumb from './MediaThumb.svelte';
-  import MediaVariantSelect from './MediaVariantSelect.svelte';
+  import MediaChosen from './MediaChosen.svelte';
   import Modal from './Modal.svelte';
 
   let {
@@ -47,12 +45,7 @@
 
 <div class="mf" data-testid="media-field">
   {#if current}
-    <MediaThumb file={current} size="small" />
-    <div class="what">
-      <strong class="name" data-testid="media-name">{displayName(media.items, path)}</strong>
-      <span class="t-meta">{metaText(current, bytes)}</span>
-      <MediaVariantSelect {path} {disabled} onchange={(f) => onchange(f.path)} />
-    </div>
+    <MediaChosen file={current} {path} {disabled} onversion={(f) => onchange(f.path)} onchange={() => (open = true)} />
   {:else if where.trim() !== ''}
     <div class="what">
       <span class="mono path">{where}</span>
@@ -61,9 +54,9 @@
   {:else}
     <div class="what"><span class="t-meta">No {noun} chosen yet.</span></div>
   {/if}
-  <button type="button" class="btn" {disabled} onclick={() => (open = true)}>
-    {current ? 'Change' : `Choose from the library`}
-  </button>
+  {#if !current}
+    <button type="button" class="btn" {disabled} onclick={() => (open = true)}>Choose from the library</button>
+  {/if}
 </div>
 
 <Modal title="Choose a {noun}" bind:open wide>
@@ -83,13 +76,8 @@
     min-width: 0;
     flex: 1;
   }
-  .name,
   .path {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .path {
+    overflow-wrap: anywhere;
     font-size: var(--t-meta);
   }
 </style>

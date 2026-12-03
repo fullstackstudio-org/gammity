@@ -17,7 +17,7 @@ export const INPUT_KEYS: Record<string, string[]> = {
   rtsp: ['url', 'transport'],
   rtmp: ['mode', 'url', 'name', 'key'],
   file: ['path', 'loop'],
-  image: ['path', 'text'],
+  image: ['path'],
   dvb: ['adapter', 'pnr'],
   capture: ['video_device', 'audio_device', 'format', 'width', 'height', 'fps'],
   gammity: ['from', 'stream', 'transport'],
@@ -87,7 +87,8 @@ export function splitKeys(
   const always = kind === 'inputs' ? ['stable', 'priority'] : [];
   const wanted = [...((kind === 'inputs' ? INPUT_KEYS : OUTPUT_KEYS)[type] ?? []), ...always];
   const key = wanted.filter((k) => k in props);
-  const hidden = new Set(['type', 'id', 'enabled', 'descramble', ...key]);
+  // The text overlay of a picture input is not offered in the dashboard (it stays valid in the config).
+  const hidden = new Set(['type', 'id', 'enabled', 'descramble', ...key, ...(kind === 'inputs' && type === 'image' ? ['text'] : [])]);
   const advanced = Object.keys(props).filter((k) => !hidden.has(k));
   return { key, advanced, descramble: 'descramble' in props };
 }
