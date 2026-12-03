@@ -44,6 +44,7 @@ mod psi_detail;
 pub mod quality;
 mod router;
 mod routes;
+pub mod saved_scans;
 pub mod scte35;
 pub mod secrets;
 pub mod session_stats;

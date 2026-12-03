@@ -2574,18 +2574,21 @@ transponders).
 transponder without lock has `locked: false` and `error: "no lock"`; one whose tables were not all complete in
 time keeps what arrived, with `complete: false` and the missing tables in `error`. `lcn` comes from the logical
 channel descriptors (0x83 EACEM/NorDig v1, 0x87 NorDig v2) of the NITs seen during the scan. Results live in
-memory until the next scan of the adapter, for at most an hour (`404 scan_not_found` afterwards).
+memory until the next scan of the adapter, for at most an hour (`404 scan_not_found` afterwards); a scan that ends
+with services is also saved on disk, see [Saved scans](#saved-scans).
+
 `DELETE /api/v1/adapters/{id}/scan`
 
 Admin. Cancels the running scan (`409 scan_not_running` when nothing runs); the adapter tunes back to its transponder.
 
 `POST /api/v1/adapters/{id}/scan/streams`
 
-Admin. Turns services of the last scan into stream configs: a preview, or written in one config change with
-`"write": true` (revision required).
+Admin. Turns services of the last scan (or of a saved scan, see `scan`) into stream configs: a preview, or written in
+one config change with `"write": true` (revision required).
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
+| `scan` | string | no | Id of a saved scan (`GET /scans`) to use instead of the last scan of the adapter (`404 saved_scan_not_found`). Which transponder counts as the configured one is judged by the adapter's tuning now. |
 | `transponder` | integer | no | Index of the transponder in the scan result. Default: the configured one. |
 | `services` | array | no | Program numbers to make streams for. Default: every service of the transponder. |
 | `apply_tune` | boolean | no | Required (`true`) for a transponder other than the configured one: the adapter is retuned to it in the same change. |
@@ -2610,6 +2613,35 @@ configured transponder and all its services. Without `write` the answer only sho
 `"apply_tune": true`, which sets the adapter's `tune` to it in the same change (otherwise `409
 other_transponder`). Other codes: `scan_not_found`, `scan_running`, `no_transponder`, `unknown_service`,
 `no_services`, `invalid_template`, `stream_exists` and the usual mutation errors.
+
+### Saved scans
+
+Every scan that ends with at least one service is saved as `<data_dir>/scans/<adapter>-<UTC time>.json` (owner-only,
+written atomically); the newest 50 are kept per server, older ones are removed when a new one is saved. See
+[dvb.md](dvb.md#scanning-for-services).
+
+```endpoint
+GET /api/v1/scans
+GET /api/v1/scans/{id}
+DELETE /api/v1/scans/{id}
+```
+
+`GET /api/v1/scans` (any dashboard role; `?adapter=<id>` limits it to one adapter) answers the metadata of every saved
+scan, newest first:
+
+```json
+[ { "id": "a1-20261203T101500Z", "adapter": "a1", "adapter_name": "Fake mux",
+    "device": "/dev/dvb/adapter0/frontend0", "delivery_system": "dvbt", "mode": "list", "state": "completed",
+    "frequency_min_mhz": 474.0, "frequency_max_mhz": 482.0, "started_ms": 1796292895000,
+    "finished_ms": 1796292900000, "transponders": 2, "transponders_with_services": 2, "services": 6 } ]
+```
+
+`device` is `/dev/dvb/adapterN/frontendM`, `satip host:port` or `ci`; `delivery_system` is that of the first
+transponder with services (`dvbs`, `dvbs2`, `dvbt`, `dvbt2`, `dvbc`); the frequencies are the lowest and highest
+visited. `GET /api/v1/scans/{id}` (any dashboard role) answers `{ "meta": <as above>, "scan": <the result, as
+`GET /adapters/{id}/scan`> }`; `DELETE /api/v1/scans/{id}` (admin or operator, audited as `scan.delete`) removes it.
+An unknown id is `404 saved_scan_not_found`. To make streams from a saved scan, name it in `scan` of
+`POST /adapters/{id}/scan/streams`.
 
 ## Tests and probes
 

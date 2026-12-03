@@ -17,7 +17,7 @@
   import EntityBulkBar from '../lib/components/EntityBulkBar.svelte';
   import SelectCheck from '../lib/components/SelectCheck.svelte';
   import { live } from '../lib/live.svelte';
-  import { adapterDevicesHref, adapterHref, newAdapterHref } from '../lib/router.svelte';
+  import { adapterDevicesHref, adapterHref, adapterScansHref, newAdapterHref } from '../lib/router.svelte';
   import { setPrefill } from '../lib/prefill';
   import { toasts } from '../lib/toast.svelte';
   import AdapterDelete from '../lib/components/AdapterDelete.svelte';
@@ -25,12 +25,13 @@
   import Modal from '../lib/components/Modal.svelte';
   import EmptyState from '../lib/components/EmptyState.svelte';
   import Icon from '../lib/components/Icon.svelte';
+  import SavedScans from '../lib/components/scan/SavedScans.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
   import StateStrip, { type StripGroup } from '../lib/components/StateStrip.svelte';
   import Tabs from '../lib/components/Tabs.svelte';
   import Toolbar from '../lib/components/Toolbar.svelte';
 
-  let { view }: { view: 'list' | 'devices' } = $props();
+  let { view }: { view: 'list' | 'devices' | 'scans' } = $props();
 
   onMount(() => live.watchAdapters());
   onDestroy(() => live.unwatchAdapters());
@@ -167,9 +168,10 @@
 
   const tabItems = [
     { key: 'list' as const, label: 'Adapters' },
+    { key: 'scans' as const, label: 'Saved scans' },
     { key: 'devices' as const, label: 'Devices' },
   ];
-  const tabHref = (key: 'list' | 'devices') => (key === 'list' ? '#/adapters' : adapterDevicesHref());
+  const tabHref = (key: 'list' | 'devices' | 'scans') => (key === 'list' ? '#/adapters' : key === 'scans' ? adapterScansHref() : adapterDevicesHref());
 </script>
 
 <PageHeader
@@ -272,6 +274,12 @@
         </div>
       {/if}
     {/if}
+  {:else if view === 'scans'}
+    <p class="t-small scans-intro">
+      Results of finished scans, kept on the server. Open one to search it, see what is already received and make streams from it; export it as CSV.
+      Scan a transponder from the adapter's page (Scan for services).
+    </p>
+    <SavedScans />
   {:else}
     <div class="devhead">
       <p class="t-small">
@@ -379,6 +387,10 @@
 {/if}
 
 <style>
+  .scans-intro {
+    margin: 0 0 var(--s-4);
+    max-width: 70ch;
+  }
   .pg {
     gap: var(--s-5);
     padding-top: var(--s-4);

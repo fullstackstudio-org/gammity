@@ -1041,6 +1041,118 @@ async fn streams_are_made_from_scan_results_preview_first() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn finished_scans_are_saved_listed_read_used_for_streams_and_deleted() {
+    let h = Harness::start("scan-saved").await;
+    h.wait_for("/api/v1/adapters", "a1 locked", |d| {
+        d[0]["status"]["state"] == "locked"
+    })
+    .await;
+    // Nothing saved yet.
+    let r = h.get("/api/v1/scans").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"], json!([]));
+    let r = h.get("/api/v1/scans/nope").await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert_eq!(r.body["error"]["code"], "saved_scan_not_found");
+
+    let r = post_scan(&h, &h.admin, json!({ "mode": "current", "timeout_s": 1 })).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    let result = scan_result(&h).await;
+    assert_eq!(result["state"], "completed", "{result}");
+
+    // The scan ended with services: it is saved, with its metadata.
+    let list = h
+        .wait_for("/api/v1/scans", "the saved scan", |d| {
+            d.as_array().is_some_and(|l| !l.is_empty())
+        })
+        .await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    let meta = &list[0];
+    let id = meta["id"].as_str().unwrap().to_owned();
+    assert!(id.starts_with("a1-"), "{id}");
+    assert!(id.ends_with('Z'), "{id}");
+    assert_eq!(meta["adapter"], "a1");
+    assert_eq!(meta["adapter_name"], "Fake mux");
+    assert_eq!(meta["device"], "/dev/dvb/adapter0/frontend0");
+    assert_eq!(meta["delivery_system"], "dvbt");
+    assert_eq!(meta["mode"], "current");
+    assert_eq!(meta["state"], "completed");
+    assert_eq!(meta["services"], 3);
+    assert_eq!(meta["transponders"], 1);
+    assert_eq!(meta["frequency_min_mhz"], 474.0);
+    assert!(meta["finished_ms"].as_u64().unwrap() >= meta["started_ms"].as_u64().unwrap());
+    // The file is in the data directory, private to the owner.
+    let file = h.dir.join("data/scans").join(format!("{id}.json"));
+    assert!(file.is_file(), "{}", file.display());
+
+    // The filter by adapter.
+    let r = h.get("/api/v1/scans?adapter=a1").await;
+    assert_eq!(r.body["data"].as_array().unwrap().len(), 1);
+    let r = h.get("/api/v1/scans?adapter=off").await;
+    assert_eq!(r.body["data"], json!([]));
+
+    // The whole result, readable by an observer.
+    let r = h
+        .call(
+            &h.observer,
+            Method::GET,
+            &format!("/api/v1/scans/{id}"),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["meta"]["id"], id.as_str());
+    assert_eq!(
+        r.body["data"]["scan"]["transponders"][0]["services"],
+        result["transponders"][0]["services"]
+    );
+
+    // Streams can be made from it, also when the adapter has no scan of its own any more.
+    let streams_uri = "/api/v1/adapters/a1/scan/streams";
+    let r = h
+        .call(
+            &h.admin,
+            Method::POST,
+            streams_uri,
+            None,
+            Some(json!({ "scan": id, "services": [101, 103], "id_prefix": "saved-" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["written"], false);
+    let made = r.body["data"]["streams"].as_array().unwrap();
+    assert_eq!(made.len(), 2);
+    assert_eq!(
+        made[0]["inputs"],
+        json!([{ "type": "dvb", "id": "dvb", "adapter": "a1", "pnr": 101 }])
+    );
+    let r = h
+        .call(
+            &h.admin,
+            Method::POST,
+            streams_uri,
+            None,
+            Some(json!({ "scan": "nope" })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert_eq!(r.body["error"]["code"], "saved_scan_not_found");
+
+    // Observers do not delete; operators and admins do, and it is gone.
+    let uri = format!("/api/v1/scans/{id}");
+    let r = h.call(&h.observer, Method::DELETE, &uri, None, None).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert!(file.is_file());
+    let r = h.call(&h.admin, Method::DELETE, &uri, None, None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(!file.exists());
+    let r = h.call(&h.admin, Method::DELETE, &uri, None, None).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert_eq!(h.get("/api/v1/scans").await.body["data"], json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn adapter_key_material_is_redacted_and_kept_on_replace() {
     const KEY: &str = "A1B2C3D4E5F6";
     let h = Harness::start("secrets").await;

@@ -145,6 +145,9 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Get, "/adapters/*", Level::Read),
     (On::Get, "/adapters/*/services", Level::Read),
     (On::Post, "/adapters/*/restart", Level::Admin),
+    // Saved scan results: every dashboard role reads them; removing one is an operator action
+    // (it deletes a file under `<data_dir>/scans`, nothing in the config).
+    (On::Delete, "/scans/*", Level::Operate),
     // Softcams: reading is for every dashboard role; a reconnect is a stream action (it
     // interrupts descrambling briefly, like a stream restart). Softcam settings change through
     // `PUT /config` (admin).
@@ -418,6 +421,17 @@ mod tests {
         assert!(!permits(
             Role::Observer,
             required(&Method::POST, "/adapters/a1/restart")
+        ));
+        // Saved scans: read for every dashboard role, removing one for operators.
+        assert_eq!(required(&Method::GET, "/scans"), Level::Read);
+        assert_eq!(
+            required(&Method::GET, "/scans/a1-20261203T101500Z"),
+            Level::Read
+        );
+        assert_eq!(required(&Method::DELETE, "/scans/a1-1"), Level::Operate);
+        assert!(!permits(
+            Role::Observer,
+            required(&Method::DELETE, "/scans/a1-1")
         ));
         // Softcams (task 8.7): read for every dashboard role, reconnect for operators.
         assert_eq!(required(&Method::GET, "/softcams"), Level::Read);

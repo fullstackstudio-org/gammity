@@ -30,6 +30,7 @@ pub(crate) mod pid_select;
 pub(crate) mod preview;
 pub(crate) mod probe;
 pub(crate) mod rtmp;
+pub(crate) mod scans;
 pub(crate) mod secrets;
 pub(crate) mod servers;
 pub(crate) mod sources;

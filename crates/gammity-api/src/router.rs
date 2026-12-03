@@ -446,6 +446,11 @@ pub fn router_with_api(
                     "/adapters/{id}/scan/streams",
                     post(routes::adapters::scan_streams),
                 )
+                .route("/scans", get(routes::scans::list))
+                .route(
+                    "/scans/{id}",
+                    get(routes::scans::get).delete(routes::scans::delete),
+                )
                 .route("/audit", get(routes::audit::get))
                 .route("/stats/sessions", get(routes::stats::sessions))
                 .route("/stats/summary", get(routes::stats::summary))

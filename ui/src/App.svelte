@@ -139,8 +139,8 @@
           {#await import('./pages/AdapterScan.svelte')}
             <div class="loading" aria-busy="true">Loading the scan wizard.</div>
           {:then scan}
-            {#key router.adapterId}
-              <scan.default id={router.adapterId} />
+            {#key `${router.adapterId}|${router.savedScan ?? ''}`}
+              <scan.default id={router.adapterId} saved={router.savedScan} />
             {/key}
           {/await}
         {:else if router.adapterView === 'new' || (router.adapterView === 'detail' && router.adapterId)}
@@ -155,7 +155,7 @@
           {#await import('./pages/Adapters.svelte')}
             <div class="loading" aria-busy="true">Loading the adapters.</div>
           {:then list}
-            <list.default view={router.adapterView === 'devices' ? 'devices' : 'list'} />
+            <list.default view={router.adapterView === 'devices' ? 'devices' : router.adapterView === 'scans' ? 'scans' : 'list'} />
           {/await}
         {/if}
       {:else if router.path === '/transcoders'}

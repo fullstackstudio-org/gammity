@@ -343,8 +343,27 @@ streams for the ones you pick. It uses `POST /adapters/{id}/scan` and `POST /ada
    with that tuning. Use *Follow the network* only to read the services of those transponders.
 2. **Scan.** Progress arrives live: transponders visited, locked, services found. A scan visits at most 512
    transponders and waits up to `timeout_s` (default 15, at most 300) for the tables of each one.
-3. **Services.** Filter by TV or radio, free or scrambled, or search by name, provider or program number, and tick
-   the services you want. Names and providers are shown exactly as received.
+3. **Services.** The transponders of the result are a list in ascending frequency (then polarisation and symbol rate;
+   click a heading to sort), each with its system, services (TV and radio), free and scrambled counts and its status:
+   *Tuned on c14* when an adapter is tuned there, otherwise *Free*. Pick one to see its services. The search at the top
+   looks through **every** transponder by name, provider, service id or LCN; picking a hit opens its transponder and
+   marks the service. Filter by TV or radio, free or scrambled, or only services that are not a stream yet; a service that
+   already is a stream says *In stream rtl-7* and is not ticked by *select all*. Tick the services you want. Names and
+   providers are shown exactly as received. *Export CSV* saves the result (all services, or only what the filters show)
+   as `scan-<adapter>-<date>.csv`: one row per service with the tuning, name, provider, service id, LCN, type, access,
+   CA systems, track counts, the adapters tuned there and the stream it is in (UTF-8 with a byte order mark, for Excel).
+
+   **Saved scans.** The scan state in memory holds only the last scan of an adapter, for an hour. Every scan that ends
+   with at least one service is therefore also written to `<data_dir>/scans/<adapter>-<UTC time>.json` (for example
+   `tuner1-20261203T101500Z.json`; readable by the server's user only, written atomically). A file has the metadata of the
+   scan (adapter id and name, device, delivery system, the lowest and highest frequency visited, start and end, how many
+   transponders and services) and the whole result. The newest 50 are kept per server; saving the 51st removes the oldest.
+   There is no setting for the limit. The list is under *DVB, Saved scans* and on the first step of the wizard, for
+   every dashboard role; each row opens the result (the same view as after a scan: browse, search, export CSV, and make
+   streams from it), exports it as CSV, or, for admins and operators, removes it. Streams made from a saved scan are checked
+   against the adapter's tuning now: a transponder other than the one it is tuned to needs *Retune the adapter* like
+   after a fresh scan. Scans without services (nothing locked) are not saved. The API is `GET /scans`, `GET /scans/{id}`
+   and `DELETE /scans/{id}`, see [the API reference](api.md#saved-scans).
 4. **Outputs.** Pick the outputs every stream gets: HTTP-TS, HLS, UDP. The stream id is the service name in
    lowercase with dashes (behind an optional prefix; a taken id gets `-2`, `-3`, and so on). A UDP output has an
    address and a first port; every next stream uses the port plus the *port step*. The address stays the same.

@@ -5,8 +5,8 @@
 //! in place and no stream restarts).
 //!
 //! Scans (`POST`, `GET` and `DELETE /adapters/{id}/scan`) run on the manager and write
-//! nothing; `POST /adapters/{id}/scan/streams` turns services of the last scan into stream
-//! configs with a `dvb` input (a preview, or one config change with `"write": true`).
+//! nothing; `POST /adapters/{id}/scan/streams` turns services of the last scan (or of a saved
+//! one, `"scan": "<id>"`) into stream configs with a `dvb` input (a preview, or one config change with `"write": true`).
 //!
 //! The body of `POST /adapters` and `PUT /adapters/{id}` is an adapter object (the shape of an
 //! element of `adapters[]`). Deleting an adapter that a stream input still reads from is
@@ -626,7 +626,42 @@ pub(crate) async fn scan_streams(
     if !hub.exists(&id) {
         return not_found(&id);
     }
-    let Some(scan) = hub.scan(&id) else {
+    let scan = match &request.scan {
+        None => hub.scan(&id),
+        Some(saved_id) => {
+            let store = super::scans::store(&api);
+            let wanted = saved_id.clone();
+            let saved = tokio::task::spawn_blocking(move || store.get(&wanted))
+                .await
+                .ok()
+                .flatten();
+            let Some(saved) = saved else {
+                return fail(
+                    StatusCode::NOT_FOUND,
+                    "saved_scan_not_found",
+                    &format!("there is no saved scan '{saved_id}'"),
+                    &[],
+                );
+            };
+            let mut scan = saved.scan;
+            // The saved flags say what was configured when the scan ran; the adapter may
+            // have been retuned since.
+            let tune = api
+                .config()
+                .config()
+                .adapters
+                .iter()
+                .find(|a| a.id == id)
+                .and_then(|a| a.tune.clone());
+            for t in &mut scan.transponders {
+                t.configured = tune
+                    .as_ref()
+                    .is_some_and(|own| gammity_dvb::scan::same_transponder(own, &t.tune));
+            }
+            Some(scan)
+        }
+    };
+    let Some(scan) = scan else {
         return scan_not_found(&id);
     };
     if scan.state == ScanStateName::Running {

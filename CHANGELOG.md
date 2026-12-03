@@ -9,6 +9,13 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- **Saved DVB scans on the server**: every scan that ends with services is written to `<data_dir>/scans/<adapter>-<UTC time>.json`
+  (atomically, readable by the server's user only) with its metadata (adapter, device, delivery system, frequency range,
+  times, transponder and service counts) and the whole result; the newest 50 are kept. New API: `GET /scans` (newest first,
+  `?adapter=` filter), `GET /scans/{id}` and `DELETE /scans/{id}` (admin or operator, audited), and `POST
+  /adapters/{id}/scan/streams` takes `"scan": "<id>"` to make streams from a saved scan. The dashboard's *DVB, Saved scans*
+  list reads from the server (all browsers see the same list), opens a result with its services and the stream wizard,
+  exports it as CSV and removes it; the browser-local list is gone. See [docs/dvb.md](docs/dvb.md#scanning-for-services).
 - **A calmer CLI**: `gammity update` shows a header with the versions and release notes, a checklist of steps, waits until the restarted service is healthy and ends with a success box or the last log lines and the rollback command; new `gammity status`, `gammity restart` and `gammity reload`; colours only on a terminal without `NO_COLOR`; `gammity import --help` lists the platforms; help pages link to the docs.
 - **The rest of the CLI in the same style**: `gammity check` shows "valid · 24 streams · 3 warnings" with every finding by its path and a docs link per section; `gammity doctor net` and `doctor tls` are checklists with a docs link per finding; `gammity import` ends with a report of what was not converted and what to do next; `gammity token create` and `gammity user ...` say what happened; `gammity version` also prints the commit, build date and target; `gammity models` (also `gammity ocr`) explains in plain words what it is for, finds the config itself (the systemd unit, else `/etc/gammity/gammity.json`) and says which directory it uses, `status` is a per-model checklist that says whether any stream uses OCR subtitles, and `fetch` shows each model with its checksum and the next step; `gammity --help` groups the commands (Run, Configure, Operate, Diagnose, Install and update) and every command has examples; a wrong value lists the allowed values with an example; a failed update links to the rollback docs. Machine-readable output (`schema`, `--json`) and exit codes are unchanged. See [docs/cli.md](docs/cli.md).
 - **Session statistics count days in the server's time zone**: `GET /api/v1/stats/summary` groups `day` by calendar day of the

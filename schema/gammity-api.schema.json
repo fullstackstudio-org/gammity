@@ -15956,6 +15956,120 @@
         }
       ]
     },
+    "SavedScan": {
+      "description": "A saved scan: its metadata and the whole result (`GET /scans/{id}`).",
+      "properties": {
+        "meta": {
+          "$ref": "#/$defs/SavedScanMeta",
+          "description": "What the list shows."
+        },
+        "scan": {
+          "$ref": "#/$defs/AdapterScan",
+          "description": "The result, as `GET /adapters/{id}/scan` answered when the scan ended."
+        }
+      },
+      "required": [
+        "meta",
+        "scan"
+      ],
+      "type": "object"
+    },
+    "SavedScanMeta": {
+      "description": "What the list of saved scans (`GET /scans`) says about one scan; the whole result is\n`GET /scans/{id}`.",
+      "properties": {
+        "adapter": {
+          "description": "The adapter that was scanned.",
+          "type": "string"
+        },
+        "adapter_name": {
+          "description": "The display name of the adapter when it was scanned.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "delivery_system": {
+          "description": "The delivery system of the first transponder that held services (`dvbs`, `dvbs2`,\n`dvbt`, `dvbt2`, `dvbc`); empty for none.",
+          "type": "string"
+        },
+        "device": {
+          "description": "The device: `/dev/dvb/adapter0/frontend0`, `satip host:port` or `ci`.",
+          "type": "string"
+        },
+        "finished_ms": {
+          "description": "End, milliseconds since the Unix epoch.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "frequency_max_mhz": {
+          "description": "Highest frequency visited, in MHz.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "frequency_min_mhz": {
+          "description": "Lowest frequency visited, in MHz.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The id (the name of the file below `<data_dir>/scans`, without `.json`): the adapter id\nand the UTC time the scan ended, e.g. `tuner1-20261203T101500Z`.",
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/ScanModeName",
+          "description": "The mode of the scan."
+        },
+        "services": {
+          "description": "Services found.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "started_ms": {
+          "description": "Start, milliseconds since the Unix epoch.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/ScanStateName",
+          "description": "How the scan ended."
+        },
+        "transponders": {
+          "description": "Transponders visited.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transponders_with_services": {
+          "description": "Transponders that held at least one service.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "adapter",
+        "device",
+        "delivery_system",
+        "mode",
+        "state",
+        "started_ms",
+        "finished_ms",
+        "transponders",
+        "transponders_with_services",
+        "services"
+      ],
+      "type": "object"
+    },
     "ScanBand": {
       "additionalProperties": false,
       "description": "A frequency band stepped through (terrestrial and cable), with the adapter's tuning as the\ntemplate for everything but the frequency.",
@@ -16222,6 +16336,14 @@
           "maximum": 65535,
           "minimum": 0,
           "type": "integer"
+        },
+        "scan": {
+          "default": null,
+          "description": "Id of a saved scan (`GET /scans`) to make the streams from, instead of the last scan of\nthe adapter. Which transponder is the configured one is judged by the adapter's tuning\nnow, not by the one at the time of the scan.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "services": {
           "default": null,
@@ -22696,6 +22818,12 @@
     "rtmp": {
       "$ref": "#/$defs/RtmpOverview"
     },
+    "saved_scan": {
+      "$ref": "#/$defs/SavedScan"
+    },
+    "saved_scan_meta": {
+      "$ref": "#/$defs/SavedScanMeta"
+    },
     "scan_request": {
       "$ref": "#/$defs/ScanRequestBody"
     },
@@ -22887,6 +23015,8 @@
     "scan_request",
     "scan_started",
     "adapter_scan",
+    "saved_scan",
+    "saved_scan_meta",
     "scan_streams_request",
     "scan_streams_result",
     "mux_row",

@@ -22,6 +22,8 @@ use gammity_dvb::{
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
+use crate::saved_scans::SavedScanStore;
+
 use crate::dto::{
     AdapterDetail, AdapterDevice, AdapterEs, AdapterEventInfo, AdapterFilterMode, AdapterFilters,
     AdapterHistory, AdapterRow, AdapterRunState, AdapterSample, AdapterScan, AdapterService,
@@ -464,7 +466,10 @@ impl AdapterHub {
     pub fn spawn(&self, cancel: CancellationToken) -> tokio::task::JoinHandle<()> {
         let hub = self.clone();
         let mut events = hub.inner.manager.events();
+        let mut scans = hub.inner.manager.scan_updates();
         tokio::spawn(async move {
+            // The newest scan saved per adapter, so a result is saved once.
+            let mut saved: HashMap<String, u64> = HashMap::new();
             let mut tick = tokio::time::interval(SAMPLE_INTERVAL);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
@@ -476,9 +481,56 @@ impl AdapterHub {
                         Err(broadcast::error::RecvError::Lagged(_)) => {}
                         Err(broadcast::error::RecvError::Closed) => break,
                     },
+                    scan = scans.recv() => match scan {
+                        Ok(progress) => hub.keep_scan(&progress, &mut saved),
+                        Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    },
                 }
             }
         })
+    }
+
+    /// The saved scans of this server (`<data_dir>/scans`).
+    #[must_use]
+    pub fn saved_scans(&self) -> SavedScanStore {
+        let config = self.inner.config.config();
+        SavedScanStore::new(&gammity_config::history::data_dir(
+            &config,
+            self.inner.config.path(),
+        ))
+    }
+
+    /// Saves a scan that just ended with services (once per scan).
+    fn keep_scan(&self, progress: &ScanProgress, saved: &mut HashMap<String, u64>) {
+        if progress.state == ScanState::Running || progress.services_found() == 0 {
+            return;
+        }
+        if saved.get(&progress.adapter) == Some(&progress.id) {
+            return;
+        }
+        saved.insert(progress.adapter.clone(), progress.id);
+        let scan = scan_info(progress);
+        let config = self.inner.config.config();
+        let (name, device) = config
+            .adapters
+            .iter()
+            .find(|a| a.id == progress.adapter)
+            .map_or((None, String::new()), |a| {
+                (a.name.clone(), crate::saved_scans::device_of(a))
+            });
+        let store = self.saved_scans();
+        let adapter = progress.adapter.clone();
+        // A few hundred KB to disk: not on the task that relays events.
+        tokio::task::spawn_blocking(move || match store.save(&scan, name, device) {
+            Ok(meta) => tracing::info!(
+                adapter = %adapter,
+                scan = %meta.id,
+                services = meta.services,
+                "scan saved"
+            ),
+            Err(e) => tracing::warn!(adapter = %adapter, "cannot save the scan result: {e}"),
+        });
     }
 
     /// Takes one sample of every running adapter; forgets the ones that are gone.

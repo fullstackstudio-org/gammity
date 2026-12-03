@@ -5048,6 +5048,49 @@ export interface RtmpPublisherEntry {
 /** Modulation of a DVB-S2 transponder. */
 export type SatModulation = "auto" | "qpsk" | "8psk" | "16apsk" | "32apsk";
 
+/** A saved scan: its metadata and the whole result (`GET /scans/{id}`). */
+export interface SavedScan {
+  /** What the list shows. */
+  meta: SavedScanMeta;
+  /** The result, as `GET /adapters/{id}/scan` answered when the scan ended. */
+  scan: AdapterScan;
+}
+
+/** What the list of saved scans (`GET /scans`) says about one scan; the whole result is
+ * `GET /scans/{id}`. */
+export interface SavedScanMeta {
+  /** The adapter that was scanned. */
+  adapter: string;
+  /** The display name of the adapter when it was scanned. */
+  adapter_name?: string | null;
+  /** The delivery system of the first transponder that held services (`dvbs`, `dvbs2`,
+   * `dvbt`, `dvbt2`, `dvbc`); empty for none. */
+  delivery_system: string;
+  /** The device: `/dev/dvb/adapter0/frontend0`, `satip host:port` or `ci`. */
+  device: string;
+  /** End, milliseconds since the Unix epoch. */
+  finished_ms: number;
+  /** Highest frequency visited, in MHz. */
+  frequency_max_mhz?: number | null;
+  /** Lowest frequency visited, in MHz. */
+  frequency_min_mhz?: number | null;
+  /** The id (the name of the file below `<data_dir>/scans`, without `.json`): the adapter id
+   * and the UTC time the scan ended, e.g. `tuner1-20261203T101500Z`. */
+  id: string;
+  /** The mode of the scan. */
+  mode: ScanModeName;
+  /** Services found. */
+  services: number;
+  /** Start, milliseconds since the Unix epoch. */
+  started_ms: number;
+  /** How the scan ended. */
+  state: ScanStateName;
+  /** Transponders visited. */
+  transponders: number;
+  /** Transponders that held at least one service. */
+  transponders_with_services: number;
+}
+
 /** A frequency band stepped through (terrestrial and cable), with the adapter's tuning as the
  * template for everything but the frequency. */
 export interface ScanBand {
@@ -5127,6 +5170,10 @@ export interface ScanStreamsRequest {
   outputs?: unknown[];
   /** Added to every `port` of the output templates per stream (0: the same port). */
   port_step?: number;
+  /** Id of a saved scan (`GET /scans`) to make the streams from, instead of the last scan of
+   * the adapter. Which transponder is the configured one is judged by the adapter's tuning
+   * now, not by the one at the time of the scan. */
+  scan?: string | null;
   /** Program numbers to make streams for (default: every service of the transponder). */
   services?: number[] | null;
   /** Index of the transponder in the scan result (default: the configured one). */

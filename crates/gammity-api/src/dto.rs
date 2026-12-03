@@ -3889,6 +3889,11 @@ pub struct AdapterScan {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScanStreamsRequest {
+    /// Id of a saved scan (`GET /scans`) to make the streams from, instead of the last scan of
+    /// the adapter. Which transponder is the configured one is judged by the adapter's tuning
+    /// now, not by the one at the time of the scan.
+    #[serde(default)]
+    pub scan: Option<String>,
     /// Index of the transponder in the scan result (default: the configured one).
     #[serde(default)]
     pub transponder: Option<u32>,
@@ -3923,6 +3928,51 @@ pub struct ScanStreamsResult {
     pub adapter_tune: Option<gammity_config::model::Tune>,
     /// Whether the streams were written.
     pub written: bool,
+}
+
+/// What the list of saved scans (`GET /scans`) says about one scan; the whole result is
+/// `GET /scans/{id}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SavedScanMeta {
+    /// The id (the name of the file below `<data_dir>/scans`, without `.json`): the adapter id
+    /// and the UTC time the scan ended, e.g. `tuner1-20261203T101500Z`.
+    pub id: String,
+    /// The adapter that was scanned.
+    pub adapter: String,
+    /// The display name of the adapter when it was scanned.
+    pub adapter_name: Option<String>,
+    /// The device: `/dev/dvb/adapter0/frontend0`, `satip host:port` or `ci`.
+    pub device: String,
+    /// The delivery system of the first transponder that held services (`dvbs`, `dvbs2`,
+    /// `dvbt`, `dvbt2`, `dvbc`); empty for none.
+    pub delivery_system: String,
+    /// The mode of the scan.
+    pub mode: ScanModeName,
+    /// How the scan ended.
+    pub state: ScanStateName,
+    /// Lowest frequency visited, in MHz.
+    pub frequency_min_mhz: Option<f64>,
+    /// Highest frequency visited, in MHz.
+    pub frequency_max_mhz: Option<f64>,
+    /// Start, milliseconds since the Unix epoch.
+    pub started_ms: u64,
+    /// End, milliseconds since the Unix epoch.
+    pub finished_ms: u64,
+    /// Transponders visited.
+    pub transponders: u32,
+    /// Transponders that held at least one service.
+    pub transponders_with_services: u32,
+    /// Services found.
+    pub services: u32,
+}
+
+/// A saved scan: its metadata and the whole result (`GET /scans/{id}`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SavedScan {
+    /// What the list shows.
+    pub meta: SavedScanMeta,
+    /// The result, as `GET /adapters/{id}/scan` answered when the scan ended.
+    pub scan: AdapterScan,
 }
 
 /// All API types in one struct, only to bundle their schemas ([`api_schema`]).
@@ -3992,6 +4042,8 @@ struct ApiTypes {
     scan_request: ScanRequestBody,
     scan_started: ScanStarted,
     adapter_scan: AdapterScan,
+    saved_scan: SavedScan,
+    saved_scan_meta: SavedScanMeta,
     scan_streams_request: ScanStreamsRequest,
     scan_streams_result: ScanStreamsResult,
     mux_row: MuxRow,

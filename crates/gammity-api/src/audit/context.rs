@@ -157,6 +157,7 @@ const ACTIONS: &[(&str, &str, &str)] = &[
         "/adapters/{id}/scan/streams",
         "adapter.scan_streams",
     ),
+    ("DELETE", "/scans/{id}", "scan.delete"),
     ("POST", "/users", "user.create"),
     ("PUT", "/users/{name}", "user.update"),
     ("DELETE", "/users/{name}", "user.delete"),

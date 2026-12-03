@@ -122,7 +122,7 @@ export const transcoderTabs: { key: TranscoderTab; label: string }[] = [
 ];
 
 /** What the adapters section shows: the list, the devices, one adapter, a new one or its scan wizard. */
-export type AdapterView = 'list' | 'devices' | 'detail' | 'new' | 'scan';
+export type AdapterView = 'list' | 'devices' | 'scans' | 'detail' | 'new' | 'scan';
 
 const fallback = routes[0];
 const STREAM_PREFIX = '/streams/';
@@ -160,6 +160,8 @@ interface Location {
   adapterId: string | null;
   adapterView: AdapterView;
   adapterTab: AdapterTab;
+  /** `#/adapters/<id>/scan?saved=<key>`: the saved scan result the wizard opens on. */
+  savedScan: string | null;
   settingsSub: string | null;
   /** The tab of the Cluster page the address names (null: the page picks). */
   clusterTab: string | null;
@@ -175,6 +177,7 @@ interface Location {
 /** Marks the "new" page of a stream, multiplex or adapter; `+` cannot appear in an id. */
 const NEW = '+new';
 const DEVICES = '+devices';
+const SCANS = '+scans';
 
 function pick<K extends string>(list: { key: K }[], key: string | null | undefined): K {
   return (list.find((t) => t.key === key)?.key ?? list[0].key) as K;
@@ -211,6 +214,7 @@ function current(): Location {
     adapterId: null,
     adapterView: 'list',
     adapterTab: 'overview',
+    savedScan: null,
     settingsSub: null,
     clusterTab: null,
     sessionsTab: 'live',
@@ -273,8 +277,9 @@ function current(): Location {
     const adapters = { ...base, path: '/adapters' };
     if (id === NEW) return { ...adapters, adapterView: 'new', adapterTab: pick(adapterTabs.filter((t) => t.settings), query.get('tab')) };
     if (id === DEVICES) return { ...adapters, adapterView: 'devices' };
+    if (id === SCANS) return { ...adapters, adapterView: 'scans' };
     const adapterId = decodeURIComponent(id);
-    if (rest === 'scan') return { ...adapters, adapterId, adapterView: 'scan' };
+    if (rest === 'scan') return { ...adapters, adapterId, adapterView: 'scan', savedScan: query.get('saved') };
     return { ...adapters, adapterId, adapterView: 'detail', adapterTab: pick(adapterTabs, rest) };
   }
   return { ...base, path: routes.some((r) => r.path === path) ? path : fallback.path };
@@ -300,6 +305,7 @@ class RouterState {
   adapterId = $state<string | null>(null);
   adapterView = $state<AdapterView>('list');
   adapterTab = $state<AdapterTab>('overview');
+  savedScan = $state<string | null>(null);
   settingsSub = $state<string | null>(null);
   clusterTab = $state<string | null>(null);
   sessionsTab = $state<SessionsTab>('live');
@@ -340,6 +346,7 @@ class RouterState {
     this.adapterId = here.adapterId;
     this.adapterView = here.adapterView;
     this.adapterTab = here.adapterTab;
+    this.savedScan = here.savedScan;
     this.settingsSub = here.settingsSub;
     this.clusterTab = here.clusterTab;
     this.sessionsTab = here.sessionsTab;
@@ -417,9 +424,14 @@ export function newAdapterHref(tab?: AdapterTab): string {
   return `#${ADAPTER_PREFIX}${NEW}${tab && tab !== 'overview' ? `?tab=${tab}` : ''}`;
 }
 
-/** The scan wizard of an adapter. */
-export function adapterScanHref(id: string): string {
-  return `#${ADAPTER_PREFIX}${encodeURIComponent(id)}/scan`;
+/** The scan wizard of an adapter, optionally on a saved scan result. */
+export function adapterScanHref(id: string, saved?: string): string {
+  return `#${ADAPTER_PREFIX}${encodeURIComponent(id)}/scan${saved ? `?saved=${encodeURIComponent(saved)}` : ''}`;
+}
+
+/** The saved scan results of the DVB page. */
+export function adapterScansHref(): string {
+  return `#${ADAPTER_PREFIX}${SCANS}`;
 }
 
 /** The list of the DVB devices of this machine. */

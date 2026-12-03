@@ -4,8 +4,9 @@
   // `adapter:<id>` (`adapter.scan`); the streams are created with one config change that carries
   // the revision the review was made at. Nothing is written before the last button.
   import { onDestroy, onMount } from 'svelte';
-  import type { AdapterDetail, AdapterScan, ConfigView, ScanStarted, ScanStreamsResult } from '../lib/api-types';
+  import type { AdapterDetail, AdapterScan, ConfigView, SavedScan, ScanStarted, ScanStreamsResult } from '../lib/api-types';
   import { isSatellite, slug, usesOf } from '../lib/adapters';
+  import { getSaved } from '../lib/savedscans';
   import { api, ApiFailure, errorText } from '../lib/api';
   import { auth } from '../lib/auth.svelte';
   import { shortRevision } from '../lib/format';
@@ -23,9 +24,10 @@
   import ScanProgress from '../lib/components/scan/ScanProgress.svelte';
   import ScanReview from '../lib/components/scan/ScanReview.svelte';
   import ScanSelect from '../lib/components/scan/ScanSelect.svelte';
+  import SavedScans from '../lib/components/scan/SavedScans.svelte';
   import ScanSetup from '../lib/components/scan/ScanSetup.svelte';
 
-  let { id }: { id: string } = $props();
+  let { id, saved = null }: { id: string; saved?: string | null } = $props();
 
   type Step = 'setup' | 'scan' | 'select' | 'outputs' | 'review' | 'done';
   const STEPS: { key: Exclude<Step, 'done'>; label: string }[] = [
@@ -143,18 +145,42 @@
 
   let transponder = $state(0);
   let selected = $state<Set<number>>(new Set());
-  const taken = $derived(new Map(uses.filter((u) => u.pnr !== null).map((u) => [u.pnr as number, u.stream])));
 
-  function toSelect() {
-    const list = scan?.transponders ?? latest?.transponders ?? [];
+  function firstWithServices(list: AdapterScan['transponders']) {
     const own = list.findIndex((t) => t.configured && t.services.length > 0);
     const first = list.findIndex((t) => t.services.length > 0);
-    transponder = own >= 0 ? own : Math.max(0, first);
+    return own >= 0 ? own : Math.max(0, first);
+  }
+
+  function toSelect() {
+    transponder = firstWithServices(scan?.transponders ?? latest?.transponders ?? []);
     selected = new Set();
     step = 'select';
   }
 
-  const result = $derived(scan ?? (followId !== null ? latest : null));
+  // A saved result (`?saved=<id>`) is read from the server and opens on the services step. Streams are
+  // made from it like from a fresh scan (the request names the saved scan).
+  // svelte-ignore state_referenced_locally
+  const wantedSaved = saved;
+  let savedEntry = $state.raw<SavedScan | null>(null);
+  let savedMissing = $state(false);
+  onMount(() => {
+    if (!wantedSaved) return;
+    void getSaved(wantedSaved)
+      .then((entry) => {
+        savedEntry = entry;
+        transponder = firstWithServices(entry.scan.transponders);
+        step = 'select';
+      })
+      .catch(() => (savedMissing = true));
+  });
+  function leaveSaved() {
+    savedEntry = null;
+    followId = null;
+    step = 'setup';
+  }
+
+  const result = $derived(savedEntry ? savedEntry.scan : (scan ?? (followId !== null ? latest : null)));
   const current = $derived(result?.transponders[transponder]);
   const needsApply = $derived(current ? !current.configured : false);
 
@@ -189,6 +215,7 @@
       outputs: outputsOf(templates).map(withDefaults),
       write,
     };
+    if (savedEntry) out.scan = savedEntry.meta.id;
     if (templates.prefix !== '') out.id_prefix = templates.prefix;
     if (templates.udp) out.port_step = templates.portStep;
     if (needsApply && (!write || applyTune)) out.apply_tune = true;
@@ -214,6 +241,8 @@
       clashes = [];
       if (e instanceof ApiFailure && e.code === 'scan_not_found') {
         reviewFailure = 'The scan results are gone (the server keeps them for an hour). Scan again.';
+      } else if (e instanceof ApiFailure && e.code === 'saved_scan_not_found') {
+        reviewFailure = 'This saved scan was removed. Scan again.';
       } else reviewFailure = errorText(e);
     } finally {
       loading = false;
@@ -245,6 +274,8 @@
         await refreshPreview();
       } else if (e instanceof ApiFailure && e.code === 'scan_not_found') {
         reviewFailure = 'The scan results are gone (the server keeps them for an hour). Scan again.';
+      } else if (e instanceof ApiFailure && e.code === 'saved_scan_not_found') {
+        reviewFailure = 'This saved scan was removed. Scan again.';
       } else if (e instanceof ApiFailure && e.code === 'config_read_only') {
         reviewFailure = 'The configuration is read-only on this server. Nothing was created.';
       } else reviewFailure = errorText(e);
@@ -305,10 +336,25 @@
         onstart={start}
         onuseprevious={usePrevious}
       />
+      {#if savedMissing}
+        <p class="t-small" role="status">That saved scan is no longer on the server.</p>
+      {/if}
+      <section class="panel" aria-labelledby="saved-h">
+        <div class="panel-head" id="saved-h">Saved scans of this adapter</div>
+        <div class="saved-body"><SavedScans adapter={id} compact /></div>
+      </section>
     {:else if step === 'scan'}
       <ScanProgress {scan} {cancelling} oncancel={cancel} onnext={toSelect} onrestart={again} />
     {:else if step === 'select' && result}
-      <ScanSelect scan={result} bind:transponder bind:selected {taken} onback={() => (step = 'scan')} onnext={() => (step = 'outputs')} />
+      <ScanSelect
+        scan={result}
+        bind:transponder
+        bind:selected
+        savedAt={savedEntry?.meta.finished_ms ?? null}
+        onback={() => (savedEntry ? leaveSaved() : (step = 'scan'))}
+        onnext={() => (step = 'outputs')}
+        onrescan={savedEntry ? leaveSaved : undefined}
+      />
     {:else if step === 'outputs'}
       <ScanOutputs bind:templates count={selected.size} onback={() => (step = 'select')} onnext={toReview} />
     {:else if step === 'review'}
@@ -349,6 +395,9 @@
 </div>
 
 <style>
+  .saved-body {
+    padding: 4px 16px 12px;
+  }
   .box {
     padding: 16px;
   }
