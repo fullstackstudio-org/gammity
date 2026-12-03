@@ -55,6 +55,7 @@
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import FeatureList from '../lib/components/FeatureList.svelte';
   import QualitySettings from '../lib/components/QualitySettings.svelte';
+  import FailoverSettings from '../lib/components/FailoverSettings.svelte';
   import ExporterStatus from '../lib/components/ExporterStatus.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import ReadOnlyNote from '../lib/components/ReadOnlyNote.svelte';
@@ -652,6 +653,13 @@
                     readonly={!editable || saving}
                     onchange={(name, next) => setAt(`${p}.${name}`, next)}
                     path={p}
+                  />
+                {:else if p === 'settings.failover'}
+                  <FailoverSettings
+                    bind:value={() => getAt(p) as Obj | undefined, (v) => setAt(p, v)}
+                    path={p}
+                    scope="global"
+                    readonly={!editable || saving}
                   />
                 {:else if p === 'settings.quality'}
                   <QualitySettings

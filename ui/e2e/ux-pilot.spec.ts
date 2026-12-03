@@ -255,15 +255,17 @@ test('Inputs: the failover section says how failover works, shows the defaults p
   await expect(failover.getByRole('list', { name: 'Failover order' })).toContainText('Fallback');
   await expect(failover.getByRole('link', { name: 'Settings › Stream defaults' })).toBeVisible();
 
-  // The conditions are switches with plain words; the defaults show as state and number.
+  // The conditions are switches with plain words; the defaults show as state and marker.
   const fail = failover.getByRole('region', { name: 'When does an input fail?' });
   await expect(fail.getByRole('switch', { name: 'No data' })).toBeChecked();
-  await expect(fail.getByRole('switch', { name: 'No program tables' })).toBeChecked();
+  await expect(fail.getByRole('switch', { name: /^No program tables/ })).toBeChecked();
   await expect(fail.getByRole('switch', { name: 'Scrambled' })).not.toBeChecked();
   await expect(fail.getByRole('switch', { name: 'Continuity errors' })).not.toBeChecked();
   await expect(fail.getByRole('switch', { name: 'Low bit rate' })).not.toBeChecked();
-  await expect(fail.getByText(/Server default/).first()).toBeVisible();
-  await expect(failover.getByLabel('Seconds the input must have failed before the stream switches')).toHaveAttribute('placeholder', /^\d+$/);
+  await expect(fail.locator('[data-default]').first()).toHaveText('Server default');
+  // The number of a row is a normal field under its help, the default as the placeholder.
+  await expect(fail.getByLabel('No data: seconds before the input counts as failed')).toHaveAttribute('placeholder', '2');
+  await expect(failover.getByLabel('Switch to a backup: seconds the input must have failed')).toHaveAttribute('placeholder', /^\d+$/);
 
   // Changing a row writes an override and offers the reset on that row only.
   await fail.getByRole('switch', { name: 'Low bit rate' }).click();
@@ -281,7 +283,8 @@ test('Inputs: the failover section says how failover works, shows the defaults p
   // More options: the warm backup while the input degrades.
   await failover.getByRole('button', { name: /More options/ }).click();
   await expect(failover.getByRole('switch', { name: 'Start a backup when the input on air degrades' })).not.toBeChecked();
-  await expect(failover.getByLabel('Seconds a backup keeps running after the input on air recovered')).toBeDisabled();
+  await failover.getByRole('switch', { name: 'Start a backup when the input on air degrades' }).click();
+  await expect(failover.getByLabel('Seconds a backup keeps running after the input on air recovered')).toBeVisible();
   const bar = page.getByRole('region', { name: 'Unsaved changes' });
   if (await bar.getByRole('button', { name: 'Discard' }).isVisible()) {
     await bar.getByRole('button', { name: 'Discard' }).click();

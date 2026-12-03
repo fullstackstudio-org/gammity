@@ -2,8 +2,7 @@
   // Inputs of one stream: one row per input (order is priority, lamp, address in words, bit rate,
   // on-air marker, "Switch to" with a confirmation); a click opens its drawer with the live state
   // on top and the settings as form sections. Under the list two form sections: the fallback and
-  // the failover (when an input counts as failed, when the stream returns, and the rest under
-  // "More options"). "Add input" opens the same source picker as the new stream wizard. Every
+  // the failover (the per-stream overrides of the server defaults, in FailoverSettings). "Add input" opens the same source picker as the new stream wizard. Every
   // edit goes into the draft of the page; the bar at the bottom saves.
   import { onMount } from 'svelte';
   import type { InputInfo, RtmpOverview } from '../../lib/api-types';
@@ -11,15 +10,14 @@
   import { auth } from '../../lib/auth.svelte';
   import { bitrate, dateTime } from '../../lib/format';
   import { live } from '../../lib/live.svelte';
-  import { enumLabel, unitOf } from '../../lib/form/labels';
   import type { InputConfig } from '../../lib/prefill';
   import { describeItem, inputState, typeWord } from '../../lib/streamkeys';
-  import Field from '../../lib/form/Field.svelte';
   import FormSection from '../../lib/form/FormSection.svelte';
   import ConfirmButton from '../../lib/components/ConfirmButton.svelte';
   import DescramblePanel from '../../lib/components/DescramblePanel.svelte';
   import Drawer from '../../lib/components/Drawer.svelte';
   import EmptyState from '../../lib/components/EmptyState.svelte';
+  import FailoverSettings from '../../lib/components/FailoverSettings.svelte';
   import FallbackPicker from '../../lib/components/FallbackPicker.svelte';
   import FallbackField from '../../lib/form/FallbackField.svelte';
   import { describeInfo, describeValue } from '../../lib/fallback';
@@ -125,71 +123,11 @@
 
   // ---- failover ------------------------------------------------------------------------------
 
-  const FAIL_ON = [
-    { value: 'no_data', label: 'No data', word: 'no data', help: 'Nothing arrives for a moment (1 to 2 seconds; see More options).' },
-    { value: 'no_psi', label: 'No PAT/PMT', word: 'no PAT/PMT', help: 'The program tables of the selected program are missing.' },
-    { value: 'scrambled', label: 'Scrambled', word: 'scrambled', help: 'The selected program is scrambled and cannot be watched.' },
-    { value: 'cc_errors', label: 'CC errors', word: 'CC errors', help: '10 or more continuity errors per second: packets are being lost.' },
-    { value: 'low_bitrate', label: 'Low bit rate', word: 'low bit rate', help: 'The bit rate stays well below its recent average (see More options).' },
-  ];
   $effect.pre(() => {
     if (s.loaded && s.draft && (s.draft.backup === undefined || s.draft.backup === null)) s.draft.backup = {};
   });
-  const failOn = $derived((s.draft?.backup?.fail_on ?? null) as string[] | null);
-  /** The settings "Custom" takes over from the global ones: the conditions, when to switch and when to go back. */
-  const CUSTOM_KEYS = ['fail_on', 'down_after_s', 'return_after_s'];
-  const custom = $derived(CUSTOM_KEYS.some((k) => s.draft?.backup?.[k] != null));
-  function setFailCustom(on: boolean) {
-    for (const k of CUSTOM_KEYS) {
-      const g = globalOf(k);
-      s.draft.backup[k] = on ? (Array.isArray(g) ? [...g] : g) : undefined;
-    }
-  }
-  function toggleFail(value: string, on: boolean) {
-    const set = new Set(failOn ?? []);
-    if (on) set.add(value);
-    else set.delete(value);
-    s.draft.backup.fail_on = set.size === 0 ? ['no_data'] : FAIL_ON.map((f) => f.value).filter((v) => set.has(v));
-  }
-  const backupProps = $derived(s.ctx && s.props.backup ? (s.ctx.model.shape(s.props.backup).node.properties ?? {}) : {});
-  /** "More options" in groups by purpose; a key the groups do not name lands in the last one. */
-  const MORE_GROUPS: { title: string; text: string; keys: string[] }[] = [
-    { title: 'When an input counts as failed', text: 'How quickly a silent or weak input is given up on.', keys: ['no_data_after_ms', 'initial_delay_s', 'low_bitrate_percent', 'low_bitrate_s'] },
-    { title: 'Switching', text: 'How the input on air is chosen and how a switch is made.', keys: ['mode', 'start_delay_s', 'switch_settle_ms', 'switch_max_wait_s'] },
-    { title: 'Backups kept ready', text: 'Running backups before they are needed makes a switch faster, at the cost of their bandwidth.', keys: ['warm_standby', 'warm_on_degraded', 'warm_grace_s'] },
-    { title: 'If everything fails', text: 'What the outputs do when no input works, the fallback included.', keys: ['on_all_failed'] },
-  ];
-  const groups = $derived.by(() => {
-    const named = new Set(MORE_GROUPS.flatMap((g) => g.keys));
-    // `fallback` has its own line in the Fallback section.
-    const rest = Object.keys(backupProps).filter((k) => !named.has(k) && !CUSTOM_KEYS.includes(k) && k !== 'fallback');
-    return MORE_GROUPS.map((g, i) => ({ ...g, keys: [...g.keys.filter((k) => k in backupProps), ...(i === MORE_GROUPS.length - 1 ? rest : [])] })).filter((g) => g.keys.length > 0);
-  });
-  const advancedBackup = $derived(groups.flatMap((g) => g.keys));
-  const backupChanged = $derived(advancedBackup.filter((k) => s.draft?.backup?.[k] != null).length);
-  const backupProblems = $derived(advancedBackup.reduce((n, k) => n + (s.ctx?.under(`backup.${k}`) ?? 0), 0));
-
-  // What an empty per-stream setting follows: settings.failover, or its default.
+  // What an empty per-stream setting follows: settings.failover, or the built-in default.
   const globalFailover = $derived(((live.configRaw as { settings?: { failover?: Record<string, unknown> } } | null)?.settings?.failover ?? {}) as Record<string, unknown>);
-  const failoverDefs = $derived(s.ctx?.model.def('Failover')?.properties ?? {});
-  function globalOf(key: string): unknown {
-    const v = globalFailover[key];
-    if (v !== undefined && v !== null) return v;
-    const d = failoverDefs[key];
-    return d && s.ctx ? s.ctx.model.shape(d).node.default : undefined;
-  }
-  /** The value an empty failover field inherits, in words ("10 s", "on", "by input type"); undefined when there is none. */
-  function inheritOf(key: string): string | undefined {
-    if (!(key in failoverDefs)) return undefined;
-    const v = globalOf(key);
-    if ((v === undefined || v === null) && (key === 'no_data_after_ms' || key === 'initial_delay_s')) return 'by input type';
-    if (v === undefined || v === null) return failoverDefs[key] && s.ctx?.model.shape(failoverDefs[key]).kind === 'boolean' ? 'off' : undefined;
-    if (typeof v === 'boolean') return v ? 'on' : 'off';
-    if (typeof v === 'number') return `${v}${unitOf(key) ? ` ${unitOf(key)}` : ''}`;
-    if (typeof v === 'string') return (enumLabel(`backup.${key}`, v) ?? v).toLowerCase();
-    return undefined;
-  }
-  const placeholderOf = (key: string) => (typeof globalOf(key) === 'number' ? String(globalOf(key)) : undefined);
   /** Who is who in the failover order. */
   function roleOf(i: number): string {
     const last = i === items.length - 1;
@@ -203,11 +141,6 @@
   const globalFallback = $derived(globalFailover.fallback);
   let overriding = $state(false);
   const showOverride = $derived(overriding || (s.draft?.backup?.fallback !== undefined && s.draft?.backup?.fallback !== null));
-  const globalFailOn = $derived(((globalOf('fail_on') as string[] | undefined) ?? ['no_data', 'no_psi']).map((v) => FAIL_ON.find((f) => f.value === v)?.word ?? v));
-  /** The global failover in one sentence: what "Follow global" means right now. */
-  const globalSummary = $derived(
-    `Switches after ${inheritOf('down_after_s') ?? '?'} of ${globalFailOn.join(' or ')}, and goes back to a higher input after ${inheritOf('return_after_s') ?? '?'} healthy`,
-  );
 </script>
 
 <SettingsBoundary {s}>
@@ -275,15 +208,9 @@
 
   <div class="fs-list after">
     {#if s.draft.backup}
-      <FormSection
-        title="Failover"
-        moreChanged={backupChanged}
-        moreProblems={backupProblems}
-        moreKey="stream-failover"
-      >
+      <FormSection title="Failover">
         {#snippet intro()}
-          <p>When the input on air fails, gammity switches to the next healthy input in the list, and goes back to the preferred input once that is healthy again.</p>
-          <p class="sub">The fallback (below) is different: it only plays when every input has failed.</p>
+          <p>What this stream does when an input fails. Everything left empty follows <a href={settingsHref('defaults')}>Settings › Stream defaults</a>.</p>
         {/snippet}
         {#if items.length > 0}
           <ol class="chain" aria-label="Failover order">
@@ -306,61 +233,9 @@
             {#if s.editable}<button type="button" class="btn" onclick={startAdd}><Icon name="plus" size={15} /> Add backup input</button>{/if}
           </div>
         {/if}
-        <div class="fs-grid">
-          <div class="fs-wide when" data-setting="backup">
-            <span class="lbl" id="fo-when">When to fail over and go back</span>
-            <div class="seg" role="group" aria-label="Failover settings: global or custom">
-              <button type="button" aria-pressed={!custom} disabled={!s.editable} onclick={() => setFailCustom(false)}>Follow global</button>
-              <button type="button" aria-pressed={custom} disabled={!s.editable} onclick={() => setFailCustom(true)}>Custom</button>
-            </div>
-            {#if !custom}
-              <p class="summary">{globalSummary}.</p>
-              <p class="help">These are the global failover settings of this server, for every stream that does not set its own. <a href="#/settings/defaults">Change them in Stream defaults</a>, or choose Custom to set them for this stream only.</p>
-            {:else}
-              <p class="help">Custom: this stream uses its own values below, starting from the global ones. Follow global drops them again.</p>
-            {/if}
-          </div>
-          {#if custom}
-            <div class="fs-wide">
-              <span class="lbl" id="fo-cond">An input counts as failed when</span>
-              <ul class="checks" aria-labelledby="fo-cond">
-                {#each FAIL_ON as f (f.value)}
-                  <li>
-                    <label class="inl"><input type="checkbox" disabled={!s.editable} checked={(failOn ?? []).includes(f.value)} onchange={(e) => toggleFail(f.value, e.currentTarget.checked)} /> {f.label}</label>
-                    <span class="ch-help">{f.help}</span>
-                  </li>
-                {/each}
-              </ul>
-            </div>
-            {#if backupProps.down_after_s}
-              <div data-setting="backup.down_after_s">
-                <Field node={backupProps.down_after_s} bind:value={s.draft.backup.down_after_s} path="backup.down_after_s" inherit={inheritOf('down_after_s')} placeholder={placeholderOf('down_after_s')} />
-              </div>
-            {/if}
-            {#if backupProps.return_after_s}
-              <div data-setting="backup.return_after_s">
-                <Field node={backupProps.return_after_s} bind:value={s.draft.backup.return_after_s} path="backup.return_after_s" inherit={inheritOf('return_after_s')} placeholder={placeholderOf('return_after_s')} />
-              </div>
-            {/if}
-          {/if}
+        <div data-setting="backup">
+          <FailoverSettings bind:value={s.draft.backup} path="backup" scope="stream" inherited={globalFailover} readonly={!s.editable} showFallback={false} />
         </div>
-        {#snippet more()}
-          <div class="groups">
-            {#each groups as g (g.title)}
-              <div class="grp">
-                <h4>{g.title}</h4>
-                <p class="help">{g.text}</p>
-                <div class="grid2">
-                  {#each g.keys as key (key)}
-                    <div data-setting="backup.{key}">
-                      <Field node={backupProps[key]} bind:value={s.draft.backup[key]} path="backup.{key}" inherit={inheritOf(key)} placeholder={placeholderOf(key)} />
-                    </div>
-                  {/each}
-                </div>
-              </div>
-            {/each}
-          </div>
-        {/snippet}
       </FormSection>
     {/if}
 
@@ -556,88 +431,10 @@
     margin: 0;
     max-width: 62ch;
   }
-  .summary {
-    margin: 0;
-    font-weight: 500;
-    color: var(--ink);
-  }
-  .sub {
-    color: var(--ink-3);
-  }
-  .groups {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-6);
-  }
-  .grp {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-2);
-  }
-  .grp h4 {
-    margin: 0;
-    font-size: var(--t-body);
-    font-weight: 600;
-  }
-  .grid2 {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
-    gap: var(--s-5);
-    margin-top: var(--s-2);
-  }
-  .when {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: var(--s-2);
-  }
-  .lbl {
-    font-weight: 500;
-    line-height: 20px;
-  }
-  .help {
-    margin: 0;
-    max-width: 62ch;
-    font-size: var(--t-meta);
-    line-height: 18px;
-    color: var(--ink-3);
-  }
-  .checks {
-    display: grid;
-    gap: var(--s-2);
-    margin: var(--s-1) 0 0;
-    padding: 0;
-    list-style: none;
-  }
-  .checks li {
-    display: grid;
-    grid-template-columns: 9.5rem minmax(0, 1fr);
-    align-items: baseline;
-    gap: var(--s-1) var(--s-4);
-  }
-  .ch-help {
-    font-size: var(--t-meta);
-    line-height: 18px;
-    color: var(--ink-3);
-  }
-  .inl {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    font-weight: 500;
-  }
   .ask {
     margin: 0;
   }
   .left {
     margin-right: auto;
-  }
-  @media (max-width: 560px) {
-    .checks li {
-      grid-template-columns: minmax(0, 1fr);
-    }
-    .ch-help {
-      padding-left: 22px;
-    }
   }
 </style>
