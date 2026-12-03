@@ -1,0 +1,361 @@
+//! The playout buffer inside a stream: the handle that outlives restarts of the stream task,
+//! and the state of one run of the task.
+//!
+//! [`AlignHandle`] is made by the wiring for a stream with `align` and kept for as long as the
+//! stream is configured: the configuration and the schedule come in through it, the
+//! [`AlignStatus`] goes out through it. It also keeps the [`Playout`] while the stream task
+//! restarts, so a restart costs no refill of the delay: the next run takes the buffer over and
+//! drops only what became overdue in between.
+//!
+//! [`AlignRun`] is what the stream task holds while it runs: the buffer, the timeline ledger
+//! (source PTS of the output) and the input on air, which sets the floor and the maximum (a
+//! stable input already holds its own delay; the buffer adds only what alignment still needs).
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use arc_swap::ArcSwap;
+use tokio::sync::watch;
+use tokio::time::Instant;
+
+use super::facts::{AlignState, Facts};
+use super::playout::{MIN_FLOOR, Playout, PlayoutSettings};
+use super::schedule::{Schedule, pts_diff};
+
+/// The task wakes at most once per this long to play what is due.
+pub const PACE_QUANTUM: Duration = Duration::from_millis(4);
+/// The status is published at most this often.
+const STATUS_EVERY: Duration = Duration::from_millis(250);
+/// Ledger entries kept while no keyframe reads them.
+const MAX_LEDGER: usize = 64;
+
+/// The alignment settings of a stream, resolved by the wiring.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlignConfig {
+    /// The smallest delay of this server (`align.min_s`).
+    pub min: Duration,
+    /// The largest delay of this server (`align.max_s`); never exceeded.
+    pub max: Duration,
+    /// Bit-rate cap that bounds the memory (`align.max_bitrate_mbps`).
+    pub max_bitrate_bps: u64,
+    /// Within this of the plan the stream counts as aligned (`align.tolerance_ms`).
+    pub tolerance: Duration,
+    /// Limit of the servo (`align.slew_ppm`).
+    pub slew_ppm: u32,
+    /// The delay of every input with stable mode, by input id: that input holds it already.
+    pub stable: HashMap<String, Duration>,
+    /// For `gammity` inputs: the nodes and groups each pulls from, by input id.
+    pub fed_from: HashMap<String, Vec<String>>,
+    /// Nothing to align with (no cluster, or no other server): the state is `alone`.
+    pub alone: bool,
+}
+
+impl AlignConfig {
+    /// The buffer settings while input `input` is on air: its stable delay is part of the
+    /// floor and of the maximum (the total never exceeds `max`).
+    #[must_use]
+    pub fn settings_for(&self, input: Option<&str>) -> PlayoutSettings {
+        let stable = self.stable_delay(input);
+        let floor = self.min.saturating_sub(stable).max(MIN_FLOOR);
+        let max = self.max.saturating_sub(stable).max(floor);
+        PlayoutSettings::new(
+            floor,
+            max,
+            self.max_bitrate_bps,
+            self.tolerance,
+            self.slew_ppm,
+        )
+    }
+
+    /// The stable delay of input `input` (zero without stable mode).
+    #[must_use]
+    pub fn stable_delay(&self, input: Option<&str>) -> Duration {
+        input
+            .and_then(|i| self.stable.get(i))
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+/// What an aligned stream reports (the `align` block of the API).
+#[derive(Debug, Clone, Default)]
+pub struct AlignStatus {
+    /// The facts of the buffer.
+    pub facts: Facts,
+    /// The input on air.
+    pub input: Option<String>,
+    /// The delay the input on air holds itself (stable mode); it adds to the buffer's.
+    pub stable_delay: Duration,
+    /// For a `gammity` input on air: the nodes and groups it pulls from.
+    pub fed_from: Vec<String>,
+}
+
+#[derive(Debug)]
+struct Shared {
+    config: watch::Sender<AlignConfig>,
+    schedule: watch::Sender<Option<Schedule>>,
+    status: ArcSwap<AlignStatus>,
+    /// The buffer between two runs of the stream task.
+    playout: Mutex<Option<Playout>>,
+}
+
+/// See the module documentation. Cheap to clone; all clones are the same stream.
+#[derive(Debug, Clone)]
+pub struct AlignHandle(Arc<Shared>);
+
+impl AlignHandle {
+    /// A handle for a stream with these settings.
+    #[must_use]
+    pub fn new(config: AlignConfig) -> Self {
+        let state = if config.alone {
+            AlignState::Alone
+        } else {
+            AlignState::NoPlan
+        };
+        let status = AlignStatus {
+            facts: Facts {
+                state,
+                ..Facts::default()
+            },
+            ..AlignStatus::default()
+        };
+        Self(Arc::new(Shared {
+            config: watch::Sender::new(config),
+            schedule: watch::Sender::new(None),
+            status: ArcSwap::from_pointee(status),
+            playout: Mutex::new(None),
+        }))
+    }
+
+    /// New settings; a running stream applies them from its next GOP on.
+    pub fn set_config(&self, config: AlignConfig) {
+        self.0.config.send_if_modified(|c| {
+            let changed = *c != config;
+            *c = config;
+            changed
+        });
+    }
+
+    /// The settings in force.
+    #[must_use]
+    pub fn config(&self) -> AlignConfig {
+        self.0.config.borrow().clone()
+    }
+
+    /// A new plan (or none).
+    pub fn set_schedule(&self, schedule: Option<Schedule>) {
+        self.0.schedule.send_if_modified(|s| {
+            let changed = *s != schedule;
+            *s = schedule;
+            changed
+        });
+    }
+
+    /// The plan in force.
+    #[must_use]
+    pub fn schedule(&self) -> Option<Schedule> {
+        *self.0.schedule.borrow()
+    }
+
+    /// The last status the stream published.
+    #[must_use]
+    pub fn status(&self) -> Arc<AlignStatus> {
+        self.0.status.load_full()
+    }
+
+    /// Whether two handles are the same stream's.
+    #[must_use]
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// The state of one run of the stream task: takes over the buffer of the previous run.
+    pub(crate) fn run(&self, now: Instant) -> AlignRun {
+        let mut config_rx = self.0.config.subscribe();
+        let mut schedule_rx = self.0.schedule.subscribe();
+        let config = config_rx.borrow_and_update().clone();
+        let schedule = *schedule_rx.borrow_and_update();
+        let settings = config.settings_for(None);
+        let carried = self
+            .0
+            .playout
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let mut playout = match carried {
+            Some(mut p) => {
+                p.skip_overdue(now);
+                p
+            }
+            None => Playout::new(settings, now),
+        };
+        playout.set_settings(settings);
+        playout.set_schedule(schedule);
+        AlignRun {
+            handle: self.clone(),
+            playout: Some(playout),
+            config_rx,
+            schedule_rx,
+            config,
+            input: None,
+            ledger: VecDeque::new(),
+            offset: 0,
+            last_wake: now,
+            published: None,
+        }
+    }
+}
+
+/// The alignment state of one run of a stream task; see the module documentation.
+#[derive(Debug)]
+pub(crate) struct AlignRun {
+    handle: AlignHandle,
+    /// Always `Some` while the run lives; handed back to the handle when it ends.
+    playout: Option<Playout>,
+    config_rx: watch::Receiver<AlignConfig>,
+    schedule_rx: watch::Receiver<Option<Schedule>>,
+    config: AlignConfig,
+    input: Option<String>,
+    /// `(output PTS, offset)` from the timeline stage, in stream order; `None`: from the next
+    /// keyframe on (a new pipeline without a timeline stage).
+    ledger: VecDeque<(Option<u64>, i64)>,
+    /// The offset in force for the keyframes read so far.
+    offset: i64,
+    last_wake: Instant,
+    published: Option<Instant>,
+}
+
+impl Drop for AlignRun {
+    fn drop(&mut self) {
+        if let Some(p) = self.playout.take() {
+            *self
+                .handle
+                .0
+                .playout
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(p);
+        }
+    }
+}
+
+impl AlignRun {
+    fn playout(&mut self) -> &mut Playout {
+        // Only `drop` takes it.
+        self.playout.get_or_insert_with(|| {
+            Playout::new(
+                PlayoutSettings::new(MIN_FLOOR, MIN_FLOOR, 1, Duration::ZERO, 0),
+                Instant::now(),
+            )
+        })
+    }
+
+    /// Ledger entries of the timeline stage, in stream order.
+    pub(crate) fn ledger(&mut self, entries: &mut Vec<(u64, i64)>) {
+        for (pts, offset) in entries.drain(..) {
+            self.ledger.push_back((Some(pts), offset));
+        }
+        self.trim_ledger();
+    }
+
+    /// The pipeline was replaced: from the next keyframe on the offset is zero until the new
+    /// timeline stage (if any) says otherwise.
+    pub(crate) fn pipeline_replaced(&mut self) {
+        self.ledger.push_back((None, 0));
+        self.trim_ledger();
+    }
+
+    fn trim_ledger(&mut self) {
+        while self.ledger.len() > MAX_LEDGER {
+            if let Some((_, offset)) = self.ledger.pop_front() {
+                self.offset = offset;
+            }
+        }
+    }
+
+    /// Takes packets the stages produced at `now`.
+    pub(crate) fn push(&mut self, data: &[u8], now: Instant) {
+        let Self {
+            playout,
+            ledger,
+            offset,
+            ..
+        } = self;
+        let Some(playout) = playout.as_mut() else {
+            return;
+        };
+        let mut source_offset = |pts: u64| {
+            while let Some(&(key, off)) = ledger.front() {
+                match key {
+                    Some(k) if pts_diff(pts, k) < 0 => break,
+                    _ => {
+                        *offset = off;
+                        ledger.pop_front();
+                    }
+                }
+            }
+            *offset
+        };
+        playout.push(data, now, &mut source_offset);
+    }
+
+    /// When the task must wake up to play (at most once per [`PACE_QUANTUM`]).
+    pub(crate) fn next_wake(&self) -> Option<Instant> {
+        let due = self.playout.as_ref()?.next_due()?;
+        Some(due.max(self.last_wake + PACE_QUANTUM))
+    }
+
+    /// Plays what is due at `now`.
+    pub(crate) fn play(&mut self, now: Instant, emit: impl FnMut(&[u8])) {
+        self.last_wake = now;
+        self.playout().play(now, emit);
+    }
+
+    /// Follows the settings, the plan and the input on air; publishes the status.
+    pub(crate) fn poll(&mut self, now: Instant, input: Option<&str>) {
+        let mut settings_changed = false;
+        if self.config_rx.has_changed().unwrap_or(false) {
+            self.config = self.config_rx.borrow_and_update().clone();
+            settings_changed = true;
+        }
+        if self.input.as_deref() != input {
+            self.input = input.map(str::to_owned);
+            settings_changed = true;
+        }
+        if settings_changed {
+            let settings = self.config.settings_for(self.input.as_deref());
+            self.playout().set_settings(settings);
+        }
+        if self.schedule_rx.has_changed().unwrap_or(false) {
+            let schedule = *self.schedule_rx.borrow_and_update();
+            self.playout().set_schedule(schedule);
+        }
+        if self
+            .published
+            .is_none_or(|t| now.saturating_duration_since(t) >= STATUS_EVERY)
+        {
+            self.published = Some(now);
+            self.publish();
+        }
+    }
+
+    fn publish(&mut self) {
+        let mut facts = self.playout().facts();
+        let input = self.input.clone();
+        if self.config.alone && facts.state == AlignState::NoPlan {
+            facts.state = AlignState::Alone;
+        }
+        let fed_from = input
+            .as_deref()
+            .and_then(|i| self.config.fed_from.get(i))
+            .cloned()
+            .unwrap_or_default();
+        let status = AlignStatus {
+            facts,
+            stable_delay: self.config.stable_delay(input.as_deref()),
+            input,
+            fed_from,
+        };
+        self.handle.0.status.store(Arc::new(status));
+    }
+}

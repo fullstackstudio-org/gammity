@@ -31,6 +31,12 @@
 //! the same offset ([`gammity_ts::scte35::adjust_pts`]), so splice times stay right. Subtitle
 //! and teletext cues are timed by their PES PTS, which moves with everything else.
 //!
+//! The **ledger** ([`StageCtx::timeline_ledger`]): whenever the PTS offset may have changed (a
+//! switch, a new stage), the next picture of the clock stream is recorded as `(output PTS,
+//! offset)`. From that picture on, source PTS = output PTS minus that offset. After a spliced
+//! switch the recorded picture is the keyframe the switch spliced at, so the offset changes
+//! exactly there; the playout buffer of an aligned stream reads the ledger in stream order.
+//!
 //! A source discontinuity inside one input (a looping file) is passed on unchanged: the
 //! offset stays, the source's own `discontinuity_indicator` tells receivers. With
 //! `processing.timestamps: passthrough` this stage is not in the pipeline and `cc_fix` flags
@@ -170,6 +176,11 @@ pub struct Timeline {
     pcrs: [Option<(u64, u64)>; 2],
     /// DTS minus PCR at the last picture.
     delay: Option<u64>,
+    /// The PTS offset may have changed since the last picture (a switch, or a new stage): the
+    /// next picture of the clock stream goes into the ledger with the offset in force.
+    ledger_due: bool,
+    /// Ledger entries of the current batch, handed to the context at the end of it.
+    ledger: Vec<(u64, i64)>,
 }
 
 impl fmt::Debug for Timeline {
@@ -206,6 +217,8 @@ impl Timeline {
             position: 0,
             pcrs: [None, None],
             delay: None,
+            ledger_due: true,
+            ledger: Vec::new(),
         }
     }
 
@@ -384,6 +397,9 @@ impl Timeline {
         if Some(pid) != self.clock_pid {
             return Some(pts);
         }
+        if std::mem::take(&mut self.ledger_due) {
+            self.ledger.push((pts, self.offsets.pts));
+        }
         let clock = dts.unwrap_or(pts);
         if let Some(last) = self.last_dts {
             let step = pts_diff(clock, last);
@@ -464,6 +480,7 @@ impl PacketStage for Timeline {
                 kept
             });
         }
+        ctx.timeline_ledger.append(&mut self.ledger);
     }
 
     fn trims_audio_on_switch(&self) -> bool {
@@ -481,6 +498,7 @@ impl PacketStage for Timeline {
             frame: self.frame,
             delay: self.delay,
         };
+        self.ledger_due = true;
         for a in &mut self.audio {
             // Audio sent before the old input's timeline jumped back (a loop) is on the old
             // timeline: trimming up to it would drop seconds of the new input's audio.
@@ -783,6 +801,56 @@ mod tests {
         section.copy_from_slice(&out[2][5..5 + len]);
         let cue = gammity_ts::scte35::SpliceInfoSection::parse(&section).expect("valid CRC");
         assert_eq!(cue.pts_adjustment, pts_add(0, s.offsets().pts));
+    }
+
+    #[test]
+    fn the_ledger_records_the_offset_at_the_spliced_keyframe() {
+        let mut s = Timeline::new();
+        let mut c = ctx();
+        // The first picture of a new stage is recorded with offset zero.
+        let before = [
+            video(907_200, 900_000 - 3600, Some(800_000 * 300)),
+            video(910_800, 900_000, Some(803_600 * 300)),
+        ];
+        run(&mut s, &mut c, &before);
+        assert_eq!(c.timeline_ledger, vec![(907_200, 0)]);
+        c.timeline_ledger.clear();
+        // A spliced switch: the audio that leads the keyframe is not the clock stream, the
+        // keyframe is, and it carries the new offset; the pictures after it add nothing.
+        let kf_dts = 5_000_000;
+        c.splice = Some(SpliceInfo {
+            pts: Some(kf_dts + 7200),
+            dts: Some(kf_dts),
+            pcr: Some(kf_dts * 300 - 13_500_000),
+            aligned: true,
+        });
+        s.on_input_switch(&mut c);
+        c.splice = None;
+        let out = run(
+            &mut s,
+            &mut c,
+            &[
+                audio(kf_dts + 3600),
+                video(kf_dts + 7200, kf_dts, Some(kf_dts * 300 - 13_500_000)),
+                video(kf_dts + 10_800, kf_dts + 3600, None),
+            ],
+        );
+        let keyframe_out = times(&out[1]).0.expect("pts");
+        let offset = s.offsets().pts;
+        assert_eq!(c.timeline_ledger, vec![(keyframe_out, offset)]);
+        // Source PTS = output PTS - offset, for the keyframe and what follows it.
+        assert_eq!(pts_add(keyframe_out, -offset), kf_dts + 7200);
+        assert_eq!(
+            pts_add(times(&out[2]).0.expect("pts"), -offset),
+            kf_dts + 10_800
+        );
+        // A hard cut records the offset found from the first timestamp.
+        c.timeline_ledger.clear();
+        s.on_input_switch(&mut c);
+        let out = run(&mut s, &mut c, &[video(42_000, 38_400, None)]);
+        let out_pts = times(&out[0]).0.expect("pts");
+        assert_eq!(c.timeline_ledger, vec![(out_pts, s.offsets().pts)]);
+        assert_eq!(pts_add(out_pts, -s.offsets().pts), 42_000);
     }
 
     #[test]

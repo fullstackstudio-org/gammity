@@ -91,6 +91,12 @@ pub struct WiringCtx<'a> {
     /// The fallback in force for the stream when the runtime appends one
     /// ([`gammity_config::fallback::resolve`]): built as the stream's last input.
     pub fallback: Option<&'a Input>,
+    /// `settings` of the config, for `settings.align` (`None` in unit tests of the wiring:
+    /// the defaults).
+    pub config_settings: Option<&'a gammity_config::model::Settings>,
+    /// The cluster section, for aligned streams (`None`: no cluster, an aligned stream is
+    /// alone).
+    pub cluster: Option<&'a gammity_config::model::Cluster>,
 }
 
 /// Live handles of a stream, kept by the caller across restarts so counters do not reset on a
@@ -116,6 +122,9 @@ pub struct StreamAnalyzers {
     pub descramble: HashMap<String, (Arc<DescrambleStats>, HealthSignal)>,
     /// Counters of the Simulcrypt scrambling, when the stream has `scramble`.
     pub scramble: Option<Arc<gammity_cas::scramble::ScrambleStats>>,
+    /// Cluster alignment (`align`): settings in, plan in, status out; it keeps the playout
+    /// buffer over restarts of the stream task. Updated on every build.
+    pub align: Option<gammity_core::align::AlignHandle>,
 }
 
 impl StreamAnalyzers {
@@ -342,6 +351,47 @@ fn stable_factory(
     )))
 }
 
+/// The runtime settings of an aligned stream: its window, the delay its stable inputs hold
+/// already (part of the floor and of the maximum), the providers of its `gammity` inputs, and
+/// whether there is anything to align with.
+fn align_config(
+    stream: &Stream,
+    align: &gammity_config::model::EffectiveAlign,
+    cluster: Option<&gammity_config::model::Cluster>,
+) -> gammity_core::align::AlignConfig {
+    let secs = |s: u32| Duration::from_secs(u64::from(s));
+    let stable = stream
+        .inputs
+        .iter()
+        .filter(|i| i.enabled())
+        .filter_map(|i| Some((i.id().to_owned(), secs(i.stable()?.delay_s))))
+        .collect();
+    let fed_from = stream
+        .inputs
+        .iter()
+        .filter_map(|i| match i {
+            Input::Gammity(g) => Some((g.id.clone(), g.from.clone())),
+            _ => None,
+        })
+        .collect();
+    // Alone: no cluster, or `with` names only this node (or nothing that exists).
+    let alone = cluster.is_none_or(|c| {
+        let named_none = !align.with.is_empty()
+            && gammity_config::model::resolve_align_with(Some(c), &align.with).is_empty();
+        named_none || c.nodes.iter().all(|n| n.id == c.id)
+    });
+    gammity_core::align::AlignConfig {
+        min: secs(align.min_s),
+        max: secs(align.max_s),
+        max_bitrate_bps: u64::from(align.max_bitrate_mbps) * 1_000_000,
+        tolerance: Duration::from_millis(u64::from(align.tolerance_ms)),
+        slew_ppm: align.slew_ppm,
+        stable,
+        fed_from,
+        alone,
+    }
+}
+
 /// A stable input delivers nothing until its buffer holds the delay: its start grace grows by
 /// that much.
 fn stable_initial_delay(input: &Input, default: Duration) -> Duration {
@@ -382,6 +432,30 @@ pub fn build_stream(
             &with_fallback
         }
         None => stream,
+    };
+    // An aligned stream: a `stable.delay_s` left at its default follows `align.min_s`.
+    let default_settings;
+    let config_settings = match ctx.config_settings {
+        Some(s) => s,
+        None => {
+            default_settings = gammity_config::model::Settings::default();
+            &default_settings
+        }
+    };
+    let align = gammity_config::model::effective_align(stream, config_settings);
+    let with_align_stable;
+    let stream = match &align {
+        Some(a) if stream.inputs.iter().any(|i| i.stable().is_some()) => {
+            let mut s = stream.clone();
+            for input in &mut s.inputs {
+                if let Some(stable) = input.stable_mut() {
+                    stable.delay_s = gammity_config::model::aligned_stable_delay_s(stable, a);
+                }
+            }
+            with_align_stable = s;
+            &with_align_stable
+        }
+        _ => stream,
     };
     let id = StreamId::new(&stream.id);
     let base = format!("streams[id={}]", stream.id);
@@ -786,6 +860,13 @@ pub fn build_stream(
         }
     }
 
+    match align.map(|a| align_config(stream, &a, ctx.cluster)) {
+        Some(config) => match &analyzers.align {
+            Some(handle) => handle.set_config(config),
+            None => analyzers.align = Some(gammity_core::align::AlignHandle::new(config)),
+        },
+        None => analyzers.align = None,
+    }
     let spec = StreamSpec {
         id: id.clone(),
         meta: StreamMeta {
@@ -796,6 +877,7 @@ pub fn build_stream(
         pipeline: Arc::new(pipeline),
         outputs,
         settings: ctx.settings,
+        align: analyzers.align.clone(),
     };
     let runtime = StreamRuntime {
         id,
@@ -1084,6 +1166,71 @@ mod tests {
     }
 
     #[test]
+    fn an_aligned_stream_gets_a_playout_handle_that_follows_the_config() {
+        let (play, versions) = ctx_parts();
+        let failover = Failover::default();
+        let ctx = WiringCtx {
+            rtmp: None,
+            play: &play,
+            versions: &versions,
+            settings: StreamSettings::default(),
+            failover: &failover,
+            adapters: &[],
+            descramble: None,
+            softcams: &[],
+            dvb: None,
+            cam: None,
+            simulcrypt: None,
+            ffmpeg: None,
+            dvr: None,
+            transcode: None,
+            link: None,
+            link_upstreams: &[],
+            service_defaults: &gammity_config::model::ServiceDefaults::default(),
+            gates: None,
+            standby: None,
+            runtime: None,
+            fallback: None,
+            config_settings: None,
+            cluster: None,
+        };
+        let aligned = |min: u32| {
+            stream(&format!(
+                r#"{{ "id": "a", "align": {{ "min_s": {min}, "max_s": 40 }},
+                     "inputs": [
+                       {{ "type": "udp", "id": "u", "address": "239.0.0.1", "stable": {{}} }},
+                       {{ "type": "file", "id": "f", "path": "/x.ts" }}
+                     ] }}"#
+            ))
+        };
+        let mut analyzers = StreamAnalyzers::default();
+        let built = build_stream(&aligned(3), ctx, &mut analyzers);
+        let handle = built.spec.align.expect("aligned");
+        let config = handle.config();
+        assert_eq!(config.min, Duration::from_secs(3));
+        assert_eq!(config.max, Duration::from_secs(40));
+        // An unwritten stable delay follows min_s, at least 10 s; it counts as the floor
+        // while that input is on air.
+        assert_eq!(config.stable.get("u"), Some(&Duration::from_secs(10)));
+        assert!(!config.stable.contains_key("f"));
+        assert!(config.alone, "no cluster");
+        let on_stable = config.settings_for(Some("u"));
+        assert_eq!(on_stable.floor, gammity_core::align::MIN_FLOOR);
+        assert_eq!(on_stable.max, Duration::from_secs(30));
+        assert_eq!(config.settings_for(Some("f")).floor, Duration::from_secs(3));
+        // A rebuild with other values updates the same handle (live).
+        let built = build_stream(&aligned(5), ctx, &mut analyzers);
+        assert!(built.spec.align.expect("aligned").same(&handle));
+        assert_eq!(handle.config().min, Duration::from_secs(5));
+        // Without align: no handle, today's path.
+        let plain =
+            stream(r#"{ "id": "a", "inputs": [{ "type": "file", "id": "f", "path": "/x.ts" }] }"#);
+        let built = build_stream(&plain, ctx, &mut analyzers);
+        assert!(built.spec.align.is_none());
+        assert!(analyzers.align.is_none());
+    }
+
+    #[test]
     fn maps_processing_with_selectors_and_set_fields() {
         let s = stream(
             r#"{ "id": "a", "name": "Display",
@@ -1192,6 +1339,8 @@ mod tests {
             standby: None,
             runtime: None,
             fallback: None,
+            config_settings: None,
+            cluster: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let a = stream(
@@ -1234,6 +1383,8 @@ mod tests {
             standby: None,
             runtime: None,
             fallback: None,
+            config_settings: None,
+            cluster: None,
         };
         let s = stream(
             r#"{ "id": "a",
@@ -1318,6 +1469,8 @@ mod tests {
             standby: None,
             runtime: None,
             fallback: None,
+            config_settings: None,
+            cluster: None,
         };
         let s = stream(
             r#"{ "id": "a",
@@ -1374,6 +1527,8 @@ mod tests {
                 standby: None,
                 runtime: None,
                 fallback: None,
+                config_settings: None,
+                cluster: None,
             };
             let mut analyzers = StreamAnalyzers::default();
             let _ = build_stream(s, ctx, &mut analyzers);
@@ -1539,6 +1694,8 @@ mod tests {
             standby: None,
             runtime: None,
             fallback: None,
+            config_settings: None,
+            cluster: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let _ = build_stream(&over, ctx, &mut analyzers);

@@ -836,6 +836,8 @@ impl Engine {
             standby: self.standby.as_ref().map(|(g, _)| g.as_ref()),
             runtime: Some(&self.runtime),
             fallback: fallback.as_ref(),
+            config_settings: Some(&config.settings),
+            cluster: config.cluster.as_ref(),
         };
         // A hidden part of a stream transcoded inline goes by its parent's name (AD-75).
         let named;

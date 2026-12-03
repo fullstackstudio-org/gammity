@@ -202,6 +202,17 @@ impl Input {
         }
     }
 
+    /// The stable mode of the input, to change it.
+    pub fn stable_mut(&mut self) -> Option<&mut StableMode> {
+        match self {
+            Self::Udp(i) => i.stable.as_mut(),
+            Self::Http(i) => i.stable.as_mut(),
+            Self::Hls(i) => i.stable.as_mut(),
+            Self::Srt(i) => i.stable.as_mut(),
+            _ => None,
+        }
+    }
+
     /// The configured failover priority, if set (1 = highest).
     #[must_use]
     pub fn priority(&self) -> Option<u32> {

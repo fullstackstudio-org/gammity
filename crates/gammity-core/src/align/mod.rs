@@ -15,6 +15,7 @@ pub mod facts;
 pub mod playout;
 pub mod sample;
 pub mod schedule;
+pub mod stream;
 
 #[cfg(test)]
 mod tests;
@@ -22,3 +23,4 @@ mod tests;
 pub use facts::{AlignReason, AlignState, Facts, LiveEdge, PlayoutCounters, Sample};
 pub use playout::{MIN_FLOOR, Playout, PlayoutSettings};
 pub use schedule::{Anchor, Schedule};
+pub use stream::{AlignConfig, AlignHandle, AlignStatus};

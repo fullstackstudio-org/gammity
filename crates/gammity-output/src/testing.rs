@@ -166,5 +166,6 @@ pub fn stream_spec(id: &str, source: &MockSourceFactory, outputs: Vec<OutputSpec
         pipeline: std::sync::Arc::new(PassthroughPipeline),
         outputs,
         settings: StreamSettings::default(),
+        align: None,
     }
 }

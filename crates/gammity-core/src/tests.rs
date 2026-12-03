@@ -41,6 +41,7 @@ fn spec(
         pipeline,
         outputs,
         settings,
+        align: None,
     }
 }
 
