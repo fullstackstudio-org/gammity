@@ -807,7 +807,9 @@ impl ConfigStore {
     ///    still holds a secret placeholder ([`redact::REDACTED`]) is refused;
     /// 5. the file's document with the change applied as a structural patch
     ///    ([`crate::document`]: explicit values and key order stay) is written atomically
-    ///    ([`write::write_atomic`], keeps `<name>.bak`). When the document did not change, or
+    ///    ([`write::write_atomic_if_unchanged`], keeps `<name>.bak`); a file edited by someone
+    ///    else in the meantime is not overwritten but answered with
+    ///    [`MutationError::Conflict`]. When the document did not change, or
     ///    its text equals the file on disk byte for byte, nothing is written and the running
     ///    revision is returned;
     /// 6. the store records the new hash as its own write, swaps the config and sends
@@ -917,8 +919,19 @@ impl ConfigStore {
             });
         }
 
-        write::write_atomic(&self.inner.path, written.text.as_bytes())
-            .map_err(|e| MutationError::Io(e.to_string()))?;
+        // Someone may have edited the file while the change was prepared (it is only read
+        // under the store's lock, an editor does not take it): refuse instead of overwriting.
+        // The watcher loads that edit, and the client retries on the new revision.
+        let replaced =
+            write::write_atomic_if_unchanged(&self.inner.path, written.text.as_bytes(), &on_disk)
+                .map_err(|e| MutationError::Io(e.to_string()))?;
+        if !replaced {
+            tracing::warn!(
+                path = %self.inner.path.display(),
+                "config changed on disk while a change was being applied; the change was refused"
+            );
+            return Err(conflict());
+        }
         let revision = Revision::of(written.text.as_bytes());
         state.own_write = Some(revision.clone());
         state.last_seen = Some(revision.clone());
@@ -1401,6 +1414,36 @@ mod tests {
         // Nothing was overwritten.
         assert_eq!(std::fs::read_to_string(dir.file()).expect("read"), TWO);
         assert_eq!(store.revision(), rev);
+    }
+
+    #[test]
+    fn an_external_edit_during_a_mutation_is_a_conflict_and_survives() {
+        let dir = TempDir::new("external-during");
+        std::fs::write(dir.file(), ONE).expect("write");
+        let store = ConfigStore::open(dir.file()).expect("open");
+        let rev = store.revision();
+        let file = dir.file();
+        // The edit lands after the store compared the file with the running revision and
+        // before it replaces the file: the window between read and rename.
+        let result = store.apply_mutation(rev.as_str(), |c: &mut Config| {
+            std::fs::write(&file, TWO).expect("external write");
+            rename_a(c)
+        });
+        assert_eq!(
+            result,
+            Err(MutationError::Conflict {
+                current: rev.clone()
+            })
+        );
+        assert_eq!(std::fs::read_to_string(dir.file()).expect("read"), TWO);
+        assert_eq!(store.revision(), rev);
+        // No temporary file is left behind.
+        let leftovers: Vec<_> = std::fs::read_dir(&dir.0)
+            .expect("dir")
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 
     #[test]

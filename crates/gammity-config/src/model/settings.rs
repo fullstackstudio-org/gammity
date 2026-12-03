@@ -27,9 +27,10 @@ pub struct Settings {
     #[schemars(transform = d::flush_ms::schema)]
     #[schemars(range(min = 1, max = 1000))]
     pub flush_ms: u32,
-    /// UDP outputs without `cbr_kbps` send at most one batch of datagrams per this many
-    /// milliseconds (one `sendmmsg` call on Linux); chunks arriving in between wait for the
-    /// end of the window. `0` sends every chunk at once. Applies live.
+    /// How often UDP outputs without a constant bit rate send a batch of packets. Data that
+    /// arrives in between waits for the end of the window; 0 sends every chunk at once.
+    ///
+    /// One batch is one `sendmmsg` call on Linux. Applies live.
     #[serde(skip_serializing_if = "d::udp_flush_ms::is")]
     #[schemars(transform = d::udp_flush_ms::schema)]
     #[schemars(range(max = 100))]
@@ -236,16 +237,20 @@ impl Default for UpdateSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct NetSettings {
-    /// Let the kernel pace CBR UDP outputs (`cbr_kbps`): the pacer hands datagrams to the
-    /// kernel up to 8 ms ahead with a transmit time each (`SO_TXTIME`), and the `fq` (or
-    /// `etf`) qdisc of the outgoing interface sends them on time. An output whose interface has
-    /// no such qdisc falls back to the user-space pacer and logs why. Multiplex outputs stay on
-    /// the user-space pacer.
+    /// Let the kernel time the packets of UDP outputs with a constant bit rate, which is more
+    /// even than gammity can do itself. It needs a suitable queue on the network interface; an
+    /// output whose interface has none falls back to gammity's own timing and logs why.
+    ///
+    /// The pacer hands datagrams to the kernel up to 8 ms ahead with a transmit time each
+    /// (`SO_TXTIME`), and the `fq` (or `etf`) qdisc of the outgoing interface sends them on
+    /// time. Multiplex outputs stay on the user-space pacer.
     #[serde(skip_serializing_if = "is_false")]
     pub txtime: bool,
-    /// `SO_BUSY_POLL` in microseconds on UDP input sockets: the kernel polls the NIC for this
-    /// long before sleeping, which lowers receive latency and interrupt load on hosts dedicated
-    /// to ingest at the cost of CPU. Needs `CAP_NET_ADMIN`. 0 (default) leaves it off.
+    /// How long the kernel keeps polling the network card for UDP input before it sleeps. That
+    /// lowers latency and interrupt load on a host that only receives streams, at the cost of CPU.
+    /// 0 (the default) leaves it off.
+    ///
+    /// This is `SO_BUSY_POLL`, in microseconds; it needs `CAP_NET_ADMIN`.
     #[serde(skip_serializing_if = "is_default")]
     pub busy_poll_us: u32,
 }

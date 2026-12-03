@@ -23,9 +23,10 @@
 //! Waiting a few milliseconds between reads to make the bursts larger was measured and
 //! dropped: libsrt signals its delivery thread on every message read, so it saved nothing.
 
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::net::IpAddr;
-use std::sync::Arc;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -58,6 +59,45 @@ const DEFAULT_STALL_S: u32 = 5;
 const STATS_INTERVAL: Duration = Duration::from_secs(1);
 /// Largest chunk published on the source bus: 7 packets, one SRT message.
 const BUS_CHUNK: usize = 7 * gammity_ts::packet::TS_PACKET_SIZE;
+
+/// Where the running SRT listener sources are bound, by source key. Keyed rather than kept
+/// in the factory: equal keys share one running source, which may have been created by
+/// another factory than the one a stream holds.
+static LISTENING: LazyLock<Mutex<HashMap<SourceKey, Vec<SocketAddr>>>> =
+    LazyLock::new(Mutex::default);
+
+/// Records the bound addresses of a listener source and forgets them when dropped (the
+/// listener closes with the source run, also when that is aborted).
+struct ListeningGuard(SourceKey);
+
+impl ListeningGuard {
+    fn new(key: &SourceKey, addrs: &[SocketAddr]) -> Self {
+        LISTENING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.clone(), addrs.to_vec());
+        Self(key.clone())
+    }
+}
+
+impl Drop for ListeningGuard {
+    fn drop(&mut self) {
+        LISTENING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
+    }
+}
+
+/// The addresses the running listener source of `key` is bound to (empty when none).
+fn listening_of(key: &SourceKey) -> Vec<SocketAddr> {
+    LISTENING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(key)
+        .cloned()
+        .unwrap_or_default()
+}
 
 /// Counters of an SRT source; they survive restarts and reconnects of the source.
 ///
@@ -259,6 +299,10 @@ impl SourceFactory for SrtFactory {
     fn t2mi_slot(&self) -> Option<Arc<gammity_core::T2miSlot>> {
         self.t2mi.as_ref().map(|(_, slot)| Arc::clone(slot))
     }
+
+    fn listening(&self) -> Vec<SocketAddr> {
+        listening_of(&self.key)
+    }
 }
 
 /// Local address to bind: the listener's `host`, else the address of `interface`.
@@ -399,6 +443,7 @@ impl SrtSource {
             .map(ToString::to_string)
             .collect();
         tracing::info!(source = %ctx.key, "SRT listening on {}", bound.join(", "));
+        let _listening = ListeningGuard::new(&ctx.key, server.local_addrs());
         loop {
             let request = tokio::select! {
                 biased;

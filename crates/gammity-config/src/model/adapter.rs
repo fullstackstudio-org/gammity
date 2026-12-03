@@ -141,10 +141,14 @@ pub struct Adapter {
     )]
     #[schemars(range(min = 1, max = 3600), transform = no_data_restart_s::schema)]
     pub no_data_restart_s: u32,
-    /// Default descrambling for the `dvb` inputs of this adapter that have no `descramble` of
-    /// their own: `biss`, `biss_e`, `ci` or `cam` (a `cam` input without a `pnr` descrambles the program
-    /// the stream takes). `{ "type": "none" }` switches the global default off for them. Descrambling is only lawful for content you
-    /// hold the rights to or have the provider's permission for; see docs/cas.md.
+    /// Which key source unlocks the channels of this adapter that set none of their own.
+    /// Choose None to switch the global default off for them.
+    ///
+    /// The default for the `dvb` inputs of this adapter that have no `descramble` of their own:
+    /// `biss`, `biss_e`, `ci` or `cam` (a `cam` input without a `pnr` descrambles the program
+    /// the stream takes). `{ "type": "none" }` switches the global default off for them.
+    /// Descrambling is only lawful for content you hold the rights to or have the provider's
+    /// permission for; see docs/cas.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub descramble: Option<Descramble>,
     /// The common interface: a CAM in the CI slot of this card (`linux`), or the CI card of
@@ -183,14 +187,17 @@ pub struct AdapterCi {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 64))]
     pub max_services: Option<u32>,
-    /// Seconds to wait after the module was detected before the first `ca_pmt` (some modules
-    /// ignore an early one). Default: 0.
+    /// How long to wait after the module was detected before the first request to it, because
+    /// some modules ignore an early one. Default: 0.
+    ///
+    /// The first request is the `ca_pmt`.
     #[serde(default = "ci_delay_s::get", skip_serializing_if = "ci_delay_s::is")]
     #[schemars(range(min = 0, max = 60), transform = ci_delay_s::schema)]
     pub ca_delay_s: u32,
-    /// `ci` adapters: the device node the transport stream is written to and read back from,
-    /// `/dev/dvb/adapterN/<ts_node>M`. The name depends on the driver and has to be confirmed
-    /// on the card (see docs/cas.md). Default: `ci`.
+    /// Which device the transport stream goes through on a CI card. The name depends on the
+    /// driver and has to be confirmed on the card (see docs/cas.md). Default: `ci`.
+    ///
+    /// The device node is `/dev/dvb/adapterN/<ts_node>M`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = "ci"))]
     pub ts_node: Option<CiTsNode>,

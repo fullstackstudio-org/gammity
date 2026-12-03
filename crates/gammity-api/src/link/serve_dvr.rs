@@ -9,6 +9,9 @@
 //! that itself relays catch-up from its own upstream (`dvr.sync.mode: "proxy"`) relays the
 //! peer's request onwards, one hop further.
 //!
+//! The old id of a renamed stream reaches it while it is a live alias ([`super::renames`]),
+//! as for the TS: a peer that has not followed yet keeps its catch-up.
+//!
 //! Order of checks, after the transport verified the peer: the peer and the stream (outside
 //! the grant: the same 404 as an unknown stream), the stream's catch-up (`no_dvr`), the share
 //! (`not_shared`), the hop counter ([`dvr_proxy::MAX_HOPS`]), then the file. Every answer of
@@ -22,6 +25,7 @@ use axum::response::Response;
 use gammity_config::model::{Config, LinkShare};
 
 use super::dvr_proxy::{self, HOPS_HEADER};
+use super::renames::Renames;
 use super::{grants, not_found};
 use crate::ApiState;
 use crate::peer::{PeerSender, refuse};
@@ -82,23 +86,49 @@ pub(crate) fn admit(config: &Config, peer: &str, id: &str, hops: u32) -> Admissi
     Admission::Serve { hops }
 }
 
+/// [`admit`] for a request of `requested`, which may be the old id of a renamed stream (a
+/// live alias, see [`super::renames`]): the stream it reaches now and the admission. An
+/// admitted read through an alias makes the peer a dependent of it, like a TS pull.
+pub(crate) fn admit_requested(
+    config: &Config,
+    renames: &Renames,
+    peer: &str,
+    requested: &str,
+    hops: u32,
+) -> (String, Admission) {
+    let id = renames.resolve(config, requested);
+    let admission = admit(config, peer, &id, hops);
+    if matches!(admission, Admission::Serve { .. }) {
+        renames.pulled(config, peer, requested, &id);
+    }
+    (id, admission)
+}
+
 /// The handler.
 pub(crate) async fn serve(
     State(api): State<ApiState>,
     Extension(sender): Extension<PeerSender>,
-    Path((id, file)): Path<(String, String)>,
+    Path((requested, file)): Path<(String, String)>,
     request: Request,
 ) -> Response {
+    let config = api.config().effective();
     // The raw archive (task 15L.9) lives below the same prefix; no catch-up file name of
     // AD-19 starts with `extents`.
     if let Some(rest) = file.strip_prefix("extents")
         && (rest.is_empty() || rest.starts_with('/'))
     {
         let rest = rest.to_owned();
+        let id = api.link().renames().resolve(&config, &requested);
         return super::serve_extents::serve(&api, &sender.0, &id, &rest, request).await;
     }
-    let config = api.config().effective();
-    let hops = match admit(&config, &sender.0, &id, hops_of(&request)) {
+    let (id, admission) = admit_requested(
+        &config,
+        api.link().renames(),
+        &sender.0,
+        &requested,
+        hops_of(&request),
+    );
+    let hops = match admission {
         Admission::Serve { hops } => hops,
         Admission::Refuse(r) => return r,
     };
@@ -174,6 +204,32 @@ mod tests {
         // The hop counter.
         assert_eq!(status(admit(&c, "edge", "rec", 4)), 200);
         assert_eq!(status(admit(&c, "edge", "rec", 5)), 508);
+    }
+
+    #[test]
+    fn the_old_id_of_a_renamed_stream_reaches_its_catch_up() {
+        let c = config(
+            &format!(r#"{{ "id": "edge", {KEY} }}"#),
+            r#"{ "id": "sport", "dvr": { "retention_h": 1 }, "outputs": [{ "type": "link", "id": "link" }] }"#,
+        );
+        let renames = Renames::default();
+        // Before the rename `rec` is unknown here, like any other id.
+        let (id, admission) = admit_requested(&c, &renames, "edge", "rec", 0);
+        assert_eq!((id.as_str(), status(admission)), ("rec", 404));
+        renames.renamed(&c, "rec", "sport", &[]);
+        let (id, admission) = admit_requested(&c, &renames, "edge", "rec", 0);
+        assert_eq!((id.as_str(), status(admission)), ("sport", 200));
+        // The read through the alias makes the edge a dependent that has not followed yet.
+        let aliases = renames.list();
+        let edge = aliases[0]
+            .dependents
+            .get("edge")
+            .expect("edge depends on the alias");
+        assert!(edge.followed_ms.is_none());
+        // A peer outside the grant is not recorded.
+        let (_, admission) = admit_requested(&c, &renames, "stranger", "rec", 0);
+        assert_eq!(status(admission), 404);
+        assert!(!renames.list()[0].dependents.contains_key("stranger"));
     }
 
     #[test]

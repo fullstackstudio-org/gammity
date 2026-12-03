@@ -359,6 +359,15 @@ impl Output for SrtOutputTask {
     }
 }
 
+/// Clears the bound addresses of a listening output when its run ends (or is aborted).
+struct ClearOnDrop<'a>(&'a gammity_core::stats::ListenAddrs);
+
+impl Drop for ClearOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
+}
+
 /// How the caller's connection ended.
 enum CallerEnd {
     /// Cancelled or the stream stopped: the output ends.
@@ -513,6 +522,10 @@ impl SrtOutputTask {
             .map(ToString::to_string)
             .collect();
         tracing::info!(stream = %self.factory.log_stream, output = %ctx.output_id, "SRT output listening on {}", bound.join(", "));
+        // Shown in the output status while the listener is open.
+        let stats = Arc::clone(&ctx.stats);
+        stats.listening.set(server.local_addrs());
+        let _listening = ClearOnDrop(&stats.listening);
         ctx.set_status(OutputStatus::Running);
         self.serve(Callers::Own(Box::new(server)), ctx).await
     }

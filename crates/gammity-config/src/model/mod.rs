@@ -205,8 +205,11 @@ pub struct Config {
     /// Conditional access systems for DVB Simulcrypt scrambling (`scramble` of a stream).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cas: Vec<Cas>,
-    /// The default descrambling of every input that has none of its own and whose adapter has
-    /// none: `biss`, `biss_e`, `cam`, or `ci` (which only the `dvb` inputs use). The chain for an
+    /// Which key source unlocks the channels that set none of their own. Choose None to switch
+    /// descrambling off.
+    ///
+    /// This is the default of every input that has none of its own and whose adapter has none:
+    /// `biss`, `biss_e`, `cam`, or `ci` (which only the `dvb` inputs use). The chain for an
     /// input is its own `descramble`, then (`dvb` inputs) its adapter's, then this one;
     /// `{ "type": "none" }` at a level ends the chain there. Descrambling is only lawful for
     /// content you hold the rights to or have the provider's permission for; see docs/cas.md.

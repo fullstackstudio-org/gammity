@@ -463,7 +463,7 @@ pub enum PsiMode {
     /// Rebuild PAT, PMT and SDT.
     #[default]
     Regenerate,
-    /// Pass PSI through; only `drop_pids` applies.
+    /// Pass the program tables of the input through unchanged; only the PID removal applies.
     Passthrough,
 }
 

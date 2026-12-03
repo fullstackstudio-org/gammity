@@ -106,11 +106,26 @@ pub struct Scte35Segmentation {
     pub segments_expected: u8,
 }
 
+/// Where a cue of the outgoing stream came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Scte35CueSource {
+    /// It arrived with the input.
+    #[default]
+    Input,
+    /// An operator inserted it (`POST /streams/{id}/scte35`).
+    Manual,
+}
+
 /// One SCTE-35 cue seen in the outgoing stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Scte35CueInfo {
     /// Increases with every cue of the stream's analyzer.
     pub seq: u64,
+    /// From the input, or inserted by hand (recognised by command, event id and splice time
+    /// among the last cues this server inserted).
+    #[serde(default)]
+    pub source: Scte35CueSource,
     /// When it was seen, Unix milliseconds.
     pub at_ms: u64,
     /// PID.

@@ -45,9 +45,10 @@ pub struct Auth {
     /// Access backends that a `play` or `publish` policy can name in `backend`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub backends: Vec<AuthBackend>,
-    /// Which dashboard users must use two-factor authentication (TOTP): `false` (nobody is
-    /// forced; everyone may set it up), `"admins"` or `"all"`. A user who must but has not
-    /// set it up yet can only set it up after logging in.
+    /// Who has to sign in with a second step from an authenticator app. Optional lets every
+    /// user set it up; a user who has to but has not set it up yet can only do so after signing in.
+    ///
+    /// Written as `false` (optional), `"admins"` or `"all"`.
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<Require2fa>)]
     pub require_2fa: Require2fa,
@@ -149,10 +150,10 @@ impl JsonSchema for Require2fa {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PlayRequire {
-    /// Nothing beyond the allow list.
+    /// Anyone who passes the allow list, without signing in.
     #[default]
     None,
-    /// A logged-in user.
+    /// Only users who are signed in.
     User,
 }
 
@@ -165,12 +166,14 @@ pub struct PlayPolicy {
     /// (`10.0.0.5-10.0.0.20`), IPv4 and IPv6. Empty means everyone.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<IpRule>,
-    /// What the client must present.
+    /// Whether the client must be signed in, or anyone may connect.
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<PlayRequire>)]
     pub require: PlayRequire,
-    /// Id of an entry in `auth.backends` that must also admit the client. It is asked after
-    /// the allow list and `require` admitted the client.
+    /// A second check: this access backend must also let the client in. It is asked after the
+    /// allow list and the sign-in requirement.
+    ///
+    /// The id of an entry in `auth.backends`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backend: Option<String>,
 }

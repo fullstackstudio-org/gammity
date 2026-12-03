@@ -650,8 +650,9 @@ fn lower_stream(config: &Config, s: &Stream, t: &StreamTranscode) -> LoweredStre
         .collect();
 
     // The fallback of every encoded rendition (AD-75a), rendered without the worker: the
-    // stream's own fallback input, after the rendition in priority.
-    if let Some(source) = fallback_source(s, t) {
+    // stream's own fallback input, else its per-stream or the global fallback, after the
+    // rendition in priority.
+    if let Some(source) = fallback_source(config, s, t) {
         let encoded = t.effective_renditions(config);
         for (rid, r, _) in &mut renditions {
             let copies_video = encoded
@@ -794,11 +795,26 @@ fn rendition_backup() -> crate::model::Backup {
 
 /// The fallback of stream `s` (AD-75a): with `transcode.fallback: "auto"`, its enabled `image`
 /// or looping `file` input with the lowest priority (the highest number; the position counts
-/// where no priority is set, a later input wins a tie).
-fn fallback_source(s: &Stream, t: &StreamTranscode) -> Option<FallbackSource> {
+/// where no priority is set, a later input wins a tie). Without such an input, the fallback in
+/// force for the stream ([`crate::fallback::resolve`]: its `backup.fallback`, else
+/// `settings.failover.fallback`) when that is a picture or a looping file; a fallback of
+/// another stream cannot be rendered without the worker.
+fn fallback_source(config: &Config, s: &Stream, t: &StreamTranscode) -> Option<FallbackSource> {
     if t.fallback == TranscodeFallback::Off {
         return None;
     }
+    own_fallback_source(s).or_else(|| {
+        let source = match crate::fallback::resolve(config, s).input? {
+            Input::Image(img) => FallbackSource::Image(img),
+            Input::File(f) if f.looped => FallbackSource::File(f),
+            _ => return None,
+        };
+        fallback_path_usable(&source).then_some(source)
+    })
+}
+
+/// The stream's own fallback candidate among its inputs (see [`fallback_source`]).
+fn own_fallback_source(s: &Stream) -> Option<FallbackSource> {
     s.inputs
         .iter()
         .enumerate()

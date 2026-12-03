@@ -1418,6 +1418,101 @@ fn without_a_candidate_or_with_fallback_off_there_is_no_fallback() {
 }
 
 #[test]
+fn without_a_fallback_input_the_stream_or_global_fallback_is_rendered() {
+    use gammity_config::model::FallbackSource;
+    // The global fallback, when the stream has none of its own.
+    let mut global = config(json!([
+        { "id": "npo1", "inputs": [udp(5000)], "transcode": { "renditions": ladder() } }
+    ]));
+    global["settings"] = json!({ "failover": { "fallback": { "image": { "path": "/srv/global.png", "text": "Back soon" } } } });
+    let (c, _) = lowered(&global);
+    for id in ["npo1", "npo1~sd", "npo1~ld"] {
+        let (_, _, source) = fallback_of(stream(&c, id)).unwrap_or_else(|| panic!("{id}"));
+        assert!(
+            matches!(source, FallbackSource::Image(i) if i.path.as_deref() == Some("/srv/global.png")
+                && i.text.as_deref() == Some("Back soon")),
+            "{id}: {source:?}"
+        );
+    }
+    // The stream's own `backup.fallback` wins over the global one.
+    let mut own = global.clone();
+    own["streams"][0]["backup"] = json!({ "fallback": { "file": { "path": "/srv/loop.ts" } } });
+    let (c, _) = lowered(&own);
+    let (_, _, source) = fallback_of(stream(&c, "npo1")).unwrap();
+    assert!(
+        matches!(source, FallbackSource::File(f) if f.path == "/srv/loop.ts"),
+        "{source:?}"
+    );
+    // An input of the stream still wins over both.
+    let mut input = global.clone();
+    input["streams"][0]["inputs"] = json!([udp(5000), slate_image("slate")]);
+    let (c, _) = lowered(&input);
+    let (_, _, source) = fallback_of(stream(&c, "npo1")).unwrap();
+    assert!(
+        matches!(source, FallbackSource::Image(i) if i.path.as_deref() == Some("/srv/slate.png")),
+        "{source:?}"
+    );
+    // A fallback the renderer cannot draw (another stream), `none` and `fallback: off`: none.
+    let mut other = global.clone();
+    other["settings"]["failover"]["fallback"] = json!({ "stream": "slate" });
+    other["streams"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "id": "slate", "inputs": [udp(5001)] }));
+    let (c, _) = lowered(&other);
+    assert!(fallback_of(stream(&c, "npo1")).is_none());
+    let mut opted_out = global.clone();
+    opted_out["streams"][0]["backup"] = json!({ "fallback": "none" });
+    let (c, _) = lowered(&opted_out);
+    assert!(fallback_of(stream(&c, "npo1")).is_none());
+    let mut off = global.clone();
+    off["streams"][0]["transcode"]["fallback"] = json!("off");
+    let (c, _) = lowered(&off);
+    assert!(c.streams.iter().all(|s| fallback_of(s).is_none()));
+}
+
+#[test]
+fn a_loop_through_a_transcoder_is_an_error() {
+    // A reads the transcoded B, whose source reads A.
+    let inline = config(json!([
+        { "id": "a", "inputs": [{ "type": "stream", "id": "in", "stream": "b" }] },
+        { "id": "b", "inputs": [{ "type": "stream", "id": "in", "stream": "a" }],
+          "transcode": { "renditions": ladder() } }
+    ]));
+    let e = errors(&inline);
+    assert!(
+        e.iter().any(|i| i.message.contains("loop")
+            && i.path.starts_with("streams[")
+            && i.message.contains("a -> b")),
+        "{e:#?}"
+    );
+    // The same with a transcoder of `transcoders[]`: c reads the rendition r, whose
+    // transcoder transcodes c.
+    let mut standalone = config(json!([
+        { "id": "c", "inputs": [{ "type": "stream", "id": "in", "stream": "r" }] },
+        { "id": "r", "inputs": [{ "type": "transcode", "id": "t", "transcoder": "tc", "rendition": "hd" }] }
+    ]));
+    standalone["transcoders"] =
+        json!([{ "id": "tc", "source": "c", "renditions": [h264("hd", 1080, 6000)] }]);
+    let e = raw_errors(&standalone);
+    assert!(
+        e.iter()
+            .any(|i| i.message.contains("loop") && i.message.contains("c -> r -> c")),
+        "{e:#?}"
+    );
+    // Without the way back there is no loop.
+    let fine = config(json!([
+        { "id": "a", "inputs": [{ "type": "stream", "id": "in", "stream": "b" }] },
+        { "id": "b", "inputs": [udp(5000)], "transcode": { "renditions": ladder() } }
+    ]));
+    assert!(
+        errors(&fine).iter().all(|i| !i.message.contains("loop")),
+        "{:#?}",
+        errors(&fine)
+    );
+}
+
+#[test]
 fn a_config_file_cannot_name_the_internal_fallback_input() {
     let v = config(json!([
         { "id": "a", "inputs": [

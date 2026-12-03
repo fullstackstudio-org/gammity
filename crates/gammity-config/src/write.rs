@@ -8,6 +8,12 @@
 //!    of the file it replaces, and is `fsync`ed.
 //! 3. `rename` puts it in place, then the directory is `fsync`ed so the rename is durable.
 //!
+//! [`write_atomic_if_unchanged`] also compares the file with the content the caller based
+//! its change on, once before the backup and once more right before the rename, and writes
+//! nothing when it differs: an edit made by someone else while the change was being prepared
+//! is not overwritten. (An advisory lock would not help here: editors and `sed -i` do not take
+//! one. What remains is the moment between the last comparison and the rename.)
+//!
 //! A symlinked config path is resolved first, so the link survives and its target is
 //! replaced. Any failure before the rename removes the temporary files and leaves the old
 //! file untouched; a crash at any point leaves either the old or the new complete file under
@@ -70,6 +76,26 @@ impl Drop for TempGuard {
 /// Replaces the file at `path` with `bytes` atomically and durably, keeping the previous
 /// version as `<name>.bak`. Blocking.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_guarded(path, bytes, None).map(|_| ())
+}
+
+/// Like [`write_atomic`], but only while the file still holds exactly `expected` (the content
+/// the change was based on). Returns `Ok(false)` and leaves the file, its backup and the
+/// directory untouched when it does not (or when it is gone). Blocking.
+pub fn write_atomic_if_unchanged(path: &Path, bytes: &[u8], expected: &[u8]) -> io::Result<bool> {
+    write_guarded(path, bytes, Some(expected))
+}
+
+/// Whether the file at `target` holds exactly `expected`.
+fn still_holds(target: &Path, expected: &[u8]) -> io::Result<bool> {
+    match fs::read(target) {
+        Ok(current) => Ok(current == expected),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn write_guarded(path: &Path, bytes: &[u8], expected: Option<&[u8]>) -> io::Result<bool> {
     // Write through a symlink instead of replacing it.
     let target = match fs::canonicalize(path) {
         Ok(real) => real,
@@ -81,6 +107,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
+    if let Some(expected) = expected
+        && !still_holds(&target, expected)?
+    {
+        return Ok(false);
+    }
     if previous.is_some() {
         backup(&target)?;
     }
@@ -94,6 +125,12 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
+    // Checked again as late as possible: the backup and the temporary file took time.
+    if let Some(expected) = expected
+        && !still_holds(&target, expected)?
+    {
+        return Ok(false);
+    }
     fs::rename(&temp, &target)?;
     guard.disarm();
     if let Err(e) = File::open(directory_of(&target)).and_then(|d| d.sync_all()) {
@@ -102,7 +139,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
             "config written, but syncing its directory failed: {e}"
         );
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Makes `<name>.bak` a complete copy of the current file (hard link, or copy as fallback).
@@ -190,6 +227,26 @@ mod tests {
         write_atomic(&path, b"newer").expect("atomic write");
         assert_eq!(fs::read(backup_path(&path)).expect("bak"), b"new");
         assert_eq!(entries(&dir.0), ["gammity.json", "gammity.json.bak"]);
+    }
+
+    #[test]
+    fn a_guarded_write_leaves_a_changed_file_alone() {
+        let dir = Dir::new("guarded");
+        let path = dir.0.join("gammity.json");
+        fs::write(&path, b"old").expect("write");
+        // Still the expected content: written, with a backup.
+        assert!(write_atomic_if_unchanged(&path, b"new", b"old").expect("write"));
+        assert_eq!(fs::read(&path).expect("read"), b"new");
+        // Edited by someone else: nothing written, the backup untouched, no leftovers.
+        fs::write(&path, b"edited").expect("edit");
+        assert!(!write_atomic_if_unchanged(&path, b"mine", b"new").expect("write"));
+        assert_eq!(fs::read(&path).expect("read"), b"edited");
+        assert_eq!(fs::read(backup_path(&path)).expect("bak"), b"old");
+        assert_eq!(entries(&dir.0), ["gammity.json", "gammity.json.bak"]);
+        // Gone: nothing written either.
+        fs::remove_file(&path).expect("remove");
+        assert!(!write_atomic_if_unchanged(&path, b"mine", b"edited").expect("write"));
+        assert!(!path.exists());
     }
 
     #[cfg(unix)]

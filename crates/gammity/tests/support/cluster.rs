@@ -499,6 +499,28 @@ impl TestCluster {
         panic!("timed out waiting for {what}:\n{}", views.join("\n"));
     }
 
+    /// Like [`TestCluster::wait_until`], and returns the value `f` found: a condition and the
+    /// value read in the same sweep (reading it again afterwards races with the cluster).
+    pub fn wait_for_value<T>(
+        &self,
+        what: &str,
+        timeout: Duration,
+        f: impl Fn(&Self) -> Option<T>,
+    ) -> T {
+        let found = std::cell::RefCell::new(None);
+        self.wait_until(what, timeout, |c| {
+            let v = f(c);
+            let hit = v.is_some();
+            if hit {
+                *found.borrow_mut() = v;
+            }
+            hit
+        });
+        found
+            .into_inner()
+            .expect("wait_until returned without a value")
+    }
+
     /// Whether every node sees every other node in `state`.
     pub fn all_see(&self, state: &str) -> bool {
         let n = self.nodes.len();

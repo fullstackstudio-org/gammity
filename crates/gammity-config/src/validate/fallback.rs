@@ -11,6 +11,10 @@ use crate::model::{Config, Fallback, Input};
 struct Edge {
     to: String,
     path: String,
+    /// Through a transcoder (a `transcode` input reads the transcoder's source stream): never
+    /// the place a loop is reported when another edge of it can carry the error (on a stream
+    /// transcoded inline this input is internal and has no place in the file).
+    via_transcoder: bool,
 }
 
 impl Validator {
@@ -23,6 +27,25 @@ impl Validator {
         for (i, s) in c.streams.iter().enumerate() {
             let base = format!("streams[{i}]");
             for (j, input) in s.inputs.iter().enumerate() {
+                // A rendition stream reads the source stream of its transcoder: A reading the
+                // transcoded B whose source reads A is a loop too.
+                if let Input::Transcode(ti) = input {
+                    if let Some(t) = c
+                        .transcoders
+                        .iter()
+                        .find(|t| t.id == ti.transcoder && t.enabled)
+                        && ti.enabled
+                        && s.enabled
+                        && t.source != s.id
+                    {
+                        edges.entry(s.id.clone()).or_default().push(Edge {
+                            to: t.source.clone(),
+                            path: format!("{base}.inputs[{j}].transcoder"),
+                            via_transcoder: true,
+                        });
+                    }
+                    continue;
+                }
                 let Input::Stream(si) = input else {
                     continue;
                 };
@@ -31,6 +54,7 @@ impl Validator {
                     edges.entry(s.id.clone()).or_default().push(Edge {
                         to: si.stream.clone(),
                         path,
+                        via_transcoder: false,
                     });
                 }
             }
@@ -56,6 +80,7 @@ impl Validator {
                     edges.entry(s.id.clone()).or_default().push(Edge {
                         to: t.clone(),
                         path: format!("{base}.backup.fallback.stream"),
+                        via_transcoder: false,
                     });
                 }
             }
@@ -166,6 +191,28 @@ impl Validator {
                         let from = stack.iter().position(|(n, _)| *n == edge.to).unwrap_or(0);
                         let mut cycle: Vec<&str> = stack[from..].iter().map(|(n, _)| *n).collect();
                         cycle.push(edge.to.as_str());
+                        // The edges of the loop, in order: the one each stream on the path
+                        // followed (its counter is already past it), the closing one last.
+                        let along = stack[from..].iter().map(|(n, next)| {
+                            let out = edges.get(*n).map_or(&[][..], Vec::as_slice);
+                            &out[next.saturating_sub(1)]
+                        });
+                        // Reported at the closing reference, or the last one written in the
+                        // file when that is the input a transcoder feeds.
+                        let at = if edge.via_transcoder {
+                            along.rev().find(|e| !e.via_transcoder).unwrap_or(edge)
+                        } else {
+                            edge
+                        };
+                        // A stream transcoded inline is one stream, whatever its parts.
+                        let mut shown: Vec<&str> = Vec::with_capacity(cycle.len());
+                        for id in cycle.iter().map(|id| crate::inline::owner_id(id)) {
+                            if shown.last() != Some(&id) {
+                                shown.push(id);
+                            }
+                        }
+                        let cycle = shown;
+                        let edge = at;
                         if !reported.contains(&edge.path) {
                             reported.push(edge.path.clone());
                             self.error(

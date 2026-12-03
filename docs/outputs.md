@@ -156,6 +156,8 @@ the shared listener or touches the callers of other outputs. See [srt-shared-por
 An `srt` output in `listener` mode with `"interface": "eth0"` (a name, no `host`) listens on **all IPv4 addresses
 of the interface**, on the same port; a caller can connect on any of them. This is how Astra's
 `srt://eth0@:9101` behaves. `max_clients` counts over all addresses together. The addresses are resolved when the
-output (re)starts and are listed in the "SRT output listening on" log line. To listen on a single address, set
+output (re)starts; the output's status shows them ("Listening on", `listening` in `GET /api/v1/streams/{id}`) and the
+"SRT output listening on" log line lists them. IPv6 addresses of the interface are not bound; for IPv6 set `host` to
+the address. To listen on a single address, set
 `host` to that address or put the IP address in `interface`. Callers (mode `caller`) bind one source address:
 the first IPv4 address of the interface.

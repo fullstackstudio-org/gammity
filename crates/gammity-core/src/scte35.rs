@@ -58,6 +58,8 @@ pub const REPEAT_WINDOW_MS: u64 = 10_000;
 const REPEAT_DEPTH: usize = 8;
 /// Cues waiting to be sent at most.
 const MAX_QUEUE: usize = 16;
+/// Inserted cues remembered, to tell them from the cues of the input ([`Scte35Injector::inserted`]).
+const SENT_KEEP: usize = 64;
 
 /// `processing.scte35` on the core side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -371,9 +373,34 @@ pub fn encode_cue(
 
 const NO_PTS: u64 = u64::MAX;
 
+/// What identifies a cue on its way through the pipeline: the `timeline` stage may rewrite
+/// `pts_adjustment` (and so the bytes and the CRC), never the command, the event id or the
+/// splice time itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CueKey {
+    command: &'static str,
+    event_id: Option<u32>,
+    /// The splice time without `pts_adjustment`.
+    splice_time: Option<u64>,
+}
+
+impl CueKey {
+    fn of(section: &SpliceInfoSection) -> Self {
+        Self {
+            command: section.command().map_or("encrypted", SpliceCommand::name),
+            event_id: section.event_id(),
+            splice_time: section
+                .splice_pts()
+                .map(|p| p.wrapping_sub(section.pts_adjustment) & PTS_MASK),
+        }
+    }
+}
+
 struct InjectorShared {
     pid: u16,
     queue: Mutex<VecDeque<Vec<u8>>>,
+    /// The last [`SENT_KEEP`] inserted cues.
+    sent: Mutex<VecDeque<CueKey>>,
     last_pts: AtomicU64,
     ready: AtomicBool,
     next_event_id: AtomicU32,
@@ -401,6 +428,7 @@ impl Scte35Injector {
         Self(Arc::new(InjectorShared {
             pid,
             queue: Mutex::default(),
+            sent: Mutex::default(),
             last_pts: AtomicU64::new(NO_PTS),
             ready: AtomicBool::new(false),
             next_event_id: AtomicU32::new(seed.max(1)),
@@ -449,6 +477,13 @@ impl Scte35Injector {
             }
             q.push_back(bytes.clone());
         }
+        {
+            let mut sent = self.0.sent.lock().unwrap_or_else(PoisonError::into_inner);
+            if sent.len() >= SENT_KEEP {
+                sent.pop_front();
+            }
+            sent.push_back(CueKey::of(&section));
+        }
         if req.kind == CueType::Out {
             self.0
                 .last_out_id
@@ -461,6 +496,17 @@ impl Scte35Injector {
             section: bytes,
             pid: self.0.pid,
         })
+    }
+
+    /// Whether `section` (a cue seen in the outgoing stream) is one this injector inserted
+    /// lately, rather than a cue of the input: the same command, event id and splice time.
+    pub fn inserted(&self, section: &SpliceInfoSection) -> bool {
+        let key = CueKey::of(section);
+        self.0
+            .sent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&key)
     }
 
     /// A stage that sends this injector's cues (one per pipeline).
@@ -605,6 +651,44 @@ mod tests {
             at: CueAt::Now,
             command,
         }
+    }
+
+    #[test]
+    fn inserted_cues_are_told_from_input_cues() {
+        let injector = Scte35Injector::new(DEFAULT_PID);
+        injector.0.ready.store(true, Ordering::Relaxed);
+        injector.0.last_pts.store(900_000, Ordering::Relaxed);
+        let cue = injector
+            .insert(&req(CueType::Out, CueCommand::SpliceInsert))
+            .unwrap();
+        let mut seen = SpliceInfoSection::parse(&cue.section).unwrap();
+        assert!(injector.inserted(&seen));
+        // The timeline stage moved it: still the inserted cue.
+        seen.pts_adjustment = 45_000;
+        assert!(injector.inserted(&seen));
+        // An input cue with another event id, or the same id at another time, is not.
+        let (other, _) = encode_cue(
+            &req(CueType::Out, CueCommand::SpliceInsert),
+            cue.event_id.wrapping_add(1),
+            Some(900_000),
+        )
+        .unwrap();
+        assert!(!injector.inserted(&other));
+        let (later, _) = encode_cue(
+            &req(CueType::Out, CueCommand::SpliceInsert),
+            cue.event_id,
+            Some(1_800_000),
+        )
+        .unwrap();
+        assert!(!injector.inserted(&later));
+        // A time signal of the same event is another cue.
+        let (signal, _) = encode_cue(
+            &req(CueType::Out, CueCommand::TimeSignal),
+            cue.event_id,
+            Some(900_000),
+        )
+        .unwrap();
+        assert!(!injector.inserted(&signal));
     }
 
     #[test]

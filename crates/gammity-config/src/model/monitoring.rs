@@ -21,8 +21,10 @@ pub struct Monitoring {
     /// without it the field is empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dashboard_url: Option<String>,
-    /// Raise `tls_cert_expiring` when the certificate of an HTTP listener expires within this
-    /// many days (and once more when it expired). 0 turns the alert off. Applies live.
+    /// Send an alert when the certificate of a web listener expires within this many days, and
+    /// once more when it has expired. 0 turns the alert off. Applies live.
+    ///
+    /// The alert event is `tls_cert_expiring`.
     #[serde(skip_serializing_if = "d::tls_expiry_days::is")]
     #[schemars(transform = d::tls_expiry_days::schema)]
     #[schemars(range(max = 365))]
@@ -144,10 +146,10 @@ impl AlertRouting<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InfluxApi {
-    /// `POST /api/v2/write?org=..&bucket=..` with an API token.
+    /// InfluxDB 2.x: an organisation, a bucket and an access token.
     #[default]
     V2,
-    /// `POST /write?db=..` (InfluxDB 1.x), optionally with a user name and password.
+    /// InfluxDB 1.x: a database, optionally with a user name and password.
     V1,
 }
 
@@ -164,26 +166,27 @@ pub struct InfluxExporter {
     pub enabled: bool,
     /// Base URL of the server, for example `http://influx.example.net:8086`.
     pub url: String,
-    /// Write API. Default: `v2`.
+    /// Which InfluxDB version the server runs: 2.x takes an organisation, a bucket and a token;
+    /// 1.x takes a database and optionally a user name and password. Default: 2.x.
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<InfluxApi>)]
     pub api: InfluxApi,
-    /// Organization (`v2`).
+    /// The organisation to write to (InfluxDB 2.x).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub org: Option<String>,
-    /// Bucket (`v2`).
+    /// The bucket to write to (InfluxDB 2.x).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bucket: Option<String>,
-    /// Database (`v1`).
+    /// The database to write to (InfluxDB 1.x).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database: Option<String>,
-    /// API token (`v2`), sent as `Authorization: Token ...`.
+    /// An access token that may write to the bucket (InfluxDB 2.x).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<Secret>,
-    /// User name (`v1` with authentication).
+    /// The user name, when the server asks for one (InfluxDB 1.x).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
-    /// Password (`v1` with authentication).
+    /// The password, when the server asks for one (InfluxDB 1.x).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<Secret>,
     /// Seconds between two pushes. Default: 10.
@@ -465,8 +468,10 @@ pub struct WebhookExporter {
     /// only sent when listed here (they are one event per viewer, publisher or archive).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<WebhookEvent>,
-    /// Send `errors_high` when a stream's continuity errors over the last minute reach this
-    /// number. Without it `errors_high` is never sent.
+    /// Send an alert when a stream's continuity errors over the last minute reach this number.
+    /// Without it that alert is never sent.
+    ///
+    /// The alert event is `errors_high`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub errors_threshold: Option<u32>,
@@ -532,8 +537,10 @@ pub struct SlackExporter {
     /// Events to send; same rules as the webhook exporter.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<WebhookEvent>,
-    /// Send `errors_high` when a stream's continuity errors over the last minute reach this
-    /// number. Without it `errors_high` is never sent.
+    /// Send an alert when a stream's continuity errors over the last minute reach this number.
+    /// Without it that alert is never sent.
+    ///
+    /// The alert event is `errors_high`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub errors_threshold: Option<u32>,
@@ -596,8 +603,10 @@ pub struct TelegramExporter {
     /// Events to send; same rules as the webhook exporter.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<WebhookEvent>,
-    /// Send `errors_high` when a stream's continuity errors over the last minute reach this
-    /// number. Without it `errors_high` is never sent.
+    /// Send an alert when a stream's continuity errors over the last minute reach this number.
+    /// Without it that alert is never sent.
+    ///
+    /// The alert event is `errors_high`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub errors_threshold: Option<u32>,
@@ -755,8 +764,10 @@ pub struct EmailExporter {
     /// Events to send; same rules as the webhook exporter.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<WebhookEvent>,
-    /// Send `errors_high` when a stream's continuity errors over the last minute reach this
-    /// number. Without it `errors_high` is never sent.
+    /// Send an alert when a stream's continuity errors over the last minute reach this number.
+    /// Without it that alert is never sent.
+    ///
+    /// The alert event is `errors_high`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub errors_threshold: Option<u32>,

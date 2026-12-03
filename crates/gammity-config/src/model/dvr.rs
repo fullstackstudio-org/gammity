@@ -52,8 +52,9 @@ pub struct StreamDvr {
     #[schemars(transform = d::dvr_max_clip_h::schema)]
     #[schemars(range(min = 1, max = 168))]
     pub max_clip_h: u32,
-    /// How far back in hours a growing (EVENT) playlist may start (`index-{from}-now.m3u8`,
-    /// `timeshift_abs-{from}.m3u8`).
+    /// How far back a viewer may start a growing playlist: watching from a past moment up to now.
+    ///
+    /// The playlists are `index-{from}-now.m3u8` and `timeshift_abs-{from}.m3u8`.
     #[serde(
         default = "d::dvr_max_event_h::get",
         skip_serializing_if = "d::dvr_max_event_h::is"
@@ -286,9 +287,11 @@ pub struct DvrSettings {
     #[serde(skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub flussonic_urls: bool,
-    /// Most clip exports (`archive-{from}-{duration}.ts`) that run at the same time, over all
-    /// streams; one more is answered with 429. Timeshift streams (`timeshift_*.ts`) are not
-    /// counted: they are paced at real time. Takes effect at once (no restart).
+    /// How many clips can be exported at the same time, over all streams. One more is refused
+    /// until a running export finishes. Takes effect at once (no restart).
+    ///
+    /// Clip exports are `archive-{from}-{duration}.ts`; a refusal is a 429. Timeshift streams
+    /// (`timeshift_*.ts`) are not counted: they are paced at real time.
     #[serde(skip_serializing_if = "d::dvr_max_exports::is")]
     #[schemars(transform = d::dvr_max_exports::schema)]
     #[schemars(range(min = 1, max = 64))]
@@ -300,10 +303,11 @@ pub struct DvrSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 100_000))]
     pub sync_mbps: Option<u32>,
-    /// Directory for the temporary files of progressive MP4 exports
-    /// (`archive-{from}-{duration}.mp4?faststart=1`). A relative path is resolved against the
-    /// directory of the config file. Default: `tmp` inside `settings.data_dir`. Leftover files
-    /// are removed when gammity starts. Takes effect at once (no restart).
+    /// Folder where clips are put together before they are sent as MP4 downloads. A relative
+    /// path is resolved against the folder of the config file. Default: `tmp` inside the data
+    /// folder. Leftover files are removed when gammity starts. Takes effect at once.
+    ///
+    /// These are the exports of `archive-{from}-{duration}.mp4?faststart=1`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub export_tmp_dir: Option<String>,
 }

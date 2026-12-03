@@ -32,11 +32,12 @@ pub struct Multiplex {
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub enabled: bool,
-    /// `transport_stream_id` of the multiplex (no default: a wrong value clashes with other
-    /// networks).
+    /// The number that identifies this multiplex (its transport stream ID). Receivers tell
+    /// multiplexes apart by it, so a value another network already uses causes clashes: there is
+    /// no default.
     #[schemars(range(min = 1, max = 65535))]
     pub tsid: u16,
-    /// `original_network_id` of the multiplex.
+    /// The number of the network this multiplex originally comes from (its original network ID).
     #[schemars(range(min = 1, max = 65535))]
     pub onid: u16,
     /// `network_id` of the NIT. Required while `nit.mode` is `generate`. Multiplexes with the
@@ -603,7 +604,7 @@ pub struct MuxTot {
     pub country: String,
     /// IANA time zone, for example `Europe/Amsterdam`.
     pub timezone: String,
-    /// `country_region_id` (0..=63). Default: 0.
+    /// The region within the country, 0 to 63. Default: 0.
     #[serde(default, skip_serializing_if = "d::is_zero_u8")]
     #[schemars(range(min = 0, max = 63))]
     #[schemars(extend("default" = 0))]
@@ -641,7 +642,9 @@ pub struct MuxService {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 16383))]
     pub lcn: Option<u16>,
-    /// `visible_service_flag` of the logical channel number. Default: true.
+    /// Whether receivers list the channel in their channel list. Default: yes.
+    ///
+    /// This is the `visible_service_flag` of the logical channel number.
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub visible: bool,

@@ -959,6 +959,10 @@ pub struct InputInfo {
     /// The device state of a `capture` input.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub capture: Option<CaptureInfo>,
+    /// The local addresses an SRT listener input is bound to right now (`ip:port`; every
+    /// address of the interface with `interface`); absent when it does not listen.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub listening: Vec<String>,
 }
 
 /// The state and figures of a `capture` input: the device, what it negotiated and how
@@ -1427,6 +1431,10 @@ pub struct OutputInfo {
     /// nothing). Absent for every other output.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub gate_open: Option<bool>,
+    /// The local addresses an SRT listener output is bound to right now (`ip:port`); absent
+    /// when it does not listen (outputs on the shared SRT port: see `GET /srt`).
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub listening: Vec<String>,
 }
 
 /// The state of an HTTP push, in the stream detail.

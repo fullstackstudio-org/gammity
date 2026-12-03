@@ -16,7 +16,9 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use gammity_core::scte35::{CueAt, CueCommand, CueRequest, CueType, InsertError, Scte35Record};
+use gammity_core::scte35::{
+    CueAt, CueCommand, CueRequest, CueType, InsertError, Scte35Injector, Scte35Record,
+};
 use gammity_core::{RuntimeRegistry, StreamId};
 use gammity_ts::scte35::{self as ts, Cue, SpliceCommand};
 use tokio::sync::broadcast;
@@ -24,8 +26,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ApiState;
 use crate::dto::{
-    Scte35At, Scte35CueInfo, Scte35CueType, Scte35InsertCommand, Scte35InsertRequest,
-    Scte35InsertResult, Scte35InsertState, Scte35Response, Scte35Segmentation, StreamEventInfo,
+    Scte35At, Scte35CueInfo, Scte35CueSource, Scte35CueType, Scte35InsertCommand,
+    Scte35InsertRequest, Scte35InsertResult, Scte35InsertState, Scte35Response, Scte35Segmentation,
+    StreamEventInfo,
 };
 use crate::router::{fail, ok, stream_not_found};
 
@@ -44,9 +47,35 @@ fn millis(ticks: u64) -> u64 {
     ticks / 90
 }
 
+/// Where `r` came from: inserted by `injector` (the injector of the stream, or of the part
+/// in front of the transcoder of a stream transcoded inline) or the input.
+#[must_use]
+pub fn cue_source(r: &Scte35Record, injector: Option<&Scte35Injector>) -> Scte35CueSource {
+    if injector.is_some_and(|i| i.inserted(&r.section)) {
+        Scte35CueSource::Manual
+    } else {
+        Scte35CueSource::Input
+    }
+}
+
+/// The injector whose cues reach the outgoing stream `id`: its own, else the one of the part
+/// in front of the transcoder when `id` is a stream (or a rendition) transcoded inline.
+fn injector_of(runtime: &RuntimeRegistry, id: &str) -> Option<Scte35Injector> {
+    let own = runtime
+        .get(&StreamId::new(id))
+        .and_then(|rt| rt.scte35.clone());
+    own.or_else(|| {
+        let owner = gammity_config::inline::owner_id(id);
+        let source = gammity_config::inline::part_id(owner, gammity_config::inline::SOURCE);
+        runtime
+            .get(&StreamId::new(&source))
+            .and_then(|rt| rt.scte35.clone())
+    })
+}
+
 /// The API form of a cue.
 #[must_use]
-pub fn cue_info(r: &Scte35Record) -> Scte35CueInfo {
+pub fn cue_info(r: &Scte35Record, source: Scte35CueSource) -> Scte35CueInfo {
     let s = &r.section;
     let (kind, duration) = match s.cue() {
         Some(Cue::Out { duration }) => (Some(Scte35CueType::Out), duration),
@@ -59,6 +88,7 @@ pub fn cue_info(r: &Scte35Record) -> Scte35CueInfo {
     };
     Scte35CueInfo {
         seq: r.seq,
+        source,
         at_ms: r.at_ms,
         pid: r.pid,
         command: r.command().to_owned(),
@@ -158,11 +188,12 @@ impl Scte35Hub {
             }
             // A smaller number means a new analyzer (stream rebuilt): start over.
             let from = if last < *known { 0 } else { *known };
+            let injector = injector_of(&self.inner.runtime, id.as_str());
             for record in analyzer.scte35_after(from) {
                 if record.at_ms < self.inner.started_ms {
                     continue;
                 }
-                let info = cue_info(&record);
+                let info = cue_info(&record, cue_source(&record, injector.as_ref()));
                 // Cues can arrive every few seconds per stream; the `scte35` event carries them.
                 tracing::debug!(stream = %id, pid = record.pid, "SCTE-35 cue: {}", info.summary);
                 let _ = self.inner.relay.send(Arc::new(StreamEventInfo {
@@ -189,12 +220,13 @@ pub(crate) async fn get(State(api): State<ApiState>, Path(id): Path<String>) -> 
         return stream_not_found(&id);
     }
     let rt = api.runtime().get(&StreamId::new(&id));
+    let injector = injector_of(api.runtime(), &id);
     let (cues, counts) = rt.as_ref().map_or_else(Default::default, |rt| {
         let mut cues: Vec<Scte35CueInfo> = rt
             .output_analyzer
             .scte35_recent()
             .iter()
-            .map(|r| cue_info(r))
+            .map(|r| cue_info(r, cue_source(r, injector.as_ref())))
             .collect();
         cues.reverse();
         let counts = rt

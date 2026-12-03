@@ -224,6 +224,7 @@ Real stream addresses belong in a local `*.local.json`, never in the repository.
 
 An `srt` input in `listener` mode with `"interface": "eth0"` (a name, no `host`) listens on **all IPv4 addresses
 of the interface**, on the same port (still one sender at a time over all of them), as Astra's `srt://eth0@:9101`
-does. The addresses are resolved when the input (re)starts and are listed in the "SRT listening on" log line. To
-listen on a single address, set `host` to that address or put the IP address in `interface`. In `caller` mode the
+does. The addresses are resolved when the input (re)starts; the input's status shows them ("Listening on", `listening` in
+`GET /api/v1/streams/{id}`) and the "SRT listening on" log line lists them. IPv6 addresses of the interface are not
+bound; for IPv6 set `host` to the address. To listen on a single address, set `host` to that address or put the IP address in `interface`. In `caller` mode the
 connection leaves from the first IPv4 address of the interface.

@@ -659,6 +659,7 @@ mod tests {
             false,
         );
         assert!(matches!(port.decide(&info(None)), Handshake::AcceptWith(_)));
-        assert_eq!(port.status().not_found, 3);
+        // Two refusals counted: the unknown stream "npo2" and the nameless caller (no default yet).
+        assert_eq!(port.status().not_found, 2);
     }
 }

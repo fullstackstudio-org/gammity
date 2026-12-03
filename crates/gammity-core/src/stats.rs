@@ -4,6 +4,8 @@
 //! uncontended atomic add, and readers (the stats hub, the API) accept slightly stale values.
 //! Each stats struct has a `snapshot()` that copies the counters into a plain value type.
 
+use std::net::SocketAddr;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A monotonic or gauge counter readable from any thread.
@@ -48,6 +50,38 @@ impl Counter {
     #[inline]
     pub fn get(&self) -> u64 {
         self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// The local addresses a listener (an SRT listener input or output) is bound to right now;
+/// empty while it is not bound. Shown in the status next to the counters.
+#[derive(Debug, Default)]
+pub struct ListenAddrs(Mutex<Vec<SocketAddr>>);
+
+impl ListenAddrs {
+    /// Records the addresses after a successful bind.
+    pub fn set(&self, addrs: &[SocketAddr]) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = addrs.to_vec();
+    }
+
+    /// Forgets the addresses once the listener is closed.
+    pub fn clear(&self) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    /// The bound addresses.
+    #[must_use]
+    pub fn get(&self) -> Vec<SocketAddr> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -219,6 +253,8 @@ pub struct OutputStats {
     pub failures: Counter,
     /// Chunks dropped because the output's send gate was closed (a cluster fence).
     pub gated_chunks: Counter,
+    /// Where a listening output (SRT listener) is bound; empty for every other output.
+    pub listening: ListenAddrs,
 }
 
 /// Plain copy of [`OutputStats`].

@@ -327,6 +327,12 @@ pub trait SourceFactory: Send + Sync + fmt::Debug + 'static {
     fn capture_report(&self) -> Option<crate::capture::CaptureReport> {
         None
     }
+
+    /// The local addresses the running source of this key listens on (an SRT listener
+    /// input); empty when it does not listen or is not bound right now.
+    fn listening(&self) -> Vec<std::net::SocketAddr> {
+        Vec::new()
+    }
 }
 
 /// What a provider of a stream is worth to a source right now (AD-72 point 6). The resolver

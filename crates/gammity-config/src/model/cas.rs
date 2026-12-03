@@ -318,7 +318,9 @@ pub enum Descramble {
     Off(NoDescramble),
 }
 
-/// `{ "type": "none" }`: explicitly no descrambling.
+/// No descrambling: ends the chain here, whatever is set further up.
+///
+/// Written as `{ "type": "none" }`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NoDescramble {}

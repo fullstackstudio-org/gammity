@@ -42,7 +42,7 @@
               "type": "null"
             }
           ],
-          "description": "Default descrambling for the `dvb` inputs of this adapter that have no `descramble` of\ntheir own: `biss`, `biss_e`, `ci` or `cam` (a `cam` input without a `pnr` descrambles the program\nthe stream takes). `{ \"type\": \"none\" }` switches the global default off for them. Descrambling is only lawful for content you\nhold the rights to or have the provider's permission for; see docs/cas.md."
+          "description": "Which key source unlocks the channels of this adapter that set none of their own.\nChoose None to switch the global default off for them.\n\nThe default for the `dvb` inputs of this adapter that have no `descramble` of their own:\n`biss`, `biss_e`, `ci` or `cam` (a `cam` input without a `pnr` descrambles the program\nthe stream takes). `{ \"type\": \"none\" }` switches the global default off for them.\nDescrambling is only lawful for content you hold the rights to or have the provider's\npermission for; see docs/cas.md."
         },
         "device_index": {
           "description": "Which adapter of the card at `device_path` this is, counted from 0 in the order of the\nadapter numbers (an eight-tuner card has 0 to 7). Without it, the `adapter` number must\nbe one of the card's adapters when the card has more than one. Requires `device_path`.",
@@ -209,7 +209,7 @@
       "properties": {
         "ca_delay_s": {
           "default": 0,
-          "description": "Seconds to wait after the module was detected before the first `ca_pmt` (some modules\nignore an early one). Default: 0.",
+          "description": "How long to wait after the module was detected before the first request to it, because\nsome modules ignore an early one. Default: 0.\n\nThe first request is the `ca_pmt`.",
           "format": "uint32",
           "maximum": 60,
           "minimum": 0,
@@ -248,7 +248,7 @@
             }
           ],
           "default": "ci",
-          "description": "`ci` adapters: the device node the transport stream is written to and read back from,\n`/dev/dvb/adapterN/<ts_node>M`. The name depends on the driver and has to be confirmed\non the card (see docs/cas.md). Default: `ci`."
+          "description": "Which device the transport stream goes through on a CI card. The name depends on the\ndriver and has to be confirmed on the card (see docs/cas.md). Default: `ci`.\n\nThe device node is `/dev/dvb/adapterN/<ts_node>M`."
         }
       },
       "type": "object"
@@ -676,7 +676,7 @@
         "require_2fa": {
           "$ref": "#/$defs/Require2fa",
           "default": false,
-          "description": "Which dashboard users must use two-factor authentication (TOTP): `false` (nobody is\nforced; everyone may set it up), `\"admins\"` or `\"all\"`. A user who must but has not\nset it up yet can only set it up after logging in."
+          "description": "Who has to sign in with a second step from an authenticator app. Optional lets every\nuser set it up; a user who has to but has not set it up yet can only do so after signing in.\n\nWritten as `false` (optional), `\"admins\"` or `\"all\"`."
         },
         "session_ttl_s": {
           "default": 43200,
@@ -3044,7 +3044,7 @@
           ]
         },
         "export_tmp_dir": {
-          "description": "Directory for the temporary files of progressive MP4 exports\n(`archive-{from}-{duration}.mp4?faststart=1`). A relative path is resolved against the\ndirectory of the config file. Default: `tmp` inside `settings.data_dir`. Leftover files\nare removed when gammity starts. Takes effect at once (no restart).",
+          "description": "Folder where clips are put together before they are sent as MP4 downloads. A relative\npath is resolved against the folder of the config file. Default: `tmp` inside the data\nfolder. Leftover files are removed when gammity starts. Takes effect at once.\n\nThese are the exports of `archive-{from}-{duration}.mp4?faststart=1`.",
           "type": [
             "string",
             "null"
@@ -3067,7 +3067,7 @@
         },
         "max_exports": {
           "default": 4,
-          "description": "Most clip exports (`archive-{from}-{duration}.ts`) that run at the same time, over all\nstreams; one more is answered with 429. Timeshift streams (`timeshift_*.ts`) are not\ncounted: they are paced at real time. Takes effect at once (no restart).",
+          "description": "How many clips can be exported at the same time, over all streams. One more is refused\nuntil a running export finishes. Takes effect at once (no restart).\n\nClip exports are `archive-{from}-{duration}.ts`; a refusal is a 429. Timeshift streams\n(`timeshift_*.ts`) are not counted: they are paced at real time.",
           "format": "uint32",
           "maximum": 64,
           "minimum": 1,
@@ -3772,17 +3772,17 @@
             "api": {
               "$ref": "#/$defs/InfluxApi",
               "default": "v2",
-              "description": "Write API. Default: `v2`."
+              "description": "Which InfluxDB version the server runs: 2.x takes an organisation, a bucket and a token;\n1.x takes a database and optionally a user name and password. Default: 2.x."
             },
             "bucket": {
-              "description": "Bucket (`v2`).",
+              "description": "The bucket to write to (InfluxDB 2.x).",
               "type": [
                 "string",
                 "null"
               ]
             },
             "database": {
-              "description": "Database (`v1`).",
+              "description": "The database to write to (InfluxDB 1.x).",
               "type": [
                 "string",
                 "null"
@@ -3806,7 +3806,7 @@
               "type": "integer"
             },
             "org": {
-              "description": "Organization (`v2`).",
+              "description": "The organisation to write to (InfluxDB 2.x).",
               "type": [
                 "string",
                 "null"
@@ -3821,7 +3821,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Password (`v1` with authentication)."
+              "description": "The password, when the server asks for one (InfluxDB 1.x)."
             },
             "tags": {
               "additionalProperties": {
@@ -3846,7 +3846,7 @@
                   "type": "null"
                 }
               ],
-              "description": "API token (`v2`), sent as `Authorization: Token ...`."
+              "description": "An access token that may write to the bucket (InfluxDB 2.x)."
             },
             "type": {
               "const": "influxdb",
@@ -3857,7 +3857,7 @@
               "type": "string"
             },
             "username": {
-              "description": "User name (`v1` with authentication).",
+              "description": "The user name, when the server asks for one (InfluxDB 1.x).",
               "type": [
                 "string",
                 "null"
@@ -3896,7 +3896,7 @@
               "type": "boolean"
             },
             "errors_threshold": {
-              "description": "Send `errors_high` when a stream's continuity errors over the last minute reach this\nnumber. Without it `errors_high` is never sent.",
+              "description": "Send an alert when a stream's continuity errors over the last minute reach this number.\nWithout it that alert is never sent.\n\nThe alert event is `errors_high`.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -3984,7 +3984,7 @@
               "type": "boolean"
             },
             "errors_threshold": {
-              "description": "Send `errors_high` when a stream's continuity errors over the last minute reach this\nnumber. Without it `errors_high` is never sent.",
+              "description": "Send an alert when a stream's continuity errors over the last minute reach this number.\nWithout it that alert is never sent.\n\nThe alert event is `errors_high`.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -4073,7 +4073,7 @@
               "type": "boolean"
             },
             "errors_threshold": {
-              "description": "Send `errors_high` when a stream's continuity errors over the last minute reach this\nnumber. Without it `errors_high` is never sent.",
+              "description": "Send an alert when a stream's continuity errors over the last minute reach this number.\nWithout it that alert is never sent.\n\nThe alert event is `errors_high`.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -4151,7 +4151,7 @@
               "type": "boolean"
             },
             "errors_threshold": {
-              "description": "Send `errors_high` when a stream's continuity errors over the last minute reach this\nnumber. Without it `errors_high` is never sent.",
+              "description": "Send an alert when a stream's continuity errors over the last minute reach this number.\nWithout it that alert is never sent.\n\nThe alert event is `errors_high`.",
               "format": "uint32",
               "minimum": 1,
               "type": [
@@ -5392,12 +5392,12 @@
       "oneOf": [
         {
           "const": "v2",
-          "description": "`POST /api/v2/write?org=..&bucket=..` with an API token.",
+          "description": "InfluxDB 2.x: an organisation, a bucket and an access token.",
           "type": "string"
         },
         {
           "const": "v1",
-          "description": "`POST /write?db=..` (InfluxDB 1.x), optionally with a user name and password.",
+          "description": "InfluxDB 1.x: a database, optionally with a user name and password.",
           "type": "string"
         }
       ]
@@ -8148,7 +8148,7 @@
         },
         "tls_expiry_days": {
           "default": 14,
-          "description": "Raise `tls_cert_expiring` when the certificate of an HTTP listener expires within this\nmany days (and once more when it expired). 0 turns the alert off. Applies live.",
+          "description": "Send an alert when the certificate of a web listener expires within this many days, and\nonce more when it has expired. 0 turns the alert off. Applies live.\n\nThe alert event is `tls_cert_expiring`.",
           "format": "uint32",
           "maximum": 365,
           "minimum": 0,
@@ -8244,7 +8244,7 @@
           "description": "The network information table."
         },
         "onid": {
-          "description": "`original_network_id` of the multiplex.",
+          "description": "The number of the network this multiplex originally comes from (its original network ID).",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 1,
@@ -8317,7 +8317,7 @@
           "description": "Time tables."
         },
         "tsid": {
-          "description": "`transport_stream_id` of the multiplex (no default: a wrong value clashes with other\nnetworks).",
+          "description": "The number that identifies this multiplex (its transport stream ID). Receivers tell\nmultiplexes apart by it, so a value another network already uses causes clashes: there is\nno default.",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 1,
@@ -8538,7 +8538,7 @@
         },
         "visible": {
           "default": true,
-          "description": "`visible_service_flag` of the logical channel number. Default: true.",
+          "description": "Whether receivers list the channel in their channel list. Default: yes.\n\nThis is the `visible_service_flag` of the logical channel number.",
           "type": "boolean"
         }
       },
@@ -8621,7 +8621,7 @@
         },
         "region_id": {
           "default": 0,
-          "description": "`country_region_id` (0..=63). Default: 0.",
+          "description": "The region within the country, 0 to 63. Default: 0.",
           "format": "uint8",
           "maximum": 63,
           "minimum": 0,
@@ -8643,13 +8643,13 @@
       "description": "`settings.net`: socket-level offload of the UDP datapath. Both options are Linux-only and\noff by default; with them off the datapath behaves exactly as without this section. See\n`docs/operations.md` (\"UDP offload\").",
       "properties": {
         "busy_poll_us": {
-          "description": "`SO_BUSY_POLL` in microseconds on UDP input sockets: the kernel polls the NIC for this\nlong before sleeping, which lowers receive latency and interrupt load on hosts dedicated\nto ingest at the cost of CPU. Needs `CAP_NET_ADMIN`. 0 (default) leaves it off.",
+          "description": "How long the kernel keeps polling the network card for UDP input before it sleeps. That\nlowers latency and interrupt load on a host that only receives streams, at the cost of CPU.\n0 (the default) leaves it off.\n\nThis is `SO_BUSY_POLL`, in microseconds; it needs `CAP_NET_ADMIN`.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
         "txtime": {
-          "description": "Let the kernel pace CBR UDP outputs (`cbr_kbps`): the pacer hands datagrams to the\nkernel up to 8 ms ahead with a transmit time each (`SO_TXTIME`), and the `fq` (or\n`etf`) qdisc of the outgoing interface sends them on time. An output whose interface has\nno such qdisc falls back to the user-space pacer and logs why. Multiplex outputs stay on\nthe user-space pacer.",
+          "description": "Let the kernel time the packets of UDP outputs with a constant bit rate, which is more\neven than gammity can do itself. It needs a suitable queue on the network interface; an\noutput whose interface has none falls back to gammity's own timing and logs why.\n\nThe pacer hands datagrams to the kernel up to 8 ms ahead with a transmit time each\n(`SO_TXTIME`), and the `fq` (or `etf`) qdisc of the outgoing interface sends them on\ntime. Multiplex outputs stay on the user-space pacer.",
           "type": "boolean"
         }
       },
@@ -8834,7 +8834,7 @@
             },
             "cbr_buffer_ms": {
               "default": 200,
-              "description": "With `cbr_kbps`: how long packets may wait when the stream is above the target\nbitrate before they are dropped, in milliseconds. Default: 200.",
+              "description": "With a constant bit rate: how long packets may wait when the stream runs above the\ntarget before they are dropped. Default: 200 ms.\n\nOnly used together with `cbr_kbps`.",
               "format": "uint32",
               "maximum": 5000,
               "minimum": 10,
@@ -10613,7 +10613,7 @@
           "type": "array"
         },
         "backend": {
-          "description": "Id of an entry in `auth.backends` that must also admit the client. It is asked after\nthe allow list and `require` admitted the client.",
+          "description": "A second check: this access backend must also let the client in. It is asked after the\nallow list and the sign-in requirement.\n\nThe id of an entry in `auth.backends`.",
           "type": [
             "string",
             "null"
@@ -10622,7 +10622,7 @@
         "require": {
           "$ref": "#/$defs/PlayRequire",
           "default": "none",
-          "description": "What the client must present."
+          "description": "Whether the client must be signed in, or anyone may connect."
         }
       },
       "type": "object"
@@ -10632,12 +10632,12 @@
       "oneOf": [
         {
           "const": "none",
-          "description": "Nothing beyond the allow list.",
+          "description": "Anyone who passes the allow list, without signing in.",
           "type": "string"
         },
         {
           "const": "user",
-          "description": "A logged-in user.",
+          "description": "Only users who are signed in.",
           "type": "string"
         }
       ]
@@ -11062,7 +11062,7 @@
         },
         {
           "const": "passthrough",
-          "description": "Pass PSI through; only `drop_pids` applies.",
+          "description": "Pass the program tables of the input through unchanged; only the PID removal applies.",
           "type": "string"
         }
       ]
@@ -12213,7 +12213,7 @@
         },
         "udp_flush_ms": {
           "default": 4,
-          "description": "UDP outputs without `cbr_kbps` send at most one batch of datagrams per this many\nmilliseconds (one `sendmmsg` call on Linux); chunks arriving in between wait for the\nend of the window. `0` sends every chunk at once. Applies live.",
+          "description": "How often UDP outputs without a constant bit rate send a batch of packets. Data that\narrives in between waits for the end of the window; 0 sends every chunk at once.\n\nOne batch is one `sendmmsg` call on Linux. Applies live.",
           "format": "uint32",
           "maximum": 100,
           "minimum": 0,
@@ -12866,7 +12866,7 @@
         },
         "max_event_h": {
           "default": 6,
-          "description": "How far back in hours a growing (EVENT) playlist may start (`index-{from}-now.m3u8`,\n`timeshift_abs-{from}.m3u8`).",
+          "description": "How far back a viewer may start a growing playlist: watching from a past moment up to now.\n\nThe playlists are `index-{from}-now.m3u8` and `timeshift_abs-{from}.m3u8`.",
           "format": "uint32",
           "maximum": 168,
           "minimum": 1,
@@ -15815,7 +15815,7 @@
           "type": "null"
         }
       ],
-      "description": "The default descrambling of every input that has none of its own and whose adapter has\nnone: `biss`, `biss_e`, `cam`, or `ci` (which only the `dvb` inputs use). The chain for an\ninput is its own `descramble`, then (`dvb` inputs) its adapter's, then this one;\n`{ \"type\": \"none\" }` at a level ends the chain there. Descrambling is only lawful for\ncontent you hold the rights to or have the provider's permission for; see docs/cas.md."
+      "description": "Which key source unlocks the channels that set none of their own. Choose None to switch\ndescrambling off.\n\nThis is the default of every input that has none of its own and whose adapter has none:\n`biss`, `biss_e`, `cam`, or `ci` (which only the `dvb` inputs use). The chain for an\ninput is its own `descramble`, then (`dvb` inputs) its adapter's, then this one;\n`{ \"type\": \"none\" }` at a level ends the chain there. Descrambling is only lawful for\ncontent you hold the rights to or have the provider's permission for; see docs/cas.md."
     },
     "drm": {
       "$ref": "#/$defs/DrmConfig",

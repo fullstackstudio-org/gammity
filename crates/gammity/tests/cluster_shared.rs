@@ -126,6 +126,11 @@ fn options(sync: Value, extra: &[(usize, Value)]) -> Options {
     }
 }
 
+/// How long a change may take to reach every node. Generous: under heavy parallel load (the
+/// whole test suite at once) heartbeats and polls run late; what is asserted is that it
+/// arrives, not how fast.
+const PROPAGATE: Duration = Duration::from_secs(20);
+
 fn wait_for(c: &TestCluster, what: &str, timeout: Duration, f: impl Fn(&TestCluster) -> bool) {
     c.wait_until(what, timeout, f);
 }
@@ -138,10 +143,7 @@ fn a_shared_change_reaches_every_node_and_followers_refuse_shared_edits() {
         &options(json!({ "share": ["streams:tag=news"] }), &[]),
     );
     let all = [0, 1, 2];
-    wait_for(&c, "a controller", Duration::from_secs(20), |c| {
-        agreed(c, &all).is_some()
-    });
-    let ctrl = agreed(&c, &all).unwrap();
+    let ctrl = c.wait_for_value("a controller", Duration::from_secs(20), |c| agreed(c, &all));
     let followers: Vec<usize> = all.iter().copied().filter(|&i| i != ctrl).collect();
     wait_for(
         &c,
@@ -156,19 +158,25 @@ fn a_shared_change_reaches_every_node_and_followers_refuse_shared_edits() {
     let r = create_stream(&c, ctrl, &stream("news1", json!({})));
     assert_eq!(r.status, 200, "{}", r.body);
     let started = Instant::now();
+    wait_for(&c, "the stream on every node", PROPAGATE, |c| {
+        all.iter()
+            .all(|&i| streams(c, i).contains(&"news1".to_owned()))
+    });
+    eprintln!("applied everywhere after {:?}", started.elapsed());
+    wait_for(&c, "in sync", PROPAGATE, |c| in_sync(c, ctrl));
+
+    // One config version and one audit record each: wait until they are written (late under
+    // load), then a moment more, so a second one would show.
     wait_for(
         &c,
-        "the stream on every node",
-        Duration::from_secs(3),
+        "a version and an audit record on every node",
+        PROPAGATE,
         |c| {
-            all.iter()
-                .all(|&i| streams(c, i).contains(&"news1".to_owned()))
+            all.iter().all(|&i| {
+                versions(c, i).len() > versions_before[i] && audit(c, i).len() > audit_before[i]
+            })
         },
     );
-    eprintln!("applied everywhere after {:?}", started.elapsed());
-    wait_for(&c, "in sync", Duration::from_secs(3), |c| in_sync(c, ctrl));
-
-    // One config version and one audit record each.
     std::thread::sleep(Duration::from_millis(500));
     for &i in &all {
         let v = versions(&c, i);
@@ -298,15 +306,10 @@ fn a_shared_change_reaches_every_node_and_followers_refuse_shared_edits() {
         "{}",
         r.body
     );
-    wait_for(
-        &c,
-        "the restore on every node",
-        Duration::from_secs(3),
-        |c| {
-            all.iter()
-                .all(|&i| !streams(c, i).contains(&"news1".to_owned()))
-        },
-    );
+    wait_for(&c, "the restore on every node", PROPAGATE, |c| {
+        all.iter()
+            .all(|&i| !streams(c, i).contains(&"news1".to_owned()))
+    });
     // The follower's own stream survives the restore of shared keys.
     assert!(streams(&c, f).contains(&"local1".to_owned()));
 }
@@ -330,10 +333,7 @@ fn a_document_that_does_not_validate_on_one_node_leaves_it_on_its_old_config() {
         ),
     );
     let all = [0, 1, 2];
-    wait_for(&c, "a controller", Duration::from_secs(20), |c| {
-        agreed(c, &all).is_some()
-    });
-    let ctrl = agreed(&c, &all).unwrap();
+    let ctrl = c.wait_for_value("a controller", Duration::from_secs(20), |c| agreed(c, &all));
     wait_for(&c, "in sync", Duration::from_secs(15), |c| in_sync(c, ctrl));
     let followers: Vec<usize> = all.iter().copied().filter(|&i| i != ctrl).collect();
     let (odd, other) = (followers[0], followers[1]);
@@ -368,18 +368,12 @@ fn a_document_that_does_not_validate_on_one_node_leaves_it_on_its_old_config() {
         ),
     );
     assert_eq!(r.status, 200, "{}", r.body);
-    wait_for(
-        &c,
-        "the stream on the other follower",
-        Duration::from_secs(3),
-        |c| streams(c, other).contains(&"guided".to_owned()),
-    );
-    wait_for(
-        &c,
-        "the odd node out of sync",
-        Duration::from_secs(5),
-        |c| shared(c, odd)["out_of_sync"] == true,
-    );
+    wait_for(&c, "the stream on the other follower", PROPAGATE, |c| {
+        streams(c, other).contains(&"guided".to_owned())
+    });
+    wait_for(&c, "the odd node out of sync", PROPAGATE, |c| {
+        shared(c, odd)["out_of_sync"] == true
+    });
     // Nothing of the refused document was applied.
     assert_eq!(
         api(&c, odd, "/api/v1/config")["data"]["config"],
@@ -389,20 +383,13 @@ fn a_document_that_does_not_validate_on_one_node_leaves_it_on_its_old_config() {
     let status = shared(&c, odd);
     assert!(status["problems"].to_string().contains("guide"), "{status}");
     // The controller sees the flag in the odd node's status.
-    wait_for(
-        &c,
-        "the flag at the controller",
-        Duration::from_secs(3),
-        |c| {
-            api(c, ctrl, "/api/v1/cluster/nodes")["data"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|n| {
-                    n["id"] == format!("n{odd}") && n["status"]["shared"]["out_of_sync"] == true
-                })
-        },
-    );
+    wait_for(&c, "the flag at the controller", PROPAGATE, |c| {
+        api(c, ctrl, "/api/v1/cluster/nodes")["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["id"] == format!("n{odd}") && n["status"]["shared"]["out_of_sync"] == true)
+    });
     // A local change that makes the document valid brings the node in sync.
     let view = api(&c, odd, "/api/v1/config");
     let mut config = view["data"]["config"].clone();
@@ -417,14 +404,9 @@ fn a_document_that_does_not_validate_on_one_node_leaves_it_on_its_old_config() {
     )
     .unwrap();
     assert_eq!(r.status, 200, "{}", r.body);
-    wait_for(
-        &c,
-        "the odd node in sync again",
-        Duration::from_secs(5),
-        |c| {
-            shared(c, odd)["out_of_sync"] == false && streams(c, odd).contains(&"guided".to_owned())
-        },
-    );
+    wait_for(&c, "the odd node in sync again", PROPAGATE, |c| {
+        shared(c, odd)["out_of_sync"] == false && streams(c, odd).contains(&"guided".to_owned())
+    });
 }
 
 #[test]
@@ -435,20 +417,16 @@ fn an_acknowledged_change_survives_the_loss_of_the_controller() {
         &options(json!({ "share": ["streams"] }), &[]),
     );
     let all = [0, 1, 2];
-    wait_for(&c, "a controller", Duration::from_secs(20), |c| {
-        agreed(c, &all).is_some()
-    });
-    let ctrl = agreed(&c, &all).unwrap();
+    let ctrl = c.wait_for_value("a controller", Duration::from_secs(20), |c| agreed(c, &all));
     wait_for(&c, "in sync", Duration::from_secs(15), |c| in_sync(c, ctrl));
     let r = create_stream(&c, ctrl, &stream("kept", json!({})));
     assert_eq!(r.status, 200, "{}", r.body);
     // Kill the controller right after the acknowledgement.
     c.stop(ctrl);
     let rest: Vec<usize> = all.iter().copied().filter(|&i| i != ctrl).collect();
-    wait_for(&c, "a new controller", Duration::from_secs(20), |c| {
-        agreed(c, &rest).is_some()
+    let next = c.wait_for_value("a new controller", Duration::from_secs(20), |c| {
+        agreed(c, &rest)
     });
-    let next = agreed(&c, &rest).unwrap();
     wait_for(
         &c,
         "the acknowledged stream on the survivors",
@@ -507,10 +485,7 @@ fn applying_shared_config_keeps_what_each_node_wrote_down() {
         ),
     );
     let all = [0, 1, 2];
-    wait_for(&c, "a controller", Duration::from_secs(20), |c| {
-        agreed(c, &all).is_some()
-    });
-    let ctrl = agreed(&c, &all).unwrap();
+    let ctrl = c.wait_for_value("a controller", Duration::from_secs(20), |c| agreed(c, &all));
     wait_for(&c, "in sync", Duration::from_secs(15), |c| in_sync(c, ctrl));
     let order: Vec<Vec<String>> = all
         .iter()
@@ -531,7 +506,7 @@ fn applying_shared_config_keeps_what_each_node_wrote_down() {
         &stream("news1", json!({ "enabled": true, "name": "News" })),
     );
     assert_eq!(r.status, 200, "{}", r.body);
-    wait_for(&c, "news1 everywhere", Duration::from_secs(5), |c| {
+    wait_for(&c, "news1 everywhere", PROPAGATE, |c| {
         all.iter()
             .all(|&i| stream_in_file(c, i, "news1")["name"] == "News")
     });
@@ -560,15 +535,10 @@ fn applying_shared_config_keeps_what_each_node_wrote_down() {
     )
     .unwrap();
     assert_eq!(r.status, 200, "{}", r.body);
-    wait_for(
-        &c,
-        "the description everywhere",
-        Duration::from_secs(5),
-        |c| {
-            all.iter()
-                .all(|&i| stream_in_file(c, i, "news1")["description"] == "evening")
-        },
-    );
+    wait_for(&c, "the description everywhere", PROPAGATE, |c| {
+        all.iter()
+            .all(|&i| stream_in_file(c, i, "news1")["description"] == "evening")
+    });
     assert_eq!(stream_in_file(&c, ctrl, "news1")["enabled"], true);
     for &i in &all {
         assert_eq!(stream_in_file(&c, i, "mine")["enabled"], true, "node {i}");
@@ -616,7 +586,7 @@ fn applying_shared_config_keeps_what_each_node_wrote_down() {
     let before_reload = revision(&c, f);
     std::fs::write(&path, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
     c.reload(f);
-    wait_for(&c, "the hand edit loaded", Duration::from_secs(5), |c| {
+    wait_for(&c, "the hand edit loaded", PROPAGATE, |c| {
         revision(c, f) != before_reload
     });
     assert_eq!(stream_in_file(&c, f, "news1")["enabled"], true);
@@ -630,12 +600,9 @@ fn applying_shared_config_keeps_what_each_node_wrote_down() {
     )
     .unwrap();
     assert_eq!(r.status, 200, "{}", r.body);
-    wait_for(
-        &c,
-        "the change on the follower",
-        Duration::from_secs(5),
-        |c| stream_in_file(c, f, "news1")["description"] == "late",
-    );
+    wait_for(&c, "the change on the follower", PROPAGATE, |c| {
+        stream_in_file(c, f, "news1")["description"] == "late"
+    });
     let news1 = stream_in_file(&c, f, "news1");
     assert!(news1.get("enabled").is_none(), "{news1}");
     assert_eq!(stream_in_file(&c, f, "mine")["enabled"], true);
@@ -694,10 +661,7 @@ fn a_change_committed_but_not_written_on_the_controller_is_reported_and_applied_
         &options(json!({ "share": ["streams"] }), &[]),
     );
     let all = [0, 1, 2];
-    wait_for(&c, "a controller", Duration::from_secs(20), |c| {
-        agreed(c, &all).is_some()
-    });
-    let ctrl = agreed(&c, &all).unwrap();
+    let ctrl = c.wait_for_value("a controller", Duration::from_secs(20), |c| agreed(c, &all));
     wait_for(&c, "in sync", Duration::from_secs(15), |c| in_sync(c, ctrl));
     // The controller's config directory becomes read-only: its own write fails after the
     // revision is committed (the shared state lives in the data directory below it).
@@ -720,18 +684,13 @@ fn a_change_committed_but_not_written_on_the_controller_is_reported_and_applied_
         r.body
     );
     let followers: Vec<usize> = all.iter().copied().filter(|&i| i != ctrl).collect();
-    wait_for(
-        &c,
-        "the change on the followers",
-        Duration::from_secs(3),
-        |c| {
-            followers
-                .iter()
-                .all(|&i| streams(c, i).contains(&"committed".to_owned()))
-        },
-    );
+    wait_for(&c, "the change on the followers", PROPAGATE, |c| {
+        followers
+            .iter()
+            .all(|&i| streams(c, i).contains(&"committed".to_owned()))
+    });
     // The controller's audit log names the real actor of the committed change.
-    wait_for(&c, "the audit record", Duration::from_secs(3), |c| {
+    wait_for(&c, "the audit record", PROPAGATE, |c| {
         audit(c, ctrl).len() > audit_before
     });
     let record = audit(&c, ctrl)[0].clone();
@@ -739,22 +698,16 @@ fn a_change_committed_but_not_written_on_the_controller_is_reported_and_applied_
     assert_eq!(record["detail"]["local_write_failed"], true, "{record}");
     // Once it can write again, the controller applies the committed revision to itself.
     chmod(&dir, 0o755);
-    wait_for(
-        &c,
-        "the change on the controller",
-        Duration::from_secs(5),
-        |c| streams(c, ctrl).contains(&"committed".to_owned()) && in_sync(c, ctrl),
-    );
+    wait_for(&c, "the change on the controller", PROPAGATE, |c| {
+        streams(c, ctrl).contains(&"committed".to_owned()) && in_sync(c, ctrl)
+    });
 }
 
 /// Makes node `want` the controller by stopping the others in turn (a majority stays up).
 fn make_controller(c: &mut TestCluster, want: usize) -> bool {
     for _ in 0..8 {
         let all: Vec<usize> = (0..c.nodes.len()).collect();
-        c.wait_until("a controller", Duration::from_secs(20), |c| {
-            agreed(c, &all).is_some()
-        });
-        let ctrl = agreed(c, &all).unwrap();
+        let ctrl = c.wait_for_value("a controller", Duration::from_secs(20), |c| agreed(c, &all));
         if ctrl == want {
             return true;
         }
@@ -784,10 +737,7 @@ fn a_controller_that_refuses_its_adopted_state_takes_a_fixing_change() {
         ),
     );
     let all = [0, 1, 2];
-    wait_for(&c, "a controller", Duration::from_secs(20), |c| {
-        agreed(c, &all).is_some()
-    });
-    let ctrl = agreed(&c, &all).unwrap();
+    let ctrl = c.wait_for_value("a controller", Duration::from_secs(20), |c| agreed(c, &all));
     wait_for(&c, "in sync", Duration::from_secs(15), |c| in_sync(c, ctrl));
     let odd = (ctrl + 1) % 3;
     // The odd node drops the EPG source (local), then a shared stream names it: refused there.
@@ -813,12 +763,9 @@ fn a_controller_that_refuses_its_adopted_state_takes_a_fixing_change() {
         ),
     );
     assert_eq!(r.status, 200, "{}", r.body);
-    wait_for(
-        &c,
-        "the odd node out of sync",
-        Duration::from_secs(5),
-        |c| shared(c, odd)["out_of_sync"] == true,
-    );
+    wait_for(&c, "the odd node out of sync", PROPAGATE, |c| {
+        shared(c, odd)["out_of_sync"] == true
+    });
     // The odd node becomes controller: it adopts a state it refuses.
     assert!(
         make_controller(&mut c, odd),

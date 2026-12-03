@@ -511,6 +511,16 @@ impl StatsHub {
                     gate_open: running
                         .filter(|o| o.gate.is_gated())
                         .map(|o| o.gate.is_open()),
+                    listening: running
+                        .map(|o| {
+                            o.stats
+                                .listening
+                                .get()
+                                .iter()
+                                .map(ToString::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                 }
             })
             .collect();

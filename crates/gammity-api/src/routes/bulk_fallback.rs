@@ -5,7 +5,8 @@
 //! `file` input that has another input in front of it. `set_fallback` replaces such an input
 //! (keeping its id, priority, timeout and enabled flag) or appends a new one with the lowest
 //! priority. A stream that is transcoded inline needs nothing special: the transcoder picks
-//! the fallback up from the inputs (AD-75a). A stream that is a rendition of a transcoder
+//! the fallback up from the inputs (AD-75a). A stream without inputs gets the fallback as its
+//! only input. A stream that is a rendition of a transcoder
 //! (it has a `transcode` input) is left out: a fallback there would bypass the transcoder. The
 //! web dashboard mirrors these rules in `ui/src/lib/bulkfallback.ts` for the review.
 
@@ -243,10 +244,7 @@ pub(crate) fn apply(
             }
             continue;
         }
-        if stream.inputs.is_empty() {
-            skip("has no inputs".to_owned());
-            continue;
-        }
+        // A stream without inputs gets the fallback as its only input.
         let new = build(&stream.inputs, index.map(|i| &stream.inputs[i]), what)?;
         match index {
             Some(i) => stream.inputs[i] = new,
@@ -340,5 +338,29 @@ mod tests {
         assert!(skips[0].message.contains("rendition"));
         apply(&mut d, &ids, &Prepared::None, &skipped).unwrap();
         assert_eq!(inputs_of(&d, "s").as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_stream_without_inputs_gets_the_fallback_as_its_only_input() {
+        let mut d = draft(&json!([{ "id": "e", "inputs": [] }]));
+        let ids = vec!["e".to_owned()];
+        let skipped = Mutex::default();
+        apply(&mut d, &ids, &picture(), &skipped).unwrap();
+        assert!(skipped.lock().unwrap().is_empty());
+        assert_eq!(
+            inputs_of(&d, "e"),
+            json!([{ "type": "image", "id": "fallback", "path": "/data/media/m0123456789ab.png" }])
+        );
+        // The picture is all it has now: it cannot be removed, and a video replaces it.
+        apply(&mut d, &ids, &Prepared::None, &skipped).unwrap();
+        assert_eq!(skipped.lock().unwrap().len(), 1);
+        let video = Prepared::Video {
+            path: "/data/media/m0123456789cd.ts".to_owned(),
+        };
+        apply(&mut d, &ids, &video, &skipped).unwrap();
+        let e = inputs_of(&d, "e");
+        assert_eq!(e.as_array().unwrap().len(), 1);
+        assert_eq!(e[0]["type"], "file");
+        assert_eq!(e[0]["id"], "fallback");
     }
 }

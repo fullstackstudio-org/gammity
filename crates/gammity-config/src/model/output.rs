@@ -414,8 +414,10 @@ pub struct UdpOutput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub cbr_kbps: Option<u32>,
-    /// With `cbr_kbps`: how long packets may wait when the stream is above the target
-    /// bitrate before they are dropped, in milliseconds. Default: 200.
+    /// With a constant bit rate: how long packets may wait when the stream runs above the
+    /// target before they are dropped. Default: 200 ms.
+    ///
+    /// Only used together with `cbr_kbps`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 10, max = 5000))]
     #[schemars(extend("default" = 200))]
