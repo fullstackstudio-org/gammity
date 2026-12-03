@@ -318,7 +318,6 @@ export const MENU: { title: string; sections: Section[] }[] = [
         sub: [
           { key: 'versions', label: 'Versions', admin: true },
           { key: 'audit', label: 'Audit log', admin: true },
-          { key: 'import', label: 'Import', admin: true },
           { key: 'json', label: 'Raw config (JSON)' },
         ],
       },

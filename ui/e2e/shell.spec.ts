@@ -116,7 +116,6 @@ test('old addresses redirect to where the page lives now', async () => {
     ['/settings/events', '/settings/alerts'],
     ['/settings/versions', '/settings/backup/versions'],
     ['/settings/audit', '/settings/backup/audit'],
-    ['/settings/import', '/settings/backup/import'],
     ['/settings/json', '/settings/backup/json'],
     ['/settings/editor', '/settings/backup/json'],
   ];

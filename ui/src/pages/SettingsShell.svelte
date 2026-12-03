@@ -4,7 +4,6 @@
   // that belong to the same subject: the users of Access, the softcam state of DVB & CAS, the
   // host card of System. "Backup & history" holds pages of its own, one tab each; "Optimize" is one page of host checks.
   import { auth } from '../lib/auth.svelte';
-  import { downloadJson } from '../lib/bulk.svelte';
   import { live } from '../lib/live.svelte';
   import { settingsLinks, subViews } from '../lib/nav';
   import { router, settingsHref } from '../lib/router.svelte';
@@ -47,7 +46,6 @@
     users: () => import('./Users.svelte'),
     versions: () => import('./ConfigHistory.svelte'),
     audit: () => import('./AuditLog.svelte'),
-    import: () => import('./Import.svelte'),
     link: () => import('./Link.svelte'),
   };
 
@@ -88,9 +86,6 @@
         <h2>{section.title}</h2>
         <p>{section.context}</p>
       </div>
-      {#if section.kind === 'form'}
-        <button type="button" class="btn ghost small" title="The running config; secrets are hidden" onclick={() => downloadJson('gammity-config.json', live.configRaw)}>Download config</button>
-      {/if}
     </header>
 
     <Embedded>
@@ -145,8 +140,6 @@
               {#await lazy.versions() then page}<page.default />{/await}
             {:else if sub === 'audit'}
               {#await lazy.audit() then page}<page.default />{/await}
-            {:else if sub === 'import'}
-              {#await lazy.import() then page}<page.default />{/await}
             {:else}
               <Config />
             {/if}
