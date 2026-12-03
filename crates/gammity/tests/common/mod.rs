@@ -133,6 +133,7 @@ impl Server {
         let epg = guide
             .then(|| gammity::epg::start(&tracker, &cancel, engine.sources(), engine.runtime()));
         if let Some(epg) = &epg {
+            epg.set_hooks(gammity_api::hooks::epg::provider(&api));
             api = api.with_epg(epg.clone());
         }
         engine

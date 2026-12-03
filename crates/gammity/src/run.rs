@@ -190,6 +190,8 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     // The guide sources that mirror the guide of a gammity upstream (derived from the link
     // state) fetch their document through the link, signed with the upstream's key.
     epg.set_fetchers(api.link().guide_fetchers());
+    // Sources of type `hook` ask the `epg_fetch` hooks of the running config (`epg.fetch`).
+    epg.set_hooks(gammity_api::hooks::epg::provider(&api));
     // Preview outputs with `source: "link"` show the picture of the stream's gammity upstream.
     engine
         .play()
