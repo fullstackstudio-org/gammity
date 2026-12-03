@@ -162,6 +162,8 @@ pub struct SrtFactory {
     stats: Arc<SrtStats>,
     access: Option<PublishAccess>,
     t2mi: Option<(gammity_config::model::T2mi, Arc<gammity_core::T2miSlot>)>,
+    /// The hook the address comes from (`resolve`, caller mode only).
+    resolve: Option<Arc<crate::resolve::Binding>>,
 }
 
 impl SrtFactory {
@@ -206,7 +208,22 @@ impl SrtFactory {
             stats: Arc::new(SrtStats::default()),
             access: None,
             t2mi: input.t2mi.map(|t| (t, gammity_core::T2miSlot::new())),
+            resolve: None,
         })
+    }
+
+    /// Binds a caller to the `resolve` hook of its input: every connection attempt asks
+    /// `binding` for the address, stream id and passphrase first.
+    pub(crate) fn bind(mut self, binding: Arc<crate::resolve::Binding>) -> Self {
+        if let (Some(r), SrtEndpoint::Caller { .. }) = (&self.input.resolve, &self.endpoint) {
+            self.key = SourceKey::public(format!(
+                "{}{}",
+                self.key.as_str(),
+                crate::resolve::key_suffix(r)
+            ));
+            self.resolve = Some(binding);
+        }
+        self
     }
 
     /// Lets `access` decide about senders (listener mode); without it every sender that
@@ -293,6 +310,10 @@ impl SourceFactory for SrtFactory {
                 .t2mi
                 .as_ref()
                 .map(|(t, slot)| gammity_core::T2miStage::new(t.pid, t.plp, Arc::clone(slot))),
+            resolve: self
+                .resolve
+                .as_ref()
+                .map(|b| crate::resolve::CallerResolving::new(Arc::clone(b))),
         }))
     }
 
@@ -303,6 +324,48 @@ impl SourceFactory for SrtFactory {
     fn listening(&self) -> Vec<SocketAddr> {
         listening_of(&self.key)
     }
+
+    fn resolve_report(&self) -> Option<Arc<gammity_core::ResolveReport>> {
+        self.resolve.as_ref().map(|b| b.report())
+    }
+}
+
+/// The remote address and options of the next attempt of a bound caller: `None` for the
+/// configured ones. Only an address the target's guard allows is used. `Err` is why there is
+/// no address.
+async fn resolved_target(
+    configured: &SrtOptions,
+    outcome: gammity_core::ResolveOutcome,
+) -> Result<Option<(String, SrtOptions)>, String> {
+    use gammity_core::ResolveOutcome;
+    let t = match outcome {
+        ResolveOutcome::Configured => return Ok(None),
+        ResolveOutcome::Unavailable { reason } => return Err(reason),
+        ResolveOutcome::Resolved(t) => t,
+    };
+    let invalid = || "the hook gave an invalid address".to_owned();
+    let rest = t.url.strip_prefix("srt://").ok_or_else(invalid)?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let (host, port) = authority.rsplit_once(':').ok_or_else(invalid)?;
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let port: u16 = port.parse().map_err(|_| invalid())?;
+    let addrs = crate::resolve::allowed_addrs(host, port, t.guard).await?;
+    let remote = addrs[0].to_string();
+    let mut opts = configured.clone();
+    if !t.use_configured_credentials {
+        opts.passphrase = None;
+        opts.streamid = None;
+    }
+    if let Some(sid) = &t.credentials.streamid {
+        opts.streamid = Some(sid.clone());
+    }
+    if let Some(p) = &t.credentials.passphrase {
+        opts.passphrase = Some(
+            gammity_srt::SrtPassphrase::new(p.clone())
+                .map_err(|_| "the hook gave a passphrase that is not 10 to 79 bytes long")?,
+        );
+    }
+    Ok(Some((remote, opts)))
 }
 
 /// Local address to bind: the listener's `host`, else the address of `interface`.
@@ -350,6 +413,7 @@ struct SrtSource {
     access: Option<PublishAccess>,
     /// Decapsulates T2-MI before publishing; `None` without a `t2mi` setting.
     t2mi: Option<gammity_core::T2miStage>,
+    resolve: Option<crate::resolve::CallerResolving>,
 }
 
 /// How one connection ended.
@@ -382,11 +446,29 @@ impl SrtSource {
         loop {
             ctx.set_status(SourceStatus::Connecting);
             self.stats.attempts.inc();
-            let attempt = tokio::select! {
-                biased;
-                () = ctx.cancel.cancelled() => return Ok(()),
-                r = gammity_srt::connect(&remote, &self.opts) => r,
+            let target = match self.resolve.as_mut() {
+                None => Ok(None),
+                Some(r) => match r.next(&ctx.cancel).await {
+                    None => return Ok(()),
+                    Some(outcome) => resolved_target(&self.opts, outcome).await,
+                },
             };
+            let attempt = match &target {
+                Err(reason) => Err(SrtError::Io(reason.clone())),
+                Ok(target) => {
+                    let (remote_now, opts_now) = match target {
+                        Some((r, o)) => (r.as_str(), o),
+                        None => (remote.as_str(), &self.opts),
+                    };
+                    tokio::select! {
+                        biased;
+                        () = ctx.cancel.cancelled() => return Ok(()),
+                        r = gammity_srt::connect(remote_now, opts_now) => r,
+                    }
+                }
+            };
+            let mut refused = matches!(&attempt, Err(SrtError::Rejected(_)));
+            let mut delivered = false;
             let reason = match attempt {
                 Ok(conn) => {
                     info_on_air!(ctx, source = %ctx.key, "SRT connected to {}", conn.peer());
@@ -399,6 +481,7 @@ impl SrtSource {
                                 delay = MIN_BACKOFF;
                                 retry_log.recovered();
                             }
+                            delivered = got_data;
                             reason
                         }
                     }
@@ -406,10 +489,15 @@ impl SrtSource {
                 Err(e) => {
                     if matches!(&e, SrtError::Rejected(kind) if kind.is_auth()) {
                         self.stats.auth_failures.inc();
+                        refused = true;
                     }
                     e.to_string()
                 }
             };
+            if let Some(r) = self.resolve.as_mut() {
+                // A refused handshake: no status of its own.
+                r.ended(delivered, refused.then_some(0));
+            }
             match retry_log.failed(ctx.on_air(), std::time::Instant::now()) {
                 RetryNote::Lost => {
                     tracing::warn!(source = %ctx.key, "SRT input to {remote} lost ({reason}), retrying in {delay:?}");

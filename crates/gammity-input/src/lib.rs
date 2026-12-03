@@ -196,6 +196,31 @@ fn bound_factory(
         Input::Hls(i) => Ok(Arc::new(
             HlsFactory::new(i)?.bind(bind(ResolveKind::Hls, &i.url)),
         )),
+        Input::Rtsp(i) => Ok(Arc::new(
+            RtspFactory::new(i)?.bind(bind(ResolveKind::Rtsp, &i.url)),
+        )),
+        Input::Rtmp(i) if i.mode == gammity_config::model::RtmpMode::Caller => {
+            let url = i.url.clone().unwrap_or_default();
+            Ok(Arc::new(
+                RtmpCallerFactory::new(i)?.bind(bind(ResolveKind::Rtmp, &url)),
+            ))
+        }
+        Input::Srt(i) if i.mode == gammity_config::model::SrtMode::Caller => {
+            let host = i.host.as_deref().unwrap_or("");
+            let host = if host.contains(':') && !host.starts_with('[') {
+                format!("[{host}]")
+            } else {
+                host.to_owned()
+            };
+            let url = format!("srt://{host}:{}", i.port);
+            Ok(Arc::new(
+                SrtFactory::new(i)?.bind(bind(ResolveKind::Srt, &url)),
+            ))
+        }
+        // Validation refuses `resolve` on listener inputs; never let one through.
+        Input::Rtmp(_) | Input::Srt(_) => Err(InputError::Invalid(
+            "`resolve` needs an input in caller mode".into(),
+        )),
         other => Err(InputError::Invalid(format!(
             "`resolve` is not supported on a {} input",
             other.kind()

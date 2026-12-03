@@ -292,6 +292,78 @@ impl HttpResolving {
     }
 }
 
+/// The resolve state of an RTSP, RTMP or SRT caller bound to a hook: one request before
+/// every connection attempt, `rejected` after the address was refused. No `expiring` refresh.
+#[derive(Debug)]
+pub(crate) struct CallerResolving {
+    pub(crate) binding: Arc<Binding>,
+    first: bool,
+    rejected: Option<u16>,
+    failures: u32,
+}
+
+impl CallerResolving {
+    pub(crate) fn new(binding: Arc<Binding>) -> Self {
+        Self {
+            binding,
+            first: true,
+            rejected: None,
+            failures: 0,
+        }
+    }
+
+    /// What the hook says for the next attempt; `None` when cancelled.
+    pub(crate) async fn next(&mut self, cancel: &CancellationToken) -> Option<ResolveOutcome> {
+        let (reason, status) = next_reason(self.first, self.rejected.take());
+        self.first = false;
+        // `0`: refused by a protocol without a status (an RTMP `connect`, an SRT handshake).
+        let status = status.filter(|s| *s != 0);
+        self.binding
+            .ask(cancel, reason, self.failures, status)
+            .await
+    }
+
+    /// An attempt ended: `rejected` is the status (or `0` for a refusal without one) that
+    /// refused the address.
+    pub(crate) fn ended(&mut self, got_data: bool, rejected: Option<u16>) {
+        self.rejected = rejected;
+        self.failures = if got_data {
+            0
+        } else {
+            self.failures.saturating_add(1)
+        };
+    }
+}
+
+/// The addresses of `host:port` a guarded caller may connect to.
+///
+/// # Errors
+///
+/// A lookup failure, or "address not allowed" when the guard refuses every address.
+pub(crate) async fn allowed_addrs(
+    host: &str,
+    port: u16,
+    guard: AddressGuard,
+) -> Result<Vec<std::net::SocketAddr>, String> {
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| format!("cannot resolve the host: {e}"))?
+        .filter(|a| guard.allows(a.ip()))
+        .collect();
+    if addrs.is_empty() {
+        return Err("address not allowed".to_owned());
+    }
+    Ok(addrs)
+}
+
+/// The status in an error text like `DESCRIBE failed: status 403` when it is one of
+/// `statuses`.
+pub(crate) fn status_in(reason: &str, statuses: &[u16]) -> Option<u16> {
+    let at = reason.find("status ")?;
+    let code: u16 = reason.get(at + 7..at + 10)?.parse().ok()?;
+    statuses.contains(&code).then_some(code)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,6 +386,19 @@ mod tests {
         assert_ne!(a, key_suffix(&resolve("q", &[("channel", "news")])));
         assert!(a.starts_with(" resolve=p#"));
         assert!(!a.contains("news"));
+    }
+
+    #[test]
+    fn statuses_are_found_in_error_texts() {
+        assert_eq!(
+            status_in("DESCRIBE failed: status 403", &[401, 403, 404]),
+            Some(403)
+        );
+        assert_eq!(
+            status_in("DESCRIBE failed: status 500", &[401, 403, 404]),
+            None
+        );
+        assert_eq!(status_in("connect failed", &[401]), None);
     }
 
     #[test]

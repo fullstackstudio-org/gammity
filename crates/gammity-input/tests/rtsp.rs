@@ -825,3 +825,85 @@ async fn wait_failed(sub: &gammity_core::SourceSubscription) -> String {
     .await
     .expect("source did not fail")
 }
+
+fn bound_input(extra: serde_json::Value) -> gammity_config::model::Input {
+    let mut v = serde_json::json!({
+        "type": "rtsp", "id": "cam",
+        // Never contacted: the hook gives the address.
+        "url": "rtsp://192.0.2.1:9/configured",
+        "resolve": { "hook": "provider" }
+    });
+    if let (Some(o), serde_json::Value::Object(e)) = (v.as_object_mut(), extra) {
+        o.extend(e);
+    }
+    serde_json::from_value(v).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resolve_gives_address_and_credentials_and_a_refusal_asks_again() {
+    let (port, script) = start(Script {
+        media: Media::Ts,
+        redirect: false,
+        digest: true,
+        seen: Mutex::default(),
+    })
+    .await;
+    let url = format!("rtsp://127.0.0.1:{port}/live");
+    // The first answer carries a password the server no longer takes.
+    let resolver = common::Scripted::new(move |n| {
+        common::target(
+            &url,
+            gammity_core::ResolvedCredentials {
+                username: Some(USER.into()),
+                password: Some(if n == 0 { "rotated-away" } else { PASS }.into()),
+                ..Default::default()
+            },
+            true,
+        )
+    });
+    let factory = common::bound(&bound_input(serde_json::json!({})), Arc::clone(&resolver));
+    let reg = registry();
+    let mut sub = common::subscribe_arc(&reg, &factory);
+    let (data, _, _) = collect(&mut sub, 188 * 200, Duration::from_secs(15)).await;
+    assert!(
+        data.len() >= 188 * 200,
+        "no media through the resolved address"
+    );
+    let seen = resolver.seen.lock().unwrap().clone();
+    assert_eq!(
+        seen,
+        [
+            (gammity_core::ResolveReason::Start, None),
+            (gammity_core::ResolveReason::Rejected, Some(401))
+        ]
+    );
+    for r in &script.seen.lock().unwrap().requests {
+        assert!(!r.contains(PASS), "credentials leaked: {r}");
+    }
+    assert!(!format!("{factory:?}").contains(PASS));
+    assert!(!factory.key().as_str().contains(PASS));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resolved_address_the_guard_refuses_is_never_connected() {
+    let (port, script) = start(Script {
+        media: Media::Ts,
+        redirect: false,
+        digest: false,
+        seen: Mutex::default(),
+    })
+    .await;
+    let url = format!("rtsp://localhost:{port}/live");
+    let resolver = common::Scripted::new(move |_| {
+        common::target(&url, gammity_core::ResolvedCredentials::default(), false)
+    });
+    let factory = common::bound(
+        &bound_input(serde_json::json!({ "reconnect_delay_s": 30 })),
+        resolver,
+    );
+    let reg = registry();
+    let sub = common::subscribe_arc(&reg, &factory);
+    let reason = common::failed_reason(&sub).await;
+    assert!(reason.contains("address not allowed"), "{reason}");
+    assert!(script.seen.lock().unwrap().requests.is_empty());
+}

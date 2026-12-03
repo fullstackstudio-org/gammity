@@ -97,3 +97,98 @@ pub fn free_udp_port() -> u16 {
     let s = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind");
     s.local_addr().expect("addr").port()
 }
+
+/// A resolver for the `input.resolve` tests of the drivers: answers request `n` (from 0)
+/// with `answer(n)` and records the reason and status of every request.
+pub struct Scripted {
+    pub seen: std::sync::Mutex<Vec<(gammity_core::ResolveReason, Option<u16>)>>,
+    answer: Box<dyn Fn(usize) -> gammity_core::ResolveOutcome + Send + Sync>,
+}
+
+impl Scripted {
+    pub fn new(
+        answer: impl Fn(usize) -> gammity_core::ResolveOutcome + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            seen: std::sync::Mutex::default(),
+            answer: Box::new(answer),
+        })
+    }
+
+    pub fn reasons(&self) -> Vec<gammity_core::ResolveReason> {
+        self.seen.lock().unwrap().iter().map(|(r, _)| *r).collect()
+    }
+}
+
+#[async_trait::async_trait]
+impl gammity_core::InputResolver for Scripted {
+    async fn resolve(&self, r: gammity_core::ResolveRequest) -> gammity_core::ResolveOutcome {
+        let n = {
+            let mut seen = self.seen.lock().unwrap();
+            seen.push((r.reason, r.status));
+            seen.len() - 1
+        };
+        (self.answer)(n)
+    }
+}
+
+/// A resolved target with `credentials`, the strict address guard unless `any`.
+pub fn target(
+    url: &str,
+    credentials: gammity_core::ResolvedCredentials,
+    any: bool,
+) -> gammity_core::ResolveOutcome {
+    gammity_core::ResolveOutcome::Resolved(Arc::new(gammity_core::ResolvedTarget {
+        url: url.to_owned(),
+        mirrors: Vec::new(),
+        headers: Vec::new(),
+        credentials,
+        valid_until: None,
+        origin: gammity_core::TargetOrigin::Fresh,
+        use_configured_credentials: false,
+        guard: if any {
+            gammity_core::AddressGuard::any()
+        } else {
+            gammity_core::AddressGuard::strict()
+        },
+    }))
+}
+
+/// The factory of `input` (which has `resolve`) of stream `news`, asking `resolver`.
+pub fn bound(
+    input: &gammity_config::model::Input,
+    resolver: Arc<Scripted>,
+) -> Arc<dyn SourceFactory> {
+    gammity_input::factory_for_stream(
+        "news",
+        input,
+        &gammity_core::AccessGate::default(),
+        &gammity_core::ResolveGate::new(resolver),
+    )
+    .expect("factory")
+}
+
+/// Subscribes to a factory that is already shared.
+pub fn subscribe_arc(
+    registry: &SourceRegistry,
+    factory: &Arc<dyn SourceFactory>,
+) -> SourceSubscription {
+    registry
+        .subscribe(factory, Demand::all())
+        .expect("subscribe")
+}
+
+/// The reason of the first `Failed` status within 10 s.
+pub async fn failed_reason(sub: &SourceSubscription) -> String {
+    let mut status = sub.status();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let SourceStatus::Failed { reason } = &*status.borrow_and_update() {
+                return reason.clone();
+            }
+            status.changed().await.expect("status channel open");
+        }
+    })
+    .await
+    .expect("source did not fail")
+}

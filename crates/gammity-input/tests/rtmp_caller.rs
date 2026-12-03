@@ -41,6 +41,8 @@ struct Script {
     refuse: Option<&'static str>,
     /// Close the connection after the media (else stay silent).
     close_after: bool,
+    /// Refuse a play whose name does not contain this (a rotated key).
+    require: Option<&'static str>,
 }
 
 struct TestServer {
@@ -172,7 +174,13 @@ async fn serve(
                 ),
                 Command::Play { name, .. } => {
                     names.lock().unwrap().push(name.clone());
-                    if let Some(code) = script.refuse {
+                    let refuse = script.refuse.or_else(|| {
+                        script
+                            .require
+                            .filter(|k| !name.contains(k))
+                            .map(|_| "NetStream.Play.Forbidden")
+                    });
+                    if let Some(code) = refuse {
                         // Servers like to repeat the name; the caller must not.
                         let description = format!("no such stream: {name}");
                         command(
@@ -325,6 +333,7 @@ async fn pulled_h264_aac_becomes_clean_ts() {
         media_seconds: 3,
         refuse: None,
         close_after: false,
+        require: None,
     })
     .await;
     let factory = RtmpCallerFactory::new(&input(server.port, None)).unwrap();
@@ -375,6 +384,7 @@ async fn reconnects_after_the_server_closes_the_connection() {
         media_seconds: 1,
         refuse: None,
         close_after: true,
+        require: None,
     })
     .await;
     let factory = RtmpCallerFactory::new(&input(server.port, None)).unwrap();
@@ -399,6 +409,7 @@ async fn a_silent_server_fails_the_input_after_the_timeout() {
         media_seconds: 0,
         refuse: None,
         close_after: false,
+        require: None,
     })
     .await;
     let factory = RtmpCallerFactory::new(&input(server.port, Some(1))).unwrap();
@@ -425,6 +436,7 @@ async fn a_refused_play_is_reported_without_the_key() {
         media_seconds: 0,
         refuse: Some("NetStream.Play.StreamNotFound"),
         close_after: false,
+        require: None,
     })
     .await;
     let factory = RtmpCallerFactory::new(&input(server.port, None)).unwrap();
@@ -462,4 +474,78 @@ fn bad_urls_are_refused() {
         serde_json::from_value(serde_json::json!({ "id": "i", "mode": "listener", "key": "k" }))
             .unwrap();
     assert!(RtmpCallerFactory::new(&listener).is_err());
+}
+
+fn bound_input() -> gammity_config::model::Input {
+    serde_json::from_value(serde_json::json!({
+        "type": "rtmp", "id": "pull", "mode": "caller",
+        // Never contacted: the hook gives the address.
+        "url": "rtmp://192.0.2.1:9/configured/none",
+        "resolve": { "hook": "provider" }
+    }))
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resolve_gives_address_name_and_key_and_a_refusal_asks_again() {
+    let server = TestServer::start(Script {
+        media_seconds: 3,
+        refuse: None,
+        close_after: false,
+        require: Some("key-two"),
+    })
+    .await;
+    let url = format!("rtmp://127.0.0.1:{}/live", server.port);
+    let resolver = common::Scripted::new(move |n| {
+        common::target(
+            &url,
+            gammity_core::ResolvedCredentials {
+                name: Some("test".into()),
+                key: Some(if n == 0 { "key-one" } else { "key-two" }.into()),
+                ..Default::default()
+            },
+            true,
+        )
+    });
+    let factory = common::bound(&bound_input(), Arc::clone(&resolver));
+    let sources = registry();
+    let mut sub = common::subscribe_arc(&sources, &factory);
+    let (data, _, _) = collect(&mut sub, 188 * 100, TIMEOUT).await;
+    assert!(
+        data.len() >= 188 * 100,
+        "no media through the resolved address"
+    );
+    assert_eq!(
+        resolver.reasons(),
+        [
+            gammity_core::ResolveReason::Start,
+            gammity_core::ResolveReason::Rejected
+        ]
+    );
+    assert_eq!(
+        *server.names.lock().unwrap(),
+        ["test?key-one", "test?key-two"]
+    );
+    assert!(!factory.key().as_str().contains("key-"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resolved_address_the_guard_refuses_is_never_connected() {
+    let server = TestServer::start(Script {
+        media_seconds: 1,
+        refuse: None,
+        close_after: false,
+        require: None,
+    })
+    .await;
+    let url = format!("rtmp://localhost:{}/live/test", server.port);
+    let resolver = common::Scripted::new(move |_| {
+        common::target(&url, gammity_core::ResolvedCredentials::default(), false)
+    });
+    let factory = common::bound(&bound_input(), resolver);
+    let sources = registry();
+    let sub = common::subscribe_arc(&sources, &factory);
+    let reason = common::failed_reason(&sub).await;
+    assert!(reason.contains("address not allowed"), "{reason}");
+    assert_eq!(server.connections(), 0);
 }
