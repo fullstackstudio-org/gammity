@@ -173,6 +173,10 @@ Differences worth knowing:
   without knowing its passphrases.
 - API tokens (`Authorization: Bearer`) replace Astra's login for scripts; a dashboard login uses a session
   cookie with a CSRF token.
+- Scripts that refresh an input's URL or token through Astra's API (a cron job that rewrites the stream and restarts it)
+  become an [`input.resolve` hook](hooks-input-resolve.md): the input asks your service for its address when it connects,
+  and again before the address expires, with no restart and no call from outside. `gammity import astra` does not
+  convert such scripts.
 - Several servers: Astra lists servers in its UI; gammity lists them in `ui.servers`, and each remote server must
   allow the dashboard's origin in `http.cors_origins`.
 

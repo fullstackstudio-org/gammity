@@ -63,9 +63,11 @@ answer is waited out as the receiver asks (`Retry-After`, Telegram's `retry_afte
 | `dvr_sync_lag` | the mirrored archive of a stream (`dvr.sync.mode: "mirror"`) is more than 60 s behind its upstream's newest data; at most once a minute per stream (see [link.md](link.md#mirror-a-copy-of-the-upstreams-archive)) | `input` (the upstream), `reason` (the lag) |
 | `tls_cert_expiring` | the TLS certificate of an HTTP listener expires within `monitoring.tls_expiry_days` days (default 14), once per certificate, and once more when it expired: a renewal did not happen in time (see [tls.md](tls.md#renewal-and-the-expiry-alert)); the stream is empty | `input` (the listener), `reason` (the names, the end date and what to do) |
 | `listener_failed` | an HTTP listener problem gammity worked around: a changed listener did not start (bind or TLS) and the previous one keeps running, a renewed certificate did not load (the previous one stays in use), a reload with unusable TLS files was refused, or a change of the dashboard's own listener was not confirmed in time and rolled back (see [tls.md](tls.md#lock-out-protection)); the stream is empty | `input` (the listener), `reason` |
+| `hook_failing`, `hook_recovered` | a hook endpoint stopped working (its circuit breaker opened after repeated failures; once per episode), and answers again; the stream is empty (see [hooks.md](hooks.md#time-parallelism-and-failure)) | `input` (the hook id), `reason` (what failed; absent for `hook_recovered`) |
+| `config_changed` | the config was changed through the API or the dashboard (a restore included) and something changed (opt-in); edits of the file itself are not announced; the stream is empty | `input` (the new short revision), `reason` (the origin and the actor, for example `api by ann`) |
 
-The opt-in events occur once per viewer, publisher or archive, so they are only sent when they are listed in `events`.
-An exporter without an `events` list never sends them.
+The opt-in events occur once per viewer, publisher or archive (and `config_changed` once per change), so they are only sent when they are listed in `events`.
+An exporter without an `events` list never sends them. `config_changed` carries no config content, only the revision, the origin and the actor.
 
 ### Streams that are transcoded themselves
 
@@ -120,7 +122,7 @@ refuses one that does not give valid JSON. In a plain text template (Telegram, a
 ```
 
 Without a template one JSON object per event is posted, exactly as described in
-[operations.md](operations.md#webhook). Two keys change the body:
+[operations.md](operations.md#webhook). The body is unchanged by hooks. Two keys change the body:
 
 - `template`: the request body, for systems that want their own format.
 - `content_type`: the `Content-Type` header (default `application/json`). A JSON type (`application/json`,
@@ -130,6 +132,17 @@ Without a template one JSON object per event is posted, exactly as described in
 { "type": "webhook", "id": "pager", "url": "https://events.example.net/v2/enqueue",
   "events": ["all_failed", "stream_offair"],
   "template": "{\"summary\": \"{{stream_name}} ({{stream}}): {{event}}\", \"source\": \"{{host}}\", \"details\": \"{{reason}}\"}" }
+```
+
+Every request of a webhook is the hook point `event.notify` of [hooks.md](hooks.md): it carries the headers
+`X-Gammity-Hook: event.notify`, `X-Gammity-Hook-Version: 1` and `X-Gammity-Delivery`, a random id that stays the same on every
+retry of one event so that a receiver can drop duplicates. With a `secret` (a secret like the header values, at least 16
+characters advised) it also carries `X-Gammity-Signature`, an HMAC-SHA256 over the body exactly as sent, which
+[hooks.md](hooks.md#signing-requests) shows how to verify in PHP and Python.
+
+```json
+{ "type": "webhook", "id": "ops", "url": "https://hooks.example.net/gammity",
+  "secret": "${env:ALERT_HOOK_SECRET}", "events": ["input_down", "hook_failing", "config_changed"] }
 ```
 
 ## Slack

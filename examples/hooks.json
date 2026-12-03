@@ -25,7 +25,7 @@
         "cache_s": 0,
         "max_stale_s": 300,
         "on_error": "fail",
-        "allowed_hosts": ["*.cdn.example.net"]
+        "allowed_hosts": ["*.cdn.example.net", "contribution.example.net"]
       },
       {
         "type": "config_validate",

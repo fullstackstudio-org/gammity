@@ -263,6 +263,24 @@ held, sections stored, malformed and dropped, and the time of the last new secti
 an input that cannot be used, an adapter that does not run, or no EIT at all within 30 s of tapping is reported
 as the source's error; data collected before stays served.
 
+## A guide that is not XMLTV: sources of type `hook`
+
+A source of type `hook` gets its guide from an endpoint you run (a provider's JSON API, a spreadsheet export, a scraper),
+which answers in a documented JSON shape, the gammity EPG JSON, on every refresh. Streams, exports and id maps use it like
+any other source.
+
+```json
+"epg": { "sources": [
+  { "id": "guide", "type": "hook", "hook": "guide-api", "refresh_s": 3600,
+    "params": { "region": "nl" }, "id_map": { "101": "news" } }
+] }
+```
+
+`hook` is the id of an `epg_fetch` endpoint in `hooks.endpoints`, `params` are sent to it with every call and `refresh_s`
+(at least 60, default 21600) says how often it is asked. The keys of the other source types are errors on it. A failed call
+keeps the data in use; the source shows the error. `GET /api/v1/epg/sources` shows the source with its hook id. See
+[hooks-epg.md](hooks-epg.md) for the request, the complete JSON reference and examples in PHP and Python.
+
 ## Sources of the gammity link
 
 Sources with an id that starts with `_link_` are not configured: the effective config derives one per gammity

@@ -9,6 +9,14 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- **Hooks: your own code at fixed points, without forking**, with a page per hook ([docs/hooks.md](docs/hooks.md)). A hook is an HTTP endpoint that gammity calls with a signed, versioned JSON request (`X-Gammity-Hook`, `X-Gammity-Hook-Version`, `X-Gammity-Delivery` and, with a `secret`, `X-Gammity-Signature`: HMAC-SHA256 over `<t>.<body>`), with a time-out, a limit on parallel calls and a circuit breaker per endpoint. Never on the packet path. Endpoints live in `hooks.endpoints` and apply live. Three new hook points:
+  - **`input.resolve`** ([docs](docs/hooks-input-resolve.md)): `inputs[].resolve` on `http`, `hls` and `rtsp` inputs and on `rtmp` and `srt` inputs in caller mode asks the hook for the address and credentials (a signed CDN URL, an SRT passphrase from a vault) on every connect and when the address was refused, and an HLS input refreshes it before it expires. Answers are cached by `ttl_s` or `cache_s`, an old answer is used while the hook fails (`max_stale_s`), then `on_error` (`fail` or the configured address) decides. The answer is checked (scheme per type, `allowed_hosts`, no loopback or link-local addresses unless listed, DNS answers included); `GET /streams/{id}/status` shows `resolve` per input.
+  - **`config.validate`** ([docs](docs/hooks-config-validate.md)): validators are asked about every change through the API or the dashboard (and dry runs) after the built-in checks, and may refuse it with problems that show up in the usual `422`; `on_error` is `allow` or `deny`. The config file, startup, reload and shared cluster config never ask validators.
+  - **`epg.fetch`** ([docs](docs/hooks-epg.md)): an EPG source of type `hook` takes a guide that is not XMLTV from a hook, as documented JSON (the gammity EPG JSON, version 1), on its `refresh_s`; a failure keeps the data in use.
+- **Local hook scripts, insecure and off by default** ([docs](docs/hooks-scripts.md)): with `settings.hook_scripts.enabled` in the config file an endpoint can name an executable (`exec`) from a fixed directory instead of a URL. The request is the same JSON on stdin, the answer is stdout and the exit status (`10` is a refusal). No shell, a cleared environment, a time-out that kills the process group, and optionally `uid` and `gid` when gammity runs as root. Needs a restart to switch and can only be set in the file.
+- **`GET /hooks` and `POST /hooks/test`**: the state, counters, bindings and last error of every endpoint and a one-call test of a candidate definition, plus the metric families `gammity_hook_calls_total`, `gammity_hook_call_duration_seconds`, `gammity_hook_cache_total`, `gammity_hook_breaker_open` and `gammity_hook_in_flight`.
+- **Alert events `hook_failing` and `hook_recovered`** (on by default, once per episode) and **`config_changed`** (opt-in; the new revision, the origin and the actor, no config content; edits of the file itself are not announced).
+- **Signing for the webhook exporter and the HTTP access backend**: an optional `secret` adds `X-Gammity-Signature` to every request; both now also send `X-Gammity-Hook`, `X-Gammity-Hook-Version` and a delivery id that stays the same on every retry. See [hooks.md](hooks.md#signing-requests) for verification code in PHP and Python.
 - **Saved DVB scans on the server**: every scan that ends with services is written to `<data_dir>/scans/<adapter>-<UTC time>.json`
   (atomically, readable by the server's user only) with its metadata (adapter, device, delivery system, frequency range,
   times, transponder and service counts) and the whole result; the newest 50 are kept. New API: `GET /scans` (newest first,
@@ -213,6 +221,7 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Changed
 
+- **Config files with `hooks`, `resolve` or `secret` do not load in an older gammity** (unknown keys are refused, as for any new key); remove them before you downgrade. Request and body formats of the webhook exporter and the access backend are unchanged apart from the added headers.
 - **The cluster key rotates by itself.** The controller replaces the key the nodes sign with every 30 days (and one
   day after a cluster first runs on its configured secret): it offers a new random key to every live node, sealed
   with the current key, and once all of them hold it every node switches; the old key stays accepted for a 7-day grace
@@ -283,6 +292,11 @@ All notable changes to gammity are documented in this file. The format is based 
   buttons stay in view and a long list of problems folds away behind its count.
 - Closing a session on the Sessions page no longer turns the button into an inline confirmation that ran off the
   right edge of the table: closing one session, or all that are ticked, asks in a dialog that is always in view.
+
+### Security
+
+- Hook answers are untrusted: `input.resolve` refuses answers that point at loopback, link-local, unspecified or multicast addresses (also through DNS) unless the host is in `allowed_hosts`, sends the headers and credentials of an input only to its own host or to `allowed_hosts`, and the API, the logs and the status never show a resolved address. Requests to hooks carry the config and addresses in redacted form only, so a hook cannot read what the API hides.
+- `settings.hook_scripts` cannot be changed through the dashboard, the API, an import, a restore or the cluster: a stolen token can not switch on code execution.
 
 ## [0.7.0] - 2026-12-02
 
