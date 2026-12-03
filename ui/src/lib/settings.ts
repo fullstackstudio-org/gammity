@@ -350,6 +350,11 @@ export function keysFor(group: Group, allKeys: string[]): string[] {
   if (!group.only) return allKeys;
   const same = SECTIONS.flatMap((s) => s.groups ?? []).filter((g) => g.path === group.path);
   const named = new Set(same.flatMap((g) => g.only ?? []));
+  // A group on a deeper path (`settings.geoip`) claims that child key of this path, so the leftover keys below never repeat it.
+  const prefix = group.path + '.';
+  for (const g of SECTIONS.flatMap((s) => s.groups ?? [])) {
+    if (g.path.startsWith(prefix)) named.add(g.path.slice(prefix.length).split('.')[0]);
+  }
   const keys = group.only.filter((k) => allKeys.includes(k));
   if (group.path !== '' && same[same.length - 1] === group) keys.push(...allKeys.filter((k) => !named.has(k)));
   return keys;
