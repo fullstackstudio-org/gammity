@@ -154,9 +154,6 @@ pub fn resolve(config: &Config, stream: &Stream) -> Resolved {
         (Some(f), _) => (Origin::Stream, f),
         (None, Some(f)) => (Origin::Global, f),
     };
-    if stream.inputs.is_empty() {
-        return Resolved::none(Some("the stream has no inputs".to_owned()));
-    }
     if is_rendition(stream) {
         return Resolved::none(Some(
             "the stream is a rendition of a transcoder: its source stream has the fallback"

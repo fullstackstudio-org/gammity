@@ -58,6 +58,7 @@
     degraded: 'var(--warn-tint)',
     starting: 'var(--wait-tint)',
     idle: 'var(--wait-tint)',
+    no_input: 'var(--off-tint)',
     error: 'var(--alarm-tint)',
     off: 'var(--off-tint)',
   };

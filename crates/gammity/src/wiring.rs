@@ -358,7 +358,8 @@ fn stable_no_data_after(input: &Input, default: Duration) -> Duration {
 /// failover priority (the configured `priority`, else its position in the list); the failover
 /// controller decides which one is on air. All inputs are listed in the runtime record. A
 /// stream without a usable input is still built (without inputs, so it emits nothing) and gets
-/// [`StreamStatus::Failed`].
+/// [`StreamStatus::Failed`]; a stream without any input (nor a fallback) is
+/// [`StreamStatus::Running`] with no inputs: it waits for its first one.
 #[must_use]
 pub fn build_stream(
     stream: &Stream,
@@ -615,7 +616,11 @@ pub fn build_stream(
     {
         analyzers.backup.select(None);
     }
-    let status = if slots.is_empty() {
+    // A stream without any input (and no fallback) is not broken: it waits for its first
+    // input. The task idles; the API reports it as "no input".
+    let status = if stream.inputs.is_empty() {
+        StreamStatus::Running
+    } else if slots.is_empty() {
         let reasons: Vec<String> = inputs
             .iter()
             .filter_map(|i| i.error.as_ref().map(|e| format!("{}: {e}", i.id)))
@@ -1273,6 +1278,12 @@ mod tests {
         let built = build_stream(&none, ctx, &mut StreamAnalyzers::default());
         assert!(matches!(built.runtime.status, StreamStatus::Failed { .. }));
         assert!(built.spec.inputs.is_empty());
+
+        // No inputs at all: nothing failed, the stream waits for its first input.
+        let empty = stream(r#"{ "id": "c", "inputs": [] }"#);
+        let built = build_stream(&empty, ctx, &mut StreamAnalyzers::default());
+        assert_eq!(built.runtime.status, StreamStatus::Running);
+        assert!(built.spec.inputs.is_empty() && built.runtime.inputs.is_empty());
     }
 
     #[test]

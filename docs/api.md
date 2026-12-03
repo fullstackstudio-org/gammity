@@ -337,9 +337,11 @@ URL, or `/api/v1/streams/{id}/image` for a local file), and `subtitles`: whether
 subtitles. They also carry `dvr` (`state`, `from_ms`) for a stream that records or has an archive, and the stream
 status `dvr` (`state`, `from_ms`, `to_ms`, `bytes`, `dropped_segments`); see [dvr.md](dvr.md).
 
-The `status` of a stream row is one of `onair`, `starting`, `error`, `off` and `idle`. `idle` is an on-demand stream
+The `status` of a stream row is one of `onair`, `starting`, `error`, `off`, `idle` and `no_input`. `idle` is an on-demand stream
 (`streams[].on_demand`) that is stopped because nobody watches; it is not an error. Its bitrates are 0, its inputs
 are stopped and it starts with the next play client.
+`no_input` is a stream without any input and without a fallback (`issue` says so); it is not an error either, and
+it comes on air when an input is added ([inputs.md](inputs.md#a-stream-without-inputs)).
 
 A stream that is transcoded itself (`streams[].transcode`, see [transcoding.md](transcoding.md)) is one row. It runs as
 parts with internal ids (the stream before the transcoder `<id>~source`, every rendition but the first
@@ -2016,8 +2018,9 @@ The answer (`data` of a plan route, `plan` of a write; type `ChangePlan` in the 
   change) and `process_restart` (part of the change only takes effect after a process restart).
 - `summary`: one sentence for the dialog.
 - `items`, most severe first: `kind` (`stream`, `multiplex`, `service` with id `<multiplex>/<service_id>`,
-  `adapter`, `section`), the `action` of the diff (streams: `update_meta`, `reconcile_outputs`, `restart`, `add`,
-  `remove`; multiplexes: `update_meta`, `reconcile_outputs`, `update_live`, `restart`, `added`, `removed`;
+  `adapter`, `section`), the `action` of the diff (streams: `update_meta`, `reconcile_outputs`,
+  `reconcile_inputs`, `reconcile_processing`, `restart`, `add`, `remove`; a `reconcile_inputs` item becomes
+  `restart` when the running stream's input on air is one of the changed or removed inputs; multiplexes: `update_meta`, `reconcile_outputs`, `update_live`, `restart`, `added`, `removed`;
   services: `added`, `removed`, `replaced`, `updated_si`; adapters: `added`, `removed`, `live`, `retune`, `restart`;
   a stream rename is one item with action `rename`; sections: `live`, `rebind_listeners`, `restart_streams`, `process_restart_required`, `reconnect_cam`,
   `reconnect_cas`), its `severity`, a `description` in plain English, `interrupts` (viewers or receivers of some

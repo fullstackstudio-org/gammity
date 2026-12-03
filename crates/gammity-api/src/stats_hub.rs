@@ -1494,7 +1494,7 @@ fn stream_state(
         return (StreamState::Starting, None);
     };
     // No input configured and no fallback appended: waiting for its first input.
-    if rt.inputs.is_empty() {
+    if rt.inputs.is_empty() && !has_active_input {
         return (StreamState::NoInput, Some(NO_INPUT.to_owned()));
     }
     if let CoreStatus::Failed { reason } = &rt.status {
@@ -1529,6 +1529,31 @@ mod tests {
         let (s, issue) = stream_state(true, None, None, false, false, false, Duration::ZERO);
         assert_eq!(s, StreamState::Starting);
         assert!(issue.is_none());
+    }
+
+    #[test]
+    fn a_stream_without_inputs_is_no_input_not_an_error() {
+        let rt = StreamRuntime {
+            id: StreamId::new("s"),
+            status: CoreStatus::Running,
+            inputs: Vec::new(),
+            output_analyzer: gammity_core::AnalyzerHandle::new(),
+            output_problems: Vec::new(),
+            warnings: Vec::new(),
+            backup: gammity_core::BackupHandle::default(),
+            scte35: None,
+        };
+        let (s, issue) = stream_state(
+            true,
+            Some(&rt),
+            None,
+            false,
+            false,
+            false,
+            GRACE + Duration::from_secs(1),
+        );
+        assert_eq!(s, StreamState::NoInput);
+        assert!(issue.unwrap().contains("no input"));
     }
 
     #[test]

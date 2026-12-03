@@ -13,6 +13,7 @@
   import type { AdapterServicesInfo } from '../../lib/api-types';
   import { api } from '../../lib/api';
   import { followLabel } from '../../lib/descramble';
+  import { describeValue } from '../../lib/fallback';
   import { EditSession } from '../../lib/editsession.svelte';
   import { streamKind } from '../../lib/editkinds';
   import Autocomplete from '../../lib/form/Autocomplete.svelte';
@@ -124,6 +125,26 @@
       const next = { ...(clone(b) as Obj), id: nextItemId([String(inputs[0]?.id)]) };
       s.draft.inputs = [inputs[0], next].filter(Boolean);
     });
+  });
+  /** "Skip, add a source later": the stream is created without inputs (it shows its fallback or stays off air). */
+  function skipSource() {
+    picked = null;
+    kind = undefined;
+    backupPicked = null;
+    backupKind = undefined;
+    addingBackup = false;
+    changing = false;
+    started = false;
+    s.draft.inputs = [];
+    enter(1, true);
+  }
+  /** The fallback the new stream gets: its own `backup.fallback`, else the server default. */
+  const fallbackNow = $derived.by(() => {
+    const own = (s.draft?.backup as { fallback?: unknown } | null | undefined)?.fallback;
+    const global = (live.configRaw as { settings?: { failover?: { fallback?: unknown } } } | null)?.settings?.failover?.fallback;
+    const v = own !== undefined && own !== null ? own : global;
+    const what = describeValue(v, (id) => live.streams.find((r) => r.id === id)?.name ?? id);
+    return what === 'none' ? null : what;
   });
   function dropBackup() {
     backupPicked = null;
@@ -291,6 +312,7 @@
         {#if showPicker}
           <SourceStep bind:kind bind:value={picked} takenIds={[]} />
           {#if changing}<button type="button" class="link" onclick={() => ((changing = false), (picked = null), (kind = undefined))}>Keep the current source</button>{/if}
+          <button type="button" class="link skip" onclick={skipSource}>Skip — add a source later</button>
         {:else if started}
           <div class="chosen sunk">
             <div>
@@ -404,7 +426,15 @@
             <dl class="fs-grid sum">
               <div class="fs-kv">
                 <dt>Source</dt>
-                <dd><b>{typeWord(String(first?.type))}</b> <span class="mono">{first ? describeItem(first) : ''}</span>{#if inputs.length > 1} <span class="t-meta">backup: {describeItem(inputs[1])}</span>{/if}</dd>
+                {#if first}
+                  <dd><b>{typeWord(String(first.type))}</b> <span class="mono">{describeItem(first)}</span>{#if inputs.length > 1} <span class="t-meta">backup: {describeItem(inputs[1])}</span>{/if}</dd>
+                {:else}
+                  <dd data-testid="no-source">
+                    {fallbackNow
+                      ? `No source yet: the stream shows its fallback (${fallbackNow}) until you add one.`
+                      : 'No source yet: the stream stays off air until you add one.'}
+                  </dd>
+                {/if}
               </div>
               <div class="fs-kv">
                 <dt>Outputs</dt>
@@ -529,6 +559,10 @@
   }
   .link:focus-visible {
     outline: 2px solid var(--navy);
+  }
+  .skip {
+    color: var(--ink-3);
+    font-size: var(--t-meta);
   }
   .desc {
     display: flex;

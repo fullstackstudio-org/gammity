@@ -19,6 +19,7 @@ fn state_name(state: StreamState) -> &'static str {
         StreamState::Off => "off",
         StreamState::Starting => "starting",
         StreamState::Idle => "idle",
+        StreamState::NoInput => "no_input",
     }
 }
 

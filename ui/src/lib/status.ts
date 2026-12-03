@@ -5,7 +5,8 @@
 //   on air     the stream delivers and nothing is wrong
 //   degraded   on air, but something needs a look: CC errors, an output that does not run, a missing
 //              key, a black or frozen picture
-//   waiting    no signal yet (starting) or an on-demand stream that waits for a viewer (idle)
+//   waiting    no signal yet (starting), an on-demand stream that waits for a viewer (idle), or a
+//              stream without any input and without a fallback (no_input: not an error)
 //   off air    the stream is enabled but delivers nothing (the API calls this state "error")
 //   disabled   turned off in the config
 //
@@ -59,6 +60,7 @@ export function statusOf(row: StatusRow): StatusKey {
       return 'offair';
     case 'starting':
     case 'idle':
+    case 'no_input':
       return 'waiting';
     default:
       return degradedReasons(row).length > 0 ? 'degraded' : 'onair';
@@ -88,7 +90,7 @@ export function markOf(row: StatusRow): 'onair' | 'degraded' | 'starting' | 'idl
   const k = statusOf(row);
   if (k === 'offair') return 'error';
   if (k === 'disabled') return 'off';
-  if (k === 'waiting') return row.status === 'idle' ? 'idle' : 'starting';
+  if (k === 'waiting') return row.status === 'idle' || row.status === 'no_input' ? 'idle' : 'starting';
   return k;
 }
 

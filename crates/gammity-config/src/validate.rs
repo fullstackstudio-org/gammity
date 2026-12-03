@@ -1007,7 +1007,7 @@ impl Validator {
         if let Some(template) = &e.channel_id {
             if let Some(problem) = channel_id_template_problem(template) {
                 self.error(&format!("{base}.channel_id"), problem);
-            } else if !template.contains('{') {
+            } else if !template.contains('{') && !selects_single_service(c, e) {
                 self.warn(
                     &format!("{base}.channel_id"),
                     "has no placeholder: every EIT channel gets the same id and only the first is exported",
@@ -1140,8 +1140,11 @@ impl Validator {
         self.playlist_fields(base, s);
         self.stream_image(base, s);
 
-        if s.inputs.is_empty() {
-            self.error(&format!("{base}.inputs"), "at least one input is required");
+        if s.enabled && s.inputs.is_empty() && crate::fallback::resolve(c, s).input_id.is_none() {
+            self.warn(
+                &format!("{base}.inputs"),
+                "has no input: it is off air unless a fallback applies",
+            );
         }
         let mut seen: HashMap<&str, usize> = HashMap::new();
         for (j, input) in s.inputs.iter().enumerate() {
@@ -2320,6 +2323,19 @@ const CHANNEL_ID_PLACEHOLDERS: [&str; 5] =
     ["service_id", "tsid", "onid", "service_name", "stream_id"];
 
 /// What is wrong with an export channel id template, if anything.
+/// True when the export reads exactly one `eit` source that collects exactly one service, so a
+/// fixed channel id names that one channel and cannot collide.
+fn selects_single_service(c: &Config, e: &EpgExport) -> bool {
+    let [id] = e.sources.as_slice() else {
+        return false;
+    };
+    c.epg.sources.iter().any(|s| {
+        &s.id == id
+            && s.kind == EpgSourceType::Eit
+            && matches!(&s.services, Some(EpgServices::List(l)) if l.len() == 1)
+    })
+}
+
 fn channel_id_template_problem(template: &str) -> Option<String> {
     if template.is_empty() {
         return Some("must not be empty".to_owned());

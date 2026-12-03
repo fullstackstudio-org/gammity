@@ -6,7 +6,7 @@ You upload files once, then pick them in the fallback control of a stream, or se
 same time in the bulk editor. Nobody has to type a path on the server.
 
 In the dashboard it is the **Media** tab of the Streams section. The same library opens as a dialog behind
-**Fallback: Picture / Video** on the Inputs tab of a stream.
+**Fallback: Picture / Video** on the Inputs tab of a stream. The **Media** source of Add input and New stream picks from it too: a picture becomes an `image` input, a video a looping `file` input.
 
 ## What it accepts
 

@@ -54,9 +54,10 @@ pub struct Stream {
     /// Start the stream only while someone is watching.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_demand: Option<OnDemand>,
-    /// Inputs; at least one. An input's `priority` (1 = highest) defaults to its position in
-    /// this list.
-    #[schemars(length(min = 1))]
+    /// Inputs. An input's `priority` (1 = highest) defaults to its position in this list. A
+    /// stream without inputs plays its fallback, or stays off air ("No input") until one is
+    /// added.
+    #[serde(default)]
     pub inputs: Vec<Input>,
     /// Redundancy between the inputs: overrides of `settings.failover` for this stream.
     #[serde(default, skip_serializing_if = "is_default")]

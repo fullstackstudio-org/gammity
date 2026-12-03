@@ -147,7 +147,7 @@
   }
 
   function inputSummary(stream: Stream): string {
-    return stream.inputs
+    return (stream.inputs ?? [])
       .map((i) => {
         if (i.type === 'dvb') return `dvb ${i.adapter}${i.pnr ? ` #${i.pnr}` : ''}`;
         if (i.type === 'udp') return `udp ${i.address}${i.port ? `:${i.port}` : ''}`;

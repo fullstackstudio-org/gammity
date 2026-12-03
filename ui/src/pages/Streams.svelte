@@ -367,6 +367,7 @@
       case 'degraded':
         return capital(degradedReasons(row).join(', '));
       case 'waiting':
+        if (row.status === 'no_input') return 'No input yet';
         return row.status === 'idle' ? 'On demand, waiting for a viewer' : 'Waiting for the first signal';
       default:
         return '';
@@ -681,6 +682,9 @@
                     <span class="addrline"><span class="addr">{s.active_input.id}</span></span>
                   {:else}
                     <span class="muted">No input</span>
+                    {#if auth.canOperate && !s.origin && (cfg?.inputs ?? []).length === 0}
+                      <a class="addin" href={streamHref(s.id, 'inputs')} onclick={(e) => e.stopPropagation()}>Add input</a>
+                    {/if}
                   {/if}
                   {#if lines.length > 0}
                     <span class="dotline">
@@ -879,6 +883,9 @@
                   {/if}
                 {:else}
                   <span class="t-meta">No input</span>
+                  {#if auth.canOperate && !s.origin && (live.streamConfig[s.id]?.inputs ?? []).length === 0}
+                    <a class="addin" href={streamHref(s.id, 'inputs')} onclick={(e) => e.stopPropagation()}>Add input</a>
+                  {/if}
                 {/if}
               </td>
               <td class="c-status" class:empty={why === ''}>
@@ -1282,6 +1289,11 @@
   }
   .inp {
     color: var(--ink);
+  }
+  .addin {
+    margin-left: var(--s-2);
+    color: var(--navy);
+    font-size: var(--t-meta);
   }
   .dots {
     display: inline-flex;

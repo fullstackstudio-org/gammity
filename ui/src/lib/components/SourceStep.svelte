@@ -1,6 +1,6 @@
 <script lang="ts" module>
   /** The kinds of source a stream can take, one card each. */
-  export type Kind = 'dvb' | 'srt' | 'udp' | 'http' | 'rtsp' | 'file' | 'picture' | 'gammity' | 'stream' | 'capture';
+  export type Kind = 'dvb' | 'srt' | 'udp' | 'http' | 'rtsp' | 'file' | 'media' | 'gammity' | 'stream' | 'capture';
 </script>
 
 <script lang="ts">
@@ -12,11 +12,19 @@
   // With `stage` the caller decides which of the two shows (Add input has a wizard step for each).
   // Without it the step manages itself: the cards until a kind is chosen, then the form with a
   // way back to the cards.
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
+  import type { MediaFile } from '../api-types';
+  import { bytes } from '../format';
   import type { InputConfig } from '../prefill';
   import { typeBase, uniqueId } from '../ids';
   import { art } from '../illustrations/art';
+  import { detailText, findByPath } from '../media';
+  import { media } from '../media.svelte';
+  import MoreOptions from '../form/MoreOptions.svelte';
   import ChoiceCards, { type Card } from './ChoiceCards.svelte';
+  import MediaLibrary from './MediaLibrary.svelte';
+  import MediaThumb from './MediaThumb.svelte';
+  import Modal from './Modal.svelte';
   import SourcePicker from './SourcePicker.svelte';
   import StreamInputPicker from './StreamInputPicker.svelte';
 
@@ -48,19 +56,40 @@
     { value: 'udp', title: 'UDP / multicast', text: 'A multicast or unicast transport stream on the network.', art: art.udp },
     { value: 'http', title: 'HTTP / HLS', text: 'A stream or a playlist from a web address.', art: art.http },
     { value: 'file', title: 'File', text: 'A transport stream file on this server, played in a loop.', art: art.file },
-    { value: 'picture', title: 'Picture', text: 'A still picture as a slate, usually the last fallback.', art: art.picture },
+    { value: 'media', title: 'Media', text: 'A picture or video from the media library.', art: art.picture },
     { value: 'gammity', title: 'External gammity', text: 'A stream of a gammity server outside this cluster, over the link.', art: art.gammity },
     { value: 'stream', title: 'Another stream', text: 'A stream of this server, or of another server in the cluster.', art: art.stream },
     { value: 'capture', title: 'Capture device', text: 'A webcam or capture card on this server.', art: art.capture },
     { value: 'rtsp', title: 'RTSP / RTMP', text: 'An IP camera or encoder that speaks RTSP or RTMP.', art: art.rtsp },
   ];
-  const TAB: Record<Kind, Tab | null> = { dvb: 'dvb', srt: 'network', udp: 'network', http: 'network', rtsp: 'network', file: 'file', picture: null, stream: null, gammity: 'gammity', capture: 'capture' };
+  const TAB: Record<Kind, Tab | null> = { dvb: 'dvb', srt: 'network', udp: 'network', http: 'network', rtsp: 'network', file: 'file', media: null, stream: null, gammity: 'gammity', capture: 'capture' };
   const PROTOCOLS: Partial<Record<Kind, string[]>> = { srt: ['srt'], udp: ['udp'], http: ['hls', 'http'], rtsp: ['rtsp', 'rtmp'] };
 
   let tab = $state<Tab>('dvb');
-  // A still picture: its own two fields (the SourcePicker has no picture form).
-  let picPath = $state('');
+  // Media: a picture (an `image` input) or a video (a looping `file` input) of the media library,
+  // or a free path or URL under "More options". The SourcePicker has no form for it.
+  let mediaPath = $state('');
+  let mediaKind = $state<'picture' | 'video'>('picture');
   let picText = $state('');
+  let libraryOpen = $state(false);
+  let freeOpen = $state(false);
+  const chosen = $derived(findByPath(media.items, mediaPath));
+
+  onMount(() => {
+    if (!media.loaded) void media.load();
+  });
+
+  function pickMedia(file: MediaFile) {
+    mediaPath = file.path;
+    mediaKind = file.kind;
+    libraryOpen = false;
+  }
+
+  /** A typed path or URL: a video when it names a transport stream or video file, else a picture. */
+  function typed(v: string) {
+    mediaPath = v;
+    mediaKind = /\.(ts|m2ts|mts|mp4|mkv|mov)$/i.test(v.trim()) ? 'video' : 'picture';
+  }
 
   const shown = $derived(stage ?? (kind ? 'where' : 'kind'));
   const title = $derived(CARDS.find((c) => c.value === kind)?.title);
@@ -79,10 +108,24 @@
   }
 
   $effect(() => {
-    if (kind !== 'picture') return;
-    const path = picPath.trim();
+    if (kind !== 'media') return;
+    const where = mediaPath.trim();
     const text = picText.trim();
-    value = path === '' ? null : ({ type: 'image', id: untrack(() => uniqueId(typeBase('image'), takenIds)), path, ...(text ? { text } : {}) } as InputConfig);
+    if (where === '') {
+      value = null;
+      return;
+    }
+    const url = /^https?:\/\//i.test(where);
+    if (mediaKind === 'video') {
+      value = { type: 'file', id: untrack(() => uniqueId(typeBase('file'), takenIds)), path: where, loop: true } as InputConfig;
+    } else {
+      value = {
+        type: 'image',
+        id: untrack(() => uniqueId(typeBase('image'), takenIds)),
+        ...(url ? { url: where } : { path: where }),
+        ...(text ? { text } : {}),
+      } as InputConfig;
+    }
   });
 </script>
 
@@ -95,19 +138,51 @@
       <p class="lead">{kind === 'stream' ? 'Which stream should it take?' : `Where does the ${title} source come from?`}</p>
       {#if stage === undefined}<button type="button" class="link" onclick={another}>Choose another kind</button>{/if}
     </div>
-    {#if kind === 'picture'}
+    {#if kind === 'media'}
       <div class="form">
-        <label class="f">
-          <span class="lbl">Picture on the server<span class="req" aria-hidden="true"> *</span></span>
-          <input class="field mono" placeholder="/var/lib/gammity/no-signal.png" bind:value={picPath} autocomplete="off" spellcheck="false" />
-          <span class="help">A PNG or JPEG file: its full path on this server.</span>
-        </label>
-        <label class="f">
-          <span class="lbl">Text on the picture</span>
-          <input class="field" placeholder="We'll be right back" bind:value={picText} />
-          <span class="help">Optional. Empty: the picture alone.</span>
-        </label>
+        <div class="f">
+          <span class="lbl">Picture or video<span class="req" aria-hidden="true"> *</span></span>
+          <div class="mp" data-testid="source-media">
+            {#if chosen}
+              <MediaThumb file={chosen} size="small" />
+              <div class="what">
+                <strong class="name">{chosen.name}</strong>
+                <span class="help">{detailText(chosen, bytes)}</span>
+              </div>
+            {:else if mediaPath.trim() !== ''}
+              <div class="what"><span class="mono name">{mediaPath}</span></div>
+            {:else}
+              <div class="what"><span class="help">Nothing chosen yet.</span></div>
+            {/if}
+            <button type="button" class="btn" onclick={() => (libraryOpen = true)}>{mediaPath.trim() === '' ? 'Choose from the library' : 'Change'}</button>
+          </div>
+          <span class="help">A picture is shown as a still; a video plays in a loop. Upload a new file in the library.</span>
+        </div>
+        {#if mediaKind === 'picture'}
+          <label class="f">
+            <span class="lbl">Text on the picture</span>
+            <input class="field" placeholder="We'll be right back" bind:value={picText} />
+            <span class="help">Optional. Empty: the picture alone.</span>
+          </label>
+        {/if}
+        <MoreOptions bind:open={freeOpen}>
+          <label class="f">
+            <span class="lbl">Use a file path or URL instead</span>
+            <input
+              class="field mono"
+              placeholder="/var/lib/gammity/no-signal.png"
+              value={chosen ? '' : mediaPath}
+              oninput={(e) => typed(e.currentTarget.value)}
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <span class="help">A PNG or JPEG (full path on this server or an http(s) URL), or a transport stream file played in a loop.</span>
+          </label>
+        </MoreOptions>
       </div>
+      <Modal title="Choose a picture or video" bind:open={libraryOpen} wide>
+        <MediaLibrary mode="pick" selected={mediaPath} onpick={pickMedia} />
+      </Modal>
     {:else if kind === 'stream'}
       <StreamInputPicker bind:value {takenIds} {selfId} />
     {:else}
@@ -165,6 +240,23 @@
   }
   .lbl {
     font-weight: 500;
+  }
+  .mp {
+    display: flex;
+    align-items: center;
+    gap: var(--s-3);
+    min-width: 0;
+  }
+  .what {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+  }
+  .name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .help {
     margin: 0;

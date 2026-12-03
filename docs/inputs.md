@@ -1,11 +1,21 @@
 # Inputs
 
-Every stream has one or more inputs; the failover controller puts the best healthy one on air
+Every stream has inputs; the failover controller puts the best healthy one on air
 ([failover.md](failover.md)). The settings of every input type are in the JSON schema
 (`schema/gammity.schema.json`) and in the dashboard. Some input types have their own page:
 [rtsp.md](rtsp.md), [rtmp.md](rtmp.md), [dvb.md](dvb.md), [capture.md](capture.md) (webcams, capture cards and
 sound cards), [link.md](link.md) (the `gammity` input), [media-library.md](media-library.md) (the pictures and
 videos of `image` and looping `file` inputs used as a fallback). This page covers what applies to several network inputs.
+
+## A stream without inputs
+
+A stream may have no inputs at all (`"inputs": []`, or the key left out): "Skip — add a source later" on the
+Source step of the New stream page creates one. Such a stream plays its fallback
+([failover.md](failover.md#a-stream-without-inputs)); without a fallback it stays off air and its state is **No
+input** (`no_input` in `GET /streams`), shown calmly, not as an error, with an "Add input" link to the Inputs tab.
+Its outputs are bound all the time, so its play paths answer like those of any stream without a signal (HLS: no
+playlist yet). The validation warns "has no input: it is off air unless a fallback applies" when no fallback applies.
+Adding the first input later is an ordinary input change.
 
 ## Taking another stream as input (dashboard)
 

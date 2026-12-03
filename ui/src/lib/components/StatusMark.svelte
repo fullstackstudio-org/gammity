@@ -29,6 +29,7 @@
     error: { label: 'Error', color: 'var(--alarm)' },
     off: { label: 'Off', color: 'var(--off)' },
     idle: { label: 'Idle (on demand)', color: 'var(--wait)' },
+    no_input: { label: 'No input', color: 'var(--ink-3)' },
   };
   const m = $derived(meta[status]);
 </script>
@@ -42,7 +43,7 @@
       <path d="M5 1.1a3.9 3.9 0 0 1 0 7.8z" fill={m.color} />
     {:else if status === 'starting'}
       <circle cx="5" cy="5" r="3.6" fill="none" stroke={m.color} stroke-width="1.8" />
-    {:else if status === 'idle'}
+    {:else if status === 'idle' || status === 'no_input'}
       <circle cx="5" cy="5" r="3.6" fill="none" stroke={m.color} stroke-width="1.6" stroke-dasharray="2.6 2" />
     {:else if status === 'error'}
       <rect x="0.75" y="0.75" width="8.5" height="8.5" fill={m.color} />

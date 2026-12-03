@@ -41,8 +41,8 @@
   });
 
   // The state line of the right column.
-  const tints = { onair: 'var(--onair-tint)', error: 'var(--alarm-tint)', starting: 'var(--wait-tint)', idle: 'var(--wait-tint)', off: 'var(--off-tint)' } as const;
-  const STATE_WORD = { onair: 'On air', error: 'Off air', starting: 'Waiting for signal', idle: 'Idle', off: 'Turned off' } as const;
+  const tints = { onair: 'var(--onair-tint)', error: 'var(--alarm-tint)', starting: 'var(--wait-tint)', idle: 'var(--wait-tint)', no_input: 'var(--off-tint)', off: 'var(--off-tint)' } as const;
+  const STATE_WORD = { onair: 'On air', error: 'Off air', starting: 'Waiting for signal', idle: 'Idle', no_input: 'No input', off: 'Turned off' } as const;
   const picture = $derived.by(() => {
     const v = firstVideo(st.media.data?.output.tracks ?? []);
     const cls = qualityClass(v?.width, v?.height);

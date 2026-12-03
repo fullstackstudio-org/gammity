@@ -221,11 +221,24 @@ Some streams never get the global fallback:
   ([transcoding.md](transcoding.md#when-the-transcoder-is-down)) is only rendered from a fallback input of the
   stream's own, not from the global one.
 
-**Changing it.** A change of `settings.failover.fallback` (or of a stream's `backup.fallback`) restarts the stream
-task of the streams whose fallback changes, and no other: the change plan lists them under the `settings` item. The
-stream bus, the outputs and their viewers stay, and the other inputs keep their sources running (a source is shared
-and outlives the restart), so viewers see a short gap at most. The other `settings.failover` values still apply live
-without any restart.
+**Changing it.** Setting, changing or removing a fallback (`settings.failover.fallback`, a stream's
+`backup.fallback`, or an `image` input of its own) restarts nothing: the running streams whose fallback changes take
+the new input set while they run (`reconcile_inputs` in the change plan; no other stream is touched). The input on
+air keeps playing, the fallback starts only when failover needs it. Only when the fallback itself is on air at that
+moment, and it is the one that changes or goes, does the stream restart (the plan says `restart` then); a stream
+with a descrambling input restarts as well. The other `settings.failover` values apply live without any restart.
+
+**Backup inputs** work the same way: adding, changing or removing an input that is not on air, or changing
+priorities, is applied to the running stream (the failover logic then decides with the new priorities, for example
+returning to a new input with a higher priority after `return_after_s`). Changing the input on air itself restarts
+the stream. See [operations.md](operations.md#editing-while-running) for what restarts when.
+
+### A stream without inputs
+
+A stream with no inputs gets its fallback like any other stream (its own `backup.fallback`, else the global one),
+appended as its only input: it is on air on the fallback (`backup.on_air` is `fallback`) until an input is added,
+and then fails over to that input as usual. With no fallback at all it is off air in the state `no_input`
+([inputs.md](inputs.md#a-stream-without-inputs)).
 
 ## Settings
 

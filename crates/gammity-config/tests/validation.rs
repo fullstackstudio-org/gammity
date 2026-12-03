@@ -76,10 +76,44 @@ fn same_id_in_different_streams_is_fine() {
 }
 
 #[test]
-fn a_stream_needs_at_least_one_input() {
+fn a_stream_without_inputs_is_valid_with_a_warning() {
     let mut c = base();
     c["streams"][0]["inputs"] = json!([]);
-    assert_error(&c, "streams[0].inputs", "at least one input");
+    assert!(errors(&c).is_empty(), "{:?}", errors(&c));
+    assert_warning(&c, "streams[0].inputs", "has no input: it is off air");
+    // The key may be left out altogether.
+    c["streams"][0].as_object_mut().unwrap().remove("inputs");
+    assert!(errors(&c).is_empty(), "{:?}", errors(&c));
+    assert_warning(&c, "streams[0].inputs", "has no input");
+}
+
+#[test]
+fn a_stream_without_inputs_but_with_a_fallback_has_no_warning() {
+    let no_input_warning = |c: &Value| {
+        warnings(c)
+            .iter()
+            .any(|i| i.path == "streams[0].inputs" && i.message.contains("has no input"))
+    };
+    let image = json!({ "image": { "url": "https://example.com/s.png" } });
+    // Global fallback.
+    let mut c = base();
+    c["streams"][0]["inputs"] = json!([]);
+    c["settings"] = json!({ "failover": { "fallback": image } });
+    assert!(errors(&c).is_empty(), "{:?}", errors(&c));
+    assert!(!no_input_warning(&c));
+    // Per-stream fallback.
+    let mut c = base();
+    c["streams"][0]["inputs"] = json!([]);
+    c["streams"][0]["backup"] = json!({ "fallback": image });
+    assert!(errors(&c).is_empty(), "{:?}", errors(&c));
+    assert!(!no_input_warning(&c));
+    // A global fallback the stream opts out of: the warning is back.
+    let mut c = base();
+    c["streams"][0]["inputs"] = json!([]);
+    c["settings"] =
+        json!({ "failover": { "fallback": { "image": { "url": "https://example.com/s.png" } } } });
+    c["streams"][0]["backup"] = json!({ "fallback": "none" });
+    assert!(no_input_warning(&c));
 }
 
 #[test]
@@ -2167,4 +2201,28 @@ fn the_rtsp_server_settings_are_checked() {
         "rtsp.listeners[0].bind",
         "conflicts with rtmp.listeners[0]",
     );
+}
+
+#[test]
+fn fixed_channel_id_is_fine_for_a_single_service_export() {
+    let mut c = base();
+    let stream_id = c["streams"][0]["id"].as_str().unwrap().to_owned();
+    let fixed = |services: Value| {
+        json!({
+            "sources": [{ "id": "eit", "type": "eit", "stream": stream_id, "services": services }],
+            "exports": [{ "id": "e", "sources": ["eit"], "channel_id": "news", "http": true }]
+        })
+    };
+    let no_placeholder_warning = |c: &Value| {
+        !warnings(c)
+            .iter()
+            .any(|w| w.path == "epg.exports[0].channel_id" && w.message.contains("no placeholder"))
+    };
+    c["epg"] = fixed(json!([12]));
+    assert_valid(&c);
+    assert!(no_placeholder_warning(&c), "one service, one channel");
+    c["epg"] = fixed(json!([12, 13]));
+    assert_warning(&c, "epg.exports[0].channel_id", "no placeholder");
+    c["epg"] = fixed(json!("all"));
+    assert_warning(&c, "epg.exports[0].channel_id", "no placeholder");
 }

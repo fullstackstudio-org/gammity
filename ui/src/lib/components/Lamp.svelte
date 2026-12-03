@@ -11,6 +11,7 @@
     degraded: 'var(--warn)',
     starting: 'var(--wait)',
     idle: 'var(--wait)',
+    no_input: 'var(--off)',
     error: 'var(--alarm)',
     off: 'var(--off)',
   };
@@ -25,7 +26,7 @@
     <path d="M5 1.1a3.9 3.9 0 0 1 0 7.8z" fill={c} />
   {:else if state === 'starting'}
     <circle cx="5" cy="5" r="3.6" fill="none" stroke={c} stroke-width="1.8" />
-  {:else if state === 'idle'}
+  {:else if state === 'idle' || state === 'no_input'}
     <circle cx="5" cy="5" r="3.6" fill="none" stroke={c} stroke-width="1.6" stroke-dasharray="2.6 2" />
   {:else if state === 'error'}
     <rect x="0.75" y="0.75" width="8.5" height="8.5" fill={c} />

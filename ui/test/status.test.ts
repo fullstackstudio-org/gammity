@@ -1,7 +1,7 @@
 // Unit test of the status reducer: `npm run test:unit` (Node 24 runs TypeScript directly).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { statusOf, tally, tallyLine, type StatusRow } from '../src/lib/status.ts';
+import { markOf, statusOf, tally, tallyLine, type StatusRow } from '../src/lib/status.ts';
 
 const row = (over: Partial<StatusRow> = {}): StatusRow => ({
   status: 'onair',
@@ -19,6 +19,9 @@ test('each API state maps to one of the five', () => {
   assert.equal(statusOf(row({ status: 'starting' })), 'waiting');
   assert.equal(statusOf(row({ status: 'idle' })), 'waiting');
   assert.equal(statusOf(row({ status: 'off' })), 'disabled');
+  // A stream without any input is waiting, calmly (not off air), with the idle mark.
+  assert.equal(statusOf(row({ status: 'no_input' })), 'waiting');
+  assert.equal(markOf(row({ status: 'no_input' })), 'idle');
 });
 
 test('an on-air stream with a problem is degraded, others never are', () => {

@@ -171,7 +171,7 @@
     {/if}
 
     {#if items.length === 0}
-      <EmptyState title="This stream has no inputs yet." text="Add one to say where the signal comes from." image={art.empty}>
+      <EmptyState title="This stream has no inputs yet." text="Add one to say where the signal comes from. Until then the stream shows its fallback, or stays off air." image={art.empty}>
         {#if s.editable}<button type="button" class="btn primary" onclick={startAdd}>Add input</button>{/if}
       </EmptyState>
     {:else}

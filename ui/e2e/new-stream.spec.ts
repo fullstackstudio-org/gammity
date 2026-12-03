@@ -255,5 +255,5 @@ test('a source kind is changed with "Choose another kind", and a backup source u
   await kind(page, /^File/).click();
   await step(page).getByLabel('File path').fill(fixture());
   await step(page).getByRole('button', { name: '+ Add backup source' }).click();
-  await expect(step(page).getByRole('radio', { name: /^Picture/ })).toHaveCount(1);
+  await expect(step(page).getByRole('radio', { name: /^Media/ })).toHaveCount(1);
 });

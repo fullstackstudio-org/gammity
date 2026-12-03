@@ -22,7 +22,7 @@
   let { st, ondelete }: { st: StreamState; ondelete: () => void } = $props();
   const row = $derived(st.row);
 
-  const tints = { onair: 'var(--onair-tint)', error: 'var(--alarm-tint)', starting: 'var(--wait-tint)', idle: 'var(--wait-tint)', off: 'var(--off-tint)' } as const;
+  const tints = { onair: 'var(--onair-tint)', error: 'var(--alarm-tint)', starting: 'var(--wait-tint)', idle: 'var(--wait-tint)', no_input: 'var(--off-tint)', off: 'var(--off-tint)' } as const;
   /** The state in the words of the operator; "Off air" is what the old "Error" meant for a stream. */
   const word = $derived.by(() => {
     if (!row) return '';
@@ -35,6 +35,8 @@
         return 'Waiting for signal';
       case 'idle':
         return 'Idle, starts when someone watches';
+      case 'no_input':
+        return 'No input';
       default:
         return 'Turned off';
     }
@@ -98,6 +100,9 @@
       <StatusMark status={row.status} word={false} />
       <span>{word}</span>
     </span>
+    {#if row.status === 'no_input' && auth.canOperate && !row.origin}
+      <a class="addin" href={streamHref(st.id, 'inputs')}>Add input</a>
+    {/if}
     {#if adBreak}
       <span
         class="adbreak"
@@ -198,6 +203,10 @@
     align-items: center;
     gap: var(--s-1) var(--s-2);
     color: var(--ink-2);
+  }
+  .addin {
+    color: var(--navy);
+    font-size: var(--t-meta);
   }
   .statusline {
     display: flex;
