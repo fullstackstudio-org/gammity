@@ -1048,7 +1048,44 @@ pub fn processing_spec(
             ConfigTimestamps::Continuous => Timestamps::Continuous,
             ConfigTimestamps::Passthrough => Timestamps::Passthrough,
         },
+        custom_tables: custom_table_specs(
+            &p.psi.custom_tables,
+            &format!("{base}.psi.custom_tables"),
+            warnings,
+        ),
     }
+}
+
+/// The custom tables of a stream or multiplex as the runtime sends them. Disabled entries
+/// are left out; an entry that cannot be encoded is left out with a warning (validation
+/// reports it as an error first).
+pub fn custom_table_specs(
+    list: &[gammity_config::model::CustomTable],
+    base: &str,
+    warnings: &mut Vec<String>,
+) -> Vec<gammity_core::stream::stages::CustomTableSpec> {
+    use gammity_config::custom_table::{compile, label};
+    use gammity_config::model::CustomTableMode;
+    list.iter()
+        .enumerate()
+        .filter(|(_, t)| t.enabled)
+        .filter_map(|(i, t)| match compile(t) {
+            Ok(c) => Some(gammity_core::stream::stages::CustomTableSpec {
+                label: label(t, i),
+                pid: c.pid,
+                interval: Duration::from_millis(u64::from(c.interval_ms)),
+                replace: c.mode == CustomTableMode::Replace,
+                table_id: c.table_id,
+                extension: c.extension,
+                sections: c.sections,
+                live_time: c.live_time,
+            }),
+            Err(e) => {
+                warnings.push(format!("{base}[{i}]: {e}; left out"));
+                None
+            }
+        })
+        .collect()
 }
 
 fn unsupported_stream_fields(stream: &Stream, base: &str, warnings: &mut Vec<String>) {

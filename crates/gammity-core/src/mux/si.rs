@@ -69,7 +69,7 @@ use crate::batch::TsBatch;
 use crate::mux::clock::{Ticks, duration_from_ticks};
 use crate::mux::{MuxServiceEit, MuxView, ServiceView, SiSource};
 use crate::stream::StreamId;
-use crate::stream::stages::{Carousel, PsiVersionStore, TableKey};
+use crate::stream::stages::{Carousel, CustomTableSpec, CustomTables, PsiVersionStore, TableKey};
 
 /// How often TDT and TOT are rebuilt (and so repeated).
 pub const TIME_INTERVAL: Duration = Duration::from_secs(5);
@@ -222,6 +222,8 @@ pub struct MuxSiSpec {
     ///
     /// [`MuxEit`]: crate::mux::MuxEit
     pub eit_max_bps: u64,
+    /// The operator's own tables (`custom_tables`).
+    pub custom_tables: Vec<CustomTableSpec>,
 }
 
 impl Default for MuxSiSpec {
@@ -235,6 +237,7 @@ impl Default for MuxSiSpec {
             time: MuxTimeSpec::default(),
             intervals: SiIntervals::default(),
             eit_max_bps: DEFAULT_EIT_MAX_BPS,
+            custom_tables: Vec::new(),
         }
     }
 }
@@ -478,6 +481,8 @@ pub struct MuxSi {
     next_due: Option<Instant>,
     tick_next: Ticks,
     time_next: Ticks,
+    /// The operator's own tables.
+    custom: CustomTables,
 }
 
 impl MuxSi {
@@ -508,6 +513,7 @@ impl MuxSi {
             next_due: None,
             tick_next: 0,
             time_next: 0,
+            custom: CustomTables::default(),
         }
     }
 
@@ -563,6 +569,10 @@ impl MuxSi {
     // -- carousel plumbing ----------------------------------------------------------------
 
     fn set(&mut self, key: TableKey, pid: u16, interval: Duration, sections: Sections, now: Ticks) {
+        if self.custom.replaces(key) {
+            self.remove(key);
+            return;
+        }
         let at = self.instant(now);
         let result = sections.map_err(|e| e.to_string()).and_then(|sections| {
             let refs: Vec<&[u8]> = sections.iter().map(Vec::as_slice).collect();
@@ -583,6 +593,9 @@ impl MuxSi {
     }
 
     fn remove(&mut self, key: TableKey) {
+        if self.custom.owns(key) {
+            return;
+        }
         if self.carousel.remove(key) {
             self.next_due = self.carousel.next_due();
         }
@@ -751,6 +764,30 @@ impl MuxSi {
         self.build_pmts(now);
         self.build_sdt(now);
         self.build_nit(now);
+        self.apply_custom(now);
+    }
+
+    /// Puts the custom tables into the carousel (or holds them back), after the generated
+    /// tables or the PIDs of the services changed.
+    fn apply_custom(&mut self, now: Ticks) {
+        let Some(own) = self.own.as_ref().filter(|o| !o.held) else {
+            return;
+        };
+        if self.custom.is_empty() {
+            return;
+        }
+        let busy: Vec<u16> = own
+            .all
+            .iter()
+            .flat_map(|s| {
+                s.pmt_pid
+                    .into_iter()
+                    .chain(s.pmt.iter().flat_map(|p| p.streams.iter().map(|st| st.pid)))
+            })
+            .collect();
+        let at = self.instant(now);
+        self.custom.apply(&mut self.carousel, &busy, at);
+        self.next_due = self.carousel.next_due();
     }
 
     fn build_time(&mut self, now: Ticks) {
@@ -792,6 +829,7 @@ impl MuxSi {
             None => self.remove(tot_key),
         }
         self.time_next = now + crate::mux::ticks_from_duration(TIME_INTERVAL);
+        self.apply_custom(now);
     }
 
     // -- housekeeping ---------------------------------------------------------------------
@@ -822,6 +860,15 @@ impl MuxSi {
         }
         if now >= self.time_next {
             self.build_time(now);
+        }
+        if self
+            .custom
+            .next_due()
+            .is_some_and(|due| self.instant(now) >= due)
+        {
+            let at = self.instant(now);
+            self.custom.tick(&mut self.carousel, at);
+            self.next_due = self.carousel.next_due();
         }
     }
 
@@ -1051,6 +1098,14 @@ impl SiSource for MuxSi {
             }
         }
         let time_changed = self.own.as_ref().is_none_or(|o| o.si.time != spec.si.time);
+        if self
+            .own
+            .as_ref()
+            .is_none_or(|o| o.si.custom_tables != spec.si.custom_tables)
+        {
+            self.custom.clear(&mut self.carousel);
+            self.custom = CustomTables::new(spec.id.clone(), spec.si.custom_tables.clone());
+        }
         self.own = Some(Own {
             id: spec.id.clone(),
             tsid: spec.tsid,
@@ -1089,6 +1144,7 @@ impl SiSource for MuxSi {
     fn resume(&mut self, carry: &SiCarry) {
         self.carousel =
             Carousel::new().with_version_store(carry.versions.clone(), StreamId::new(&self.id));
+        self.custom = CustomTables::default();
         self.versions = carry.versions.clone();
         self.ccs.clone_from(&carry.ccs);
     }

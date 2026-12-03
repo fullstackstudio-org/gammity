@@ -122,6 +122,11 @@ pub fn mux_spec(m: &Multiplex, warnings: &mut Vec<String>) -> MuxSpec {
                 nit: ms(m.si.nit_interval_ms),
             },
             eit_max_bps: u64::from(m.eit.max_kbps) * 1000,
+            custom_tables: crate::wiring::custom_table_specs(
+                &m.custom_tables,
+                &format!("{base}.custom_tables"),
+                warnings,
+            ),
         },
         // Filled by `apply_scrambling` (it needs the Simulcrypt service).
         ca: None,

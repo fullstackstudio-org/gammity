@@ -1036,3 +1036,76 @@ fn start_up_holds_the_tables_until_the_services_have_a_pmt_or_the_grace_ends() {
     assert!(sdt.services.iter().all(|s| s.running_status == 1));
     assert_continuous(&rig.out, &[0x0000, PID_NIT, PID_SDT, PID_TDT]);
 }
+
+// ---------------------------------------------------------------------------------------
+// Custom tables
+
+fn custom_section(table_id: u8, extension: u16, body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    gammity_ts::section::LongSection {
+        table_id,
+        private_indicator: true,
+        table_id_extension: extension,
+        version: 0,
+        current_next: true,
+        section_number: 0,
+        last_section_number: 0,
+        body,
+    }
+    .write(1021, &mut out)
+    .expect("section");
+    out
+}
+
+fn custom_spec(
+    pid: u16,
+    ms: u64,
+    replace: bool,
+    section: Vec<u8>,
+) -> gammity_core::stream::stages::CustomTableSpec {
+    gammity_core::stream::stages::CustomTableSpec {
+        label: format!("table {:#x}", section[0]),
+        pid,
+        interval: Duration::from_millis(ms),
+        replace,
+        table_id: section[0],
+        extension: u16::from_be_bytes([section[3], section[4]]),
+        sections: vec![section],
+        live_time: false,
+    }
+}
+
+#[test]
+fn custom_tables_in_a_multiplex() {
+    let network = NetworkDirectory::new();
+    let mut spec = five_spec();
+    // A BAT next to the SDT, and a NIT actual of our own instead of the generated one.
+    let bat = custom_section(0x4A, 7, &[0xF0, 0x00, 0xF0, 0x00]);
+    let nit = custom_section(0x40, 4242, &[0xF0, 0x00, 0xF0, 0x00]);
+    spec.si.custom_tables = vec![
+        custom_spec(PID_SDT, 1000, false, bat),
+        custom_spec(PID_NIT, 3000, true, nit),
+    ];
+    let mut rig = Rig::new(spec, five_feeds(), &network);
+    rig.run(16_000);
+    let all = sections(&rig.out, &[]);
+    let bats = of_table(&all, 0x4A);
+    assert!(bats.len() >= 10, "BAT repeated: {}", bats.len());
+    for w in bats.windows(2) {
+        let ms = (slot_time(w[1].packet) - slot_time(w[0].packet)).as_secs_f64() * 1000.0;
+        assert!((985.0..=1015.0).contains(&ms), "BAT gap {ms} ms");
+    }
+    let nits = of_table(&all, 0x40);
+    assert!(nits.len() >= 4, "custom NIT sent: {}", nits.len());
+    for n in &nits {
+        assert_eq!(n.extension(), 4242, "only the custom NIT goes out");
+        let end = n.section.len() - 4;
+        assert_eq!(
+            gammity_ts::crc32_mpeg2(&n.section[..end]).to_be_bytes(),
+            n.section[end..]
+        );
+    }
+    // PAT, SDT and the rest are still generated; the CCs on the shared PIDs stay continuous.
+    assert!(!of_table(&all, 0x42).is_empty());
+    assert_continuous(&rig.out, &si_pids());
+}
