@@ -8,12 +8,12 @@
   import { onMount } from 'svelte';
   import type { GpuStatus } from '../../api-types';
   import { auth } from '../../auth.svelte';
-  import { bytes, clock, dateTime } from '../../format';
+  import { bytes, clock, dateTime, ofTotal } from '../../format';
   import { SW_ENCODER, ffmpegMissing, softwareChoice } from '../../transcode/caps';
   import { transcodeLive } from '../../transcode/live.svelte';
   import { transcoderHref } from '../../router.svelte';
   import Icon from '../Icon.svelte';
-  import Meter from '../Meter.svelte';
+  import ResourceCell from '../ResourceCell.svelte';
 
   onMount(() => {
     void transcodeLive.loadCaps();
@@ -51,6 +51,7 @@
   }
 
   const deviceOf = (id: string) => caps?.devices.find((d) => d.id === id);
+  const MIB = 1024 * 1024;
   const mb = (v: number | null | undefined) => (v == null ? '-' : bytes(v * 1024 * 1024));
   const pct = (v: number | null | undefined) => (v == null ? null : Math.max(0, Math.min(1, v / 100)));
   const tests = $derived((caps?.device_tests ?? []).filter((t) => t.kind === 'decode' || t.kind === 'filter'));
@@ -90,7 +91,7 @@
           <section class="gpu" data-gpu={g.id} aria-label={g.name ?? g.id}>
             <div class="gname">
               <strong>{g.name ?? g.id}</strong>
-              <span class="muted">{dev?.driver ? `driver ${dev.driver}, ` : ''}{g.vendor}, <span class="mono">{g.id}</span></span>
+              <span class="muted">{dev?.driver ? `driver ${dev.driver} · ` : ''}<span class="mono">{g.id}</span></span>
               {#if !g.enabled}
                 <span class="muted state">Switched off in the settings</span>
               {:else if g.degraded}
@@ -108,45 +109,34 @@
               {/if}
             </p>
             {#if g.degraded && g.degraded_reason}<p class="meta bad">{g.degraded_reason}</p>{/if}
-            <dl class="nums">
-              <div>
-                <dt>Sessions</dt>
-                <dd>
-                  <span class="num">{g.sessions} of {g.max_sessions}</span>{#if !g.max_sessions_configured}<span class="muted"> (probed)</span>{/if}
-                  <Meter
-                    block
-                    fraction={g.max_sessions > 0 ? Math.min(1, g.sessions / g.max_sessions) : 0}
-                    text=""
-                    label="Sessions in use on {g.name ?? g.id}"
-                    tone={g.max_sessions > 0 && g.sessions / g.max_sessions >= 0.9 ? 'warn' : 'ok'}
-                  />
-                  <span class="meta muted">{g.encode_sessions} encode, {g.decode_sessions} decode</span>
-                </dd>
-              </div>
-              <div>
-                <dt>Video memory</dt>
-                <dd>
-                  {#if used != null}
-                    <span class="num">{mb(used)} of {mb(total)}</span>
-                    <Meter block fraction={total ? Math.min(1, used / total) : null} text="" label="Video memory in use on {g.name ?? g.id}" />
-                  {:else}
-                    <span class="num">{mb(g.memory_reserved_mb)}</span> <span class="muted">reserved</span>
-                  {/if}
-                </dd>
-              </div>
-              <div>
-                <dt>Load</dt>
-                <dd>
-                  {#if g.usage?.utilization != null}
-                    <span class="num">{Math.round(g.usage.utilization)}%</span>
-                    <Meter block fraction={pct(g.usage.utilization)} text="" label="GPU load on {g.name ?? g.id}" />
-                    <span class="meta muted num">Encoder {g.usage.encoder_utilization != null ? `${Math.round(g.usage.encoder_utilization)}%` : '-'}, decoder {g.usage.decoder_utilization != null ? `${Math.round(g.usage.decoder_utilization)}%` : '-'}</span>
-                  {:else}
-                    <span class="muted">Not measured on this device</span>
-                  {/if}
-                </dd>
-              </div>
-            </dl>
+            <div class="nums">
+              <ResourceCell
+                label="Sessions"
+                value="{g.sessions} of {g.max_sessions}"
+                hint={g.max_sessions_configured ? undefined : 'probed'}
+                fraction={g.max_sessions > 0 ? Math.min(1, g.sessions / g.max_sessions) : 0}
+                meterLabel="Sessions in use on {g.name ?? g.id}"
+                detail="{g.encode_sessions} encode · {g.decode_sessions} decode"
+              />
+              <ResourceCell
+                label="Video memory"
+                value={used != null ? (total ? ofTotal(used * MIB, total * MIB) : mb(used)) : mb(g.memory_reserved_mb)}
+                hint={used != null ? undefined : 'reserved'}
+                fraction={used != null && total ? Math.min(1, used / total) : null}
+                meterLabel="Video memory in use on {g.name ?? g.id}"
+                detail={used != null ? `${mb(g.memory_reserved_mb)} reserved` : ''}
+              />
+              <ResourceCell
+                label="Load"
+                value={g.usage?.utilization != null ? `${Math.round(g.usage.utilization)}%` : '-'}
+                hint={g.usage?.utilization != null ? undefined : 'not measured on this device'}
+                fraction={pct(g.usage?.utilization)}
+                meterLabel="GPU load on {g.name ?? g.id}"
+                detail={g.usage?.utilization != null
+                  ? `Encoder ${g.usage.encoder_utilization != null ? `${Math.round(g.usage.encoder_utilization)}%` : '-'} · decoder ${g.usage.decoder_utilization != null ? `${Math.round(g.usage.decoder_utilization)}%` : '-'}`
+                  : ''}
+              />
+            </div>
             {#if g.transcoders.length > 0}
               <p class="meta muted">Used by {#each g.transcoders as t, i (t)}{i > 0 ? ', ' : ''}<a href={transcoderHref(t)}>{t}</a>{/each}.</p>
             {/if}
@@ -252,18 +242,6 @@
     grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
     gap: var(--s-3) var(--s-5);
     margin: var(--s-1) 0 0;
-  }
-  .nums dt {
-    margin-bottom: 2px;
-    font-size: var(--t-meta);
-    color: var(--ink-2);
-  }
-  .nums dd {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    margin: 0;
-    min-width: 0;
   }
   .lines {
     display: flex;

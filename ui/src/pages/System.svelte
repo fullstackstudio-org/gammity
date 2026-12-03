@@ -4,10 +4,10 @@
   // WebSocket (once a second); the static facts from GET /system.
   import type { SystemInfo } from '../lib/api-types';
   import { api, errorText } from '../lib/api';
-  import { byteRate, bytes, dateTime, duration, int, percent } from '../lib/format';
+  import { byteRate, bytes, dateTime, duration, int, ofTotal, percent } from '../lib/format';
   import { live } from '../lib/live.svelte';
   import FormSection from '../lib/form/FormSection.svelte';
-  import Meter from '../lib/components/Meter.svelte';
+  import ResourceCell from '../lib/components/ResourceCell.svelte';
   import Sparkline from '../lib/components/Sparkline.svelte';
 
   let info = $state<SystemInfo | null>(null);
@@ -57,6 +57,36 @@
       <p class="note">CPU and memory are only measured on Linux. This platform shows no figures for them.</p>
     {/if}
 
+    <div class="res" aria-label="Resources">
+      <ResourceCell
+        label={info ? `CPU · ${info.cpu_cores} cores` : 'CPU'}
+        value={percent(sys?.host_cpu_percent)}
+        fraction={sys?.host_cpu_percent != null ? Math.min(1, sys.host_cpu_percent / 100) : null}
+        meterLabel="CPU in use"
+        detail={sys ? `gammity ${percent(sys.cpu_percent)} · load ${load(sys.load_1)} / ${load(sys.load_5)} / ${load(sys.load_15)}` : ''}
+        title={info?.cpu_model ?? undefined}
+      >
+        {#snippet side()}<Sparkline values={live.cpuHistory} width={64} height={24} max={100} label="CPU use in the last minute" />{/snippet}
+      </ResourceCell>
+      <ResourceCell
+        label="Memory"
+        value={memUsed != null && sys?.mem_total_bytes ? percent((memUsed / sys.mem_total_bytes) * 100) : '-'}
+        fraction={memUsed != null && sys?.mem_total_bytes ? Math.min(1, memUsed / sys.mem_total_bytes) : null}
+        meterLabel="Memory in use"
+        detail={memUsed != null && sys?.mem_total_bytes ? `${ofTotal(memUsed, sys.mem_total_bytes)} · gammity ${sys.rss_bytes != null ? bytes(sys.rss_bytes) : '-'}${sys.threads != null ? `, ${sys.threads} threads` : ''}` : ''}
+      />
+      {#if disk}
+        <ResourceCell
+          label="Disk of the data directory"
+          value={percent(diskUsed * 100)}
+          fraction={diskUsed}
+          meterLabel="Disk in use"
+          detail={`${ofTotal(disk.total_bytes - disk.free_bytes, disk.total_bytes)} · ${disk.path}`}
+          title={disk.path}
+        />
+      {/if}
+    </div>
+
     <dl class="facts">
       <div>
         <dt>Host name</dt>
@@ -75,38 +105,6 @@
         <dd class="num">{sys ? duration(sys.uptime_s) : '-'}</dd>
         {#if info}<dd class="sub">Since {dateTime(info.started_at_ms)}</dd>{/if}
       </div>
-      <div class="wide">
-        <dt>CPU{info ? `, ${info.cpu_cores} cores` : ''}</dt>
-        {#if info?.cpu_model}<dd class="sub" data-test="cpu-model">{info.cpu_model}</dd>{/if}
-        <dd class="cpu">
-          <span>
-            <span class="num big">{percent(sys?.host_cpu_percent)}</span>
-            <span class="sub">whole machine; gammity uses <span class="num">{percent(sys?.cpu_percent)}</span></span>
-            <span class="sub num">Load {load(sys?.load_1)} / {load(sys?.load_5)} / {load(sys?.load_15)} (1, 5, 15 minutes)</span>
-          </span>
-          <Sparkline values={live.cpuHistory} width={170} height={40} max={100} label="CPU use in the last minute" />
-        </dd>
-      </div>
-      <div class="wide">
-        <dt>Memory</dt>
-        <dd>
-          {#if memUsed != null && sys?.mem_total_bytes}
-            <span class="num">{bytes(memUsed)} of {bytes(sys.mem_total_bytes)} in use</span>
-            <Meter block fraction={Math.min(1, memUsed / sys.mem_total_bytes)} text="" label="Memory in use" />
-          {:else}-{/if}
-          <span class="sub num">gammity {sys?.rss_bytes != null ? bytes(sys.rss_bytes) : '-'}{sys?.threads != null ? `, ${sys.threads} threads` : ''}</span>
-        </dd>
-      </div>
-      {#if disk}
-        <div class="wide">
-          <dt>Disk of the data directory</dt>
-          <dd>
-            <span class="num">{bytes(disk.free_bytes)} free of {bytes(disk.total_bytes)}</span>
-            <Meter block fraction={diskUsed} text="" label="Disk in use" />
-            <span class="sub mono">{disk.path}</span>
-          </dd>
-        </div>
-      {/if}
       <div>
         <dt>Streams</dt>
         <dd class="num">{sys ? `${sys.streams_onair} online` : '-'}</dd>
@@ -165,9 +163,6 @@
     padding: var(--s-3) 0;
     border-top: 1px solid var(--line);
   }
-  .facts > .wide {
-    grid-column: 1 / -1;
-  }
   dt {
     font-size: var(--t-meta);
     color: var(--ink-2);
@@ -177,21 +172,16 @@
     min-width: 0;
     overflow-wrap: anywhere;
   }
-  dd .sub,
   dd.sub {
     display: block;
     font-size: var(--t-meta);
     color: var(--ink-2);
   }
-  .cpu {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--s-4);
-  }
-  .big {
-    font-size: var(--t-figure);
-    font-weight: 600;
+  .res {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: var(--s-4) var(--s-5);
+    padding-bottom: var(--s-3);
   }
   .net {
     display: flex;

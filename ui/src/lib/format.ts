@@ -109,3 +109,32 @@ export function capital(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+
+const dayFormat = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long' });
+const dayYearFormat = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+
+/** Unix milliseconds as "14:40 today", "14:40 yesterday" or "3 December, 14:40". */
+export function whenText(ms: number, now: number = Date.now()): string {
+  const d = new Date(ms);
+  const n = new Date(now);
+  const startOf = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((startOf(n) - startOf(d)) / 86_400_000);
+  const hm = clockShort(ms);
+  if (days === 0) return `${hm} today`;
+  if (days === 1) return `${hm} yesterday`;
+  const day = d.getFullYear() === n.getFullYear() ? dayFormat.format(d) : dayYearFormat.format(d);
+  return `${day}, ${hm}`;
+}
+
+/** "33 of 247 GB": both in the unit of the total, whole numbers from 10 up. */
+export function ofTotal(used: number, total: number): string {
+  const units = ['B', 'kB', 'MB', 'GB', 'TB'];
+  let unit = 0;
+  let t = total;
+  while (t >= 1024 && unit < units.length - 1) {
+    t /= 1024;
+    unit += 1;
+  }
+  const f = unit === 0 || t >= 10 ? f0 : f1;
+  return `${f.format(used / 1024 ** unit)} of ${f.format(t)} ${units[unit]}`;
+}

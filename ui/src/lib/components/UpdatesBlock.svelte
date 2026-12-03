@@ -12,7 +12,7 @@
   import { api, ApiFailure, errorText } from '../api';
   import type { ConfigView } from '../api-types';
   import { auth } from '../auth.svelte';
-  import { dateTime } from '../format';
+  import { dateTime, whenText } from '../format';
   import { live } from '../live.svelte';
   import { stableJson, clone } from '../streamedit';
   import { toasts } from '../toast.svelte';
@@ -131,46 +131,53 @@
 </script>
 
 <div class="updates">
-  <dl class="facts">
-    <div>
-      <dt>Running version</dt>
-      <dd class="num">{current ? tag(current) : '-'}</dd>
-    </div>
-    <div>
-      <dt>Latest release</dt>
-      <dd>
-        {#if !status}
-          -
-        {:else if !status.enabled}
-          <span class="muted">Not checked: the update check is off.</span>
-        {:else if latest}
-          <span class="num">{latest}</span>
-          {#if upgrade}
-            <span class="newer">Newer than yours</span>
-          {:else}
-            <span class="ok"><Icon name="check" size={14} /> Up to date</span>
-          {/if}
-          {#if status.url}
-            <a class="notes" href={status.url} target="_blank" rel="noopener noreferrer">Release notes</a>
-          {/if}
-        {:else if status.error}
-          <span class="bad">The last check failed: {status.error}</span>
-        {:else}
-          <span class="muted">Not checked yet.</span>
+  <div class="status">
+    <p class="main">
+      {#if !status}
+        <span class="muted">-</span>
+      {:else if !status.enabled}
+        <span class="muted">Not checked: the update check is off.</span>
+      {:else if latest && upgrade}
+        <strong class="num">{latest} is available</strong>
+        {#if status.url}
+          <a class="notes" href={status.url} target="_blank" rel="noopener noreferrer">Release notes <Icon name="external" size={12} /></a>
         {/if}
-      </dd>
-    </div>
+      {:else if latest}
+        <strong>gammity <span class="num">{current ? tag(current) : ''}</span></strong>
+        <span class="sep" aria-hidden="true">·</span>
+        <span class="ok"><Icon name="check" size={14} /> Up to date</span>
+        {#if status.url}
+          <a class="notes" href={status.url} target="_blank" rel="noopener noreferrer">Release notes <Icon name="external" size={12} /></a>
+        {/if}
+      {:else if status.error}
+        <span class="bad">The last check failed: {status.error}</span>
+      {:else}
+        <span class="muted">Not checked yet.</span>
+      {/if}
+    </p>
     {#if status?.enabled && status.checked_at_ms}
-      <div>
-        <dt>Last checked</dt>
-        <dd class="num">{dateTime(status.checked_at_ms)}</dd>
-      </div>
+      <p class="meta">
+        Checked {whenText(status.checked_at_ms)}{#if upgrade && current}<span class="sep" aria-hidden="true">·</span>Running <span class="num">{tag(current)}</span>{/if}
+      </p>
     {/if}
-    <div>
-      <dt>Release channel</dt>
-      <dd>{preOn ? 'Stable releases and pre-releases' : 'Stable releases only'}</dd>
+    <div class="channel">
+      <span class="channel-label" id="rc-label">Release channel</span>
+      <div class="seg" role="group" aria-labelledby="rc-label">
+        <button
+          type="button"
+          aria-pressed={!preOn}
+          disabled={switchReason !== undefined}
+          title={switchReason ?? 'Stable releases only'}
+          onclick={() => preOn && setFlag('pre', false, 'Stable releases only')}>Stable</button>
+        <button
+          type="button"
+          aria-pressed={preOn}
+          disabled={switchReason !== undefined}
+          title={switchReason ?? 'Stable releases and pre-releases. An update never goes to an older version.'}
+          onclick={() => !preOn && setFlag('pre', true, 'Include pre-releases')}>Stable + pre-releases</button>
+      </div>
     </div>
-  </dl>
+  </div>
 
   {#if update.failure}
     <p class="bad" role="alert">Could not load the update state: {update.failure}</p>
@@ -220,7 +227,6 @@
   {:else if update.state === 'ready'}
     <div class="step">
       {#if upgrade && latest}
-        <p class="lead">{latest} is available.</p>
         {#if auth.canAdmin}
           <div class="row">
             <ConfirmButton
@@ -264,17 +270,6 @@
       {#if update.reloading}<span class="muted">Loading the new dashboard.</span>{/if}
     </p>
   {/if}
-
-  {#if auth.canAdmin}
-    <Toggle
-      checked={preOn}
-      label="Include pre-releases"
-      help="Used for the update check and for updates started here. An update never goes to an older version."
-      disabled={switchReason !== undefined}
-      note={switchReason}
-      onchange={(on) => setFlag('pre', on, on ? 'Include pre-releases' : 'Stable releases only')}
-    />
-  {/if}
 </div>
 
 {#snippet reviewNote()}
@@ -299,44 +294,57 @@
     gap: var(--s-4);
     min-width: 0;
   }
-  .facts {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-    gap: 0 var(--s-5);
+  .status {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+  }
+  .status p {
     margin: 0;
   }
-  .facts > div {
-    min-width: 0;
-    padding: var(--s-3) 0;
-    border-top: 1px solid var(--line);
+  .main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-2) var(--s-3);
+    font-size: var(--t-body);
   }
-  .facts dt {
-    margin-bottom: 2px;
+  .meta {
     font-size: var(--t-meta);
     color: var(--ink-2);
   }
-  .facts dd {
+  .sep {
+    margin: 0 var(--s-2);
+    color: var(--ink-3);
+  }
+  .main .sep {
     margin: 0;
-    min-width: 0;
-    overflow-wrap: anywhere;
   }
   .notes {
-    margin-left: var(--s-3);
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
   }
   .ok {
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    margin-left: var(--s-2);
     color: var(--ink-2);
   }
   .ok :global(svg) {
     color: var(--onair);
   }
-  .newer {
-    margin-left: var(--s-2);
-    font-weight: 600;
-    color: var(--navy);
+  .channel {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-2) var(--s-3);
+    margin-top: var(--s-2);
+  }
+  .channel-label {
+    font-size: var(--t-meta);
+    color: var(--ink-2);
   }
   .step {
     display: flex;
