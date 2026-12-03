@@ -140,6 +140,18 @@ the stream is switched over. The TOT (`country`, `offset`) is converted to a fix
 switch it to `"offset": "auto"` with a `timezone` if receivers must follow daylight saving. `ua=` on the SRT input
 is not converted.
 
+### EPG export and SRT interfaces
+
+- **`epg_export` channel ids.** Astra writes `xmltv_id` as the XMLTV `channel id` and, without one, the **Astra stream
+  id** exactly as it is written in the config. The importer sets `epg.exports[].channel_id` to that value in both
+  cases, so middleware that matches on the id keeps working (gammity's own default would be
+  `{service_id}.{tsid}.{onid}`). An export whose EIT source selects a single service (`services: [pnr]`, as the import
+  writes it) does not get the "no placeholder" validation warning for this fixed id.
+- **`srt://eth0@:port`.** A listener (input or output) with an interface name and no host listens on **all IPv4
+  addresses of the interface**, on the same port, as Astra does; the import writes `interface` and no warning is
+  needed. To listen on one address, put that IP in `host` or `interface`. A caller leaves from the first IPv4 address
+  of the interface. See [inputs.md](inputs.md#srt-listener-addresses).
+
 ## API commands
 
 Astra's commands are `POST /control/` with `{"cmd": ...}` or `GET /api/<cmd>/<id>`. gammity's REST equivalents

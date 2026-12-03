@@ -274,6 +274,11 @@ transcoding profiles, media variants, cluster maintenance, viewer countries and 
 
 ### Fixed
 
+- **Astra import: `epg_export` channel ids.** Without `xmltv_id` the XMLTV channel id is now the Astra stream id, as
+  Astra writes it, instead of gammity's `{service_id}.{tsid}.{onid}` default; the "no placeholder" warning no longer
+  fires for an export that selects a single service.
+- **Astra import: SRT on an interface.** `srt://eth0@:port` listeners bind all IPv4 addresses of the interface, like
+  Astra, instead of only the first one.
 - The built dashboard's Content-Security-Policy now allows `blob:` media and workers, so the live player (mpegts.js and hls.js) plays outside the development server too.
 - DVB adapters on multi-tuner cards: `device_path` names the card, and every adapter of an octa DVB-C/T2 card
   shares it, so an adapter with `device_path` opened the card's first adapter, which another adapter already had
