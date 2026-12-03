@@ -159,7 +159,7 @@ test('New transcoded stream makes separate rendition streams only and points to 
   // (The Quality list has radios of its own, so look for the Method group.)
   await expect(dialog.getByRole('radiogroup', { name: 'Method' })).toHaveCount(0);
   await expect(dialog).toContainText('This creates new streams (one per rendition), separate from the source stream.');
-  await dialog.getByRole('checkbox', { name: /demo/ }).check();
+  await dialog.getByRole('checkbox', { name: /^Demo channel/ }).check();
   await dialog.getByRole('button', { name: 'Add to changes and review' }).click();
 
   const diff = page.getByRole('dialog').getByRole('group', { name: 'Changes' });
