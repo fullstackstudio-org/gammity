@@ -97,6 +97,8 @@ const MAX_PIECE_TICKS: u64 = 12 * CLOCK_HZ;
 const MAX_HELD_PACKETS: usize = 64;
 /// Samples kept for the facts.
 const SAMPLES: usize = 6;
+/// Keyframes remembered to recognise the overlap of an input that lags.
+const RECENT_KEYS: usize = 512;
 
 /// Settings of a playout buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -319,9 +321,22 @@ pub struct Playout {
     env: Envelope,
     /// Since when GOPs arrive after their moment (while following a plan).
     late_since: Option<i128>,
+    /// Since when (arrival) GOP starts fall on content that was queued already.
+    overlap_since: Option<i128>,
+    /// The cutter saw the source jump (a PCR jump or a marked discontinuity) since the last
+    /// GOP start.
+    jump_seen: bool,
+    /// Index (in the cutter's count) of the next piece the cutter hands out.
+    handed: u64,
+    /// The first packet of another input ([`Playout::input_switched`]), until its first GOP
+    /// start was placed.
+    switch_from: Option<u64>,
+    /// Source PTS of the last GOP starts (a switch to an input that lags lands on one of
+    /// them).
+    recent_keys: VecDeque<u64>,
     digest: Option<(Digest, u64, i128)>,
     /// A GOP start waiting for the piece with its keyframe packet.
-    held: Option<Unit>,
+    held: Option<(Unit, u64)>,
     samples: VecDeque<Sample>,
     eval: Option<Eval>,
     /// Content time and bytes received at the last GOP start (bit-rate estimate).
@@ -353,6 +368,11 @@ impl Playout {
             dropping: false,
             env: Envelope::default(),
             late_since: None,
+            overlap_since: None,
+            jump_seen: false,
+            handed: 0,
+            switch_from: None,
+            recent_keys: VecDeque::with_capacity(RECENT_KEYS),
             digest: None,
             held: None,
             samples: VecDeque::with_capacity(SAMPLES),
@@ -389,6 +409,14 @@ impl Playout {
             self.off_plan = None;
         }
         self.schedule = schedule;
+    }
+
+    /// The packets pushed from now on come from another input (or a new run of the stream
+    /// task): when its first GOP goes back to content that was queued already and lands on a
+    /// keyframe seen before, it is the overlap of an input that lags (dropped), not a jump of
+    /// the source timeline.
+    pub fn input_switched(&mut self) {
+        self.switch_from = Some(self.cutter.next_index());
     }
 
     /// Bytes held.
@@ -433,7 +461,9 @@ impl Playout {
         let mut units = std::mem::take(&mut self.scratch);
         self.cutter.push(packets, now, &mut units);
         for unit in units.drain(..) {
-            self.push_piece(unit, source_offset);
+            let start = self.handed;
+            self.handed += unit.packets() as u64;
+            self.push_piece(unit, start, source_offset);
         }
         self.scratch = units;
         self.trim_bytes();
@@ -446,23 +476,24 @@ impl Playout {
     /// Takes a piece from the cutter. A GOP start is held until the piece with its keyframe
     /// packet came (the cutter may hand out the PAT and PMT in front of it one PCR interval
     /// earlier), so the keyframe packet is what gets its moment.
-    fn push_piece(&mut self, unit: Unit, source_offset: &mut dyn FnMut(u64) -> i64) {
+    fn push_piece(&mut self, unit: Unit, start: u64, source_offset: &mut dyn FnMut(u64) -> i64) {
         if unit.data.is_empty() {
             return;
         }
         let keyed = unit.unit_start && unit.key.is_some();
-        let unit = match self.held.take() {
-            Some(held) if keyed => {
-                self.push_start(held, source_offset);
-                unit
+        let (unit, start) = match self.held.take() {
+            Some((held, at)) if keyed => {
+                self.push_start(held, at, source_offset);
+                (unit, start)
             }
-            Some(mut held) => {
+            Some((mut held, at)) => {
                 append(&mut held, &unit);
-                held
+                (held, at)
             }
-            None => unit,
+            None => (unit, start),
         };
         if !(unit.unit_start && unit.key.is_some()) {
+            self.jump_seen |= !unit.jumps.is_empty();
             self.push_continuation(unit);
             return;
         }
@@ -471,13 +502,14 @@ impl Playout {
             None => true,
         };
         if has_keyframe || unit.packets() > MAX_HELD_PACKETS {
-            self.push_start(unit, source_offset);
+            self.push_start(unit, start, source_offset);
         } else {
-            self.held = Some(unit);
+            self.held = Some((unit, start));
         }
     }
 
-    fn push_start(&mut self, unit: Unit, source_offset: &mut dyn FnMut(u64) -> i64) {
+    /// A GOP start; `start` is the cutter's index of its first packet.
+    fn push_start(&mut self, unit: Unit, start: u64, source_offset: &mut dyn FnMut(u64) -> i64) {
         let arrival = self.ns(unit.arrived);
         let Some(out_key) = unit.key else {
             return;
@@ -489,10 +521,37 @@ impl Playout {
         let content = self.unwrap(src);
         self.measure_rate(content);
         let o = arrival - ticks_ns(content);
-        if let Some(edge) = self.env.min()
-            && (o - edge).abs() > self.settings.far_ns()
-        {
-            self.timeline_jump(arrival, o, content);
+        let first = content - self.lead(&unit);
+        // The source jumped at or before the keyframe (and not because of an input switch).
+        let key_at = self
+            .cutter
+            .video_pid()
+            .and_then(|pid| first_pes_start(&unit.data, pid))
+            .unwrap_or(0);
+        let jumped = std::mem::take(&mut self.jump_seen) || unit.jumps.iter().any(|&j| j <= key_at);
+        let switched = self.switch_from.is_some_and(|s| start + key_at as u64 >= s);
+        if switched {
+            self.switch_from = None;
+        }
+        // Content that goes back is the source's own timeline going back (a looping file, an
+        // encoder restart), whatever the size of the step, unless an input switch explains
+        // it: the first GOP of an input that lags lands on a keyframe seen before. Content
+        // played already does not come again.
+        let seen = self.recent_keys.contains(&src);
+        let back = self
+            .tail
+            .is_some_and(|t| first < t.content_end - ns_ticks(CONTIG_TOL_NS))
+            && if switched { !seen } else { jumped };
+        if self.recent_keys.len() == RECENT_KEYS {
+            self.recent_keys.pop_front();
+        }
+        self.recent_keys.push_back(src);
+        let far = self
+            .env
+            .min()
+            .is_some_and(|edge| (o - edge).abs() > self.settings.far_ns());
+        if far || back {
+            self.timeline_jump(arrival, o, content, first);
         } else {
             self.env.push(arrival, o);
         }
@@ -527,11 +586,24 @@ impl Playout {
         }
     }
 
-    /// The source timeline jumped: lay the content end to end after what is queued.
-    fn timeline_jump(&mut self, arrival: i128, o: i128, content: i64) {
+    /// Source time from the first packet of a GOP start piece to its keyframe packet.
+    fn lead(&self, unit: &Unit) -> i64 {
+        self.cutter
+            .video_pid()
+            .and_then(|pid| first_pes_start(&unit.data, pid))
+            .and_then(|k| Some(unit.times.get(k)?.saturating_sub(*unit.times.first()?)))
+            .unwrap_or(0)
+            .min(CLOCK_HZ / 2) as i64
+    }
+
+    /// The source timeline jumped: lay the GOP with keyframe content `content` (its first
+    /// packet at `first`) end to end after what is queued. The keyframe follows the queue:
+    /// the packets in front of it are timed on the old clock by the cutter's estimate.
+    fn timeline_jump(&mut self, arrival: i128, o: i128, content: i64, first: i64) {
         self.counters.timeline_jumps += 1;
         self.env.reset(arrival, o);
         self.late_since = None;
+        self.overlap_since = None;
         if let Some(s) = &self.schedule {
             self.off_plan = Some(Some(s.generation));
         }
@@ -546,7 +618,7 @@ impl Playout {
             rate_ppb,
         });
         if let Some(t) = &mut self.tail {
-            t.content_end = content;
+            t.content_end = first;
         }
     }
 
@@ -733,27 +805,32 @@ impl Playout {
     /// puts in front of it go out just before, so a hop that packs PSI differently does not
     /// move the picture.
     fn place_start(&mut self, unit: Unit, content: i64, src: u64, out_key: u64, arrival: i128) {
-        // Source time from the first packet of the piece to the keyframe packet.
-        let lead = self
-            .cutter
-            .video_pid()
-            .and_then(|pid| first_pes_start(&unit.data, pid))
-            .and_then(|k| Some(unit.times.get(k)?.saturating_sub(*unit.times.first()?)))
-            .unwrap_or(0)
-            .min(CLOCK_HZ / 2) as i64;
+        let lead = self.lead(&unit);
         let first = content - lead;
         let span = unit.duration().min(MAX_PIECE_TICKS) as i64;
-        if let Some(t) = &self.tail {
-            let tol = ns_ticks(CONTIG_TOL_NS);
-            if first < t.content_end - tol {
-                // This content was queued or played already.
+        let tol = ns_ticks(CONTIG_TOL_NS);
+        if let Some(over) = self
+            .tail
+            .map(|t| t.content_end - first)
+            .filter(|&o| o > tol)
+        {
+            // This content was queued or played already (an input that lags took over): it is
+            // dropped until the input catches up. Not when it never could within the maximum
+            // (it lags more), nor when the overlap has lasted that long already (the source
+            // went back without a jump the cutter could see): then it is played on as another
+            // timeline rather than leaving the output silent.
+            let max = self.settings.max_ns();
+            let since = *self.overlap_since.get_or_insert(arrival);
+            if ticks_ns(over) <= max && arrival - since <= max {
                 self.counters.overlaps += 1;
                 self.dropping = true;
                 return;
             }
-            if first > t.content_end + tol {
-                self.counters.gaps += 1;
-            }
+            self.timeline_jump(arrival, arrival - ticks_ns(content), content, first);
+        }
+        self.overlap_since = None;
+        if self.tail.is_some_and(|t| first > t.content_end + tol) {
+            self.counters.gaps += 1;
         }
         let mut target = self.target(content, src);
         self.map = Some(self.steer(content, &target));

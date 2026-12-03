@@ -299,6 +299,9 @@ impl StreamCore {
         self.ctx.input = input;
         self.ctx.input_psi = psi;
         self.ctx.splice = splice;
+        if let Some(align) = &mut self.align {
+            align.input_switched();
+        }
         self.pipeline.input_switch(&mut self.ctx);
         self.ctx.input_psi = None;
         self.ctx.splice = None;

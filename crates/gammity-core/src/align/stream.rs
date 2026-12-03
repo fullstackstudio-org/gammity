@@ -192,6 +192,8 @@ impl AlignHandle {
         };
         playout.set_settings(settings);
         playout.set_schedule(schedule);
+        // A new run starts its input anew.
+        playout.input_switched();
         AlignRun {
             handle: self.clone(),
             playout: Some(playout),
@@ -256,6 +258,12 @@ impl AlignRun {
             self.ledger.push_back((Some(pts), offset));
         }
         self.trim_ledger();
+    }
+
+    /// Another input went on air: content that goes back after this is the overlap of an
+    /// input that lags, not a jump of the source timeline.
+    pub(crate) fn input_switched(&mut self) {
+        self.playout().input_switched();
     }
 
     /// The pipeline was replaced: from the next keyframe on the offset is zero until the new

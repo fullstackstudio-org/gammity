@@ -331,6 +331,13 @@ impl Cutter {
         self.emit(now, out);
     }
 
+    /// Index of the next packet pushed (markers are not counted): units are handed out in
+    /// order and cover every counted packet, so a caller can tell where a unit starts.
+    #[must_use]
+    pub fn next_index(&self) -> u64 {
+        self.index_of_next()
+    }
+
     fn index_of_next(&self) -> u64 {
         self.first + (self.data.len() / TS_PACKET_SIZE) as u64
     }
