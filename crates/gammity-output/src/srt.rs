@@ -1169,6 +1169,41 @@ mod tests {
     }
 
     #[test]
+    fn bonded_outputs_need_paths_and_a_port_of_their_own() {
+        let paths = serde_json::json!([
+            { "host": "10.0.0.1", "port": 9000 }, { "host": "10.0.1.1", "port": 9000 }
+        ]);
+        let ok = build(serde_json::json!({
+            "mode": "caller", "port": 0, "bonding": "broadcast", "paths": paths
+        }))
+        .unwrap();
+        assert_eq!(ok.bond, Some(BondMode::Broadcast));
+        let snap = bond_snapshot(&ok.cfg, BondMode::Broadcast, None);
+        assert_eq!(snap.mode, "broadcast");
+        assert_eq!(snap.paths.len(), 2);
+        assert!(snap.paths.iter().all(|p| p.state == BondPathState::Down));
+        assert_eq!(snap.paths[1].address, "10.0.1.1:9000");
+        // Bonding without paths, paths without bonding, bonding on the shared port.
+        assert!(build(serde_json::json!({ "bonding": "backup" })).is_err());
+        assert!(build(serde_json::json!({ "port": 0, "paths": paths })).is_err());
+        assert!(
+            build(serde_json::json!({
+                "port": 0, "shared": true, "bonding": "broadcast",
+                "paths": [{ "port": 9000 }, { "port": 9001 }]
+            }))
+            .is_err()
+        );
+        // A caller path needs a host.
+        assert!(
+            build(serde_json::json!({
+                "mode": "caller", "port": 0, "bonding": "broadcast",
+                "paths": [{ "port": 9000 }, { "host": "a", "port": 9001 }]
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
     fn validates_config() {
         assert!(build(serde_json::json!({})).is_ok());
         assert!(build(serde_json::json!({"mode": "caller", "host": "example.net"})).is_ok());
