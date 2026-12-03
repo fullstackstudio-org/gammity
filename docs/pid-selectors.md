@@ -12,6 +12,9 @@ Selectors are used in:
 | `processing.keep_pids` | keeps only the streams that match (plus PAT, PMT and PCR) |
 | `processing.pid_map[].from` | gives the **first** matching stream (PMT order) the PID in `to` |
 | `filter.drop` / `filter.keep` of outputs, link peers and `gammity` inputs | the same component vocabulary, see [outputs.md](outputs.md) |
+| `transcoders[].audio_tracks[].select` | picks the source audio tracks of a transcoder output track, see [transcoding.md](transcoding.md) |
+
+Every selector can carry [fallbacks](#fallbacks): `audio:aac:nld | audio:nld | audio#0`.
 
 ## Syntax
 
@@ -143,6 +146,68 @@ A `pid_map` entry gives one stream a new output PID. `from` is a PID number or a
   a warning.
 - `pid_layout: "normalize"` numbers the other streams around the mapped ones.
 
+## Fallbacks
+
+A selector can list alternatives separated by `|`, in order of preference. Against every PMT gammity tries them
+from left to right and uses the **first alternative that matches at least one stream of the program**; the
+alternatives after it are ignored. When none matches, the last one is used as it is (so it matches nothing, unless it
+is a PID number). Use it for "the Dutch AAC track, else any Dutch track, else the first audio track":
+
+```
+audio:aac:nld | audio:nld | audio#0
+```
+
+- Spaces around `|` are free. Each alternative is written in its canonical form and the alternatives are joined with
+  ` | `: `Audio:NL|audio#0` is stored as `audio:nld | audio#0`.
+- A selector without `|` is a plain selector and works exactly as before.
+- An empty alternative (`audio:nld |`, `audio || video`) is refused when the config is read, as is an alternative that
+  is not a valid selector; the error names the alternative (`alternative 2 ("video:aac"): codec aac belongs to audio,
+  not video`). An alternative that is listed twice is a warning: the second can never be used.
+- A PID number counts as matching only when the program has that PID (an elementary stream, the PMT or the PCR PID):
+  `4000 | audio#0` maps PID 4000 while the provider sends it and the first audio track otherwise.
+- Every new PMT chooses again. When the preferred stream disappears the fallback takes over; when it comes back (the
+  provider restores it, the main input is on air again) the preferred alternative wins again.
+
+Per setting:
+
+| Setting | With fallbacks |
+| --- | --- |
+| `processing.pid_map[].from` | the first alternative that matches a stream that no earlier entry mapped gives its first stream (PMT order) the PID in `to` |
+| `processing.keep_pids` / `drop_pids` | each entry chooses its alternative on its own, then the entries add up as before |
+| `filter.keep` / `filter.drop` | the same, per component; every alternative has to be a stream selector (no PID number, `pmt` or `pcr`) |
+| `transcoders[].audio_tracks[].select` | the first alternative that matches a source audio track; chosen when the transcoder starts, and again when the tracks of the source change |
+
+Examples:
+
+```json
+"processing": {
+  "pid_map": [
+    { "from": "video#0", "to": 256 },
+    { "from": "audio:aac:nld | audio:nld | audio#0", "to": 257 },
+    { "from": "audio:ac3 | audio:eac3", "to": 258 }
+  ],
+  "keep_pids": ["video#0", "audio:aac:nld | audio#0", "audio:ac3 | audio:eac3", "subtitle:nld | subtitle#0"]
+}
+```
+
+An output that keeps the Dutch audio, or the first audio track when there is none:
+
+```json
+{ "type": "http_ts", "id": "web", "filter": { "keep": ["video", "audio:nld | audio#0"] } }
+```
+
+A transcoder output track from the Dutch track, else the English one, else the first:
+
+```json
+"audio_tracks": [
+  { "select": "audio:nld | audio:eng | audio#0", "audio": { "codec": "aac", "bitrate_kbps": 128 } }
+]
+```
+
+`select` in `audio_tracks[]` takes audio alternatives only: `audio`, `audio:<language>`, `audio#<position>`,
+`audio:<language>#<position>` and PID numbers (the transcoder does not know the codec of a source track). An entry
+uses one of `index`, `language`, `pid` or `select`.
+
 ## Seeing what a selector picks
 
 The API lists the elementary streams of the input on air with the selector that names each of them, and previews
@@ -153,7 +218,9 @@ GET /api/v1/streams/{id}/pids/select?select=audio:aac:nld
 ```
 
 answers the PMT of the input (PID, kind, codec, language, position, bitrate and the shortest selector per stream),
-`matched` (what a filter matches) and `resolved` (what `pid_map` maps). See [api.md](api.md).
+`matched` (what a filter matches) and `resolved` (what `pid_map` maps). For a selector with fallbacks,
+`alternatives` lists every alternative with whether it matches now and the PIDs it matches on its own, and
+`alternative` / `alternative_select` say which one is in use. See [api.md](api.md).
 
 ## Service provider
 

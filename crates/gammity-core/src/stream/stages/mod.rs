@@ -51,7 +51,7 @@ pub use eit_feed::{EitFeed, LiveEit, SiPart, SiTable};
 pub use filter_remap::{FilterRemap, PidAction, PidTable};
 pub use layout::{
     CODEC_NAMES, Lang, Languages, PidLayout, PidRef, SelectKind, StreamSelect, canonical_lang,
-    codec_by_name, lang_eq, select_pids,
+    chosen_alternative, codec_by_name, lang_eq, present_pids, select_pids,
 };
 pub use psi_builder::{InputService, LiveService, PmtHook, ServiceSpec};
 pub use select::ProgramSelector;
@@ -154,7 +154,7 @@ impl Default for SiTables {
 }
 
 /// One explicit PID rewrite.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PidMapping {
     /// Input PID or selector (only the first matching stream is rewritten).
     pub from: PidRef,

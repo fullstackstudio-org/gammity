@@ -593,6 +593,17 @@
             "integer",
             "null"
           ]
+        },
+        "select": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PidSelector"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Select the source tracks with a PID selector of audio alternatives: `audio:<language>`,\n`audio#<position>`, `audio:<language>#<position>`, `audio` or a PID number, with\nfallbacks separated by `|` (`audio:nld | audio:eng | audio#0`): the first alternative\nthat matches a source track is used."
         }
       },
       "type": "object"
@@ -1964,8 +1975,8 @@
       ]
     },
     "Component": {
-      "description": "A component by type: an elementary stream selector (`video`, `audio`, `subtitle`, `teletext`, `scte35`, `data` (other private streams), optionally followed by `:<codec>`, `:<language>` and `#<position>` counted from 0, like `audio:nld`, `audio:aac:nld` or `audio#1`; or `codec:<name>`), or a table kind: `eit` (both kinds), `eit_pf`, `eit_schedule`, `sdt`, `nit`, `tdt`, `tot`, `ca` (CAT, ECM/EMM PIDs and CA descriptors; `cat` is another name).",
-      "pattern": "^(eit|eit_pf|eit_schedule|sdt|nit|tdt|tot|ca|cat|[Cc][Oo][Dd][Ee][Cc]:[A-Za-z0-9_.-]+|([Vv]ideo|[Aa]udio|[Ss]ubtitle|[Tt]eletext|[Dd]ata|[Ss][Cc][Tt][Ee]35)(:[A-Za-z0-9_.-]+){0,2}(#[0-9]+)?)$",
+      "description": "A component by type: an elementary stream selector (`video`, `audio`, `subtitle`, `teletext`, `scte35`, `data` (other private streams), optionally followed by `:<codec>`, `:<language>` and `#<position>` counted from 0, like `audio:nld`, `audio:aac:nld` or `audio#1`; or `codec:<name>`; alternatives separated by `|` are fallbacks, the first that matches a stream is used: `audio:aac:nld | audio#0`), or a table kind: `eit` (both kinds), `eit_pf`, `eit_schedule`, `sdt`, `nit`, `tdt`, `tot`, `ca` (CAT, ECM/EMM PIDs and CA descriptors; `cat` is another name).",
+      "pattern": "^(eit|eit_pf|eit_schedule|sdt|nit|tdt|tot|ca|cat|([Cc][Oo][Dd][Ee][Cc]:[A-Za-z0-9_.-]+|([Vv]ideo|[Aa]udio|[Ss]ubtitle|[Tt]eletext|[Dd]ata|[Ss][Cc][Tt][Ee]35)(:[A-Za-z0-9_.-]+){0,2}(#[0-9]+)?)( *\\| *([Cc][Oo][Dd][Ee][Cc]:[A-Za-z0-9_.-]+|([Vv]ideo|[Aa]udio|[Ss]ubtitle|[Tt]eletext|[Dd]ata|[Ss][Cc][Tt][Ee]35)(:[A-Za-z0-9_.-]+){0,2}(#[0-9]+)?))*)$",
       "type": "string"
     },
     "ComponentFilter": {
@@ -5283,7 +5294,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Stable mode for an unstable source: a delay buffer between the input and the stream,\npaced by the source's PCR, and optionally redundant sources merged with this one. See\ndocs/inputs.md, \"Unstable internet sources\"."
+              "description": "Stable mode for an unstable source: a delay buffer between the input and the stream,\npaced by the source's PCR, and optionally redundant sources merged with this one. See\ndocs/inputs.md, \"Stable mode\"."
             },
             "t2mi": {
               "anyOf": [
@@ -5402,7 +5413,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Stable mode for an unstable source: a delay buffer between the input and the stream,\npaced by the source's PCR, and optionally redundant sources merged with this one. See\ndocs/inputs.md, \"Unstable internet sources\"."
+              "description": "Stable mode for an unstable source: a delay buffer between the input and the stream,\npaced by the source's PCR, and optionally redundant sources merged with this one. See\ndocs/inputs.md, \"Stable mode\"."
             },
             "t2mi": {
               "anyOf": [
@@ -5543,7 +5554,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Stable mode for an unstable source: a delay buffer between the input and the stream,\npaced by the source's PCR, and optionally redundant sources merged with this one. See\ndocs/inputs.md, \"Unstable internet sources\"."
+              "description": "Stable mode for an unstable source: a delay buffer between the input and the stream,\npaced by the source's PCR, and optionally redundant sources merged with this one. See\ndocs/inputs.md, \"Stable mode\"."
             },
             "timeout_s": {
               "default": 5,
@@ -5713,7 +5724,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Stable mode for an unstable source: a delay buffer between the input and the stream,\npaced by the source's PCR, and optionally redundant sources merged with this one. See\ndocs/inputs.md, \"Unstable internet sources\"."
+              "description": "Stable mode for an unstable source: a delay buffer between the input and the stream,\npaced by the source's PCR, and optionally redundant sources merged with this one. See\ndocs/inputs.md, \"Stable mode\"."
             },
             "statsout_s": {
               "description": "Log the libsrt statistics of the connection every this many seconds as one JSON line\n(log target `gammity::srt::stats`).",
@@ -10192,11 +10203,11 @@
           "type": "integer"
         },
         {
-          "pattern": "^([Pp][Mm][Tt]|[Pp][Cc][Rr]|[0-9]+|[Cc][Oo][Dd][Ee][Cc]:[A-Za-z0-9_.-]+|([Vv]ideo|[Aa]udio|[Ss]ubtitle|[Tt]eletext|[Dd]ata|[Ss][Cc][Tt][Ee]35)(:[A-Za-z0-9_.-]+){0,2}(#[0-9]+)?)$",
+          "pattern": "^([Pp][Mm][Tt]|[Pp][Cc][Rr]|[0-9]+|[Cc][Oo][Dd][Ee][Cc]:[A-Za-z0-9_.-]+|([Vv]ideo|[Aa]udio|[Ss]ubtitle|[Tt]eletext|[Dd]ata|[Ss][Cc][Tt][Ee]35)(:[A-Za-z0-9_.-]+){0,2}(#[0-9]+)?)( *\\| *([Pp][Mm][Tt]|[Pp][Cc][Rr]|[0-9]+|[Cc][Oo][Dd][Ee][Cc]:[A-Za-z0-9_.-]+|([Vv]ideo|[Aa]udio|[Ss]ubtitle|[Tt]eletext|[Dd]ata|[Ss][Cc][Tt][Ee]35)(:[A-Za-z0-9_.-]+){0,2}(#[0-9]+)?))*$",
           "type": "string"
         }
       ],
-      "description": "A PID number (0..=8190) or a selector: `pmt`, `pcr`, `codec:<codec>`, or a kind (`video`, `audio`, `subtitle`, `teletext`, `data`, `scte35`) optionally followed by `:<codec>`, `:<language>` and `#<position>`, for example `audio:aac:nld`, `audio:mp2`, `video#0` or `audio:nld#1`. Codecs: mpeg1video, mpeg2video, mpeg4video, h264 (alias avc, mp4), hevc (alias h265), mp1, mp2 (alias mp2a), aac (alias mp4a), aac_latm, ac3, eac3, dts, dvb_subtitle, teletext. Languages are ISO 639-2 codes (nld, eng, deu); ISO 639-1 codes (nl, en, de) are normalised to them. The position counts the streams that match the rest, from 0. In drop_pids and keep_pids a selector matches every stream that satisfies all its parts; in pid_map the first one (PMT order) is mapped."
+      "description": "A PID number (0..=8190) or a selector: `pmt`, `pcr`, `codec:<codec>`, or a kind (`video`, `audio`, `subtitle`, `teletext`, `data`, `scte35`) optionally followed by `:<codec>`, `:<language>` and `#<position>`, for example `audio:aac:nld`, `audio:mp2`, `video#0` or `audio:nld#1`. Codecs: mpeg1video, mpeg2video, mpeg4video, h264 (alias avc, mp4), hevc (alias h265), mp1, mp2 (alias mp2a), aac (alias mp4a), aac_latm, ac3, eac3, dts, dvb_subtitle, teletext. Languages are ISO 639-2 codes (nld, eng, deu); ISO 639-1 codes (nl, en, de) are normalised to them. The position counts the streams that match the rest, from 0. In drop_pids and keep_pids a selector matches every stream that satisfies all its parts; in pid_map the first one (PMT order) is mapped. Fallbacks: alternatives separated by `|` (`audio:aac:nld | audio:nld | audio#0`) are tried in order against every PMT and the first that matches a stream of the program is used."
     },
     "Pilot": {
       "description": "Pilot symbols.",

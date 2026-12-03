@@ -165,6 +165,11 @@ export interface AudioTrack {
   out_pid?: number | null;
   /** Select the source track with this PID. */
   pid?: number | null;
+  /** Select the source tracks with a PID selector of audio alternatives: `audio:<language>`,
+   * `audio#<position>`, `audio:<language>#<position>`, `audio` or a PID number, with
+   * fallbacks separated by `|` (`audio:nld | audio:eng | audio#0`): the first alternative
+   * that matches a source track is used. */
+  select?: PidSelector | null;
 }
 
 /** `settings.audit`: the audit log of configuration changes, logins and operator actions.
@@ -624,7 +629,7 @@ export type ClusterTransport = "http" | "srt";
 /** Terrestrial code rate. */
 export type CodeRate = "1/2" | "2/3" | "3/4" | "5/6" | "7/8";
 
-/** A component by type: an elementary stream selector (`video`, `audio`, `subtitle`, `teletext`, `scte35`, `data` (other private streams), optionally followed by `:<codec>`, `:<language>` and `#<position>` counted from 0, like `audio:nld`, `audio:aac:nld` or `audio#1`; or `codec:<name>`), or a table kind: `eit` (both kinds), `eit_pf`, `eit_schedule`, `sdt`, `nit`, `tdt`, `tot`, `ca` (CAT, ECM/EMM PIDs and CA descriptors; `cat` is another name). */
+/** A component by type: an elementary stream selector (`video`, `audio`, `subtitle`, `teletext`, `scte35`, `data` (other private streams), optionally followed by `:<codec>`, `:<language>` and `#<position>` counted from 0, like `audio:nld`, `audio:aac:nld` or `audio#1`; or `codec:<name>`; alternatives separated by `|` are fallbacks, the first that matches a stream is used: `audio:aac:nld | audio#0`), or a table kind: `eit` (both kinds), `eit_pf`, `eit_schedule`, `sdt`, `nit`, `tdt`, `tot`, `ca` (CAT, ECM/EMM PIDs and CA descriptors; `cat` is another name). */
 export type Component = string;
 
 /** Which components pass: `{ "drop": [...] }` removes the listed components, `{ "keep": [...] }`
@@ -1628,7 +1633,7 @@ export type Input = {
   source?: string | null;
   /** Stable mode for an unstable source: a delay buffer between the input and the stream,
    * paced by the source's PCR, and optionally redundant sources merged with this one. See
-   * docs/inputs.md, "Unstable internet sources". */
+   * docs/inputs.md, "Stable mode". */
   stable?: StableMode | null;
   /** Take the inner transport stream out of a T2-MI feed on this input. Untested on real
    * feeds; see docs/dvb.md. */
@@ -1664,7 +1669,7 @@ export type Input = {
   reconnect_delay_s?: number;
   /** Stable mode for an unstable source: a delay buffer between the input and the stream,
    * paced by the source's PCR, and optionally redundant sources merged with this one. See
-   * docs/inputs.md, "Unstable internet sources". */
+   * docs/inputs.md, "Stable mode". */
   stable?: StableMode | null;
   /** Take the inner transport stream out of a T2-MI feed on this input. Untested on real
    * feeds; see docs/dvb.md. */
@@ -1711,7 +1716,7 @@ export type Input = {
   segment_timeout_s?: number;
   /** Stable mode for an unstable source: a delay buffer between the input and the stream,
    * paced by the source's PCR, and optionally redundant sources merged with this one. See
-   * docs/inputs.md, "Unstable internet sources". */
+   * docs/inputs.md, "Stable mode". */
   stable?: StableMode | null;
   /** How long the input may deliver no data before it counts as failed. Default: 5 s. */
   timeout_s?: number | null;
@@ -1761,7 +1766,7 @@ export type Input = {
   publish?: PlayPolicy | null;
   /** Stable mode for an unstable source: a delay buffer between the input and the stream,
    * paced by the source's PCR, and optionally redundant sources merged with this one. See
-   * docs/inputs.md, "Unstable internet sources". */
+   * docs/inputs.md, "Stable mode". */
   stable?: StableMode | null;
   /** Log the libsrt statistics of the connection every this many seconds as one JSON line
    * (log target `gammity::srt::stats`). */
@@ -3297,7 +3302,7 @@ export interface PidMapEntry {
 /** How output PIDs are assigned. */
 export type PidMode = "auto" | "preserve";
 
-/** A PID number (0..=8190) or a selector: `pmt`, `pcr`, `codec:<codec>`, or a kind (`video`, `audio`, `subtitle`, `teletext`, `data`, `scte35`) optionally followed by `:<codec>`, `:<language>` and `#<position>`, for example `audio:aac:nld`, `audio:mp2`, `video#0` or `audio:nld#1`. Codecs: mpeg1video, mpeg2video, mpeg4video, h264 (alias avc, mp4), hevc (alias h265), mp1, mp2 (alias mp2a), aac (alias mp4a), aac_latm, ac3, eac3, dts, dvb_subtitle, teletext. Languages are ISO 639-2 codes (nld, eng, deu); ISO 639-1 codes (nl, en, de) are normalised to them. The position counts the streams that match the rest, from 0. In drop_pids and keep_pids a selector matches every stream that satisfies all its parts; in pid_map the first one (PMT order) is mapped. */
+/** A PID number (0..=8190) or a selector: `pmt`, `pcr`, `codec:<codec>`, or a kind (`video`, `audio`, `subtitle`, `teletext`, `data`, `scte35`) optionally followed by `:<codec>`, `:<language>` and `#<position>`, for example `audio:aac:nld`, `audio:mp2`, `video#0` or `audio:nld#1`. Codecs: mpeg1video, mpeg2video, mpeg4video, h264 (alias avc, mp4), hevc (alias h265), mp1, mp2 (alias mp2a), aac (alias mp4a), aac_latm, ac3, eac3, dts, dvb_subtitle, teletext. Languages are ISO 639-2 codes (nld, eng, deu); ISO 639-1 codes (nl, en, de) are normalised to them. The position counts the streams that match the rest, from 0. In drop_pids and keep_pids a selector matches every stream that satisfies all its parts; in pid_map the first one (PMT order) is mapped. Fallbacks: alternatives separated by `|` (`audio:aac:nld | audio:nld | audio#0`) are tried in order against every PMT and the first that matches a stream of the program is used. */
 export type PidSelector = number | string;
 
 /** Pilot symbols. */

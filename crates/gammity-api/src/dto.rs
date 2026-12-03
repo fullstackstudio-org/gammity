@@ -820,6 +820,29 @@ pub struct PidSelectResponse {
     /// when nothing matches (the entry is then inactive).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub resolved: Option<u16>,
+    /// The alternatives of the selector in order of preference (`audio:aac:nld | audio#0` has
+    /// two; a selector without `|` one). Empty without `?select=`.
+    #[serde(default)]
+    pub alternatives: Vec<SelectAlternative>,
+    /// Index into `alternatives` of the one in use: the first that matches a PID of the
+    /// program now (the last when none does but it names a PID number). Absent without
+    /// `?select=` or when nothing matches.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub alternative: Option<u32>,
+    /// The text of the alternative in use (canonical spelling).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub alternative_select: Option<String>,
+}
+
+/// One alternative of the selector of [`PidSelectResponse`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SelectAlternative {
+    /// The alternative in its canonical spelling (`audio:nld`).
+    pub select: String,
+    /// Whether it matches at least one PID of the program now.
+    pub matches: bool,
+    /// The PIDs of the program it matches on its own, in PMT order.
+    pub pids: Vec<u16>,
 }
 
 /// One elementary stream of [`PidSelectResponse`].

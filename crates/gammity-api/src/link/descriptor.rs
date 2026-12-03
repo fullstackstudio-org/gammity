@@ -600,6 +600,17 @@ fn track_matches(c: &Component, all: &[LinkTrack], i: usize) -> bool {
     let Component::Es(sel) = c else {
         return false;
     };
+    // Fallbacks: the first alternative that names any track decides.
+    let alts = sel.alternatives();
+    let chosen = alts
+        .iter()
+        .find(|a| (0..all.len()).any(|j| selector_matches_track(a, all, j)))
+        .or_else(|| alts.last());
+    chosen.is_some_and(|a| selector_matches_track(a, all, i))
+}
+
+/// Whether track `i` of `all` is one a single (non-fallback) selector selects.
+fn selector_matches_track(sel: &PidSelector, all: &[LinkTrack], i: usize) -> bool {
     let Some(t) = all.get(i) else {
         return false;
     };
@@ -820,6 +831,10 @@ mod tests {
         assert_eq!(picks("audio#2"), vec![3]);
         assert_eq!(picks("video#0"), vec![0]);
         assert_eq!(picks("video:hevc"), Vec::<usize>::new());
+        // Fallbacks: the first alternative that names a track decides.
+        assert_eq!(picks("audio:fra | audio:nld | audio"), vec![1, 2]);
+        assert_eq!(picks("audio:eng | audio:nld"), vec![3]);
+        assert_eq!(picks("audio:fra | teletext"), Vec::<usize>::new());
     }
 
     /// The transports a stream offers, for a config with `link` and a `link` output with

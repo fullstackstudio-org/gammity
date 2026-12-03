@@ -13281,6 +13281,30 @@
     "PidSelectResponse": {
       "description": "`GET /streams/{id}/pids/select`: the elementary streams of the program an input delivers,\nin the vocabulary of PID selectors, and which of them a selector picks. Selectors in\n`processing.drop_pids`, `keep_pids` and `pid_map[].from` resolve against exactly this\nprogram.",
       "properties": {
+        "alternative": {
+          "description": "Index into `alternatives` of the one in use: the first that matches a PID of the\nprogram now (the last when none does but it names a PID number). Absent without\n`?select=` or when nothing matches.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "alternative_select": {
+          "description": "The text of the alternative in use (canonical spelling).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "alternatives": {
+          "default": [],
+          "description": "The alternatives of the selector in order of preference (`audio:aac:nld | audio#0` has\ntwo; a selector without `|` one). Empty without `?select=`.",
+          "items": {
+            "$ref": "#/$defs/SelectAlternative"
+          },
+          "type": "array"
+        },
         "input": {
           "description": "The input whose program is shown (the one on air unless `?input=` names one); absent\nwhile no input runs.",
           "type": [
@@ -16060,6 +16084,35 @@
         "eit_schedule",
         "eit_present_following",
         "descriptors"
+      ],
+      "type": "object"
+    },
+    "SelectAlternative": {
+      "description": "One alternative of the selector of [`PidSelectResponse`].",
+      "properties": {
+        "matches": {
+          "description": "Whether it matches at least one PID of the program now.",
+          "type": "boolean"
+        },
+        "pids": {
+          "description": "The PIDs of the program it matches on its own, in PMT order.",
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "select": {
+          "description": "The alternative in its canonical spelling (`audio:nld`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "select",
+        "matches",
+        "pids"
       ],
       "type": "object"
     },

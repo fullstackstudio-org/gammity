@@ -131,6 +131,75 @@ fn compound_pid_selectors_parse_and_explain_mistakes() {
 }
 
 #[test]
+fn pid_selector_fallbacks_load_everywhere_and_explain_mistakes() {
+    let mut c = base();
+    c["streams"][0]["processing"] = json!({
+        "pid_map": [{ "from": "Audio:AAC:NL|audio:nld |  audio#0", "to": 600 }],
+        "keep_pids": ["video#0", "audio:eng | audio#1"]
+    });
+    c["streams"][0]["outputs"] = json!([{
+        "type": "http_ts", "id": "h",
+        "filter": { "keep": ["video", "audio:aac:nld | audio#0"] }
+    }]);
+    let loaded = load_str(&c.to_string()).expect("valid config");
+    let s = &loaded.config.streams[0];
+    assert_eq!(
+        s.processing.pid_map[0].from.to_string(),
+        "audio:aac:nld | audio:nld | audio#0"
+    );
+    assert_eq!(s.processing.keep_pids[1].to_string(), "audio:eng | audio#1");
+    let written = serde_json::to_value(&loaded.config).unwrap();
+    assert_eq!(
+        written["streams"][0]["outputs"][0]["filter"]["keep"][1],
+        json!("audio:aac:nld | audio#0")
+    );
+
+    for (sel, why) in [
+        ("audio:nld |", "alternative 2 is empty"),
+        ("audio:nld | | audio#0", "alternative 2 is empty"),
+        ("audio:nld | video:aac", "alternative 2"),
+    ] {
+        let mut c = base();
+        c["streams"][0]["processing"] = json!({ "pid_map": [{ "from": sel, "to": 600 }] });
+        let (path, message) = parse_error(&c);
+        assert_eq!(path, "streams[0].processing.pid_map[0].from", "{sel}");
+        assert!(message.contains(why), "{sel}: {message}");
+    }
+    // A filter follows the PMT: no PID numbers, not even as a fallback.
+    let mut c = base();
+    c["streams"][0]["outputs"] = json!([{
+        "type": "http_ts", "id": "h", "filter": { "drop": ["audio:eng | 256"] }
+    }]);
+    let (path, message) = parse_error(&c);
+    assert_eq!(path, "streams[0].outputs[0].filter.drop[0]");
+    assert!(message.contains("fallback alternative"), "{message}");
+}
+
+#[test]
+fn a_duplicate_fallback_alternative_is_a_warning() {
+    let mut c = base();
+    c["streams"][0]["processing"] = json!({
+        "drop_pids": ["audio:nld | audio#0 | audio:nl"],
+        "pid_map": [{ "from": "audio#0 | audio#0", "to": 600 }]
+    });
+    support::assert_warning(
+        &c,
+        "streams[0].processing.drop_pids[0]",
+        "audio:nld is listed twice",
+    );
+    support::assert_warning(
+        &c,
+        "streams[0].processing.pid_map[0].from",
+        "audio#0 is listed twice",
+    );
+    let mut c = base();
+    c["streams"][0]["outputs"] = json!([{
+        "type": "http_ts", "id": "h", "filter": { "drop": ["audio:eng | audio:eng"] }
+    }]);
+    support::assert_warning(&c, "streams[0].outputs[0].filter.drop[0]", "listed twice");
+}
+
+#[test]
 fn bad_values_of_custom_types() {
     let mut c = base();
     c["http"]["trusted_proxies"] = json!(["10.0.0.0/33"]);

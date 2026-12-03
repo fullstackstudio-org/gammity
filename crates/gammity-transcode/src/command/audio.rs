@@ -1,8 +1,9 @@
 //! Audio (AD-34, AD-59, AD-63): which source tracks become output tracks, how each is encoded,
 //! and the filter graph for the tracks that need one.
 //!
-//! One output stream per `(audio_tracks[] entry, matching source track)`; with no entries every
-//! source track is mapped once with the default `audio` profile. One source track can feed
+//! One output stream per `(audio_tracks[] entry, matching source track)`; an entry's `select`
+//! may list fallbacks (`audio:nld | audio#0`) and uses the first that matches a source track;
+//! with no entries every source track is mapped once with the default `audio` profile. One source track can feed
 //! several entries (AAC stereo plus an AC-3 copy). The profile of an output stream is the
 //! transcoder's `audio`, overlaid field by field with the entry's `audio`, overlaid with the
 //! rendition's `audio`.
@@ -19,7 +20,10 @@
 
 use std::collections::BTreeMap;
 
-use gammity_config::model::{AudioCodec, AudioProfile, AudioTrack, ChannelLayout};
+use gammity_config::model::{
+    AudioCodec, AudioProfile, AudioTrack, ChannelLayout, PidSelector, SelectKind,
+};
+use gammity_core::stream::stages::lang_eq;
 
 use super::{BuildError, SourceAudio};
 use crate::probe::Capabilities;
@@ -81,6 +85,65 @@ enum Selector {
     Index(u32),
     Language(String),
     Pid(u16),
+    /// `select`: alternatives in order of preference, the first that matches a track is used.
+    Select(String, Vec<Alternative>),
+}
+
+/// One alternative of `select`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Alternative {
+    /// A source track by PID.
+    Pid(u16),
+    /// Tracks with this language (bibliographic and terminology codes are equal: `dut` is
+    /// `nld`), the `index`-th of them when given (counted from 0).
+    Audio {
+        lang: Option<[u8; 3]>,
+        index: Option<u32>,
+    },
+}
+
+impl Alternative {
+    /// `None` for a selector validation refuses (not audio, or with a codec).
+    fn of(sel: &PidSelector) -> Option<Self> {
+        if let PidSelector::Pid(p) = sel {
+            return Some(Self::Pid(*p));
+        }
+        let s = sel.as_select()?;
+        if s.kind != SelectKind::Audio || s.codec.is_some() {
+            return None;
+        }
+        let lang = match &s.lang {
+            Some(l) => Some(l.as_bytes().try_into().ok()?),
+            None => None,
+        };
+        Some(Self::Audio {
+            lang,
+            index: s.index,
+        })
+    }
+
+    fn matches<'a>(&self, tracks: &'a [SourceAudio]) -> Vec<&'a SourceAudio> {
+        match self {
+            Self::Pid(p) => tracks.iter().filter(|t| t.pid == *p).collect(),
+            Self::Audio { lang, index } => {
+                let mut found = tracks.iter().filter(|t| {
+                    lang.is_none_or(|want| {
+                        t.language
+                            .as_deref()
+                            .and_then(|l| <[u8; 3]>::try_from(l.as_bytes()).ok())
+                            .is_some_and(|have| lang_eq(want, have))
+                    })
+                });
+                match index {
+                    Some(n) => found
+                        .nth(usize::try_from(*n).unwrap_or(usize::MAX))
+                        .into_iter()
+                        .collect(),
+                    None => found.collect(),
+                }
+            }
+        }
+    }
 }
 
 impl Selector {
@@ -92,6 +155,14 @@ impl Selector {
             Self::Language(l.clone())
         } else if let Some(p) = t.pid {
             Self::Pid(p)
+        } else if let Some(sel) = &t.select {
+            Self::Select(
+                sel.to_string(),
+                sel.alternatives()
+                    .iter()
+                    .filter_map(Alternative::of)
+                    .collect(),
+            )
         } else {
             Self::All
         }
@@ -103,6 +174,7 @@ impl Selector {
             Self::Index(i) => format!("index {i}"),
             Self::Language(l) => format!("language {l}"),
             Self::Pid(p) => format!("pid {p}"),
+            Self::Select(text, _) => format!("select {text}"),
         }
     }
 
@@ -115,6 +187,11 @@ impl Selector {
                 .filter(|t| t.language.as_deref() == Some(l.as_str()))
                 .collect(),
             Self::Pid(p) => tracks.iter().filter(|t| t.pid == *p).collect(),
+            Self::Select(_, alts) => alts
+                .iter()
+                .map(|a| a.matches(tracks))
+                .find(|found| !found.is_empty())
+                .unwrap_or_default(),
         }
     }
 }

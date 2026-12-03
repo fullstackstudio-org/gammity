@@ -39,6 +39,7 @@ also take PID numbers.)
 | `scte35` | SCTE-35 ad markers (stream type `0x86`). |
 | `data` | Every other private data stream. |
 | `codec:<name>` | Streams of one codec (`codec:ac3`, `codec:hevc`, ...). |
+| `<a> \| <b>` | [Fallbacks](pid-selectors.md#fallbacks) of stream selectors: the first alternative that matches a stream is used (`audio:nld \| audio#0`). |
 | `eit` | Both EIT kinds: `eit_pf` (present/following, tables 0x4E/0x4F) and `eit_schedule` (0x50..0x6F). |
 | `sdt` | The SDT (actual and other). A BAT on the same PID stays. |
 | `nit` | The NIT, and the network entry of the PAT. |

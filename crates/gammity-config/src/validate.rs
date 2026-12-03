@@ -2185,6 +2185,15 @@ impl Validator {
         }
         self.stream_tot(&format!("{base}.psi"), &p.psi);
 
+        for (name, list) in [("drop_pids", &p.drop_pids), ("keep_pids", &p.keep_pids)] {
+            for (k, sel) in list.iter().enumerate() {
+                self.selector_alternatives(&format!("{base}.{name}[{k}]"), sel);
+            }
+        }
+        for (k, entry) in p.pid_map.iter().enumerate() {
+            self.selector_alternatives(&format!("{base}.pid_map[{k}].from"), &entry.from);
+        }
+
         for (k, entry) in p.pid_map.iter().enumerate() {
             let ebase = format!("{base}.pid_map[{k}]");
             if !(32..=8190).contains(&entry.to) {

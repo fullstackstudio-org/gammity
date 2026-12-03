@@ -298,7 +298,7 @@ pub struct UdpInput {
     pub igmp_renew_s: Option<u32>,
     /// Stable mode for an unstable source: a delay buffer between the input and the stream,
     /// paced by the source's PCR, and optionally redundant sources merged with this one. See
-    /// docs/inputs.md, "Unstable internet sources".
+    /// docs/inputs.md, "Stable mode".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stable: Option<StableMode>,
     /// Descramble this input. Descrambling is only lawful for content you hold the rights to
@@ -370,7 +370,7 @@ pub struct HttpInput {
     pub mirrors: Vec<String>,
     /// Stable mode for an unstable source: a delay buffer between the input and the stream,
     /// paced by the source's PCR, and optionally redundant sources merged with this one. See
-    /// docs/inputs.md, "Unstable internet sources".
+    /// docs/inputs.md, "Stable mode".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stable: Option<StableMode>,
     /// Descramble this input. Descrambling is only lawful for content you hold the rights to
@@ -500,7 +500,7 @@ pub struct HlsInput {
     pub cache_buster: bool,
     /// Stable mode for an unstable source: a delay buffer between the input and the stream,
     /// paced by the source's PCR, and optionally redundant sources merged with this one. See
-    /// docs/inputs.md, "Unstable internet sources".
+    /// docs/inputs.md, "Stable mode".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stable: Option<StableMode>,
     /// Descramble this input. Descrambling is only lawful for content you hold the rights to
@@ -678,7 +678,7 @@ pub struct SrtInput {
     pub statsout_s: Option<u32>,
     /// Stable mode for an unstable source: a delay buffer between the input and the stream,
     /// paced by the source's PCR, and optionally redundant sources merged with this one. See
-    /// docs/inputs.md, "Unstable internet sources".
+    /// docs/inputs.md, "Stable mode".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stable: Option<StableMode>,
     /// Descramble this input. Descrambling is only lawful for content you hold the rights to

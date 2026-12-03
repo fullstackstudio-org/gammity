@@ -1222,3 +1222,43 @@ fn transcoded_video_with_copied_audio_copies_every_audio_track() {
     assert_eq!(values(&args, "-c:a:0"), ["copy"]);
     assert_eq!(values(&args, "-c:a:1"), ["aac"]);
 }
+
+#[test]
+fn an_audio_track_select_uses_the_first_alternative_that_matches() {
+    let facts = multi(); // 257 eng, 258 deu
+    let maps = |select: &str| {
+        values(
+            &args_of(
+                with_audio(json!({ "audio_tracks": [
+                    { "select": select, "audio": { "codec": "copy" } }
+                ] })),
+                &facts,
+            ),
+            "-map",
+        )
+    };
+    // No French track: the German one (`ger` equals `deu`) is used, not the fallback after it.
+    let m = maps("audio:fra | audio:ger | audio#0");
+    assert!(m.iter().any(|v| v.contains("258")), "{m:?}");
+    assert!(!m.iter().any(|v| v.contains("257")), "{m:?}");
+    // The preferred alternative wins when the source has it.
+    let m = maps("audio:eng | audio:deu");
+    assert!(m.iter().any(|v| v.contains("257")), "{m:?}");
+    assert!(!m.iter().any(|v| v.contains("258")), "{m:?}");
+    // A PID and a position work as alternatives too.
+    let m = maps("999 | audio#1");
+    assert!(m.iter().any(|v| v.contains("258")), "{m:?}");
+    // Nothing matches: the entry is an error naming the selector.
+    match build_with(
+        &with_audio(json!({ "audio_tracks": [{ "select": "audio:fra | audio:spa" }] })),
+        &facts,
+        |_| {},
+    )
+    .unwrap_err()
+    {
+        BuildError::AudioTrackNotFound { entry: 0, selector } => {
+            assert_eq!(selector, "select audio:fra | audio:spa");
+        }
+        other => panic!("{other:?}"),
+    }
+}

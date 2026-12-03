@@ -52,6 +52,12 @@ pub fn pid_ref(sel: &PidSelector) -> Option<PidRef> {
             },
             index: s.index,
         }),
+        PidSelector::Fallback(alts) => PidRef::First(
+            alts.iter()
+                .map(pid_ref)
+                .collect::<Option<Vec<PidRef>>>()?
+                .into(),
+        ),
     })
 }
 

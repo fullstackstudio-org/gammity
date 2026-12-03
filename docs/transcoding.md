@@ -339,7 +339,7 @@ What the transcoder covers, field by field.
 | Logo | `logo { file, when, position, offset, opacity }`, per rendition too ([Overlays](#overlays-logo-text-clock-and-subtitles)) |
 | Burn-in | `burn[]`: `text` (changeable through the API), `time` (`format`, `timezone`), `subtitles` (`track`); `font`, `size`, `color`, `position`, `offset`, `box` |
 | Audio settings | `audio { codec, bitrate_kbps, sample_rate, channels or layout, volume_db or volume, loudness, split_channels }` |
-| Track mapping | `audio_tracks[]`: select by `index`, `language` or `pid`, `out_pid`, `out_language`, its own `audio` |
+| Track mapping | `audio_tracks[]`: select by `index`, `language`, `pid` or `select` (with fallbacks), `out_pid`, `out_language`, its own `audio` |
 | Teletext, DVB subtitles, SCTE-35 | `subtitles`, `data`: `copy` or `drop` |
 | Separate process, on demand | always a separate process; runs while a rendition has demand |
 | Settings reuse | `transcode_profiles[]` |
@@ -427,8 +427,10 @@ ffmpeg -hide_banner -nostdin -nostats -loglevel warning -progress pipe:2 -fflags
 The output streams of a rendition are always in this order: video, audio, subtitle tracks, data tracks.
 
 - **Which tracks.** `audio_tracks[]` has one output stream per entry and matching source track: select by
-  `index` (counted among the source audio tracks), `language` (all tracks with it) or `pid`; an entry that selects
-  nothing applies to every track. One source track can feed several entries (AAC stereo plus an AC-3 copy). Without
+  `index` (counted among the source audio tracks), `language` (all tracks with it), `pid` or `select` (a
+  [PID selector](pid-selectors.md#fallbacks) of audio alternatives with fallbacks, like `audio:nld | audio:eng |
+  audio#0`: the first alternative that matches a source track is used); an entry that selects nothing applies to
+  every track. One source track can feed several entries (AAC stereo plus an AC-3 copy). Without
   `audio_tracks[]` every source track is mapped once with the `audio` of the transcoder. A selector that matches
   no source track is an error (`AudioTrackNotFound`).
 - **Settings.** The profile of an output stream is the `audio` of the transcoder, overlaid field by field with the

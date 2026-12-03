@@ -750,6 +750,12 @@ pub struct AudioTrack {
     /// Select the source track with this PID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u16>,
+    /// Select the source tracks with a PID selector of audio alternatives: `audio:<language>`,
+    /// `audio#<position>`, `audio:<language>#<position>`, `audio` or a PID number, with
+    /// fallbacks separated by `|` (`audio:nld | audio:eng | audio#0`): the first alternative
+    /// that matches a source track is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub select: Option<super::PidSelector>,
     /// PID of the output track. Default: derived deterministically, so a restart never
     /// renumbers a rendition.
     #[serde(default, skip_serializing_if = "Option::is_none")]

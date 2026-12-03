@@ -122,6 +122,15 @@ impl FromStr for Component {
             Ok(PidSelector::Pmt | PidSelector::Pcr) => Err(format!(
                 "unknown component {s:?}: the PAT, the PMT and the PCR always pass; {COMPONENT_HELP}"
             )),
+            Ok(PidSelector::Fallback(alts))
+                if alts.iter().any(|a| {
+                    matches!(a, PidSelector::Pid(_) | PidSelector::Pmt | PidSelector::Pcr)
+                }) =>
+            {
+                Err(format!(
+                    "invalid component {s:?}: a fallback alternative must be a stream selector, not a PID number, pmt or pcr; {COMPONENT_HELP}"
+                ))
+            }
             Ok(sel) => Ok(Self::Es(sel)),
             Err(_) => Err(format!("unknown component {s:?}: {COMPONENT_HELP}")),
         }
@@ -166,9 +175,9 @@ impl JsonSchema for Component {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "A component by type: an elementary stream selector (`video`, `audio`, `subtitle`, `teletext`, `scte35`, `data` (other private streams), optionally followed by `:<codec>`, `:<language>` and `#<position>` counted from 0, like `audio:nld`, `audio:aac:nld` or `audio#1`; or `codec:<name>`), or a table kind: `eit` (both kinds), `eit_pf`, `eit_schedule`, `sdt`, `nit`, `tdt`, `tot`, `ca` (CAT, ECM/EMM PIDs and CA descriptors; `cat` is another name).",
+            "description": "A component by type: an elementary stream selector (`video`, `audio`, `subtitle`, `teletext`, `scte35`, `data` (other private streams), optionally followed by `:<codec>`, `:<language>` and `#<position>` counted from 0, like `audio:nld`, `audio:aac:nld` or `audio#1`; or `codec:<name>`; alternatives separated by `|` are fallbacks, the first that matches a stream is used: `audio:aac:nld | audio#0`), or a table kind: `eit` (both kinds), `eit_pf`, `eit_schedule`, `sdt`, `nit`, `tdt`, `tot`, `ca` (CAT, ECM/EMM PIDs and CA descriptors; `cat` is another name).",
             "type": "string",
-            "pattern": "^(eit|eit_pf|eit_schedule|sdt|nit|tdt|tot|ca|cat|[Cc][Oo][Dd][Ee][Cc]:[A-Za-z0-9_.-]+|([Vv]ideo|[Aa]udio|[Ss]ubtitle|[Tt]eletext|[Dd]ata|[Ss][Cc][Tt][Ee]35)(:[A-Za-z0-9_.-]+){0,2}(#[0-9]+)?)$"
+            "pattern": "^(eit|eit_pf|eit_schedule|sdt|nit|tdt|tot|ca|cat|([Cc][Oo][Dd][Ee][Cc]:[A-Za-z0-9_.-]+|([Vv]ideo|[Aa]udio|[Ss]ubtitle|[Tt]eletext|[Dd]ata|[Ss][Cc][Tt][Ee]35)(:[A-Za-z0-9_.-]+){0,2}(#[0-9]+)?)( *\\| *([Cc][Oo][Dd][Ee][Cc]:[A-Za-z0-9_.-]+|([Vv]ideo|[Aa]udio|[Ss]ubtitle|[Tt]eletext|[Dd]ata|[Ss][Cc][Tt][Ee]35)(:[A-Za-z0-9_.-]+){0,2}(#[0-9]+)?))*)$"
         })
     }
 }

@@ -26,10 +26,17 @@
 //!   given, the codec and the language; a position picks the n-th of those. Languages compare
 //!   case-insensitively and treat the ISO 639-2 bibliographic and terminology codes as equal
 //!   (`ger` is `deu`), also in `languages`.
+//! - Fallbacks ([`PidRef::First`]): the first alternative that matches at least one PID of
+//!   the program (an elementary stream, the PMT PID or the PCR PID) is used, the rest are
+//!   ignored; when none does, the last one is used as it is (so a literal PID still counts).
+//!   In `pid_map` an alternative counts when it matches a stream that no earlier entry mapped.
+//!   Every new PMT chooses again, so a preferred stream that appears later wins again.
 //! - [`PidLayout::Normalize`]: PMT `0x100`, video `0x101+n`, audio `0x110+n`, DVB subtitles
 //!   `0x120+n`, teletext `0x130+n`, everything else `0x140+n`, where `n` counts the passing
 //!   streams of that role in output order. A PCR PID that is not an elementary stream gets
 //!   `0x1F0`. Explicit `pid_map` entries win; normalized numbers skip the PIDs they occupy.
+
+use std::sync::Arc;
 
 use gammity_ts::packet::PID_NULL;
 use gammity_ts::{Codec, PmtStream, StreamKind};
@@ -41,7 +48,7 @@ use crate::stream::stages::{InputProgram, ProcessingSpec};
 pub type Lang = [u8; 3];
 
 /// Selects PIDs of the selected program, by number or by role.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PidRef {
     /// A literal input PID.
     Pid(u16),
@@ -78,6 +85,8 @@ pub enum PidRef {
     Data,
     /// A compound selector: kind plus optional codec, language and position.
     Select(StreamSelect),
+    /// Fallbacks: the first alternative that matches a PID of the program (never nested).
+    First(Arc<[PidRef]>),
 }
 
 /// The kind a compound selector starts with.
@@ -257,11 +266,45 @@ impl<'a> Facts<'a> {
         }
     }
 
+    /// Whether `pid` is a PID of the program: an elementary stream, the PMT or the PCR PID.
+    fn present(&self, pid: u16) -> bool {
+        pid == self.input.pmt_pid
+            || (pid == self.input.pmt.pcr_pid && pid != PID_NULL)
+            || self.input.pmt.streams.iter().any(|s| s.pid == pid)
+    }
+
+    /// The index of the alternative of `alts` that is used: the first whose matches (passed
+    /// through `keep`) contain a PID of the program, else the last. `out` holds its matches
+    /// (only those `keep` passes for one that matched).
+    fn choose(
+        &self,
+        alts: &[PidRef],
+        keep: impl Fn(u16) -> bool,
+        out: &mut Vec<u16>,
+    ) -> Option<usize> {
+        let last = alts.len().checked_sub(1)?;
+        for (i, alt) in alts.iter().enumerate() {
+            self.matches(alt, out);
+            out.retain(|p| self.present(*p) && keep(*p));
+            if !out.is_empty() {
+                return Some(i);
+            }
+        }
+        if let Some(alt) = alts.get(last) {
+            self.matches(alt, out);
+            out.retain(|p| keep(*p));
+        }
+        Some(last)
+    }
+
     /// Input PIDs matched by `r`, in PMT order (PMT and PCR PIDs for those selectors).
-    fn matches(&self, r: PidRef, out: &mut Vec<u16>) {
+    fn matches(&self, r: &PidRef, out: &mut Vec<u16>) {
         out.clear();
         let pmt = &self.input.pmt;
-        match r {
+        match *r {
+            PidRef::First(ref alts) => {
+                self.choose(alts, |_| true, out);
+            }
             PidRef::Pid(pid) => out.push(pid),
             PidRef::Pmt => out.push(self.input.pmt_pid),
             PidRef::Pcr => {
@@ -314,12 +357,12 @@ impl<'a> Facts<'a> {
     /// by the caller).
     fn select_matches(&self, sel: StreamSelect, i: usize) -> bool {
         let kind_ok = match sel.kind {
-            SelectKind::Video => self.stream_matches(PidRef::Video, i),
-            SelectKind::Audio => self.stream_matches(PidRef::Audio, i),
-            SelectKind::Subtitle => self.stream_matches(PidRef::Subtitle, i),
-            SelectKind::Teletext => self.stream_matches(PidRef::Teletext, i),
-            SelectKind::Data => self.stream_matches(PidRef::Data, i),
-            SelectKind::Scte35 => self.stream_matches(PidRef::Scte35, i),
+            SelectKind::Video => self.stream_matches(&PidRef::Video, i),
+            SelectKind::Audio => self.stream_matches(&PidRef::Audio, i),
+            SelectKind::Subtitle => self.stream_matches(&PidRef::Subtitle, i),
+            SelectKind::Teletext => self.stream_matches(&PidRef::Teletext, i),
+            SelectKind::Data => self.stream_matches(&PidRef::Data, i),
+            SelectKind::Scte35 => self.stream_matches(&PidRef::Scte35, i),
         };
         kind_ok
             && sel.codec.is_none_or(|c| self.codecs.get(i) == Some(&c))
@@ -332,10 +375,10 @@ impl<'a> Facts<'a> {
             })
     }
 
-    fn stream_matches(&self, r: PidRef, i: usize) -> bool {
+    fn stream_matches(&self, r: &PidRef, i: usize) -> bool {
         let kind = self.kinds.get(i).copied();
         let lang = self.langs.get(i).copied().flatten();
-        match r {
+        match *r {
             PidRef::Video => kind == Some(StreamKind::Video),
             PidRef::Audio => kind == Some(StreamKind::Audio),
             PidRef::AudioLang(l) => {
@@ -361,14 +404,15 @@ impl<'a> Facts<'a> {
             | PidRef::VideoIndex(_)
             | PidRef::TeletextIndex(_)
             | PidRef::SubtitleIndex(_)
-            | PidRef::Select(_) => false,
+            | PidRef::Select(_)
+            | PidRef::First(_) => false,
         }
     }
 
     fn set_of(&self, refs: &[PidRef]) -> PidSet {
         let mut set = PidSet::default();
         let mut buf = Vec::new();
-        for &r in refs {
+        for r in refs {
             self.matches(r, &mut buf);
             for &pid in &buf {
                 set.insert(pid);
@@ -381,10 +425,31 @@ impl<'a> Facts<'a> {
 /// Input PIDs matched by `r` against `input`, in PMT order (for a position selector at most
 /// one). `pid_map` maps the first of them.
 #[must_use]
-pub fn select_pids(r: PidRef, input: &InputProgram) -> Vec<u16> {
+pub fn select_pids(r: &PidRef, input: &InputProgram) -> Vec<u16> {
     let mut out = Vec::new();
     Facts::new(input).matches(r, &mut out);
     out
+}
+
+/// The input PIDs of the program `r` matches against `input` (literal PIDs that are not in
+/// the program left out): what makes a fallback alternative count as matching.
+#[must_use]
+pub fn present_pids(r: &PidRef, input: &InputProgram) -> Vec<u16> {
+    let facts = Facts::new(input);
+    let mut out = Vec::new();
+    facts.matches(r, &mut out);
+    out.retain(|p| facts.present(*p));
+    out
+}
+
+/// The index of the alternative of a [`PidRef::First`] that is used against `input` (the
+/// first that matches a PID of the program, else the last); `None` for any other selector.
+#[must_use]
+pub fn chosen_alternative(r: &PidRef, input: &InputProgram) -> Option<usize> {
+    match r {
+        PidRef::First(alts) => Facts::new(input).choose(alts, |_| true, &mut Vec::new()),
+        _ => None,
+    }
 }
 
 /// Input PIDs matched by `refs` against `input` (for passthrough mode, which only drops).
@@ -395,6 +460,12 @@ pub(crate) fn matched_pids(refs: &[PidRef], input: Option<&InputProgram>) -> Pid
         None => {
             let mut set = PidSet::default();
             for r in refs {
+                // Without a PMT nothing can be matched; a fallback counts by its first
+                // alternative.
+                let r = match r {
+                    PidRef::First(alts) => alts.first().unwrap_or(r),
+                    other => other,
+                };
                 if let PidRef::Pid(pid) = r {
                     set.insert(*pid);
                 }
@@ -482,8 +553,15 @@ pub fn resolve(spec: &ProcessingSpec, input: &InputProgram) -> Layout {
         if !(0x0010..PID_NULL).contains(&m.to) {
             continue;
         }
-        facts.matches(m.from, &mut buf);
-        if let Some(&from) = buf.iter().find(|p| !explicit.iter().any(|(f, _)| f == *p)) {
+        let unmapped = |p: u16| !explicit.iter().any(|(f, _)| *f == p);
+        match &m.from {
+            // Fallbacks: the first alternative with a stream that is not mapped yet.
+            PidRef::First(alts) => {
+                facts.choose(alts, unmapped, &mut buf);
+            }
+            other => facts.matches(other, &mut buf),
+        }
+        if let Some(&from) = buf.iter().find(|p| unmapped(**p)) {
             explicit.push((from, m.to));
         } else if !matches!(m.from, PidRef::Pid(_)) {
             // Not an error: the entry comes back when a PMT with such a stream arrives.
@@ -685,7 +763,7 @@ mod tests {
             (PidRef::Teletext, vec![]),
             (PidRef::Data, vec![]),
         ] {
-            f.matches(r, &mut buf);
+            f.matches(&r, &mut buf);
             assert_eq!(buf, want, "{r:?}");
         }
     }
@@ -718,7 +796,7 @@ mod tests {
             (PidRef::SubtitleIndex(1), vec![0x212]),
             (PidRef::SubtitleIndex(2), vec![]),
         ] {
-            f.matches(r, &mut buf);
+            f.matches(&r, &mut buf);
             assert_eq!(buf, want, "{r:?}");
         }
     }
@@ -851,7 +929,7 @@ mod tests {
             ),
             (sel(SelectKind::Teletext, None, None, None), vec![]),
         ] {
-            assert_eq!(select_pids(r, &input), want, "{r:?}");
+            assert_eq!(select_pids(&r, &input), want, "{r:?}");
         }
         assert_eq!(canonical_lang(*b"GER"), *b"deu");
         assert!(lang_eq(*b"FRE", *b"fra"));
@@ -936,6 +1014,156 @@ mod tests {
         // And it goes inactive while no such track exists.
         let none = program(0x1000, vec![es(0x1B, 0x200, None)]);
         assert!(resolve(&spec, &none).explicit.is_empty());
+    }
+
+    fn first(alts: Vec<PidRef>) -> PidRef {
+        PidRef::First(alts.into())
+    }
+
+    #[test]
+    fn a_fallback_uses_the_first_alternative_that_matches() {
+        let input = multi_audio();
+        let aac_fra = sel(SelectKind::Audio, Some(Codec::AacAdts), Some(b"fra"), None);
+        let aac_nld = sel(SelectKind::Audio, Some(Codec::AacAdts), Some(b"nld"), None);
+        let nld = sel(SelectKind::Audio, None, Some(b"nld"), None);
+        let audio0 = PidRef::AudioIndex(0);
+        for (alts, want, chosen) in [
+            // The preferred alternative matches: the fallbacks are ignored.
+            (vec![aac_nld.clone(), nld.clone()], vec![0x204], 0),
+            // The first alternative is absent: the second is used, all of its matches.
+            (
+                vec![aac_fra.clone(), nld.clone()],
+                vec![0x202, 0x204, 0x205],
+                1,
+            ),
+            (
+                vec![aac_fra.clone(), aac_fra.clone(), audio0],
+                vec![0x201],
+                2,
+            ),
+            // A literal PID counts only when the program has it, except as the last resort.
+            (vec![PidRef::Pid(0x999), aac_nld.clone()], vec![0x204], 1),
+            (vec![PidRef::Pid(0x203), aac_nld], vec![0x203], 0),
+            (vec![aac_fra.clone(), PidRef::Pid(0x999)], vec![0x999], 1),
+            (vec![aac_fra.clone(), PidRef::Pmt], vec![0x1000], 1),
+            // Nothing matches: the last alternative's (empty) result.
+            (vec![aac_fra, PidRef::Teletext], vec![], 1),
+        ] {
+            let r = first(alts);
+            assert_eq!(select_pids(&r, &input), want, "{r:?}");
+            assert_eq!(chosen_alternative(&r, &input), Some(chosen), "{r:?}");
+        }
+        assert_eq!(chosen_alternative(&nld, &input), None);
+        assert_eq!(present_pids(&PidRef::Pid(0x999), &input), Vec::<u16>::new());
+        assert_eq!(present_pids(&PidRef::Pid(0x200), &input), vec![0x200]);
+    }
+
+    #[test]
+    fn fallbacks_in_keep_and_drop_resolve_per_entry_and_union() {
+        let input = multi_audio();
+        let passing = |spec: &ProcessingSpec| -> Vec<u16> {
+            resolve(spec, &input)
+                .streams
+                .iter()
+                .map(|s| s.input_pid)
+                .collect()
+        };
+        let spec = ProcessingSpec {
+            keep_pids: vec![
+                PidRef::Video,
+                // No French audio: the Dutch AAC track is kept instead.
+                first(vec![
+                    PidRef::AudioLang(*b"fra"),
+                    sel(SelectKind::Audio, Some(Codec::AacAdts), Some(b"nld"), None),
+                ]),
+                first(vec![PidRef::AudioLang(*b"eng"), PidRef::AudioIndex(1)]),
+            ],
+            ..ProcessingSpec::default()
+        };
+        assert_eq!(passing(&spec), vec![0x200, 0x201, 0x204]);
+        let spec = ProcessingSpec {
+            drop_pids: vec![first(vec![
+                PidRef::Subtitle,
+                sel(SelectKind::Audio, Some(Codec::Mpeg2Audio), None, None),
+                PidRef::Audio,
+            ])],
+            ..ProcessingSpec::default()
+        };
+        assert_eq!(passing(&spec), vec![0x200, 0x201, 0x202, 0x203, 0x204]);
+        // Without a PMT (passthrough before the first one) a fallback counts by its first
+        // alternative.
+        let refs = [first(vec![PidRef::Pid(0x300), PidRef::Pid(0x301)])];
+        let set = matched_pids(&refs, None);
+        assert!(set.contains(0x300) && !set.contains(0x301));
+    }
+
+    #[test]
+    fn pid_map_with_a_fallback_maps_the_first_alternative_with_an_unmapped_stream() {
+        let input = multi_audio();
+        let aac_nld = sel(SelectKind::Audio, Some(Codec::AacAdts), Some(b"nld"), None);
+        let spec = ProcessingSpec {
+            pid_map: vec![
+                PidMapping {
+                    from: first(vec![PidRef::AudioLang(*b"fra"), aac_nld.clone()]),
+                    to: 0x300,
+                },
+                // The Dutch AAC track is mapped already: the fallback takes the next Dutch one.
+                PidMapping {
+                    from: first(vec![aac_nld, PidRef::AudioLang(*b"nld")]),
+                    to: 0x301,
+                },
+                // Nothing matches: inactive.
+                PidMapping {
+                    from: first(vec![PidRef::AudioLang(*b"fra"), PidRef::Teletext]),
+                    to: 0x302,
+                },
+            ],
+            ..ProcessingSpec::default()
+        };
+        assert_eq!(
+            resolve(&spec, &input).explicit,
+            vec![(0x204, 0x300), (0x202, 0x301)]
+        );
+    }
+
+    #[test]
+    fn a_fallback_switches_back_when_the_preferred_stream_appears() {
+        let spec = ProcessingSpec {
+            pid_map: vec![PidMapping {
+                from: first(vec![
+                    sel(SelectKind::Audio, Some(Codec::AacAdts), Some(b"nld"), None),
+                    PidRef::AudioIndex(0),
+                ]),
+                to: 0x300,
+            }],
+            keep_pids: vec![
+                PidRef::Video,
+                first(vec![PidRef::AudioLang(*b"nld"), PidRef::AudioIndex(0)]),
+            ],
+            ..ProcessingSpec::default()
+        };
+        // The provider sends English only: the fallback (first audio track) is used.
+        let english = program(
+            0x1000,
+            vec![es(0x1B, 0x200, None), es(0x0F, 0x210, Some(b"eng"))],
+        );
+        let l = resolve(&spec, &english);
+        assert_eq!(l.explicit, vec![(0x210, 0x300)]);
+        assert_eq!(out(&l), vec![(0x200, 0x200), (0x210, 0x300)]);
+        // A later PMT brings the Dutch AAC track: the preferred alternative wins again.
+        let both = program(
+            0x1000,
+            vec![
+                es(0x1B, 0x200, None),
+                es(0x0F, 0x210, Some(b"eng")),
+                es(0x0F, 0x211, Some(b"nld")),
+            ],
+        );
+        let l = resolve(&spec, &both);
+        assert_eq!(l.explicit, vec![(0x211, 0x300)]);
+        assert_eq!(out(&l), vec![(0x200, 0x200), (0x211, 0x300)]);
+        // And back to the fallback when it disappears.
+        assert_eq!(resolve(&spec, &english).explicit, vec![(0x210, 0x300)]);
     }
 
     #[test]

@@ -560,7 +560,7 @@ any filtering or remapping), so the input on air is read unless `input` names an
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `select` | string (query) | no | A PID selector, for example `audio:aac:nld` or `video#0`. `400 invalid_selector` with the reason when it does not parse. |
+| `select` | string (query) | no | A PID selector, for example `audio:aac:nld`, `video#0` or `audio:aac:nld \| audio#0`. `400 invalid_selector` with the reason when it does not parse. |
 | `input` | string (query) | no | An input id. Default: the input on air. `404 input_not_found`. |
 | `part` | string (query) | no | A part of a stream that is transcoded inline (`?input=` then names an input of that part). |
 
@@ -568,7 +568,10 @@ The answer: `stream`, `input` (absent while no input runs), `program`, `pmt_pid`
 arrived), `streams` (PMT order), `select` (the selector in its canonical spelling: `audio:aac:nl` comes back as
 `audio:aac:nld`), `matched` (every PID the selector matches: what `drop_pids` drops and `keep_pids` keeps) and
 `resolved` (the PID a `pid_map` entry with this selector maps: the first match; absent when nothing matches, and the
-entry is then inactive). A stream row has `pid`, `kind` (`video`, `audio`, `subtitle`, `teletext`, `data`,
+entry is then inactive), `alternatives` (one row per [fallback](pid-selectors.md#fallbacks) alternative, in order,
+with `select`, `matches`: whether it matches a PID of the program now, and `pids`: what it matches on its own; a
+selector without `|` has one row), `alternative` (the index of the alternative in use: the first that matches; absent
+when nothing matches) and `alternative_select` (its text). A stream row has `pid`, `kind` (`video`, `audio`, `subtitle`, `teletext`, `data`,
 `scte35`), `codec` (the selector codec name, absent for a codec selectors cannot name), `stream_type`, `language`,
 `position` (among the streams of its kind, counted from 0), `bitrate_bps`, `selector` (the shortest selector that
 picks exactly this stream, like `audio:eac3` or `audio:mp2#1`) and `matched`.
@@ -582,7 +585,9 @@ picks exactly this stream, like `audio:eac3` or `audio:mp2#1`) and `matched`.
       "bitrate_bps": 196000, "selector": "audio:ac3", "matched": false },
     { "pid": 4018, "kind": "audio", "codec": "eac3", "stream_type": 6, "language": "deu", "position": 1,
       "bitrate_bps": 196000, "selector": "audio:eac3", "matched": true } ],
-  "select": "audio:eac3:deu", "matched": [4018], "resolved": 4018 }
+  "select": "audio:eac3:deu", "matched": [4018], "resolved": 4018,
+  "alternatives": [ { "select": "audio:eac3:deu", "matches": true, "pids": [4018] } ],
+  "alternative": 0, "alternative_select": "audio:eac3:deu" }
 ```
 ```bash tab="cURL"
 curl -G https://gammity.example:8000/api/v1/streams/news/pids/select \

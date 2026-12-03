@@ -6,6 +6,17 @@ use super::Validator;
 use crate::model::{Component, ComponentFilter, PidSelector};
 
 impl Validator {
+    /// Warns about an alternative that a selector lists twice (`audio:nld | audio:nld`): the
+    /// second can never be the one that is used.
+    pub(super) fn selector_alternatives(&mut self, path: &str, sel: &PidSelector) {
+        if let Some(dup) = sel.duplicate_alternative() {
+            self.warn(
+                path,
+                format!("the alternative {dup} is listed twice; the second is never used"),
+            );
+        }
+    }
+
     /// Checks one filter at `path`. `ts` is true when what the filter shapes is a transport
     /// stream that someone watches (an output, a peer's pull, a pulled input); unknown
     /// components are already refused when the config is read.
@@ -22,6 +33,9 @@ impl Validator {
         }
         for (field, list) in [("drop", &f.drop), ("keep", &f.keep)] {
             for (i, c) in list.iter().enumerate() {
+                if let Component::Es(sel) = c {
+                    self.selector_alternatives(&format!("{path}.{field}[{i}]"), sel);
+                }
                 if list.get(..i).is_some_and(|before| before.contains(c)) {
                     self.warn(
                         &format!("{path}.{field}[{i}]"),
@@ -37,8 +51,12 @@ impl Validator {
                 && f.drop
                     .contains(&Component::Es(PidSelector::Codec("hevc".to_owned())))
             || (!f.keep.is_empty()
-                && !f.keep.iter().any(|c| {
-                    matches!(c, Component::Es(PidSelector::Video | PidSelector::Codec(_)))
+                && !f.keep.iter().any(|c| match c {
+                    Component::Es(sel) => sel
+                        .alternatives()
+                        .iter()
+                        .any(|a| matches!(a, PidSelector::Video | PidSelector::Codec(_))),
+                    _ => false,
                 }));
         if ts && removes_video {
             self.warn(

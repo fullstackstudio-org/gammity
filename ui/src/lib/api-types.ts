@@ -4235,6 +4235,15 @@ export interface PidRow {
  * `processing.drop_pids`, `keep_pids` and `pid_map[].from` resolve against exactly this
  * program. */
 export interface PidSelectResponse {
+  /** Index into `alternatives` of the one in use: the first that matches a PID of the
+   * program now (the last when none does but it names a PID number). Absent without
+   * `?select=` or when nothing matches. */
+  alternative?: number | null;
+  /** The text of the alternative in use (canonical spelling). */
+  alternative_select?: string | null;
+  /** The alternatives of the selector in order of preference (`audio:aac:nld | audio#0` has
+   * two; a selector without `|` one). Empty without `?select=`. */
+  alternatives?: SelectAlternative[];
   /** The input whose program is shown (the one on air unless `?input=` names one); absent
    * while no input runs. */
   input?: string | null;
@@ -5052,6 +5061,16 @@ export interface SdtServiceInfo {
   service_id: number;
   /** `service_type` from the service descriptor. */
   service_type?: number | null;
+}
+
+/** One alternative of the selector of [`PidSelectResponse`]. */
+export interface SelectAlternative {
+  /** Whether it matches at least one PID of the program now. */
+  matches: boolean;
+  /** The PIDs of the program it matches on its own, in PMT order. */
+  pids: number[];
+  /** The alternative in its canonical spelling (`audio:nld`). */
+  select: string;
 }
 
 /** `POST /streams/{id}/input`: select an input by hand, or return to automatic selection with

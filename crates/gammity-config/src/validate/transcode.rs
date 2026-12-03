@@ -7,8 +7,8 @@ use super::{ID_RULE, Validator, is_lang, valid_id};
 use crate::extra_args::{self, Family, Track};
 use crate::model::{
     AudioCodec, AudioProfile, AudioTrack, Burn, BurnKind, Config, Crop, Fps, HwKind, Input, Logo,
-    MAX_PID, PixFmt, RateControl, Rendition, Resize, StreamTranscode, TranscodeInput,
-    TranscodeProfile, Transcoder, Video, VideoCodec, VideoEncode,
+    MAX_PID, PidSelector, PixFmt, RateControl, Rendition, Resize, SelectKind, StreamTranscode,
+    TranscodeInput, TranscodeProfile, Transcoder, Video, VideoCodec, VideoEncode,
 };
 
 /// Longest value of an `encoder_options` entry.
@@ -888,12 +888,16 @@ impl Validator {
             let base = format!("{path}[{i}]");
             let selectors = usize::from(t.index.is_some())
                 + usize::from(t.language.is_some())
-                + usize::from(t.pid.is_some());
+                + usize::from(t.pid.is_some())
+                + usize::from(t.select.is_some());
             if selectors > 1 {
                 self.error(
                     &base,
-                    "select the source track with one of index, language or pid, not several",
+                    "select the source track with one of index, language, pid or select, not several",
                 );
+            }
+            if let Some(sel) = &t.select {
+                self.audio_track_select(&format!("{base}.select"), sel);
             }
             if selectors == 0
                 && let Some(first) = catch_all.replace(i)
@@ -928,6 +932,32 @@ impl Validator {
                 self.audio_profile(&format!("{base}.audio"), a);
             }
         }
+    }
+
+    /// The `select` of an `audio_tracks[]` entry: every alternative names audio tracks by
+    /// language and/or position, or is a PID number (the transcoder does not know the codec of
+    /// a source track).
+    fn audio_track_select(&mut self, path: &str, sel: &PidSelector) {
+        for alt in sel.alternatives() {
+            let ok = match alt {
+                PidSelector::Pid(pid) => {
+                    self.range(path, (*pid).into(), 32, MAX_PID.into());
+                    true
+                }
+                other => other
+                    .as_select()
+                    .is_some_and(|s| s.kind == SelectKind::Audio && s.codec.is_none()),
+            };
+            if !ok {
+                self.error(
+                    path,
+                    format!(
+                        "{alt} cannot select a source audio track: use audio, audio:<language>, audio#<position>, audio:<language>#<position> or a PID number"
+                    ),
+                );
+            }
+        }
+        self.selector_alternatives(path, sel);
     }
 
     fn renditions(&mut self, base: &str, renditions: &[Rendition]) {

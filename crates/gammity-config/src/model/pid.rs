@@ -3,6 +3,7 @@
 //! # Grammar
 //!
 //! ```text
+//! selectors:= selector ("|" selector)*  (alternatives: the first that matches is used)
 //! selector := <pid> | "pmt" | "pcr" | "codec:" <codec> | <kind> (":" <part>)* ("#" <n>)?
 //! kind     := video | audio | subtitle | teletext | data | scte35
 //! part     := <codec> | <language>        (at most one of each, in any order)
@@ -15,6 +16,11 @@
 //! lowercase `kind:codec:lang#n`. The single-part forms of earlier versions (`audio:nld`,
 //! `audio#1`, `subtitle:eng`, ...) parse to the same variants as before and are written back
 //! unchanged.
+//!
+//! Alternatives (`audio:aac:nld | audio:nld | audio#0`) are fallbacks: resolved against a PMT,
+//! the first alternative that matches at least one stream of the program is used and the rest
+//! are ignored. The canonical form separates them with ` | `. A selector without `|` is a plain
+//! selector, exactly as before.
 
 use std::{borrow::Cow, fmt, str::FromStr};
 
@@ -57,6 +63,10 @@ pub enum PidSelector {
     /// A combination of kind, codec, language and position that no single-part form above
     /// expresses (`"audio:aac:nld"`, `"video#0"`, `"audio:mp2#1"`).
     Select(StreamSelect),
+    /// Two or more alternatives (`"audio:aac:nld | audio:nld | audio#0"`): the first one that
+    /// matches a stream of the current PMT is used, the others are fallbacks. Never nested and
+    /// never a single alternative (that parses to the plain selector).
+    Fallback(Vec<PidSelector>),
 }
 
 /// The kind of elementary stream a compound selector starts with.
@@ -323,15 +333,38 @@ pub fn normalize_lang(code: &str) -> Option<String> {
 const HELP: &str = "use a PID number, pmt, pcr, codec:<codec>, or a kind (video, audio, subtitle, teletext, data, scte35) optionally followed by :<codec>, :<language> and #<position>, for example audio:aac:nld or video#0";
 
 fn parse_selector(s: &str) -> Result<PidSelector, String> {
-    let bad = |why: String| format!("invalid PID selector {s:?}: {why}");
+    if !s.contains('|') {
+        return parse_one(s).map_err(|why| format!("invalid PID selector {s:?}: {why}"));
+    }
+    let mut alternatives = Vec::new();
+    for (i, part) in s.split('|').enumerate() {
+        let n = i + 1;
+        if part.trim().is_empty() {
+            return Err(format!(
+                "invalid PID selector {s:?}: alternative {n} is empty; separate alternatives with |, for example audio:aac:nld | audio#0"
+            ));
+        }
+        let sel = parse_one(part).map_err(|why| {
+            format!(
+                "invalid PID selector {s:?}: alternative {n} ({:?}): {why}",
+                part.trim()
+            )
+        })?;
+        alternatives.push(sel);
+    }
+    Ok(PidSelector::Fallback(alternatives))
+}
+
+/// One alternative; the error is the reason only.
+fn parse_one(s: &str) -> Result<PidSelector, String> {
     let lower = s.trim().to_ascii_lowercase();
     if lower.is_empty() {
-        return Err(bad(format!("it is empty; {HELP}")));
+        return Err(format!("it is empty; {HELP}"));
     }
     if lower.bytes().all(|b| b.is_ascii_digit()) {
         return match lower.parse::<u16>() {
             Ok(pid) if pid <= MAX_PID => Ok(PidSelector::Pid(pid)),
-            _ => Err(bad(format!("the PID is outside 0..={MAX_PID}"))),
+            _ => Err(format!("the PID is outside 0..={MAX_PID}")),
         };
     }
     match lower.as_str() {
@@ -342,19 +375,19 @@ fn parse_selector(s: &str) -> Result<PidSelector, String> {
     if let Some(name) = lower.strip_prefix("codec:") {
         return match codec_canonical(name) {
             Some((canonical, _)) => Ok(PidSelector::Codec(canonical.to_owned())),
-            None => Err(bad(format!(
+            None => Err(format!(
                 "unknown codec {name:?} (known: {})",
                 CODEC_NAMES.join(", ")
-            ))),
+            )),
         };
     }
     let (rest, index) = match lower.split_once('#') {
         Some((rest, n)) => match n.parse::<u32>() {
             Ok(n) => (rest, Some(n)),
             Err(_) => {
-                return Err(bad(format!(
+                return Err(format!(
                     "the position after # must be a number counted from 0, not {n:?}"
-                )));
+                ));
             }
         },
         None => (lower.as_str(), None),
@@ -362,7 +395,7 @@ fn parse_selector(s: &str) -> Result<PidSelector, String> {
     let mut parts = rest.split(':');
     let kind_name = parts.next().unwrap_or_default();
     let Some(kind) = SelectKind::parse(kind_name) else {
-        return Err(bad(format!("unknown kind {kind_name:?}; {HELP}")));
+        return Err(format!("unknown kind {kind_name:?}; {HELP}"));
     };
     let mut sel = StreamSelect {
         index,
@@ -370,42 +403,38 @@ fn parse_selector(s: &str) -> Result<PidSelector, String> {
     };
     for part in parts {
         if part.is_empty() {
-            return Err(bad("an empty part between two colons".to_owned()));
+            return Err("an empty part between two colons".to_owned());
         }
         if let Some((codec, codec_kind)) = codec_canonical(part) {
             if let Some(first) = &sel.codec {
-                return Err(bad(format!("two codecs ({first} and {codec})")));
+                return Err(format!("two codecs ({first} and {codec})"));
             }
             if codec_kind != kind {
-                return Err(bad(format!(
-                    "codec {codec} belongs to {codec_kind}, not {kind}"
-                )));
+                return Err(format!("codec {codec} belongs to {codec_kind}, not {kind}"));
             }
             sel.codec = Some(codec.to_owned());
         } else if let Some(lang) = normalize_lang(part) {
             if let Some(first) = &sel.lang {
-                return Err(bad(format!("two languages ({first} and {lang})")));
+                return Err(format!("two languages ({first} and {lang})"));
             }
             sel.lang = Some(lang);
         } else if part.len() == 2 && part.bytes().all(|b| b.is_ascii_lowercase()) {
-            return Err(bad(format!(
+            return Err(format!(
                 "unknown two-letter language {part:?}: use the three-letter ISO 639-2 code"
-            )));
+            ));
         } else {
-            return Err(bad(format!(
+            return Err(format!(
                 "{part:?} is neither a codec ({}) nor a language code (ISO 639-2 like nld, or ISO 639-1 like nl)",
                 CODEC_NAMES.join(", ")
-            )));
+            ));
         }
     }
     match kind {
         SelectKind::Scte35 if sel.codec.is_some() || sel.lang.is_some() => {
-            return Err(bad(
-                "scte35 takes no codec or language, only a position".to_owned()
-            ));
+            return Err("scte35 takes no codec or language, only a position".to_owned());
         }
         SelectKind::Data if sel.codec.is_some() => {
-            return Err(bad("data takes no codec".to_owned()));
+            return Err("data takes no codec".to_owned());
         }
         _ => {}
     }
@@ -437,13 +466,33 @@ impl PidSelector {
         }
     }
 
-    /// The selector as a compound selector: `None` for a PID number, `pmt`, `pcr` and
-    /// `codec:<name>` (which names no kind).
+    /// The alternatives in order of preference: the fallbacks of [`PidSelector::Fallback`],
+    /// else the selector itself.
+    #[must_use]
+    pub fn alternatives(&self) -> &[PidSelector] {
+        match self {
+            Self::Fallback(alts) => alts,
+            other => std::slice::from_ref(other),
+        }
+    }
+
+    /// The first alternative that is listed twice (a pointless fallback), if any.
+    #[must_use]
+    pub fn duplicate_alternative(&self) -> Option<&PidSelector> {
+        let alts = self.alternatives();
+        alts.iter()
+            .enumerate()
+            .find(|(i, a)| alts.get(..*i).is_some_and(|before| before.contains(a)))
+            .map(|(_, a)| a)
+    }
+
+    /// The selector as a compound selector: `None` for a PID number, `pmt`, `pcr`,
+    /// `codec:<name>` (which names no kind) and alternatives.
     #[must_use]
     pub fn as_select(&self) -> Option<StreamSelect> {
         let kind = |k| Some(StreamSelect::kind(k));
         match self {
-            Self::Pid(_) | Self::Pmt | Self::Pcr | Self::Codec(_) => None,
+            Self::Pid(_) | Self::Pmt | Self::Pcr | Self::Codec(_) | Self::Fallback(_) => None,
             Self::Video => kind(SelectKind::Video),
             Self::Audio => kind(SelectKind::Audio),
             Self::Subtitle => kind(SelectKind::Subtitle),
@@ -492,6 +541,15 @@ impl fmt::Display for PidSelector {
             Self::Scte35 => f.write_str("scte35"),
             Self::Data => f.write_str("data"),
             Self::Select(sel) => sel.fmt(f),
+            Self::Fallback(alts) => {
+                for (i, a) in alts.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(" | ")?;
+                    }
+                    a.fmt(f)?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -539,7 +597,8 @@ impl<'de> Deserialize<'de> for PidSelector {
 }
 
 /// The JSON Schema pattern of a selector string (the parser checks codecs and languages).
-pub const SELECTOR_PATTERN: &str = "^([Pp][Mm][Tt]|[Pp][Cc][Rr]|[0-9]+|[Cc][Oo][Dd][Ee][Cc]:[A-Za-z0-9_.-]+|([Vv]ideo|[Aa]udio|[Ss]ubtitle|[Tt]eletext|[Dd]ata|[Ss][Cc][Tt][Ee]35)(:[A-Za-z0-9_.-]+){0,2}(#[0-9]+)?)$";
+/// Alternatives are separated by `|` with optional spaces around it.
+pub const SELECTOR_PATTERN: &str = "^([Pp][Mm][Tt]|[Pp][Cc][Rr]|[0-9]+|[Cc][Oo][Dd][Ee][Cc]:[A-Za-z0-9_.-]+|([Vv]ideo|[Aa]udio|[Ss]ubtitle|[Tt]eletext|[Dd]ata|[Ss][Cc][Tt][Ee]35)(:[A-Za-z0-9_.-]+){0,2}(#[0-9]+)?)( *\\| *([Pp][Mm][Tt]|[Pp][Cc][Rr]|[0-9]+|[Cc][Oo][Dd][Ee][Cc]:[A-Za-z0-9_.-]+|([Vv]ideo|[Aa]udio|[Ss]ubtitle|[Tt]eletext|[Dd]ata|[Ss][Cc][Tt][Ee]35)(:[A-Za-z0-9_.-]+){0,2}(#[0-9]+)?))*$";
 
 impl JsonSchema for PidSelector {
     fn schema_name() -> Cow<'static, str> {
@@ -548,7 +607,7 @@ impl JsonSchema for PidSelector {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "A PID number (0..=8190) or a selector: `pmt`, `pcr`, `codec:<codec>`, or a kind (`video`, `audio`, `subtitle`, `teletext`, `data`, `scte35`) optionally followed by `:<codec>`, `:<language>` and `#<position>`, for example `audio:aac:nld`, `audio:mp2`, `video#0` or `audio:nld#1`. Codecs: mpeg1video, mpeg2video, mpeg4video, h264 (alias avc, mp4), hevc (alias h265), mp1, mp2 (alias mp2a), aac (alias mp4a), aac_latm, ac3, eac3, dts, dvb_subtitle, teletext. Languages are ISO 639-2 codes (nld, eng, deu); ISO 639-1 codes (nl, en, de) are normalised to them. The position counts the streams that match the rest, from 0. In drop_pids and keep_pids a selector matches every stream that satisfies all its parts; in pid_map the first one (PMT order) is mapped.",
+            "description": "A PID number (0..=8190) or a selector: `pmt`, `pcr`, `codec:<codec>`, or a kind (`video`, `audio`, `subtitle`, `teletext`, `data`, `scte35`) optionally followed by `:<codec>`, `:<language>` and `#<position>`, for example `audio:aac:nld`, `audio:mp2`, `video#0` or `audio:nld#1`. Codecs: mpeg1video, mpeg2video, mpeg4video, h264 (alias avc, mp4), hevc (alias h265), mp1, mp2 (alias mp2a), aac (alias mp4a), aac_latm, ac3, eac3, dts, dvb_subtitle, teletext. Languages are ISO 639-2 codes (nld, eng, deu); ISO 639-1 codes (nl, en, de) are normalised to them. The position counts the streams that match the rest, from 0. In drop_pids and keep_pids a selector matches every stream that satisfies all its parts; in pid_map the first one (PMT order) is mapped. Fallbacks: alternatives separated by `|` (`audio:aac:nld | audio:nld | audio#0`) are tried in order against every PMT and the first that matches a stream of the program is used.",
             "anyOf": [
                 { "type": "integer", "minimum": 0, "maximum": MAX_PID },
                 { "type": "string", "pattern": SELECTOR_PATTERN }
@@ -720,6 +779,76 @@ mod tests {
         assert!(err("audio#first").contains("counted from 0"));
         assert!(err("audio:xx").contains("three-letter"));
         assert!(err("radio").contains("unknown kind"));
+    }
+
+    #[test]
+    fn fallbacks_parse_into_alternatives_and_round_trip() {
+        let sel = parse("audio:aac:nld | audio:nld | audio#0");
+        assert_eq!(
+            sel,
+            PidSelector::Fallback(vec![
+                parse("audio:aac:nld"),
+                PidSelector::AudioLang("nld".into()),
+                PidSelector::AudioIndex(0),
+            ])
+        );
+        assert_eq!(sel.alternatives().len(), 3);
+        assert!(sel.as_select().is_none());
+        for text in [
+            "\"audio:aac:nld | audio:nld | audio#0\"",
+            "\"256 | video#0\"",
+            "\"codec:eac3 | codec:ac3\"",
+            "\"pmt | pcr\"",
+        ] {
+            let selector: PidSelector = serde_json::from_str(text).unwrap();
+            assert_eq!(serde_json::to_string(&selector).unwrap(), text);
+        }
+        // A single alternative is the plain selector, exactly as before.
+        assert_eq!(parse("audio:nld"), PidSelector::AudioLang("nld".into()));
+        assert_eq!(parse("audio:nld").alternatives(), &[parse("audio:nld")]);
+    }
+
+    #[test]
+    fn fallbacks_are_canonicalised() {
+        // Free whitespace around |, case-insensitive, aliases and ISO 639-1 codes normalised.
+        for (text, canonical) in [
+            ("audio:aac:nld|audio#0", "audio:aac:nld | audio#0"),
+            (
+                "  Audio:NL:MP4A  |   AUDIO:EN  ",
+                "audio:aac:nld | audio:eng",
+            ),
+            ("VIDEO#0|0256", "video#0 | 256"),
+            ("codec:AVC | codec:h265", "codec:h264 | codec:hevc"),
+        ] {
+            assert_eq!(parse(text).to_string(), canonical, "{text}");
+            assert_eq!(parse(canonical), parse(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn invalid_fallbacks_are_refused_with_the_alternative() {
+        let err = |s: &str| s.parse::<PidSelector>().unwrap_err();
+        assert!(err("audio:nld |").contains("alternative 2 is empty"));
+        assert!(err("| audio:nld").contains("alternative 1 is empty"));
+        assert!(err("audio:nld || audio#0").contains("alternative 2 is empty"));
+        assert!(err("|").contains("is empty"));
+        let e = err("audio:nld | video:aac");
+        assert!(e.contains("alternative 2 (\"video:aac\")"), "{e}");
+        assert!(e.contains("aac belongs to audio, not video"), "{e}");
+        assert!(err("audio | 9000").contains("outside 0..=8190"));
+        for text in ["\"audio |\"", "\"audio | radio\""] {
+            assert!(serde_json::from_str::<PidSelector>(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn duplicate_alternatives_are_found() {
+        assert_eq!(
+            parse("audio:nld | audio#0 | audio:nl").duplicate_alternative(),
+            Some(&PidSelector::AudioLang("nld".into()))
+        );
+        assert_eq!(parse("audio:nld | audio#0").duplicate_alternative(), None);
+        assert_eq!(parse("audio:nld").duplicate_alternative(), None);
     }
 
     #[test]

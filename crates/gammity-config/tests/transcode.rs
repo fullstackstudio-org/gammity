@@ -1076,7 +1076,38 @@ fn audio_track_mapping_rules() {
     assert_error(
         &tracks(json!([{ "index": 0, "language": "nld" }])),
         "transcoders[0].audio_tracks[0]",
-        "one of index, language or pid",
+        "one of index, language, pid or select",
+    );
+    assert_valid(&tracks(json!([
+        { "select": "audio:nld#1 | audio:nl | audio#0" },
+        { "select": "300 | audio#1" },
+        { "select": "audio:eng#1" }
+    ])));
+    assert_error(
+        &tracks(json!([{ "select": "audio:nld", "index": 0 }])),
+        "transcoders[0].audio_tracks[0]",
+        "not several",
+    );
+    for (sel, why) in [
+        (
+            "audio:nld | video#0",
+            "video#0 cannot select a source audio track",
+        ),
+        ("audio:ac3 | audio#0", "audio:ac3 cannot select"),
+        ("codec:aac", "codec:aac cannot select"),
+        ("pmt", "pmt cannot select"),
+        ("audio#0 | 5", "between 32"),
+    ] {
+        assert_error(
+            &tracks(json!([{ "select": sel }])),
+            "transcoders[0].audio_tracks[0].select",
+            why,
+        );
+    }
+    assert_warning(
+        &tracks(json!([{ "select": "audio:nld | audio:dut | audio:nld" }])),
+        "transcoders[0].audio_tracks[0].select",
+        "listed twice",
     );
     assert_error(
         &tracks(json!([{}, {}])),

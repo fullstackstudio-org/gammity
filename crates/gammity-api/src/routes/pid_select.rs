@@ -4,7 +4,9 @@
 //!
 //! It is the live side of the PID selector builder: the table offers what can be selected,
 //! `matched` is what `drop_pids` / `keep_pids` would match and `resolved` the PID a `pid_map`
-//! entry with the selector as `from` maps (the first match). Selectors resolve against the
+//! entry with the selector as `from` maps (the first match). For a selector with fallbacks
+//! (`audio:aac:nld | audio#0`) `alternatives` says per alternative whether it matches now and
+//! `alternative` which one is in use. Selectors resolve against the
 //! input program (before any filtering or remapping), so this reads the input on air unless
 //! `?input=` names another one. Read-only.
 
@@ -19,7 +21,7 @@ use gammity_ts::{Codec, StreamKind};
 use serde::Deserialize;
 
 use crate::ApiState;
-use crate::dto::{PidSelectResponse, SelectablePid};
+use crate::dto::{PidSelectResponse, SelectAlternative, SelectablePid};
 use crate::inline_facade::{Facade, Facet};
 use crate::router::{fail, lookup_analyzer, ok};
 
@@ -72,6 +74,9 @@ pub(crate) async fn get(
         select: selector.as_ref().map(ToString::to_string),
         matched: Vec::new(),
         resolved: None,
+        alternatives: Vec::new(),
+        alternative: None,
+        alternative_select: None,
     };
     let Some(input_id) = input else {
         return ok(&api, &response);
@@ -106,11 +111,7 @@ pub(crate) async fn get(
     response.pmt_pid = Some(entry.pid);
     response.pcr_pid = Some(entry.pmt.pcr_pid).filter(|p| *p != gammity_ts::packet::PID_NULL);
     if let Some(sel) = &selector {
-        // A config that parsed always converts; the core knows every config codec.
-        if let Some(r) = gammity_output::filter::pid_ref(sel) {
-            response.matched = stages::select_pids(r, &program);
-            response.resolved = response.matched.first().copied();
-        }
+        preview(sel, &program, &mut response);
     }
     response.streams = describe(&program, &response.matched, |pid| {
         bitrates
@@ -119,6 +120,38 @@ pub(crate) async fn get(
             .map_or(0, |p| p.bitrate_bps)
     });
     ok(&api, &response)
+}
+
+/// Fills `matched`, `resolved` and the alternatives of `response` for `sel` against
+/// `program`.
+fn preview(sel: &PidSelector, program: &InputProgram, response: &mut PidSelectResponse) {
+    // A config that parsed always converts; the core knows every config codec.
+    let Some(r) = gammity_output::filter::pid_ref(sel) else {
+        return;
+    };
+    response.matched = stages::select_pids(&r, program);
+    response.resolved = response.matched.first().copied();
+    let alts = sel.alternatives();
+    response.alternatives = alts
+        .iter()
+        .map(|a| {
+            let pids = gammity_output::filter::pid_ref(a)
+                .map(|r| stages::present_pids(&r, program))
+                .unwrap_or_default();
+            SelectAlternative {
+                select: a.to_string(),
+                matches: !pids.is_empty(),
+                pids,
+            }
+        })
+        .collect();
+    let chosen = stages::chosen_alternative(&r, program).unwrap_or(0);
+    if !response.matched.is_empty()
+        && let Some(a) = alts.get(chosen)
+    {
+        response.alternative = u32::try_from(chosen).ok();
+        response.alternative_select = Some(a.to_string());
+    }
 }
 
 fn program_of(entry: &PmtEntry, tsid: Option<u16>) -> InputProgram {
@@ -205,7 +238,7 @@ fn shortest_selector(
     };
     let matches = |sel: &PidSelector| {
         gammity_output::filter::pid_ref(sel)
-            .map(|r: PidRef| stages::select_pids(r, program))
+            .map(|r: PidRef| stages::select_pids(&r, program))
             .unwrap_or_default()
     };
     let mut candidates = vec![make(None, None, None)];
@@ -321,8 +354,76 @@ mod tests {
         // Every proposed selector picks exactly its own stream.
         for r in &rows {
             let sel: PidSelector = r.selector.parse().unwrap();
-            let pids = stages::select_pids(gammity_output::filter::pid_ref(&sel).unwrap(), &p);
+            let pids = stages::select_pids(&gammity_output::filter::pid_ref(&sel).unwrap(), &p);
             assert_eq!(pids, vec![r.pid], "{}", r.selector);
         }
+    }
+
+    fn empty_response() -> PidSelectResponse {
+        PidSelectResponse {
+            stream: "s".into(),
+            input: None,
+            program: None,
+            pmt_pid: None,
+            pcr_pid: None,
+            streams: Vec::new(),
+            select: None,
+            matched: Vec::new(),
+            resolved: None,
+            alternatives: Vec::new(),
+            alternative: None,
+            alternative_select: None,
+        }
+    }
+
+    #[test]
+    fn the_preview_reports_which_alternative_is_in_use() {
+        let p = program(vec![
+            es(0x1B, 0x100, None),
+            es(0x0F, 0x101, Some(b"eng")),
+            es(0x04, 0x102, Some(b"nld")),
+            es(0x04, 0x103, Some(b"nld")),
+        ]);
+        let run = |text: &str| {
+            let sel: PidSelector = text.parse().unwrap();
+            let mut r = empty_response();
+            preview(&sel, &p, &mut r);
+            r
+        };
+        let r = run("audio:aac:nld | audio:nl | audio#0");
+        assert_eq!(r.matched, vec![0x102, 0x103]);
+        assert_eq!(r.resolved, Some(0x102));
+        assert_eq!(r.alternative, Some(1));
+        assert_eq!(r.alternative_select.as_deref(), Some("audio:nld"));
+        let alts: Vec<(&str, bool, Vec<u16>)> = r
+            .alternatives
+            .iter()
+            .map(|a| (a.select.as_str(), a.matches, a.pids.clone()))
+            .collect();
+        assert_eq!(
+            alts,
+            vec![
+                ("audio:aac:nld", false, vec![]),
+                ("audio:nld", true, vec![0x102, 0x103]),
+                ("audio#0", true, vec![0x101]),
+            ]
+        );
+        // A plain selector has one alternative.
+        let r = run("video");
+        assert_eq!(r.alternatives.len(), 1);
+        assert_eq!(r.alternative, Some(0));
+        assert_eq!(r.alternative_select.as_deref(), Some("video"));
+        // Nothing matches: no alternative is in use.
+        let r = run("audio:fra | teletext");
+        assert!(r.matched.is_empty());
+        assert_eq!(r.alternative, None);
+        assert!(r.alternatives.iter().all(|a| !a.matches));
+        // A literal PID that the program lacks is not a match, except as the last resort.
+        let r = run("4000 | audio:eng");
+        assert_eq!((r.matched.clone(), r.alternative), (vec![0x101], Some(1)));
+        assert!(!r.alternatives[0].matches);
+        let r = run("audio:fra | 4000");
+        assert_eq!((r.matched.clone(), r.alternative), (vec![4000], Some(1)));
+        assert!(!r.alternatives[1].matches);
     }
 }
