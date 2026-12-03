@@ -596,3 +596,132 @@ cargo build --release -p gammity
 scripts/transcode-density.sh 720 16
 scripts/transcode-density.sh 1080 8
 ```
+
+## Profiling round 2026-12-03: relay with HLS, idle streams, dashboard, DVR
+
+A round of measuring before changing anything, over the scenarios a headend runs most: many UDP streams with
+HTTP-TS and HLS outputs and viewers, many configured streams that receive nothing, the dashboard's WebSocket with
+many streams, and DVR. Measured 2026-12-03.
+
+Where it ran, and how much to trust it:
+
+- **The office build server was not usable** (load 130 to 250 from other builds, then no answer on ssh), so there
+  are no x86 numbers in this round.
+- **Apple M5 Max (macOS)**, shared with other builds (load average 10 to 48): process CPU from `ps`, call stacks
+  with `sample`. macOS has no `recvmmsg`, so its UDP input reads one datagram per system call and the input looks
+  far more expensive than on Linux; and under memory pressure macOS compresses idle memory, which inflates the cost
+  of touching old buffers (freeing an HLS segment that left the window). Use these profiles for gammity's own code,
+  not for the kernel or the allocator.
+- **Lima VM** (aarch64, 14 vCPUs of the M5 Max, Ubuntu 26.04, kernel 7.0): `perf record -g` and minor page faults
+  from `/proc`. It ran a release build of 2026-12-01 with debug info (the datapath of
+  [wake-ups per window](#datapath-wake-ups-per-window-udp-read-window-and-http-ts-fan-out)); the HLS and subtitle
+  code it profiles is the same as now.
+- Runs of the same build differ by about 5 % on the Mac and 1 to 2 % on the VM: changes below that are not claimed.
+
+The driver is a small script around `bench/tools/tsbench.rs` (`tsbench feed` plays a PCR-paced file as N UDP streams
+on loopback, `tsbench clients` holds one HTTP-TS client per stream), plus one HLS poller that fetches every stream's
+playlist and newest segment about every 2 s. Every stream has the outputs `{type: http_ts}` and `{type: hls,
+segment_s: 4, window: 5}` (subtitles at their default, `auto`).
+
+### What the scenarios cost
+
+| Scenario | Machine | CPU (% of one core) | RSS |
+|---|---|---:|---:|
+| 1 configured stream, no input data | M5 | 0.1 | 22.8 MiB |
+| 200 configured streams, no input data | M5 | 1.1 | 44.8 MiB (about 110 KiB per stream) |
+| 100 x 8 Mbit/s, HTTP-TS + HLS, 100 HTTP-TS clients, HLS poller (6 runs) | M5 | 63 to 81 | 0.8 to 1.8 GiB (compressed by macOS) |
+| 100 x 4.9 Mbit/s, the same outputs and clients (5 runs) | Lima | 24.5 to 26.1 | 2.2 GiB |
+| 200 streams (100 fed), no WebSocket clients | M5 | 74.5 | 145 MiB |
+| the same with 50 dashboard WebSocket clients (`streams`, `system`, `sessions`, `multiplexes`) | M5 | 74.9 | 180 MiB |
+| 20 x 8 Mbit/s with DVR | M5 | 17.9 | 330 MiB |
+
+- **RSS with HLS is the segment window.** An HLS output keeps `window` + 2 segments plus the open one in memory:
+  8 x 2.45 MB at 4.9 Mbit/s x 100 streams is about 2 GB, which is what the VM shows. That is the design (segments
+  served from memory, zero-copy slices of the stream's buffers); `on_demand` outputs and a shorter `window` are the
+  levers (see [operations.md](operations.md#on-demand-hls-and-dash-outputs)).
+- **Idle streams cost about 110 KiB each**, almost all of it the two bus rings, which tokio allocates and touches up
+  front: 1024 slots on the stream bus and 512 on the source bus, about 80 bytes per slot.
+- **The dashboard's WebSocket costs no measurable CPU**: the statistics hub builds each tick's JSON once and every
+  connection forwards the same bytes. Each connection holds about 0.7 MiB (buffers of the WebSocket and the queued
+  ticks; macOS RSS, so approximate).
+- **DVR**: the time goes to SHA-256 of the archive files and to `fsync` (`F_FULLFSYNC` on macOS); see
+  [DVR archive writes](#dvr-archive-writes-gammity-dvr).
+
+### Where the cycles went (100 streams, HTTP-TS + HLS)
+
+Linux (`perf`, Lima, share of all samples of the process, self time):
+
+| Where | Share |
+|---|---:|
+| Kernel: zeroing pages on first touch (`clear_page`, mostly under the stream task's batch copy and new allocations) | 5.8 % |
+| Kernel: waking tokio workers (`try_to_wake_up`) | 5.6 % |
+| Reading the clock (`clock_gettime` in the vDSO; a virtual counter on this VM) | 4.3 % |
+| **Caption search of the HLS subtitle pass (`cea608::extract`)** | **4.1 %** |
+| Kernel: copying received datagrams (`copy_to_user`) | 4.1 % |
+| Atomics of tokio's `Notify` (cancellation futures created per loop turn) | 3.3 % |
+| Analyzer, per packet | 2.8 % |
+| HLS cutter | 1.8 % |
+| Rest of the subtitle pass (`Extractor::push`) | 1.0 % |
+
+On the M5 (`sample`) the picture of gammity's own code was the same: the subtitle pass was about 8 % of the busy
+samples, more than the cutter, the analyzer and the HTTP-TS fan-out together.
+
+### What changed in this round
+
+- **Caption search a word at a time** (`gammity_ts::cea608::extract`). With the default `subtitles: "auto"` every
+  HLS and DASH output scans the first 8 KiB of every video PES for CEA-608 captions (CC1 is offered as soon as the
+  video carries it), whether the stream has captions or not. The start code search went byte by byte; it now tests
+  eight bytes at a time for a `01` byte and checks the two bytes before it only where a word holds one (compressed
+  video has about one `01` byte in 256). Start codes cannot overlap, so it finds exactly the same ones (a property
+  test compares it with the old scan). The analyzer's caption probe and the inline subtitle paths use the same
+  function.
+
+  Subtitle pass per TS packet, `pipeline_throughput` (release, a real 7.5 Mbit/s x264 stream, 4 s segments, five
+  rounds each, M5 under load):
+
+  | | ns per packet |
+  |---|---:|
+  | before | 25.3 to 27.7 |
+  | after | 10.2 to 12.2 |
+  | reading one header per packet, nothing else (floor) | 3.8 to 5.5 |
+
+  That is -58 % for the pass, and by the shares above about 3 % of the process CPU of an HLS relay (estimated from
+  the profile, not measured end to end: a whole-process difference of that size is inside the run-to-run spread of
+  these machines).
+
+  ```sh
+  GAMMITY_SUB_BENCH_TS=/path/to/8mbit.ts \
+    cargo test --release -p gammity-segment --lib pipeline_throughput -- --ignored --nocapture
+  ```
+
+### Measured, not changed
+
+- **Page faults after the allocator gives memory back** (`clear_page`, about 6 000 minor faults per second at
+  100 x 4.9 Mbit/s). mimalloc returns freed memory to the kernel after `purge_delay` (1 s in the bundled mimalloc
+  3.3.2); the stream's packet slabs and HLS segments then come back as fresh, zeroed pages. With
+  `MIMALLOC_PURGE_DELAY=-1` the faults drop to 9 per second, but RSS grows by about 100 MB and the process CPU did
+  not move outside the noise (25.7 % against 24.5 to 26.1 %), so the setting was left alone. Worth a repeat on a
+  quiet x86 host, where the zeroing is a larger share.
+- **Cancellation futures per loop turn** (`tokio::sync::Notify`: 3.3 % in atomics plus about 1.5 % in
+  `poll_notified`/`drop_notified`). The UDP input, the stream task and the fan-out create a new
+  `cancel.cancelled()` future in every `select!`, which registers and unregisters a waiter under a mutex. Creating
+  it once per loop would save part of that (the waiter is still checked under the lock on every poll); estimated
+  below 2 %, not done.
+- **Timers of the UDP read window**: a new `sleep_until` per window (registration plus removal in tokio's timer
+  wheel, both under its lock); on the M5 a few percent of the busy samples, part of it lock waiting. Not done for
+  the same reason.
+- **Bus ring size per stream** (about 110 KiB idle): the capacity is the lag a slow reader survives (1024 chunks are
+  1.35 s at 8 Mbit/s, 0.13 s at 80 Mbit/s) and the HTTP-TS fan-out sizes its window from it, so shrinking it changes
+  behaviour. 200 idle streams cost 22 MB.
+- **HTTP-TS fan-out copy** (joining a window's chunks into one buffer for one write per client): about 2 % of the
+  busy samples on the M5, below the threshold.
+- **The stream task's packet copy** into its own batch (the one copy per packet on the datapath) shows up mostly as
+  page faults on fresh slabs, see the first point.
+
+### Remaining hotspots
+
+The rest of the CPU of a relay is spread thinly: waking workers and the kernel's receive and send paths, the
+analyzer (about 2.8 %), the cutter (1.8 %), the stream stages (below 1 % each). The largest single item that is not
+the kernel is now the HLS subtitle pass per packet at about 11 ns, of which about 5 ns is reading the packet
+headers of a finished segment again (they are cold by then); feeding the extractor as the chunks arrive would cut
+that, but it changes when subtitle updates are applied relative to segment boundaries and was not done.

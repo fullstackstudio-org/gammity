@@ -253,6 +253,14 @@ All notable changes to gammity are documented in this file. The format is based 
 - The log line of every SCTE-35 cue moved from `info` to `debug`; the `scte35` stream event is unchanged.
 - `media_info.json` now has `is_progressive` for MPEG-2 video as well (from the sequence extension).
 
+### Performance
+
+- **HLS and DASH outputs: the caption search of the subtitle pass is about 2.5 times faster.** With `subtitles: "auto"`
+  (the default) every output scans each video frame for CEA-608 captions; the start code search now looks at eight
+  bytes at a time. The subtitle pass drops from about 26 to 11 ns per TS packet (-58 %), about 3 % of the CPU of an
+  HLS relay. Same captions as before. Measurements of this round (relay with HLS, idle streams, dashboard, DVR) and
+  what was measured but not changed: [docs/perf.md](docs/perf.md#profiling-round-2026-12-03-relay-with-hls-idle-streams-dashboard-dvr).
+
 ### Fixed
 
 - DVB adapters on multi-tuner cards: `device_path` names the card, and every adapter of an octa DVB-C/T2 card
