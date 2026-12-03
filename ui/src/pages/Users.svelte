@@ -13,10 +13,7 @@
   import { target } from '../lib/target.svelte';
   import { toasts } from '../lib/toast.svelte';
   import { Selection } from '../lib/selection.svelte';
-  import '../lib/stack-table.css';
-  import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import EmptyState from '../lib/components/EmptyState.svelte';
-  import StatusMark from '../lib/components/StatusMark.svelte';
   import EntityBulkBar from '../lib/components/EntityBulkBar.svelte';
   import SelectCheck from '../lib/components/SelectCheck.svelte';
   import Icon from '../lib/components/Icon.svelte';
@@ -35,6 +32,23 @@
     { key: 'stream', label: 'Viewer', text: 'Can play protected streams. No dashboard access.' },
   ];
   const roleLabel = (r: Role) => ROLES.find((x) => x.key === r)?.label ?? r;
+  /** Up to two initials of the user name, like the user row of the rail. */
+  const initials = (name: string) => {
+    const parts = name.split(/[\s._@-]+/).filter(Boolean);
+    return (parts.length > 1 ? parts[0][0] + parts[1][0] : name.slice(0, 2)).toUpperCase();
+  };
+
+  /** The row menu that is open (a user name) and the question being confirmed, if any. */
+  let menuFor = $state<string | null>(null);
+  let ask = $state<{ title: string; action: string; run: () => void | Promise<void> } | null>(null);
+  let askOpen = $state(false);
+  function askConfirm(a: { title: string; action: string; run: () => void | Promise<void> }) {
+    ask = a;
+    askOpen = true;
+  }
+  function away(e: PointerEvent) {
+    if (menuFor !== null && !(e.target as Element).closest('.menuwrap')) menuFor = null;
+  }
 
   let users = $state<UserInfo[]>([]);
   let revision = $state('');
@@ -330,6 +344,8 @@
   }
 </script>
 
+<svelte:window onpointerdown={away} />
+
 <PageHeader title="Users" context="Who can sign in to this dashboard and what they may do.">
   {#snippet actions()}
     {#if editable}
@@ -354,40 +370,52 @@
       </EmptyState>
     {:else if users.length > 0}
       <EntityBulkBar selection={sel} entity="users" noun="user" {order} onsaved={() => void load()} />
-      <div class="scroll">
-        <table class="tbl stack">
+      <div class="list">
+        <table class="ut" aria-label="Users">
           <thead>
             <tr>
               <th class="chk"><SelectCheck selection={sel} {order} label="Select all users" /></th>
-              <th>User</th>
-              <th>Role</th>
-              {#if reportsTwoFactor}<th>Two-factor</th>{/if}
-              <th>Allowed from</th>
-              <th class="r">Can sign in</th>
-              <th class="r"><span class="sr-only">Actions</span></th>
+              <th class="c-user">User</th>
+              <th class="c-role">Role</th>
+              {#if reportsTwoFactor}<th class="c-2fa">Two-factor</th>{/if}
+              <th class="c-allow">Allowed from</th>
+              <th class="c-sw">Can sign in</th>
+              <th class="c-act"><span class="sr-only">Actions</span></th>
             </tr>
           </thead>
           <tbody>
             {#each users as u (u.name)}
               <tr>
                 <td class="chk"><SelectCheck selection={sel} {order} id={u.name} label="Select {u.name}" /></td>
-                <td class="first">
-                  <strong>{u.name}</strong>
-                  {#if u.name === auth.user}<span class="tag">you</span>{/if}
-                  {#if u.must_change_password}<span class="tag" title="Must choose a new password at the next sign-in">new password due</span>{/if}
+                <td class="c-user">
+                  <div class="who">
+                    <span class="avatar" aria-hidden="true">{initials(u.name)}</span>
+                    <div class="who-text">
+                      <span class="who-line">
+                        <strong class="nm">{u.name}</strong>
+                        {#if u.name === auth.user}<span class="tag">you</span>{/if}
+                        {#if u.must_change_password}<span class="tag" title="Must choose a new password at the next sign-in">new password due</span>{/if}
+                      </span>
+                      <span class="sub-role">{roleLabel(u.role)}</span>
+                    </div>
+                  </div>
                 </td>
-                <td data-label="Role">{roleLabel(u.role)}</td>
+                <td class="c-role">{roleLabel(u.role)}</td>
                 {#if reportsTwoFactor}
-                  <td data-label="Two-factor">
-                    {#if u.two_factor}<StatusMark status="onair" label="On" />{:else}<StatusMark status="off" label="Off" />{/if}
+                  <td class="c-2fa">
+                    {#if u.two_factor}
+                      <span class="tf on"><Icon name="check" size={14} /> On</span>
+                    {:else}
+                      <span class="tf off">Off</span>
+                    {/if}
                   </td>
                 {/if}
-                <td data-label="Allowed from">
-                  {#if u.allow.length === 0}<span class="t-small">Anywhere</span>{:else}
-                    {#each u.allow as c (c)}<span class="tag kind">{c}</span>{' '}{/each}
+                <td class="c-allow">
+                  {#if u.allow.length === 0}<span class="any">Anywhere</span>{:else}
+                    <span class="chips">{#each u.allow as c (c)}<span class="tag kind">{c}</span>{/each}</span>
                   {/if}
                 </td>
-                <td class="r" data-label="Can sign in">
+                <td class="c-sw">
                   <Switch
                     checked={u.enabled}
                     label="Turn {u.name} {u.enabled ? 'off' : 'on'}"
@@ -395,29 +423,49 @@
                     onchange={(next) => toggle(u, next)}
                   />
                 </td>
-                <td class="r acts">
-                  <ConfirmButton
-                    small
-                    label="Sign out"
-                    title="End every session and remembered browser of {u.name}"
-                    confirmText="Sign out {u.name} everywhere?"
-                    busy={busy}
-                    onconfirm={() => void signOutDevices(u)}
-                  />
-                  {#if editable}
-                    <button type="button" class="btn small" onclick={() => openEdit(u)}><Icon name="edit" size={14} /> Edit</button>
-                    <button type="button" class="btn small" onclick={() => openPassword(u)}><Icon name="key" size={14} /> Password</button>
-                    {#if u.two_factor}
-                      <ConfirmButton
-                        small
-                        label="Reset 2FA"
-                        confirmText="Turn off two-factor authentication of {u.name}?"
-                        busy={busy}
-                        onconfirm={() => void resetTwoFactor(u)}
-                      />
+                <td class="c-act">
+                  <div class="rl-acts">
+                    {#if editable}
+                      <button type="button" class="rl-ibtn" title="Edit {u.name}" aria-label="Edit {u.name}" onclick={() => openEdit(u)}>
+                        <Icon name="edit" size={17} />
+                      </button>
+                      <button type="button" class="rl-ibtn" title="Set a new password for {u.name}" aria-label="Password of {u.name}" onclick={() => openPassword(u)}>
+                        <Icon name="key" size={17} />
+                      </button>
                     {/if}
-                    <button type="button" class="btn small danger" disabled={busy} onclick={() => remove(u)}>Delete</button>
-                  {/if}
+                    <button
+                      type="button"
+                      class="rl-ibtn"
+                      title="End every session and remembered browser of {u.name}"
+                      aria-label="Sign out {u.name}"
+                      disabled={busy}
+                      onclick={() => askConfirm({ title: `Sign out ${u.name} everywhere?`, action: 'Sign out', run: () => signOutDevices(u) })}
+                    >
+                      <Icon name="logout" size={17} />
+                    </button>
+                    {#if editable}
+                      <span class="menuwrap">
+                        <button type="button" class="rl-ibtn" aria-label="More for {u.name}" aria-haspopup="menu" aria-expanded={menuFor === u.name} onclick={() => (menuFor = menuFor === u.name ? null : u.name)}>
+                          <Icon name="more" size={17} />
+                        </button>
+                        {#if menuFor === u.name}
+                          <div class="float menu" role="menu">
+                            {#if u.two_factor}
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onclick={() => {
+                                  menuFor = null;
+                                  askConfirm({ title: `Turn off two-factor authentication of ${u.name}?`, action: 'Reset 2FA', run: () => resetTwoFactor(u) });
+                                }}>Reset 2FA</button
+                              >
+                            {/if}
+                            <button type="button" role="menuitem" class="danger" disabled={busy} onclick={() => { menuFor = null; remove(u); }}>Delete</button>
+                          </div>
+                        {/if}
+                      </span>
+                    {/if}
+                  </div>
                 </td>
               </tr>
             {/each}
@@ -485,6 +533,23 @@
   onconfirm={() => void confirmReview()}
 />
 
+<Modal title={ask?.title ?? 'Are you sure?'} bind:open={askOpen}>
+  <p class="muted">This takes effect immediately.</p>
+  {#snippet footer()}
+    <button type="button" class="btn ghost" onclick={() => (askOpen = false)}>Cancel</button>
+    <span class="sp"></span>
+    <button
+      type="button"
+      class="btn primary"
+      data-confirm-action
+      onclick={() => {
+        askOpen = false;
+        void ask?.run();
+      }}>{ask?.action ?? 'Confirm'}</button
+    >
+  {/snippet}
+</Modal>
+
 <Modal title={pwFor ? `New password for ${pwFor.name}` : 'New password'} bind:open={pwOpen}>
   <form
     id="pw-set-form"
@@ -508,10 +573,171 @@
 </Modal>
 
 <style>
-  .tbl th.chk,
-  .tbl td.chk {
-    width: 40px;
+  .list {
+    border: 1px solid var(--line);
+    border-radius: var(--r-dialog);
+    background: var(--paper);
+  }
+  .ut {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  .ut th {
+    padding: 10px var(--s-4);
+    background: var(--sunk);
+    border-bottom: 1px solid var(--line);
+    text-align: left;
+    vertical-align: middle;
+    font-size: var(--t-small);
+    font-weight: 600;
+    color: var(--ink-2);
+    white-space: nowrap;
+  }
+  .ut th:first-child {
+    border-top-left-radius: calc(var(--r-dialog) - 1px);
+  }
+  .ut th:last-child {
+    border-top-right-radius: calc(var(--r-dialog) - 1px);
+  }
+  .ut td {
+    padding: 10px var(--s-4);
+    vertical-align: middle;
+    font-size: var(--t-body);
+    line-height: 20px;
+    border-bottom: 1px solid var(--line);
+  }
+  .ut tbody tr:last-child td {
+    border-bottom: 0;
+  }
+  .ut tbody tr:hover td {
+    background: var(--frame-bg);
+  }
+  .ut .chk {
+    width: 44px;
     padding-right: 0;
+  }
+  .ut .c-sw {
+    width: 110px;
+  }
+  .ut .c-act {
+    width: 1%;
+    white-space: nowrap;
+    text-align: right;
+  }
+  .who {
+    display: flex;
+    align-items: center;
+    gap: var(--s-3);
+    min-width: 0;
+  }
+  .avatar {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: var(--navy-tint);
+    color: var(--navy);
+    font-size: var(--t-small);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+  .who-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .who-line {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .nm {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sub-role {
+    display: none;
+    color: var(--ink-2);
+    font-size: var(--t-meta);
+  }
+  .tf {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .tf.on {
+    color: var(--onair);
+    font-weight: 500;
+  }
+  .tf.off,
+  .any {
+    color: var(--ink-3);
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .menuwrap {
+    position: relative;
+    display: inline-block;
+  }
+  .menu {
+    position: absolute;
+    z-index: 20;
+    padding: 4px 0;
+    right: 0;
+    top: calc(100% + 4px);
+    text-align: left;
+  }
+  .menu button {
+    all: unset;
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    padding: 6px 14px;
+    cursor: pointer;
+    white-space: nowrap;
+    font-size: var(--t-body);
+  }
+  .menu button:hover {
+    background: var(--navy-tint);
+  }
+  .menu button.danger {
+    color: var(--alarm);
+  }
+  .sp {
+    flex: 1;
+  }
+  @media (max-width: 1000px) {
+    .ut .c-allow {
+      display: none;
+    }
+  }
+  @media (max-width: 820px) {
+    .ut .c-2fa {
+      display: none;
+    }
+  }
+  @media (max-width: 640px) {
+    .ut .c-role {
+      display: none;
+    }
+    .sub-role {
+      display: block;
+    }
+    .ut .c-sw {
+      width: auto;
+    }
+    .ut th,
+    .ut td {
+      padding-left: var(--s-3);
+      padding-right: var(--s-3);
+    }
   }
   .alert {
     margin: 0;
@@ -520,15 +746,6 @@
   .muted {
     margin: 0;
     color: var(--ink-2);
-  }
-  .scroll {
-    overflow-x: auto;
-  }
-  .acts {
-    white-space: nowrap;
-  }
-  .acts :global(.btn) {
-    margin-left: 6px;
   }
   .stack {
     display: flex;

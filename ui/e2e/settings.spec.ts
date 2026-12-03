@@ -70,7 +70,8 @@ test('users: add, turn off and delete a user', async ({ page }) => {
   await addReview.getByRole('button', { name: 'Add user' }).click();
   const row = page.getByRole('row').filter({ hasText: 'e2e-temp' });
   await expect(row).toBeVisible();
-  await row.getByRole('button', { name: 'Delete' }).click();
+  await row.getByRole('button', { name: 'More for e2e-temp' }).click();
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
   const delReview = page.getByRole('dialog', { name: 'Delete e2e-temp' });
   await expect(delReview.getByRole('group', { name: 'Changes' })).toContainText('"name": "e2e-temp"');
   await delReview.getByRole('button', { name: 'Delete user' }).click();
@@ -424,16 +425,20 @@ test('access: users show their two-factor state and an admin can reset it', asyn
   await expect(table.getByRole('row').filter({ hasText: 'ann' })).toContainText('On');
   await expect(table.getByRole('row').filter({ hasText: 'bob' })).toContainText('Off');
   // Only the user who has it gets the reset.
-  await expect(table.getByRole('row').filter({ hasText: 'bob' }).getByRole('button', { name: 'Reset 2FA' })).toHaveCount(0);
+  await table.getByRole('row').filter({ hasText: 'bob' }).getByRole('button', { name: 'More for bob' }).click();
+  await expect(page.getByRole('menuitem', { name: 'Reset 2FA' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.mouse.click(5, 5);
   const row = table.getByRole('row').filter({ hasText: 'ann' });
-  await row.getByRole('button', { name: 'Reset 2FA' }).click();
-  await row.locator('[data-confirm-action]').click();
+  await row.getByRole('button', { name: 'More for ann' }).click();
+  await page.getByRole('menuitem', { name: 'Reset 2FA' }).click();
+  await page.locator('[data-confirm-action]').click();
   await expect(page.getByText('Two-factor authentication of ann is off.')).toBeVisible();
   expect(reset).toHaveLength(1);
   await expect(table.getByRole('row').filter({ hasText: 'ann' })).toContainText('Off');
 });
 
-test('access: the 2FA policy is a plain choice and the API token text points to Create token, not the config', async ({ page }) => {
+test('access: the 2FA policy is a plain choice and the API token text is one Create token button, not the config', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/settings/access');
   await expect(page.getByRole('heading', { name: 'Two-factor sign-in' })).toBeVisible();
@@ -441,10 +446,10 @@ test('access: the 2FA policy is a plain choice and the API token text points to 
   await expect(policy).toHaveValue('off');
   await policy.selectOption('admins');
   await expect(page.getByText('You have unsaved changes.')).toBeVisible();
-  await expect(page.getByText('Use Create token above')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Create token' })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Add API token' })).toHaveCount(0);
   await expect(page.getByText('only available in the raw JSON editor')).toHaveCount(0);
-  // Only the section heading names the list: no second "API tokens" label and hint under it.
-  await expect(page.getByText('API tokens', { exact: true })).toHaveCount(1);
+  await expect(page.getByRole('heading', { name: 'API tokens', exact: true })).toHaveCount(1);
 });
 
 test('alerts: every exporter has a test, its answer shows under the row', async ({ page }) => {

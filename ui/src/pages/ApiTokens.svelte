@@ -8,7 +8,9 @@
   import { toasts } from '../lib/toast.svelte';
   import CopyField from '../lib/components/CopyField.svelte';
   import Icon from '../lib/components/Icon.svelte';
+  import EmptyState from '../lib/components/EmptyState.svelte';
   import Modal from '../lib/components/Modal.svelte';
+  import PageHeader from '../lib/components/PageHeader.svelte';
   import './link/drawer.css';
 
   type TokenRole = 'admin' | 'operator' | 'observer';
@@ -19,7 +21,32 @@
   ];
 
   const uid = $props.id();
-  const taken = $derived(((live.configRaw as { api_tokens?: { name: string }[] } | null)?.api_tokens ?? []).map((t) => t.name));
+  const tokens = $derived(((live.configRaw as { api_tokens?: { name: string; role: string }[] } | null)?.api_tokens ?? []).map((t) => ({ name: t.name, role: t.role })));
+  const taken = $derived(tokens.map((t) => t.name));
+  const roleLabel = (r: string) => ROLES.find((x) => x.key === r)?.label ?? r;
+
+  let revokeOpen = $state(false);
+  let revokeFor = $state<string | null>(null);
+  let revoking = $state(false);
+
+  /** Removes the token from `api_tokens` with a normal config write (If-Match on the current revision). */
+  async function revoke() {
+    if (!revokeFor || revoking) return;
+    revoking = true;
+    try {
+      const reply = await api.read<ConfigView>('/config');
+      const config = structuredClone((reply.data.config ?? {}) as Record<string, unknown>);
+      const list = (config.api_tokens as { name: string }[] | undefined) ?? [];
+      config.api_tokens = list.filter((t) => t.name !== revokeFor);
+      await api.change('PUT', '/config', reply.data.status.revision, config);
+      toasts.show('ok', `Token ${revokeFor} revoked.`);
+      revokeOpen = false;
+    } catch (e) {
+      toasts.show('bad', `Token not revoked: ${errorText(e)}`, 8000);
+    } finally {
+      revoking = false;
+    }
+  }
 
   let open = $state(false);
   let name = $state('');
@@ -55,13 +82,62 @@
   }
 </script>
 
-<section class="tk" aria-labelledby="{uid}-h">
-  <div>
-    <h3 id="{uid}-h">Create a token</h3>
-    <p class="t-meta">Make a token for a script or another dashboard. It is shown once; only a hash of it is kept.</p>
+<PageHeader title="API tokens" context="For scripts and other dashboards. A token is shown once; only a hash is kept.">
+  {#snippet actions()}
+    <button type="button" class="btn primary" disabled={!live.canEditConfig} onclick={start}><Icon name="plus" size={15} /> Create token</button>
+  {/snippet}
+</PageHeader>
+
+{#if tokens.length === 0}
+  <EmptyState title="No API tokens yet." text="Create one for a script or another dashboard to call the API." />
+{:else}
+  <div class="list">
+    <table class="ut" aria-label="API tokens">
+      <thead>
+        <tr>
+          <th class="c-name">Token</th>
+          <th>Role</th>
+          <th class="c-act"><span class="sr-only">Actions</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {#each tokens as t (t.name)}
+          <tr>
+            <td class="c-name">
+              <div class="who">
+                <span class="avatar" aria-hidden="true"><Icon name="key" size={14} /></span>
+                <strong class="nm mono">{t.name}</strong>
+              </div>
+            </td>
+            <td>{roleLabel(t.role)}</td>
+            <td class="c-act">
+              <div class="rl-acts">
+                <button
+                  type="button"
+                  class="rl-ibtn"
+                  title="Revoke {t.name}"
+                  aria-label="Revoke token {t.name}"
+                  disabled={!live.canEditConfig || revoking}
+                  onclick={() => ((revokeFor = t.name), (revokeOpen = true))}
+                >
+                  <Icon name="trash" size={17} />
+                </button>
+              </div>
+            </td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
   </div>
-  <button type="button" class="btn primary" disabled={!live.canEditConfig} onclick={start}><Icon name="plus" size={15} /> Create token</button>
-</section>
+{/if}
+
+<Modal title={`Revoke ${revokeFor ?? 'token'}?`} bind:open={revokeOpen}>
+  <p class="plain">Anything that uses this token stops working at once. This cannot be undone.</p>
+  {#snippet footer()}
+    <button type="button" class="btn ghost" onclick={() => (revokeOpen = false)}>Cancel</button>
+    <button type="button" class="btn danger solid" data-confirm-action disabled={revoking} onclick={() => void revoke()}>Revoke token</button>
+  {/snippet}
+</Modal>
 
 <Modal title={created ? 'Your new token' : 'Create an API token'} bind:open>
   {#if created}
@@ -101,20 +177,74 @@
 </Modal>
 
 <style>
-  .tk {
-    display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: var(--s-3);
-    flex-wrap: wrap;
+  .list {
+    border: 1px solid var(--line);
+    border-radius: var(--r-dialog);
+    background: var(--paper);
   }
-  h3 {
-    margin: 0;
-    font-size: var(--t-section);
-    line-height: 22px;
+  .ut {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  .ut th {
+    padding: 10px var(--s-4);
+    background: var(--sunk);
+    border-bottom: 1px solid var(--line);
+    text-align: left;
+    vertical-align: middle;
+    font-size: var(--t-small);
     font-weight: 600;
+    color: var(--ink-2);
   }
-  p {
-    margin: 2px 0 0;
+  .ut th:first-child {
+    border-top-left-radius: calc(var(--r-dialog) - 1px);
+  }
+  .ut th:last-child {
+    border-top-right-radius: calc(var(--r-dialog) - 1px);
+  }
+  .ut td {
+    padding: 10px var(--s-4);
+    vertical-align: middle;
+    font-size: var(--t-body);
+    line-height: 20px;
+    border-bottom: 1px solid var(--line);
+  }
+  .ut tbody tr:last-child td {
+    border-bottom: 0;
+  }
+  .ut tbody tr:hover td {
+    background: var(--frame-bg);
+  }
+  .ut .c-name {
+    width: 55%;
+  }
+  .ut .c-act {
+    width: 1%;
+    white-space: nowrap;
+    text-align: right;
+  }
+  .who {
+    display: flex;
+    align-items: center;
+    gap: var(--s-3);
+    min-width: 0;
+  }
+  .avatar {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: var(--navy-tint);
+    color: var(--navy);
+  }
+  .nm {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .plain {
+    margin: 0;
   }
 </style>

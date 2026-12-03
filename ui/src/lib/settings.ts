@@ -185,9 +185,8 @@ export const MENU: { title: string; sections: Section[] }[] = [
         context: 'Who may sign in, watch and publish.',
         kind: 'form',
         blocks: ['users', 'tokens'],
-        owns: ['users'],
+        owns: ['users', 'api_tokens'],
         groups: [
-          { path: '', title: 'API tokens', intro: 'Tokens for scripts and other dashboards; only a hash of each token is kept. Use Create token above to make one: it is shown once and added here for you.', only: ['api_tokens'] },
           { path: 'auth', title: 'Two-factor sign-in', intro: 'Ask for a code from an authenticator app at sign-in. Everyone may turn it on for their own account; this decides who has to.', only: ['require_2fa'] },
           { path: 'auth', title: 'Keep me signed in', intro: 'How many days a browser where someone ticked Keep me signed in comes back without the password, counted from its last visit; also after a restart. 0 turns the option off. A new password, another role or a removed user ends it at once.', only: ['remember_days'] },
           { path: 'auth', title: 'Playback access', intro: 'The default for every stream. A stream can override it on its own Access tab.', only: ['play'] },
