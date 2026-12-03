@@ -56,6 +56,9 @@ pub enum StreamState {
     /// An on-demand stream that is stopped because nobody is watching; it starts with the
     /// next viewer.
     Idle,
+    /// Enabled but without any input and without a fallback: off air until an input is
+    /// added. Not an error.
+    NoInput,
 }
 
 /// A reference to one input of a stream.
@@ -150,7 +153,7 @@ pub struct StreamRow {
     pub enabled: bool,
     /// Overall state.
     pub status: StreamState,
-    /// Short reason when the state is `error`.
+    /// Short reason when the state is `error` or `no_input`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub issue: Option<String>,
     /// The input the stream currently uses.
@@ -1785,6 +1788,12 @@ pub struct SystemInfo {
     pub hostname: Option<String>,
     /// Logical CPU cores.
     pub cpu_cores: u32,
+    /// CPU model name (first `model name` line of `/proc/cpuinfo`), where known.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub cpu_model: Option<String>,
+    /// The disk that holds the data directory, where it can be read.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub data_dir_disk: Option<DataDirDisk>,
     /// Start time, Unix milliseconds.
     pub started_at_ms: u64,
     /// Whether an `ffmpeg` executable was found in `PATH`.
@@ -1794,6 +1803,17 @@ pub struct SystemInfo {
     pub ffmpeg_path: Option<String>,
     /// The live numbers.
     pub stats: SystemStats,
+}
+
+/// The file system that holds the data directory (`SystemInfo.data_dir_disk`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DataDirDisk {
+    /// The data directory (`settings.data_dir`, resolved).
+    pub path: String,
+    /// Size of the file system in bytes.
+    pub total_bytes: u64,
+    /// Bytes available to this process.
+    pub free_bytes: u64,
 }
 
 /// Log level, most severe first.

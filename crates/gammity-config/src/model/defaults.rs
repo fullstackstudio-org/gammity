@@ -74,6 +74,8 @@ default_value!(auth_max_concurrency: u32 = 32);
 default_value!(ring_size: u32 = 2000);
 default_value!(log_max_size_mb: u32 = 50);
 default_value!(log_keep: u32 = 5);
+default_value!(log_max_age_days: u32 = 14);
+default_value!(log_path: String = "/var/log/gammity/gammity.log".to_owned());
 default_value!(syslog_app_name: String = "gammity".to_owned());
 
 // transcoding

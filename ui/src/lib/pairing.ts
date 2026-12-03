@@ -225,6 +225,22 @@ export function addressOptions(
   return out;
 }
 
+/**
+ * The address the config says this server is reached at by the other one: `link.advertise` for
+ * "link"; for "cluster" the `url` of this node in `cluster.nodes`. Null when the config names none
+ * (or is an older server's, without the setting).
+ */
+export function advertisedAddress(config: unknown, role: 'link' | 'cluster'): string | null {
+  const c = config as {
+    link?: { advertise?: unknown } | null;
+    cluster?: { id?: unknown; nodes?: { id?: unknown; url?: unknown }[] | null } | null;
+  } | null;
+  let found: unknown = null;
+  if (role === 'link') found = c?.link?.advertise;
+  else found = c?.cluster?.nodes?.find((n) => n.id === c.cluster?.id)?.url;
+  return typeof found === 'string' && addressProblem(found) === null ? found.trim().replace(/\/$/, '') : null;
+}
+
 const REMEMBER_KEY = 'gammity.pairing-address.';
 
 /** The address chosen last time for `role` ("link" or "cluster") in this browser, if any. */

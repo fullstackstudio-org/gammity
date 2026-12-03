@@ -2181,6 +2181,11 @@ export type LcnMode = "eacem" | "nordig_v1" | "nordig_v2" | "none";
 
 /** The gammity link of this server. */
 export interface Link {
+  /** The base address other servers use to reach this server's link listener, for example
+   * `https://origin.example:8443` (scheme, host and port; no path). It is the address in
+   * the join codes made under Link, Add a peer: set once, it sticks for every code. A
+   * request that names an address of its own wins. Default: none (the dashboard asks). */
+  advertise?: string | null;
   /** The link id of this server: what a subscriber signs its requests to (the audience of
    * the signature) and names as the upstream's `publisher` (a-z, 0-9, `_`, `-`).
    * Default: `cluster.id` when there is a cluster, else the random instance id kept in
@@ -2400,12 +2405,19 @@ export type LnbVoltage = "auto" | "13" | "18" | "off";
 
 /** A rotating log file. */
 export interface LogFile {
-  /** Number of rotated files to keep. */
+  /** Number of rotated files to keep with `rotate: size` (ignored with `daily`). */
   keep?: number;
-  /** Rotate after this many megabytes. */
+  /** Days to keep a daily file before it is deleted, with `rotate: daily` (ignored with
+   * `size`). */
+  max_age_days?: number;
+  /** Rotate after this many megabytes: the only trigger with `rotate: size`, and with
+   * `daily` a safety net within one day. */
   max_size_mb?: number;
-  /** Path of the active log file. */
-  path: string;
+  /** Path of the active log file. The directory is created when missing. */
+  path?: string;
+  /** `daily` starts a new file every day and deletes old ones after `max_age_days`;
+   * `size` rotates by `max_size_mb` and `keep`. */
+  rotate?: LogRotate;
 }
 
 /** Log line format. */
@@ -2414,9 +2426,15 @@ export type LogFormat = "text" | "json";
 /** Log verbosity. */
 export type LogLevel = "error" | "warn" | "info" | "debug" | "trace";
 
+/** When the log file starts a new file. */
+export type LogRotate = "daily" | "size";
+
 /** Logging configuration. */
 export interface Logging {
-  /** Optional log file with size-based rotation. */
+  /** The log file: on by default (`/var/log/gammity/gammity.log`, a new file every day, kept
+   * for 14 days). Leave it out for that default, give an object to change it, or write
+   * `null` to turn the file off. A directory that cannot be written is reported once and
+   * logging goes on to the other destinations. */
   file?: LogFile | null;
   /** Line format. */
   format?: LogFormat;
@@ -4073,9 +4091,10 @@ export interface Stream {
    * path is resolved against `settings.data_dir`; `POST /api/v1/streams/{id}/image` stores
    * an uploaded picture there and sets this field. */
   image?: string | null;
-  /** Inputs; at least one. An input's `priority` (1 = highest) defaults to its position in
-   * this list. */
-  inputs: Input[];
+  /** Inputs. An input's `priority` (1 = highest) defaults to its position in this list. A
+   * stream without inputs plays its fallback, or stays off air ("No input") until one is
+   * added. */
+  inputs?: Input[];
   /** URL of the stream's logo, for M3U playlists (`tvg-logo`). */
   logo?: string | null;
   /** Display name. */

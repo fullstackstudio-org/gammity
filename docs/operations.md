@@ -173,7 +173,8 @@ What the unit (`packaging/gammity.service`) does:
 - `systemctl reload gammity` sends `SIGHUP`, which reloads the config like the file watcher does: only what
   changed restarts.
 - `StateDirectory=gammity` creates `/var/lib/gammity`; point `settings.data_dir` there (stream pictures).
-  `LogsDirectory=gammity` creates `/var/log/gammity` for `logging.file`; standard output goes to the journal.
+  `LogsDirectory=gammity` creates `/var/log/gammity` (owned by the service user) for `logging.file`, which is on by
+  by default; standard output goes to the journal as well.
 - `LimitNOFILE=1048576`: every input, output, HTTP client and HLS segment needs descriptors.
 - `SupplementaryGroups=video` (plus `audio` and `render`, which `gammity service install` adds when the host has them) gives access to `/dev/dvb/adapter*` and to V4L2 capture devices (`video`),
   ALSA capture devices (`audio`) and GPU render nodes (`render`); check the group with `ls -l /dev/dvb/* /dev/video* /dev/snd/*`.
@@ -1132,7 +1133,7 @@ pinned: the timeouts of inputs, for example. Releases that change a default add 
 ```json
 "logging": {
   "level": "info", "format": "json", "stdout": false,
-  "file": { "path": "/var/log/gammity/gammity.log", "max_size_mb": 50, "keep": 5 },
+  "file": { "path": "/var/log/gammity/gammity.log", "rotate": "daily", "max_age_days": 14 },
   "syslog": { "address": "udp://127.0.0.1:514", "facility": "daemon" } }
 ```
 
@@ -1144,12 +1145,33 @@ pinned: the timeouts of inputs, for example. Releases that change a default add 
   destination.
 - `stdout`: log to standard output (default `true`; set `false` under systemd when you only want the file or
   syslog).
-- `file`: the file is created (with its directory) when missing and appended to. When a write would take it
-  past `max_size_mb` (default 50) it is renamed to `<path>.1`, an existing `.1` becomes `.2`, and so on up to
-  `<path>.<keep>` (default 5); the oldest is deleted. With `keep: 0` the file is emptied instead. A file that
-  cannot be opened is reported and logging goes on to the other destinations. gammity rotates the file
-  itself; if an external tool rotates it as well, use `copytruncate` (a tool that renames the file away leaves
-  gammity writing to the renamed file until the next restart).
+- `file`: **on by default**, no setting needed: `/var/log/gammity/gammity.log`, a new file every day, files kept
+  for 14 days. Leave `file` out for that, give an object to change it, or write `"file": null` to turn the file
+  off. The fields (all optional):
+  - `path` (default `/var/log/gammity/gammity.log`): the active file; its directory is created when missing.
+  - `rotate`: `daily` (default) or `size`.
+  - `max_age_days` (default 14, `daily` only): archives this many days old or older are deleted, so today plus
+    the 13 days before it are kept.
+  - `max_size_mb` (default 50): with `size` the only trigger; with `daily` a safety net within one day.
+  - `keep` (default 5, `size` only): rotated files to keep.
+
+  With `daily` the active file always is `path` (so `tail -f` keeps working); at the first write of a new day (UTC)
+  it is renamed to `<path>.YYYY-MM-DD` and a new one starts, and archives past `max_age_days` are deleted (also when
+  gammity starts). A day that grows past `max_size_mb` is split into `<path>.YYYY-MM-DD.1`, `.2`, ... so a runaway
+  log cannot fill the disk; those pieces are deleted with the day. With `size`, when a write would take the file past
+  `max_size_mb` it is renamed to `<path>.1`, an existing `.1` becomes `.2`, and so on up to `<path>.<keep>`; the
+  oldest is deleted (with `keep: 0` the file is emptied instead).
+
+  A file that cannot be written (a development machine without access to `/var/log`, a read-only disk) never stops
+  gammity: one warning is logged at startup, and logging goes on to the other destinations (to standard output when
+  nothing else is left). Under systemd the directory exists and is writable because of `LogsDirectory=gammity`;
+  elsewhere give the user access or set `path` somewhere it can write. gammity rotates the file itself; if an
+  external tool rotates it as well, use `copytruncate` (a tool that renames the file away leaves gammity writing to
+  the renamed file until the next restart).
+
+  Older configs keep working: a `file` object with `path`, `max_size_mb` and `keep` is valid as before, but without
+  `"rotate": "size"` it now rotates daily (keeping 14 days) instead of by size. Add `"rotate": "size"` to keep the old
+  behaviour. A config that never mentioned `file` now logs to the file too.
 - `syslog`: RFC 5424 messages, one per datagram. `address` is `udp://host:port`, `unix:///dev/log` or a bare
   socket path; `facility` is one of `kern`, `user`, `mail`, `daemon` (default), `auth`, `syslog`, `lpr`,
   `news`, `uucp`, `cron`, `authpriv`, `ftp`, `local0` .. `local7`; `app_name` (default `gammity`) is the

@@ -4450,6 +4450,33 @@
       ],
       "type": "object"
     },
+    "DataDirDisk": {
+      "description": "The file system that holds the data directory (`SystemInfo.data_dir_disk`).",
+      "properties": {
+        "free_bytes": {
+          "description": "Bytes available to this process.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "The data directory (`settings.data_dir`, resolved).",
+          "type": "string"
+        },
+        "total_bytes": {
+          "description": "Size of the file system in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "total_bytes",
+        "free_bytes"
+      ],
+      "type": "object"
+    },
     "DerivedOrigin": {
       "description": "Where a derived stream or part comes from.",
       "properties": {
@@ -18825,7 +18852,7 @@
           "type": "integer"
         },
         "issue": {
-          "description": "Short reason when the state is `error`.",
+          "description": "Short reason when the state is `error` or `no_input`.",
           "type": [
             "string",
             "null"
@@ -19012,6 +19039,11 @@
         {
           "const": "idle",
           "description": "An on-demand stream that is stopped because nobody is watching; it starts with the\nnext viewer.",
+          "type": "string"
+        },
+        {
+          "const": "no_input",
+          "description": "Enabled but without any input and without a fallback: off air until an input is\nadded. Not an error.",
           "type": "string"
         }
       ]
@@ -19628,6 +19660,24 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "cpu_model": {
+          "description": "CPU model name (first `model name` line of `/proc/cpuinfo`), where known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "data_dir_disk": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DataDirDisk"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The disk that holds the data directory, where it can be read."
         },
         "ffmpeg": {
           "description": "Whether an `ffmpeg` executable was found in `PATH`.",

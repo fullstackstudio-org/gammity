@@ -303,6 +303,14 @@ async fn rest_endpoints_describe_streams_config_and_system() {
     assert!(body["data"]["ffmpeg"].is_boolean());
     assert_eq!(body["data"]["stats"]["streams_total"], 4);
     assert!(body["data"]["cpu_cores"].as_u64().unwrap() >= 1);
+    // The data directory may not exist yet; the disk is that of its nearest existing parent.
+    let disk = &body["data"]["data_dir_disk"];
+    assert!(
+        disk["path"].as_str().is_some_and(|p| !p.is_empty()),
+        "{disk}"
+    );
+    assert!(disk["total_bytes"].as_u64().unwrap() > 0, "{disk}");
+    assert!(disk["free_bytes"].as_u64().unwrap() <= disk["total_bytes"].as_u64().unwrap());
 
     // Logs come from the ring buffer, newest last, filtered.
     h.api.logs().push(

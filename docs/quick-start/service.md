@@ -28,8 +28,9 @@ $ sudo journalctl -u gammity -p warning      # warnings and errors only
 ```
 
 - **Logs** in the dashboard shows the live server log; the **Analysis** tab of a stream page shows the log lines of that stream.
-- The level, the format (`text` or `json`), a log file under `/var/log/gammity/` and syslog are set in the
-  `logging` section of the config. A change applies on a reload. See
+- gammity also writes `/var/log/gammity/gammity.log` by default: a new file every day, kept for 14 days
+  (`tail -f /var/log/gammity/gammity.log`). The level, the format (`text` or `json`), that file (change or turn
+  off) and syslog are set in the `logging` section of the config. A change applies on a reload. See
   [Operations: logging](../operations.md#logging).
 - The update helper logs separately: `sudo journalctl -u gammity-update`.
 

@@ -66,6 +66,12 @@ pub struct Link {
     /// the subscribers' config does not depend on a generated value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// The base address other servers use to reach this server's link listener, for example
+    /// `https://origin.example:8443` (scheme, host and port; no path). It is the address in
+    /// the join codes made under Link, Add a peer: set once, it sticks for every code. A
+    /// request that names an address of its own wins. Default: none (the dashboard asks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advertise: Option<String>,
     /// The peers that may read streams of this server (default closed: without peers,
     /// `/link/v1/` answers 404 on every listener). Served on listeners with the `link` role.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

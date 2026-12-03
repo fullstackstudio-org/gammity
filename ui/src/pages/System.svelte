@@ -39,6 +39,8 @@
   const memUsed = $derived(
     sys?.mem_total_bytes != null && sys.mem_available_bytes != null ? sys.mem_total_bytes - sys.mem_available_bytes : null,
   );
+  const disk = $derived(info?.data_dir_disk ?? null);
+  const diskUsed = $derived(disk && disk.total_bytes > 0 ? Math.min(1, Math.max(0, 1 - disk.free_bytes / disk.total_bytes)) : 0);
   const measurable = $derived(sys?.cpu_percent != null || sys?.rss_bytes != null);
 
   function load(v: number | null | undefined): string {
@@ -75,6 +77,7 @@
       </div>
       <div class="wide">
         <dt>CPU{info ? `, ${info.cpu_cores} cores` : ''}</dt>
+        {#if info?.cpu_model}<dd class="sub" data-test="cpu-model">{info.cpu_model}</dd>{/if}
         <dd class="cpu">
           <span>
             <span class="num big">{percent(sys?.host_cpu_percent)}</span>
@@ -94,6 +97,16 @@
           <span class="sub num">gammity {sys?.rss_bytes != null ? bytes(sys.rss_bytes) : '-'}{sys?.threads != null ? `, ${sys.threads} threads` : ''}</span>
         </dd>
       </div>
+      {#if disk}
+        <div class="wide">
+          <dt>Disk of the data directory</dt>
+          <dd>
+            <span class="num">{bytes(disk.free_bytes)} free of {bytes(disk.total_bytes)}</span>
+            <Meter block fraction={diskUsed} text="" label="Disk in use" />
+            <span class="sub mono">{disk.path}</span>
+          </dd>
+        </div>
+      {/if}
       <div>
         <dt>Streams</dt>
         <dd class="num">{sys ? `${sys.streams_onair} online` : '-'}</dd>

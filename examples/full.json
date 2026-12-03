@@ -20,7 +20,7 @@
   ],
   "logging": {
     "level": "info", "format": "text", "stdout": true, "ring_size": 2000,
-    "file": { "path": "/var/log/gammity/gammity.log", "max_size_mb": 50, "keep": 5 },
+    "file": { "path": "/var/log/gammity/gammity.log", "rotate": "daily", "max_age_days": 14 },
     "syslog": { "address": "udp://127.0.0.1:514", "facility": "daemon" }
   },
   "monitoring": {

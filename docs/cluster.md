@@ -167,8 +167,10 @@ environment or a secrets store (`${env:NAME}`), never in a repository. It never 
 ### Adding a node with a join code
 
 Nobody copies the cluster secret. On a member (A), **Add node** on the Cluster page (or
-`POST /api/v1/cluster/join-codes { "node_id"?, "roles"?, "zone"?, "expires_in_s"?, "allow_insecure"? }`) makes a
-one-time **join code** for the new node's id: a random token (160 bits), A's cluster address, the SHA-256 fingerprint
+`POST /api/v1/cluster/join-codes { "node_id"?, "roles"?, "zone"?, "expires_in_s"?, "allow_insecure"?, "url"? }`) makes a
+one-time **join code** for the new node's id: a random token (160 bits), A's cluster address (this node's `url` in
+`cluster.nodes`, or the optional `url` of the request when the new node reaches A elsewhere, for example over a separate
+network; Add node offers the choice), the SHA-256 fingerprint
 of the certificate A's cluster listener presents, and an expiry (15 minutes by default, at most 24 hours). The code
 (`gmj1-...`) is shown once. A keeps only the SHA-256 of the token in `<data_dir>/pairing/codes.json`; a code works
 once, can be revoked (`DELETE /api/v1/pairing/codes/{id}`, listed by `GET /api/v1/pairing/codes`), and making, using,

@@ -7008,6 +7008,13 @@
       "additionalProperties": false,
       "description": "The gammity link of this server.",
       "properties": {
+        "advertise": {
+          "description": "The base address other servers use to reach this server's link listener, for example\n`https://origin.example:8443` (scheme, host and port; no path). It is the address in\nthe join codes made under Link, Add a peer: set once, it sticks for every code. A\nrequest that names an address of its own wins. Default: none (the dashboard asks).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "description": "The link id of this server: what a subscriber signs its requests to (the audience of\nthe signature) and names as the upstream's `publisher` (a-z, 0-9, `_`, `-`).\nDefault: `cluster.id` when there is a cluster, else the random instance id kept in\n`<data_dir>/link/instance.json` (shown in `GET /api/v1/link`). Set it explicitly so\nthe subscribers' config does not depend on a generated value.",
           "type": [
@@ -7629,26 +7636,36 @@
       "properties": {
         "keep": {
           "default": 5,
-          "description": "Number of rotated files to keep.",
+          "description": "Number of rotated files to keep with `rotate: size` (ignored with `daily`).",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
+        "max_age_days": {
+          "default": 14,
+          "description": "Days to keep a daily file before it is deleted, with `rotate: daily` (ignored with\n`size`).",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
         "max_size_mb": {
           "default": 50,
-          "description": "Rotate after this many megabytes.",
+          "description": "Rotate after this many megabytes: the only trigger with `rotate: size`, and with\n`daily` a safety net within one day.",
           "format": "uint32",
           "minimum": 1,
           "type": "integer"
         },
         "path": {
-          "description": "Path of the active log file.",
+          "default": "/var/log/gammity/gammity.log",
+          "description": "Path of the active log file. The directory is created when missing.",
           "type": "string"
+        },
+        "rotate": {
+          "$ref": "#/$defs/LogRotate",
+          "default": "daily",
+          "description": "`daily` starts a new file every day and deletes old ones after `max_age_days`;\n`size` rotates by `max_size_mb` and `keep`."
         }
       },
-      "required": [
-        "path"
-      ],
       "type": "object"
     },
     "LogFormat": {
@@ -7696,6 +7713,21 @@
         }
       ]
     },
+    "LogRotate": {
+      "description": "When the log file starts a new file.",
+      "oneOf": [
+        {
+          "const": "daily",
+          "description": "A new file every day (UTC): the day that ended is kept as `<path>.YYYY-MM-DD` and files\nolder than `max_age_days` are deleted. A day that grows past `max_size_mb` is split\n(`<path>.YYYY-MM-DD.1`, `.2`, ...) so a runaway log cannot fill the disk.",
+          "type": "string"
+        },
+        {
+          "const": "size",
+          "description": "Only by size: past `max_size_mb` the file becomes `<path>.1`, an older `.1` becomes\n`.2`, and so on up to `keep` files.",
+          "type": "string"
+        }
+      ]
+    },
     "Logging": {
       "additionalProperties": false,
       "description": "Logging configuration.",
@@ -7709,7 +7741,13 @@
               "type": "null"
             }
           ],
-          "description": "Optional log file with size-based rotation."
+          "default": {
+            "max_age_days": 14,
+            "max_size_mb": 50,
+            "path": "/var/log/gammity/gammity.log",
+            "rotate": "daily"
+          },
+          "description": "The log file: on by default (`/var/log/gammity/gammity.log`, a new file every day, kept\nfor 14 days). Leave it out for that default, give an object to change it, or write\n`null` to turn the file off. A directory that cannot be written is reported once and\nlogging goes on to the other destinations."
         },
         "format": {
           "$ref": "#/$defs/LogFormat",
@@ -12450,11 +12488,11 @@
           ]
         },
         "inputs": {
-          "description": "Inputs; at least one. An input's `priority` (1 = highest) defaults to its position in\nthis list.",
+          "default": [],
+          "description": "Inputs. An input's `priority` (1 = highest) defaults to its position in this list. A\nstream without inputs plays its fallback, or stays off air (\"No input\") until one is\nadded.",
           "items": {
             "$ref": "#/$defs/Input"
           },
-          "minItems": 1,
           "type": "array"
         },
         "logo": {
@@ -12560,8 +12598,7 @@
         }
       },
       "required": [
-        "id",
-        "inputs"
+        "id"
       ],
       "type": "object"
     },

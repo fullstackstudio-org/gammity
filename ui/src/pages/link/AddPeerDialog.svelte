@@ -5,10 +5,11 @@
   // types or copies a key. The address, what it may read and how long the code lives sit under
   // Advanced; "Set up by hand" leaves for the form with a key.
   import { api, errorText } from '../../lib/api';
+  import { saveLinkAdvertise } from '../../lib/advertise';
   import { live } from '../../lib/live.svelte';
   import { numberedId } from '../../lib/ids';
   import { DEFAULT_SHARE, SHARES, idProblem, shareWord } from '../../lib/link';
-  import { EXPIRY_CHOICES, addressProblem, hasListenerFor, listenersOf, prefillUrl, rememberAddress, rememberedAddress, type CreatedCode } from '../../lib/pairing';
+  import { EXPIRY_CHOICES, addressProblem, advertisedAddress, hasListenerFor, listenersOf, prefillUrl, rememberAddress, rememberedAddress, type CreatedCode } from '../../lib/pairing';
   import AddressPicker from '../../lib/components/AddressPicker.svelte';
   import InsecurePairing from '../../lib/components/InsecurePairing.svelte';
   import Modal from '../../lib/components/Modal.svelte';
@@ -44,10 +45,11 @@
   let error = $state<string | null>(null);
   let created = $state.raw<CreatedCode | null>(null);
 
-  // A fresh form each time the dialog opens; the address starts from the dashboard's own.
+  // A fresh form each time the dialog opens; the address starts from the one saved in the config
+  // (`link.advertise`), else the one this browser used last, else the dashboard's own.
   $effect(() => {
     if (!open) return;
-    url = rememberedAddress('link') ?? prefillUrl(window.location, listenersOf(live.configRaw), 'link');
+    url = advertisedAddress(live.configRaw, 'link') ?? rememberedAddress('link') ?? prefillUrl(window.location, listenersOf(live.configRaw), 'link');
     peerId = numberedId('peer', taken);
     streams = 'linked';
     share = [...DEFAULT_SHARE];
@@ -78,7 +80,10 @@
       if (!isDefault) body.share = ordered;
       if (insecure) body.allow_insecure = true;
       created = await api.post<CreatedCode>('/link/join-codes', body);
+      // The address sticks with the server (`link.advertise`); the browser keeps it as the fallback
+      // for a server that cannot store it.
       rememberAddress('link', url);
+      void saveLinkAdvertise(url);
       oncreated?.();
     } catch (e) {
       error = errorText(e);

@@ -4,7 +4,9 @@
   // shown once, with its expiry and the certificate fingerprint of this server.
   import { api, errorText } from '../../lib/api';
   import { numberedId } from '../../lib/ids';
-  import { CLUSTER_ROLES, EXPIRY_CHOICES, ROLE_TEXT, type ClusterRoleName, type CreatedCode } from '../../lib/pairing';
+  import { live } from '../../lib/live.svelte';
+  import { CLUSTER_ROLES, EXPIRY_CHOICES, ROLE_TEXT, addressProblem, advertisedAddress, listenersOf, prefillUrl, rememberAddress, rememberedAddress, type ClusterRoleName, type CreatedCode } from '../../lib/pairing';
+  import AddressPicker from '../../lib/components/AddressPicker.svelte';
   import InsecurePairing from '../../lib/components/InsecurePairing.svelte';
   import Modal from '../../lib/components/Modal.svelte';
   import PairingCode from '../../lib/components/PairingCode.svelte';
@@ -28,6 +30,10 @@
   let zone = $state('');
   let expires = $state(900);
   let insecure = $state(false);
+  // The address the new node reaches this server at: this node's `url` in the cluster, else the
+  // one this browser used last, else the dashboard's own. Sent as `url` when it differs from this
+  // node's configured address (which the server uses by default, so an older server still works).
+  let url = $state('');
   let busy = $state(false);
   let error = $state<string | null>(null);
   let created = $state.raw<CreatedCode | null>(null);
@@ -40,9 +46,12 @@
     zone = '';
     expires = 900;
     insecure = false;
+    url = advertisedAddress(live.configRaw, 'cluster') ?? rememberedAddress('cluster') ?? prefillUrl(window.location, listenersOf(live.configRaw), 'cluster');
     error = null;
     created = null;
   });
+
+  const urlError = $derived(url.trim() === '' ? null : addressProblem(url));
 
   function toggle(role: ClusterRoleName, on: boolean) {
     roles = on ? [...roles, role] : roles.filter((r) => r !== role);
@@ -51,13 +60,19 @@
   async function submit() {
     if (busy) return;
     error = null;
+    if (urlError) {
+      error = urlError;
+      return;
+    }
     busy = true;
     try {
       const body: Record<string, unknown> = { roles: CLUSTER_ROLES.filter((r) => roles.includes(r)), expires_in_s: expires };
       if (nodeId.trim() !== '') body.node_id = nodeId.trim();
       if (zone.trim() !== '') body.zone = zone.trim();
       if (insecure) body.allow_insecure = true;
+      if (url.trim() !== '' && url.trim().replace(/\/$/, '') !== advertisedAddress(live.configRaw, 'cluster')) body.url = url.trim();
       created = await api.post<CreatedCode>('/cluster/join-codes', body);
+      if (url.trim() !== '') rememberAddress('cluster', url);
       oncreated?.();
     } catch (e) {
       error = errorText(e);
@@ -97,6 +112,7 @@
           {#each EXPIRY_CHOICES as c (c.seconds)}<option value={c.seconds}>{c.label}</option>{/each}
         </select>
       </div>
+      <AddressPicker bind:value={url} role="cluster" invalid={!!urlError} help={urlError ?? 'The address the new node uses to reach this server. Choose another when the nodes sit on a separate network.'} />
       <InsecurePairing bind:allow={insecure} />
       {#if error}<p class="ld-err" role="alert">{error}</p>{/if}
       <button type="submit" hidden aria-hidden="true" tabindex="-1">Make code</button>

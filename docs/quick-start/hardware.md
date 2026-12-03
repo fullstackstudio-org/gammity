@@ -76,7 +76,7 @@ are in [Performance](../perf.md).
 
 ## Disk
 
-- The binary and a config are small. Logs stay below the limit you set (`logging.file.max_size_mb`).
+- The binary and a config are small. The log file under `/var/log/gammity` keeps 14 days by default (`logging.file.max_age_days`; `max_size_mb` caps a single day).
 - **DVR recordings** write the full bit rate: 8 Mbit/s is about 3.6 GB per hour and 600 GB per week per channel.
   Multiply by channels and retention. Put the archive on its own disk (`settings.dvr.dir`) of server-grade SSD or
   RAID. Hashing the data costs CPU: on a CPU without SHA extensions the test machine sustained about 165 MB/s with

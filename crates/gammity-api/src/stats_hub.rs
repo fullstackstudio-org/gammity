@@ -445,6 +445,8 @@ impl StatsHub {
             Some(previews) => previews.runtime().ffmpeg_path(),
             None => sys::find_ffmpeg(),
         };
+        let data_dir =
+            gammity_config::data_dir(&self.inner.config.config(), self.inner.config.path());
         SystemInfo {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             os: std::env::consts::OS.to_owned(),
@@ -452,6 +454,14 @@ impl StatsHub {
             hostname: sys::hostname(),
             cpu_cores: std::thread::available_parallelism()
                 .map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX)),
+            cpu_model: sys::cpu_model(),
+            data_dir_disk: sys::disk_usage(&data_dir).map(|(total_bytes, free_bytes)| {
+                crate::dto::DataDirDisk {
+                    path: data_dir.display().to_string(),
+                    total_bytes,
+                    free_bytes,
+                }
+            }),
             started_at_ms: self.inner.started_at_ms,
             ffmpeg: ffmpeg.is_some(),
             ffmpeg_path: ffmpeg.map(|p| p.display().to_string()),
@@ -1464,6 +1474,9 @@ fn diff_sessions(
         .then_some((added, updated, removed))
 }
 
+/// The reason of [`StreamState::NoInput`].
+const NO_INPUT: &str = "no input: add one, or set a fallback";
+
 /// Decides the overall state of a stream and the reason when it is an error.
 fn stream_state(
     enabled: bool,
@@ -1480,6 +1493,10 @@ fn stream_state(
     let Some(rt) = rt else {
         return (StreamState::Starting, None);
     };
+    // No input configured and no fallback appended: waiting for its first input.
+    if rt.inputs.is_empty() {
+        return (StreamState::NoInput, Some(NO_INPUT.to_owned()));
+    }
     if let CoreStatus::Failed { reason } = &rt.status {
         return (StreamState::Error, Some(reason.clone()));
     }

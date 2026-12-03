@@ -123,9 +123,9 @@ pub use rtmp::{RtmpConfig, RtmpListener};
 pub use rtsp::{RtspConfig, RtspListener, RtspOutput};
 pub use settings::{
     AuditSettings, ConfigHistorySettings, HttpConfig, Listener, ListenerRole, LogFile, LogFormat,
-    LogLevel, Logging, MediaSettings, NetSettings, Playlist, PlaylistOutput, ServiceDefaults,
-    SessionStats, Settings, SubtitleSettings, Syslog, SyslogFacility, SyslogTarget, Tls,
-    UpdateSettings,
+    LogLevel, LogRotate, Logging, MediaSettings, NetSettings, Playlist, PlaylistOutput,
+    ServiceDefaults, SessionStats, Settings, SubtitleSettings, Syslog, SyslogFacility,
+    SyslogTarget, Tls, UpdateSettings,
 };
 pub use stream::{
     Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,

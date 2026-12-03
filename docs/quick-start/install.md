@@ -89,7 +89,9 @@ Use this when you want to check the signature yourself, or cannot pipe a script 
 `gammity service install` is safe to run again. It copies the binary to `/usr/local/bin/gammity`, creates the
 system user `gammity`, writes `/etc/gammity/gammity.json` with a listener on `0.0.0.0:8000` and the user `admin`
 (printing the generated password once), installs `gammity.service`, the update helper units and a sysctl file
-with larger socket buffer limits, then enables and starts the service. Options:
+with larger socket buffer limits, then enables and starts the service. The service writes its log to
+`/var/log/gammity/gammity.log` (the unit's `LogsDirectory=gammity` creates the directory for the `gammity` user;
+a new file every day, kept for 14 days; see [Logs](service.md#logs)). Options:
 
 ```sh
 $ sudo gammity service install --listen 127.0.0.1:8000   # a new config listens on this address only

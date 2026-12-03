@@ -237,6 +237,42 @@ pub(crate) fn hostname() -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
+/// The CPU model from the contents of `/proc/cpuinfo` (the first `model name` line; ARM
+/// kernels have `Model` or `Hardware` instead).
+pub(crate) fn parse_cpu_model(cpuinfo: &str) -> Option<String> {
+    for key in ["model name", "Model", "Hardware"] {
+        let found = cpuinfo.lines().find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            (k.trim() == key).then(|| v.split_whitespace().collect::<Vec<_>>().join(" "))
+        });
+        if let Some(v) = found.filter(|v| !v.is_empty()) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// The CPU model of this host, where it can be read.
+pub(crate) fn cpu_model() -> Option<String> {
+    parse_cpu_model(&read("/proc/cpuinfo")?)
+}
+
+/// `(total, free)` bytes of the file system that holds `path`, or of its nearest existing
+/// parent (the data directory may not be created yet).
+pub(crate) fn disk_usage(path: &std::path::Path) -> Option<(u64, u64)> {
+    let existing = path.ancestors().find(|p| p.exists())?;
+    let st = rustix::fs::statvfs(existing).ok()?;
+    let unit = if st.f_frsize == 0 {
+        st.f_bsize
+    } else {
+        st.f_frsize
+    };
+    Some((
+        st.f_blocks.saturating_mul(unit),
+        st.f_bavail.saturating_mul(unit),
+    ))
+}
+
 /// Finds an executable `ffmpeg` in `PATH`.
 pub(crate) fn find_ffmpeg() -> Option<PathBuf> {
     find_in_path("ffmpeg", &std::env::var_os("PATH")?)
@@ -263,6 +299,27 @@ mod tests {
         let stat = "1234 (my (odd) name) S 1 1234 1234 0 -1 4194560 100 0 0 0 250 50 0 0 20 0 8 0";
         assert_eq!(parse_proc_stat_ticks(stat), Some(300));
         assert_eq!(parse_proc_stat_ticks("garbage"), None);
+    }
+
+    #[test]
+    fn parses_the_cpu_model() {
+        let intel = "processor\t: 0\nvendor_id\t: GenuineIntel\nmodel name\t: Intel(R)  Xeon(R) CPU E5-2680 v4 @ 2.40GHz\nmodel name\t: other\n";
+        assert_eq!(
+            parse_cpu_model(intel).as_deref(),
+            Some("Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz")
+        );
+        assert_eq!(
+            parse_cpu_model("Hardware\t: BCM2835\n").as_deref(),
+            Some("BCM2835")
+        );
+        assert_eq!(parse_cpu_model("processor : 0\n"), None);
+    }
+
+    #[test]
+    fn disk_usage_walks_up_to_an_existing_parent() {
+        let dir = std::env::temp_dir().join("gammity-no-such-dir/data");
+        let (total, free) = disk_usage(&dir).expect("the temp dir exists");
+        assert!(total > 0 && free <= total);
     }
 
     #[test]

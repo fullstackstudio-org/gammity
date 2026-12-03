@@ -245,6 +245,81 @@ fn two_nodes_pair_into_a_cluster_with_a_code() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The address in a code: `link.advertise` when the request names none, and a `url` of the
+/// request for a cluster code, wherever it differs from the configured one.
+#[test]
+fn a_code_carries_the_advertised_address() {
+    let root = root("advertise");
+    let lp = free_port();
+    let (cert, key) = self_signed(&root, "a");
+    let advertise = format!("https://127.0.0.1:{lp}");
+    let a = Proc::start(
+        &root,
+        "a",
+        json!({
+            "http": { "listeners": [{ "bind": format!("127.0.0.1:{lp}"), "roles": ["link"],
+                "tls": { "cert": cert, "key": key } }] },
+            "link": { "id": "origin", "advertise": advertise }
+        }),
+    );
+    let url_of = |body: &Value| {
+        gammity_api::pairing::code::JoinCode::decode(body["data"]["code"].as_str().unwrap())
+            .unwrap()
+            .url
+    };
+    // No url in the request: the one of the config. One in the request wins.
+    let (status, body) = a.post("/api/v1/link/join-codes", &json!({}));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(url_of(&body), advertise);
+    assert_eq!(body["data"]["url"], advertise.as_str());
+    let other = format!("https://localhost:{lp}/");
+    let (status, body) = a.post("/api/v1/link/join-codes", &json!({ "url": other }));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(url_of(&body), format!("https://localhost:{lp}"));
+    // Without either, a link code cannot be made.
+    let b = Proc::start(
+        &root,
+        "b",
+        json!({ "http": { "listeners": [{ "bind": format!("127.0.0.1:{}", free_port()), "roles": ["link"] }] } }),
+    );
+    let (status, body) = b.post("/api/v1/link/join-codes", &json!({}));
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], "url_required");
+
+    // A cluster code: the url of the request replaces the configured one in the code.
+    let cp = free_port();
+    let c = Proc::start(
+        &root,
+        "c",
+        json!({
+            "http": { "listeners": [{ "bind": format!("127.0.0.1:{cp}"), "roles": ["cluster"] }] },
+            "cluster": {
+                "id": "c", "secret": SECRET, "allow_plaintext": true,
+                "nodes": [{ "id": "c", "url": format!("http://127.0.0.1:{cp}"), "roles": ["controller", "ingest"] }]
+            }
+        }),
+    );
+    let (status, body) = c.post(
+        "/api/v1/cluster/join-codes",
+        &json!({ "allow_insecure": true }),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(url_of(&body), format!("http://127.0.0.1:{cp}"));
+    let (status, body) = c.post(
+        "/api/v1/cluster/join-codes",
+        &json!({ "allow_insecure": true, "url": format!("http://localhost:{cp}/") }),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(url_of(&body), format!("http://localhost:{cp}"));
+    let (status, body) = c.post(
+        "/api/v1/cluster/join-codes",
+        &json!({ "allow_insecure": true, "url": "10.0.0.1:8443" }),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], "bad_url");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A link listener with TLS: the code carries the fingerprint, a changed certificate is
 /// refused before anything is sent, the code stays pending.
 #[test]

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { generatedLabel, generatedOf } from '../src/lib/generated.ts';
 import { createHash } from 'node:crypto';
-import { addressProblem, codeSummary, countdown, readCode, hasListenerFor, listenerPort, listenersOf, prefillUrl, rotationActive, shownState, stepStates, type RotationView } from '../src/lib/pairing.ts';
+import { addressProblem, advertisedAddress, codeSummary, countdown, readCode, hasListenerFor, listenerPort, listenersOf, prefillUrl, rotationActive, shownState, stepStates, type RotationView } from '../src/lib/pairing.ts';
 
 test('countdown: seconds, minutes, hours, expired', () => {
   const now = 1_000_000;
@@ -128,4 +128,16 @@ test('a text that is not a join code gets a clear problem', () => {
   assert.match(problem(makeCode(1, 'n', 'http://x', { version: 2 })), /newer version/);
   const cut = makeCode(1, 'node-3', 'https://a.example.com:8443').slice(0, 60);
   assert.match(problem(cut), /damaged/);
+});
+
+test('the advertised address comes from the config', () => {
+  const config = {
+    link: { advertise: 'https://origin.example:8443/' },
+    cluster: { id: 'b', nodes: [{ id: 'a', url: 'https://a:1' }, { id: 'b', url: 'https://10.0.0.2:8443' }] },
+  };
+  assert.equal(advertisedAddress(config, 'link'), 'https://origin.example:8443');
+  assert.equal(advertisedAddress(config, 'cluster'), 'https://10.0.0.2:8443');
+  assert.equal(advertisedAddress({}, 'link'), null);
+  assert.equal(advertisedAddress(null, 'cluster'), null);
+  assert.equal(advertisedAddress({ link: { advertise: 'not an address' } }, 'link'), null);
 });

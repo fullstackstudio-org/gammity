@@ -218,9 +218,11 @@ cluster signature. A link key is accepted nowhere else: not on `/api/v1`, not as
 ## Pairing with a join code
 
 Nobody types or copies a link key. On the publisher (A), **Add peer** on the Link page (or
-`POST /api/v1/link/join-codes { "url", "peer_id"?, "streams"?, "share"?, "expires_in_s"?, "allow_insecure"? }`, where
-`url` is A's link listener as the other server reaches it) makes a one-time join code for the new peer id with the
-grant it will get. The code carries a random token, the address, the SHA-256 fingerprint of the certificate of A's
+`POST /api/v1/link/join-codes { "url"?, "peer_id"?, "streams"?, "share"?, "expires_in_s"?, "allow_insecure"? }`, where
+`url` is A's link listener as the other server reaches it; left out, `link.advertise` is used) makes a one-time join code for the new peer id with the
+grant it will get. `link.advertise` (for example `"https://origin.example:8443"`) is the address the dashboard
+remembers for these codes: Add peer saves the address you chose there, so it is the same next time and on every
+browser. The code carries a random token, the address, the SHA-256 fingerprint of the certificate of A's
 link listener on that port, and an expiry (15 minutes by default). It is shown once; A keeps only the token's hash,
 single use and revocable (`GET /api/v1/pairing/codes`, `DELETE /api/v1/pairing/codes/{id}`), audit-logged, never
 logged.

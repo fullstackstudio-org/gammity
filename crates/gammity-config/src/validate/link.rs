@@ -42,6 +42,14 @@ impl Validator {
                 "a listener has the link role but link.peers is empty: it serves nothing on /link/v1/",
             );
         }
+        if let Some(advertise) = &link.advertise
+            && !is_base_url(advertise)
+        {
+            self.error(
+                "link.advertise",
+                "must be a base address such as https://origin.example:8443 (http or https, a host, no path, user name or query)",
+            );
+        }
         if link.srt_port == Some(0) {
             self.error("link.srt_port", "must be a port from 1 to 65535");
         }
@@ -734,6 +742,21 @@ impl Validator {
     }
 }
 
+/// Whether `url` is `http(s)://host[:port]` and nothing more (a trailing `/` is fine).
+fn is_base_url(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    !rest.is_empty()
+        && !rest.starts_with(':')
+        && !rest.contains(['/', '?', '#', '@'])
+        && !rest.chars().any(char::is_whitespace)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -771,6 +794,35 @@ mod tests {
         );
         let found = issues(&json);
         assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn the_advertise_address_is_a_base_url() {
+        for good in [
+            "https://origin.example:8443",
+            "http://10.0.0.5:8000/",
+            "https://[::1]:8443",
+        ] {
+            let json = config(&format!(r#"{{ "advertise": "{good}" }}"#), "[]", LISTENERS);
+            assert!(
+                at(&issues(&json), "link.advertise").is_empty(),
+                "{good} is fine"
+            );
+        }
+        for bad in [
+            "origin.example:8443",
+            "ftp://origin.example",
+            "https://origin.example/x",
+            "https://u@origin.example",
+            "https://",
+        ] {
+            let json = config(&format!(r#"{{ "advertise": "{bad}" }}"#), "[]", LISTENERS);
+            assert_eq!(
+                at(&issues(&json), "link.advertise").len(),
+                1,
+                "{bad} is refused"
+            );
+        }
     }
 
     #[test]

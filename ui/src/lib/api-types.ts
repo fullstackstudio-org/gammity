@@ -1453,6 +1453,16 @@ export interface CreateUserRequest {
   role: Role;
 }
 
+/** The file system that holds the data directory (`SystemInfo.data_dir_disk`). */
+export interface DataDirDisk {
+  /** Bytes available to this process. */
+  free_bytes: number;
+  /** The data directory (`settings.data_dir`, resolved). */
+  path: string;
+  /** Size of the file system in bytes. */
+  total_bytes: number;
+}
+
 /** Where a derived stream or part comes from. */
 export interface DerivedOrigin {
   /** What derived it: `link` (the gammity link). */
@@ -5928,7 +5938,7 @@ export interface StreamRow {
   inputs_total: number;
   /** Number of inputs that deliver a signal. */
   inputs_up: number;
-  /** Short reason when the state is `error`. */
+  /** Short reason when the state is `error` or `no_input`. */
   issue?: string | null;
   /** Display name (the id when the config has no name). */
   name: string;
@@ -5975,7 +5985,7 @@ export interface StreamRow {
 }
 
 /** Overall state of a stream, as shown in the dashboard. */
-export type StreamState = "onair" | "error" | "off" | "starting" | "idle";
+export type StreamState = "onair" | "error" | "off" | "starting" | "idle" | "no_input";
 
 /** Everything about one stream (`GET /streams/{id}/status`). */
 export interface StreamStatus {
@@ -6170,6 +6180,10 @@ export interface SystemInfo {
   arch: string;
   /** Logical CPU cores. */
   cpu_cores: number;
+  /** CPU model name (first `model name` line of `/proc/cpuinfo`), where known. */
+  cpu_model?: string | null;
+  /** The disk that holds the data directory, where it can be read. */
+  data_dir_disk?: DataDirDisk | null;
   /** Whether an `ffmpeg` executable was found in `PATH`. */
   ffmpeg: boolean;
   /** Where `ffmpeg` was found. */

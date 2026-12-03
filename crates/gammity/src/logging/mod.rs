@@ -21,14 +21,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use arc_swap::ArcSwap;
-use gammity_config::model::{LogFormat, LogLevel, Logging};
+use gammity_config::model::{LogFormat, LogLevel, LogRotate, Logging};
 use tracing::Level;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer, Registry, filter::filter_fn, reload};
 
-pub use rotate::RotatingFile;
+pub use rotate::{Policy, RotatingFile};
 pub use syslog::SyslogSink;
 
 /// Where the formatted events go right now.
@@ -162,7 +162,11 @@ impl LogControl {
             sinks,
             flags,
             stdout_is_tty: io::stdout().is_terminal(),
-            applied: std::sync::Mutex::new(Logging::default()),
+            // Nothing is open yet: not the default file either.
+            applied: std::sync::Mutex::new(Logging {
+                file: None,
+                ..Logging::default()
+            }),
         };
         // Destinations first: events during `init` (an unusable log file) must not be lost.
         let problems = control.set_outputs(logging);
@@ -207,13 +211,24 @@ impl LogControl {
         let old = self.sinks.load();
         let file = match &logging.file {
             None => None,
-            Some(f) if applied.file.as_ref() == Some(f) && old.file.is_some() => old.file.clone(),
+            // Unchanged: keep the open file. A file that could not be opened stays closed (and
+            // was reported once) until the setting changes or gammity restarts.
+            Some(f) if applied.file.as_ref() == Some(f) => old.file.clone(),
             Some(f) => {
                 let max = u64::from(f.max_size_mb).saturating_mul(1024 * 1024);
-                match RotatingFile::open(&f.path, max, f.keep) {
+                let policy = match f.rotate {
+                    LogRotate::Daily => Policy::Daily {
+                        max_age_days: f.max_age_days,
+                    },
+                    LogRotate::Size => Policy::Size { keep: f.keep },
+                };
+                match RotatingFile::open(&f.path, max, policy) {
                     Ok(file) => Some(Arc::new(file)),
                     Err(e) => {
-                        problems.push(format!("cannot open the log file {}: {e}", f.path));
+                        problems.push(format!(
+                            "cannot write the log file {}: {e}; logging goes on without it (set logging.file to null to stop this warning, or fix the permissions)",
+                            f.path
+                        ));
                         None
                     }
                 }
@@ -235,8 +250,13 @@ impl LogControl {
         let json = logging.format == LogFormat::Json;
         let tty =
             !json && logging.stdout && self.stdout_is_tty && file.is_none() && syslog.is_none();
+        // Never end up without any destination: a file that cannot be written falls back to
+        // standard output when nothing else is left (the file is on by default, `stdout` may
+        // have been turned off for it).
+        let file_failed = logging.file.is_some() && file.is_none();
+        let stdout = logging.stdout || (file_failed && syslog.is_none());
         self.sinks.store(Arc::new(Sinks {
-            stdout: logging.stdout && !tty,
+            stdout: stdout && !tty,
             file,
             syslog,
         }));

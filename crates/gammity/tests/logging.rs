@@ -35,6 +35,7 @@ fn file_and_syslog_follow_the_config() {
             path: path.display().to_string(),
             max_size_mb: 1,
             keep: 2,
+            ..LogFile::default()
         }),
         syslog: Some(Syslog {
             address: format!("udp://127.0.0.1:{port}"),

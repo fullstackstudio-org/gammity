@@ -37,8 +37,10 @@ use crate::router::{fail, ok};
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateBody {
-    /// The base URL of this server's link listener as the other server reaches it.
-    url: String,
+    /// The base URL of this server's link listener as the other server reaches it. Left out,
+    /// `link.advertise` is used.
+    #[serde(default)]
+    url: Option<String>,
     /// The id of the new peer (default: `peer-<n>`).
     #[serde(default)]
     peer_id: Option<String>,
@@ -76,7 +78,20 @@ pub(crate) async fn create_code(State(api): State<ApiState>, body: Bytes) -> Res
             &[],
         );
     }
-    let url = body.url.trim_end_matches('/').to_owned();
+    let Some(url) = body
+        .url
+        .as_deref()
+        .or(config.link.advertise.as_deref())
+        .map(|u| u.trim().trim_end_matches('/').to_owned())
+        .filter(|u| !u.is_empty())
+    else {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "url_required",
+            "give url (the base address of this server's link listener as the other server reaches it) or set link.advertise",
+            &[],
+        );
+    };
     if !super::cluster::base_url_ok_pub(&url) {
         return fail(
             StatusCode::BAD_REQUEST,

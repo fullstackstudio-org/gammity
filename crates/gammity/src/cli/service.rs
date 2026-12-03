@@ -1171,6 +1171,8 @@ mod tests {
         assert!(unit.contains("\nDeviceAllow=char-drm rw\n"));
         assert!(unit.contains("\nDeviceAllow=char-nvidia-frontend rw\n"));
         assert!(unit.contains("\nStateDirectory=gammity\n"));
+        // The log file is on by default under /var/log/gammity: systemd creates the directory.
+        assert!(unit.contains("\nLogsDirectory=gammity\n"));
         assert_eq!(unit.lines().count(), UNIT_TEMPLATE.lines().count());
         // And the substitution can be read back.
         let info = parse_unit(&unit);

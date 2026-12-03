@@ -567,8 +567,15 @@ pub struct Logging {
     #[serde(skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]
     pub stdout: bool,
-    /// Optional log file with size-based rotation.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// The log file: on by default (`/var/log/gammity/gammity.log`, a new file every day, kept
+    /// for 14 days). Leave it out for that default, give an object to change it, or write
+    /// `null` to turn the file off. A directory that cannot be written is reported once and
+    /// logging goes on to the other destinations.
+    #[serde(
+        default = "default_log_file",
+        skip_serializing_if = "is_default_log_file"
+    )]
+    #[schemars(transform = log_file_schema)]
     pub file: Option<LogFile>,
     /// Optional syslog destination (RFC 5424).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -586,31 +593,96 @@ impl Default for Logging {
             level: LogLevel::default(),
             format: LogFormat::default(),
             stdout: d::yes::get(),
-            file: None,
+            file: default_log_file(),
             syslog: None,
             ring_size: d::ring_size::get(),
         }
     }
 }
 
+/// The log file that is used when `logging.file` is left out.
+fn default_log_file() -> Option<LogFile> {
+    Some(LogFile::default())
+}
+
+fn is_default_log_file(file: &Option<LogFile>) -> bool {
+    file.as_ref() == Some(&LogFile::default())
+}
+
+/// Records the default file in the JSON schema (`skip_serializing_if` hides it otherwise).
+fn log_file_schema(schema: &mut schemars::Schema) {
+    if let Ok(value) = serde_json::to_value(LogFile::default().explicit()) {
+        schema.insert("default".to_owned(), value);
+    }
+}
+
+/// When the log file starts a new file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LogRotate {
+    /// A new file every day (UTC): the day that ended is kept as `<path>.YYYY-MM-DD` and files
+    /// older than `max_age_days` are deleted. A day that grows past `max_size_mb` is split
+    /// (`<path>.YYYY-MM-DD.1`, `.2`, ...) so a runaway log cannot fill the disk.
+    #[default]
+    Daily,
+    /// Only by size: past `max_size_mb` the file becomes `<path>.1`, an older `.1` becomes
+    /// `.2`, and so on up to `keep` files.
+    Size,
+}
+
 /// A rotating log file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, default)]
 pub struct LogFile {
-    /// Path of the active log file.
+    /// Path of the active log file. The directory is created when missing.
+    #[serde(skip_serializing_if = "d::log_path::is")]
+    #[schemars(transform = d::log_path::schema)]
     pub path: String,
-    /// Rotate after this many megabytes.
-    #[serde(
-        default = "d::log_max_size_mb::get",
-        skip_serializing_if = "d::log_max_size_mb::is"
-    )]
+    /// `daily` starts a new file every day and deletes old ones after `max_age_days`;
+    /// `size` rotates by `max_size_mb` and `keep`.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<LogRotate>)]
+    pub rotate: LogRotate,
+    /// Rotate after this many megabytes: the only trigger with `rotate: size`, and with
+    /// `daily` a safety net within one day.
+    #[serde(skip_serializing_if = "d::log_max_size_mb::is")]
     #[schemars(transform = d::log_max_size_mb::schema)]
     #[schemars(range(min = 1))]
     pub max_size_mb: u32,
-    /// Number of rotated files to keep.
-    #[serde(default = "d::log_keep::get", skip_serializing_if = "d::log_keep::is")]
+    /// Number of rotated files to keep with `rotate: size` (ignored with `daily`).
+    #[serde(skip_serializing_if = "d::log_keep::is")]
     #[schemars(transform = d::log_keep::schema)]
     pub keep: u32,
+    /// Days to keep a daily file before it is deleted, with `rotate: daily` (ignored with
+    /// `size`).
+    #[serde(skip_serializing_if = "d::log_max_age_days::is")]
+    #[schemars(transform = d::log_max_age_days::schema)]
+    #[schemars(range(min = 1))]
+    pub max_age_days: u32,
+}
+
+impl Default for LogFile {
+    fn default() -> Self {
+        Self {
+            path: d::log_path::get(),
+            rotate: LogRotate::default(),
+            max_size_mb: d::log_max_size_mb::get(),
+            keep: d::log_keep::get(),
+            max_age_days: d::log_max_age_days::get(),
+        }
+    }
+}
+
+impl LogFile {
+    /// Every field spelled out, for the schema's `default`.
+    fn explicit(&self) -> serde_json::Value {
+        serde_json::json!({
+            "path": self.path,
+            "rotate": self.rotate,
+            "max_size_mb": self.max_size_mb,
+            "max_age_days": self.max_age_days,
+        })
+    }
 }
 
 /// Syslog facility.

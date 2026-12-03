@@ -64,6 +64,11 @@ struct CreateBody {
     /// Allow pairing over a plain HTTP cluster listener.
     #[serde(default)]
     allow_insecure: bool,
+    /// The base address of this server's cluster listener as the new node reaches it, when
+    /// that differs from this node's `url` in `cluster.nodes` (a separate backbone network, for
+    /// example). The code carries it, and the certificate pinned is the one served there.
+    #[serde(default)]
+    url: Option<String>,
 }
 
 /// The URL `url` of a listener with `role` and TLS on this server: the SHA-256 of its
@@ -199,7 +204,24 @@ pub(crate) async fn create_code(State(api): State<ApiState>, body: Bytes) -> Res
             &[],
         );
     };
-    let fingerprint = match listener_fingerprint(&config, &own.url, ListenerRole::Cluster) {
+    let url = match body
+        .url
+        .as_deref()
+        .map(|u| u.trim().trim_end_matches('/'))
+        .filter(|u| !u.is_empty())
+    {
+        Some(u) if !base_url_ok(u) => {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "bad_url",
+                "url is the base address of this server's cluster listener as the new node reaches it, for example https://10.0.0.12:8443",
+                &[],
+            );
+        }
+        Some(u) => u.to_owned(),
+        None => own.url.clone(),
+    };
+    let fingerprint = match listener_fingerprint(&config, &url, ListenerRole::Cluster) {
         Ok(f) => f,
         Err(e) => return fail(StatusCode::CONFLICT, "no_tls_listener", &e, &[]),
     };
@@ -216,7 +238,7 @@ pub(crate) async fn create_code(State(api): State<ApiState>, body: Bytes) -> Res
         &api,
         CodeKind::Cluster,
         &target,
-        &own.url,
+        &url,
         fingerprint,
         body.expires_in_s.unwrap_or(super::DEFAULT_EXPIRES_S),
         body.allow_insecure,
