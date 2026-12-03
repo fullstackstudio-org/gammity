@@ -7,17 +7,14 @@
 use std::time::Duration;
 
 use gammity_config::model::SlackExporter;
-use reqwest::StatusCode;
-use reqwest::header::RETRY_AFTER;
-use serde_json::json;
+use gammity_config::model::SlackStyle;
+use serde_json::{Value, json};
 
 use super::events::AlertEvent;
 use super::http_client;
-use super::sink::{Context, Delivery, DeliveryError, mask, url_secrets};
-use super::template::{Escape, Template};
-
-/// Longest piece of the answer of the receiver that goes into an error message.
-const ANSWER_MAX: usize = 120;
+use super::post::{color, facts, headline, send};
+use super::sink::{Context, Delivery, DeliveryError, url_secrets};
+use super::template::{Escape, Fields, Template};
 
 /// Delivers events to a Slack incoming webhook.
 #[derive(Debug)]
@@ -25,6 +22,7 @@ pub(crate) struct Slack {
     client: reqwest::Client,
     url: String,
     template: Option<Template>,
+    style: SlackStyle,
     ctx: Context,
 }
 
@@ -55,84 +53,83 @@ impl Slack {
             client: http_client(Duration::from_secs(u64::from(cfg.timeout_s)))?,
             url,
             template,
+            style: cfg.style,
             ctx,
         })
     }
 
-    /// The request body of `event`.
-    fn body(&self, event: &AlertEvent) -> String {
-        let fields = self.ctx.fields(event);
-        match &self.template {
-            Some(t) => t.render(&fields, Escape::Json),
-            None => json!({ "text": fields.describe() }).to_string(),
+    /// The request bodies of `batch`: one per event, or one for all of them when the events
+    /// were grouped and there is no template of the operator's own.
+    fn bodies(&self, batch: &[AlertEvent]) -> Vec<String> {
+        let fields: Vec<Fields> = batch.iter().map(|e| self.ctx.fields(e)).collect();
+        if let Some(t) = &self.template {
+            return fields.iter().map(|f| t.render(f, Escape::Json)).collect();
+        }
+        match self.style {
+            SlackStyle::Plain => {
+                let text = fields
+                    .iter()
+                    .map(Fields::describe)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                vec![json!({ "text": text }).to_string()]
+            }
+            SlackStyle::Rich => {
+                let attachments: Vec<Value> = batch
+                    .iter()
+                    .zip(&fields)
+                    .take(MAX_ATTACHMENTS)
+                    .map(|(e, f)| attachment(e, f))
+                    .collect();
+                let mut body = json!({ "attachments": attachments });
+                if batch.len() > MAX_ATTACHMENTS {
+                    body["text"] = json!(format!(
+                        "{} more alerts not shown",
+                        batch.len() - MAX_ATTACHMENTS
+                    ));
+                }
+                vec![body.to_string()]
+            }
         }
     }
 }
 
-/// The error of an answer that is not a success.
-fn failure(
-    status: StatusCode,
-    retry_after: Option<Duration>,
-    answer: &str,
-    secrets: &[String],
-) -> DeliveryError {
-    let answer: String = answer.trim().chars().take(ANSWER_MAX).collect();
-    let message = if answer.is_empty() {
-        format!("HTTP {status}")
-    } else {
-        format!("HTTP {status}: {}", mask(&answer, secrets))
-    };
-    let transient = status == StatusCode::TOO_MANY_REQUESTS
-        || status == StatusCode::REQUEST_TIMEOUT
-        || status.is_server_error();
-    let error = if transient {
-        DeliveryError::transient(message)
-    } else {
-        // A rejected URL or payload will be rejected again.
-        DeliveryError::permanent(message)
-    };
-    match retry_after {
-        Some(wait) if status == StatusCode::TOO_MANY_REQUESTS => error.after(wait),
-        _ => error,
+/// Slack shows at most this many attachments per message.
+const MAX_ATTACHMENTS: usize = 20;
+
+/// One alert as a Slack attachment: coloured side bar, headline, reason and the facts.
+/// Attachments (not blocks) are what Mattermost and Discord's Slack endpoint understand too.
+pub(super) fn attachment(event: &AlertEvent, fields: &Fields) -> Value {
+    let mut a = json!({
+        "fallback": fields.describe(),
+        "color": color(event),
+        "title": headline(fields),
+        "fields": facts(fields)
+            .into_iter()
+            .map(|(title, value)| json!({ "title": title, "value": value, "short": true }))
+            .collect::<Vec<_>>(),
+        "footer": format!("gammity {}", fields.version),
+        "ts": event.at_ms / 1000,
+    });
+    if !fields.reason.is_empty() {
+        a["text"] = json!(fields.reason);
     }
+    if !fields.url.is_empty() {
+        a["title_link"] = json!(fields.url);
+    }
+    a
 }
 
 impl Delivery for Slack {
     async fn deliver(&self, batch: &[AlertEvent]) -> Result<(), DeliveryError> {
-        for event in batch {
-            let result = self
+        let secrets = url_secrets(&self.url);
+        for body in self.bodies(batch) {
+            let request = self
                 .client
                 .post(&self.url)
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(self.body(event))
-                .send()
-                .await;
-            let response = match result {
-                Ok(r) => r,
-                Err(e) => {
-                    return Err(DeliveryError::transient(mask(
-                        &e.without_url().to_string(),
-                        &url_secrets(&self.url),
-                    )));
-                }
-            };
-            let status = response.status();
-            if status.is_success() {
-                continue;
-            }
-            let retry_after = response
-                .headers()
-                .get(RETRY_AFTER)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .map(Duration::from_secs);
-            let answer = response.text().await.unwrap_or_default();
-            return Err(failure(
-                status,
-                retry_after,
-                &answer,
-                &url_secrets(&self.url),
-            ));
+                .body(body);
+            send(request, &secrets, &[]).await?;
         }
         Ok(())
     }

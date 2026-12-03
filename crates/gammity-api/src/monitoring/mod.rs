@@ -1,5 +1,6 @@
 //! Monitoring export: `monitoring.exporters[]` push metrics (InfluxDB, Zabbix) and route
-//! alerts (webhook, Slack, Telegram, e-mail) to other systems.
+//! alerts (webhook, Slack, Microsoft Teams, Telegram, e-mail, PagerDuty, Opsgenie) to other
+//! systems.
 //!
 //! Every exporter is a task of its own that reads a [`crate::snapshot::Snapshot`] (a few
 //! atomics and `/proc` files) or the alert bus, so it never touches the datapath. Their
@@ -10,20 +11,29 @@
 //!
 //! Alerts (AD-43) go through one pipeline: [`events`] turns what happens in the engine into
 //! [`AlertEvent`]s on an [`AlertBus`], [`sink`] is the runner every alert exporter shares
-//! (selection, cooldown, bounded queue, retries, statistics) and `webhook`, `slack`, `telegram`
-//! and `email` only deliver. [`template`] fills the `{{field}}` placeholders of their
+//! (selection, severity, quiet hours, cooldown, bounded queue, rate limit, retries,
+//! statistics) and `webhook`, `slack`, `teams`, `telegram`, `email`, `pagerduty` and `opsgenie`
+//! only deliver. [`rules`] evaluates the threshold rules of `monitoring.rules` and publishes
+//! their alerts on the same bus. [`template`] fills the `{{field}}` placeholders of the
 //! messages.
 
 mod email;
 pub mod events;
 mod influx;
+mod opsgenie;
+mod pagerduty;
+mod post;
+pub mod rules;
 pub mod sink;
 mod slack;
+mod teams;
 mod telegram;
 pub mod template;
 mod webhook;
 mod zabbix;
 
+#[cfg(test)]
+mod alert_tests;
 #[cfg(test)]
 mod email_tests;
 #[cfg(test)]
@@ -141,6 +151,7 @@ pub struct BoardEntry {
 #[derive(Debug, Clone, Default)]
 pub struct Board {
     entries: Arc<Mutex<BTreeMap<String, BoardEntry>>>,
+    raised: Arc<Mutex<Vec<rules::Raised>>>,
 }
 
 impl Board {
@@ -149,6 +160,20 @@ impl Board {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(id.to_owned(), entry);
+    }
+
+    /// Replaces the list of raised rule alerts (the rule runner does, every round).
+    pub(crate) fn set_raised(&self, raised: Vec<rules::Raised>) {
+        *self.raised.lock().unwrap_or_else(PoisonError::into_inner) = raised;
+    }
+
+    /// The rule alerts that are raised now.
+    #[must_use]
+    pub fn raised(&self) -> Vec<rules::Raised> {
+        self.raised
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn remove(&self, id: &str) {
@@ -179,8 +204,11 @@ struct Running {
 pub(crate) enum Alert {
     Webhook(webhook::Webhook),
     Slack(slack::Slack),
+    Teams(teams::Teams),
     Telegram(telegram::Telegram),
     Email(email::Email),
+    PagerDuty(pagerduty::PagerDuty),
+    Opsgenie(opsgenie::Opsgenie),
 }
 
 impl Delivery for Alert {
@@ -188,8 +216,11 @@ impl Delivery for Alert {
         match self {
             Self::Webhook(d) => d.deliver(batch).await,
             Self::Slack(d) => d.deliver(batch).await,
+            Self::Teams(d) => d.deliver(batch).await,
             Self::Telegram(d) => d.deliver(batch).await,
             Self::Email(d) => d.deliver(batch).await,
+            Self::PagerDuty(d) => d.deliver(batch).await,
+            Self::Opsgenie(d) => d.deliver(batch).await,
         }
     }
 }
@@ -206,14 +237,22 @@ impl Alert {
             return Ok(None);
         };
         let mut config = SinkConfig::new(e.id(), e.kind(), &routing);
+        if routing.group_s > 0 {
+            config = config.batching(Duration::from_secs(u64::from(routing.group_s)));
+        }
         let delivery = match e {
             Exporter::Webhook(x) => Self::Webhook(webhook::Webhook::new(x, ctx)?),
             Exporter::Slack(x) => Self::Slack(slack::Slack::new(x, ctx)?),
+            Exporter::Teams(x) => Self::Teams(teams::Teams::new(x, ctx)?),
             Exporter::Telegram(x) => Self::Telegram(telegram::Telegram::new(x, ctx)?),
             Exporter::Email(x) => {
-                config = config.batching(email::COMBINE_WINDOW);
+                if routing.group_s == 0 {
+                    config = config.batching(email::COMBINE_WINDOW);
+                }
                 Self::Email(email::Email::new(x, ctx)?)
             }
+            Exporter::Pagerduty(x) => Self::PagerDuty(pagerduty::PagerDuty::new(x, ctx)?),
+            Exporter::Opsgenie(x) => Self::Opsgenie(opsgenie::Opsgenie::new(x, ctx)?),
             Exporter::Influxdb(_) | Exporter::Zabbix(_) => return Ok(None),
         };
         Ok(Some((config, delivery)))
@@ -376,8 +415,11 @@ impl MonitoringManager {
                 }
                 alert @ (Exporter::Webhook(_)
                 | Exporter::Slack(_)
+                | Exporter::Teams(_)
                 | Exporter::Telegram(_)
-                | Exporter::Email(_)) => self.start_alert(&alert, token),
+                | Exporter::Email(_)
+                | Exporter::Pagerduty(_)
+                | Exporter::Opsgenie(_)) => self.start_alert(&alert, token),
             };
             board.set(e.id(), entry);
             self.running.insert(
@@ -441,6 +483,11 @@ impl MonitoringManager {
             (None, true) => {
                 let token = self.cancel.child_token();
                 tokio::spawn(events::produce(
+                    self.api.clone(),
+                    self.bus.clone(),
+                    token.clone(),
+                ));
+                tokio::spawn(rules::run(
                     self.api.clone(),
                     self.bus.clone(),
                     token.clone(),

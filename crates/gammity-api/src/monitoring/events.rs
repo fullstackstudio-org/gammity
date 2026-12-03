@@ -12,7 +12,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gammity_config::model::WebhookEvent;
+use gammity_config::model::{AlertSeverity, WebhookEvent};
 use gammity_core::StreamEventKind;
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
@@ -60,6 +60,15 @@ pub struct AlertEvent {
     pub threshold: Option<u32>,
     /// A message that tests an exporter; it never comes from the engine.
     pub test: bool,
+    /// The alert rule that raised a `rule_firing` or `rule_resolved` event.
+    pub rule: Option<String>,
+    /// The name of that rule for people.
+    pub rule_name: Option<String>,
+    /// How serious the event is when that is not the kind's own (rules choose theirs).
+    pub severity: Option<AlertSeverity>,
+    /// Deliver only through these exporters (ids), whatever their `events` list says; empty:
+    /// every exporter that wants the event.
+    pub targets: Vec<String>,
 }
 
 impl AlertEvent {
@@ -78,7 +87,75 @@ impl AlertEvent {
             session: None,
             threshold: None,
             test: false,
+            rule: None,
+            rule_name: None,
+            severity: None,
+            targets: Vec::new(),
         }
+    }
+
+    /// How serious the event is: the rule's severity, or what the kind says. The event that
+    /// ends a problem counts as the problem it ends, so a filter on severity never keeps the
+    /// start of a problem and drops its end.
+    #[must_use]
+    pub fn severity(&self) -> AlertSeverity {
+        self.severity.unwrap_or_else(|| {
+            self.kind
+                .resolves()
+                .map_or_else(|| self.kind.severity(), WebhookEvent::severity)
+        })
+    }
+
+    /// Whether the event ends a problem that an earlier event started.
+    #[must_use]
+    pub fn is_resolution(&self) -> bool {
+        !self.test && self.kind.resolves().is_some()
+    }
+
+    /// The key that ties the events of one problem together: the event that starts it and
+    /// the one that ends it share it. PagerDuty and Opsgenie use it to open and close the
+    /// same incident.
+    #[must_use]
+    pub fn dedup_key(&self, host: Option<&str>) -> String {
+        let kind = match self.kind.resolves() {
+            Some(started) => started,
+            None if self.kind == WebhookEvent::AllFailed => WebhookEvent::StreamOffair,
+            None => self.kind,
+        };
+        let mut key = String::from("gammity");
+        for part in [
+            host,
+            Some(kind.as_str()),
+            self.rule.as_deref(),
+            Some(self.stream.as_str()),
+            self.input.as_deref().filter(|_| self.keyed_by_input()),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|p| !p.is_empty())
+        {
+            key.push('/');
+            key.push_str(part);
+        }
+        if self.test {
+            key.push_str("/test");
+        }
+        key.chars().take(250).collect()
+    }
+
+    /// Whether the input (an adapter, a node, a listener) tells two problems of one stream
+    /// apart: the input events and the events without a stream.
+    fn keyed_by_input(&self) -> bool {
+        self.stream.is_empty()
+            || matches!(
+                self.kind,
+                WebhookEvent::InputDown
+                    | WebhookEvent::InputUp
+                    | WebhookEvent::TranscoderDown
+                    | WebhookEvent::TranscoderUp
+                    | WebhookEvent::SoftcamFailover
+                    | WebhookEvent::SoftcamRecovered
+            )
     }
 
     /// The message that `POST /monitoring/exporters/{id}/test` sends: clearly marked as a
@@ -137,6 +214,10 @@ impl AlertEvent {
             }
             if let Some(x) = &self.session {
                 o.insert("session".into(), x.clone());
+            }
+            if let Some(x) = &self.rule {
+                o.insert("rule".into(), json!(x));
+                o.insert("severity".into(), json!(self.severity().as_str()));
             }
             if self.test {
                 o.insert("test".into(), json!(true));

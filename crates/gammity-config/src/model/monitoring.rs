@@ -1,5 +1,6 @@
-//! Monitoring export: push metrics and events to InfluxDB, Zabbix and webhooks, and route
-//! alerts to webhooks, Slack, Telegram and e-mail.
+//! Monitoring export: push metrics and events to InfluxDB, Zabbix and webhooks, route alerts
+//! to webhooks, Slack, Microsoft Teams, Telegram, e-mail, PagerDuty and Opsgenie, and the
+//! threshold rules that raise alerts of their own.
 
 use std::collections::BTreeMap;
 
@@ -16,6 +17,11 @@ pub struct Monitoring {
     /// Exporters; each one runs independently and never blocks the stream datapath.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exporters: Vec<Exporter>,
+    /// Alert rules: a measured value that stays on the wrong side of a threshold for a
+    /// while raises an alert (`rule_firing`), and a second one when it is back
+    /// (`rule_resolved`). Delivered by the alert exporters.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<AlertRule>,
     /// Base URL of this dashboard, for example `https://gammity.example.net`. It makes the
     /// `{{url}}` field of alert templates a link to the stream (`<base>/#/streams/<id>`);
     /// without it the field is empty.
@@ -35,6 +41,7 @@ impl Default for Monitoring {
     fn default() -> Self {
         Self {
             exporters: Vec::new(),
+            rules: Vec::new(),
             dashboard_url: None,
             tls_expiry_days: d::tls_expiry_days::get(),
         }
@@ -52,10 +59,18 @@ pub enum Exporter {
     /// Alerts as chat messages in a Slack channel (an incoming webhook; Mattermost and
     /// Discord's Slack-compatible endpoint work as well).
     Slack(SlackExporter),
+    /// Alerts as messages in a Microsoft Teams channel (an incoming webhook or Workflows URL).
+    Teams(TeamsExporter),
     /// Alerts as messages from a Telegram bot.
     Telegram(TelegramExporter),
     /// Alerts as e-mail over SMTP.
     Email(EmailExporter),
+    /// Alerts as incidents in PagerDuty (Events API v2): firing alerts trigger, resolved
+    /// alerts resolve the same incident.
+    Pagerduty(PagerDutyExporter),
+    /// Alerts as alerts in Opsgenie: firing alerts create, resolved alerts close the same
+    /// alert.
+    Opsgenie(OpsgenieExporter),
     /// Zabbix sender protocol to a trapper port, pushed every `interval_s`.
     Zabbix(ZabbixExporter),
 }
@@ -68,8 +83,11 @@ impl Exporter {
             Self::Influxdb(e) => &e.id,
             Self::Webhook(e) => &e.id,
             Self::Slack(e) => &e.id,
+            Self::Teams(e) => &e.id,
             Self::Telegram(e) => &e.id,
             Self::Email(e) => &e.id,
+            Self::Pagerduty(e) => &e.id,
+            Self::Opsgenie(e) => &e.id,
             Self::Zabbix(e) => &e.id,
         }
     }
@@ -81,8 +99,11 @@ impl Exporter {
             Self::Influxdb(_) => "influxdb",
             Self::Webhook(_) => "webhook",
             Self::Slack(_) => "slack",
+            Self::Teams(_) => "teams",
             Self::Telegram(_) => "telegram",
             Self::Email(_) => "email",
+            Self::Pagerduty(_) => "pagerduty",
+            Self::Opsgenie(_) => "opsgenie",
             Self::Zabbix(_) => "zabbix",
         }
     }
@@ -94,8 +115,11 @@ impl Exporter {
             Self::Influxdb(e) => e.enabled,
             Self::Webhook(e) => e.enabled,
             Self::Slack(e) => e.enabled,
+            Self::Teams(e) => e.enabled,
             Self::Telegram(e) => e.enabled,
             Self::Email(e) => e.enabled,
+            Self::Pagerduty(e) => e.enabled,
+            Self::Opsgenie(e) => e.enabled,
             Self::Zabbix(e) => e.enabled,
         }
     }
@@ -107,8 +131,11 @@ impl Exporter {
         match self {
             Self::Webhook(e) => Some(e.routing()),
             Self::Slack(e) => Some(e.routing()),
+            Self::Teams(e) => Some(e.routing()),
             Self::Telegram(e) => Some(e.routing()),
             Self::Email(e) => Some(e.routing()),
+            Self::Pagerduty(e) => Some(e.routing()),
+            Self::Opsgenie(e) => Some(e.routing()),
             Self::Influxdb(_) | Self::Zabbix(_) => None,
         }
     }
@@ -131,6 +158,17 @@ pub struct AlertRouting<'a> {
     pub queue: u32,
     /// Message template.
     pub template: Option<&'a str>,
+    /// Alerts below this severity are not sent.
+    pub min_severity: Option<AlertSeverity>,
+    /// Hours in which only serious alerts are sent.
+    pub quiet_hours: Option<&'a QuietHours>,
+    /// Events that follow the first one within this many seconds share one message.
+    pub group_s: u32,
+    /// At most this many messages per minute; the rest waits in the queue.
+    pub max_per_minute: Option<u32>,
+    /// The exporter opens and closes incidents (PagerDuty, Opsgenie): without an `events`
+    /// list it wants the events that start and end a problem, not every notice.
+    pub incident: bool,
 }
 
 impl AlertRouting<'_> {
@@ -138,7 +176,13 @@ impl AlertRouting<'_> {
     /// empty, all events except the opt-in ones (per viewer or per publisher).
     #[must_use]
     pub fn wants(&self, kind: WebhookEvent) -> bool {
-        self.events.contains(&kind) || (self.events.is_empty() && !kind.opt_in())
+        self.events.contains(&kind)
+            || (self.events.is_empty()
+                && if self.incident {
+                    kind.is_incident()
+                } else {
+                    !kind.opt_in()
+                })
     }
 }
 
@@ -334,6 +378,12 @@ pub enum WebhookEvent {
     /// or a listener change that was not confirmed in time was rolled back. The stream is
     /// empty, `input` names the listener, `reason` what happened.
     ListenerFailed,
+    /// An alert rule found its problem: a measured value stayed on the wrong side of the
+    /// threshold for the rule's `for_s`. `reason` says what was measured, `value` is the
+    /// measurement (rounded down) when there is one.
+    RuleFiring,
+    /// The problem of an alert rule is gone for the rule's `clear_s`.
+    RuleResolved,
 }
 
 impl WebhookEvent {
@@ -382,6 +432,8 @@ impl WebhookEvent {
             Self::DvrSyncLag => "dvr_sync_lag",
             Self::TlsCertExpiring => "tls_cert_expiring",
             Self::ListenerFailed => "listener_failed",
+            Self::RuleFiring => "rule_firing",
+            Self::RuleResolved => "rule_resolved",
         }
     }
 
@@ -402,7 +454,7 @@ impl WebhookEvent {
     }
 
     /// Every event.
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 43] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -444,7 +496,83 @@ impl WebhookEvent {
         Self::DvrSyncLag,
         Self::TlsCertExpiring,
         Self::ListenerFailed,
+        Self::RuleFiring,
+        Self::RuleResolved,
     ];
+
+    /// How serious an event is by itself (rules set their own): what an exporter's
+    /// `min_severity` and the quiet hours compare with, and what PagerDuty and Opsgenie show
+    /// as priority.
+    #[must_use]
+    pub fn severity(self) -> AlertSeverity {
+        match self {
+            Self::StreamOffair
+            | Self::AllFailed
+            | Self::TranscoderDown
+            | Self::ClusterNodeDown
+            | Self::DvrDiskFull
+            | Self::TlsCertExpiring => AlertSeverity::Critical,
+            Self::StreamOnair
+            | Self::InputUp
+            | Self::SessionStart
+            | Self::SessionEnd
+            | Self::BlackEnd
+            | Self::FreezeEnd
+            | Self::SilenceEnd
+            | Self::LoudnessInRange
+            | Self::RtmpPublishStart
+            | Self::RtmpPublishEnd
+            | Self::DvrRecording
+            | Self::TranscoderUp
+            | Self::SoftcamRecovered
+            | Self::StandbyActive
+            | Self::StandbyPassive
+            | Self::ClusterJobMoved
+            | Self::RuleResolved => AlertSeverity::Info,
+            _ => AlertSeverity::Warning,
+        }
+    }
+
+    /// Whether the event starts or ends a problem (a stream off or on air, an input down or
+    /// up, a rule firing or resolved, ...): what an incident exporter (PagerDuty, Opsgenie)
+    /// sends when it has no `events` list.
+    #[must_use]
+    pub fn is_incident(self) -> bool {
+        self.resolves().is_some()
+            || matches!(
+                self,
+                Self::StreamOffair
+                    | Self::AllFailed
+                    | Self::InputDown
+                    | Self::BlackStart
+                    | Self::FreezeStart
+                    | Self::SilenceStart
+                    | Self::LoudnessOutOfRange
+                    | Self::TranscoderDown
+                    | Self::DvrDiskFull
+                    | Self::SoftcamFailover
+                    | Self::RuleFiring
+            )
+    }
+
+    /// For the events that end a problem: the event that started it. PagerDuty and Opsgenie
+    /// resolve the incident of the starting event with it.
+    #[must_use]
+    pub fn resolves(self) -> Option<Self> {
+        match self {
+            Self::StreamOnair => Some(Self::StreamOffair),
+            Self::InputUp => Some(Self::InputDown),
+            Self::BlackEnd => Some(Self::BlackStart),
+            Self::FreezeEnd => Some(Self::FreezeStart),
+            Self::SilenceEnd => Some(Self::SilenceStart),
+            Self::LoudnessInRange => Some(Self::LoudnessOutOfRange),
+            Self::TranscoderUp => Some(Self::TranscoderDown),
+            Self::DvrRecording => Some(Self::DvrDiskFull),
+            Self::SoftcamRecovered => Some(Self::SoftcamFailover),
+            Self::RuleResolved => Some(Self::RuleFiring),
+            _ => None,
+        }
+    }
 }
 
 /// Webhook exporter: `POST`s one JSON object per event.
@@ -518,9 +646,34 @@ pub struct WebhookExporter {
     #[schemars(transform = d::webhook_queue::schema)]
     #[schemars(range(min = 1))]
     pub queue: u32,
+    /// Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
+    /// Ordinary events have the severity listed in docs/alerts.md; rules have their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_severity: Option<AlertSeverity>,
+    /// Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest
+    /// is dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_hours: Option<QuietHours>,
+    /// At most this many messages per minute; the rest waits in the queue (and is dropped
+    /// when the queue is full). Default: no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub max_per_minute: Option<u32>,
 }
 
-/// Slack exporter: one message per event, posted to an incoming webhook (`{"text": ...}`).
+/// How a Slack message looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SlackStyle {
+    /// A coloured attachment with a headline, the reason and the facts (stream, severity,
+    /// input, value, host, time) and a link to the stream.
+    #[default]
+    Rich,
+    /// One line of text.
+    Plain,
+}
+
+/// Slack exporter: one message per event, posted to an incoming webhook.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SlackExporter {
@@ -553,10 +706,15 @@ pub struct SlackExporter {
     #[schemars(transform = d::alert_cooldown_s::schema)]
     pub cooldown_s: u32,
     /// Template of the whole request body (a JSON document, for example
-    /// `{"text": "{{stream}}: {{event}}"}`), with `{{field}}` placeholders. Without it
-    /// `{"text": ...}` with a one-line description of the event is posted.
+    /// `{"text": "{{stream}}: {{event}}"}`), with `{{field}}` placeholders. Without it a
+    /// message in the `style` is posted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
+    /// How a message without a `template` looks: `rich` (a coloured attachment, the
+    /// default) or `plain` (one line of text).
+    #[serde(default, skip_serializing_if = "d::is_default")]
+    #[schemars(transform = d::default_schema::<SlackStyle>)]
+    pub style: SlackStyle,
     /// Timeout of one request, in seconds. Default: 5.
     #[serde(
         default = "d::monitoring_timeout_s::get",
@@ -582,6 +740,27 @@ pub struct SlackExporter {
     #[schemars(transform = d::webhook_queue::schema)]
     #[schemars(range(min = 1))]
     pub queue: u32,
+    /// Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
+    /// Ordinary events have the severity listed in docs/alerts.md; rules have their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_severity: Option<AlertSeverity>,
+    /// Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest
+    /// is dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_hours: Option<QuietHours>,
+    /// Events that follow the first one within this many seconds are combined into one
+    /// message. Default: 0 (one message per event; e-mail combines within 10 s).
+    #[serde(
+        default = "d::alert_group_s::get",
+        skip_serializing_if = "d::alert_group_s::is"
+    )]
+    #[schemars(transform = d::alert_group_s::schema)]
+    pub group_s: u32,
+    /// At most this many messages per minute; the rest waits in the queue (and is dropped
+    /// when the queue is full). Default: no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub max_per_minute: Option<u32>,
 }
 
 /// Telegram exporter: one message per event, sent by a bot (`sendMessage`).
@@ -647,6 +826,27 @@ pub struct TelegramExporter {
     #[schemars(transform = d::webhook_queue::schema)]
     #[schemars(range(min = 1))]
     pub queue: u32,
+    /// Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
+    /// Ordinary events have the severity listed in docs/alerts.md; rules have their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_severity: Option<AlertSeverity>,
+    /// Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest
+    /// is dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_hours: Option<QuietHours>,
+    /// Events that follow the first one within this many seconds are combined into one
+    /// message. Default: 0 (one message per event; e-mail combines within 10 s).
+    #[serde(
+        default = "d::alert_group_s::get",
+        skip_serializing_if = "d::alert_group_s::is"
+    )]
+    #[schemars(transform = d::alert_group_s::schema)]
+    pub group_s: u32,
+    /// At most this many messages per minute; the rest waits in the queue (and is dropped
+    /// when the queue is full). Default: no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub max_per_minute: Option<u32>,
 }
 
 impl WebhookExporter {
@@ -661,6 +861,11 @@ impl WebhookExporter {
             retries: self.retries,
             queue: self.queue,
             template: self.template.as_deref(),
+            min_severity: self.min_severity,
+            quiet_hours: self.quiet_hours.as_ref(),
+            group_s: 0,
+            max_per_minute: self.max_per_minute,
+            incident: false,
         }
     }
 }
@@ -677,6 +882,11 @@ impl SlackExporter {
             retries: self.retries,
             queue: self.queue,
             template: self.template.as_deref(),
+            min_severity: self.min_severity,
+            quiet_hours: self.quiet_hours.as_ref(),
+            group_s: self.group_s,
+            max_per_minute: self.max_per_minute,
+            incident: false,
         }
     }
 }
@@ -693,9 +903,611 @@ impl TelegramExporter {
             retries: self.retries,
             queue: self.queue,
             template: self.template.as_deref(),
+            min_severity: self.min_severity,
+            quiet_hours: self.quiet_hours.as_ref(),
+            group_s: self.group_s,
+            max_per_minute: self.max_per_minute,
+            incident: false,
         }
     }
 }
+
+/// How serious an alert is. Ordered: `info` < `warning` < `critical`.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertSeverity {
+    /// Good news or something to know (an input came back, a stream is on air).
+    Info,
+    /// Something is degraded but the stream still delivers.
+    #[default]
+    Warning,
+    /// A stream or a node is down, or about to be.
+    Critical,
+}
+
+impl AlertSeverity {
+    /// Lowercase name, as it appears in messages and payloads.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Warning => "warning",
+            Self::Critical => "critical",
+        }
+    }
+}
+
+/// Hours in which an alert exporter stays quiet: only alerts of `allow_severity` and above
+/// are sent, the others are dropped (and counted as suppressed). The window may cross
+/// midnight (`22:00` to `07:00`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QuietHours {
+    /// Start, `HH:MM` on a 24-hour clock.
+    #[schemars(regex(pattern = r"^([01][0-9]|2[0-3]):[0-5][0-9]$"))]
+    pub from: String,
+    /// End, `HH:MM`. The same as `from` means the whole day.
+    #[schemars(regex(pattern = r"^([01][0-9]|2[0-3]):[0-5][0-9]$"))]
+    pub to: String,
+    /// IANA time zone the times are in, for example `Europe/Amsterdam`. Default: `UTC`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "UTC"))]
+    pub timezone: Option<String>,
+    /// Alerts of this severity and above are still sent. Default: `critical`.
+    #[serde(
+        default = "QuietHours::default_allow",
+        skip_serializing_if = "QuietHours::is_default_allow"
+    )]
+    #[schemars(transform = QuietHours::allow_schema)]
+    pub allow_severity: AlertSeverity,
+}
+
+impl QuietHours {
+    fn default_allow() -> AlertSeverity {
+        AlertSeverity::Critical
+    }
+
+    fn is_default_allow(v: &AlertSeverity) -> bool {
+        *v == AlertSeverity::Critical
+    }
+
+    fn allow_schema(schema: &mut schemars::Schema) {
+        schema.insert("default".to_owned(), serde_json::json!("critical"));
+    }
+
+    /// The time zone name, `UTC` when none is set.
+    #[must_use]
+    pub fn zone(&self) -> &str {
+        self.timezone.as_deref().unwrap_or("UTC")
+    }
+
+    /// Minutes since midnight of a `HH:MM` time.
+    #[must_use]
+    pub fn minutes(time: &str) -> Option<u32> {
+        let (h, m) = time.split_once(':')?;
+        if h.len() != 2 || m.len() != 2 {
+            return None;
+        }
+        let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+        (h < 24 && m < 60).then_some(h * 60 + m)
+    }
+
+    /// Whether `minute` (minutes since midnight in the zone of the window) is inside it.
+    #[must_use]
+    pub fn contains(&self, minute: u32) -> bool {
+        let (Some(from), Some(to)) = (Self::minutes(&self.from), Self::minutes(&self.to)) else {
+            return false;
+        };
+        match from.cmp(&to) {
+            std::cmp::Ordering::Equal => true,
+            std::cmp::Ordering::Less => (from..to).contains(&minute),
+            std::cmp::Ordering::Greater => minute >= from || minute < to,
+        }
+    }
+}
+
+/// What a rule measures.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleMetric {
+    /// Bit rate of the input on air, kbit/s. Use `below` for an input that starves.
+    InputBitrateKbps,
+    /// Bit rate of the outgoing transport stream, kbit/s.
+    OutputBitrateKbps,
+    /// Continuity errors in the last minute.
+    CcErrorsPerMin,
+    /// Number of client sessions (viewers) of the stream.
+    Viewers,
+    /// Speed of the transcoder of a stream that is transcoded itself, relative to real time
+    /// (1.0 is real time). Use `below`.
+    TranscoderSpeed,
+    /// The stream plays from another input than the first one of its list (it is on its
+    /// backup or fallback). Needs no threshold.
+    OnBackupInput,
+    /// The stream carries scrambled packets that are not descrambled (the picture is not
+    /// viewable). Needs no threshold.
+    Scrambled,
+    /// Outputs of the stream that are configured but not running (a push output that fails
+    /// to connect, for example). Use `above` 0.
+    OutputsDown,
+    /// Free space of the disk with the data directory, percent. Use `below`. Not
+    /// per stream.
+    DiskFreePercent,
+    /// Free space of the disk with the DVR archives, GB. Use `below`. Not per stream.
+    DvrDiskFreeGb,
+    /// A DVB adapter that is not locked on its transponder. Needs no threshold. The scope is
+    /// the adapter ids, not streams.
+    AdapterNoLock,
+    /// Signal to noise ratio of a locked DVB adapter, dB (the C/N margin). Use `below`.
+    AdapterSnrDb,
+}
+
+impl RuleMetric {
+    /// Every metric.
+    pub const ALL: [Self; 12] = [
+        Self::InputBitrateKbps,
+        Self::OutputBitrateKbps,
+        Self::CcErrorsPerMin,
+        Self::Viewers,
+        Self::TranscoderSpeed,
+        Self::OnBackupInput,
+        Self::Scrambled,
+        Self::OutputsDown,
+        Self::DiskFreePercent,
+        Self::DvrDiskFreeGb,
+        Self::AdapterNoLock,
+        Self::AdapterSnrDb,
+    ];
+
+    /// The name in the config.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InputBitrateKbps => "input_bitrate_kbps",
+            Self::OutputBitrateKbps => "output_bitrate_kbps",
+            Self::CcErrorsPerMin => "cc_errors_per_min",
+            Self::Viewers => "viewers",
+            Self::TranscoderSpeed => "transcoder_speed",
+            Self::OnBackupInput => "on_backup_input",
+            Self::Scrambled => "scrambled",
+            Self::OutputsDown => "outputs_down",
+            Self::DiskFreePercent => "disk_free_percent",
+            Self::DvrDiskFreeGb => "dvr_disk_free_gb",
+            Self::AdapterNoLock => "adapter_no_lock",
+            Self::AdapterSnrDb => "adapter_snr_db",
+        }
+    }
+
+    /// Whether the metric is a yes/no condition (no `op` and `threshold`).
+    #[must_use]
+    pub fn is_condition(self) -> bool {
+        matches!(
+            self,
+            Self::OnBackupInput | Self::Scrambled | Self::AdapterNoLock
+        )
+    }
+
+    /// What the subjects of the metric are.
+    #[must_use]
+    pub fn scope(self) -> RuleScope {
+        match self {
+            Self::DiskFreePercent | Self::DvrDiskFreeGb => RuleScope::System,
+            Self::AdapterNoLock | Self::AdapterSnrDb => RuleScope::Adapter,
+            _ => RuleScope::Stream,
+        }
+    }
+}
+
+/// What a rule is evaluated for: one subject per stream, per adapter or for the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleScope {
+    /// Every stream (narrowed by `streams` and `tags`).
+    Stream,
+    /// Every DVB adapter (narrowed by `streams`, which then holds adapter ids).
+    Adapter,
+    /// The server itself.
+    System,
+}
+
+/// Which side of the threshold raises the alert.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleOp {
+    /// The value is under the threshold.
+    #[default]
+    Below,
+    /// The value is over the threshold.
+    Above,
+}
+
+/// One alert rule.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AlertRule {
+    /// Unique id; it is the `rule` of the alerts.
+    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9_-]{0,63}$"))]
+    pub id: String,
+    /// Disabled rules are not evaluated.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// A name for people, used in messages. Default: the id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// What to measure.
+    pub metric: RuleMetric,
+    /// Which side of `threshold` is a problem. Default: `below`. Not used by the yes/no
+    /// metrics.
+    #[serde(default, skip_serializing_if = "d::is_default")]
+    #[schemars(transform = d::default_schema::<RuleOp>)]
+    pub op: RuleOp,
+    /// The limit, in the unit of the metric. Not used by the yes/no metrics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threshold: Option<f64>,
+    /// The problem must hold this many seconds before the alert is raised. Default: 60.
+    #[serde(
+        default = "d::rule_for_s::get",
+        skip_serializing_if = "d::rule_for_s::is"
+    )]
+    #[schemars(transform = d::rule_for_s::schema)]
+    pub for_s: u32,
+    /// The value must be good again this many seconds before the alert is resolved (against
+    /// flapping). Default: 15.
+    #[serde(
+        default = "d::rule_clear_s::get",
+        skip_serializing_if = "d::rule_clear_s::is"
+    )]
+    #[schemars(transform = d::rule_clear_s::schema)]
+    pub clear_s: u32,
+    /// How serious the alert is. Default: `warning`.
+    #[serde(default, skip_serializing_if = "d::is_default")]
+    #[schemars(transform = d::default_schema::<AlertSeverity>)]
+    pub severity: AlertSeverity,
+    /// Only these streams (or adapters, for the adapter metrics). Empty: all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub streams: Vec<String>,
+    /// Only streams with one of these tags. Empty: all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Send only through these exporters (ids), whatever their `events` list says. Empty:
+    /// every alert exporter that wants `rule_firing` and `rule_resolved`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exporters: Vec<String>,
+    /// Also send an alert when the problem is gone. Default: yes.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub notify_resolved: bool,
+    /// Repeat the alert every this many seconds while the problem lasts. Default: 0 (once).
+    #[serde(
+        default = "d::rule_repeat_s::get",
+        skip_serializing_if = "d::rule_repeat_s::is"
+    )]
+    #[schemars(transform = d::rule_repeat_s::schema)]
+    pub repeat_s: u32,
+}
+
+// The threshold is a number from the config file, never NaN.
+impl Eq for AlertRule {}
+
+impl AlertRule {
+    /// The name for people.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        self.name
+            .as_deref()
+            .filter(|n| !n.is_empty())
+            .unwrap_or(&self.id)
+    }
+}
+
+/// Microsoft Teams exporter: one message card per event, posted to an incoming webhook or a
+/// Workflows ("When a Teams webhook request is received") URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TeamsExporter {
+    /// Unique id.
+    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9_-]{0,63}$"))]
+    pub id: String,
+    /// Disabled exporters do not run.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// The webhook URL of the channel or workflow; the whole URL is a secret.
+    pub url: Secret,
+    /// Events to send; same rules as the webhook exporter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<WebhookEvent>,
+    /// Send an alert when a stream's continuity errors over the last minute reach this number.
+    /// Without it that alert is never sent.
+    ///
+    /// The alert event is `errors_high`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub errors_threshold: Option<u32>,
+    /// Minimum number of seconds between two events of the same kind for the same stream.
+    /// Default: 0 (no limit).
+    #[serde(
+        default = "d::alert_cooldown_s::get",
+        skip_serializing_if = "d::alert_cooldown_s::is"
+    )]
+    #[schemars(transform = d::alert_cooldown_s::schema)]
+    pub cooldown_s: u32,
+    /// Template of the whole request body (a JSON document), with `{{field}}` placeholders.
+    /// Without it an Adaptive Card message is posted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    /// Timeout of one request, in seconds. Default: 5.
+    #[serde(
+        default = "d::monitoring_timeout_s::get",
+        skip_serializing_if = "d::monitoring_timeout_s::is"
+    )]
+    #[schemars(transform = d::monitoring_timeout_s::schema)]
+    #[schemars(range(min = 1))]
+    pub timeout_s: u32,
+    /// How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)
+    /// before the event is dropped. Default: 5.
+    #[serde(
+        default = "d::webhook_retries::get",
+        skip_serializing_if = "d::webhook_retries::is"
+    )]
+    #[schemars(transform = d::webhook_retries::schema)]
+    pub retries: u32,
+    /// Maximum number of events waiting for delivery; the oldest are dropped when Teams is
+    /// unreachable. Default: 1000.
+    #[serde(
+        default = "d::webhook_queue::get",
+        skip_serializing_if = "d::webhook_queue::is"
+    )]
+    #[schemars(transform = d::webhook_queue::schema)]
+    #[schemars(range(min = 1))]
+    pub queue: u32,
+    /// Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
+    /// Ordinary events have the severity listed in docs/alerts.md; rules have their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_severity: Option<AlertSeverity>,
+    /// Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest
+    /// is dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_hours: Option<QuietHours>,
+    /// Events that follow the first one within this many seconds are combined into one
+    /// message. Default: 0 (one message per event; e-mail combines within 10 s).
+    #[serde(
+        default = "d::alert_group_s::get",
+        skip_serializing_if = "d::alert_group_s::is"
+    )]
+    #[schemars(transform = d::alert_group_s::schema)]
+    pub group_s: u32,
+    /// At most this many messages per minute; the rest waits in the queue (and is dropped
+    /// when the queue is full). Default: no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub max_per_minute: Option<u32>,
+}
+
+/// PagerDuty exporter (Events API v2): a firing alert triggers an incident, the resolved
+/// alert of the same rule and stream resolves it. Events that have no resolving counterpart
+/// are sent as triggers that PagerDuty groups by their dedup key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PagerDutyExporter {
+    /// Unique id.
+    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9_-]{0,63}$"))]
+    pub id: String,
+    /// Disabled exporters do not run.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// The integration (routing) key of an Events API v2 integration of a PagerDuty service.
+    pub routing_key: Secret,
+    /// The Events API endpoint. Default: `https://events.pagerduty.com/v2/enqueue`. Only
+    /// needed for a regional or test endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "https://events.pagerduty.com/v2/enqueue"))]
+    pub api_url: Option<String>,
+    /// Events to send; same rules as the webhook exporter. Default here: only the events
+    /// that need someone (`warning` and `critical`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<WebhookEvent>,
+    /// Send an alert when a stream's continuity errors over the last minute reach this number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub errors_threshold: Option<u32>,
+    /// Minimum number of seconds between two events of the same kind for the same stream.
+    /// Default: 0 (no limit).
+    #[serde(
+        default = "d::alert_cooldown_s::get",
+        skip_serializing_if = "d::alert_cooldown_s::is"
+    )]
+    #[schemars(transform = d::alert_cooldown_s::schema)]
+    pub cooldown_s: u32,
+    /// Template of the incident summary (plain text), with `{{field}}` placeholders. Without
+    /// it a one-line description of the event is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    /// Timeout of one request, in seconds. Default: 5.
+    #[serde(
+        default = "d::monitoring_timeout_s::get",
+        skip_serializing_if = "d::monitoring_timeout_s::is"
+    )]
+    #[schemars(transform = d::monitoring_timeout_s::schema)]
+    #[schemars(range(min = 1))]
+    pub timeout_s: u32,
+    /// How often a failed delivery is retried. Default: 5.
+    #[serde(
+        default = "d::webhook_retries::get",
+        skip_serializing_if = "d::webhook_retries::is"
+    )]
+    #[schemars(transform = d::webhook_retries::schema)]
+    pub retries: u32,
+    /// Maximum number of events waiting for delivery. Default: 1000.
+    #[serde(
+        default = "d::webhook_queue::get",
+        skip_serializing_if = "d::webhook_queue::is"
+    )]
+    #[schemars(transform = d::webhook_queue::schema)]
+    #[schemars(range(min = 1))]
+    pub queue: u32,
+    /// Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
+    /// Ordinary events have the severity listed in docs/alerts.md; rules have their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_severity: Option<AlertSeverity>,
+    /// Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest
+    /// is dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_hours: Option<QuietHours>,
+    /// At most this many messages per minute; the rest waits in the queue (and is dropped
+    /// when the queue is full). Default: no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub max_per_minute: Option<u32>,
+}
+
+/// Which Opsgenie region hosts the account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OpsgenieRegion {
+    /// `api.opsgenie.com`.
+    #[default]
+    Us,
+    /// `api.eu.opsgenie.com`.
+    Eu,
+}
+
+impl OpsgenieRegion {
+    /// The API base URL of the region.
+    #[must_use]
+    pub fn base_url(self) -> &'static str {
+        match self {
+            Self::Us => "https://api.opsgenie.com",
+            Self::Eu => "https://api.eu.opsgenie.com",
+        }
+    }
+}
+
+/// Opsgenie exporter (Alert API): a firing alert creates an Opsgenie alert, the resolved
+/// alert of the same rule and stream closes it. The alias of the alert is the dedup key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpsgenieExporter {
+    /// Unique id.
+    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9_-]{0,63}$"))]
+    pub id: String,
+    /// Disabled exporters do not run.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// The API key of an Opsgenie API integration.
+    pub api_key: Secret,
+    /// The region of the account. Default: `us`.
+    #[serde(default, skip_serializing_if = "d::is_default")]
+    #[schemars(transform = d::default_schema::<OpsgenieRegion>)]
+    pub region: OpsgenieRegion,
+    /// A different API base URL (a test endpoint). Overrides `region`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_url: Option<String>,
+    /// The team that gets the alerts (a responder of type `team`, by name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    /// Events to send; same rules as the webhook exporter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<WebhookEvent>,
+    /// Send an alert when a stream's continuity errors over the last minute reach this number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub errors_threshold: Option<u32>,
+    /// Minimum number of seconds between two events of the same kind for the same stream.
+    /// Default: 0 (no limit).
+    #[serde(
+        default = "d::alert_cooldown_s::get",
+        skip_serializing_if = "d::alert_cooldown_s::is"
+    )]
+    #[schemars(transform = d::alert_cooldown_s::schema)]
+    pub cooldown_s: u32,
+    /// Template of the alert message (plain text, at most 130 characters are used), with
+    /// `{{field}}` placeholders. Without it a one-line description of the event is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    /// Timeout of one request, in seconds. Default: 5.
+    #[serde(
+        default = "d::monitoring_timeout_s::get",
+        skip_serializing_if = "d::monitoring_timeout_s::is"
+    )]
+    #[schemars(transform = d::monitoring_timeout_s::schema)]
+    #[schemars(range(min = 1))]
+    pub timeout_s: u32,
+    /// How often a failed delivery is retried. Default: 5.
+    #[serde(
+        default = "d::webhook_retries::get",
+        skip_serializing_if = "d::webhook_retries::is"
+    )]
+    #[schemars(transform = d::webhook_retries::schema)]
+    pub retries: u32,
+    /// Maximum number of events waiting for delivery. Default: 1000.
+    #[serde(
+        default = "d::webhook_queue::get",
+        skip_serializing_if = "d::webhook_queue::is"
+    )]
+    #[schemars(transform = d::webhook_queue::schema)]
+    #[schemars(range(min = 1))]
+    pub queue: u32,
+    /// Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
+    /// Ordinary events have the severity listed in docs/alerts.md; rules have their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_severity: Option<AlertSeverity>,
+    /// Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest
+    /// is dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_hours: Option<QuietHours>,
+    /// At most this many messages per minute; the rest waits in the queue (and is dropped
+    /// when the queue is full). Default: no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub max_per_minute: Option<u32>,
+}
+
+macro_rules! routing_impl {
+    ($ty:ident, $group:expr, $incident:expr) => {
+        impl $ty {
+            /// The settings this exporter shares with the other alert exporters.
+            #[must_use]
+            pub fn routing(&self) -> AlertRouting<'_> {
+                AlertRouting {
+                    events: &self.events,
+                    errors_threshold: self.errors_threshold,
+                    cooldown_s: self.cooldown_s,
+                    timeout_s: self.timeout_s,
+                    retries: self.retries,
+                    queue: self.queue,
+                    template: self.template.as_deref(),
+                    min_severity: self.min_severity,
+                    quiet_hours: self.quiet_hours.as_ref(),
+                    group_s: $group(self),
+                    max_per_minute: self.max_per_minute,
+                    incident: $incident,
+                }
+            }
+        }
+    };
+}
+
+routing_impl!(TeamsExporter, |e: &TeamsExporter| e.group_s, false);
+routing_impl!(PagerDutyExporter, |_: &PagerDutyExporter| 0, true);
+routing_impl!(OpsgenieExporter, |_: &OpsgenieExporter| 0, true);
 
 /// How the connection to the mail server is secured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -808,6 +1620,27 @@ pub struct EmailExporter {
     #[schemars(transform = d::webhook_queue::schema)]
     #[schemars(range(min = 1))]
     pub queue: u32,
+    /// Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
+    /// Ordinary events have the severity listed in docs/alerts.md; rules have their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_severity: Option<AlertSeverity>,
+    /// Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest
+    /// is dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_hours: Option<QuietHours>,
+    /// Events that follow the first one within this many seconds are combined into one
+    /// message. Default: 0 (one message per event; e-mail combines within 10 s).
+    #[serde(
+        default = "d::alert_group_s::get",
+        skip_serializing_if = "d::alert_group_s::is"
+    )]
+    #[schemars(transform = d::alert_group_s::schema)]
+    pub group_s: u32,
+    /// At most this many messages per minute; the rest waits in the queue (and is dropped
+    /// when the queue is full). Default: no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub max_per_minute: Option<u32>,
 }
 
 impl EmailExporter {
@@ -822,6 +1655,11 @@ impl EmailExporter {
             retries: self.retries,
             queue: self.queue,
             template: self.template.as_deref(),
+            min_severity: self.min_severity,
+            quiet_hours: self.quiet_hours.as_ref(),
+            group_s: self.group_s,
+            max_per_minute: self.max_per_minute,
+            incident: false,
         }
     }
 

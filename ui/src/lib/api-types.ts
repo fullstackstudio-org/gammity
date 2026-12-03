@@ -3757,6 +3757,8 @@ export interface MirrorInfo {
 export interface MonitoringStatus {
   /** The exporters of the config, in file order. */
   exporters: ExporterStatus[];
+  /** The alert rules of the config, in file order. */
+  rules?: RuleStatus[];
 }
 
 /** A group:port that the config already uses. */
@@ -5043,6 +5045,26 @@ export interface RtmpPublisherEntry {
   video_codec?: string | null;
   /** Video frames passed on. */
   video_frames: number;
+}
+
+/** One raised alert of a rule. */
+export interface RuleFiring {
+  /** What is wrong, in words. */
+  reason: string;
+  /** Since when the alert is raised, Unix milliseconds. */
+  since_ms: number;
+  /** The stream or adapter, empty for a rule about the server. */
+  subject: string;
+}
+
+/** One alert rule of `monitoring.rules` and what it has found. */
+export interface RuleStatus {
+  /** Whether the config enables it. */
+  enabled: boolean;
+  /** The subjects (streams, adapters; empty text for the server) the alert is raised for. */
+  firing: RuleFiring[];
+  /** Rule id. */
+  id: string;
 }
 
 /** Modulation of a DVB-S2 transponder. */

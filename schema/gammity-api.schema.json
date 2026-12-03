@@ -11675,6 +11675,14 @@
             "$ref": "#/$defs/ExporterStatus"
           },
           "type": "array"
+        },
+        "rules": {
+          "default": [],
+          "description": "The alert rules of the config, in file order.",
+          "items": {
+            "$ref": "#/$defs/RuleStatus"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -15923,6 +15931,57 @@
         "keyframes",
         "dropped_frames",
         "discontinuities"
+      ],
+      "type": "object"
+    },
+    "RuleFiring": {
+      "description": "One raised alert of a rule.",
+      "properties": {
+        "reason": {
+          "description": "What is wrong, in words.",
+          "type": "string"
+        },
+        "since_ms": {
+          "description": "Since when the alert is raised, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subject": {
+          "description": "The stream or adapter, empty for a rule about the server.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "subject",
+        "since_ms",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "RuleStatus": {
+      "description": "One alert rule of `monitoring.rules` and what it has found.",
+      "properties": {
+        "enabled": {
+          "description": "Whether the config enables it.",
+          "type": "boolean"
+        },
+        "firing": {
+          "description": "The subjects (streams, adapters; empty text for the server) the alert is raised for.",
+          "items": {
+            "$ref": "#/$defs/RuleFiring"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "Rule id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "enabled",
+        "firing"
       ],
       "type": "object"
     },

@@ -96,6 +96,44 @@ export interface AdapterCi {
 /** The backend that provides the adapter. */
 export type AdapterType = "linux" | "ci" | "satip";
 
+/** One alert rule. */
+export interface AlertRule {
+  /** The value must be good again this many seconds before the alert is resolved (against
+   * flapping). Default: 15. */
+  clear_s?: number;
+  /** Disabled rules are not evaluated. */
+  enabled?: boolean;
+  /** Send only through these exporters (ids), whatever their `events` list says. Empty:
+   * every alert exporter that wants `rule_firing` and `rule_resolved`. */
+  exporters?: string[];
+  /** The problem must hold this many seconds before the alert is raised. Default: 60. */
+  for_s?: number;
+  /** Unique id; it is the `rule` of the alerts. */
+  id: string;
+  /** What to measure. */
+  metric: RuleMetric;
+  /** A name for people, used in messages. Default: the id. */
+  name?: string | null;
+  /** Also send an alert when the problem is gone. Default: yes. */
+  notify_resolved?: boolean;
+  /** Which side of `threshold` is a problem. Default: `below`. Not used by the yes/no
+   * metrics. */
+  op?: RuleOp;
+  /** Repeat the alert every this many seconds while the problem lasts. Default: 0 (once). */
+  repeat_s?: number;
+  /** How serious the alert is. Default: `warning`. */
+  severity?: AlertSeverity;
+  /** Only these streams (or adapters, for the adapter metrics). Empty: all. */
+  streams?: string[];
+  /** Only streams with one of these tags. Empty: all. */
+  tags?: string[];
+  /** The limit, in the unit of the metric. Not used by the yes/no metrics. */
+  threshold?: number | null;
+}
+
+/** How serious an alert is. Ordered: `info` < `warning` < `critical`. */
+export type AlertSeverity = "info" | "warning" | "critical";
+
 /** The keyword `all`, used where either a list or everything can be given. */
 export type AllKeyword = "all";
 
@@ -1246,9 +1284,18 @@ export type Exporter = {
   headers?: Record<string, Secret>;
   /** Unique id. */
   id: string;
+  /** At most this many messages per minute; the rest waits in the queue (and is dropped
+   * when the queue is full). Default: no limit. */
+  max_per_minute?: number | null;
+  /** Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
+   * Ordinary events have the severity listed in docs/alerts.md; rules have their own. */
+  min_severity?: AlertSeverity | null;
   /** Maximum number of events waiting for delivery; the oldest are dropped when the
    * receiver is too slow. Default: 1000. */
   queue?: number;
+  /** Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest
+   * is dropped. */
+  quiet_hours?: QuietHours | null;
   /** How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)
    * before the event is dropped. Default: 5. */
   retries?: number;
@@ -1275,23 +1322,79 @@ export type Exporter = {
   errors_threshold?: number | null;
   /** Events to send; same rules as the webhook exporter. */
   events?: WebhookEvent[];
+  /** Events that follow the first one within this many seconds are combined into one
+   * message. Default: 0 (one message per event; e-mail combines within 10 s). */
+  group_s?: number;
   /** Unique id. */
   id: string;
+  /** At most this many messages per minute; the rest waits in the queue (and is dropped
+   * when the queue is full). Default: no limit. */
+  max_per_minute?: number | null;
+  /** Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
+   * Ordinary events have the severity listed in docs/alerts.md; rules have their own. */
+  min_severity?: AlertSeverity | null;
   /** Maximum number of events waiting for delivery; the oldest are dropped when the
    * receiver is too slow. Default: 1000. */
   queue?: number;
+  /** Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest
+   * is dropped. */
+  quiet_hours?: QuietHours | null;
   /** How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)
    * before the event is dropped. Default: 5. */
   retries?: number;
+  /** How a message without a `template` looks: `rich` (a coloured attachment, the
+   * default) or `plain` (one line of text). */
+  style?: SlackStyle;
   /** Template of the whole request body (a JSON document, for example
-   * `{"text": "{{stream}}: {{event}}"}`), with `{{field}}` placeholders. Without it
-   * `{"text": ...}` with a one-line description of the event is posted. */
+   * `{"text": "{{stream}}: {{event}}"}`), with `{{field}}` placeholders. Without it a
+   * message in the `style` is posted. */
   template?: string | null;
   /** Timeout of one request, in seconds. Default: 5. */
   timeout_s?: number;
   type: "slack";
   /** The incoming webhook URL (`https://hooks.slack.com/services/...`); the whole URL is a
    * secret. Mattermost incoming webhooks and Discord's `.../slack` endpoint work as well. */
+  url: Secret;
+} | {
+  /** Minimum number of seconds between two events of the same kind for the same stream.
+   * Default: 0 (no limit). */
+  cooldown_s?: number;
+  /** Disabled exporters do not run. */
+  enabled?: boolean;
+  /** Send an alert when a stream's continuity errors over the last minute reach this number.
+   * Without it that alert is never sent.
+   * 
+   * The alert event is `errors_high`. */
+  errors_threshold?: number | null;
+  /** Events to send; same rules as the webhook exporter. */
+  events?: WebhookEvent[];
+  /** Events that follow the first one within this many seconds are combined into one
+   * message. Default: 0 (one message per event; e-mail combines within 10 s). */
+  group_s?: number;
+  /** Unique id. */
+  id: string;
+  /** At most this many messages per minute; the rest waits in the queue (and is dropped
+   * when the queue is full). Default: no limit. */
+  max_per_minute?: number | null;
+  /** Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
+   * Ordinary events have the severity listed in docs/alerts.md; rules have their own. */
+  min_severity?: AlertSeverity | null;
+  /** Maximum number of events waiting for delivery; the oldest are dropped when Teams is
+   * unreachable. Default: 1000. */
+  queue?: number;
+  /** Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest
+   * is dropped. */
+  quiet_hours?: QuietHours | null;
+  /** How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)
+   * before the event is dropped. Default: 5. */
+  retries?: number;
+  /** Template of the whole request body (a JSON document), with `{{field}}` placeholders.
+   * Without it an Adaptive Card message is posted. */
+  template?: string | null;
+  /** Timeout of one request, in seconds. Default: 5. */
+  timeout_s?: number;
+  type: "teams";
+  /** The webhook URL of the channel or workflow; the whole URL is a secret. */
   url: Secret;
 } | {
   /** The token of the bot (from @BotFather, like `123456:ABC-DEF...`). */
@@ -1311,11 +1414,23 @@ export type Exporter = {
   errors_threshold?: number | null;
   /** Events to send; same rules as the webhook exporter. */
   events?: WebhookEvent[];
+  /** Events that follow the first one within this many seconds are combined into one
+   * message. Default: 0 (one message per event; e-mail combines within 10 s). */
+  group_s?: number;
   /** Unique id. */
   id: string;
+  /** At most this many messages per minute; the rest waits in the queue (and is dropped
+   * when the queue is full). Default: no limit. */
+  max_per_minute?: number | null;
+  /** Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
+   * Ordinary events have the severity listed in docs/alerts.md; rules have their own. */
+  min_severity?: AlertSeverity | null;
   /** Maximum number of events waiting for delivery; the oldest are dropped when Telegram
    * is unreachable. Default: 1000. */
   queue?: number;
+  /** Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest
+   * is dropped. */
+  quiet_hours?: QuietHours | null;
   /** How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)
    * before the event is dropped. Default: 5. */
   retries?: number;
@@ -1340,10 +1455,19 @@ export type Exporter = {
   events?: WebhookEvent[];
   /** Sender address, for example `gammity@example.com`. */
   from: string;
+  /** Events that follow the first one within this many seconds are combined into one
+   * message. Default: 0 (one message per event; e-mail combines within 10 s). */
+  group_s?: number;
   /** The mail server (submission), for example `smtp.example.com`. */
   host: string;
   /** Unique id. */
   id: string;
+  /** At most this many messages per minute; the rest waits in the queue (and is dropped
+   * when the queue is full). Default: no limit. */
+  max_per_minute?: number | null;
+  /** Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
+   * Ordinary events have the severity listed in docs/alerts.md; rules have their own. */
+  min_severity?: AlertSeverity | null;
   /** Password that goes with `username`. */
   password?: Secret | null;
   /** Port of the server. Default: 587 for `starttls`, 465 for `tls`, 25 for `none`. */
@@ -1351,6 +1475,9 @@ export type Exporter = {
   /** Maximum number of events waiting for delivery; the oldest are dropped when the mail
    * server is unreachable. Default: 1000. */
   queue?: number;
+  /** Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest
+   * is dropped. */
+  quiet_hours?: QuietHours | null;
   /** How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)
    * before the message is dropped. Default: 5. */
   retries?: number;
@@ -1370,6 +1497,82 @@ export type Exporter = {
   type: "email";
   /** User name for `AUTH PLAIN` or `AUTH LOGIN`. Without it no login is attempted. */
   username?: string | null;
+} | {
+  /** The Events API endpoint. Default: `https://events.pagerduty.com/v2/enqueue`. Only
+   * needed for a regional or test endpoint. */
+  api_url?: string | null;
+  /** Minimum number of seconds between two events of the same kind for the same stream.
+   * Default: 0 (no limit). */
+  cooldown_s?: number;
+  /** Disabled exporters do not run. */
+  enabled?: boolean;
+  /** Send an alert when a stream's continuity errors over the last minute reach this number. */
+  errors_threshold?: number | null;
+  /** Events to send; same rules as the webhook exporter. Default here: only the events
+   * that need someone (`warning` and `critical`). */
+  events?: WebhookEvent[];
+  /** Unique id. */
+  id: string;
+  /** At most this many messages per minute; the rest waits in the queue (and is dropped
+   * when the queue is full). Default: no limit. */
+  max_per_minute?: number | null;
+  /** Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
+   * Ordinary events have the severity listed in docs/alerts.md; rules have their own. */
+  min_severity?: AlertSeverity | null;
+  /** Maximum number of events waiting for delivery. Default: 1000. */
+  queue?: number;
+  /** Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest
+   * is dropped. */
+  quiet_hours?: QuietHours | null;
+  /** How often a failed delivery is retried. Default: 5. */
+  retries?: number;
+  /** The integration (routing) key of an Events API v2 integration of a PagerDuty service. */
+  routing_key: Secret;
+  /** Template of the incident summary (plain text), with `{{field}}` placeholders. Without
+   * it a one-line description of the event is used. */
+  template?: string | null;
+  /** Timeout of one request, in seconds. Default: 5. */
+  timeout_s?: number;
+  type: "pagerduty";
+} | {
+  /** The API key of an Opsgenie API integration. */
+  api_key: Secret;
+  /** A different API base URL (a test endpoint). Overrides `region`. */
+  api_url?: string | null;
+  /** Minimum number of seconds between two events of the same kind for the same stream.
+   * Default: 0 (no limit). */
+  cooldown_s?: number;
+  /** Disabled exporters do not run. */
+  enabled?: boolean;
+  /** Send an alert when a stream's continuity errors over the last minute reach this number. */
+  errors_threshold?: number | null;
+  /** Events to send; same rules as the webhook exporter. */
+  events?: WebhookEvent[];
+  /** Unique id. */
+  id: string;
+  /** At most this many messages per minute; the rest waits in the queue (and is dropped
+   * when the queue is full). Default: no limit. */
+  max_per_minute?: number | null;
+  /** Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
+   * Ordinary events have the severity listed in docs/alerts.md; rules have their own. */
+  min_severity?: AlertSeverity | null;
+  /** Maximum number of events waiting for delivery. Default: 1000. */
+  queue?: number;
+  /** Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest
+   * is dropped. */
+  quiet_hours?: QuietHours | null;
+  /** The region of the account. Default: `us`. */
+  region?: OpsgenieRegion;
+  /** How often a failed delivery is retried. Default: 5. */
+  retries?: number;
+  /** The team that gets the alerts (a responder of type `team`, by name). */
+  team?: string | null;
+  /** Template of the alert message (plain text, at most 130 characters are used), with
+   * `{{field}}` placeholders. Without it a one-line description of the event is used. */
+  template?: string | null;
+  /** Timeout of one request, in seconds. Default: 5. */
+  timeout_s?: number;
+  type: "opsgenie";
 } | {
   /** Address of the Zabbix server or proxy trapper, `host:port` (port 10051 when omitted). */
   address: string;
@@ -2617,6 +2820,10 @@ export interface Monitoring {
   dashboard_url?: string | null;
   /** Exporters; each one runs independently and never blocks the stream datapath. */
   exporters?: Exporter[];
+  /** Alert rules: a measured value that stays on the wrong side of a threshold for a
+   * while raises an alert (`rule_firing`), and a second one when it is back
+   * (`rule_resolved`). Delivered by the alert exporters. */
+  rules?: AlertRule[];
   /** Send an alert when the certificate of a web listener expires within this many days, and
    * once more when it has expired. 0 turns the alert off. Applies live.
    * 
@@ -2862,6 +3069,9 @@ export type OnFull = "cpu" | "split" | "fail";
 
 /** What to do with the data of an encrypted packet when no control word is available. */
 export type OnMissingKey = "drop" | "pass";
+
+/** Which Opsgenie region hosts the account. */
+export type OpsgenieRegion = "us" | "eu";
 
 /** One output of a stream. The `type` key selects the variant. */
 export type Output = {
@@ -3737,6 +3947,20 @@ export interface QualityDefaults {
   video?: VideoCheck;
 }
 
+/** Hours in which an alert exporter stays quiet: only alerts of `allow_severity` and above
+ * are sent, the others are dropped (and counted as suppressed). The window may cross
+ * midnight (`22:00` to `07:00`). */
+export interface QuietHours {
+  /** Alerts of this severity and above are still sent. Default: `critical`. */
+  allow_severity?: AlertSeverity;
+  /** Start, `HH:MM` on a 24-hour clock. */
+  from: string;
+  /** IANA time zone the times are in, for example `Europe/Amsterdam`. Default: `UTC`. */
+  timezone?: string | null;
+  /** End, `HH:MM`. The same as `from` means the whole day. */
+  to: string;
+}
+
 /** Rate control. */
 export type RateControl = "cbr" | "vbr" | "crf";
 
@@ -3852,6 +4076,12 @@ export type RtspTracks = "all" | "video" | "audio";
 
 /** How RTP is carried from an RTSP server. */
 export type RtspTransport = "tcp" | "udp";
+
+/** What a rule measures. */
+export type RuleMetric = "input_bitrate_kbps" | "output_bitrate_kbps" | "cc_errors_per_min" | "viewers" | "transcoder_speed" | "on_backup_input" | "scrambled" | "outputs_down" | "disk_free_percent" | "dvr_disk_free_gb" | "adapter_no_lock" | "adapter_snr_db";
+
+/** Which side of the threshold raises the alert. */
+export type RuleOp = "below" | "above";
 
 /** Modulation of a DVB-S2 transponder. */
 export type SatModulation = "auto" | "qpsk" | "8psk" | "16apsk" | "32apsk";
@@ -4101,6 +4331,9 @@ export interface SilenceCheck {
   /** Audio below this level (dBFS) counts as silent. Default: -60. */
   threshold_db?: number | null;
 }
+
+/** How a Slack message looks. */
+export type SlackStyle = "rich" | "plain";
 
 /** A softcam server that supplies control words for descrambling.
  * 
@@ -5134,7 +5367,7 @@ export interface VideoEncode {
 export type VideoOverride = CopyMarker | Record<string, unknown>;
 
 /** An event a webhook can be told about. */
-export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag" | "tls_cert_expiring" | "listener_failed";
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag" | "tls_cert_expiring" | "listener_failed" | "rule_firing" | "rule_resolved";
 
 /** Orbital position side. */
 export type WestEast = "west" | "east";

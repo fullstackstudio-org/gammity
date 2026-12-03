@@ -11,6 +11,7 @@ use axum::response::Response;
 use crate::ApiState;
 use crate::dto::{
     ExporterDelivery, ExporterError, ExporterStatus, ExporterTestResult, MonitoringStatus,
+    RuleFiring, RuleStatus,
 };
 use crate::monitoring::{self, TestError, rfc3339_utc};
 use crate::router::{fail, ok};
@@ -52,7 +53,26 @@ pub fn status(api: &ApiState) -> MonitoringStatus {
             }
         })
         .collect();
-    MonitoringStatus { exporters }
+    let raised = api.monitoring().raised();
+    let rules = config
+        .monitoring
+        .rules
+        .iter()
+        .map(|r| RuleStatus {
+            id: r.id.clone(),
+            enabled: r.enabled,
+            firing: raised
+                .iter()
+                .filter(|x| x.rule == r.id)
+                .map(|x| RuleFiring {
+                    subject: x.subject.clone(),
+                    since_ms: x.since_ms,
+                    reason: x.reason.clone(),
+                })
+                .collect(),
+        })
+        .collect();
+    MonitoringStatus { exporters, rules }
 }
 
 /// `GET /monitoring`.

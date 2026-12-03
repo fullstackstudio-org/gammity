@@ -273,6 +273,123 @@
         }
       ]
     },
+    "AlertRule": {
+      "additionalProperties": false,
+      "description": "One alert rule.",
+      "properties": {
+        "clear_s": {
+          "default": 15,
+          "description": "The value must be good again this many seconds before the alert is resolved (against\nflapping). Default: 15.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enabled": {
+          "default": true,
+          "description": "Disabled rules are not evaluated.",
+          "type": "boolean"
+        },
+        "exporters": {
+          "description": "Send only through these exporters (ids), whatever their `events` list says. Empty:\nevery alert exporter that wants `rule_firing` and `rule_resolved`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "for_s": {
+          "default": 60,
+          "description": "The problem must hold this many seconds before the alert is raised. Default: 60.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "Unique id; it is the `rule` of the alerts.",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+          "type": "string"
+        },
+        "metric": {
+          "$ref": "#/$defs/RuleMetric",
+          "description": "What to measure."
+        },
+        "name": {
+          "description": "A name for people, used in messages. Default: the id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "notify_resolved": {
+          "default": true,
+          "description": "Also send an alert when the problem is gone. Default: yes.",
+          "type": "boolean"
+        },
+        "op": {
+          "$ref": "#/$defs/RuleOp",
+          "default": "below",
+          "description": "Which side of `threshold` is a problem. Default: `below`. Not used by the yes/no\nmetrics."
+        },
+        "repeat_s": {
+          "default": 0,
+          "description": "Repeat the alert every this many seconds while the problem lasts. Default: 0 (once).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "severity": {
+          "$ref": "#/$defs/AlertSeverity",
+          "default": "warning",
+          "description": "How serious the alert is. Default: `warning`."
+        },
+        "streams": {
+          "description": "Only these streams (or adapters, for the adapter metrics). Empty: all.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tags": {
+          "description": "Only streams with one of these tags. Empty: all.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "threshold": {
+          "description": "The limit, in the unit of the metric. Not used by the yes/no metrics.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "metric"
+      ],
+      "type": "object"
+    },
+    "AlertSeverity": {
+      "description": "How serious an alert is. Ordered: `info` < `warning` < `critical`.",
+      "oneOf": [
+        {
+          "const": "info",
+          "description": "Good news or something to know (an input came back, a stream is on air).",
+          "type": "string"
+        },
+        {
+          "const": "warning",
+          "description": "Something is degraded but the stream still delivers.",
+          "type": "string"
+        },
+        {
+          "const": "critical",
+          "description": "A stream or a node is down, or about to be.",
+          "type": "string"
+        }
+      ]
+    },
     "AllKeyword": {
       "description": "The keyword `all`, used where either a list or everything can be given.",
       "oneOf": [
@@ -3923,12 +4040,43 @@
               "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
               "type": "string"
             },
+            "max_per_minute": {
+              "description": "At most this many messages per minute; the rest waits in the queue (and is dropped\nwhen the queue is full). Default: no limit.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "min_severity": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AlertSeverity"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.\nOrdinary events have the severity listed in docs/alerts.md; rules have their own."
+            },
             "queue": {
               "default": 1000,
               "description": "Maximum number of events waiting for delivery; the oldest are dropped when the\nreceiver is too slow. Default: 1000.",
               "format": "uint32",
               "minimum": 1,
               "type": "integer"
+            },
+            "quiet_hours": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/QuietHours"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest\nis dropped."
             },
             "retries": {
               "default": 5,
@@ -3999,10 +4147,37 @@
               },
               "type": "array"
             },
+            "group_s": {
+              "default": 0,
+              "description": "Events that follow the first one within this many seconds are combined into one\nmessage. Default: 0 (one message per event; e-mail combines within 10 s).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
             "id": {
               "description": "Unique id.",
               "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
               "type": "string"
+            },
+            "max_per_minute": {
+              "description": "At most this many messages per minute; the rest waits in the queue (and is dropped\nwhen the queue is full). Default: no limit.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "min_severity": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AlertSeverity"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.\nOrdinary events have the severity listed in docs/alerts.md; rules have their own."
             },
             "queue": {
               "default": 1000,
@@ -4011,6 +4186,17 @@
               "minimum": 1,
               "type": "integer"
             },
+            "quiet_hours": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/QuietHours"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest\nis dropped."
+            },
             "retries": {
               "default": 5,
               "description": "How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)\nbefore the event is dropped. Default: 5.",
@@ -4018,8 +4204,13 @@
               "minimum": 0,
               "type": "integer"
             },
+            "style": {
+              "$ref": "#/$defs/SlackStyle",
+              "default": "rich",
+              "description": "How a message without a `template` looks: `rich` (a coloured attachment, the\ndefault) or `plain` (one line of text)."
+            },
             "template": {
-              "description": "Template of the whole request body (a JSON document, for example\n`{\"text\": \"{{stream}}: {{event}}\"}`), with `{{field}}` placeholders. Without it\n`{\"text\": ...}` with a one-line description of the event is posted.",
+              "description": "Template of the whole request body (a JSON document, for example\n`{\"text\": \"{{stream}}: {{event}}\"}`), with `{{field}}` placeholders. Without it a\nmessage in the `style` is posted.",
               "type": [
                 "string",
                 "null"
@@ -4039,6 +4230,125 @@
             "url": {
               "$ref": "#/$defs/Secret",
               "description": "The incoming webhook URL (`https://hooks.slack.com/services/...`); the whole URL is a\nsecret. Mattermost incoming webhooks and Discord's `.../slack` endpoint work as well."
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Alerts as messages in a Microsoft Teams channel (an incoming webhook or Workflows URL).",
+          "properties": {
+            "cooldown_s": {
+              "default": 0,
+              "description": "Minimum number of seconds between two events of the same kind for the same stream.\nDefault: 0 (no limit).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled exporters do not run.",
+              "type": "boolean"
+            },
+            "errors_threshold": {
+              "description": "Send an alert when a stream's continuity errors over the last minute reach this number.\nWithout it that alert is never sent.\n\nThe alert event is `errors_high`.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "events": {
+              "description": "Events to send; same rules as the webhook exporter.",
+              "items": {
+                "$ref": "#/$defs/WebhookEvent"
+              },
+              "type": "array"
+            },
+            "group_s": {
+              "default": 0,
+              "description": "Events that follow the first one within this many seconds are combined into one\nmessage. Default: 0 (one message per event; e-mail combines within 10 s).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "id": {
+              "description": "Unique id.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "max_per_minute": {
+              "description": "At most this many messages per minute; the rest waits in the queue (and is dropped\nwhen the queue is full). Default: no limit.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "min_severity": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AlertSeverity"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.\nOrdinary events have the severity listed in docs/alerts.md; rules have their own."
+            },
+            "queue": {
+              "default": 1000,
+              "description": "Maximum number of events waiting for delivery; the oldest are dropped when Teams is\nunreachable. Default: 1000.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "quiet_hours": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/QuietHours"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest\nis dropped."
+            },
+            "retries": {
+              "default": 5,
+              "description": "How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)\nbefore the event is dropped. Default: 5.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "template": {
+              "description": "Template of the whole request body (a JSON document), with `{{field}}` placeholders.\nWithout it an Adaptive Card message is posted.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeout_s": {
+              "default": 5,
+              "description": "Timeout of one request, in seconds. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "teams",
+              "type": "string"
+            },
+            "url": {
+              "$ref": "#/$defs/Secret",
+              "description": "The webhook URL of the channel or workflow; the whole URL is a secret."
             }
           },
           "required": [
@@ -4088,10 +4398,37 @@
               },
               "type": "array"
             },
+            "group_s": {
+              "default": 0,
+              "description": "Events that follow the first one within this many seconds are combined into one\nmessage. Default: 0 (one message per event; e-mail combines within 10 s).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
             "id": {
               "description": "Unique id.",
               "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
               "type": "string"
+            },
+            "max_per_minute": {
+              "description": "At most this many messages per minute; the rest waits in the queue (and is dropped\nwhen the queue is full). Default: no limit.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "min_severity": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AlertSeverity"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.\nOrdinary events have the severity listed in docs/alerts.md; rules have their own."
             },
             "queue": {
               "default": 1000,
@@ -4099,6 +4436,17 @@
               "format": "uint32",
               "minimum": 1,
               "type": "integer"
+            },
+            "quiet_hours": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/QuietHours"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest\nis dropped."
             },
             "retries": {
               "default": 5,
@@ -4170,6 +4518,13 @@
               "description": "Sender address, for example `gammity@example.com`.",
               "type": "string"
             },
+            "group_s": {
+              "default": 0,
+              "description": "Events that follow the first one within this many seconds are combined into one\nmessage. Default: 0 (one message per event; e-mail combines within 10 s).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
             "host": {
               "description": "The mail server (submission), for example `smtp.example.com`.",
               "type": "string"
@@ -4178,6 +4533,26 @@
               "description": "Unique id.",
               "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
               "type": "string"
+            },
+            "max_per_minute": {
+              "description": "At most this many messages per minute; the rest waits in the queue (and is dropped\nwhen the queue is full). Default: no limit.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "min_severity": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AlertSeverity"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.\nOrdinary events have the severity listed in docs/alerts.md; rules have their own."
             },
             "password": {
               "anyOf": [
@@ -4206,6 +4581,17 @@
               "format": "uint32",
               "minimum": 1,
               "type": "integer"
+            },
+            "quiet_hours": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/QuietHours"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest\nis dropped."
             },
             "retries": {
               "default": 5,
@@ -4266,6 +4652,257 @@
             "host",
             "from",
             "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Alerts as incidents in PagerDuty (Events API v2): firing alerts trigger, resolved\nalerts resolve the same incident.",
+          "properties": {
+            "api_url": {
+              "default": "https://events.pagerduty.com/v2/enqueue",
+              "description": "The Events API endpoint. Default: `https://events.pagerduty.com/v2/enqueue`. Only\nneeded for a regional or test endpoint.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cooldown_s": {
+              "default": 0,
+              "description": "Minimum number of seconds between two events of the same kind for the same stream.\nDefault: 0 (no limit).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled exporters do not run.",
+              "type": "boolean"
+            },
+            "errors_threshold": {
+              "description": "Send an alert when a stream's continuity errors over the last minute reach this number.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "events": {
+              "description": "Events to send; same rules as the webhook exporter. Default here: only the events\nthat need someone (`warning` and `critical`).",
+              "items": {
+                "$ref": "#/$defs/WebhookEvent"
+              },
+              "type": "array"
+            },
+            "id": {
+              "description": "Unique id.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "max_per_minute": {
+              "description": "At most this many messages per minute; the rest waits in the queue (and is dropped\nwhen the queue is full). Default: no limit.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "min_severity": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AlertSeverity"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.\nOrdinary events have the severity listed in docs/alerts.md; rules have their own."
+            },
+            "queue": {
+              "default": 1000,
+              "description": "Maximum number of events waiting for delivery. Default: 1000.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "quiet_hours": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/QuietHours"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest\nis dropped."
+            },
+            "retries": {
+              "default": 5,
+              "description": "How often a failed delivery is retried. Default: 5.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "routing_key": {
+              "$ref": "#/$defs/Secret",
+              "description": "The integration (routing) key of an Events API v2 integration of a PagerDuty service."
+            },
+            "template": {
+              "description": "Template of the incident summary (plain text), with `{{field}}` placeholders. Without\nit a one-line description of the event is used.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeout_s": {
+              "default": 5,
+              "description": "Timeout of one request, in seconds. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "pagerduty",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "routing_key"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Alerts as alerts in Opsgenie: firing alerts create, resolved alerts close the same\nalert.",
+          "properties": {
+            "api_key": {
+              "$ref": "#/$defs/Secret",
+              "description": "The API key of an Opsgenie API integration."
+            },
+            "api_url": {
+              "description": "A different API base URL (a test endpoint). Overrides `region`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cooldown_s": {
+              "default": 0,
+              "description": "Minimum number of seconds between two events of the same kind for the same stream.\nDefault: 0 (no limit).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled exporters do not run.",
+              "type": "boolean"
+            },
+            "errors_threshold": {
+              "description": "Send an alert when a stream's continuity errors over the last minute reach this number.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "events": {
+              "description": "Events to send; same rules as the webhook exporter.",
+              "items": {
+                "$ref": "#/$defs/WebhookEvent"
+              },
+              "type": "array"
+            },
+            "id": {
+              "description": "Unique id.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "max_per_minute": {
+              "description": "At most this many messages per minute; the rest waits in the queue (and is dropped\nwhen the queue is full). Default: no limit.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "min_severity": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AlertSeverity"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.\nOrdinary events have the severity listed in docs/alerts.md; rules have their own."
+            },
+            "queue": {
+              "default": 1000,
+              "description": "Maximum number of events waiting for delivery. Default: 1000.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "quiet_hours": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/QuietHours"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest\nis dropped."
+            },
+            "region": {
+              "$ref": "#/$defs/OpsgenieRegion",
+              "default": "us",
+              "description": "The region of the account. Default: `us`."
+            },
+            "retries": {
+              "default": 5,
+              "description": "How often a failed delivery is retried. Default: 5.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "team": {
+              "description": "The team that gets the alerts (a responder of type `team`, by name).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "template": {
+              "description": "Template of the alert message (plain text, at most 130 characters are used), with\n`{{field}}` placeholders. Without it a one-line description of the event is used.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeout_s": {
+              "default": 5,
+              "description": "Timeout of one request, in seconds. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "opsgenie",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "api_key"
           ],
           "type": "object"
         },
@@ -8146,6 +8783,13 @@
           },
           "type": "array"
         },
+        "rules": {
+          "description": "Alert rules: a measured value that stays on the wrong side of a threshold for a\nwhile raises an alert (`rule_firing`), and a second one when it is back\n(`rule_resolved`). Delivered by the alert exporters.",
+          "items": {
+            "$ref": "#/$defs/AlertRule"
+          },
+          "type": "array"
+        },
         "tls_expiry_days": {
           "default": 14,
           "description": "Send an alert when the certificate of a web listener expires within this many days, and\nonce more when it has expired. 0 turns the alert off. Applies live.\n\nThe alert event is `tls_cert_expiring`.",
@@ -8816,6 +9460,21 @@
         {
           "const": "pass",
           "description": "Pass the scrambled packet on.",
+          "type": "string"
+        }
+      ]
+    },
+    "OpsgenieRegion": {
+      "description": "Which Opsgenie region hosts the account.",
+      "oneOf": [
+        {
+          "const": "us",
+          "description": "`api.opsgenie.com`.",
+          "type": "string"
+        },
+        {
+          "const": "eu",
+          "description": "`api.eu.opsgenie.com`.",
           "type": "string"
         }
       ]
@@ -11259,6 +11918,40 @@
       },
       "type": "object"
     },
+    "QuietHours": {
+      "additionalProperties": false,
+      "description": "Hours in which an alert exporter stays quiet: only alerts of `allow_severity` and above\nare sent, the others are dropped (and counted as suppressed). The window may cross\nmidnight (`22:00` to `07:00`).",
+      "properties": {
+        "allow_severity": {
+          "$ref": "#/$defs/AlertSeverity",
+          "default": "critical",
+          "description": "Alerts of this severity and above are still sent. Default: `critical`."
+        },
+        "from": {
+          "description": "Start, `HH:MM` on a 24-hour clock.",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "type": "string"
+        },
+        "timezone": {
+          "default": "UTC",
+          "description": "IANA time zone the times are in, for example `Europe/Amsterdam`. Default: `UTC`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "End, `HH:MM`. The same as `from` means the whole day.",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
     "RateControl": {
       "description": "Rate control.",
       "oneOf": [
@@ -11692,6 +12385,86 @@
         {
           "const": "udp",
           "description": "RTP and RTCP on separate UDP ports (unicast).",
+          "type": "string"
+        }
+      ]
+    },
+    "RuleMetric": {
+      "description": "What a rule measures.",
+      "oneOf": [
+        {
+          "const": "input_bitrate_kbps",
+          "description": "Bit rate of the input on air, kbit/s. Use `below` for an input that starves.",
+          "type": "string"
+        },
+        {
+          "const": "output_bitrate_kbps",
+          "description": "Bit rate of the outgoing transport stream, kbit/s.",
+          "type": "string"
+        },
+        {
+          "const": "cc_errors_per_min",
+          "description": "Continuity errors in the last minute.",
+          "type": "string"
+        },
+        {
+          "const": "viewers",
+          "description": "Number of client sessions (viewers) of the stream.",
+          "type": "string"
+        },
+        {
+          "const": "transcoder_speed",
+          "description": "Speed of the transcoder of a stream that is transcoded itself, relative to real time\n(1.0 is real time). Use `below`.",
+          "type": "string"
+        },
+        {
+          "const": "on_backup_input",
+          "description": "The stream plays from another input than the first one of its list (it is on its\nbackup or fallback). Needs no threshold.",
+          "type": "string"
+        },
+        {
+          "const": "scrambled",
+          "description": "The stream carries scrambled packets that are not descrambled (the picture is not\nviewable). Needs no threshold.",
+          "type": "string"
+        },
+        {
+          "const": "outputs_down",
+          "description": "Outputs of the stream that are configured but not running (a push output that fails\nto connect, for example). Use `above` 0.",
+          "type": "string"
+        },
+        {
+          "const": "disk_free_percent",
+          "description": "Free space of the disk with the data directory, percent. Use `below`. Not\nper stream.",
+          "type": "string"
+        },
+        {
+          "const": "dvr_disk_free_gb",
+          "description": "Free space of the disk with the DVR archives, GB. Use `below`. Not per stream.",
+          "type": "string"
+        },
+        {
+          "const": "adapter_no_lock",
+          "description": "A DVB adapter that is not locked on its transponder. Needs no threshold. The scope is\nthe adapter ids, not streams.",
+          "type": "string"
+        },
+        {
+          "const": "adapter_snr_db",
+          "description": "Signal to noise ratio of a locked DVB adapter, dB (the C/N margin). Use `below`.",
+          "type": "string"
+        }
+      ]
+    },
+    "RuleOp": {
+      "description": "Which side of the threshold raises the alert.",
+      "oneOf": [
+        {
+          "const": "below",
+          "description": "The value is under the threshold.",
+          "type": "string"
+        },
+        {
+          "const": "above",
+          "description": "The value is over the threshold.",
           "type": "string"
         }
       ]
@@ -12268,6 +13041,21 @@
         }
       },
       "type": "object"
+    },
+    "SlackStyle": {
+      "description": "How a Slack message looks.",
+      "oneOf": [
+        {
+          "const": "rich",
+          "description": "A coloured attachment with a headline, the reason and the facts (stream, severity,\ninput, value, host, time) and a link to the stream.",
+          "type": "string"
+        },
+        {
+          "const": "plain",
+          "description": "One line of text.",
+          "type": "string"
+        }
+      ]
     },
     "Softcam": {
       "additionalProperties": false,
@@ -15738,6 +16526,16 @@
         {
           "const": "listener_failed",
           "description": "An HTTP listener problem that gammity worked around: a changed listener could not\nstart (bind or TLS) and the previous one keeps running, a renewed certificate could not\nbe loaded (the previous one stays in use), a config with unusable TLS files was refused,\nor a listener change that was not confirmed in time was rolled back. The stream is\nempty, `input` names the listener, `reason` what happened.",
+          "type": "string"
+        },
+        {
+          "const": "rule_firing",
+          "description": "An alert rule found its problem: a measured value stayed on the wrong side of the\nthreshold for the rule's `for_s`. `reason` says what was measured, `value` is the\nmeasurement (rounded down) when there is one.",
+          "type": "string"
+        },
+        {
+          "const": "rule_resolved",
+          "description": "The problem of an alert rule is gone for the rule's `clear_s`.",
           "type": "string"
         }
       ]

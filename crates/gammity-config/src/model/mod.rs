@@ -94,8 +94,10 @@ pub use link::{
     link_srt_passphrase_matches, srt_output_callable,
 };
 pub use monitoring::{
-    AlertRouting, EmailExporter, EmailTls, Exporter, InfluxApi, InfluxExporter, Monitoring,
-    SlackExporter, TelegramExporter, WebhookEvent, WebhookExporter, ZabbixExporter,
+    AlertRouting, AlertRule, AlertSeverity, EmailExporter, EmailTls, Exporter, InfluxApi,
+    InfluxExporter, Monitoring, OpsgenieExporter, OpsgenieRegion, PagerDutyExporter, QuietHours,
+    RuleMetric, RuleOp, RuleScope, SlackExporter, SlackStyle, TeamsExporter, TelegramExporter,
+    WebhookEvent, WebhookExporter, ZabbixExporter,
 };
 pub use multiplex::{
     CableDelivery, CableModulation as MuxCableModulation, CodeRate, Constellation, Delivery,
