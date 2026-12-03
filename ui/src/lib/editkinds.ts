@@ -103,9 +103,9 @@ export const muxKind: EditKind = {
 };
 
 const ADAPTER_TAB_OF: Record<string, AdapterTab> = {
-  tune: 'tuning',
-  lnb: 'tuning',
-  diseqc: 'tuning',
+  tune: 'overview',
+  lnb: 'overview',
+  diseqc: 'overview',
   lock_timeout_s: 'filters',
   relock_grace_s: 'filters',
   pid_filter: 'filters',

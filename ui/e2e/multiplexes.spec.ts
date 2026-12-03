@@ -72,8 +72,8 @@ test('an external CI adapter has its own fields and sends no tuning', async ({ p
     } else await route.continue();
   });
   await page.goto('/#/adapters/+new');
-  await page.getByRole('group', { name: 'Kind of adapter' }).getByRole('button', { name: 'ci', exact: true }).click();
-  await expect(sectionTab(page, 'Tuning')).toHaveCount(0);
+  await page.getByRole('group', { name: 'Kind of adapter' }).getByRole('button', { name: 'CI module' }).click();
+  await expect(sectionTab(page, 'Reception')).toHaveCount(0);
   await page.getByLabel(/^ID/).first().fill('ci-test');
   await pick(page, page.getByLabel(/^Multiplex to descramble/), /^e2e-mux\b/);
   await page.getByLabel(/^Device/).first().fill('1');

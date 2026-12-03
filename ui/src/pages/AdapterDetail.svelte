@@ -260,6 +260,28 @@
   const deviceKey = $derived(`${s.draft?.adapter ?? 0}/${s.draft?.frontend ?? 0}`);
   const picked = $derived(devices.find((d) => `${d.adapter}/${d.frontend}` === deviceKey));
 
+  /** The numbers follow the device list until the user asks to edit them by hand. */
+  let handEdit = $state(false);
+  const lockedNums = $derived(!isSatip && picked !== undefined && !handEdit);
+
+  function setNum(key: 'adapter' | 'frontend', e: Event) {
+    const v = (e.currentTarget as HTMLInputElement).value.trim();
+    s.draft[key] = v === '' ? undefined : Number(v);
+  }
+  function setText(key: 'device_path', e: Event) {
+    const v = (e.currentTarget as HTMLInputElement).value.trim();
+    s.draft[key] = v === '' ? undefined : v;
+  }
+
+  const KINDS: [string, string][] = [
+    ['linux', 'Local tuner (Linux DVB)'],
+    ['ci', 'CI module'],
+    ['satip', 'SAT>IP'],
+  ];
+  function pickKind(v: string) {
+    s.draft.type = v === 'linux' && s.baseObj.type === undefined ? undefined : v;
+  }
+
   function pickDevice(e: Event) {
     const value = (e.currentTarget as HTMLSelectElement).value;
     if (value === '') return;
@@ -268,12 +290,13 @@
     s.draft.adapter = d.adapter;
     s.draft.frontend = d.frontend === 0 ? undefined : d.frontend;
     s.draft.device_path = d.device_path ?? undefined;
+    handEdit = false;
   }
 
   // ---- tuning: key settings ---------------------------------------------------------------
 
   const tuneIssues = $derived(s.shown.filter((i) => i.path === 'tune' || i.path.startsWith('tune.')));
-  const tuneSystems = $derived(picked?.systems);
+  const tuneSystems = $derived(isSatip ? undefined : picked?.systems);
   const TUNE_KEYS = ['frequency_mhz', 'polarization', 'symbol_rate', 'modulation', 'bandwidth_mhz', 'plp_id'];
 
   const lnbPreset = $derived<string>(s.draft?.lnb?.unicable ? 'unicable' : (s.draft?.lnb?.type ?? 'universal'));
@@ -513,15 +536,18 @@
           <FormSection
             title="General"
             intro="The name of this adapter, what kind of adapter it is, and whether gammity keeps it tuned."
-            moreChanged={isSatip ? countSet(['adapter', 'frontend', 'device_path']) : 0}
-            moreProblems={isSatip ? problems('adapter', 'frontend', 'device_path') : 0}
-            moreKey="adapter-general"
-            more={isSatip ? deviceNumbers : undefined}
           >
             <div class="fs-grid">
               <div data-setting="id"><Field node={s.props.id} bind:value={s.draft.id} path="id" required /></div>
               <div data-setting="name"><Field node={s.props.name} bind:value={s.draft.name} path="name" /></div>
-              <div data-setting="type"><Field node={s.props.type} bind:value={s.draft.type} path="type" label="Kind of adapter" /></div>
+              <div data-setting="type" class="f wide">
+                <span class="t-label" id="kind-l">Kind of adapter</span>
+                <div class="seg" role="group" aria-labelledby="kind-l">
+                  {#each KINDS as [v, label] (v)}
+                    <button type="button" disabled={s.saving || !s.editable} aria-pressed={(s.draft.type ?? 'linux') === v} onclick={() => pickKind(v)}>{label}</button>
+                  {/each}
+                </div>
+              </div>
               <div data-setting="enabled"><Field node={s.props.enabled} bind:value={s.draft.enabled} path="enabled" label="Enabled (the adapter stays tuned)" /></div>
             </div>
             {#if s.renamed}
@@ -539,22 +565,21 @@
               </div>
               <div data-setting="ci"><Field node={s.props.ci} bind:value={s.draft.ci} path="ci" label="CI card" required /></div>
             {/if}
-            {#if isSatip}
-              <p class="intro">A frontend of a SAT>IP server on the network. The server drives the LNB and the switches; gammity only asks for the transponder, so the LNB and DiSEqC settings do not apply. Not yet tested against real SAT>IP hardware.</p>
-              <div data-setting="satip"><Field node={s.props.satip} bind:value={s.draft.satip} path="satip" label="SAT>IP server" required /></div>
-            {/if}
           </FormSection>
 
-          {#if !isCi && !isSatip}
+          {#if !isCi}
             <FormSection
               title="Hardware"
-              intro="The tuner on this machine that this adapter uses. Picking a device fills in its numbers."
+              intro={isSatip ? 'The SAT>IP server on the network that this adapter takes its frontend from.' : 'The tuner on this machine that this adapter uses. Picking a device fills in its numbers.'}
               moreChanged={countSet(['adapter', 'frontend', 'device_path'])}
               moreProblems={problems('adapter', 'frontend', 'device_path')}
               moreKey="adapter-hardware"
               more={deviceNumbers}
             >
-              {#if !s.ctx?.plain}
+              {#if isSatip}
+                <p class="intro">The server drives the LNB and the switches; gammity only asks for the transponder, so the LNB and DiSEqC settings do not apply. Not yet tested against real SAT>IP hardware.</p>
+                <div data-setting="satip"><Field node={s.props.satip} bind:value={s.draft.satip} path="satip" label="SAT>IP server" required /></div>
+              {:else if !s.ctx?.plain}
                 <div class="f">
                   <label for="hw-device">Device found on this machine</label>
                   <select id="hw-device" class="field" disabled={s.saving} onchange={pickDevice}>
@@ -575,14 +600,95 @@
                 </div>
               {/if}
             </FormSection>
+
+            {#if s.draft.tune}
+              <FormSection
+                title="Tuning"
+                intro={isSatip ? 'The transponder to ask the server for.' : 'The transponder this adapter tunes to.'}
+                moreChanged={countSet(['diseqc'])}
+                moreProblems={problems('tune', 'lnb', 'diseqc')}
+                moreKey="adapter-tune"
+                more={tuneMore}
+              >
+                <TuneFields bind:tune={s.draft.tune} systems={tuneSystems} disabled={s.saving || !s.editable} issues={tuneIssues} showPlp={false} />
+                {#if satellite && !isSatip}
+                  <div class="fs-grid">
+                    <div class="f">
+                      <label for="lnb-preset">LNB</label>
+                      <select id="lnb-preset" class="field" disabled={s.saving || !s.editable || lnbPreset === 'unicable'} value={lnbPreset} onchange={setLnb}>
+                        <option value="universal">Universal Ku (9750 / 10600 MHz)</option>
+                        <option value="single">Single band (one oscillator)</option>
+                        <option value="c_band">C-band (5150 MHz)</option>
+                        {#if lnbPreset === 'unicable'}<option value="unicable">Unicable (set under More options)</option>{/if}
+                      </select>
+                    </div>
+                    {#if lnbPreset === 'single'}
+                      <div class="f">
+                        <label for="lnb-lo">Local oscillator (MHz)</label>
+                        <input id="lnb-lo" class="field num" type="number" step="any" disabled={s.saving || !s.editable} value={s.draft.lnb?.lof1 ?? ''} oninput={setLo} />
+                      </div>
+                    {/if}
+                  </div>
+                {/if}
+              </FormSection>
+            {/if}
           {/if}
         </div>
         {#snippet deviceNumbers()}
-          <p class="t-small">They match <code class="mono">/dev/dvb/adapterN/frontendM</code>.</p>
-          <div class="fs-grid">
-            <div data-setting="adapter"><Field node={s.props.adapter} bind:value={s.draft.adapter} path="adapter" /></div>
-            <div data-setting="frontend"><Field node={s.props.frontend} bind:value={s.draft.frontend} path="frontend" /></div>
-            <div data-setting="device_path"><Field node={s.props.device_path} bind:value={s.draft.device_path} path="device_path" /></div>
+          <div class="devnums">
+            {#if lockedNums}
+              <div class="devline">
+                <span class="mono path" data-testid="device-path-now">{devicePath(s.draft.adapter ?? 0, s.draft.frontend ?? 0)}</span>
+                <button type="button" class="linkbtn" onclick={() => (handEdit = true)}>Edit by hand</button>
+              </div>
+              <p class="t-small">Set by the device you pick above.</p>
+            {:else}
+              <div class="devline">
+                <span class="mono">/dev/dvb/adapter</span><input class="field num mini" type="number" min="0" step="1" aria-label="Adapter" disabled={s.saving || !s.editable} value={s.draft.adapter ?? ''} oninput={(e) => setNum('adapter', e)} /><span class="mono">/frontend</span><input class="field num mini" type="number" min="0" step="1" aria-label="Frontend" disabled={s.saving || !s.editable} value={s.draft.frontend ?? ''} oninput={(e) => setNum('frontend', e)} />
+              </div>
+              <p class="t-small">Set by the device you pick above; change only to point at another tuner by hand.</p>
+            {/if}
+            {#each s.shown.filter((i) => ['adapter', 'frontend', 'device_path'].includes(i.path)) as i (i.path + i.message)}<p class="err">{i.message}</p>{/each}
+            <div class="f">
+              <label for="hw-path">Device path (optional)</label>
+              <input id="hw-path" class="field mono" type="text" spellcheck="false" disabled={s.saving || !s.editable} value={s.draft.device_path ?? ''} oninput={(e) => setText('device_path', e)} />
+              <p class="t-small">A stable sysfs path survives renumbering after a reboot; the device list fills it in.</p>
+            </div>
+          </div>
+        {/snippet}
+        {#snippet tuneMore()}
+          <div class="stack">
+            {#if satellite && !isSatip}
+              <div class="fs-grid">
+                <div class="f">
+                  <label for="dq-committed">DiSEqC committed port</label>
+                  <select id="dq-committed" class="field" disabled={s.saving || !s.editable} value={s.draft.diseqc?.committed === undefined ? '' : String(s.draft.diseqc.committed)} onchange={(e) => setPort('committed', e)}>
+                    <option value="">None</option>
+                    {#each [1, 2, 3, 4] as n (n)}<option value={String(n)}>Port {n}</option>{/each}
+                  </select>
+                </div>
+                <div class="f">
+                  <label for="dq-uncommitted">DiSEqC uncommitted port</label>
+                  <select id="dq-uncommitted" class="field" disabled={s.saving || !s.editable} value={s.draft.diseqc?.uncommitted === undefined ? '' : String(s.draft.diseqc.uncommitted)} onchange={(e) => setPort('uncommitted', e)}>
+                    <option value="">None</option>
+                    {#each Array.from({ length: 16 }, (_, i) => i + 1) as n (n)}<option value={String(n)}>Port {n}</option>{/each}
+                  </select>
+                </div>
+                {#if s.draft.diseqc?.committed !== undefined && s.draft.diseqc?.uncommitted !== undefined}
+                  <div class="f">
+                    <span class="t-label" id="dq-order-l">Order</span>
+                    <div class="seg" id="dq-order" role="group" aria-labelledby="dq-order-l">
+                      {#each [['committed_first', 'Committed first'], ['uncommitted_first', 'Uncommitted first']] as [v, t] (v)}
+                        <button type="button" disabled={s.saving || !s.editable} aria-pressed={(s.draft.diseqc.order ?? 'uncommitted_first') === v} onclick={() => setOrder({ currentTarget: { value: v } } as unknown as Event)}>{t}</button>
+                      {/each}
+                    </div>
+                  </div>
+                {/if}
+              </div>
+              <div data-setting="lnb"><Field node={s.props.lnb} bind:value={s.draft.lnb} path="lnb" label="LNB (all settings)" /></div>
+              <div data-setting="diseqc"><Field node={s.props.diseqc} bind:value={s.draft.diseqc} path="diseqc" label="DiSEqC switches (all settings)" /></div>
+            {/if}
+            <div data-setting="tune"><Field node={s.props.tune} bind:value={s.draft.tune} path="tune" label="Tuning" bare skip={TUNE_KEYS.filter((k) => k !== 'plp_id')} /></div>
           </div>
         {/snippet}
       {/snippet}
@@ -600,72 +706,6 @@
       {/if}
       {#snippet tuningBody()}
         <div class="fs-list">
-          {#if s.draft.tune}
-            <FormSection
-              title="Tuning"
-              intro="The transponder this adapter tunes to: its frequency, symbol rate and modulation."
-              moreChanged={countSet(['tune']) > 0 ? 1 : 0}
-              moreProblems={problems('tune')}
-              moreKey="adapter-tune"
-              more={tuneMore}
-            >
-              <TuneFields bind:tune={s.draft.tune} systems={tuneSystems} disabled={s.saving || !s.editable} issues={tuneIssues} />
-            </FormSection>
-          {/if}
-
-          {#if satellite && !isSatip}
-            <FormSection
-              title="LNB and switches"
-              intro="The LNB in the dish, and the DiSEqC switch ports between the dish and this card."
-              moreChanged={countSet(['lnb', 'diseqc'])}
-              moreProblems={problems('lnb', 'diseqc')}
-              moreKey="adapter-lnb"
-              more={lnbMore}
-            >
-              <div class="fs-grid">
-              <div class="f">
-                <label for="lnb-preset">LNB</label>
-                <select id="lnb-preset" class="field" disabled={s.saving || !s.editable || lnbPreset === 'unicable'} value={lnbPreset} onchange={setLnb}>
-                  <option value="universal">Universal (9750 / 10600 MHz)</option>
-                  <option value="single">Single band (one oscillator)</option>
-                  <option value="c_band">C-band (5150 MHz)</option>
-                  {#if lnbPreset === 'unicable'}<option value="unicable">Unicable (set under Advanced)</option>{/if}
-                </select>
-              </div>
-              {#if lnbPreset === 'single'}
-                <div class="f">
-                  <label for="lnb-lo">Local oscillator (MHz)</label>
-                  <input id="lnb-lo" class="field num" type="number" step="any" disabled={s.saving || !s.editable} value={s.draft.lnb?.lof1 ?? ''} oninput={setLo} />
-                </div>
-              {/if}
-              <div class="f">
-                <label for="dq-committed">DiSEqC committed port</label>
-                <select id="dq-committed" class="field" disabled={s.saving || !s.editable} value={s.draft.diseqc?.committed === undefined ? '' : String(s.draft.diseqc.committed)} onchange={(e) => setPort('committed', e)}>
-                  <option value="">None</option>
-                  {#each [1, 2, 3, 4] as n (n)}<option value={String(n)}>Port {n}</option>{/each}
-                </select>
-              </div>
-              <div class="f">
-                <label for="dq-uncommitted">DiSEqC uncommitted port</label>
-                <select id="dq-uncommitted" class="field" disabled={s.saving || !s.editable} value={s.draft.diseqc?.uncommitted === undefined ? '' : String(s.draft.diseqc.uncommitted)} onchange={(e) => setPort('uncommitted', e)}>
-                  <option value="">None</option>
-                  {#each Array.from({ length: 16 }, (_, i) => i + 1) as n (n)}<option value={String(n)}>Port {n}</option>{/each}
-                </select>
-              </div>
-              {#if s.draft.diseqc?.committed !== undefined && s.draft.diseqc?.uncommitted !== undefined}
-                <div class="f">
-                  <span class="t-label" id="dq-order-l">Order</span>
-                  <div class="seg" id="dq-order" role="group" aria-labelledby="dq-order-l">
-                    {#each [['committed_first', 'Committed first'], ['uncommitted_first', 'Uncommitted first']] as [v, t] (v)}
-                      <button type="button" disabled={s.saving || !s.editable} aria-pressed={(s.draft.diseqc.order ?? 'uncommitted_first') === v} onclick={() => setOrder({ currentTarget: { value: v } } as unknown as Event)}>{t}</button>
-                    {/each}
-                  </div>
-                </div>
-              {/if}
-              </div>
-            </FormSection>
-          {/if}
-
           {#if !isSatip}
             <FormSection
               title="Reception"
@@ -693,15 +733,6 @@
             </FormSection>
           {/if}
         </div>
-        {#snippet tuneMore()}
-          <div data-setting="tune"><Field node={s.props.tune} bind:value={s.draft.tune} path="tune" label="Tuning" bare skip={TUNE_KEYS} /></div>
-        {/snippet}
-        {#snippet lnbMore()}
-          <div class="stack">
-            <div data-setting="lnb"><Field node={s.props.lnb} bind:value={s.draft.lnb} path="lnb" label="LNB" /></div>
-            <div data-setting="diseqc"><Field node={s.props.diseqc} bind:value={s.draft.diseqc} path="diseqc" label="DiSEqC switches" /></div>
-          </div>
-        {/snippet}
         {#snippet receptionMore()}
           <div class="fs-grid">
             <div data-setting="pid_filter"><Field node={s.props.pid_filter} bind:value={s.draft.pid_filter} path="pid_filter" label="PID filtering" /></div>
@@ -983,6 +1014,37 @@
     background: var(--paper);
     border-radius: 4px;
     padding: 2px 8px;
+  }
+  .wide {
+    grid-column: 1 / -1;
+  }
+  .devnums {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+  }
+  .devnums p {
+    margin: 0;
+  }
+  .devline {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    color: var(--ink-2);
+  }
+  .devline .mini {
+    width: 64px;
+    text-align: center;
+  }
+  .linkbtn {
+    border: 0;
+    background: none;
+    padding: 0;
+    font: inherit;
+    color: var(--navy);
+    text-decoration: underline;
+    cursor: pointer;
   }
   .stack {
     display: flex;

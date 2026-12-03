@@ -101,7 +101,7 @@ export type AdapterTab = 'overview' | 'tuning' | 'services' | 'filters' | 'ci' |
 
 export const adapterTabs: { key: AdapterTab; label: string; settings?: boolean }[] = [
   { key: 'overview', label: 'Overview', settings: true },
-  { key: 'tuning', label: 'Tuning', settings: true },
+  { key: 'tuning', label: 'Reception', settings: true },
   { key: 'services', label: 'Services' },
   { key: 'filters', label: 'Filters', settings: true },
   { key: 'ci', label: 'CI & descrambling', settings: true },

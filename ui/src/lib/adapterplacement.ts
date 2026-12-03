@@ -24,11 +24,11 @@ export const ADAPTER_PLACEMENT: Record<string, Placement> = {
   satip: { tab: 'overview', where: 'key', kind: 'satip' },
   multiplex: { tab: 'overview', where: 'key', kind: 'ci' },
   bitrate_mbps: { tab: 'overview', where: 'key', kind: 'ci' },
-  // Frequency, symbol rate, modulation and the LNB preset and DiSEqC ports are key; every other
+  // The tuning sits on Overview right after Hardware. Frequency, symbol rate, modulation and the LNB preset and DiSEqC ports are key; every other
   // setting of `tune`, `lnb` and `diseqc` is in Advanced.
-  tune: { tab: 'tuning', where: 'key' },
-  lnb: { tab: 'tuning', where: 'key', kind: 'linux' },
-  diseqc: { tab: 'tuning', where: 'key', kind: 'linux' },
+  tune: { tab: 'overview', where: 'key' },
+  lnb: { tab: 'overview', where: 'key', kind: 'linux' },
+  diseqc: { tab: 'overview', where: 'key', kind: 'linux' },
   pid_filter: { tab: 'tuning', where: 'advanced', kind: 'linux' },
   max_filters: { tab: 'tuning', where: 'advanced', kind: 'linux' },
   lock_timeout_s: { tab: 'tuning', where: 'advanced', kind: 'linux' },

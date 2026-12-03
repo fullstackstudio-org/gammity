@@ -110,13 +110,15 @@ test('an adapter and a DVB stream are made through the editors', async ({ page }
   // Adapter 0 is the terrestrial tuner of t1; the cable tuner of the scenario is adapter 2. The
   // device numbers are under More options of Hardware.
   await openAdvanced(page);
+  // A picked device shows its numbers read-only; "Edit by hand" turns them into inputs.
+  await page.getByRole('button', { name: 'Edit by hand' }).click();
   await page.getByLabel('Adapter', { exact: true }).fill('2');
-  await page.getByRole('navigation', { name: 'Adapter sections' }).getByRole('link', { name: /^Tuning/ }).click();
+  // The tuning sits right under Hardware on the same page.
   // DVB-C is first-class next to satellite and terrestrial: frequency, symbol rate and QAM.
   await page.getByRole('button', { name: 'DVB-C', exact: true }).click();
   await page.getByLabel('Frequency (MHz)').fill('346');
   await page.getByLabel('Symbol rate').fill('6875');
-  await page.getByLabel('Modulation').selectOption('qam64');
+  await page.getByRole('group', { name: 'Modulation' }).getByRole('button', { name: '64-QAM' }).click();
   await page.getByRole('button', { name: 'Create adapter' }).click();
   const adapterReview = page.getByRole('dialog', { name: 'Create adapter' });
   await expect(adapterReview.getByRole('group', { name: 'Changes' })).toContainText('"id": "c1"');
@@ -148,17 +150,17 @@ test('an adapter and a DVB stream are made through the editors', async ({ page }
   await expect(page.getByRole('dialog').getByRole('link', { name: /Locked/ })).toBeVisible();
 });
 
-test('edit an adapter in place: tuning next to the live signal, filters next to the demux, one save', async ({ page }) => {
+test('edit an adapter in place: tuning on Overview, reception next to the live signal and demux, one save', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/adapters/s1/tuning');
-  // The signal of the tuner is on screen next to the tuning settings.
+  // The signal of the tuner is on screen next to the reception settings and the demux filters.
   const signal = page.getByRole('region', { name: 'Signal now' });
   await expect(signal).toContainText('C/N');
-  await page.getByLabel('Symbol rate').fill('27501');
-  // The reception settings sit under More options on the same tab, the demux filters next to them.
-  await openAdvanced(page);
   await expect(page.getByText('Demux filters now')).toBeVisible();
   await page.getByLabel(/^Lock timeout/).fill('45');
+  // The transponder is on Overview; one save covers both tabs.
+  await page.getByRole('navigation', { name: 'Adapter sections' }).getByRole('link', { name: /^Overview/ }).click();
+  await page.getByLabel('Symbol rate').fill('27501');
   await expect(page.getByRole('region', { name: 'Unsaved changes' })).toContainText('2 unsaved changes');
 
   await page.getByRole('button', { name: 'Save', exact: true }).click();
@@ -170,6 +172,7 @@ test('edit an adapter in place: tuning next to the live signal, filters next to 
   expect(s1.tune.symbol_rate).toBe(27501);
   expect(s1.lock_timeout_s).toBe(45);
   await expect(page.getByRole('region', { name: 'Unsaved changes' })).not.toContainText('unsaved change');
+  await page.getByRole('navigation', { name: 'Adapter sections' }).getByRole('link', { name: /^Reception/ }).click();
   await expect(page.getByText('Demux filters now')).toBeVisible();
 });
 
@@ -184,7 +187,7 @@ test('inline tune on the card: frequency, symbol rate and modulation go through 
   await card.getByRole('button', { name: /^Edit tuning/ }).click();
   await card.getByLabel('Frequency (MHz)').fill('354');
   await card.getByLabel('Symbol rate (kS/s)').fill('6900');
-  await card.getByLabel('Modulation').selectOption('qam256');
+  await card.getByRole('group', { name: 'Modulation' }).getByRole('button', { name: '256-QAM' }).click();
   // Nothing is written before the review dialog is confirmed.
   expect(fileConfig().adapters?.find((a) => a.id === 'c1')?.tune.frequency_mhz).toBe(346);
   await card.getByRole('button', { name: 'Save', exact: true }).click();
@@ -224,19 +227,24 @@ test('every setting of an adapter has a place on its page: a key setting or Adva
   const placed = Object.keys(ADAPTER_PLACEMENT).sort();
   // A new schema field without a place on the page (or a place for a field that is gone) fails here.
   expect(placed).toEqual(inSchema);
-  expect(ADAPTER_PLACEMENT.tune).toMatchObject({ tab: 'tuning', where: 'key' });
+  expect(ADAPTER_PLACEMENT.tune).toMatchObject({ tab: 'overview', where: 'key' });
 });
 
 test('under More options the tuning tab reaches every other setting of tune, lnb and diseqc', async ({ page }) => {
   await login(page, 'admin');
-  await page.goto('/#/adapters/s1/tuning');
+  await page.goto('/#/adapters/s1');
   await expect(page.getByLabel('Frequency (MHz)')).toBeVisible();
+  await expect(page.getByLabel('LNB', { exact: true })).toBeVisible();
   await openAdvanced(page);
-  // DVB-S2 settings the key fields leave out, the LNB and the switches in full, reception, T2-MI.
-  for (const name of ['Tuning', 'LNB and switches', 'Reception', 'T2-MI', 'Demux filters now']) {
+  // DVB-S2 settings the key fields leave out, and the DiSEqC switches, under Tuning.
+  await expect(page.getByRole('heading', { name: 'Tuning' })).toBeVisible();
+  await expect(page.getByLabel(/^FEC/).first()).toBeVisible();
+  await expect(page.getByLabel('DiSEqC committed port')).toBeVisible();
+  // Reception, T2-MI and the demux filters are on the Reception tab.
+  await page.getByRole('navigation', { name: 'Adapter sections' }).getByRole('link', { name: /^Reception/ }).click();
+  for (const name of ['Reception', 'T2-MI', 'Demux filters now']) {
     await expect(page.getByRole('heading', { name })).toBeVisible();
   }
-  await expect(page.getByLabel(/^FEC/).first()).toBeVisible();
   await expect(page.getByLabel(/^Lock timeout/)).toBeVisible();
 });
 

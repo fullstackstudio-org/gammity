@@ -14,6 +14,7 @@
     systems,
     disabled = false,
     issues = [],
+    showPlp = true,
   }: {
     tune: Obj;
     /** Delivery systems the device supports (device keys such as `dvbc_annex_a` are fine); all when unknown. */
@@ -21,6 +22,8 @@
     disabled?: boolean;
     /** Problems of the settings, with their full path (`tune.frequency_mhz`). */
     issues?: Issue[];
+    /** The PLP of DVB-T2; a page that keeps it under More options passes false. */
+    showPlp?: boolean;
   } = $props();
 
   const uid = $props.id();
@@ -43,16 +46,6 @@
   function num(key: string, e: Event) {
     const v = (e.currentTarget as HTMLInputElement).value.trim();
     tune[key] = v === '' ? undefined : Number(v);
-  }
-
-  function text(key: string, e: Event) {
-    const v = (e.currentTarget as HTMLSelectElement).value;
-    tune[key] = v === '' ? undefined : v;
-  }
-
-  function bandwidth(e: Event) {
-    const v = (e.currentTarget as HTMLSelectElement).value;
-    tune.bandwidth_mhz = v === '' ? undefined : Number(v);
   }
 
   const at = (key: string) => issues.filter((i) => i.path === `tune.${key}`).map((i) => i.message);
@@ -123,26 +116,29 @@
 
     {#if mods}
       <div class="f">
-        <label for="{uid}-mod">Modulation</label>
-        <select id="{uid}-mod" class="field" {disabled} value={(tune.modulation as string | undefined) ?? 'auto'} onchange={(e) => text('modulation', e)}>
-          {#each mods as m (m)}<option value={m}>{modulationLabel(m)}</option>{/each}
-        </select>
+        <span class="lbl" id="{uid}-mod">Modulation</span>
+        <div class="seg" role="group" aria-labelledby="{uid}-mod">
+          {#each mods as m (m)}
+            <button type="button" aria-pressed={((tune.modulation as string | undefined) ?? 'auto') === m} {disabled} onclick={() => (tune.modulation = m)}>{m === 'auto' ? 'Auto' : modulationLabel(m)}</button>
+          {/each}
+        </div>
         {#each at('modulation') as m (m)}<p class="err">{m}</p>{/each}
       </div>
     {/if}
 
     {#if terr}
       <div class="f">
-        <label for="{uid}-bw">Bandwidth (MHz)</label>
-        <select id="{uid}-bw" class="field" {disabled} value={tune.bandwidth_mhz === undefined || tune.bandwidth_mhz === null ? '' : String(tune.bandwidth_mhz)} onchange={bandwidth}>
-          <option value="">Auto</option>
-          {#each [5, 6, 7, 8] as b (b)}<option value={String(b)}>{b}</option>{/each}
-        </select>
+        <span class="lbl" id="{uid}-bw">Bandwidth (MHz)</span>
+        <div class="seg" role="group" aria-labelledby="{uid}-bw">
+          {#each [['', 'Auto'], ['5', '5'], ['6', '6'], ['7', '7'], ['8', '8']] as [v, label] (v)}
+            <button type="button" aria-pressed={(tune.bandwidth_mhz === undefined || tune.bandwidth_mhz === null ? '' : String(tune.bandwidth_mhz)) === v} {disabled} onclick={() => (tune.bandwidth_mhz = v === '' ? undefined : Number(v))}>{label}</button>
+          {/each}
+        </div>
         {#each at('bandwidth_mhz') as m (m)}<p class="err">{m}</p>{/each}
       </div>
     {/if}
 
-    {#if system === 'dvbt2'}
+    {#if system === 'dvbt2' && showPlp}
       <div class="f">
         <label for="{uid}-plp">PLP</label>
         <input id="{uid}-plp" class="field num" type="number" step="1" min="0" max="255" inputmode="numeric" {disabled} value={tune.plp_id ?? ''} oninput={(e) => num('plp_id', e)} />
@@ -167,10 +163,10 @@
     align-items: flex-start;
   }
   .fields {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    display: flex;
+    flex-wrap: wrap;
     gap: var(--s-4);
-    align-items: start;
+    align-items: flex-start;
   }
   .f {
     display: flex;
@@ -180,7 +176,8 @@
     align-items: flex-start;
   }
   .f > .field {
-    width: 100%;
+    width: 160px;
+    max-width: 100%;
   }
   label,
   .lbl {
