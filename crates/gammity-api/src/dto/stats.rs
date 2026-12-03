@@ -57,6 +57,11 @@ pub struct SessionRecord {
     /// The application the caller named (SRT stream id `a`); informational only.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub client_app: Option<String>,
+    /// Country of the client address, ISO 3166-1 alpha-2, as the GeoIP database named it when
+    /// the session ended (`settings.geoip`). Absent for a private or unknown address, and
+    /// when GeoIP is off. Kept also when the address itself is stored only as a network.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub country: Option<String>,
 }
 
 /// One page of `GET /stats/sessions`.
@@ -88,6 +93,10 @@ pub struct SummaryRow {
     /// grouped by `client`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub client: Option<String>,
+    /// Country (ISO 3166-1 alpha-2; empty for sessions without one); present when grouped by
+    /// `country`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub country: Option<String>,
     /// Sessions in the group.
     pub sessions: u64,
     /// Distinct users (sessions without a user are not counted).

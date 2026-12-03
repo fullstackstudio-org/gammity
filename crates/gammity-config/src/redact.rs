@@ -48,6 +48,8 @@ pub const REDACTED: &str = "***";
 /// Keys whose value is a secret: a string, or a list of strings that are all secrets.
 pub const SECRET_KEYS: &[&str] = &[
     "passphrase",
+    // The SRT passphrase of the link (`link.srt_passphrase`, `link.upstreams[].srt_passphrase`).
+    "srt_passphrase",
     "password",
     "password_hash",
     "token",

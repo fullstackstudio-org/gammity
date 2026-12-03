@@ -935,10 +935,10 @@ impl Validator {
             .map(|n| cluster.hop(own, &n.id))
             .find(|h| h.transport == ClusterTransport::Srt);
         match srt_hop {
-            Some(hop) if c.link.srt_port == Some(0) => {
+            Some(hop) if c.link.srt_mode() == crate::model::LinkSrt::Off => {
                 self.error(
                     &hop.source.describe(),
-                    "this node has hops over SRT but link.srt_port is 0 (no SRT listener): leave it empty (an automatic port) or set a port",
+                    "this node has hops over SRT but the SRT of the link is off (link.srt off, or link.srt_port 0): set link.srt to auto or outputs",
                 );
             }
             None if cluster.srt_latency_ms.is_some() => {
@@ -1490,7 +1490,7 @@ mod tests {
         let off = r#"{ "srt_port": 0 }"#;
         let e = errors(&with_transport(rules, off)).join("\n");
         assert!(
-            e.contains("cluster.transport_rules[0]") && e.contains("link.srt_port"),
+            e.contains("cluster.transport_rules[0]") && e.contains("link.srt"),
             "{e}"
         );
         assert!(errors(&with_transport(rules, r#"{ "srt_port": 9100 }"#)).is_empty());

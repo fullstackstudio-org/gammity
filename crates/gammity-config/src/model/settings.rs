@@ -126,6 +126,12 @@ pub struct Settings {
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<SessionStats>)]
     pub sessions: SessionStats,
+    /// GeoIP: the country of a client address, for the session statistics only (viewers per
+    /// country). It never takes part in access decisions. A free country database is
+    /// downloaded in the background and renewed monthly. Applies live. See `docs/geoip.md`.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<GeoIpSettings>)]
+    pub geoip: GeoIpSettings,
     /// The media library: pictures and videos uploaded for fallbacks, kept under
     /// `data_dir/media/`. Applies live. See `docs/media-library.md`.
     #[serde(skip_serializing_if = "is_default")]
@@ -276,6 +282,43 @@ impl Default for SessionStats {
     }
 }
 
+/// `settings.geoip`: where the country of a client address comes from. The country is shown
+/// on the sessions and counted in the session statistics; it is never used to admit or refuse
+/// a client.
+///
+/// By default gammity downloads the free DB-IP "IP to Country Lite" database (CC BY 4.0, see
+/// `docs/geoip.md`) into `data_dir/geoip/` and renews it every month. Set `path` to use a
+/// database file of your own instead, or `url` to download from another place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct GeoIpSettings {
+    /// Look up the country of client addresses. When off, sessions have no country and
+    /// nothing is downloaded.
+    #[serde(skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// A MaxMind-format database (`.mmdb`) on this host, used instead of the download. A
+    /// relative path is resolved against the directory of the config file. The file is read
+    /// again when it changes. Not together with `url`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Download the database from this address instead of from DB-IP: a `.mmdb`, a `.mmdb.gz`
+    /// or a `.tar.gz` that holds one (the form MaxMind serves, with the licence key in the
+    /// address). It is fetched at the start and then every month. Not together with `path`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+impl Default for GeoIpSettings {
+    fn default() -> Self {
+        Self {
+            enabled: d::yes::get(),
+            path: None,
+            url: None,
+        }
+    }
+}
+
 /// `settings.media`: the media library (`POST /api/v1/media`), the uploaded pictures and
 /// videos that stream fallbacks use.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -391,6 +434,7 @@ impl Default for Settings {
             update: UpdateSettings::default(),
             manual_ad_breaks: false,
             sessions: SessionStats::default(),
+            geoip: GeoIpSettings::default(),
             media: MediaSettings::default(),
             audit: AuditSettings::default(),
             config_history: ConfigHistorySettings::default(),

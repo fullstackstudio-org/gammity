@@ -58,6 +58,9 @@ pub enum Dim {
     Protocol,
     /// The known client (`settings.known_clients`), else the name the client claimed.
     Client,
+    /// The country of the client address (`settings.geoip`); sessions without one are grouped
+    /// under the empty name.
+    Country,
 }
 
 impl Dim {
@@ -70,6 +73,7 @@ impl Dim {
             Self::User => "user",
             Self::Protocol => "protocol",
             Self::Client => "client",
+            Self::Country => "country",
         }
     }
 
@@ -82,6 +86,7 @@ impl Dim {
             "user" => Self::User,
             "protocol" => Self::Protocol,
             "client" => Self::Client,
+            "country" => Self::Country,
             _ => return None,
         })
     }
@@ -102,6 +107,7 @@ fn keys(r: &SessionRecord, end_ms: i64, dims: &[Dim]) -> Vec<Vec<String>> {
                     .or_else(|| r.client_claimed.clone())
                     .unwrap_or_default(),
             ],
+            Dim::Country => vec![r.country.clone().unwrap_or_default()],
         };
         out = out
             .into_iter()
@@ -215,6 +221,7 @@ pub fn summarize(dir: &Path, select: &Select, dims: &[Dim]) -> io::Result<(Sessi
                 user: None,
                 protocol: None,
                 client: None,
+                country: None,
                 sessions: acc.sessions,
                 unique_users: acc.users.len() as u64,
                 watch_seconds: acc.watch_seconds,
@@ -231,6 +238,7 @@ pub fn summarize(dir: &Path, select: &Select, dims: &[Dim]) -> io::Result<(Sessi
                     Dim::User => row.user = Some(value),
                     Dim::Protocol => row.protocol = Some(value),
                     Dim::Client => row.client = Some(value),
+                    Dim::Country => row.country = Some(value),
                 }
             }
             row
@@ -348,6 +356,40 @@ mod tests {
         assert_eq!(row("").sessions, 1);
         assert_eq!(by_client.group_by, ["client"]);
         assert_eq!(by_client.totals.streams, 2);
+    }
+
+    #[test]
+    fn a_summary_per_country_counts_viewers_and_groups_the_unknown_under_the_empty_name() {
+        let dir = temp_dir("summary-country");
+        let base = 20_400 * DAY;
+        let mut nl1 = record("news", "ann", base + 100_000, 100);
+        let mut nl2 = record("sport", "bob", base + 200_000, 100);
+        let mut be = record("news", "cy", base + 300_000, 100);
+        let unknown = record("news", "dee", base + 400_000, 100);
+        nl1.country = Some("NL".into());
+        nl2.country = Some("NL".into());
+        be.country = Some("BE".into());
+        write(&dir, &[nl1, nl2, be, unknown]);
+        let sel = Select {
+            from_ms: base,
+            to_ms: base + DAY,
+            filter: Filter::default(),
+        };
+        let (by_country, _) = summarize(&dir, &sel, &[Dim::Country]).unwrap();
+        assert_eq!(by_country.group_by, ["country"]);
+        let row = |code: &str| {
+            by_country
+                .rows
+                .iter()
+                .find(|r| r.country.as_deref() == Some(code))
+                .unwrap()
+        };
+        assert_eq!(row("NL").sessions, 2);
+        assert_eq!(row("NL").unique_users, 2);
+        assert_eq!(row("BE").sessions, 1);
+        assert_eq!(row("").sessions, 1);
+        assert_eq!(by_country.totals.sessions, 4);
+        assert_eq!(Dim::parse("country"), Some(Dim::Country));
     }
 
     fn write(dir: &Path, records: &[crate::dto::SessionRecord]) {

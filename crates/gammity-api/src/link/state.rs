@@ -654,6 +654,7 @@ pub fn node_upstreams(config: &Config) -> BTreeMap<String, LinkUpstream> {
                     transport: gammity_config::model::LinkPull::Auto,
                     srt_latency_ms: None,
                     srt_port: None,
+                    srt_passphrase: None,
                     allow_plaintext: cluster.allow_plaintext,
                     ca: None,
                     fingerprint: None,

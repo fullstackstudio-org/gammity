@@ -1,9 +1,10 @@
 //! SRT as a transport of the link (AD-72 point 6, task 15L.11): the publisher's listener.
 //!
-//! One SRT listener per process, started only while there are `link.peers` (or a cluster):
-//! on `link.srt_port`, or, while that is empty, on [`AUTO_SRT_PORT`] (a free port when that
-//! one is taken), which the descriptors announce; `link.srt_port: 0` turns it off. Every caller is **authorised during the SRT handshake**, before a single
-//! byte of the stream moves, in the listener's handshake hook ([`gammity_srt::HandshakeHook`]):
+//! One SRT listener per process (with `link.srt: auto`, the default), started only while
+//! there are `link.peers` (or a cluster): on `link.srt_port`, or, while that is empty, on
+//! [`AUTO_SRT_PORT`] (a free port when that one is taken), which the descriptors announce.
+//! Every caller is **authorised during the SRT handshake**, before a single byte of the
+//! stream moves, in the listener's handshake hook ([`gammity_srt::HandshakeHook`]):
 //!
 //! - The caller names itself and the stream in the SRT stream id
 //!   `#!::r=<stream>,u=<peer>,t=<unix ms>,n=<nonce>,s=<hmac>` ([`SrtStreamId`]): `s` is the
@@ -26,6 +27,8 @@
 //!   material. A caller that signed with a key it holds has the matching passphrase, so the
 //!   stream is also confidential on the wire, and a passer-by who replays a captured stream
 //!   id does not have the key to complete the handshake (and the replay is refused first).
+//!   With a link SRT passphrase (`link.srt_passphrase`) that passphrase is mixed in
+//!   ([`mix_passphrase`]): the caller needs both.
 //!
 //! The publisher is the sender and the caller the receiver, as in the HTTP pull: the data
 //! path is the same feed as `serve_ts` ([`gammity_output::feed`]: PAT/PMT first, the peer's
@@ -490,7 +493,11 @@ impl LinkPublisher {
         ) else {
             return Err(refuse(Some("max_streams"), REJECT_OVERLOAD, claimed));
         };
-        let passphrase = zeroize::Zeroizing::new(keys.srt_passphrase(slot).to_owned());
+        let shared_pass = link_srt_passphrase(&config.link.srt_passphrase);
+        let passphrase = mix_passphrase(
+            keys.srt_passphrase(slot),
+            shared_pass.as_deref().map(String::as_str),
+        );
         {
             let mut pending = lock(&shared.pending);
             let now_i = Instant::now();
@@ -725,6 +732,30 @@ impl LinkPublisher {
     }
 }
 
+/// The resolved SRT passphrase of the link (`link.srt_passphrase`, or an upstream's), `None`
+/// when it is empty or cannot be resolved.
+pub(crate) fn link_srt_passphrase(
+    pass: &Option<gammity_config::Secret>,
+) -> Option<zeroize::Zeroizing<String>> {
+    let pass = pass.as_ref()?.resolve().ok()?;
+    (!pass.is_empty()).then(|| zeroize::Zeroizing::new(pass.into_owned()))
+}
+
+/// The passphrase of one SRT connection of the link listener: the one derived from the
+/// caller's link key, mixed with the link SRT passphrase when there is one, so a caller needs
+/// both (the hex of an HMAC-SHA256 keyed with the derived passphrase: 64 characters).
+pub(crate) fn mix_passphrase(derived: &str, shared: Option<&str>) -> zeroize::Zeroizing<String> {
+    let Some(shared) = shared else {
+        return zeroize::Zeroizing::new(derived.to_owned());
+    };
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, derived.as_bytes());
+    let mut message = zeroize::Zeroizing::new(Vec::with_capacity(40 + shared.len()));
+    message.extend_from_slice(b"gammity/link/v1/srt-passphrase\n");
+    message.extend_from_slice(shared.as_bytes());
+    let tag = ring::hmac::sign(&key, &message);
+    zeroize::Zeroizing::new(crate::peer::auth::hex(tag.as_ref()))
+}
+
 /// The port the link SRT listener prefers while `link.srt_port` is empty.
 pub const AUTO_SRT_PORT: u16 = 8890;
 
@@ -738,9 +769,12 @@ pub(crate) enum SrtPort {
 }
 
 /// The port the link SRT listener wants under `config`: none without peers and cluster
-/// (nobody may connect) or with `link.srt_port: 0`.
+/// (nobody may connect), and none unless `link.srt` is `auto` (`srt_port: 0` is `off`).
 pub(crate) fn srt_port_wanted(config: &Config) -> Option<SrtPort> {
     if !config.link.publishes() && config.cluster.is_none() {
+        return None;
+    }
+    if config.link.srt_mode() != gammity_config::model::LinkSrt::Auto {
         return None;
     }
     match config.link.srt_port {

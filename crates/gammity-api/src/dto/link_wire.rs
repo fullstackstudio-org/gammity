@@ -195,6 +195,10 @@ pub struct LinkHints {
     pub timeout_s: u32,
     /// SRT latency the publisher offers, in milliseconds.
     pub srt_latency_ms: u32,
+    /// The publisher offers SRT through its streams' own SRT outputs (`link.srt: outputs`)
+    /// and this stream has none: a subscriber asked to pull over SRT takes HTTP-TS.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub srt_http_fallback: bool,
     /// Segment length of the archive (or of the HLS output), in seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub segment_s: Option<u32>,
@@ -204,7 +208,8 @@ pub struct LinkHints {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct LinkTransportOffer {
-    /// `http_ts` or `srt`.
+    /// `http_ts`, `srt` (the listener of the link, a caller signs with its link key) or
+    /// `srt_output` (the stream's own SRT output in listener mode, an ordinary caller).
     #[serde(rename = "type")]
     pub kind: String,
     /// Path under the link base URL (`http_ts`).
@@ -213,9 +218,13 @@ pub struct LinkTransportOffer {
     /// UDP port of the SRT listener (`srt`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
-    /// SRT latency in milliseconds (`srt`).
+    /// SRT latency in milliseconds (`srt`, `srt_output`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latency_ms: Option<u32>,
+    /// The caller needs the publisher's link SRT passphrase (`srt`, `srt_output`). Only that
+    /// it is needed: the passphrase itself never travels over the link.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub passphrase: Option<bool>,
 }
 
 /// The programme guide of a stream: the channel id in `epg.xml.gz` is the stream id.

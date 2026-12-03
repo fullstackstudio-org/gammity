@@ -8,6 +8,7 @@
   import type { BulkSessionsResult, SessionInfo } from '../api-types';
   import { countOf, Runner } from '../bulk.svelte';
   import { clientLabel } from '../clients';
+  import { countryLabel, countryName } from '../countries';
   import { clientChips, closeQuestion, groupSessions, isNamed, appLabel, type GroupMode } from '../sessionview';
   import SearchableSelect from '../form/SearchableSelect.svelte';
   import { Selection } from '../selection.svelte';
@@ -20,6 +21,7 @@
   import { streamHref } from '../router.svelte';
   import { toasts } from '../toast.svelte';
   import EmptyState from './EmptyState.svelte';
+  import GeoAttribution from './GeoAttribution.svelte';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
   import Toolbar from './Toolbar.svelte';
@@ -67,6 +69,7 @@
       s.client ?? '',
       s.client_claimed ?? '',
       s.client_app ?? '',
+      s.country ? `${s.country} ${countryName(s.country)}` : '',
     ]
       .join(' ')
       .toLowerCase()
@@ -98,7 +101,7 @@
 
   const showStream = $derived(!streamId && mode !== 'stream');
   const showClient = $derived(mode !== 'client');
-  const columns = $derived((auth.canOperate ? 1 : 0) + (showStream ? 1 : 0) + 1 + (showClient ? 1 : 0) + 5);
+  const columns = $derived((auth.canOperate ? 1 : 0) + (showStream ? 1 : 0) + 1 + (showClient ? 1 : 0) + 6);
 
   const streamChoices = $derived(streamCounts.map(([id, n]) => ({ value: id, detail: `${names[id] ?? id}, ${countOf(n, 'session')}` })));
   const userChoices = $derived(
@@ -288,6 +291,7 @@
           {#if showStream}<th class="c-stream">Stream</th>{/if}
           <th class="c-proto">Protocol</th>
           {#if showClient}<th class="c-client">Client</th>{/if}
+          <th class="c-country">Country</th>
           <th class="c-ua">Player</th>
           <th class="c-dur r">Duration</th>
           <th class="c-rate r">Rate</th>
@@ -345,6 +349,7 @@
                     {#if who.kind !== 'ip' && addressOf(s)}<div class="addr mono">{addressOf(s)}</div>{/if}
                   </td>
                 {/if}
+                <td class="c-country" title={s.country ? countryName(s.country) : ''}>{#if s.country}<span class="cty">{countryLabel(s.country)}</span>{:else}<span class="t-meta">-</span>{/if}</td>
                 <td class="c-ua" title={s.user_agent ?? ''}>{#if playerOf(s)}<span class="ua">{playerOf(s)}</span>{:else}<span class="t-meta">-</span>{/if}</td>
                 <td class="c-dur r num" title="Since {dateTime(s.started_at_ms)}">{duration(age(s))}</td>
                 <td class="c-rate r num">{s.bitrate_bps > 0 ? bitrate(s.bitrate_bps) : '-'}</td>
@@ -360,6 +365,7 @@
         </tbody>
       {/each}
     </table>
+    {#if listed.some((s) => s.country)}<GeoAttribution />{/if}
   {:else}
     {#if !live.sessionsLoaded}
       <p class="t-small">Waiting for the server.</p>
@@ -383,6 +389,7 @@
                       <div><dt>Stream</dt><dd>{streamName(d.stream)} <span class="mono t-meta">{d.stream}</span></dd></div>
                       <div><dt>Output</dt><dd class="mono">{d.output}</dd></div>
                       <div><dt>Address</dt><dd class="mono">{d.remote ?? d.ip ?? '-'}</dd></div>
+                      {#if d.country}<div><dt>Country</dt><dd>{countryLabel(d.country)} <span class="t-meta">{countryName(d.country)}</span></dd></div>{/if}
                       {#if d.client}<div><dt>Known client</dt><dd>{d.client}</dd></div>{/if}
                       {#if d.client_claimed}<div><dt>Claimed name</dt><dd>{d.client_claimed} <span class="t-meta">not checked</span></dd></div>{/if}
                       {#if d.user}<div><dt>User</dt><dd>{d.user}</dd></div>{/if}
@@ -516,6 +523,9 @@
   }
   .c-client {
     width: 24%;
+  }
+  .c-country {
+    width: 88px;
   }
   .c-dur {
     width: 92px;

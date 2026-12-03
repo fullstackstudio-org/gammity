@@ -8,7 +8,8 @@
 //! - the middleware backends `ministra`, `smarty` and `iptvportal`;
 //! - signed tokens (`require: "token"`, `token_secret`, `token_ttl_s`, `token_format`,
 //!   `token_bind_ip`);
-//! - country rules and GeoIP (`countries`, `settings.geoip`);
+//! - country rules (`countries`) and the old `settings.geoip.database` (GeoIP is back as a
+//!   statistics-only feature, `settings.geoip.{enabled,path,url}`);
 //! - the promo redirect (`promo`), `auth.token_deny` and the IP `deny` list.
 //!
 //! serde would only answer "unknown field", which does not say what to do, so [`check`]
@@ -86,10 +87,10 @@ fn walk(value: &Value, path: &str, key: &str, issues: &mut Vec<Issue>) {
                         &child_path,
                         format!("revoked tokens (token_deny) were removed. Remove a token from your static backend instead, or refuse it in your http backend. {ACCESS}"),
                     ));
-                } else if child_path == "settings.geoip" {
+                } else if child_path == "settings.geoip.database" {
                     issues.push(Issue::error(
                         &child_path,
-                        format!("GeoIP and country rules were removed. Decide on the client address in your http backend, or use an allow list. {ACCESS}"),
+                        "country rules were removed and GeoIP only fills in the country of sessions now. Rename `database` to `path` (a database file of your own), or remove it to download the free DB-IP database",
                     ));
                 }
                 walk(child, &child_path, k, issues);
@@ -113,7 +114,9 @@ fn policy(map: &serde_json::Map<String, Value>, path: &str, issues: &mut Vec<Iss
         let what = match k {
             "deny" => "the IP deny list was removed: only the `allow` list remains",
             "promo" => "the promo redirect was removed: a refused client gets 401 or 403",
-            "countries" => "country rules (GeoIP) were removed",
+            "countries" => {
+                "country rules were removed (GeoIP only fills in the country of sessions)"
+            }
             _ => "signed tokens were removed",
         };
         issues.push(Issue::error(
@@ -273,12 +276,16 @@ mod tests {
                 "auth.play.token_secret",
                 "auth.publish.token_bind_ip",
                 "auth.token_deny",
-                "settings.geoip",
+                "settings.geoip.database",
                 "streams[0].play.countries",
             ]
         );
-        let first = &check(&v)[0];
-        assert!(first.message.contains("http"), "{}", first.message);
+        let issues = check(&v);
+        let backend = issues
+            .iter()
+            .find(|i| i.path == "auth.backends[0].type")
+            .unwrap();
+        assert!(backend.message.contains("http"), "{}", backend.message);
     }
 
     #[test]

@@ -24,7 +24,7 @@ pub mod store;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use gammity_config::ConfigStore;
@@ -112,6 +112,8 @@ struct Inner {
     written: AtomicU64,
     write_errors: AtomicU64,
     counters: Mutex<Counters>,
+    /// The country of client addresses, once the server has set it up.
+    geoip: OnceLock<crate::geoip::GeoIp>,
 }
 
 /// The statistics of client sessions: the observer of the session registry, the writer of
@@ -153,8 +155,15 @@ impl SessionStats {
                 written: AtomicU64::new(0),
                 write_errors: AtomicU64::new(0),
                 counters: Mutex::new(Counters::default()),
+                geoip: OnceLock::new(),
             }),
         }
+    }
+
+    /// Lets the records name the country of the client address. Only the first service set
+    /// counts.
+    pub fn set_geoip(&self, geoip: crate::geoip::GeoIp) {
+        let _ = self.inner.geoip.set(geoip);
     }
 
     /// Becomes the observer of `sessions` and starts the writer task. Does nothing the
@@ -290,6 +299,13 @@ impl SessionObserver for SessionStats {
         let mut record = record::build(end, &info, settings.record_ip);
         record.stream = stream;
         record.rendition = rendition;
+        // Looked up in the full address, also when only its network is stored.
+        record.country = self
+            .inner
+            .geoip
+            .get()
+            .zip(end.snapshot.remote)
+            .and_then(|(geoip, remote)| geoip.lookup(remote.ip()));
         {
             let mut c = self
                 .inner
@@ -549,6 +565,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_record_names_the_country_also_when_only_the_network_is_stored() {
+        let dir = temp_dir("country");
+        std::fs::write(
+            dir.join("c.mmdb"),
+            crate::geoip::testdb::build(&crate::geoip::testdb::nets_a(), 6, 1),
+        )
+        .unwrap();
+        let config = store(
+            &dir,
+            r#""sessions": { "record_ip": false }, "geoip": { "path": "c.mmdb" }"#,
+        );
+        let geoip = crate::geoip::GeoIp::new(config.clone());
+        geoip.refresh().await;
+        let stats = SessionStats::new(config);
+        stats.set_geoip(geoip);
+        let registry = SessionRegistry::new();
+        stats.start(&registry);
+        let mut events = stats.subscribe();
+        let root = CancellationToken::new();
+        // 203.0.113.5 is listed as NL; the second session has no address in the database.
+        drop(registry.open(new_session("news", &root), None).unwrap());
+        let mut other = new_session("news", &root);
+        other.remote = Some("8.8.8.8:4000".parse().unwrap());
+        drop(registry.open(other, None).unwrap());
+        stats.flush().await;
+        let mut ended = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let SessionEvent::Ended(r) = event {
+                ended.push((r.ip.clone(), r.country.clone()));
+            }
+        }
+        assert_eq!(
+            ended,
+            [
+                (Some("203.0.113.0".to_owned()), Some("NL".to_owned())),
+                (Some("8.8.8.0".to_owned()), None)
+            ]
+        );
+        stats.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn a_session_on_a_part_of_an_inline_stream_is_a_session_of_the_stream() {
         let dir = temp_dir("inline");
         let path = dir.join("gammity.json");
@@ -685,6 +744,7 @@ pub(crate) mod testutil {
             client: None,
             client_claimed: None,
             client_app: None,
+            country: None,
         }
     }
 

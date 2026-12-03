@@ -714,3 +714,31 @@ async fn a_port_of_zero_turns_the_listener_off() {
     assert!(link.overview().srt.is_none());
     cancel.cancel();
 }
+
+#[test]
+fn the_link_passphrase_is_mixed_into_the_key_of_every_connection() {
+    let derived = keys(KEY).srt_passphrase(KeySlot::Current).to_owned();
+    // Without a link passphrase: the key-derived one, unchanged.
+    assert_eq!(mix_passphrase(&derived, None).as_str(), derived);
+    let mixed = mix_passphrase(&derived, Some("cluster-srt-passphrase-1"));
+    assert_eq!(mixed.len(), 64);
+    assert_ne!(mixed.as_str(), derived);
+    assert!(!mixed.contains("cluster-srt-passphrase-1"));
+    // The same inputs give the same key on both sides; another passphrase or key does not.
+    assert_eq!(
+        mix_passphrase(&derived, Some("cluster-srt-passphrase-1")),
+        mixed
+    );
+    assert_ne!(
+        mix_passphrase(&derived, Some("cluster-srt-passphrase-2")),
+        mixed
+    );
+    let other = keys(KEY_B).srt_passphrase(KeySlot::Current).to_owned();
+    assert_ne!(
+        mix_passphrase(&other, Some("cluster-srt-passphrase-1")),
+        mixed
+    );
+    // Only `auto` runs the listener of the link.
+    let peers = format!(r#"{{ "peers": [{{ "id": "edge", "key": "{KEY}" }}], "srt": "outputs" }}"#);
+    assert_eq!(srt_port_wanted(&parsed(&peers, "[]", "")), None);
+}

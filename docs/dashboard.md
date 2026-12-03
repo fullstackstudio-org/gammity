@@ -99,7 +99,7 @@ page first; one that must set up two-factor authentication (`auth.require_2fa`) 
 | Overview (start page) | What is off air or degraded now, and fleet health over the last hour. |
 | Streams | Tabs: Streams, Multiplexes, Media, and Transcoded streams when it is switched on (see [features.md](features.md)). |
 | DVB | The adapters and the devices of this machine, see [dvb.md](dvb.md). Tabs: Adapters, Devices. |
-| Sessions | Tabs: Live (a summary bar with a chip per client, sessions grouped by client, by stream or listed flat, details per session, and closing one or several sessions after a confirmation; clients are named as in [known-clients.md](known-clients.md)), Statistics (the viewing statistics, see [statistics.md](statistics.md)). |
+| Sessions | Tabs: Live (a summary bar with a chip per client, sessions grouped by client, by stream or listed flat, details per session, and closing one or several sessions after a confirmation; clients are named as in [known-clients.md](known-clients.md); a Country column and a list of viewers by country, see [geoip.md](geoip.md)), Statistics (the viewing statistics, see [statistics.md](statistics.md)). |
 | EPG | What is on now and the health of the sources, see [epg.md](epg.md). |
 | Mosaic | The multiviewer wall, see [operations.md](operations.md#mosaic). |
 | Logs | The live server log. |

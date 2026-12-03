@@ -382,6 +382,7 @@ mod tests {
             client: None,
             client_claimed: None,
             client_app: None,
+            country: None,
         };
         let text = session_lines([&r], &BTreeMap::new());
         assert_eq!(

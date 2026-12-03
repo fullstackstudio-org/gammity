@@ -52,6 +52,7 @@
   import FormSection from '../lib/form/FormSection.svelte';
   import { fieldHelp } from '../lib/form/labels';
   import UpdatesBlock from '../lib/components/UpdatesBlock.svelte';
+  import GeoIpBlock from '../lib/components/GeoIpBlock.svelte';
   import CapabilitiesPanel from '../lib/components/transcode/CapabilitiesPanel.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import FeatureList from '../lib/components/FeatureList.svelte';
@@ -114,6 +115,14 @@
     live.watchLink();
     return () => live.unwatchLink();
   });
+  /** A setting that only applies in another mode: the link's SRT port outside the automatic mode. */
+  function hiddenByMode(group: Group, key: string): boolean {
+    if (group.path !== 'link' || key !== 'srt_port') return false;
+    const port = getAt('link.srt_port');
+    // An old `srt_port: 0` (off) stays visible so it can be cleared.
+    return ((getAt('link.srt') as string | undefined) ?? 'auto') !== 'auto' && (port === undefined || port === null);
+  }
+
   /** The placeholder of a setting whose default the server derives, if any. */
   function derivedPlaceholder(path: string): string | undefined {
     const link = live.link;
@@ -715,7 +724,7 @@
               moreKey={`settings:${section.key}:${group.title ?? ''}`}
               more={extra.length > 0 ? moreView : undefined}
             >
-              {#if group.lead === 'updates'}<UpdatesBlock />{:else if group.lead === 'hardware'}<CapabilitiesPanel />{/if}
+              {#if group.lead === 'updates'}<UpdatesBlock />{:else if group.lead === 'hardware'}<CapabilitiesPanel />{:else if group.lead === 'geoip'}<GeoIpBlock />{/if}
               {@render fieldsView(group, ks)}
             </FormSection>
             {#snippet moreView()}

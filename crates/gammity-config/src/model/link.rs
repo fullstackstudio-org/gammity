@@ -89,13 +89,41 @@ pub struct Link {
     /// input uses it, so its state shows in `GET /api/v1/link`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upstreams: Vec<LinkUpstream>,
-    /// The UDP port peers pull streams over SRT from; empty picks one by itself.
+    /// How peers may pull streams over SRT: `auto` (one listener for the whole server),
+    /// `outputs` (a stream's own SRT output) or `off` (HTTP-TS only).
+    ///
+    /// `auto`: one SRT listener of the link serves every stream, on `srt_port` or an automatic
+    /// port; callers are authorised with their link key. `outputs`: there is no listener of
+    /// the link; a stream is offered over SRT only when it has an enabled `srt` output in
+    /// listener mode that a subscriber can call without anything typed in (no `passphrase`,
+    /// `streamid` or `packetfilter`, not bound to loopback), and the descriptor announces that
+    /// output's port. Such a pull is not authorised with the link key: it is an ordinary
+    /// caller of the output (its `play` policy and `max_clients` apply). Streams without such
+    /// an output are pulled over HTTP-TS. `off`: HTTP-TS only. Default: `auto`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<LinkSrt>)]
+    pub srt: LinkSrt,
+    /// The SRT passphrase of the link, for every node of a cluster; empty: no extra
+    /// passphrase.
+    ///
+    /// 10 to 79 characters (`${env:NAME}` recommended). With `srt: auto` it is mixed into the
+    /// key of every SRT pull, which is always encrypted with the caller's link key: a caller
+    /// needs both. With `srt: outputs` a stream is offered over SRT only when its `srt` output
+    /// has this passphrase (or both are empty). Subscribers use it when they connect: the
+    /// other nodes of a cluster have it (`"defaults"` of `cluster.sync` shares it, so it is
+    /// set once for the whole cluster), a server outside the cluster sets it on its upstream
+    /// entry (`link.upstreams[].srt_passphrase`). Never sent over the link: a descriptor only
+    /// says that a passphrase is needed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub srt_passphrase: Option<Secret>,
+    /// The UDP port peers pull streams over SRT from (`srt: auto`); empty picks one by itself.
     ///
     /// One SRT listener serves every stream of this server (a caller names the stream in its
     /// SRT stream id), so the port is per server, not per stream, and has nothing to do with
     /// the ports of `srt` outputs. Without a port the listener starts on 8890, or on a free
     /// port when 8890 is taken, and the descriptors announce it, so subscribers need no
-    /// setting; set a port to keep it fixed (a firewall rule), or `0` to offer HTTP-TS only.
+    /// setting; set a port to keep it fixed (a firewall rule). `0` is the older spelling of
+    /// `srt: off`. Not used with `srt: outputs` or `off`.
     /// Every caller is authorised during the SRT handshake with its link key (a signed stream
     /// id, and a passphrase derived from the key); a caller without a valid signature never
     /// receives a byte. Runs only with `peers` or a `cluster`; the other nodes of a cluster
@@ -126,6 +154,17 @@ impl Link {
     #[must_use]
     pub fn upstream(&self, id: &str) -> Option<&LinkUpstream> {
         self.upstreams.iter().find(|u| u.id == id)
+    }
+
+    /// The SRT mode in effect: `srt`, except that `srt_port: 0` (the older spelling) means
+    /// `off`.
+    #[must_use]
+    pub fn srt_mode(&self) -> LinkSrt {
+        if self.srt_port == Some(0) {
+            LinkSrt::Off
+        } else {
+            self.srt
+        }
     }
 
     /// Whether any peer is configured (the publisher exists at all).
@@ -213,6 +252,31 @@ impl LinkPeer {
     }
 }
 
+/// How the link offers SRT (`link.srt`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkSrt {
+    /// One SRT listener for the whole server, on an automatic port (or `srt_port`).
+    #[default]
+    Auto,
+    /// A stream's own SRT output in listener mode; streams without one use HTTP-TS.
+    Outputs,
+    /// No SRT: HTTP-TS only.
+    Off,
+}
+
+impl LinkSrt {
+    /// The name in the config.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Outputs => "outputs",
+            Self::Off => "off",
+        }
+    }
+}
+
 /// Which transport a subscriber pulls the transport stream over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -280,6 +344,11 @@ pub struct LinkUpstream {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub srt_port: Option<u16>,
+    /// The SRT passphrase of the other server's link (its `link.srt_passphrase`, 10 to 79
+    /// characters), for SRT pulls when it has one. Default: this server's own
+    /// `link.srt_passphrase` (the one of the cluster).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub srt_passphrase: Option<Secret>,
     /// Allow an `http://` URL. Requests and answers are signed either way, but over plain
     /// HTTP anyone on the path can read the streams.
     #[serde(default, skip_serializing_if = "d::is_false")]
@@ -564,6 +633,59 @@ pub struct LinkOutput {
     #[schemars(transform = srt_latency_ms::schema)]
     #[schemars(range(min = 20, max = 10_000))]
     pub srt_latency_ms: u32,
+}
+
+/// The SRT output of `stream` the link offers under `srt: outputs`, and whether it is
+/// encrypted: the first enabled `srt` output in listener mode that a subscriber can call
+/// without anything typed in (no `streamid` or `packetfilter`, not bound to a loopback
+/// address) and whose passphrase matches `link_passphrase` (`link.srt_passphrase`): both
+/// empty (not encrypted), or the same (encrypted with the link SRT passphrase, which every
+/// subscriber of the link knows).
+#[must_use]
+pub fn link_srt_output<'a>(
+    stream: &'a super::Stream,
+    link_passphrase: Option<&Secret>,
+) -> Option<(&'a super::SrtOutput, bool)> {
+    stream.outputs.iter().find_map(|o| match o {
+        super::Output::Srt(srt) if srt_output_callable(srt) => {
+            link_srt_passphrase_matches(srt, link_passphrase)?
+                .then(|| (srt, srt.passphrase.is_some()))
+        }
+        _ => None,
+    })
+}
+
+/// Whether a subscriber of the link could call `srt` (an enabled listener without a stream
+/// id or packet filter, not bound to loopback), whatever its passphrase.
+#[must_use]
+pub fn srt_output_callable(srt: &super::SrtOutput) -> bool {
+    srt.enabled
+        && srt.mode == super::SrtMode::Listener
+        && srt.streamid.as_deref().is_none_or(str::is_empty)
+        && srt.packetfilter.is_none()
+        && !srt.host.as_deref().is_some_and(is_loopback_host)
+}
+
+/// Whether the passphrase of `srt` is the link SRT passphrase (both empty, or the same);
+/// `None` when either cannot be resolved.
+#[must_use]
+pub fn link_srt_passphrase_matches(
+    srt: &super::SrtOutput,
+    link_passphrase: Option<&Secret>,
+) -> Option<bool> {
+    match (srt.passphrase.as_ref(), link_passphrase) {
+        (None, None) => Some(true),
+        (Some(own), Some(link)) => Some(own.resolve().ok()? == link.resolve().ok()?),
+        _ => Some(false),
+    }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 #[cfg(test)]

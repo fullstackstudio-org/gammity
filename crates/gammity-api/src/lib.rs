@@ -22,6 +22,7 @@ pub mod dto;
 pub mod dvr;
 mod dvr_programmes;
 mod epg_http;
+pub mod geoip;
 pub mod history;
 mod inline_facade;
 pub mod link;
@@ -176,6 +177,7 @@ impl ApiState {
         let hub = StatsHub::new(runtime.clone(), config.clone());
         let auth = AuthState::new(config.clone());
         let session_stats = session_stats::SessionStats::new(config.clone());
+        session_stats.set_geoip(hub.geoip().clone());
         let audit = audit::AuditLog::new(config.clone());
         let scte35 = scte35::Scte35Hub::new(runtime.clone());
         let link = link::LinkPublisher::new(config.clone(), runtime.clone());
@@ -651,6 +653,19 @@ impl ApiState {
     #[must_use]
     pub fn epg(&self) -> Option<&EpgManager> {
         self.inner.epg.as_ref()
+    }
+
+    /// The GeoIP service: the country of client addresses, for the session statistics.
+    #[must_use]
+    pub fn geoip(&self) -> &geoip::GeoIp {
+        self.inner.hub.geoip()
+    }
+
+    /// Starts the GeoIP task: it reads the database now, downloads one when needed and
+    /// renews it every month, until the cancellation token fires. Separate from
+    /// [`ApiState::start`] because it uses the internet.
+    pub fn start_geoip(&self) -> tokio::task::JoinHandle<()> {
+        self.geoip().spawn(self.inner.cancel.clone())
     }
 
     /// Starts the stats hub task; it ends with the state's cancellation token.

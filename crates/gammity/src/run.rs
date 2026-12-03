@@ -235,6 +235,8 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         .set_probe_cache(api.transcode_probe().clone());
     let mut eit = epg::EitGenerators::new(epg.store().clone(), &tracker, &cancel);
     api.start();
+    // The country database loads and renews itself in the background.
+    api.start_geoip();
     // A moved guide at an upstream refreshes the derived source that mirrors it.
     api.link()
         .spawn_guide_sync(epg.clone(), cancel.child_token());

@@ -7634,6 +7634,124 @@
       ],
       "type": "object"
     },
+    "GeoIpSource": {
+      "description": "Where the database in use came from.",
+      "oneOf": [
+        {
+          "const": "download",
+          "description": "Downloaded by gammity into `data_dir/geoip/` (DB-IP, or `settings.geoip.url`).",
+          "type": "string"
+        },
+        {
+          "const": "file",
+          "description": "The file of `settings.geoip.path`.",
+          "type": "string"
+        }
+      ]
+    },
+    "GeoIpState": {
+      "description": "What the GeoIP service is doing.",
+      "oneOf": [
+        {
+          "const": "disabled",
+          "description": "`settings.geoip.enabled` is off: sessions have no country.",
+          "type": "string"
+        },
+        {
+          "const": "loading",
+          "description": "No database yet and no failure so far: the first download or read is under way.",
+          "type": "string"
+        },
+        {
+          "const": "loaded",
+          "description": "A database is loaded and answers (see `error` for a failed renewal).",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "There is no usable database (see `error`): sessions have no country.",
+          "type": "string"
+        }
+      ]
+    },
+    "GeoIpStatus": {
+      "description": "Answer of `GET /geoip`.",
+      "properties": {
+        "attribution": {
+          "description": "The credit the database's licence asks for (DB-IP, CC BY 4.0), to show wherever\ncountries are shown. Absent for other databases.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "build_date": {
+          "description": "When the database was built, RFC 3339 in UTC.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "database": {
+          "description": "The file of the database in use.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "database_type": {
+          "description": "The type the database names itself, such as `DBIP-Country-Lite`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "downloaded_at": {
+          "description": "When the downloaded file was fetched, RFC 3339 in UTC. Only for a download.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "downloading": {
+          "description": "A download is running right now.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why the last download or read failed. With `state` `loaded` the previous database\nkeeps answering.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "loaded_at": {
+          "description": "When gammity read the database into memory, RFC 3339 in UTC.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GeoIpSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the database in use came from."
+        },
+        "state": {
+          "$ref": "#/$defs/GeoIpState",
+          "description": "What the service is doing."
+        }
+      },
+      "required": [
+        "state",
+        "downloading"
+      ],
+      "type": "object"
+    },
     "GpuDevice": {
       "description": "A GPU the probe found.",
       "properties": {
@@ -9084,6 +9202,10 @@
             "null"
           ]
         },
+        "srt_http_fallback": {
+          "description": "The publisher offers SRT through its streams' own SRT outputs (`link.srt: outputs`)\nand this stream has none: a subscriber asked to pull over SRT takes HTTP-TS.",
+          "type": "boolean"
+        },
         "srt_latency_ms": {
           "default": 0,
           "description": "SRT latency the publisher offers, in milliseconds.",
@@ -9363,6 +9485,11 @@
           ],
           "default": null,
           "description": "The SRT listener of the link; `None` while there is none (no peers and no cluster, or\n`link.srt_port` is 0)."
+        },
+        "srt_mode": {
+          "default": "",
+          "description": "How the link offers SRT: `auto`, `outputs` or `off` (`link.srt`; `srt_port: 0` is\n`off`).",
+          "type": "string"
         },
         "upstreams": {
           "default": [],
@@ -9929,11 +10056,18 @@
       "description": "One way to pull the transport stream.",
       "properties": {
         "latency_ms": {
-          "description": "SRT latency in milliseconds (`srt`).",
+          "description": "SRT latency in milliseconds (`srt`, `srt_output`).",
           "format": "uint32",
           "minimum": 0,
           "type": [
             "integer",
+            "null"
+          ]
+        },
+        "passphrase": {
+          "description": "The caller needs the publisher's link SRT passphrase (`srt`, `srt_output`). Only that\nit is needed: the passphrase itself never travels over the link.",
+          "type": [
+            "boolean",
             "null"
           ]
         },
@@ -9956,7 +10090,7 @@
         },
         "type": {
           "default": "",
-          "description": "`http_ts` or `srt`.",
+          "description": "`http_ts`, `srt` (the listener of the link, a caller signs with its link key) or\n`srt_output` (the stream's own SRT output in listener mode, an ordinary caller).",
           "type": "string"
         }
       },
@@ -16927,6 +17061,13 @@
             "null"
           ]
         },
+        "country": {
+          "description": "Country of the client address, ISO 3166-1 alpha-2 (`NL`), from the GeoIP database\n(`settings.geoip`). Absent for a private or unknown address, and when GeoIP is off.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "dropped_chunks": {
           "description": "Chunks dropped.",
           "format": "uint64",
@@ -17077,6 +17218,13 @@
         },
         "client_claimed": {
           "description": "The name the client gave itself (SRT stream id `u`, `client` query parameter); never\nchecked, see `SessionInfo`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "country": {
+          "description": "Country of the client address, ISO 3166-1 alpha-2, as the GeoIP database named it when\nthe session ended (`settings.geoip`). Absent for a private or unknown address, and\nwhen GeoIP is off. Kept also when the address itself is stored only as a network.",
           "type": [
             "string",
             "null"
@@ -19465,6 +19613,13 @@
             "null"
           ]
         },
+        "country": {
+          "description": "Country (ISO 3166-1 alpha-2; empty for sessions without one); present when grouped by\n`country`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "day": {
           "description": "UTC day (`YYYY-MM-DD`) the sessions ended on; present when grouped by `day`.",
           "type": [
@@ -21453,6 +21608,9 @@
     "exporter_test": {
       "$ref": "#/$defs/ExporterTestResult"
     },
+    "geoip_status": {
+      "$ref": "#/$defs/GeoIpStatus"
+    },
     "history": {
       "$ref": "#/$defs/HistoryResponse"
     },
@@ -21753,6 +21911,7 @@
     "config_version_content",
     "config_version_diff",
     "session_summary",
+    "geoip_status",
     "scte35_insert",
     "scte35_insert_result",
     "scte35",

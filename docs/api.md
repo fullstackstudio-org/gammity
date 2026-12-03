@@ -1636,7 +1636,7 @@ records take `limit`, `cursor` and `order`.
 | `from` | string (query) | no | RFC 3339 time or a date, inclusive. Default: 7 days before `to`. |
 | `to` | string (query) | no | RFC 3339 time or a date (a date includes that day), exclusive. Default: now. |
 | `stream`, `user`, `protocol` | string (query) | no | Comma separated filters. |
-| `group_by` | string (query) | no | `/stats/summary` only: comma separated, from `day`, `stream`, `user`, `protocol`. |
+| `group_by` | string (query) | no | `/stats/summary` only: comma separated, from `day`, `stream`, `user`, `protocol`, `client`, `country`. |
 | `limit` | integer (query) | no | `/stats/sessions` only: 1 to 1000, default 100. |
 | `cursor` | string (query) | no | `/stats/sessions` only: the `next_cursor` of the previous page. |
 | `order` | string (query) | no | `/stats/sessions` only: `asc` for oldest first (default newest first). |
@@ -1652,6 +1652,13 @@ Any dashboard role. Version, uptime, CPU, memory, threads, load, network, ffmpeg
 `url`) when a newer release is available. CPU, memory, threads, load and network come from `/proc` and are missing
 outside Linux. `cpu_model` (`/proc/cpuinfo`, Linux) and `data_dir_disk` (`{ path, total_bytes, free_bytes }`: the file
 system that holds the data directory, `free_bytes` as available to gammity) are left out when they cannot be read.
+
+`GET /api/v1/geoip`
+
+Any dashboard role. The country database ([geoip.md](geoip.md), `settings.geoip`): `state` (`disabled`, `loading`,
+`loaded` or `failed`), `source` (`download` or `file`), `database` (the file), `database_type`, `build_date`, `loaded_at`,
+`downloaded_at` (a download only), `downloading`, `error` (why the last download or read failed; with `loaded` the previous
+database keeps answering) and `attribution` (the credit the DB-IP licence asks for; absent for another database).
 
 `GET /api/v1/system/update`
 
@@ -2790,7 +2797,7 @@ DELETE /api/v1/sessions/{id}
 A session is one connected client: a viewer of an HTTP-TS output now, HLS, DASH and SRT callers later. Each
 `SessionInfo` has the stream and output, the `protocol` (`http_ts`, `hls`, `dash`, `srt`, `icecast`, `rtmp`, `rtsp`), the client `ip`
 (`remote` adds the port when it is known), the `user_agent` (HTTP) or `peer_info` (SRT stream id and peer version),
-the `user` (from the access decision), the `client` (the [known client](known-clients.md) the address belongs to, `settings.known_clients`; follows the config live), `client_claimed` (the name the client gives itself: the `u` of an SRT stream id or a `client` query parameter; never checked, no part in access) and `client_app` (the `a` of an SRT stream id), the request `query` parameters, `started_at_ms`, `age_s`, `bytes_sent` and
+the `user` (from the access decision), the `client` (the [known client](known-clients.md) the address belongs to, `settings.known_clients`; follows the config live), `client_claimed` (the name the client gives itself: the `u` of an SRT stream id or a `client` query parameter; never checked, no part in access) `client_app` (the `a` of an SRT stream id), the `country` of the address ([geoip.md](geoip.md); absent when unknown), the request `query` parameters, `started_at_ms`, `age_s`, `bytes_sent` and
 `bitrate_bps` (the bytes of the last second, computed by the `StatsHub`). For a stream that is
 [transcoded itself](transcoding.md) `stream` is always the stream, never an internal part: a client of another
 rendition has `rendition` (its id, or `source`), a client of the stream's first rendition has none. The same goes for

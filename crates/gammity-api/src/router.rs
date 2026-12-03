@@ -442,6 +442,7 @@ pub fn router_with_api(
                 .route("/stats/sessions", get(routes::stats::sessions))
                 .route("/stats/summary", get(routes::stats::summary))
                 .route("/stats/export.csv", get(routes::stats::export_csv))
+                .route("/geoip", get(routes::geoip::get))
                 .route("/sessions", get(list_sessions))
                 .route("/sessions/{id}", delete(close_session))
                 .route("/epg/sources", get(routes::epg::list_sources))

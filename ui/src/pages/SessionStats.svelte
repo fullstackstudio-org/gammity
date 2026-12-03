@@ -13,9 +13,11 @@
   import Chart, { type ChartSeries } from '../lib/components/Chart.svelte';
   import DateRange, { presetRange } from '../lib/components/DateRange.svelte';
   import EmptyState from '../lib/components/EmptyState.svelte';
+  import GeoAttribution from '../lib/components/GeoAttribution.svelte';
   import Icon from '../lib/components/Icon.svelte';
+  import { countryLabel, countryName } from '../lib/countries';
 
-  type Dim = 'day' | 'stream' | 'user' | 'protocol' | 'client';
+  type Dim = 'day' | 'stream' | 'user' | 'protocol' | 'client' | 'country';
   type Metric = 'peak' | 'watch' | 'sessions';
 
   const DAY = 86_400_000;
@@ -25,6 +27,7 @@
     { key: 'user', label: 'User' },
     { key: 'protocol', label: 'Protocol' },
     { key: 'client', label: 'Client' },
+    { key: 'country', label: 'Country' },
   ];
   const PROTOCOLS: Record<string, string> = { http_ts: 'HTTP-TS', hls: 'HLS', dash: 'DASH', srt: 'SRT', icecast: 'Radio' };
   const REASONS: Record<string, string> = {
@@ -211,6 +214,7 @@
     if (dim === 'stream') return names[value] ? `${names[value]} (${value})` : value;
     if (dim === 'protocol') return protocolName(value);
     if (dim === 'client') return value === '' ? '(not listed)' : value;
+    if (dim === 'country') return value === '' ? '(unknown)' : `${countryLabel(value)} ${countryName(value)}`;
     return value === '' ? '(none)' : value;
   }
 
@@ -441,6 +445,7 @@
       {#if summary?.truncated}
         <p class="note">There are more groups than are shown. Narrow the range or the grouping.</p>
       {/if}
+      {#if groupBy.includes('country') || records.some((r) => r.country)}<GeoAttribution />{/if}
     </section>
 
     {#if canSeeRecords}
@@ -449,7 +454,7 @@
         <table class="tbl">
           <thead>
             <tr>
-              <th>Ended</th><th>Stream</th><th>Protocol</th><th>Client</th><th>User</th><th>IP address</th><th>Player</th>
+              <th>Ended</th><th>Stream</th><th>Protocol</th><th>Client</th><th>User</th><th>IP address</th><th>Country</th><th>Player</th>
               <th class="r">Duration</th><th class="r">Data</th><th>Reason</th>
             </tr>
           </thead>
@@ -462,13 +467,14 @@
                 <td>{r.client ?? (r.client_claimed ? '' : '-')}{#if r.client_claimed && r.client_claimed !== r.client}<div class="muted" title="The name the client gave itself; it is not checked">{r.client_claimed} (claimed)</div>{/if}</td>
                 <td>{r.user ?? '-'}</td>
                 <td class="mono">{r.ip ?? '-'}</td>
+                <td title={r.country ? countryName(r.country) : ''}>{r.country ? countryLabel(r.country) : '-'}</td>
                 <td class="ua muted" title={r.user_agent ?? ''}>{r.user_agent ?? r.client_app ?? '-'}</td>
                 <td class="r num">{duration(r.duration_s)}</td>
                 <td class="r num">{bytes(r.bytes)}</td>
                 <td>{REASONS[r.end_reason] ?? r.end_reason}</td>
               </tr>
             {:else}
-              <tr><td colspan="10" class="empty">{loading ? 'Loading…' : 'No sessions in this range.'}</td></tr>
+              <tr><td colspan="11" class="empty">{loading ? 'Loading…' : 'No sessions in this range.'}</td></tr>
             {/each}
           </tbody>
         </table>

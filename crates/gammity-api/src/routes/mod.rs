@@ -15,6 +15,7 @@ pub(crate) mod dvr;
 pub(crate) mod dvr_programmes;
 pub(crate) mod dvr_urls;
 pub(crate) mod epg;
+pub(crate) mod geoip;
 pub(crate) mod helpers;
 pub(crate) mod history;
 pub(crate) mod image;

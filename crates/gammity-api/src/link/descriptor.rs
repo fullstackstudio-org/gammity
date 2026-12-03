@@ -20,8 +20,9 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use gammity_config::model::{
-    Component, ComponentFilter, Config, EpgCharset, LinkShare, LinkTransport, Output, PidSelector,
-    PreviewMode, PreviewSource, PsiMode, SelectKind, Stream, StreamEpg, TableKind, TdtMode,
+    Component, ComponentFilter, Config, EpgCharset, LinkShare, LinkSrt, LinkTransport, Output,
+    PidSelector, PreviewMode, PreviewSource, PsiMode, SelectKind, Stream, StreamEpg, TableKind,
+    TdtMode,
 };
 
 use super::grants::{self, ShareSet};
@@ -154,6 +155,14 @@ pub struct FixedFacts {
     pub srt_port: Option<u16>,
     /// SRT latency offered, in milliseconds.
     pub srt_latency_ms: u32,
+    /// The SRT port is the stream's own `srt` output (`link.srt: outputs`), not the listener
+    /// of the link.
+    pub srt_via_output: bool,
+    /// A caller needs the link SRT passphrase (`link.srt_passphrase`).
+    pub srt_passphrase: bool,
+    /// `link.srt: outputs` and the stream has no `srt` output the link can offer: a subscriber
+    /// asked to pull over SRT takes HTTP-TS instead.
+    pub srt_http_fallback: bool,
     /// The guide, when the stream has one.
     pub epg: Option<FixedEpg>,
     /// The preview, when the stream has an enabled preview output.
@@ -203,13 +212,32 @@ impl FixedFacts {
         let offered = |t: LinkTransport| link.is_none_or(|o| o.transports.contains(&t));
         // The SRT listener runs while there are peers or a cluster (task 15L.11); a
         // descriptor must not offer what does not exist.
-        let srt_port = if (config.link.publishes() || config.cluster.is_some())
-            && offered(LinkTransport::Srt)
-        {
-            listener
-        } else {
-            None
-        };
+        let serving = config.link.publishes() || config.cluster.is_some();
+        let link_latency = link.map_or(DEFAULT_SRT_LATENCY_MS, |o| o.srt_latency_ms);
+        let link_pass = config.link.srt_passphrase.as_ref();
+        let (mut srt_port, mut srt_latency_ms, mut srt_via_output) = (None, link_latency, false);
+        let (mut srt_passphrase, mut srt_http_fallback) = (false, false);
+        if serving && offered(LinkTransport::Srt) {
+            match config.link.srt_mode() {
+                // The SRT listener of the link runs while there are peers or a cluster (task
+                // 15L.11); a descriptor must not offer what does not exist.
+                LinkSrt::Auto => {
+                    srt_port = listener;
+                    srt_passphrase = listener.is_some() && link_pass.is_some();
+                }
+                LinkSrt::Outputs => match gammity_config::model::link_srt_output(stream, link_pass)
+                {
+                    Some((output, encrypted)) => {
+                        srt_port = Some(output.port);
+                        srt_latency_ms = link_latency.max(output.latency_ms);
+                        srt_via_output = true;
+                        srt_passphrase = encrypted;
+                    }
+                    None => srt_http_fallback = true,
+                },
+                LinkSrt::Off => {}
+            }
+        }
         Self {
             id: stream.id.clone(),
             name: clip(stream.name.as_deref().unwrap_or(&stream.id)),
@@ -221,7 +249,10 @@ impl FixedFacts {
             on_demand: stream.on_demand.is_some(),
             http_ts: offered(LinkTransport::Http),
             srt_port,
-            srt_latency_ms: link.map_or(DEFAULT_SRT_LATENCY_MS, |o| o.srt_latency_ms),
+            srt_latency_ms,
+            srt_via_output,
+            srt_passphrase,
+            srt_http_fallback,
             epg: stream.epg.as_ref().map(|e| fixed_epg(config, stream, e)),
             preview: grants::offered_preview(stream).map(|p| FixedPreview {
                 // How long a picture stays current: the interval of the timer, or the cache
@@ -469,6 +500,7 @@ pub fn build(
         },
         timeout_s: HINT_TIMEOUT_S,
         srt_latency_ms: f.srt_latency_ms,
+        srt_http_fallback: f.srt_http_fallback,
         segment_s: f.dvr.map(|v| v.segment_s).or(f.hls_segment_s),
     });
     let mut transports = Vec::new();
@@ -479,14 +511,21 @@ pub fn build(
                 path: Some(format!("{PREFIX}/streams/{}/ts", f.id)),
                 port: None,
                 latency_ms: None,
+                passphrase: None,
             });
         }
         if let Some(port) = f.srt_port {
             transports.push(LinkTransportOffer {
-                kind: "srt".to_owned(),
+                kind: if f.srt_via_output {
+                    "srt_output"
+                } else {
+                    "srt"
+                }
+                .to_owned(),
                 path: None,
                 port: Some(port),
                 latency_ms: Some(f.srt_latency_ms),
+                passphrase: f.srt_passphrase.then_some(true),
             });
         }
     }
@@ -866,6 +905,97 @@ mod tests {
             .into_iter()
             .map(|t| (t.kind, t.port, t.latency_ms))
             .collect()
+    }
+
+    /// The descriptor of a stream with `outputs` next to its `link` output, under `link`.
+    fn described(link: &str, outputs: &str) -> LinkDescriptor {
+        let config: Config = serde_json::from_str(&format!(
+            r#"{{ "version": 1, "link": {link}, "streams": [ {{
+                "id": "ch1",
+                "inputs": [{{ "type": "udp", "id": "in", "address": "239.255.0.1", "port": 5000 }}],
+                "outputs": [ {{ "type": "link", "id": "l" }} {outputs} ] }} ] }}"#
+        ))
+        .unwrap();
+        let fixed = Arc::new(FixedFacts::with_srt_port(
+            &config,
+            &config.streams[0],
+            Some(8890),
+        ));
+        let facts = StreamFacts { fixed, ..facts() };
+        build(&facts, 1, 1, ShareSet::all(), "inst")
+    }
+
+    #[test]
+    fn the_srt_mode_decides_what_is_offered_and_the_passphrase_never_travels() {
+        const KEY: &str = "0123456789abcdef0123456789abcdef";
+        const PASS: &str = "cluster-srt-passphrase-1";
+        let peers = format!(r#""peers": [{{ "id": "edge", "key": "{KEY}" }}]"#);
+        let srt = |extra: &str| {
+            format!(
+                r#", {{ "type": "srt", "id": "s", "mode": "listener", "port": 9300, "latency_ms": 400 {extra} }}"#
+            )
+        };
+        let kinds = |d: &LinkDescriptor| -> Vec<(String, Option<u16>, Option<bool>)> {
+            d.transports
+                .iter()
+                .map(|t| (t.kind.clone(), t.port, t.passphrase))
+                .collect()
+        };
+        let http = ("http_ts".to_owned(), None, None);
+        // auto: the listener of the link, with the passphrase flag when one is set.
+        let d = described(&format!("{{ {peers} }}"), &srt(""));
+        assert_eq!(kinds(&d)[1], ("srt".to_owned(), Some(8890), None));
+        let d = described(&format!(r#"{{ {peers}, "srt_passphrase": "{PASS}" }}"#), "");
+        assert_eq!(kinds(&d)[1], ("srt".to_owned(), Some(8890), Some(true)));
+        // outputs: the stream's own SRT output, at the larger latency.
+        let d = described(&format!(r#"{{ {peers}, "srt": "outputs" }}"#), &srt(""));
+        assert_eq!(kinds(&d)[1], ("srt_output".to_owned(), Some(9300), None));
+        assert_eq!(d.transports[1].latency_ms, Some(400));
+        assert!(!d.hints.as_ref().unwrap().srt_http_fallback);
+        // An output with the link passphrase: offered, encrypted.
+        let d = described(
+            &format!(r#"{{ {peers}, "srt": "outputs", "srt_passphrase": "{PASS}" }}"#),
+            &srt(&format!(r#", "passphrase": "{PASS}""#)),
+        );
+        assert_eq!(
+            kinds(&d)[1],
+            ("srt_output".to_owned(), Some(9300), Some(true))
+        );
+        let json = serde_json::to_string(&d).unwrap();
+        assert!(!json.contains(PASS), "the passphrase never travels: {json}");
+        // Another passphrase, or none while the link has one, or a caller: not offered, and
+        // a subscriber that asks for SRT takes HTTP-TS.
+        for (link_extra, output) in [
+            (
+                format!(r#", "srt_passphrase": "{PASS}""#),
+                srt(r#", "passphrase": "another-passphrase""#),
+            ),
+            (format!(r#", "srt_passphrase": "{PASS}""#), srt("")),
+            (String::new(), srt(r#", "passphrase": "another-passphrase""#)),
+            (String::new(), srt(r#", "streamid": "needs-this""#)),
+            (String::new(), srt(r#", "host": "127.0.0.1""#)),
+            (
+                String::new(),
+                r#", { "type": "srt", "id": "s", "mode": "caller", "host": "192.0.2.1", "port": 9300 }"#
+                    .to_owned(),
+            ),
+        ] {
+            let d = described(
+                &format!(r#"{{ {peers}, "srt": "outputs" {link_extra} }}"#),
+                &output,
+            );
+            assert_eq!(kinds(&d), vec![http.clone()], "{output}");
+            assert!(d.hints.as_ref().unwrap().srt_http_fallback, "{output}");
+        }
+        // off (or the older srt_port 0): HTTP only, and no fallback hint.
+        for link in [
+            format!(r#"{{ {peers}, "srt": "off" }}"#),
+            format!(r#"{{ {peers}, "srt_port": 0 }}"#),
+        ] {
+            let d = described(&link, &srt(""));
+            assert_eq!(kinds(&d), vec![http.clone()], "{link}");
+            assert!(!d.hints.as_ref().unwrap().srt_http_fallback);
+        }
     }
 
     #[test]

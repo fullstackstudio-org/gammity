@@ -43,6 +43,7 @@ crc32fast = "1.5.6"
 futures-core = "0.3.34"
 getrandom = "0.4.3"
 arc-swap = "1.9.5"
+maxminddb = "0.33.0"                 # MaxMind DB reader for GeoIP (no mmap: the file is read into memory)
 async-trait = "0.1.92"
 blake2 = "0.11.0"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "ws", "matched-path", "multipart"] }

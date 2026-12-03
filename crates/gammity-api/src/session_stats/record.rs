@@ -207,6 +207,7 @@ pub fn build(end: &SessionEnd, info: &StreamInfo, record_ip: bool) -> SessionRec
             .map(str::to_owned),
         client_claimed: s.client_claimed.clone(),
         client_app: s.client_app.clone(),
+        country: None,
     }
 }
 
@@ -315,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn records_with_the_removed_package_and_country_fields_still_parse() {
+    fn records_with_the_removed_package_field_still_parse() {
         let old = r#"{"id":"1-1","stream":"news","output":"ts","protocol":"hls",
             "packages":["gold"],"country":"NL",
             "started_at":"2026-11-28T11:23:20.000Z","ended_at":"2026-11-28T11:24:55.400Z",
@@ -323,10 +324,10 @@ mod tests {
         let r: SessionRecord = serde_json::from_str(old).unwrap();
         assert_eq!(r.stream, "news");
         let line = serde_json::to_string(&r).unwrap();
-        assert!(
-            !line.contains("packages") && !line.contains("country"),
-            "{line}"
-        );
+        assert!(!line.contains("packages"), "{line}");
+        // The country of a record is kept (GeoIP names it again, for statistics only).
+        assert_eq!(r.country.as_deref(), Some("NL"));
+        assert!(line.contains(r#""country":"NL""#), "{line}");
     }
 
     #[test]

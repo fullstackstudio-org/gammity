@@ -52,6 +52,10 @@ pub struct LinkOverview {
     /// derived one, an id that cannot be used, ...).
     #[serde(default)]
     pub derived_warnings: Vec<String>,
+    /// How the link offers SRT: `auto`, `outputs` or `off` (`link.srt`; `srt_port: 0` is
+    /// `off`).
+    #[serde(default)]
+    pub srt_mode: String,
     /// The SRT listener of the link; `None` while there is none (no peers and no cluster, or
     /// `link.srt_port` is 0).
     #[serde(default)]

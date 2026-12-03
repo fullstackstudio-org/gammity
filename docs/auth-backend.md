@@ -398,7 +398,7 @@ path and says what to use instead; nothing is silently ignored.
 | `packages` (`streams[].packages`, `packages[]`, the `packages` of a static backend, its tokens and users, the `packages` share and selector of the gammity link, `mirror.packages`) | In a `static` backend list the stream ids in `streams` of the token or user; in an `http` backend decide per request (the request has the `stream`). |
 | The `ministra`, `smarty` and `iptvportal` backends | An `http` backend: your portal's check becomes a small script that answers `200` or a `4xx`. |
 | Signed tokens: `require: "token"`, `token_secret`, `token_ttl_s`, `token_format`, `token_bind_ip`, `gammity token sign` | A `static` backend with `tokens`, or an `http` backend that checks the `token` field. |
-| Country rules and GeoIP: `countries` in a policy, `settings.geoip`, the `country` field and `X-Gammity-Country` header | Decide on the `ip` field in your `http` backend, or list networks and ranges in `allow`. |
+| Country rules: `countries` in a policy, `settings.geoip.database`, the `country` field and `X-Gammity-Country` header of the http backend (GeoIP itself is back, for [session statistics only](geoip.md): `settings.geoip.{enabled,path,url}`) | Decide on the `ip` field in your `http` backend, or list networks and ranges in `allow`. |
 | The promo redirect `promo` | A refused client gets `401`, `403`, `404` or `429` with the reason. |
 | `auth.token_deny` (revoked tokens) | Remove the token from the `static` backend, or refuse it in the `http` backend (a re-check ends running sessions). |
 | The IP `deny` list | List the addresses that may connect in `allow`. |

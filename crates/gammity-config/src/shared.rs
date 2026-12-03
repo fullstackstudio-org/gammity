@@ -144,7 +144,16 @@ const DEFAULTS: &[&str] = &[
 
 /// The parts of a `PartsOnly` section that `"defaults"` also stands for: the mirror rules
 /// (AD-72 point 8; a rule says by itself which nodes apply it).
-const DEFAULT_PARTS: &[(&str, &str)] = &[("link", "mirrors")];
+/// The SRT mode and passphrase of the link are set once for the whole cluster.
+const DEFAULT_PARTS: &[(&str, &str)] = &[
+    ("link", "mirrors"),
+    ("link", "srt"),
+    ("link", "srt_passphrase"),
+];
+
+/// The keys of `link` that may be shared: the rest (peers, upstreams, the SRT port) are a
+/// node's own trust relations.
+const LINK_SHARED: &[&str] = &["mirrors", "srt", "srt_passphrase"];
 
 /// Keys of a section that stay local whatever is shared (`settings.data_dir`), and the only
 /// key of `link` that may be shared (AD-72: `link.mirrors`; the peers, upstreams and SRT port
@@ -279,9 +288,9 @@ impl Selector {
             if LOCAL_ONLY.contains(&(section, key)) {
                 return Err(format!("\"{text}\" is always local to a node"));
             }
-            if section == "link" && key != "mirrors" {
+            if section == "link" && !LINK_SHARED.contains(&key) {
                 return Err(format!(
-                    "\"{text}\": of link only link.mirrors can be shared; peers, upstreams and the SRT port are a node's own"
+                    "\"{text}\": of link only link.mirrors, link.srt and link.srt_passphrase can be shared; peers, upstreams and the SRT port are a node's own"
                 ));
             }
             if !object_fields(section).is_some_and(|f| f.contains(key)) {
@@ -1127,6 +1136,11 @@ mod tests {
         assert_eq!(defaults.len(), DEFAULTS.len() + DEFAULT_PARTS.len());
         assert!(defaults.contains(&Selector::Part("link", "mirrors".to_owned())));
         assert!(!defaults.contains(&Selector::Part("link", "peers".to_owned())));
+        assert!(defaults.contains(&Selector::Part("link", "srt_passphrase".to_owned())));
+        assert_eq!(
+            Selector::parse("link.srt").unwrap(),
+            vec![Selector::Part("link", "srt".to_owned())]
+        );
         assert_eq!(
             Selector::parse("adapters:none").unwrap(),
             vec![Selector::None("adapters")]
@@ -1137,6 +1151,7 @@ mod tests {
             ("settings", "only be shared in parts"),
             ("settings.data_dir", "always local"),
             ("link.peers", "only link.mirrors"),
+            ("link.srt_port", "only link.mirrors"),
             ("epg.nope", "no key"),
             ("adapters:tag=x", "have no tags"),
             ("auth:tag=x", "only lists"),

@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::{ID_RULE, Validator, valid_id};
 use crate::model::{
-    Config, GammityInput, LinkOutput, LinkPull, LinkShare, LinkStreams, LinkTransport,
+    Config, GammityInput, LinkOutput, LinkPull, LinkShare, LinkSrt, LinkStreams, LinkTransport,
     LinkUpstream, ListenerRole, MAX_LINK_MIRRORS, MAX_LINK_PEERS, MAX_LINK_UPSTREAMS,
     MIN_LINK_KEY_LEN, Output,
 };
@@ -49,6 +49,24 @@ impl Validator {
                 "link.advertise",
                 "must be a base address such as https://origin.example:8443 (http or https, a host, no path, user name or query)",
             );
+        }
+        if link.srt_port.is_some_and(|p| p != 0) && link.srt != LinkSrt::Auto {
+            self.warn(
+                "link.srt_port",
+                format!(
+                    "only used with srt: auto (it is {}): no listener of the link runs on it",
+                    link.srt.as_str()
+                ),
+            );
+        }
+        if let Some(pass) = &link.srt_passphrase {
+            self.srt_passphrase("link.srt_passphrase", pass);
+            if link.srt_mode() == LinkSrt::Off {
+                self.warn(
+                    "link.srt_passphrase",
+                    "srt is off: the passphrase is not used",
+                );
+            }
         }
         if link.srt_port.is_some_and(|p| p != 0) && !link.publishes() && c.cluster.is_none() {
             self.warn(
@@ -415,10 +433,10 @@ impl Validator {
                 "must name at least one transport",
             );
         }
-        if o.enabled && o.transports == [LinkTransport::Srt] && self.link_srt_port == Some(0) {
+        if o.enabled && o.transports == [LinkTransport::Srt] && self.link_srt == LinkSrt::Off {
             self.warn(
                 &format!("{base}.transports"),
-                "only srt is offered but link.srt_port is 0 (no SRT listener): peers cannot pull this stream",
+                "only srt is offered but the SRT of the link is off: peers cannot pull this stream",
             );
         }
     }
@@ -432,7 +450,7 @@ impl Validator {
             .iter()
             .map(|u| (u.id.clone(), u.enabled))
             .collect();
-        self.link_srt_port = c.link.srt_port;
+        self.link_srt = c.link.srt_mode();
         self.cluster_names = c
             .cluster
             .as_ref()
@@ -499,6 +517,9 @@ impl Validator {
             self.error(&format!("{base}.publisher"), ID_RULE);
         }
         self.link_key(&format!("{base}.key"), &u.key);
+        if let Some(pass) = &u.srt_passphrase {
+            self.srt_passphrase(&format!("{base}.srt_passphrase"), pass);
+        }
         if let Some(previous) = &u.previous_key {
             self.link_key(&format!("{base}.previous_key"), previous);
         }
@@ -693,6 +714,59 @@ impl Validator {
         }
     }
 
+    /// A link SRT passphrase: a valid reference, 10 to 79 characters.
+    fn srt_passphrase(&mut self, path: &str, pass: &Secret) {
+        self.secret(path, pass);
+        if let Some(literal) = pass.literal()
+            && !(10..=79).contains(&literal.chars().count())
+        {
+            self.error(path, "must be between 10 and 79 characters long");
+        }
+    }
+
+    /// With `srt: outputs`: says why a stream whose `link` output offers SRT is not offered
+    /// over SRT (no `srt` listener output a subscriber can call, or one with another
+    /// passphrase than `link.srt_passphrase`).
+    fn srt_output_offer(
+        &mut self,
+        base: &str,
+        i: usize,
+        s: &crate::model::Stream,
+        c: &Config,
+        only_srt: bool,
+    ) {
+        let link_pass = c.link.srt_passphrase.as_ref();
+        if crate::model::link_srt_output(s, link_pass).is_some() {
+            return;
+        }
+        let callable = s.outputs.iter().enumerate().find_map(|(k, o)| match o {
+            Output::Srt(srt) if crate::model::srt_output_callable(srt) => Some((k, srt)),
+            _ => None,
+        });
+        match callable {
+            Some((k, srt)) => {
+                let why = match (srt.passphrase.is_some(), link_pass.is_some()) {
+                    (true, false) => "has a passphrase but link.srt_passphrase is empty",
+                    (false, true) => "has no passphrase but link.srt_passphrase is set",
+                    _ => "has another passphrase than link.srt_passphrase",
+                };
+                self.warn(
+                    &format!("streams[{i}].outputs[{k}].passphrase"),
+                    format!(
+                        "{why}: the link does not offer this stream over SRT (subscribers pull it over HTTP-TS); use the link SRT passphrase here"
+                    ),
+                );
+            }
+            None if only_srt => {
+                self.warn(
+                    &format!("{base}.transports"),
+                    "only srt is offered, but with srt: outputs the stream needs an srt output in listener mode: peers cannot pull this stream",
+                );
+            }
+            None => {}
+        }
+    }
+
     /// At most one `link` output per stream, and its `peers` exist.
     fn link_outputs(&mut self, c: &Config) {
         let peers: Vec<&str> = c.link.peers.iter().map(|p| p.id.as_str()).collect();
@@ -727,6 +801,12 @@ impl Validator {
                     && s.dvr.as_ref().is_some_and(|d| d.enabled)
                 {
                     self.warn(&format!("{base}.filter"), ARCHIVE_UNFILTERED);
+                }
+                if c.link.srt_mode() == LinkSrt::Outputs
+                    && link.enabled
+                    && link.transports.contains(&LinkTransport::Srt)
+                {
+                    self.srt_output_offer(&base, i, s, c, link.transports == [LinkTransport::Srt]);
                 }
                 if c.link.peers.is_empty() && link.enabled {
                     self.warn(
@@ -1036,6 +1116,80 @@ mod tests {
             assert_eq!(w.len(), 1, "{path}: {found:?}");
             assert!(!w[0].is_error(), "{path}");
         }
+    }
+
+    #[test]
+    fn the_srt_mode_and_the_link_passphrase_are_checked() {
+        const PASS: &str = "cluster-srt-passphrase-1";
+        let peers = format!(r#""peers": [{{ "id": "edge", "key": "{KEY}" }}]"#);
+        let stream = |outputs: &str| {
+            format!(
+                r#"[{{ "id": "ch1", "inputs": [{{ "type": "udp", "id": "in", "address": "239.255.0.1", "port": 5000 }}],
+                    "outputs": [{{ "type": "link", "id": "l" }} {outputs}] }}]"#
+            )
+        };
+        let srt = |extra: &str| {
+            format!(r#", {{ "type": "srt", "id": "s", "mode": "listener", "port": 9300 {extra} }}"#)
+        };
+        // A passphrase of the right length and a matching output: clean.
+        let json = config(
+            &format!(r#"{{ {peers}, "srt": "outputs", "srt_passphrase": "{PASS}" }}"#),
+            &stream(&srt(&format!(r#", "passphrase": "{PASS}""#))),
+            LISTENERS,
+        );
+        let found = issues(&json);
+        assert!(found.is_empty(), "{found:?}");
+        // Too short: an error.
+        let json = config(
+            &format!(r#"{{ {peers}, "srt_passphrase": "short" }}"#),
+            &stream(""),
+            LISTENERS,
+        );
+        let found = issues(&json);
+        assert!(at(&found, "link.srt_passphrase")[0].is_error(), "{found:?}");
+        // An output with another passphrase: a warning on that output.
+        let json = config(
+            &format!(r#"{{ {peers}, "srt": "outputs", "srt_passphrase": "{PASS}" }}"#),
+            &stream(&srt(r#", "passphrase": "another-passphrase""#)),
+            LISTENERS,
+        );
+        let found = issues(&json);
+        let w = at(&found, "streams[0].outputs[1].passphrase");
+        assert_eq!(w.len(), 1, "{found:?}");
+        assert!(!w[0].is_error() && w[0].message.contains("HTTP-TS"));
+        // A fixed port is only for auto.
+        let json = config(
+            &format!(r#"{{ {peers}, "srt": "outputs", "srt_port": 9100 }}"#),
+            &stream(&srt("")),
+            LISTENERS,
+        );
+        let found = issues(&json);
+        assert_eq!(at(&found, "link.srt_port").len(), 1, "{found:?}");
+        // Only SRT offered, outputs mode, no SRT output: nobody can pull it.
+        let json = config(
+            &format!(r#"{{ {peers}, "srt": "outputs" }}"#),
+            r#"[{ "id": "ch1", "inputs": [{ "type": "udp", "id": "in", "address": "239.255.0.1", "port": 5000 }],
+                "outputs": [{ "type": "link", "id": "l", "transports": ["srt"] }] }]"#,
+            LISTENERS,
+        );
+        let found = issues(&json);
+        assert_eq!(
+            at(&found, "streams[0].outputs[0].transports").len(),
+            1,
+            "{found:?}"
+        );
+        // An upstream's passphrase is checked too.
+        let json = config(
+            r#"{ "upstreams": [{ "id": "hq", "url": "https://hq.example.net", "peer": "e",
+                 "key": "0123456789abcdef0123456789abcdef", "srt_passphrase": "short" }] }"#,
+            "[]",
+            LISTENERS,
+        );
+        let found = issues(&json);
+        assert!(
+            at(&found, "link.upstreams[0].srt_passphrase")[0].is_error(),
+            "{found:?}"
+        );
     }
 
     #[test]

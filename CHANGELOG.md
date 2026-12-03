@@ -9,6 +9,24 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Viewer countries (GeoIP), for statistics only, with their own docs page [docs/geoip.md](docs/geoip.md). A session now
+  has a `country` (ISO 3166-1 alpha-2) looked up once from the client address, shown in the Sessions list (a Country
+  column and the session details), counted in a **Viewers by country** list on the Sessions overview and available as
+  `group_by=country` in `GET /api/v1/stats/summary` and the Statistics page, as a `country` field of the session
+  records (also in the CSV, as the last column) and of the `GET /api/v1/sessions` objects. The country never takes part
+  in access: country rules stay removed and a config that uses them is still refused.
+  - On by default, nothing to fill in: gammity downloads the free DB-IP "IP to Country Lite" database (CC BY 4.0) in
+    the background at start and every month, into `<data_dir>/geoip/`. The new file is verified (it must open as a
+    country or city database) and replaces the old one atomically; a failed download keeps the old database and is
+    shown in Settings and logged. It never blocks the start or the data path. This month's file is tried first, last
+    month's when it is not out yet.
+  - `settings.geoip`: `enabled`, `path` (a `.mmdb` of your own instead of the download, read again when it changes) and
+    `url` (download from another address: `.mmdb`, `.mmdb.gz` or the `.tar.gz` MaxMind serves; a key in the address is
+    never logged). Settings, Storage & DVR, Viewer countries shows the state of the database (type, built, downloaded,
+    the last error) and carries the credit "IP geolocation by DB-IP" that the licence asks for, shown wherever countries
+    are. `GET /api/v1/geoip` reports the state. The old `settings.geoip.database` is refused with the new key to use
+    (`path`).
+
 - Settings, Features (`#/settings/features`, [docs/features.md](docs/features.md)): optional dashboard features that
   are hidden until switched on, backed by the new `ui.features` config object. The first one is
   `ui.features.transcoders`: the Transcoders tab under Streams is now hidden by default. It stays visible when the

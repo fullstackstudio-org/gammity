@@ -89,7 +89,7 @@ fn signed_tokens_countries_promo_and_deny_are_refused() {
                   "countries": { "allow": ["NL"] }, "deny": ["10.0.0.0/8"] }
     });
     for path in [
-        "settings.geoip",
+        "settings.geoip.database",
         "auth.token_deny",
         "auth.play.require",
         "auth.play.token_secret",

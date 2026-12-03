@@ -94,6 +94,8 @@ struct HubState {
     prev_session_bytes: HashMap<u64, u64>,
     /// The live client sessions as of the last tick, by session id (oldest first).
     sessions: BTreeMap<u64, SessionInfo>,
+    /// The generation of the GeoIP database the countries of `sessions` were looked up in.
+    geo_generation: u64,
 }
 
 #[derive(Debug)]
@@ -127,6 +129,8 @@ struct Inner {
     update: Mutex<Option<UpdateStatus>>,
     /// Where updates started from the API are written (AD-73).
     update_api: OnceLock<Arc<crate::routes::update::UpdateApiConfig>>,
+    /// The country of client addresses (`settings.geoip`).
+    geoip: crate::geoip::GeoIp,
 }
 
 /// Collects and publishes statistics. Cheap to clone; clones share state.
@@ -143,7 +147,7 @@ impl StatsHub {
         Self {
             inner: Arc::new(Inner {
                 runtime,
-                config,
+                config: config.clone(),
                 started: Instant::now(),
                 started_at_ms: now_ms(),
                 tx,
@@ -160,8 +164,15 @@ impl StatsHub {
                 mux_trees: Mutex::new(HashMap::new()),
                 update: Mutex::new(None),
                 update_api: OnceLock::new(),
+                geoip: crate::geoip::GeoIp::new(config),
             }),
         }
+    }
+
+    /// The GeoIP service: the country of client addresses, for the session statistics.
+    #[must_use]
+    pub fn geoip(&self) -> &crate::geoip::GeoIp {
+        &self.inner.geoip
     }
 
     /// Lets the rows show the state of the preview outputs and `GET /system` report the
@@ -375,7 +386,9 @@ impl StatsHub {
             .iter()
             .map(|s| {
                 let rate = state.sessions.get(&s.id.get()).map_or(0, |i| i.bitrate_bps);
-                convert::session_info(s, rate)
+                let mut info = convert::session_info(s, rate);
+                info.country = s.remote.and_then(|r| self.inner.geoip.lookup(r.ip()));
+                info
             })
             .collect()
     }
@@ -610,13 +623,23 @@ impl StatsHub {
         // is negligible).
         let mut live_sessions: HashMap<u64, u64> = HashMap::with_capacity(sessions.len());
         let mut live_infos: BTreeMap<u64, SessionInfo> = BTreeMap::new();
+        // The country is looked up once per session, and again for all of them when the
+        // GeoIP database was replaced.
+        let geo_generation = self.inner.geoip.generation();
+        let lookup_again = geo_generation != state.geo_generation;
+        state.geo_generation = geo_generation;
         for s in &sessions {
             let id = s.id.get();
             let prev = state.prev_session_bytes.get(&id).copied().unwrap_or(0);
             let delta = s.bytes_sent.saturating_sub(prev);
             out_bytes_delta += delta;
             live_sessions.insert(id, s.bytes_sent);
-            live_infos.insert(id, convert::session_info(s, delta.saturating_mul(8)));
+            let mut info = convert::session_info(s, delta.saturating_mul(8));
+            info.country = match state.sessions.get(&id) {
+                Some(known) if !lookup_again => known.country.clone(),
+                _ => s.remote.and_then(|r| self.inner.geoip.lookup(r.ip())),
+            };
+            live_infos.insert(id, info);
         }
         // A session on a part of a stream that is transcoded inline is listed under the
         // stream, with the part (AD-75).
@@ -1458,7 +1481,9 @@ fn diff_sessions(
                     || was.dropped_chunks != now.dropped_chunks
                     // A new list of known clients relabels sessions that are already open.
                     || was.client != now.client
-                    || was.client_claimed != now.client_claimed =>
+                    || was.client_claimed != now.client_claimed
+                    // A GeoIP database that loaded after the session opened names its country.
+                    || was.country != now.country =>
             {
                 updated.push(now.clone());
             }

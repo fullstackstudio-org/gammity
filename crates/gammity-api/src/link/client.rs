@@ -170,9 +170,9 @@ impl fmt::Debug for EpgDocument {
     }
 }
 
-/// What the pull over SRT needs of the publisher's offer (the `srt` entry of the descriptor's
-/// `transports`) and of this input.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What the pull over SRT needs of the publisher's offer (the `srt` or `srt_output` entry of
+/// the descriptor's `transports`) and of this input.
+#[derive(Clone, PartialEq, Eq)]
 pub struct SrtPull {
     /// The publisher's UDP port (the one its descriptor announces, or the upstream entry's
     /// `srt_port`); the host is the one of the upstream's URL.
@@ -182,6 +182,23 @@ pub struct SrtPull {
     pub latency: Duration,
     /// How long the handshake may take.
     pub head: Duration,
+    /// The port is the stream's own SRT output (`srt_output`): an ordinary caller, without a
+    /// signed stream id. Else the listener of the link.
+    pub via_output: bool,
+    /// The link SRT passphrase, when the offer needs it (wiped when dropped, never shown).
+    pub passphrase: Option<zeroize::Zeroizing<String>>,
+}
+
+impl std::fmt::Debug for SrtPull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SrtPull")
+            .field("port", &self.port)
+            .field("latency", &self.latency)
+            .field("head", &self.head)
+            .field("via_output", &self.via_output)
+            .field("passphrase", &self.passphrase.as_ref().map(|_| "***"))
+            .finish()
+    }
 }
 
 /// Link statistics of a pull that has any (SRT), as the receiver sees them.
@@ -657,6 +674,25 @@ impl UpstreamApi for HttpUpstreamApi {
             .or(resolved.first())
             .ok_or_else(|| FetchError::Unreachable(format!("{host} has no address")))?;
         let remote = target.to_string();
+        let invalid = |e: SrtError| FetchError::Unreachable(format!("SRT: {e}"));
+        if pull.via_output {
+            // The stream's own SRT output: an ordinary caller, encrypted with the link SRT
+            // passphrase when the output has it.
+            let passphrase = match &pull.passphrase {
+                Some(p) => Some(SrtPassphrase::new(p.as_str()).map_err(invalid)?),
+                None => None,
+            };
+            let opts = SrtOptions {
+                latency: pull.latency,
+                passphrase,
+                connect_timeout: pull.head.max(Duration::from_secs(1)),
+                ..SrtOptions::default()
+            };
+            return match gammity_srt::connect(&remote, &opts).await {
+                Ok(conn) => Ok(Box::new(SrtFeed { conn })),
+                Err(e) => Err(srt_failure(e)),
+            };
+        }
         let keys = self.keys();
         let nonce = new_nonce()
             .ok_or_else(|| FetchError::Unreachable("no randomness for a nonce".to_owned()))?;
@@ -670,12 +706,13 @@ impl UpstreamApi for HttpUpstreamApi {
             &nonce,
         )
         .map_err(|e| FetchError::Unreachable(format!("cannot name the stream over SRT: {e}")))?;
-        let invalid = |e: SrtError| FetchError::Unreachable(format!("SRT: {e}"));
+        let mixed = serve_srt::mix_passphrase(
+            keys.srt_passphrase(KeySlot::Current),
+            pull.passphrase.as_deref().map(String::as_str),
+        );
         let opts = SrtOptions {
             latency: pull.latency,
-            passphrase: Some(
-                SrtPassphrase::new(keys.srt_passphrase(KeySlot::Current)).map_err(invalid)?,
-            ),
+            passphrase: Some(SrtPassphrase::new(mixed.as_str()).map_err(invalid)?),
             // AES-256.
             pbkeylen: 32,
             streamid: Some(stream_id),

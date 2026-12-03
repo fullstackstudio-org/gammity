@@ -86,9 +86,10 @@ pub use input::{
     StableRefill, StreamInput, TranscodeInput, UdpInput, inline_upstream_id,
 };
 pub use link::{
-    Link, LinkMirror, LinkOutput, LinkPeer, LinkPull, LinkSelector, LinkShare, LinkStreams,
-    LinkStreamsKeyword, LinkTransport, LinkUpstream, MAX_LINK_HOPS, MAX_LINK_MIRRORS,
-    MAX_LINK_PEERS, MAX_LINK_UPSTREAMS, MIN_LINK_KEY_LEN, MirrorOnDemand,
+    Link, LinkMirror, LinkOutput, LinkPeer, LinkPull, LinkSelector, LinkShare, LinkSrt,
+    LinkStreams, LinkStreamsKeyword, LinkTransport, LinkUpstream, MAX_LINK_HOPS, MAX_LINK_MIRRORS,
+    MAX_LINK_PEERS, MAX_LINK_UPSTREAMS, MIN_LINK_KEY_LEN, MirrorOnDemand, link_srt_output,
+    link_srt_passphrase_matches, srt_output_callable,
 };
 pub use monitoring::{
     AlertRouting, EmailExporter, EmailTls, Exporter, InfluxApi, InfluxExporter, Monitoring,
@@ -122,10 +123,10 @@ pub use quality::{
 pub use rtmp::{RtmpConfig, RtmpListener};
 pub use rtsp::{RtspConfig, RtspListener, RtspOutput};
 pub use settings::{
-    AuditSettings, ConfigHistorySettings, HttpConfig, Listener, ListenerRole, LogFile, LogFormat,
-    LogLevel, LogRotate, Logging, MediaSettings, NetSettings, Playlist, PlaylistOutput,
-    ServiceDefaults, SessionStats, Settings, SubtitleSettings, Syslog, SyslogFacility,
-    SyslogTarget, Tls, UpdateSettings,
+    AuditSettings, ConfigHistorySettings, GeoIpSettings, HttpConfig, Listener, ListenerRole,
+    LogFile, LogFormat, LogLevel, LogRotate, Logging, MediaSettings, NetSettings, Playlist,
+    PlaylistOutput, ServiceDefaults, SessionStats, Settings, SubtitleSettings, Syslog,
+    SyslogFacility, SyslogTarget, Tls, UpdateSettings,
 };
 pub use stream::{
     Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,

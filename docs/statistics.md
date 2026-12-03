@@ -43,6 +43,7 @@ cleanly are written with `end_reason` `shutdown`; sessions open at a crash are l
 | `user` | The user or token name the access policy admitted the client as (absent when unknown). |
 | `ip`, `user_agent` | Client address (see `record_ip`) and `User-Agent`. |
 | `client`, `client_claimed`, `client_app` | The [known client](known-clients.md) the address belonged to when the session ended, the name the client gave itself (SRT stream id `u`, `client` parameter; not checked) and the application it named (SRT stream id `a`). Each is absent when unknown. |
+| `country` | The country of the address (ISO 3166-1 alpha-2, `NL`), as [GeoIP](geoip.md) named it when the session ended; also when only the network of the address is stored. Absent for a private or unlisted address and when GeoIP is off. |
 | `started_at`, `ended_at` | RFC 3339, UTC, milliseconds. |
 | `duration_s`, `bytes` | Seconds between the two, and bytes delivered. |
 | `end_reason` | `client_closed`, `stream_stopped`, `access_revoked` (a re-check of the access policy refused the client), `timeout`, `shutdown`, `slow_consumer`, `closed_by_admin`, `max_duration`, `other`. |
@@ -71,7 +72,7 @@ moment it **ended**. Filters `stream`, `user` and `protocol` take comma separate
 | Request | Who | Answer |
 |---|---|---|
 | `GET /api/v1/stats/sessions?from&to&stream&user&protocol&client&limit&cursor&order` | admin, operator | Records, `limit` 1-1000 (default 100), newest first (`order=asc` for oldest first). `next_cursor` is passed back as `cursor`. |
-| `GET /api/v1/stats/summary?from&to&…&group_by=day,stream,user,protocol,client` | every dashboard role | Rows per group plus totals: `sessions`, `unique_users` (sessions without a user are not counted), `streams` (different streams watched), `watch_seconds`, `avg_watch_seconds`, `bytes`, `avg_bitrate_bps`, `peak_concurrent` (the most sessions open at once, from the records). |
+| `GET /api/v1/stats/summary?from&to&…&group_by=day,stream,user,protocol,client,country` | every dashboard role | Rows per group (a `country` row is empty for sessions without a country, see [geoip.md](geoip.md)) plus totals: `sessions`, `unique_users` (sessions without a user are not counted), `streams` (different streams watched), `watch_seconds`, `avg_watch_seconds`, `bytes`, `avg_bitrate_bps`, `peak_concurrent` (the most sessions open at once, from the records). |
 | `GET /api/v1/stats/export.csv?…` | admin, operator | The records as CSV, streamed, oldest first. |
 
 Observers get the summary only: it holds no address and no `User-Agent`. The records and the CSV
@@ -82,7 +83,7 @@ Only the day files in the range are read, and the CSV is streamed, so months of 
 ### CSV
 
 Columns: `id, stream, stream_name, output, protocol, user, ip, user_agent, started_at,
-ended_at, duration_s, bytes, end_reason, rendition, client, client_claimed, client_app` (`rendition` is empty for a session on the stream itself; the last four were added after `end_reason`, in this order, so a reader that takes the columns by position keeps working; see [known-clients.md](known-clients.md)). Lines end with CRLF and fields
+ended_at, duration_s, bytes, end_reason, rendition, client, client_claimed, client_app, country` (`rendition` is empty for a session on the stream itself; the last five were added after `end_reason`, in this order, so a reader that takes the columns by position keeps working; see [known-clients.md](known-clients.md)). Lines end with CRLF and fields
 are quoted as RFC 4180 says. A text value that starts with `=`, `+`, `-` or `@` (or a tab or CR) gets a
 leading `'`, so a spreadsheet does not read it as a formula.
 

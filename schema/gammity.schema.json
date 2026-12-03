@@ -4838,6 +4838,32 @@
       },
       "type": "object"
     },
+    "GeoIpSettings": {
+      "additionalProperties": false,
+      "description": "`settings.geoip`: where the country of a client address comes from. The country is shown\non the sessions and counted in the session statistics; it is never used to admit or refuse\na client.\n\nBy default gammity downloads the free DB-IP \"IP to Country Lite\" database (CC BY 4.0, see\n`docs/geoip.md`) into `data_dir/geoip/` and renews it every month. Set `path` to use a\ndatabase file of your own instead, or `url` to download from another place.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Look up the country of client addresses. When off, sessions have no country and\nnothing is downloaded.",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "A MaxMind-format database (`.mmdb`) on this host, used instead of the download. A\nrelative path is resolved against the directory of the config file. The file is read\nagain when it changes. Not together with `url`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "Download the database from this address instead of from DB-IP: a `.mmdb`, a `.mmdb.gz`\nor a `.tar.gz` that holds one (the form MaxMind serves, with the licence key in the\naddress). It is fetched at the start and then every month. Not together with `path`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "GpuLimit": {
       "additionalProperties": false,
       "description": "A GPU limit and switch (`settings.transcoding.gpus[]`).",
@@ -7036,8 +7062,24 @@
           },
           "type": "array"
         },
+        "srt": {
+          "$ref": "#/$defs/LinkSrt",
+          "default": "auto",
+          "description": "How peers may pull streams over SRT: `auto` (one listener for the whole server),\n`outputs` (a stream's own SRT output) or `off` (HTTP-TS only).\n\n`auto`: one SRT listener of the link serves every stream, on `srt_port` or an automatic\nport; callers are authorised with their link key. `outputs`: there is no listener of\nthe link; a stream is offered over SRT only when it has an enabled `srt` output in\nlistener mode that a subscriber can call without anything typed in (no `passphrase`,\n`streamid` or `packetfilter`, not bound to loopback), and the descriptor announces that\noutput's port. Such a pull is not authorised with the link key: it is an ordinary\ncaller of the output (its `play` policy and `max_clients` apply). Streams without such\nan output are pulled over HTTP-TS. `off`: HTTP-TS only. Default: `auto`."
+        },
+        "srt_passphrase": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The SRT passphrase of the link, for every node of a cluster; empty: no extra\npassphrase.\n\n10 to 79 characters (`${env:NAME}` recommended). With `srt: auto` it is mixed into the\nkey of every SRT pull, which is always encrypted with the caller's link key: a caller\nneeds both. With `srt: outputs` a stream is offered over SRT only when its `srt` output\nhas this passphrase (or both are empty). Subscribers use it when they connect: the\nother nodes of a cluster have it (`\"defaults\"` of `cluster.sync` shares it, so it is\nset once for the whole cluster), a server outside the cluster sets it on its upstream\nentry (`link.upstreams[].srt_passphrase`). Never sent over the link: a descriptor only\nsays that a passphrase is needed."
+        },
         "srt_port": {
-          "description": "The UDP port peers pull streams over SRT from; empty picks one by itself.\n\nOne SRT listener serves every stream of this server (a caller names the stream in its\nSRT stream id), so the port is per server, not per stream, and has nothing to do with\nthe ports of `srt` outputs. Without a port the listener starts on 8890, or on a free\nport when 8890 is taken, and the descriptors announce it, so subscribers need no\nsetting; set a port to keep it fixed (a firewall rule), or `0` to offer HTTP-TS only.\nEvery caller is authorised during the SRT handshake with its link key (a signed stream\nid, and a passphrase derived from the key); a caller without a valid signature never\nreceives a byte. Runs only with `peers` or a `cluster`; the other nodes of a cluster\npull over it too.",
+          "description": "The UDP port peers pull streams over SRT from (`srt: auto`); empty picks one by itself.\n\nOne SRT listener serves every stream of this server (a caller names the stream in its\nSRT stream id), so the port is per server, not per stream, and has nothing to do with\nthe ports of `srt` outputs. Without a port the listener starts on 8890, or on a free\nport when 8890 is taken, and the descriptors announce it, so subscribers need no\nsetting; set a port to keep it fixed (a firewall rule). `0` is the older spelling of\n`srt: off`. Not used with `srt: outputs` or `off`.\nEvery caller is authorised during the SRT handshake with its link key (a signed stream\nid, and a passphrase derived from the key); a caller without a valid signature never\nreceives a byte. Runs only with `peers` or a `cluster`; the other nodes of a cluster\npull over it too.",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0,
@@ -7303,6 +7345,26 @@
         }
       ]
     },
+    "LinkSrt": {
+      "description": "How the link offers SRT (`link.srt`).",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "One SRT listener for the whole server, on an automatic port (or `srt_port`).",
+          "type": "string"
+        },
+        {
+          "const": "outputs",
+          "description": "A stream's own SRT output in listener mode; streams without one use HTTP-TS.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "No SRT: HTTP-TS only.",
+          "type": "string"
+        }
+      ]
+    },
     "LinkStreams": {
       "anyOf": [
         {
@@ -7412,6 +7474,17 @@
             "integer",
             "null"
           ]
+        },
+        "srt_passphrase": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The SRT passphrase of the other server's link (its `link.srt_passphrase`, 10 to 79\ncharacters), for SRT pulls when it has one. Default: this server's own\n`link.srt_passphrase` (the one of the cluster)."
         },
         "srt_port": {
           "description": "The UDP port to call for SRT pulls when the upstream's SRT listener is reached on\nanother port than the one it announces (a port forward). Default: the port in the\nupstream's descriptor.",
@@ -11953,6 +12026,11 @@
           "maximum": 1000,
           "minimum": 1,
           "type": "integer"
+        },
+        "geoip": {
+          "$ref": "#/$defs/GeoIpSettings",
+          "default": {},
+          "description": "GeoIP: the country of a client address, for the session statistics only (viewers per\ncountry). It never takes part in access decisions. A free country database is\ndownloaded in the background and renewed monthly. Applies live. See `docs/geoip.md`."
         },
         "http_flush_ms": {
           "default": 20,

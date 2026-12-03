@@ -436,12 +436,41 @@ fn srt_latency_ms(input: Option<u32>, upstream: Option<u32>, offered: Option<u32
         .clamp(20, 10_000)
 }
 
-/// The SRT offer of a descriptor: the publisher's port and the latency it suggests (its
-/// offer, else its hint).
-fn srt_offer(descriptor: &LinkDescriptor) -> Option<(u16, Option<u32>)> {
-    let offer = descriptor.transports.iter().find(|t| t.kind == "srt")?;
+/// What a descriptor offers for a pull over SRT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SrtOffer {
+    /// The publisher's UDP port.
+    port: u16,
+    /// The latency it suggests (its offer, else its hint).
+    latency_ms: Option<u32>,
+    /// The stream's own SRT output (`srt_output`), not the listener of the link.
+    via_output: bool,
+    /// The link SRT passphrase is needed.
+    passphrase: bool,
+}
+
+/// The SRT offer of a descriptor: the listener of the link (`srt`) when offered, else the
+/// stream's own SRT output (`srt_output`).
+fn srt_offer(descriptor: &LinkDescriptor) -> Option<SrtOffer> {
+    let offer = ["srt", "srt_output"]
+        .iter()
+        .find_map(|kind| descriptor.transports.iter().find(|t| t.kind == *kind))?;
     let hint = descriptor.hints.as_ref().map(|h| h.srt_latency_ms);
-    Some((offer.port?, offer.latency_ms.or(hint)))
+    Some(SrtOffer {
+        port: offer.port?,
+        latency_ms: offer.latency_ms.or(hint),
+        via_output: offer.kind == "srt_output",
+        passphrase: offer.passphrase == Some(true),
+    })
+}
+
+/// Whether the publisher pulls this stream over HTTP-TS when SRT is asked for: it offers SRT
+/// through its streams' own SRT outputs and this stream has none.
+fn srt_falls_back_to_http(descriptor: &LinkDescriptor) -> bool {
+    descriptor
+        .hints
+        .as_ref()
+        .is_some_and(|h| h.srt_http_fallback)
 }
 
 /// A provider that failed: when it may be tried again.
@@ -639,26 +668,66 @@ impl GammitySource {
                     r = api.open_ts(&self.stream, head, idle + Duration::from_secs(5)) => r,
                 }
             }
+            Pull::Srt
+                if descriptor
+                    .as_deref()
+                    .is_some_and(|d| srt_offer(d).is_none() && srt_falls_back_to_http(d)) =>
+            {
+                // The publisher offers SRT only through its streams' own SRT outputs and this
+                // stream has none: it says to take HTTP-TS.
+                self.stats.set_transport("http", None);
+                tokio::select! {
+                    biased;
+                    () = ctx.cancel.cancelled() => return Pulled::Cancelled,
+                    r = api.open_ts(&self.stream, head, idle + Duration::from_secs(5)) => r,
+                }
+            }
             Pull::Srt => {
                 // An explicit `srt` never silently becomes HTTP: the provider fails, and the
                 // next one (or a backup input) takes over.
                 self.stats.set_transport("srt", None);
-                let Some((port, hint)) = descriptor.as_deref().and_then(srt_offer) else {
+                let Some(offer) = descriptor.as_deref().and_then(srt_offer) else {
                     return failed(
-                        "the upstream does not offer SRT for this stream (its link.srt_port is 0, or its link output offers HTTP only)"
+                        "the upstream does not offer SRT for this stream (its link.srt is off, or its link output offers HTTP only)"
                             .to_owned(),
                         false,
                     );
                 };
+                // The link SRT passphrase: the upstream entry's, else this server's own (the
+                // one of the cluster). The descriptor only says that one is needed.
+                let passphrase = if offer.passphrase {
+                    let own = self.state.config();
+                    let found =
+                        super::serve_srt::link_srt_passphrase(&upstream.spec().srt_passphrase)
+                            .or_else(|| {
+                                super::serve_srt::link_srt_passphrase(&own.link.srt_passphrase)
+                            });
+                    if found.is_none() {
+                        return failed(
+                            "the upstream's SRT needs its link SRT passphrase: set srt_passphrase on the upstream (or link.srt_passphrase of the cluster)"
+                                .to_owned(),
+                            false,
+                        );
+                    }
+                    found
+                } else {
+                    None
+                };
                 // The port the publisher announces, unless the upstream entry names the one
-                // it is reached at (a port forward).
-                let port = upstream.spec().srt_port.unwrap_or(port);
-                let latency_ms = srt_latency_ms(self.latency_ms, plan.latency_ms, hint);
+                // its link listener is reached at (a port forward).
+                let port = if offer.via_output {
+                    offer.port
+                } else {
+                    upstream.spec().srt_port.unwrap_or(offer.port)
+                };
+                let latency_ms = srt_latency_ms(self.latency_ms, plan.latency_ms, offer.latency_ms);
                 self.stats.set_transport("srt", Some(latency_ms));
                 let request = SrtPull {
                     port,
                     latency: Duration::from_millis(u64::from(latency_ms)),
                     head,
+                    via_output: offer.via_output,
+                    passphrase,
                 };
                 tokio::select! {
                     biased;
@@ -855,24 +924,56 @@ mod tests {
 
     #[test]
     fn the_srt_offer_comes_from_the_descriptor() {
+        let offer = |kind: &str, port: Option<u16>, passphrase: Option<bool>| {
+            crate::dto::LinkTransportOffer {
+                kind: kind.into(),
+                path: None,
+                port,
+                latency_ms: Some(250),
+                passphrase,
+            }
+        };
         let mut d = LinkDescriptor::default();
         assert_eq!(srt_offer(&d), None);
         d.transports.push(crate::dto::LinkTransportOffer {
             kind: "http_ts".into(),
             path: Some("/link/v1/streams/ch1/ts".into()),
-            port: None,
-            latency_ms: None,
+            ..crate::dto::LinkTransportOffer::default()
         });
         assert_eq!(srt_offer(&d), None, "no srt entry");
-        d.transports.push(crate::dto::LinkTransportOffer {
-            kind: "srt".into(),
-            path: None,
-            port: Some(9001),
-            latency_ms: Some(250),
-        });
-        assert_eq!(srt_offer(&d), Some((9001, Some(250))));
-        d.transports[1].port = None;
+        assert!(!srt_falls_back_to_http(&d));
+        // The stream's own SRT output: an ordinary caller, with the link passphrase if needed.
+        d.transports
+            .push(offer("srt_output", Some(9002), Some(true)));
+        assert_eq!(
+            srt_offer(&d),
+            Some(SrtOffer {
+                port: 9002,
+                latency_ms: Some(250),
+                via_output: true,
+                passphrase: true
+            })
+        );
+        // The listener of the link wins.
+        d.transports.push(offer("srt", Some(9001), None));
+        assert_eq!(
+            srt_offer(&d),
+            Some(SrtOffer {
+                port: 9001,
+                latency_ms: Some(250),
+                via_output: false,
+                passphrase: false
+            })
+        );
+        d.transports[2].port = None;
         assert_eq!(srt_offer(&d), None, "an offer without a port is no offer");
+        // No SRT at all, and the publisher says to take HTTP-TS.
+        d.transports.truncate(1);
+        d.hints = Some(crate::dto::LinkHints {
+            srt_http_fallback: true,
+            ..crate::dto::LinkHints::default()
+        });
+        assert!(srt_offer(&d).is_none() && srt_falls_back_to_http(&d));
     }
 
     #[test]

@@ -7,8 +7,10 @@
   import { onMount } from 'svelte';
   import type { SessionSummary } from '../api-types';
   import { api } from '../api';
+  import { countryName, countryShares, flag } from '../countries';
   import { bitrate, bitrateParts, bytes, duration, int } from '../format';
   import { live } from '../live.svelte';
+  import GeoAttribution from './GeoAttribution.svelte';
   import StatStrip, { type Figure } from './StatStrip.svelte';
 
   const DAY = 24 * 60 * 60_000;
@@ -26,18 +28,21 @@
   // ---- the last 24 hours, from the records of finished sessions ----------------------------
   let byProtocol = $state<SessionSummary | null>(null);
   let byClient = $state<SessionSummary | null>(null);
+  let byCountry = $state<SessionSummary | null>(null);
   let failed = $state(false);
 
   async function load() {
     const to = new Date();
     const q = new URLSearchParams({ from: new Date(to.getTime() - DAY).toISOString(), to: to.toISOString() });
     try {
-      const [p, c] = await Promise.all([
+      const [p, c, k] = await Promise.all([
         api.get<SessionSummary>(`/stats/summary?${q}&group_by=protocol`),
         api.get<SessionSummary>(`/stats/summary?${q}&group_by=client`),
+        api.get<SessionSummary>(`/stats/summary?${q}&group_by=country`),
       ]);
       byProtocol = p;
       byClient = c;
+      byCountry = k;
       failed = false;
     } catch {
       failed = true;
@@ -100,6 +105,17 @@
       countOpen((s) => s.client),
     ),
   );
+  // Viewers by country: the sessions of the last 24 hours and the ones open now, as far as their
+  // address has a country (a private or unlisted address, or GeoIP off, has none).
+  const countries = $derived(
+    countryShares(
+      byCountry?.rows ?? [],
+      open.map((s) => s.country),
+    ),
+  );
+  const countryTop = $derived(countries.shares.slice(0, 5));
+  const countryMax = $derived(countryTop[0]?.n ?? 1);
+  const countryRest = $derived(countries.shares.slice(5).reduce((sum, c) => sum + c.n, 0));
   const protocolTotal = $derived(protocols.reduce((sum, p) => sum + p.n, 0));
   const pct = (n: number) => `${Math.round((n / protocolTotal) * 100)}%`;
 
@@ -190,6 +206,28 @@
       <span class="t-small sep">{bitrate(rate)} going out</span>
     {/if}
   </p>
+
+  {#if countryTop.length > 0}
+    <section class="countries" aria-label="Viewers by country">
+      <h3 class="t-label">Viewers by country <span class="t-meta">&middot; sessions in the last 24 h</span></h3>
+      <ul>
+        {#each countryTop as c (c.code)}
+          <li>
+            <span class="flag" aria-hidden="true">{flag(c.code)}</span>
+            <span class="cname">{countryName(c.code)} <span class="t-meta">{c.code}</span></span>
+            <span class="bar" aria-hidden="true"><span style="width: {Math.max(2, Math.round((c.n / countryMax) * 100))}%"></span></span>
+            <span class="n num">{int(c.n)}</span>
+          </li>
+        {/each}
+      </ul>
+      {#if countryRest > 0 || countries.unknown > 0}
+        <p class="t-small rest">
+          {#if countryRest > 0}{int(countryRest)} more from other countries{/if}{#if countryRest > 0 && countries.unknown > 0}, {/if}{#if countries.unknown > 0}{int(countries.unknown)} without a known country{/if}
+        </p>
+      {/if}
+      <GeoAttribution />
+    </section>
+  {/if}
 </div>
 
 <style>
@@ -217,6 +255,60 @@
   }
   .dot.on {
     background: var(--onair);
+  }
+  .countries {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+    max-width: 560px;
+  }
+  .countries h3 {
+    margin: 0;
+  }
+  .countries ul {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .countries li {
+    display: grid;
+    grid-template-columns: 24px minmax(120px, 1fr) minmax(60px, 140px) 48px;
+    align-items: center;
+    gap: var(--s-3);
+    padding: 6px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .countries li:last-child {
+    border-bottom: 0;
+  }
+  .flag {
+    font-size: 16px;
+    line-height: 1;
+  }
+  .cname {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .bar {
+    height: 4px;
+    border-radius: 2px;
+    background: var(--line);
+    overflow: hidden;
+  }
+  .bar span {
+    display: block;
+    height: 100%;
+    background: var(--series-1, var(--navy));
+  }
+  .n {
+    text-align: right;
+  }
+  .rest {
+    margin: 0;
+    color: var(--ink-2);
   }
   .sep::before {
     content: '';

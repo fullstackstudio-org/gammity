@@ -12,6 +12,7 @@ mod cas;
 mod cluster;
 mod drm;
 mod dvr;
+mod geoip;
 mod link;
 mod link_wire;
 mod media;
@@ -27,6 +28,7 @@ pub use cas::*;
 pub use cluster::*;
 pub use drm::*;
 pub use dvr::*;
+pub use geoip::*;
 pub use link::*;
 pub use link_wire::*;
 pub use media::*;
@@ -1535,6 +1537,10 @@ pub struct SessionInfo {
     /// sends `v26.11-0-release`). Informational only.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub client_app: Option<String>,
+    /// Country of the client address, ISO 3166-1 alpha-2 (`NL`), from the GeoIP database
+    /// (`settings.geoip`). Absent for a private or unknown address, and when GeoIP is off.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub country: Option<String>,
     /// The player: the name given with a `player` query parameter (or SRT stream id field),
     /// else the first `settings.known_players` entry whose texts occur in the user agent.
     /// Informational only.
@@ -3965,6 +3971,7 @@ struct ApiTypes {
     config_version_content: ConfigVersionContent,
     config_version_diff: ConfigVersionDiff,
     session_summary: SessionSummary,
+    geoip_status: GeoIpStatus,
     scte35_insert: Scte35InsertRequest,
     scte35_insert_result: Scte35InsertResult,
     scte35: Scte35Response,

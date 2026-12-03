@@ -44,7 +44,7 @@ export interface Group {
 }
 
 /** Live blocks a group can lead with (see Group.lead). */
-export type LeadKey = 'updates' | 'hardware';
+export type LeadKey = 'updates' | 'hardware' | 'geoip';
 
 /** A live block drawn above the form of a section (state that sits next to the setting it belongs to). */
 export type BlockKey = 'users' | 'tokens' | 'cas-live' | 'host' | 'link' | 'cluster' | 'drm' | 'tls';
@@ -234,7 +234,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
         // setting); the form below keeps the link id, and every setting of those lists under Advanced.
         blocks: ['link', 'cluster'],
         groups: [
-          { path: 'link', title: 'Link', intro: 'The name of this server towards linked servers and the address they reach it at. Both fill themselves in; type only to change them.', only: ['id', 'advertise'] },
+          { path: 'link', title: 'Link', intro: 'The name of this server towards linked servers, the address they reach it at, and how they may pull streams over SRT. Everything fills itself in; type only to change it.', only: ['id', 'advertise', 'srt', 'srt_passphrase'] },
           { path: 'link', title: 'SRT port (automatic when empty)', intro: 'One UDP port serves every stream, because a caller names the stream it wants; without a port gammity picks one and tells the other servers.', only: ['srt_port'], advanced: true, parent: 'Link' },
           { path: 'link', title: 'Every setting of peers, upstreams and mirror rules', only: ['peers', 'upstreams', 'mirrors'], advanced: true, parent: 'Link' },
           { path: 'cluster', title: 'Cluster', intro: 'Run several servers as one. The Cluster page shows the nodes and has the same settings in more detail.' },
@@ -266,6 +266,8 @@ export const MENU: { title: string; sections: Section[] }[] = [
         groups: [
           { path: 'settings', title: 'DVR', intro: 'Where recordings are written and how much disk they may use. Each stream turns recording on and sets its own archive length.', only: ['dvr'] },
           { path: 'settings', title: 'Session records', intro: 'One record per finished viewer session, for the Sessions page and the statistics.', only: ['sessions'] },
+          { path: 'settings.geoip', title: 'Viewer countries', intro: 'Shows the country of each viewer on the Sessions page and counts viewers per country. gammity downloads a free country database (DB-IP) and renews it every month; it never decides who may watch.', only: ['enabled'], lead: 'geoip' },
+          { path: 'settings.geoip', title: 'Country database', intro: 'Use a database file of your own (.mmdb, MaxMind format), or download from another address, for example a MaxMind link with your key. Leave both empty for the free DB-IP database.', only: ['path', 'url'], advanced: true, parent: 'Viewer countries' },
           { path: 'settings', title: 'Media library', intro: 'Pictures and videos for fallbacks, kept in the data directory. Manage the files on the Media page.', only: ['media'] },
           { path: 'settings', title: 'Retention', intro: 'How long earlier config versions and the audit log are kept.', only: ['config_history', 'audit'], advanced: true },
         ],

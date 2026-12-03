@@ -37,6 +37,7 @@ gammity-update.workspace = true
 getrandom.workspace = true
 rustix = { workspace = true, features = ["time"] }
 lettre.workspace = true
+maxminddb.workspace = true
 qrcode.workspace = true
 reqwest.workspace = true
 ring.workspace = true

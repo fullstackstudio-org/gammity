@@ -196,7 +196,7 @@ pub(crate) async fn summary(State(api): State<ApiState>, Query(params): Query<Pa
             Some(_) => {}
             None => {
                 return Bad(format!(
-                    "unknown 'group_by' value '{name}' (day, stream, user, protocol or client)"
+                    "unknown 'group_by' value '{name}' (day, stream, user, protocol, client or country)"
                 ))
                 .into_response();
             }

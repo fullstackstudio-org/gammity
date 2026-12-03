@@ -165,11 +165,21 @@
           <page.default />
         {/await}
       {:else if router.path === '/media'}
-        {#await import('./pages/Media.svelte')}
-          <div class="loading" aria-busy="true">Loading the media library.</div>
-        {:then page}
-          <page.default />
-        {/await}
+        {#if router.mediaId}
+          {#await import('./pages/MediaItem.svelte')}
+            <div class="loading" aria-busy="true">Loading the file.</div>
+          {:then page}
+            {#key router.mediaId}
+              <page.default id={router.mediaId} />
+            {/key}
+          {/await}
+        {:else}
+          {#await import('./pages/Media.svelte')}
+            <div class="loading" aria-busy="true">Loading the media library.</div>
+          {:then page}
+            <page.default />
+          {/await}
+        {/if}
       {:else if router.path === '/sessions'}
         <Sessions />
       {:else if router.path === '/epg'}

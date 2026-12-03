@@ -2426,6 +2426,38 @@ export interface GeneratedSecret {
   secret: string;
 }
 
+/** Where the database in use came from. */
+export type GeoIpSource = "download" | "file";
+
+/** What the GeoIP service is doing. */
+export type GeoIpState = "disabled" | "loading" | "loaded" | "failed";
+
+/** Answer of `GET /geoip`. */
+export interface GeoIpStatus {
+  /** The credit the database's licence asks for (DB-IP, CC BY 4.0), to show wherever
+   * countries are shown. Absent for other databases. */
+  attribution?: string | null;
+  /** When the database was built, RFC 3339 in UTC. */
+  build_date?: string | null;
+  /** The file of the database in use. */
+  database?: string | null;
+  /** The type the database names itself, such as `DBIP-Country-Lite`. */
+  database_type?: string | null;
+  /** When the downloaded file was fetched, RFC 3339 in UTC. Only for a download. */
+  downloaded_at?: string | null;
+  /** A download is running right now. */
+  downloading: boolean;
+  /** Why the last download or read failed. With `state` `loaded` the previous database
+   * keeps answering. */
+  error?: string | null;
+  /** When gammity read the database into memory, RFC 3339 in UTC. */
+  loaded_at?: string | null;
+  /** Where the database in use came from. */
+  source?: GeoIpSource | null;
+  /** What the service is doing. */
+  state: GeoIpState;
+}
+
 /** A GPU the probe found. */
 export interface GpuDevice {
   /** Kernel driver or driver version. */
@@ -2878,6 +2910,9 @@ export interface LinkHints {
   max_bitrate_kbps?: number | null;
   /** Segment length of the archive (or of the HLS output), in seconds. */
   segment_s?: number | null;
+  /** The publisher offers SRT through its streams' own SRT outputs (`link.srt: outputs`)
+   * and this stream has none: a subscriber asked to pull over SRT takes HTTP-TS. */
+  srt_http_fallback?: boolean;
   /** SRT latency the publisher offers, in milliseconds. */
   srt_latency_ms?: number;
   /** Seconds an on-demand stream may need to come up (0 for a stream that always runs). */
@@ -2975,6 +3010,9 @@ export interface LinkOverview {
   /** The SRT listener of the link; `None` while there is none (no peers and no cluster, or
    * `link.srt_port` is 0). */
   srt?: LinkSrtView | null;
+  /** How the link offers SRT: `auto`, `outputs` or `off` (`link.srt`; `srt_port: 0` is
+   * `off`). */
+  srt_mode?: string;
   /** The servers this one pulls from (`link.upstreams`, and the inline form of `gammity`
    * inputs), with their state. */
   upstreams?: LinkUpstreamView[];
@@ -3173,13 +3211,17 @@ export interface LinkTrack {
 
 /** One way to pull the transport stream. */
 export interface LinkTransportOffer {
-  /** SRT latency in milliseconds (`srt`). */
+  /** SRT latency in milliseconds (`srt`, `srt_output`). */
   latency_ms?: number | null;
+  /** The caller needs the publisher's link SRT passphrase (`srt`, `srt_output`). Only that
+   * it is needed: the passphrase itself never travels over the link. */
+  passphrase?: boolean | null;
   /** Path under the link base URL (`http_ts`). */
   path?: string | null;
   /** UDP port of the SRT listener (`srt`). */
   port?: number | null;
-  /** `http_ts` or `srt`. */
+  /** `http_ts`, `srt` (the listener of the link, a caller signs with its link key) or
+   * `srt_output` (the stream's own SRT output in listener mode, an ordinary caller). */
   type?: string;
 }
 
@@ -5282,6 +5324,9 @@ export interface SessionInfo {
    * any name, it plays no part in access, and the dashboard shows it as "claimed". The
    * admitted user is left out when it is the same name. */
   client_claimed?: string | null;
+  /** Country of the client address, ISO 3166-1 alpha-2 (`NL`), from the GeoIP database
+   * (`settings.geoip`). Absent for a private or unknown address, and when GeoIP is off. */
+  country?: string | null;
   /** Chunks dropped. */
   dropped_chunks: number;
   /** Session id. */
@@ -5339,6 +5384,10 @@ export interface SessionRecord {
   /** The name the client gave itself (SRT stream id `u`, `client` query parameter); never
    * checked, see `SessionInfo`. */
   client_claimed?: string | null;
+  /** Country of the client address, ISO 3166-1 alpha-2, as the GeoIP database named it when
+   * the session ended (`settings.geoip`). Absent for a private or unknown address, and
+   * when GeoIP is off. Kept also when the address itself is stored only as a network. */
+  country?: string | null;
   /** Seconds between start and end. */
   duration_s: number;
   /** Why the session ended: `client_closed`, `stream_stopped`, `access_revoked`, `timeout`,
@@ -6121,6 +6170,9 @@ export interface SummaryRow {
   /** Known client name (empty for sessions from an address that is not listed); present when
    * grouped by `client`. */
   client?: string | null;
+  /** Country (ISO 3166-1 alpha-2; empty for sessions without one); present when grouped by
+   * `country`. */
+  country?: string | null;
   /** UTC day (`YYYY-MM-DD`) the sessions ended on; present when grouped by `day`. */
   day?: string | null;
   /** The most sessions that were open at the same moment, from the records. */

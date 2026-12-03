@@ -1096,6 +1096,7 @@ mod tests {
             default_id: "origin".to_owned(),
             advertise: None,
             default_advertise: None,
+            srt_mode: "auto".to_owned(),
             instance: None,
             protocol: 1,
             srt: None,

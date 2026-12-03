@@ -437,10 +437,10 @@ What can be shared (`share`, and `exclude` for parts of what is shared):
 |---|---|
 | `auth`, `epg`, `monitoring`, `logging`, `ui`, `rtmp`, `descramble` | the whole section |
 | `users`, `api_tokens`, `streams`, `multiplexes`, `adapters`, `softcam`, `cas`, `transcoders`, `transcode_profiles` | every entry of the list |
-| `<section>.<key>`, for example `epg.sources`, `settings.failover`, `settings.quality`, `link.mirrors` | one key of a section (`settings` and `link` only this way) |
+| `<section>.<key>`, for example `epg.sources`, `settings.failover`, `settings.quality`, `link.mirrors` | one key of a section (`settings` and `link` only this way; of `link` only `mirrors`, `srt` and `srt_passphrase`) |
 | `<list>:tag=<tag>` (streams, multiplexes), `<list>:id=<pattern>` (`*` matches any run of characters) | the entries of a list with that tag, or whose id matches |
 | `<section>:none` | nothing: the section stays local, also when `cluster.sync` shares it |
-| `defaults` | `auth`, `users`, `api_tokens`, `epg`, `monitoring`, `streams`, `multiplexes`, `transcoders`, `transcode_profiles`, `softcam`, `cas` and `link.mirrors` (never `link.peers`, `link.upstreams` or `link.srt_port`: those are a node's own trust relations) |
+| `defaults` | `auth`, `users`, `api_tokens`, `epg`, `monitoring`, `streams`, `multiplexes`, `transcoders`, `transcode_profiles`, `softcam`, `cas`, `link.mirrors`, `link.srt` and `link.srt_passphrase` (never `link.peers`, `link.upstreams` or `link.srt_port`: those are a node's own trust relations) |
 
 Never shared: `version`, `http`, `cluster` (except its `sync` and `groups`, see below), `settings.data_dir`,
 `link.peers`, `link.upstreams` and `link.srt_port` (a node's trust relations with servers outside the cluster are its
@@ -1090,13 +1090,17 @@ the default of every hop and `cluster.transport_rules` override it per pair:
   traffic (guide, preview picture, catch-up, `dvr.sync`) is not affected.
 - **Latency.** The rule's `latency_ms`, else `cluster.srt_latency_ms`, else what the providing node offers; the pull
   uses the larger of this and the input's own `latency_ms` and what the provider offers. 20 to 10000 ms.
-- **Both ends need the listener.** Every node runs the SRT listener of the link by itself (on an automatic port,
-  announced in its descriptors, unless `link.srt_port` names one). Validation refuses a rule over SRT on a node whose
-  `link.srt_port` is 0 (the listener turned off; error at the rule, or at `cluster.transport`). It can only check its
-  own config: the other nodes of the rule must not turn theirs off either, and need the same rules (or none: a pull is
-  decided by the consuming node alone). A hop the rules send over SRT to a node
-  without the listener fails, shows the reason in `GET /api/v1/link` and in the log, and is never silently HTTP;
-  the next provider or a backup input takes over.
+- **Both ends need SRT.** Every node offers SRT by itself with `link.srt: auto` (the default: the listener of the
+  link on an automatic port, announced in its descriptors, unless `link.srt_port` names one). With `link.srt: outputs`
+  a hop over SRT goes to the stream's own `srt` output on the providing node, and a stream without one is pulled over
+  HTTP-TS. Validation refuses a rule over SRT on a node whose SRT is off (`link.srt: off`, or `link.srt_port: 0`;
+  error at the rule, or at `cluster.transport`). It can only check its own config: the other nodes of the rule must not
+  turn theirs off either, and need the same rules (or none: a pull is decided by the consuming node alone). A hop the
+  rules send over SRT to a node that offers none fails, shows the reason in `GET /api/v1/link` and in the log, and is
+  never silently HTTP; the next provider or a backup input takes over.
+- **One passphrase for the cluster.** `link.srt_passphrase` (optional, 10 to 79 characters) is shared by `"defaults"`,
+  so it is set once and every node uses it on its listener and when it pulls from another node. See
+  [the link SRT passphrase](link.md#the-link-srt-passphrase).
 - **Changing rules.** The rules are read when a pull starts and again every second. A change restarts only the pulls
   whose transport (or SRT latency) it changed, over the new transport; every other pull keeps running untouched.
   The rules are not part of the shared configuration (`cluster.sync` never carries `cluster`); put the same rules on

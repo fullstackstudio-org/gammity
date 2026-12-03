@@ -30,6 +30,7 @@ mod drm;
 mod dvr;
 mod fallback;
 mod filter;
+mod geoip;
 mod inline;
 mod ladder;
 mod link;
@@ -204,8 +205,8 @@ struct Validator {
     transcoders: Vec<(String, Vec<String>, bool)>,
     /// `(id, enabled)` of `link.upstreams`, for the `from` of `gammity` inputs.
     link_upstreams: Vec<(String, bool)>,
-    /// `link.srt_port`, for the `link` outputs that offer only SRT.
-    link_srt_port: Option<u16>,
+    /// The SRT mode of the link in effect, for the `link` outputs that offer only SRT.
+    link_srt: crate::model::LinkSrt,
     /// The cluster names a `gammity` input may pull from (task 15.4): this node's id, the
     /// other nodes and the groups. Empty without a `cluster` section.
     cluster_names: ClusterNames,
@@ -408,6 +409,7 @@ impl Validator {
         self.ui(c);
         self.known_clients(c);
         self.known_players(c);
+        self.geoip(c);
         self.outputs_across_streams(c);
         self.cas_systems(c);
         self.scrambles(c);
@@ -2052,11 +2054,11 @@ impl Validator {
         let mut paths: HashMap<String, String> = HashMap::new();
         let mut udp_targets: HashMap<(std::net::IpAddr, u16), String> = HashMap::new();
         let mut srt_ports: HashMap<u16, String> = HashMap::new();
-        if let Some(port) = c
-            .link
-            .srt_port
-            .filter(|p| *p != 0 && (c.link.publishes() || c.cluster.is_some()))
-        {
+        if let Some(port) = c.link.srt_port.filter(|p| {
+            *p != 0
+                && c.link.srt_mode() == crate::model::LinkSrt::Auto
+                && (c.link.publishes() || c.cluster.is_some())
+        }) {
             srt_ports.insert(port, "link.srt_port".to_owned());
         }
 

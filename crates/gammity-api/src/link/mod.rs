@@ -923,6 +923,7 @@ impl LinkPublisher {
                     .collect()
             },
             derived_warnings: self.inner.store.effective_state().markers.warnings.clone(),
+            srt_mode: config.link.srt_mode().as_str().to_owned(),
             srt: serve_srt::srt_port_wanted(&config).map(|wanted| {
                 let status = self.srt_status();
                 match wanted {

@@ -1495,6 +1495,27 @@ export interface GammityMirror {
   preview?: boolean;
 }
 
+/** `settings.geoip`: where the country of a client address comes from. The country is shown
+ * on the sessions and counted in the session statistics; it is never used to admit or refuse
+ * a client.
+ * 
+ * By default gammity downloads the free DB-IP "IP to Country Lite" database (CC BY 4.0, see
+ * `docs/geoip.md`) into `data_dir/geoip/` and renews it every month. Set `path` to use a
+ * database file of your own instead, or `url` to download from another place. */
+export interface GeoIpSettings {
+  /** Look up the country of client addresses. When off, sessions have no country and
+   * nothing is downloaded. */
+  enabled?: boolean;
+  /** A MaxMind-format database (`.mmdb`) on this host, used instead of the download. A
+   * relative path is resolved against the directory of the config file. The file is read
+   * again when it changes. Not together with `url`. */
+  path?: string | null;
+  /** Download the database from this address instead of from DB-IP: a `.mmdb`, a `.mmdb.gz`
+   * or a `.tar.gz` that holds one (the form MaxMind serves, with the licence key in the
+   * address). It is fetched at the start and then every month. Not together with `path`. */
+  url?: string | null;
+}
+
 /** A GPU limit and switch (`settings.transcoding.gpus[]`). */
 export interface GpuLimit {
   /** The device: an index (`0`) or a render node (`/dev/dri/renderD128`). */
@@ -2208,13 +2229,38 @@ export interface Link {
   /** The peers that may read streams of this server (default closed: without peers,
    * `/link/v1/` answers 404 on every listener). Served on listeners with the `link` role. */
   peers?: LinkPeer[];
-  /** The UDP port peers pull streams over SRT from; empty picks one by itself.
+  /** How peers may pull streams over SRT: `auto` (one listener for the whole server),
+   * `outputs` (a stream's own SRT output) or `off` (HTTP-TS only).
+   * 
+   * `auto`: one SRT listener of the link serves every stream, on `srt_port` or an automatic
+   * port; callers are authorised with their link key. `outputs`: there is no listener of
+   * the link; a stream is offered over SRT only when it has an enabled `srt` output in
+   * listener mode that a subscriber can call without anything typed in (no `passphrase`,
+   * `streamid` or `packetfilter`, not bound to loopback), and the descriptor announces that
+   * output's port. Such a pull is not authorised with the link key: it is an ordinary
+   * caller of the output (its `play` policy and `max_clients` apply). Streams without such
+   * an output are pulled over HTTP-TS. `off`: HTTP-TS only. Default: `auto`. */
+  srt?: LinkSrt;
+  /** The SRT passphrase of the link, for every node of a cluster; empty: no extra
+   * passphrase.
+   * 
+   * 10 to 79 characters (`${env:NAME}` recommended). With `srt: auto` it is mixed into the
+   * key of every SRT pull, which is always encrypted with the caller's link key: a caller
+   * needs both. With `srt: outputs` a stream is offered over SRT only when its `srt` output
+   * has this passphrase (or both are empty). Subscribers use it when they connect: the
+   * other nodes of a cluster have it (`"defaults"` of `cluster.sync` shares it, so it is
+   * set once for the whole cluster), a server outside the cluster sets it on its upstream
+   * entry (`link.upstreams[].srt_passphrase`). Never sent over the link: a descriptor only
+   * says that a passphrase is needed. */
+  srt_passphrase?: Secret | null;
+  /** The UDP port peers pull streams over SRT from (`srt: auto`); empty picks one by itself.
    * 
    * One SRT listener serves every stream of this server (a caller names the stream in its
    * SRT stream id), so the port is per server, not per stream, and has nothing to do with
    * the ports of `srt` outputs. Without a port the listener starts on 8890, or on a free
    * port when 8890 is taken, and the descriptors announce it, so subscribers need no
-   * setting; set a port to keep it fixed (a firewall rule), or `0` to offer HTTP-TS only.
+   * setting; set a port to keep it fixed (a firewall rule). `0` is the older spelling of
+   * `srt: off`. Not used with `srt: outputs` or `off`.
    * Every caller is authorised during the SRT handshake with its link key (a signed stream
    * id, and a passphrase derived from the key); a caller without a valid signature never
    * receives a byte. Runs only with `peers` or a `cluster`; the other nodes of a cluster
@@ -2317,6 +2363,9 @@ export interface LinkSelector {
 /** What a peer may read of a stream. */
 export type LinkShare = "ts" | "meta" | "epg" | "preview" | "dvr" | "dvr_mirror";
 
+/** How the link offers SRT (`link.srt`). */
+export type LinkSrt = "auto" | "outputs" | "off";
+
 /** Which streams a peer may see. */
 export type LinkStreams = LinkStreamsKeyword | LinkSelector;
 
@@ -2361,6 +2410,10 @@ export interface LinkUpstream {
    * of this, the input's `latency_ms` and what the upstream offers. Default: what the
    * upstream offers. */
   srt_latency_ms?: number | null;
+  /** The SRT passphrase of the other server's link (its `link.srt_passphrase`, 10 to 79
+   * characters), for SRT pulls when it has one. Default: this server's own
+   * `link.srt_passphrase` (the one of the cluster). */
+  srt_passphrase?: Secret | null;
   /** The UDP port to call for SRT pulls when the upstream's SRT listener is reached on
    * another port than the one it announces (a port forward). Default: the port in the
    * upstream's descriptor. */
@@ -3873,6 +3926,10 @@ export interface Settings {
   ffmpeg_path?: string | null;
   /** Flush an incomplete chunk after this many milliseconds. */
   flush_ms?: number;
+  /** GeoIP: the country of a client address, for the session statistics only (viewers per
+   * country). It never takes part in access decisions. A free country database is
+   * downloaded in the background and renewed monthly. Applies live. See `docs/geoip.md`. */
+  geoip?: GeoIpSettings;
   /** HTTP-TS outputs collect the stream for this many milliseconds and then hand it to all
    * their clients as one piece: each client is woken and written to once per window (one
    * `writev`), not once per chunk. The clients get the stream this much later. The window is

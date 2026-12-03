@@ -255,8 +255,8 @@ async fn http_ts_hls_and_srt_sessions_are_recorded_and_summarised() {
         records(&s, &tokens.operator, "&stream=other").await.len(),
         0
     );
-    // The removed `package` and `country` groupings are refused, not ignored.
-    for group in ["package", "country"] {
+    // The removed `package` grouping is refused, not ignored.
+    for group in ["package"] {
         let r = as_token(
             &s,
             &tokens.operator,
@@ -448,6 +448,37 @@ async fn the_ip_is_cut_to_its_network_when_record_ip_is_off() {
     .await;
     let all = records(&s, &tokens.operator, "").await;
     assert_eq!(all[0]["ip"], "127.0.0.0");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sessions_without_a_country_group_under_the_empty_name_and_geoip_reports_its_state() {
+    let (text, tokens) = config(free_udp_port(), r#""geoip": { "enabled": false }"#);
+    let s = Server::start("sessstats-country", &text).await;
+    on_air(&s, &tokens.admin).await;
+    let (_, conn) = s.open_stream("/play/news", 5_000).await;
+    drop(conn);
+    s.wait_until("the session ended", async |s| {
+        !records(s, &tokens.operator, "").await.is_empty()
+    })
+    .await;
+    // No database, no country: the field stays out of the record.
+    let all = records(&s, &tokens.operator, "").await;
+    assert!(all[0].get("country").is_none(), "{}", all[0]);
+    let by_country = as_token(
+        &s,
+        &tokens.observer,
+        &format!("/api/v1/stats/summary?{}&group_by=country", range()),
+    )
+    .await;
+    assert_eq!(by_country.status, StatusCode::OK, "{}", by_country.text);
+    let rows = by_country.json()["data"]["rows"].clone();
+    assert_eq!(rows[0]["country"], "");
+    assert_eq!(rows[0]["sessions"], 1);
+    // Every dashboard role reads the state of the database.
+    let status = as_token(&s, &tokens.observer, "/api/v1/geoip").await;
+    assert_eq!(status.status, StatusCode::OK, "{}", status.text);
+    assert_eq!(status.json()["data"]["state"], "disabled");
+    assert_eq!(status.json()["data"]["downloading"], false);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

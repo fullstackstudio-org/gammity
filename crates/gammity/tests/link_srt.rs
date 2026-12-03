@@ -182,6 +182,95 @@ fn a_subscriber_pulls_over_the_announced_automatic_port() {
     assert_eq!(link["srt"]["port"], port, "the port did not move: {link}");
 }
 
+const SRT_PASS: &str = "link-srt-passphrase-01";
+
+/// `srt: outputs`: a stream with an SRT output in listener mode (encrypted with the link SRT
+/// passphrase) is pulled from that output; a stream without one is pulled over HTTP-TS although
+/// the input asks for SRT.
+#[test]
+fn with_outputs_a_stream_is_pulled_from_its_own_srt_output_or_over_http() {
+    let rig = LinkRig::new("srt-outputs");
+    let (pa, pb) = (Ports::new(), Ports::new());
+    let out = free_port();
+    let mut with_output = offered("ch1", "Own SRT output");
+    with_output["outputs"].as_array_mut().unwrap().push(json!({
+        "type": "srt", "id": "srt", "mode": "listener", "port": out, "passphrase": SRT_PASS
+    }));
+    let a = LinkNode::start(
+        rig.root(),
+        "a",
+        pa,
+        json!({ "peers": [peer("b", KEY_A)], "srt": "outputs", "srt_passphrase": SRT_PASS }),
+        json!([with_output, offered("ch2", "No SRT output")]),
+    );
+    let mut up = upstream("a", pa, "b", KEY_A);
+    up["srt_passphrase"] = json!(SRT_PASS);
+    let b = LinkNode::start(
+        rig.root(),
+        "b",
+        pb,
+        json!({ "upstreams": [up] }),
+        json!([
+            { "id": "ch1", "inputs": [gammity_input("main", &["a"], json!({ "transport": "srt" }))] },
+            { "id": "ch2", "inputs": [gammity_input("main", &["a"], json!({ "transport": "srt" }))] }
+        ]),
+    );
+    wait_until("both run", SECS_20, || {
+        b.input("ch1", "main")["state"] == "running" && b.input("ch2", "main")["state"] == "running"
+    });
+    assert_eq!(b.input("ch1", "main")["transport"], "srt");
+    assert_eq!(b.input("ch2", "main")["transport"], "http");
+    wait_until("both on air", SECS_20, || {
+        b.on_air("ch1") && b.on_air("ch2")
+    });
+    // No listener of the link runs; the passphrase shows nowhere.
+    let link = a.link();
+    assert!(link["srt"].is_null(), "{link}");
+    assert_eq!(link["srt_mode"], "outputs");
+    for shown in [a.link().to_string(), b.link().to_string(), a.log(), b.log()] {
+        assert!(!shown.contains(SRT_PASS), "the passphrase leaked");
+    }
+}
+
+/// `srt: auto` with a link SRT passphrase: a subscriber without it is told why it cannot pull
+/// over SRT; with it the pull runs.
+#[test]
+fn the_link_passphrase_is_needed_on_the_automatic_listener() {
+    let rig = LinkRig::new("srt-pass");
+    let (pa, pb) = (Ports::new(), Ports::new());
+    let a = LinkNode::start(
+        rig.root(),
+        "a",
+        pa,
+        json!({ "peers": [peer("b", KEY_A)], "srt_passphrase": SRT_PASS }),
+        json!([offered("ch1", "Passphrase")]),
+    );
+    let b = LinkNode::start(
+        rig.root(),
+        "b",
+        pb,
+        json!({ "upstreams": [upstream("a", pa, "b", KEY_A)] }),
+        json!([{ "id": "ch1", "inputs": [gammity_input("main", &["a"], json!({ "transport": "srt" }))] }]),
+    );
+    // The reason alternates with "waiting before trying again": the test looks at the
+    // failures and at the fact that nothing arrived.
+    wait_until(
+        "the pull fails for want of the passphrase",
+        Duration::from_secs(40),
+        || {
+            let i = b.input("ch1", "main");
+            i["state"] == "failed" && i["reconnects"].as_u64().unwrap_or(0) >= 1
+        },
+    );
+    assert_eq!(b.input("ch1", "main")["bytes"], 0);
+    b.edit(|c| c["link"]["upstreams"][0]["srt_passphrase"] = json!(SRT_PASS));
+    wait_until("B pulls over SRT", Duration::from_secs(60), || {
+        let i = b.input("ch1", "main");
+        i["state"] == "running" && i["transport"] == "srt"
+    });
+    assert_eq!(a.link()["sessions"][0]["transport"], "srt");
+}
+
 #[test]
 fn an_explicit_srt_is_never_silently_http_and_the_listener_follows_the_config() {
     let rig = LinkRig::new("srt-explicit");

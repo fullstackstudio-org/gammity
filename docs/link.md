@@ -667,20 +667,28 @@ HTTP-TS is the default way to pull a stream, and it is the right one on a good n
 sites, over the internet) TCP stalls the whole stream on every lost packet, and SRT recovers the loss within a latency
 you choose. The link therefore has a second transport, SRT, with the same keys, the same grants and the same failover.
 
-**Publisher.** Nothing to set: one SRT listener per process serves every peer and every stream on all IPv4 addresses.
+**Publisher.** `link.srt` chooses how the link offers SRT (Settings, Link & cluster, Link: "Streams over SRT"):
+
+| `link.srt` | What peers get |
+|---|---|
+| `auto` (default) | One SRT listener of the link for the whole server, on an automatic port; every caller is authorised with its link key. |
+| `outputs` | No listener of the link. A stream goes over SRT only through its own `srt` output in listener mode; streams without one are pulled over HTTP-TS. See [SRT through the streams' own outputs](#srt-through-the-streams-own-outputs). |
+| `off` | HTTP-TS only. `link.srt_port: 0` is the older spelling of `off` and keeps working. |
+
+In `auto`, nothing else needs setting: one SRT listener per process serves every peer and every stream on all IPv4 addresses.
 A caller names the stream it wants in its SRT stream id, so the port is one per server, not one per stream, and it has
 nothing to do with the ports of `srt` outputs. Without `link.srt_port` the listener starts on UDP 8890, or on a port
 the system picks when 8890 is taken (by another program, or by an `srt` input or output of the config in listener
 mode), and the descriptors announce the port it runs on, so subscribers need no setting. Set `link.srt_port` to keep
-the port fixed (a firewall rule, a port forward), or to `0` to offer HTTP-TS only:
+the port fixed (a firewall rule, a port forward); it is only used in `auto`:
 
 ```json
 { "link": { "id": "origin-ams", "srt_port": 9100,
             "peers": [ { "id": "edge-1", "key": "${env:GAMMITY_LINK_KEY_EDGE_1}" } ] } }
 ```
 
-The listener starts when there are peers (or a cluster), stops when they go or the port is set to 0, and moves when
-the port changes; an automatic port moves when a configured `srt` listener wants it. no stream, no HTTP pull and no running SRT pull is touched by that
+The listener starts when there are peers (or a cluster), stops when they go or `link.srt` leaves `auto`, and moves
+when the port changes; an automatic port moves when a configured `srt` listener wants it. No stream, no HTTP pull and no running SRT pull is touched by that
 (a pull that is running is never cut by a change of the listener, only by the rules that cut any pull: a removed or
 disabled peer, a stream that left the grant, a changed filter). A port that cannot be bound is retried every 10 s and
 shown in `GET /api/v1/link` (`srt.error`; `srt.port` is the port in use, `srt.automatic` says it was picked). Open
@@ -700,7 +708,7 @@ offers `srt` (port and latency) while the listener runs and the stream's `link` 
 in the descriptor; `link.upstreams[].srt_port` names another port when the publisher is reached through a port
 forward. The latency is the largest of the input's `latency_ms`, the upstream entry's `srt_latency_ms` and the
 publisher's offer (200 ms by default). An explicit `srt` is **never silently HTTP**: when the upstream does not offer
-SRT for the stream (`srt_port: 0` there, or its `link` output offers HTTP only) or the handshake is refused, that
+SRT for the stream (`srt: off` there, or its `link` output offers HTTP only) or the handshake is refused, that
 provider fails and the next provider, or a backup input, takes over. Providers, stickiness, failover, `timeout_s` and
 the loop check are the same as for HTTP; the transport is per pull, so one upstream can serve one stream over SRT and
 another over HTTP at the same time.
@@ -710,6 +718,45 @@ the round-trip time, the packets lost on the way to the peer and the packets sen
 `GET /api/v1/link`). The subscriber shows `transport: "srt"` on the input with its latency, round-trip time and, from
 the receiver's side, packets lost, recovered by a retransmission, and given up on (`inputs[].srt`). A pull with
 `dropped` above 0 lost data that could not be recovered within the latency: raise it.
+
+### SRT through the streams' own outputs
+
+With `"srt": "outputs"` the link runs no SRT listener of its own. The descriptor of a stream offers SRT (as
+`srt_output`, with the output's port and the larger of the two latencies) when the stream has an enabled `srt` output in
+listener mode that a subscriber can call with nothing typed in:
+
+- no `streamid` and no `packetfilter` (the subscriber could not know them), and not bound to a loopback `host`;
+- its `passphrase` is the link SRT passphrase (below): both empty, or the same. An output with another passphrase, or
+  with none while the link has one, is not offered, and validation says so at the output's `passphrase`. The link never
+  carries an output's own passphrase.
+
+A stream without such an output is pulled over HTTP-TS, also by an input or a cluster rule that asks for SRT: the
+descriptor says so (`hints.srt_http_fallback`), so this is not the "never silently HTTP" case of a publisher that
+offers no SRT at all. The pull is an ordinary caller of the output: it is not signed with the link key, it counts
+against the output's `max_clients`, the output's (or the stream's) `play` policy applies to the subscriber's address,
+the output's component filter and stage decide what it carries, and the publisher shows it with the output's sessions
+rather than as a peer session. Which peers learn of the port is still decided by the grants (only a peer that may read
+the stream gets its descriptor), but the output itself is open to anyone who can reach the port, as any SRT output is.
+Use `auto` when the link keys should guard SRT.
+
+### The link SRT passphrase
+
+`link.srt_passphrase` (10 to 79 characters, `${env:NAME}` recommended) is an optional passphrase for SRT over the
+link. Empty, nothing changes: in `auto` every pull is still encrypted (AES-256) with a key derived from the caller's
+link key; in `outputs` only outputs without a passphrase are offered (and their pulls are not encrypted).
+
+- In `auto` it is mixed into the key of every pull (an HMAC of the key-derived passphrase over the link passphrase): a
+  caller needs both its link key and the passphrase.
+- In `outputs` it is the passphrase the streams' SRT outputs must have to be offered, and subscribers use it to call
+  them.
+
+It is set once for a cluster: `"defaults"` of `cluster.sync` shares `link.srt` and `link.srt_passphrase` (they can also
+be named alone, `"link.srt_passphrase"`), so every node publishes and subscribes with the same one. A server outside
+the cluster that pulls from it sets the passphrase on its upstream entry, `link.upstreams[].srt_passphrase`; without
+one, a subscriber uses its own `link.srt_passphrase`. The passphrase never travels over the link: a descriptor only says
+that one is needed (`"passphrase": true` on the SRT offer), and a subscriber that has none fails that provider with a
+reason that says so (an input that asked for SRT then moves on to the next provider or a backup input). It is redacted
+like every secret in the API, the dashboard and the logs.
 
 ### How a caller is authorised
 
