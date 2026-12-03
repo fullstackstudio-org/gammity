@@ -2283,7 +2283,7 @@ export interface EpgProgramme {
 }
 
 /** The type of an EPG source. */
-export type EpgSourceKind = "xmltv" | "eit";
+export type EpgSourceKind = "xmltv" | "eit" | "hook";
 
 /** How the last refresh of an EPG source went. */
 export type EpgSourceState = "pending" | "ok" | "error";

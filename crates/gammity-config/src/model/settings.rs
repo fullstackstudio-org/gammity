@@ -190,6 +190,14 @@ pub struct Settings {
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<ServiceDefaults>)]
     pub service: ServiceDefaults,
+    /// Whether hook endpoints may run local scripts (`hooks.endpoints[].exec`). **Insecure**:
+    /// a script runs with the rights of the user gammity runs as. Off by default. This setting
+    /// is read from the config file once, at start: it cannot be changed through the
+    /// dashboard, the API, an import, a restore or the cluster, and a change in the file needs
+    /// a restart. See docs/hooks.md.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<super::hooks::HookScripts>)]
+    pub hook_scripts: super::hooks::HookScripts,
 }
 
 /// `settings.service`: the service description every stream inherits.
@@ -451,6 +459,7 @@ impl Default for Settings {
             known_clients: Vec::new(),
             known_players: Vec::new(),
             service: ServiceDefaults::default(),
+            hook_scripts: super::hooks::HookScripts::default(),
         }
     }
 }

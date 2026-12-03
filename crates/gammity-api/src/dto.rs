@@ -2383,6 +2383,8 @@ pub enum EpgSourceKind {
     Xmltv,
     /// EIT read from the signal of a stream.
     Eit,
+    /// A guide delivered by a hook endpoint (`hooks.endpoints` of type `epg_fetch`).
+    Hook,
 }
 
 /// How the last refresh of an EPG source went.

@@ -240,6 +240,10 @@ export type AuthBackend = {
   /** Seconds between re-checks of running sessions; a refusal closes the session with the
    * reason `access_revoked` (0 = off). */
   recheck_s?: number;
+  /** Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+   * timestamp and the request, so the receiver can check that gammity sent it. Optional;
+   * see docs/hooks.md. */
+  secret?: Secret | null;
   /** How long to wait for an answer, in milliseconds. */
   timeout_ms?: number;
   type: "http";
@@ -1154,6 +1158,9 @@ export interface EpgSource {
   adapter?: string | null;
   /** `eit` only: number of days ahead to keep (default 7). */
   days?: number | null;
+  /** `hook` only: id of an `epg_fetch` endpoint in `hooks.endpoints` that delivers the guide
+   * every `refresh_s` seconds, as gammity EPG JSON. See docs/hooks.md. */
+  hook?: string | null;
   /** Unique id, referenced by `streams[].epg.source` and `epg.exports[].sources`. */
   id: string;
   /** Channel id replacement table `{"old-id": "new-id"}`, applied when the source is read. */
@@ -1166,9 +1173,13 @@ export interface EpgSource {
    * `url` (which then only says where it comes from). Never written in a config file: the
    * derivation of the effective config sets it, and a file that sets it is refused. */
   link?: string | null;
+  /** `hook` only: values sent to the hook with every call (at most 16 entries of 256
+   * characters), for example a region. They are shown in the dashboard and the API: do not
+   * put credentials here. */
+  params?: Record<string, string>;
   /** Local XMLTV file. Mutually exclusive with `url`. XMLTV only. */
   path?: string | null;
-  /** Refresh interval in seconds. XMLTV only. */
+  /** Refresh interval in seconds. XMLTV and hook sources. */
   refresh_s?: number;
   /** `eit` only: also collect the schedule tables (default true). */
   schedule?: boolean | null;
@@ -1190,7 +1201,7 @@ export interface EpgSource {
 }
 
 /** The kind of an EPG source. */
-export type EpgSourceType = "xmltv" | "eit";
+export type EpgSourceType = "xmltv" | "eit" | "hook";
 
 /** Which EIT tables an `eit` source collects. */
 export type EpgTables = "actual" | "other" | "both";
@@ -1239,8 +1250,9 @@ export type Exporter = {
    * The alert event is `errors_high`. */
   errors_threshold?: number | null;
   /** Events to send. Default: all of them, except `session_start`, `session_end`,
-   * `rtmp_publish_start`, `rtmp_publish_end`, `dvr_disk_full` and `dvr_recording`, which are
-   * only sent when listed here (they are one event per viewer, publisher or archive). */
+   * `rtmp_publish_start`, `rtmp_publish_end`, `dvr_disk_full`, `dvr_recording` and
+   * `config_changed`, which are only sent when listed here (they are one event per viewer,
+   * publisher, archive or config change). */
   events?: WebhookEvent[];
   /** Extra request headers (for example an `Authorization` header). */
   headers?: Record<string, Secret>;
@@ -1252,6 +1264,10 @@ export type Exporter = {
   /** How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)
    * before the event is dropped. Default: 5. */
   retries?: number;
+  /** Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+   * timestamp and the request, so the receiver can check that gammity sent it. Optional;
+   * see docs/hooks.md. */
+  secret?: Secret | null;
   /** Template of the request body, with `{{field}}` placeholders (`event`, `stream`,
    * `stream_name`, `part`, `input`, `from`, `reason`, `value`, `time`, `host`, `version`, `url`).
    * Without it the standard JSON object is posted. In a JSON `content_type` the values are
@@ -1644,6 +1660,137 @@ export type HlsVariant = HlsVariantName | HlsMaxBandwidth | HlsIndex;
 /** Named HLS variant choices. */
 export type HlsVariantName = "highest" | "lowest";
 
+/** One hook endpoint. The `type` key selects the hook point it serves. */
+export type HookEndpoint = {
+  /** Host names the endpoint may point an input at: names, `*.suffix` patterns or IP
+   * addresses. When set, an answer for any other host is refused. Loopback, link-local,
+   * unspecified and multicast addresses and `localhost` are refused unless listed here. */
+  allowed_hosts?: string[];
+  /** Seconds an answer is reused when it carries no `ttl_s` of its own. 0 (default) asks
+   * on every connect. */
+  cache_s?: number;
+  /** Disabled endpoints are not called: an input bound to one opens its configured address. */
+  enabled?: boolean;
+  /** A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`
+   * is set in the config file. */
+  exec?: HookExec | null;
+  /** Extra request headers (for example `Authorization`); the values are secrets. For a URL
+   * endpoint only. */
+  headers?: Record<string, Secret>;
+  /** Unique id; `inputs[].resolve.hook` refers to it. */
+  id: string;
+  /** Most calls in flight at the same time; further calls wait. Without a value a URL
+   * endpoint allows 8 and a script 2 (at most 256, and 16 for a script). */
+  max_concurrency?: number | null;
+  /** Seconds past its time-to-live an earlier answer may still be used while the endpoint
+   * fails. Default: 300. */
+  max_stale_s?: number;
+  /** What happens when the endpoint fails or does not answer and no earlier answer can be
+   * used. Default: `fail`. */
+  on_error?: ResolveOnError;
+  /** Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+   * timestamp and the body. For a URL endpoint only. */
+  secret?: Secret | null;
+  /** Timeout of one call, in milliseconds. Default: 3000. */
+  timeout_ms?: number;
+  type: "input_resolve";
+  /** `http://` or `https://` URL that receives the request. Exactly one of `url` and
+   * `exec`. Redirects are never followed. */
+  url?: string | null;
+} | {
+  /** Disabled endpoints are not asked. */
+  enabled?: boolean;
+  /** A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`
+   * is set in the config file. */
+  exec?: HookExec | null;
+  /** Extra request headers (for example `Authorization`); the values are secrets. For a URL
+   * endpoint only. */
+  headers?: Record<string, Secret>;
+  /** Unique id; shown in front of the problems it reports. */
+  id: string;
+  /** Most calls in flight at the same time; further calls wait. Without a value a URL
+   * endpoint allows 8 and a script 2 (at most 256, and 16 for a script). */
+  max_concurrency?: number | null;
+  /** What happens when the endpoint fails or does not answer. `allow` (default) lets the
+   * change through; `deny` refuses it, which also means that no change can be saved
+   * through the dashboard or the API while the endpoint is unreachable. */
+  on_error?: ValidateOnError;
+  /** Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+   * timestamp and the body. For a URL endpoint only. */
+  secret?: Secret | null;
+  /** Timeout of one call, in milliseconds. Default: 3000. */
+  timeout_ms?: number;
+  type: "config_validate";
+  /** `http://` or `https://` URL that receives the request. Exactly one of `url` and
+   * `exec`. Redirects are never followed. */
+  url?: string | null;
+} | {
+  /** Disabled endpoints are not called: a source that names one stays empty. */
+  enabled?: boolean;
+  /** A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`
+   * is set in the config file. */
+  exec?: HookExec | null;
+  /** Extra request headers (for example `Authorization`); the values are secrets. For a URL
+   * endpoint only. */
+  headers?: Record<string, Secret>;
+  /** Unique id; `epg.sources[].hook` refers to it. */
+  id: string;
+  /** Most calls in flight at the same time; further calls wait. Without a value a URL
+   * endpoint allows 8 and a script 2 (at most 256, and 16 for a script). */
+  max_concurrency?: number | null;
+  /** Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+   * timestamp and the body. For a URL endpoint only. */
+  secret?: Secret | null;
+  /** Timeout of one call, in milliseconds. Default: 30000. */
+  timeout_ms?: number;
+  type: "epg_fetch";
+  /** `http://` or `https://` URL that receives the request. Exactly one of `url` and
+   * `exec`. Redirects are never followed. */
+  url?: string | null;
+};
+
+/** A local script that serves a hook instead of a URL. **Insecure**: the script runs with the
+ * rights of the user gammity runs as, and only when `settings.hook_scripts.enabled` is on,
+ * which can be set in the config file only (not through the dashboard or the API). The
+ * request JSON arrives on stdin and the answer is read from stdout; see docs/hooks.md. */
+export interface HookExec {
+  /** Arguments, as a list: they are passed as they are, with no shell. Request data never
+   * reaches the command line. */
+  args?: string[];
+  /** Environment variables of the script, added to a clean environment. The values are
+   * secrets. `PATH`, `LD_*` and `GAMMITY_HOOK*` cannot be set. */
+  env?: Record<string, Secret>;
+  /** File name of the script in `settings.hook_scripts.dir`, without a path, for example
+   * `resolve.py`. The file must be an executable regular file owned by root or by the user
+   * gammity runs as, and not writable by group or others. */
+  file: string;
+}
+
+/** `settings.hook_scripts`: whether hook endpoints may run local scripts. **Insecure by
+ * nature**: a script runs with the rights of the user gammity runs as. The switch is read
+ * from the config file once, at start: it cannot be changed through the dashboard, the API,
+ * an import, a restore or the cluster, and a change in the file needs a restart. */
+export interface HookScripts {
+  /** The directory the scripts are looked up in; `exec.file` is a name in it. Keep it owned
+   * by root and not writable by others. Default: `/etc/gammity/hooks.d`. */
+  dir?: string;
+  /** Allow hook endpoints with an `exec` script to run. Off by default: without it a script
+   * endpoint never runs. Only read from the config file at start. */
+  enabled?: boolean;
+  /** When gammity runs as root: the group id the scripts run as instead. */
+  gid?: number | null;
+  /** When gammity runs as root: the user id the scripts run as instead. */
+  uid?: number | null;
+}
+
+/** The `hooks` section: external endpoints gammity calls at fixed points. See docs/hooks.md. */
+export interface Hooks {
+  /** The hook endpoints. Each one is called with a signed JSON request at the point its
+   * `type` names. A hook never runs per packet, and a slow or dead hook never stalls a
+   * stream. Applies live: the next call uses the new definition, nothing restarts. */
+  endpoints?: HookEndpoint[];
+}
+
 /** HTTP server configuration. */
 export interface HttpConfig {
   /** Origins (`https://dash.example.net`) whose pages may call the API with a Bearer
@@ -1773,6 +1920,10 @@ export type Input = {
   priority?: number | null;
   /** Seconds to wait before reconnecting. */
   reconnect_delay_s?: number;
+  /** Ask a hook for the address (and credentials) of this input every time it connects,
+   * for example a signed CDN URL that expires. The configured address stays the fallback
+   * (`on_error: "configured"`) and what the dashboard shows. See docs/hooks.md. */
+  resolve?: InputResolve | null;
   /** Stable mode for an unstable source: a delay buffer between the input and the stream,
    * paced by the source's PCR, and optionally redundant sources merged with this one. See
    * docs/inputs.md, "Stable mode". */
@@ -1818,6 +1969,10 @@ export type Input = {
   /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
    * in the list. */
   priority?: number | null;
+  /** Ask a hook for the address (and credentials) of this input every time it connects,
+   * for example a signed CDN URL that expires. The configured address stays the fallback
+   * (`on_error: "configured"`) and what the dashboard shows. See docs/hooks.md. */
+  resolve?: InputResolve | null;
   /** Timeout for fetching one segment, in seconds. */
   segment_timeout_s?: number;
   /** Stable mode for an unstable source: a delay buffer between the input and the stream,
@@ -1870,6 +2025,10 @@ export type Input = {
   /** Access policy for senders publishing to this listener; replaces `auth.publish`. Only
    * `allow`, `deny` and `backend` apply. */
   publish?: PlayPolicy | null;
+  /** `caller` mode only: ask a hook for the address (host, port) and the stream id and
+   * passphrase of this input every time it connects. The configured address stays the
+   * fallback (`on_error: "configured"`) and what the dashboard shows. See docs/hooks.md. */
+  resolve?: InputResolve | null;
   /** Stable mode for an unstable source: a delay buffer between the input and the stream,
    * paced by the source's PCR, and optionally redundant sources merged with this one. See
    * docs/inputs.md, "Stable mode". */
@@ -1908,6 +2067,10 @@ export type Input = {
   priority?: number | null;
   /** Seconds to wait before reconnecting; doubles on repeated failures (up to 30 s). */
   reconnect_delay_s?: number;
+  /** Ask a hook for the address (and credentials) of this input every time it connects,
+   * for example a signed CDN URL that expires. The configured address stays the fallback
+   * (`on_error: "configured"`) and what the dashboard shows. See docs/hooks.md. */
+  resolve?: InputResolve | null;
   /** Seconds without data before the input counts as failed, and the RTSP response
    * timeout. Default: 10. */
   timeout_s?: number | null;
@@ -1946,6 +2109,10 @@ export type Input = {
    * `deny` and `backend` apply; `token`, `user` and `password` of the stream key's query
    * reach the backend. */
   publish?: PlayPolicy | null;
+  /** `caller` mode only: ask a hook for the address and the stream name and key of this
+   * input every time it connects. The configured address stays the fallback
+   * (`on_error: "configured"`) and what the dashboard shows. See docs/hooks.md. */
+  resolve?: InputResolve | null;
   /** How long the input may deliver no data before it counts as failed. Default: 5 s. */
   timeout_s?: number | null;
   type: "rtmp";
@@ -2165,6 +2332,18 @@ export type Input = {
   /** Inline form: base URL of the other server's link listener, instead of `from`. */
   url?: string | null;
 };
+
+/** The binding of an input to an `input_resolve` endpoint: the input's address and credentials
+ * are asked from the hook when it connects. For `http`, `hls` and `rtsp` inputs and for `rtmp`
+ * and `srt` inputs in caller mode. */
+export interface InputResolve {
+  /** Id of an `input_resolve` endpoint in `hooks.endpoints`. */
+  hook: string;
+  /** Values sent to the hook with every call (at most 16 entries of 256 characters), for
+   * example the channel name at the provider. They are shown in the dashboard and the API:
+   * do not put credentials here. */
+  params?: Record<string, string>;
+}
 
 /** Interlaced output. */
 export type Interlace = "tff" | "bff" | "mbaff";
@@ -3777,6 +3956,9 @@ export type Require2fa = false | ("admins" | "all");
 /** How the picture is fitted to `width` x `height`. */
 export type Resize = "scale" | "fit" | "crop";
 
+/** What an `input_resolve` endpoint does when it fails or does not answer. */
+export type ResolveOnError = "fail" | "configured";
+
 /** Role of a user or API token. */
 export type Role = "admin" | "operator" | "observer" | "stream";
 
@@ -4013,6 +4195,12 @@ export interface Settings {
    * country). It never takes part in access decisions. A free country database is
    * downloaded in the background and renewed monthly. Applies live. See `docs/geoip.md`. */
   geoip?: GeoIpSettings;
+  /** Whether hook endpoints may run local scripts (`hooks.endpoints[].exec`). **Insecure**:
+   * a script runs with the rights of the user gammity runs as. Off by default. This setting
+   * is read from the config file once, at start: it cannot be changed through the
+   * dashboard, the API, an import, a restore or the cluster, and a change in the file needs
+   * a restart. See docs/hooks.md. */
+  hook_scripts?: HookScripts;
   /** HTTP-TS outputs collect the stream for this many milliseconds and then hand it to all
    * their clients as one piece: each client is woken and written to once per window (one
    * `writev`), not once per chunk. The clients get the stream this much later. The window is
@@ -5055,6 +5243,9 @@ export interface UserTotp {
   secret: Secret;
 }
 
+/** What a `config_validate` endpoint does when it fails or does not answer. */
+export type ValidateOnError = "allow" | "deny";
+
 /** Video of one rendition: `"copy"` or an encoder setup. */
 export type Video = CopyMarker | VideoEncode;
 
@@ -5134,7 +5325,7 @@ export interface VideoEncode {
 export type VideoOverride = CopyMarker | Record<string, unknown>;
 
 /** An event a webhook can be told about. */
-export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag" | "tls_cert_expiring" | "listener_failed";
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag" | "tls_cert_expiring" | "listener_failed" | "hook_failing" | "hook_recovered" | "config_changed";
 
 /** Orbital position side. */
 export type WestEast = "west" | "east";

@@ -7144,6 +7144,11 @@
           "const": "eit",
           "description": "EIT read from the signal of a stream.",
           "type": "string"
+        },
+        {
+          "const": "hook",
+          "description": "A guide delivered by a hook endpoint (`hooks.endpoints` of type `epg_fetch`).",
+          "type": "string"
         }
       ]
     },

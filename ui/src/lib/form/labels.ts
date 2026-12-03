@@ -373,6 +373,12 @@ export const KEY_LABELS: Record<string, string> = {
   descriptors: 'Extra descriptors',
   pid_base: 'First PID',
   max_connections_per_ip: 'Most connections per address',
+  // Hooks
+  hook: 'Hook endpoint',
+  allowed_hosts: 'Allowed hosts',
+  args: 'Arguments',
+  gid: 'Group ID',
+  uid: 'User ID',
   // Settings
   ffmpeg_path: 'Path to ffmpeg',
   manual_ad_breaks: 'Insert ad breaks by hand',
@@ -516,6 +522,9 @@ export const ENUM_WORDS: Record<string, string> = {
   cluster_node_down: 'A node goes down', standby_active: 'The standby takes over', standby_passive: 'The standby steps back', input_stalled: 'An input stalls',
   mirror_down: 'A mirror stops', buffer_underrun: 'A buffer runs empty', softcam_failover: 'A softcam fails over', softcam_recovered: 'A softcam recovers',
   dvr_sync_lag: 'Recording mirror falls behind', tls_cert_expiring: 'A certificate is about to expire', listener_failed: 'A listener fails to start',
+  // Hooks
+  hook: 'Hook (your own service)', input_resolve: 'Resolve an input address', config_validate: 'Check config changes', epg_fetch: 'Fetch the programme guide',
+  configured: 'Use the configured address', hook_failing: 'A hook starts failing', hook_recovered: 'A hook recovers', config_changed: 'The config is changed',
   // Syslog facilities
   kern: 'Kernel', mail: 'Mail', daemon: 'Daemon', auth: 'Authorization', syslog: 'Syslog', lpr: 'Printer', news: 'News', uucp: 'UUCP', cron: 'Cron',
   authpriv: 'Private authorization', ftp: 'FTP', local0: 'Local 0', local1: 'Local 1', local2: 'Local 2', local3: 'Local 3', local4: 'Local 4',

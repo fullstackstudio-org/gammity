@@ -104,6 +104,7 @@ fn source_status(s: &SourceStatus) -> EpgSourceStatus {
         kind: match s.info.kind {
             EpgSourceType::Xmltv => EpgSourceKind::Xmltv,
             EpgSourceType::Eit => EpgSourceKind::Eit,
+            EpgSourceType::Hook => EpgSourceKind::Hook,
         },
         location: s.info.location.clone(),
         state: match s.state {
