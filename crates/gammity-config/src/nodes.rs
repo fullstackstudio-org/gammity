@@ -8,8 +8,10 @@
 //! the canonical JSON of a config is the document as written and a typed change reaches the
 //! document at the authored path. See [`resolve`] for the rules.
 
+mod convert;
 mod resolve;
 
+pub use convert::{Moved, Note, convert_counted, convert_document, resolves_equal};
 pub use resolve::resolve;
 
 use crate::model::{Config, Link, Node, UiConfig};
