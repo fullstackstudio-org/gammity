@@ -2296,6 +2296,8 @@ export interface EpgSourceStatus {
   eit?: EpgEitStatus | null;
   /** Programmes in the data currently served (only channels in use keep programmes). */
   events: number;
+  /** The hook endpoint a `hook` source takes its guide from. */
+  hook?: string | null;
   /** Source id. */
   id: string;
   /** Source type. */
@@ -2694,6 +2696,109 @@ export interface HistoryStream {
   no_signal_seconds: number;
 }
 
+/** One endpoint of `hooks.endpoints` with what it did since it was built. */
+export interface HookEndpointStatus {
+  /** What uses it: the inputs that name it (`<stream>/<input>`) and the EPG sources of
+   * type `hook` that name it (`epg:<id>`). */
+  bindings: string[];
+  /** Calls not sent because the breaker was open. */
+  breaker_open: number;
+  /** Answers taken from the cache instead of a call. */
+  cache_hits: number;
+  /** Calls so far, whatever the result. */
+  calls: number;
+  /** Whether the config enables it. */
+  enabled: boolean;
+  /** Why a `broken` endpoint cannot be used. */
+  error?: string | null;
+  /** Calls that failed. */
+  errors: number;
+  /** Endpoint id. */
+  id: string;
+  /** Calls running now. */
+  in_flight: number;
+  /** The last call. */
+  last_call?: HookLastCall | null;
+  /** The last failure. */
+  last_error?: HookLastError | null;
+  /** Calls that were answered (an answer or "no opinion"). */
+  ok: number;
+  /** Calls the endpoint refused on purpose (a `4xx`). */
+  refused: number;
+  /** Old answers used because the endpoint failed. */
+  stale_served: number;
+  /** `idle` (not called yet), `ok`, `failing`, `open` (the breaker waits before the next try)
+   * or `broken` (the definition cannot be used). */
+  state: HookState;
+  /** Calls without an answer in time. */
+  timeouts: number;
+  /** How it is reached: `http` or `script`. */
+  transport: string;
+  /** The hook point it serves: `input_resolve`, `config_validate` or `epg_fetch`. */
+  type: string;
+}
+
+/** The last call of an endpoint. */
+export interface HookLastCall {
+  /** When it ended, RFC 3339. */
+  at: string;
+  /** How long it took. */
+  duration_ms: number;
+  /** `ok`, `refused`, `error`, `timeout` or `breaker_open`. */
+  result: string;
+}
+
+/** The last failure of an endpoint. */
+export interface HookLastError {
+  /** When, RFC 3339. */
+  at: string;
+  /** What went wrong, without addresses, bodies or header values. */
+  message: string;
+}
+
+/** The switch for local scripts (`settings.hook_scripts`). It can only be changed in the config
+ * file and is read at start. */
+export interface HookScriptsStatus {
+  /** The directory scripts are looked up in. */
+  dir: string;
+  /** Script endpoints run in this process. */
+  enabled: boolean;
+  /** The config file says something else than this process runs: restart to apply it. */
+  restart_required: boolean;
+  /** The user scripts run as (a name, or the numeric id when it has none). Only while the
+   * switch is on. */
+  user?: string | null;
+}
+
+/** The state of an endpoint. */
+export type HookState = "idle" | "ok" | "failing" | "open" | "broken";
+
+/** Answer of `POST /hooks/test`: the usual test answer plus the facts of the call. */
+export interface HookTestResponse {
+  /** Facts behind the headline. */
+  details?: TestDetail[];
+  /** How long the call took. */
+  duration_ms: number;
+  /** Why the call failed or was refused; absent when it worked. */
+  error?: string | null;
+  /** How long the test took, in milliseconds. */
+  latency_ms: number;
+  /** The test passed. */
+  ok: boolean;
+  /** The HTTP status of the answer; absent for a script and when nothing was answered. */
+  status?: number | null;
+  /** One sentence: what was found, or why it failed. Never holds a secret. */
+  summary: string;
+}
+
+/** Answer of `GET /hooks`. */
+export interface HooksStatus {
+  /** The endpoints of the running config, in file order. */
+  endpoints: HookEndpointStatus[];
+  /** The script switch as this process runs it. */
+  scripts: HookScriptsStatus;
+}
+
 /** Result of `POST /import/{platform}`. Nothing is saved. */
 export interface ImportResponse {
   /** The converted config (canonical form). It validates on its own; its secrets are the
@@ -2748,6 +2853,8 @@ export interface InputInfo {
   listening?: string[];
   /** Failover priority, 1 = highest (configured, or the position in the list). */
   priority: number;
+  /** What the hook of `resolve` made of the address of this input (`input.resolve`). */
+  resolve?: ResolveInfo | null;
   /** The input runs: it is subscribed and analyzed (active, standby or higher priority kept
    * for the return). */
   running: boolean;
@@ -4950,6 +5057,22 @@ export interface ReportItem {
 
 /** How much attention a report item needs. */
 export type ReportSeverity = "info" | "warning" | "unsupported";
+
+/** What the `resolve` of an input made of its address, in the stream state. */
+export interface ResolveInfo {
+  /** When the state was set, Unix milliseconds. */
+  at: number;
+  /** Why there is no address. */
+  error?: string | null;
+  /** Seconds until the address in use expires. */
+  expires_in_s?: number | null;
+  /** The endpoint the input is bound to. */
+  hook: string;
+  /** Host and port of the address in use; never the address itself. */
+  host?: string | null;
+  /** `resolving`, `fresh`, `cached`, `stale`, `configured` or `failed`. */
+  state: string;
+}
 
 /** Role of a user or API token. */
 export type Role = "admin" | "operator" | "observer" | "stream";

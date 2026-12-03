@@ -36,6 +36,12 @@ impl CallResult {
     }
 }
 
+/// Upper bounds (seconds) of the buckets of `gammity_hook_call_duration_seconds`.
+pub const DURATION_BUCKETS_S: [f64; 10] =
+    [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 5.0, 30.0];
+/// Upper bounds of the same buckets in milliseconds, for the counting.
+const DURATION_BUCKETS_MS: [u64; 10] = [5, 10, 25, 50, 100, 250, 500, 1_000, 5_000, 30_000];
+
 /// The last call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LastCall {
@@ -68,6 +74,10 @@ pub struct HookStats {
     cache_hits: AtomicU64,
     stale_served: AtomicU64,
     in_flight: AtomicU64,
+    /// Calls per duration bucket (not cumulative; the last entry is above the last bound).
+    duration_buckets: [AtomicU64; DURATION_BUCKETS_MS.len() + 1],
+    duration_sum_ms: AtomicU64,
+    duration_count: AtomicU64,
     last: Mutex<Last>,
 }
 
@@ -93,6 +103,13 @@ pub struct StatsSnapshot {
     pub stale_served: u64,
     /// Calls holding a slot right now.
     pub in_flight: u64,
+    /// Calls that went out per duration bucket of [`DURATION_BUCKETS_S`] (not cumulative; the
+    /// last entry counts the calls above the last bound).
+    pub duration_buckets: [u64; DURATION_BUCKETS_MS.len() + 1],
+    /// The sum of those durations in milliseconds.
+    pub duration_sum_ms: u64,
+    /// The number of calls in the duration histogram.
+    pub duration_count: u64,
     pub last_call: Option<LastCall>,
     pub last_error: Option<LastError>,
 }
@@ -109,6 +126,17 @@ impl HookStats {
             CallResult::BreakerOpen => &self.breaker_open,
         };
         counter.fetch_add(1, Ordering::Relaxed);
+        // A call that was never sent (the breaker is open) has no duration to report.
+        if result != CallResult::BreakerOpen {
+            let bucket = DURATION_BUCKETS_MS
+                .iter()
+                .position(|&bound| duration_ms <= bound)
+                .unwrap_or(DURATION_BUCKETS_MS.len());
+            self.duration_buckets[bucket].fetch_add(1, Ordering::Relaxed);
+            self.duration_sum_ms
+                .fetch_add(duration_ms, Ordering::Relaxed);
+            self.duration_count.fetch_add(1, Ordering::Relaxed);
+        }
         let at_ms = super::now_ms();
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         last.call = Some(LastCall {
@@ -159,6 +187,11 @@ impl HookStats {
             cache_hits: self.cache_hits.load(Ordering::Relaxed),
             stale_served: self.stale_served.load(Ordering::Relaxed),
             in_flight: self.in_flight.load(Ordering::Relaxed),
+            duration_buckets: std::array::from_fn(|i| {
+                self.duration_buckets[i].load(Ordering::Relaxed)
+            }),
+            duration_sum_ms: self.duration_sum_ms.load(Ordering::Relaxed),
+            duration_count: self.duration_count.load(Ordering::Relaxed),
             last_call: last.call.clone(),
             last_error: last.error.clone(),
         }
@@ -204,6 +237,11 @@ mod tests {
             (snap.cache_hits, snap.stale_served, snap.in_flight),
             (1, 1, 0)
         );
+        // The histogram holds the three calls that went out: 5 ms, 100 ms and 3 ms.
+        assert_eq!(snap.duration_count, 3);
+        assert_eq!(snap.duration_sum_ms, 108);
+        assert_eq!(snap.duration_buckets[0], 2, "5 ms and 3 ms");
+        assert_eq!(snap.duration_buckets[4], 1, "100 ms");
         assert_eq!(snap.last_call.unwrap().result, CallResult::Refused);
         assert_eq!(snap.last_error.unwrap().message, "no answer in time");
     }

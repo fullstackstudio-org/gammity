@@ -115,7 +115,7 @@ pub async fn ask(
 }
 
 /// The request fields of `config.validate` (the common fields are added by the caller).
-fn fields(request: &Request, running: &Config, candidate: &Config) -> Value {
+pub(crate) fn fields(request: &Request, running: &Config, candidate: &Config) -> Value {
     let before = serde_json::to_value(running).unwrap_or(Value::Null);
     let mut after = serde_json::to_value(candidate).unwrap_or(Value::Null);
     let changes: Vec<String> = crate::audit::diff::diff(&before, &after)
@@ -134,6 +134,17 @@ fn fields(request: &Request, running: &Config, candidate: &Config) -> Value {
         "config": after,
         "changes": changes,
     })
+}
+
+/// What one validator's `answer` means, as the verdict of a change that only this validator
+/// judges (the test call of `POST /hooks/test`).
+pub(crate) fn verdict_of(
+    def: &HookEndpoint,
+    answer: Result<HookAnswer, super::HookFailure>,
+) -> Verdict {
+    let mut verdict = Verdict::default();
+    judge(&mut verdict, def, answer);
+    verdict
 }
 
 /// Adds what validator `def` answered to `verdict`.

@@ -123,6 +123,7 @@ fn source_status(s: &SourceStatus) -> EpgSourceStatus {
         events: count(s.events),
         loads: s.loads,
         warnings: s.warnings.clone(),
+        hook: None,
         eit: s.eit.as_ref().map(|e| EpgEitStatus {
             input: e.input.clone(),
             services: count(e.services),
@@ -150,6 +151,15 @@ pub(crate) async fn list_sources(State(api): State<ApiState>) -> Response {
     // An `eit` source of a stream that is transcoded inline reads the stream's source part;
     // it is shown as the stream (AD-75).
     let facade = crate::inline_facade::Facade::of(&api);
+    // The hook a `hook` source names, from the running config.
+    let hooks: std::collections::HashMap<String, String> = api
+        .config()
+        .effective()
+        .epg
+        .sources
+        .iter()
+        .filter_map(|s| Some((s.id.clone(), s.hook.clone()?)))
+        .collect();
     let sources: Vec<EpgSourceStatus> = api
         .epg()
         .map(|epg| {
@@ -159,6 +169,7 @@ pub(crate) async fn list_sources(State(api): State<ApiState>) -> Response {
                 .map(source_status)
                 .map(|mut s| {
                     s.location = facade.display(&s.location);
+                    s.hook = hooks.get(&s.id).cloned();
                     s
                 })
                 .collect()

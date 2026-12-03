@@ -335,7 +335,7 @@ fn binding_still_configured(effective: &Config, file: &Config, key: &str) -> boo
 }
 
 /// The request body of `input.resolve` (the common fields are added by the caller).
-fn request_fields(r: &ResolveRequest) -> Value {
+pub(crate) fn request_fields(r: &ResolveRequest) -> Value {
     let mut map = Map::new();
     map.insert("stream".into(), json!(r.stream));
     map.insert("input".into(), json!(r.input));
