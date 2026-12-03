@@ -24,7 +24,7 @@
   import Modal from './Modal.svelte';
   import Toolbar from './Toolbar.svelte';
 
-  let { streamId = null }: { streamId?: string | null } = $props();
+  let { streamId = null, tiles = true }: { streamId?: string | null; /** Whether the summary bar shows its three totals (a page that has its own figures leaves them out). */ tiles?: boolean } = $props();
 
   let search = $state('');
   let streamFilter = $state('');
@@ -212,12 +212,15 @@
 </script>
 
 <div class="sessions" class:stale={live.stale}>
-  <section class="sum" aria-label="Summary">
+  {#if tiles || chips.length > 0}
+  <section class="sum" aria-label={tiles ? 'Summary' : 'Clients'}>
+    {#if tiles}
     <dl class="tiles">
       <div><dd class="num">{int(visible.length)}</dd><dt>{sessionWord(visible.length)}</dt></div>
       <div><dd class="num">{bitrate(totalRate)}</dd><dt>going out</dt></div>
       <div><dd class="num">{bytes(totalBytes)}</dd><dt>sent</dt></div>
     </dl>
+    {/if}
     {#if chips.length > 0}
       <ul class="chips" aria-label="Clients">
         {#each chips as c (c.name)}
@@ -231,6 +234,7 @@
       </ul>
     {/if}
   </section>
+  {/if}
 
   <Toolbar
     bind:query={search}
