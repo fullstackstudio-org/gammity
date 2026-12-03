@@ -7,7 +7,7 @@
 // No imports of components or stores: the unit tests load this file on its own.
 
 import { sectionState, startSection, renditionIds, type StartOptions } from './inline.ts';
-import type { ConvertBlocker, Conversion } from './types.ts';
+import type { ConvertBlocker, Conversion, TcStatus, TranscoderState } from './types.ts';
 
 type Obj = Record<string, unknown>;
 
@@ -231,4 +231,76 @@ export const convertBody = (confirm: string[]): { confirm: string[] } => ({ conf
 /** Where the person lands after a saved conversion: the stream's tab, or the converted transcoder. */
 export function afterConvert(c: Conversion): { kind: 'stream' | 'transcoder'; id: string } {
   return c.kind === 'inline' ? { kind: 'stream', id: c.stream } : { kind: 'transcoder', id: c.transcoder };
+}
+
+// ---- the summary strip -------------------------------------------------------------------------
+
+/** The four groups the summary strip counts: what a transcoder is doing, in one word. */
+export type StateGroup = 'running' | 'starting' | 'failed' | 'idle';
+
+export const STATE_GROUPS: StateGroup[] = ['running', 'starting', 'failed', 'idle'];
+
+/** The group of a worker state: running, on its way (starting, queued, retrying), broken, or at rest. */
+export function stateGroup(state: string): StateGroup {
+  switch (state) {
+    case 'running':
+      return 'running';
+    case 'starting':
+    case 'queued':
+    case 'backoff':
+      return 'starting';
+    case 'failed':
+    case 'unavailable':
+    case 'waiting_for_device':
+      return 'failed';
+    default:
+      return 'idle';
+  }
+}
+
+/** Whether a search matches a worker: its id, stream, source, devices, decoder and renditions. */
+export function searchMatches(
+  r: WorkerRow & { source?: string; decoder?: string | null; renditions?: { id: string; encoder?: string | null }[] },
+  query: string,
+): boolean {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const hay = [r.id, r.stream ?? '', r.source ?? '', ...devicesOf(r), r.decoder ?? '', ...(r.renditions ?? []).flatMap((x) => [x.id, x.encoder ?? ''])]
+    .join(' ')
+    .toLowerCase();
+  return words.every((w) => hay.includes(w));
+}
+
+// ---- the rows of the list ----------------------------------------------------------------------
+
+/** One row of the Transcoded streams list: a live worker, or an entry of the draft not stored yet. */
+export interface TcRow {
+  id: string;
+  kind?: 'standalone' | 'inline';
+  stream?: string | null;
+  device?: string | null;
+  split_device?: string | null;
+  source: string;
+  decoder?: string | null;
+  renditions?: { id: string; encoder?: string | null }[];
+  status?: TcStatus;
+  state: TranscoderState | 'unsaved';
+}
+
+/** The live workers as rows, then the unsaved entries of the draft that have no status yet. */
+export function buildRows(list: TcStatus[], unsaved: { id: string; source?: string }[]): TcRow[] {
+  const out: TcRow[] = list.map((t) => ({
+    id: t.id,
+    kind: t.kind,
+    stream: t.stream,
+    device: t.device,
+    split_device: t.split_device,
+    source: t.source,
+    decoder: t.decoder,
+    renditions: t.renditions,
+    status: t,
+    state: t.state,
+  }));
+  for (const u of unsaved) if (!out.some((r) => r.id === u.id)) out.push({ id: u.id, source: u.source ?? '', state: 'unsaved' });
+  return out;
 }

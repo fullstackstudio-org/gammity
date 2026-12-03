@@ -25,6 +25,9 @@
   import TranscodeBar from '../lib/components/transcode/TranscodeBar.svelte';
   import TranscoderList from '../lib/components/transcode/TranscoderList.svelte';
   import TranscoderDetail from './TranscoderDetail.svelte';
+  import TcSummary from '../lib/components/transcode/TcSummary.svelte';
+  import Toolbar from '../lib/components/Toolbar.svelte';
+  import { NO_FILTER, buildRows, deviceChoices, filterRows, filtersSet, rowName, searchMatches, stateGroup, type ListFilter, type StateGroup } from '../lib/transcode/overview';
 
   const s = new TranscodeEdit();
 
@@ -81,6 +84,22 @@
     ladderOpen = true;
   }
 
+  const kindOptions = [
+    { key: 'all', label: 'All' },
+    { key: 'stream', label: 'In the stream itself' },
+    { key: 'separate', label: 'Separate streams' },
+  ] as const;
+  let search = $state('');
+  let filter = $state<ListFilter>({ ...NO_FILTER });
+  let group = $state<StateGroup | 'all'>('all');
+
+  const rows = $derived(buildRows(transcodeLive.list, unsaved));
+  const devices = $derived(deviceChoices(rows, gpuIds));
+  const shown = $derived(filterRows(rows, filter).filter((r) => (group === 'all' || stateGroup(r.state) === group) && searchMatches(r, search)));
+  const summaryItems = $derived(
+    rows.map((r) => ({ id: r.id, state: r.state, name: rowName(r), href: r.kind === 'inline' && r.stream ? streamHref(r.stream, 'transcoding') : transcoderHref(r.id) })),
+  );
+
   const views = [
     { key: 'live', label: 'Jobs' },
     { key: 'profiles', label: 'Profiles' },
@@ -95,34 +114,64 @@
   <Tabs items={sectionTabs.map((t) => ({ key: t.key, label: t.label }))} current="transcoders" href={(k) => sectionTabs.find((t) => t.key === k)?.href ?? '#/streams'} label="Streams sections" />
 {/snippet}
 
+{#snippet filterPanel()}
+  <div class="flt" role="group" aria-label="Filter the transcoded streams">
+    <div class="seg" role="group" aria-label="Kind">
+      {#each kindOptions as k (k.key)}
+        <button type="button" aria-pressed={filter.kind === k.key} onclick={() => (filter = { ...filter, kind: k.key })}>{k.label}</button>
+      {/each}
+    </div>
+    <label class="fld">
+      <span class="t-label">GPU</span>
+      <select class="field" bind:value={filter.gpu}>
+        <option value="">Any GPU</option>
+        <option value="none">No GPU (software)</option>
+        {#each devices as d (d)}<option value={d}>{d}</option>{/each}
+      </select>
+    </label>
+    {#if filtersSet(filter) > 0}
+      <button type="button" class="btn small" onclick={() => (filter = { ...NO_FILTER })}>Clear filters</button>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet trailing()}
+  <div class="seg" role="group" aria-label="Transcoded stream views">
+    {#each views as v (v.key)}
+      <button type="button" aria-pressed={viewKey === v.key} onclick={() => go(v.key)}>{v.label}</button>
+    {/each}
+  </div>
+{/snippet}
+
+{#snippet primary()}
+  <button type="button" class="btn primary" onclick={() => openLadder()}><Icon name="plus" size={15} /> New transcoded stream</button>
+{/snippet}
+
 {#if view === 'detail' && router.transcoderId}
   {#key router.transcoderId}
     <TranscoderDetail {s} id={router.transcoderId} tab={router.transcoderTab} {caps} onconvert={canConvert ? convert : undefined} />
   {/key}
 {:else}
-  <PageHeader title="Transcoded streams" context={caps ? summary(caps) : 'Decode once, encode a ladder of renditions with ffmpeg.'} tabs={sectionRow}>
-    {#snippet actions()}
-      <div class="seg" role="group" aria-label="Transcoded stream views">
-        {#each views as v (v.key)}
-          <button type="button" aria-pressed={viewKey === v.key} onclick={() => go(v.key)}>{v.label}</button>
-        {/each}
-      </div>
-      {#if s.editable && auth.canAdmin}
-        <button type="button" class="btn primary" onclick={() => openLadder()}><Icon name="plus" size={15} /> New transcoded stream</button>
-      {:else if !live.canEditConfig && auth.canAdmin}
-        <span class="t-small" role="note">The configuration is read-only on this server, so transcoded streams cannot be added or edited here.</span>
-      {/if}
-    {/snippet}
-  </PageHeader>
+  <PageHeader title="Transcoded streams" context={caps ? summary(caps) : 'Decode once, encode a ladder of renditions with ffmpeg.'} tabs={sectionRow} />
 
   <div class="pg" class:stale={live.stale}>
-    <p class="intro">Make new streams from a source in other qualities or codecs; to change a stream itself, use its Transcoding tab.</p>
-    <p class="t-small intro muted">To transcode a stream itself, open its <a href="#/streams">Transcoding tab</a> from the stream list.</p>
+    <p class="t-small lead">
+      Make new streams from a source in other qualities or codecs. To transcode a stream itself, open its <a href="#/streams">Transcoding tab</a> from the stream list.
+    </p>
+    {#if separateNote}<p class="t-small lead" role="note">{separateNote}</p>{/if}
+    {#if !live.canEditConfig && auth.canAdmin}
+      <p class="t-small lead" role="note">The configuration is read-only on this server, so transcoded streams cannot be added or edited here.</p>
+    {/if}
+    {#if viewKey === 'live' && rows.length > 0}
+      <TcSummary items={summaryItems} {group} ongroup={(g) => (group = g)} />
+    {/if}
+    <div class="bar">
+      <Toolbar bind:query={search} placeholder={viewKey === 'live' ? 'Search name, source, device, rendition' : 'Search profiles'} searchLabel="Search transcoded streams" filters={viewKey === 'live' && rows.length > 1 ? filterPanel : undefined} activeFilters={filtersSet(filter)} {trailing} primary={s.editable && auth.canAdmin ? primary : undefined} />
+    </div>
     {#if view === 'profiles'}
-      <ProfilesPanel {s} {caps} onladder={(profile) => openLadder({ profile })} />
+      <ProfilesPanel {s} {caps} {search} onladder={(profile) => openLadder({ profile })} />
     {:else}
-      {#if separateNote}<p class="t-small sepnote" role="note">{separateNote}</p>{/if}
-      <TranscoderList {unsaved} gpus={gpuIds} onconvert={canConvert ? convert : undefined} oncreate={s.editable && auth.canAdmin ? () => openLadder() : undefined} />
+      <TranscoderList rows={shown} total={rows.length} onconvert={canConvert ? convert : undefined} oncreate={s.editable && auth.canAdmin ? () => openLadder() : undefined} />
     {/if}
     <TranscodeBar {s} />
   </div>
@@ -132,15 +181,43 @@
 <ConvertDialog bind:open={convertOpen} target="inline" id={convertId} onsaved={converted} />
 
 <style>
-  .seg {
-    margin-right: 4px;
+  .lead {
+    margin: 0;
+    max-width: 70ch;
+    color: var(--ink-3);
   }
-  .intro {
-    margin: 0 0 var(--s-3);
-    color: var(--ink-2);
+  .lead a {
+    color: inherit;
+    text-decoration: underline;
   }
-  .sepnote {
-    margin: 0 0 var(--s-3);
-    color: var(--ink-2);
+  .bar :global(.tb) {
+    gap: var(--s-3) var(--s-4);
+  }
+  .bar :global(.trail),
+  .bar :global(.prim) {
+    gap: var(--s-3);
+  }
+  .bar :global(.search) {
+    flex-basis: 380px;
+  }
+  .bar :global(.field.compact),
+  .bar :global(.btn) {
+    min-height: 36px;
+  }
+  .bar :global(.seg button) {
+    min-height: 32px;
+    padding: 4px 12px;
+  }
+  .flt {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--s-3);
+    padding: var(--s-3);
+  }
+  .fld {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
   }
 </style>

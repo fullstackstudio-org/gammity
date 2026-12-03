@@ -183,3 +183,23 @@ test('after a saved conversion the person lands on the stream or on the new tran
   assert.deepEqual(afterConvert(conversion({ kind: 'inline', stream: 'tv1' })), { kind: 'stream', id: 'tv1' });
   assert.deepEqual(afterConvert(conversion({ kind: 'standalone', transcoder: 'tv1' })), { kind: 'transcoder', id: 'tv1' });
 });
+
+import { buildRows, searchMatches, stateGroup } from '../src/lib/transcode/overview.ts';
+
+test('stateGroup folds the states into the four counts of the summary strip', () => {
+  assert.equal(stateGroup('running'), 'running');
+  for (const s of ['starting', 'queued', 'backoff']) assert.equal(stateGroup(s), 'starting');
+  for (const s of ['failed', 'unavailable', 'waiting_for_device']) assert.equal(stateGroup(s), 'failed');
+  for (const s of ['idle', 'disabled', 'unsaved']) assert.equal(stateGroup(s), 'idle');
+});
+
+test('searchMatches finds a worker by id, stream, source, device, decoder or rendition', () => {
+  const r = { id: 'news~transcode', kind: 'inline' as const, stream: 'news', state: 'running', source: 'news~source', device: 'nvidia:0', decoder: 'h264_cuvid', renditions: [{ id: 'hd', encoder: 'h264_nvenc' }] };
+  for (const q of ['', 'news', 'nvidia:0', 'cuvid', 'hd nvenc', 'NEWS source']) assert.ok(searchMatches(r, q), q);
+  assert.ok(!searchMatches(r, 'sport'));
+});
+
+test('buildRows lists the workers, then the unsaved entries that have no status yet', () => {
+  const rows = buildRows([], [{ id: 'new', source: 'a' }]);
+  assert.deepEqual(rows.map((x) => [x.id, x.state, x.source]), [['new', 'unsaved', 'a']]);
+});

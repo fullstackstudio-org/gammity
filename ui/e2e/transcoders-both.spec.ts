@@ -105,10 +105,15 @@ test('both kinds are listed with a Kind column and the filters narrow the list',
   await expect(old.locator('[data-model="separate"]')).toHaveText('Separate streams');
   // A stream's transcoder is named after the stream and opens its Transcoding tab.
   await expect(news.getByRole('link', { name: 'news', exact: true })).toHaveAttribute('href', '#/streams/news/transcoding');
-  await expect(news.getByRole('link', { name: 'Open' })).toHaveAttribute('href', '#/streams/news/transcoding');
+  await expect(news.getByRole('link', { name: 'Open news' })).toHaveAttribute('href', '#/streams/news/transcoding');
+  // The summary strip counts the states and the row says how long it has run.
+  await expect(page.getByRole('region', { name: 'Transcoded streams status' })).toContainText('3 transcoded streams');
+  await expect(news).toContainText('Running');
+  await expect(old.locator('.rl-why')).toContainText('ffmpeg exited');
   await expect(old.getByRole('link', { name: 'old', exact: true })).toHaveAttribute('href', '#/transcoders/old');
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/transcoders-list.png` });
 
+  await page.getByRole('button', { name: 'Filters' }).click();
   const kind = page.getByRole('group', { name: 'Kind' });
   await kind.getByRole('button', { name: 'In the stream itself', exact: true }).click();
   await expect(table.locator('tbody tr[data-id]')).toHaveCount(2);
@@ -118,9 +123,13 @@ test('both kinds are listed with a Kind column and the filters narrow the list',
   await expect(old).toBeVisible();
   await kind.getByRole('button', { name: 'All' }).click();
 
-  await page.getByLabel('State').selectOption('failed');
+  const board = page.getByRole('group', { name: 'Filter by state' });
+  await board.getByRole('button', { name: /failed/ }).click();
   await expect(table.locator('tbody tr[data-id]')).toHaveCount(1);
-  await page.getByLabel('State').selectOption('');
+  await board.getByRole('button', { name: /failed/ }).click();
+  await page.getByPlaceholder(/Search name/).fill('sport');
+  await expect(table.locator('tbody tr[data-id]')).toHaveCount(1);
+  await page.getByPlaceholder(/Search name/).fill('');
   await page.getByLabel('GPU').selectOption('nvidia:0');
   await expect(table.locator('tbody tr[data-id]')).toHaveCount(1);
   await expect(news).toBeVisible();
@@ -182,7 +191,8 @@ test('a conversion with a confirmable blocker needs a tick, and nothing is writt
   await login(page);
   await page.goto('/#/transcoders');
   const row = page.locator('tr[data-id="old"]');
-  await row.getByRole('button', { name: 'Convert to stream transcoding' }).click();
+  await row.getByRole('button', { name: 'More for old' }).click();
+  await page.getByRole('menuitem', { name: 'Convert to stream transcoding' }).click();
 
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByText('Convert to stream transcoding')).toBeVisible();
@@ -224,7 +234,8 @@ test('a blocker that cannot be confirmed keeps the review closed', async ({ page
   await page.route('**/api/v1/transcoders/old/convert/inline', (r) => r.fulfill(json(proposal({ applicable: false, blockers: [hard] }))));
   await login(page);
   await page.goto('/#/transcoders');
-  await page.locator('tr[data-id="old"]').getByRole('button', { name: 'Convert to stream transcoding' }).click();
+  await page.locator('tr[data-id="old"]').getByRole('button', { name: 'More for old' }).click();
+  await page.getByRole('menuitem', { name: 'Convert to stream transcoding' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByText('This cannot be converted yet')).toBeVisible();
   await expect(dialog.locator('[data-blocker="ladder_subset"]')).toContainText('not all renditions of the transcoder');

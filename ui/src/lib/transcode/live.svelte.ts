@@ -8,10 +8,13 @@ import type { TranscodingCapabilities } from '../api-types';
 import type { TcStatus } from './types';
 
 const POLL_MS = 2000;
+const HISTORY = 30;
 
 class TranscodeLive {
   list = $state.raw<TcStatus[]>([]);
   loaded = $state(false);
+  /** The last speeds per transcoder (about a minute at the poll rate), for the sparkline of a row. */
+  speeds = $state.raw<Record<string, number[]>>({});
   /** The server runs no transcoder manager (HTTP 503). */
   unavailable = $state(false);
   error = $state<string | null>(null);
@@ -42,6 +45,13 @@ class TranscodeLive {
     this.busy = true;
     try {
       this.list = await api.get<TcStatus[]>('/transcoders');
+      const next: Record<string, number[]> = {};
+      for (const t of this.list) {
+        const v = t.progress?.speed;
+        const old = this.speeds[t.id] ?? [];
+        next[t.id] = t.state === 'running' && typeof v === 'number' ? [...old, v].slice(-HISTORY) : [];
+      }
+      this.speeds = next;
       this.unavailable = false;
       this.error = null;
     } catch (e) {

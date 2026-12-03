@@ -8,6 +8,7 @@
   import { numberedId, uniqueId } from '../../ids';
   import { clone } from '../../streamedit';
   import ConfirmButton from '../ConfirmButton.svelte';
+  import Icon from '../Icon.svelte';
   import TranscoderForm from './TranscoderForm.svelte';
 
   type Obj = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -16,15 +17,25 @@
     s,
     caps,
     onladder,
+    search = '',
   }: {
     s: TranscodeEdit;
     caps: Caps;
     onladder: (profile: string) => void;
+    /** The page's search: filters the profiles by id and description. */
+    search?: string;
   } = $props();
 
   let editing = $state<string | null>(null);
 
-  const profiles = $derived((s.draft.transcode_profiles as Obj[]) ?? []);
+  const allProfiles = $derived((s.draft.transcode_profiles as Obj[]) ?? []);
+  const profiles = $derived(
+    allProfiles.filter((p) => {
+      const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+      const hay = `${p.id} ${p.description ?? ''}`.toLowerCase();
+      return words.every((w) => hay.includes(w));
+    }),
+  );
   const transcoders = $derived((s.draft.transcoders as Obj[]) ?? []);
   const storedIds = $derived(new Set(((s.baseObj.transcode_profiles as Obj[] | undefined) ?? []).map((p) => String(p.id))));
   const index = $derived(editing === null ? -1 : s.indexOf('transcode_profiles', editing));
@@ -38,7 +49,7 @@
   }
 
   function create(from?: Obj) {
-    const taken = profiles.map((p) => String(p.id));
+    const taken = allProfiles.map((p) => String(p.id));
     const id = from ? uniqueId(`${from.id}-copy`, taken) : numberedId('profile', taken);
     const entry: Obj = from
       ? { ...clone(from), id }
@@ -80,37 +91,53 @@
     </div>
   </section>
 {:else}
-  <div class="panel scroll">
-    <table class="tbl" aria-label="Profiles">
-      <thead><tr><th>Profile</th><th>Renditions</th><th>Hardware</th><th>Used by</th><th><span class="sr-only">Actions</span></th></tr></thead>
+  <div class="list">
+    <table class="rl" aria-label="Profiles">
+      <thead>
+        <tr>
+          <th style="width: 26%">Profile</th>
+          <th style="width: 26%">Renditions</th>
+          <th style="width: 12%">Hardware</th>
+          <th>Used by</th>
+          <th class="rl-act" style="width: 200px"><span class="sr-only">Actions</span></th>
+        </tr>
+      </thead>
       <tbody>
         {#each profiles as p (p.id)}
           {@const users = usedBy(String(p.id))}
           <tr data-profile={p.id}>
             <td>
-              <button type="button" class="link mono" onclick={() => (editing = String(p.id))}>{p.id}</button>
-              {#if p.description}<div class="t-small">{p.description}</div>{/if}
-              {#if !storedIds.has(String(p.id))}<span class="tag">not saved yet</span>{/if}
+              <div class="rl-stack">
+                <button type="button" class="link mono" onclick={() => (editing = String(p.id))}>{p.id}</button>
+                {#if p.description}<span class="rl-meta">{p.description}</span>{/if}
+                {#if !storedIds.has(String(p.id))}<span class="tag">not saved yet</span>{/if}
+              </div>
             </td>
             <td class="mono">{summary(p)}</td>
             <td>{p.hw ?? 'auto'}</td>
-            <td>{#each users as t (t.id)}<span class="tag kind">{t.id}</span> {:else}<span class="t-small">no transcoder</span>{/each}</td>
-            <td class="acts">
-              <button type="button" class="btn small" onclick={() => (editing = String(p.id))}>Edit</button>
-              {#if s.editable}
-                <button type="button" class="btn small" onclick={() => create(p)}>Copy</button>
-                <ConfirmButton
-                  label="Delete"
-                  confirmText={users.length > 0 ? `Used by ${users.length}. Delete?` : 'Delete?'}
-                  danger
-                  small
-                  onconfirm={() => s.remove('transcode_profiles', String(p.id))}
-                />
-              {/if}
+            <td>
+              <div class="rl-chips">
+                {#each users as t (t.id)}<span class="tag kind">{t.id}</span>{:else}<span class="rl-muted">no transcoder</span>{/each}
+              </div>
+            </td>
+            <td class="rl-act">
+              <div class="rl-acts">
+                <button type="button" class="rl-ibtn" title="Edit {p.id}" aria-label="Edit {p.id}" onclick={() => (editing = String(p.id))}><Icon name="edit" size={16} /></button>
+                {#if s.editable}
+                  <button type="button" class="rl-ibtn" title="Copy {p.id}" aria-label="Copy {p.id}" onclick={() => create(p)}><Icon name="copy" size={16} /></button>
+                  <ConfirmButton
+                    label="Delete"
+                    confirmText={users.length > 0 ? `Used by ${users.length}. Delete?` : 'Delete?'}
+                    danger
+                    small
+                    onconfirm={() => s.remove('transcode_profiles', String(p.id))}
+                  />
+                {/if}
+              </div>
             </td>
           </tr>
         {:else}
-          <tr><td colspan="5" class="empty">No profiles yet. A profile holds a ladder and settings that several transcoders share.</td></tr>
+          <tr><td colspan="5" class="empty">{search.trim() ? 'No profile matches.' : 'No profiles yet. A profile holds a ladder and settings that several transcoders share.'}</td></tr>
         {/each}
       </tbody>
     </table>
@@ -129,7 +156,7 @@
     margin: 0;
     font-size: 16px;
   }
-  .scroll {
+  .list {
     overflow-x: auto;
   }
   .link {
@@ -141,9 +168,6 @@
   }
   .link:focus-visible {
     outline: 2px solid var(--accent);
-  }
-  .acts {
-    white-space: nowrap;
   }
   .empty {
     padding: 28px 16px !important;
