@@ -16,7 +16,7 @@ pub mod tool;
 
 use std::path::{Component, Path, PathBuf};
 
-use gammity_config::model::{Config, Input};
+use gammity_config::model::{Config, Fallback, Input};
 use serde::{Deserialize, Serialize};
 
 use crate::dto::{MediaKind, MediaUse};
@@ -226,14 +226,43 @@ fn lexical(path: &str) -> Option<PathBuf> {
     Some(out)
 }
 
-/// The inputs of the config that use the file at `file`: an `image` input with this `path`, or
-/// a `file` input with it.
+/// The `input` of a [`MediaUse`] that is the `streams[].backup.fallback` of its stream.
+pub const USE_STREAM_FALLBACK: &str = "backup.fallback";
+/// The `input` of a [`MediaUse`] that is `settings.failover.fallback`; its `stream` is empty
+/// because every stream without a fallback of its own sends it.
+pub const USE_GLOBAL_FALLBACK: &str = "settings.failover.fallback";
+
+/// The path of the file a fallback sends, when it is a picture or a clip.
+fn fallback_path(fallback: &Fallback) -> Option<&str> {
+    match fallback {
+        Fallback::Image(i) => i.path.as_deref(),
+        Fallback::File(f) => Some(f.path.as_str()),
+        _ => None,
+    }
+}
+
+/// Where the config uses the file at `file`: an `image` or `file` input of a stream (`input` is
+/// its id), the `backup.fallback` of a stream ([`USE_STREAM_FALLBACK`]) and the global
+/// fallback ([`USE_GLOBAL_FALLBACK`], with an empty `stream`).
 #[must_use]
 pub fn uses(config: &Config, file: &Path) -> Vec<MediaUse> {
     let Some(file) = lexical(&file.to_string_lossy()) else {
         return Vec::new();
     };
+    let same = |path: Option<&str>| path.and_then(lexical).is_some_and(|p| p == file);
     let mut out = Vec::new();
+    if config
+        .settings
+        .failover
+        .fallback
+        .as_ref()
+        .is_some_and(|f| same(fallback_path(f)))
+    {
+        out.push(MediaUse {
+            stream: String::new(),
+            input: USE_GLOBAL_FALLBACK.to_owned(),
+        });
+    }
     for stream in &config.streams {
         for input in &stream.inputs {
             let path = match input {
@@ -241,15 +270,48 @@ pub fn uses(config: &Config, file: &Path) -> Vec<MediaUse> {
                 Input::File(i) => Some(i.path.as_str()),
                 _ => None,
             };
-            if path.and_then(lexical).is_some_and(|p| p == file) {
+            if same(path) {
                 out.push(MediaUse {
                     stream: stream.id.clone(),
                     input: input.id().to_owned(),
                 });
             }
         }
+        if stream
+            .backup
+            .fallback
+            .as_ref()
+            .is_some_and(|f| same(fallback_path(f)))
+        {
+            out.push(MediaUse {
+                stream: stream.id.clone(),
+                input: USE_STREAM_FALLBACK.to_owned(),
+            });
+        }
     }
     out
+}
+
+/// A sentence that names where `uses` are, for a refusal: `stream 'a', stream 'b' and the
+/// global fallback`.
+#[must_use]
+pub fn describe_uses(uses: &[MediaUse]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for u in uses {
+        let part = if u.input == USE_GLOBAL_FALLBACK {
+            "the global fallback".to_owned()
+        } else {
+            format!("stream '{}'", u.stream)
+        };
+        if !parts.contains(&part) {
+            parts.push(part);
+        }
+    }
+    match parts.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    }
 }
 
 #[cfg(test)]
@@ -282,6 +344,61 @@ mod tests {
         assert_eq!(clean_name("  "), "untitled");
         assert_eq!(clean_name(".."), "untitled");
         assert_eq!(clean_name(&"x".repeat(500)).chars().count(), MAX_NAME);
+    }
+
+    #[test]
+    fn uses_find_inputs_stream_fallbacks_and_the_global_fallback() {
+        let config = gammity_config::load::parse_str(
+            r#"{
+              "version": 1,
+              "settings": { "failover": { "fallback": { "image": { "path": "/d/media/mgl.png" } } } },
+              "streams": [
+                { "id": "a", "inputs": [
+                    { "type": "file", "id": "main", "path": "/x/in.ts" },
+                    { "type": "image", "id": "fallback", "path": "/d/media/mone.png" } ],
+                  "outputs": [{ "type": "http_ts", "id": "h" }] },
+                { "id": "b", "inputs": [{ "type": "file", "id": "main", "path": "/x/in.ts" }],
+                  "backup": { "fallback": { "file": { "path": "/d/media/../media/mclip.ts" } } },
+                  "outputs": [{ "type": "http_ts", "id": "h" }] }
+              ]
+            }"#,
+        )
+        .unwrap();
+        let of = |p: &str| uses(&config, Path::new(p));
+        assert_eq!(
+            of("/d/media/mone.png"),
+            [MediaUse {
+                stream: "a".into(),
+                input: "fallback".into()
+            }]
+        );
+        assert_eq!(
+            of("/d/media/mclip.ts"),
+            [MediaUse {
+                stream: "b".into(),
+                input: USE_STREAM_FALLBACK.into()
+            }]
+        );
+        let global = of("/d/media/mgl.png");
+        assert_eq!(global.len(), 1);
+        assert_eq!(global[0].input, USE_GLOBAL_FALLBACK);
+        assert_eq!(describe_uses(&global), "the global fallback");
+        assert!(of("/d/media/unused.png").is_empty());
+        let two = [
+            MediaUse {
+                stream: "a".into(),
+                input: "x".into(),
+            },
+            MediaUse {
+                stream: "a".into(),
+                input: "y".into(),
+            },
+            MediaUse {
+                stream: "b".into(),
+                input: "z".into(),
+            },
+        ];
+        assert_eq!(describe_uses(&two), "stream 'a' and stream 'b'");
     }
 
     #[test]

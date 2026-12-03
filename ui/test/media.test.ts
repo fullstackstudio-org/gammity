@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import type { MediaFile } from '../src/lib/api-types.ts';
 import { applyFallback, fallbackIndex, fallbackSkip, previewFallback, type FallbackSpec } from '../src/lib/bulkfallback.ts';
 import { initialValues, recipeOf, splitStreams } from '../src/lib/bulkrecipes.ts';
-import { acceptOf, detailText, findByPath, pickFiles, usedStreams, usedText } from '../src/lib/media.ts';
+import { acceptOf, arrange, deleteBlock, detailText, findByPath, GLOBAL_FALLBACK, metaText, pickFiles, STREAM_FALLBACK, useRows, usedStreams, usedText } from '../src/lib/media.ts';
 
 const file = (over: Partial<MediaFile> = {}): MediaFile => ({
   id: 'm0123456789ab',
@@ -39,6 +39,36 @@ test('used by counts streams, not inputs', () => {
   assert.equal(usedText(two), 'Used by 2 streams');
   assert.deepEqual(usedStreams(two), ['a', 'b']);
   assert.equal(usedText(file({ used_by: [{ stream: 'a', input: 'f' }] })), 'Used by 1 stream');
+});
+
+test('the global fallback and a stream fallback count as use, and block deleting', () => {
+  const g = file({ used_by: [{ stream: '', input: GLOBAL_FALLBACK }] });
+  assert.equal(usedText(g), 'Global fallback');
+  assert.deepEqual(usedStreams(g), []);
+  assert.equal(deleteBlock(g), 'Global fallback: remove it there first');
+  const both = file({ used_by: [{ stream: 'a', input: STREAM_FALLBACK }, { stream: '', input: GLOBAL_FALLBACK }, { stream: 'b', input: 'slate' }] });
+  assert.equal(usedText(both), 'Used by 2 streams and as global fallback');
+  assert.equal(deleteBlock(both), 'Used by 2 streams and as global fallback: remove it there first');
+  assert.equal(deleteBlock(file()), undefined);
+  const rows = useRows(both);
+  assert.equal(rows[0].stream, '', 'the global fallback comes first');
+  assert.deepEqual(rows.map((r) => r.role.split(' ')[0]), ['Global', 'Fallback', 'Input']);
+});
+
+test('the grid is searched, filtered and sorted', () => {
+  const items = [
+    file({ id: 'm1', name: 'Slate 10.png', size_bytes: 10, created_ms: 1 }),
+    file({ id: 'm2', name: 'slate 2.png', size_bytes: 30, created_ms: 3, used_by: [{ stream: 'a', input: 'f' }] }),
+    file({ id: 'm3', name: 'Loop.ts', kind: 'video', format: 'ts', size_bytes: 20, created_ms: 2 }),
+  ];
+  const ids = (l: MediaFile[]) => l.map((m) => m.id);
+  assert.deepEqual(ids(arrange(items, '', 'all', 'newest')), ['m2', 'm3', 'm1']);
+  assert.deepEqual(ids(arrange(items, '', 'all', 'name')), ['m3', 'm2', 'm1'], 'natural order: 2 before 10');
+  assert.deepEqual(ids(arrange(items, '', 'all', 'size')), ['m2', 'm3', 'm1']);
+  assert.deepEqual(ids(arrange(items, 'SLATE', 'all', 'name')), ['m2', 'm1']);
+  assert.deepEqual(ids(arrange(items, '', 'video', 'name')), ['m3']);
+  assert.deepEqual(ids(arrange(items, '', 'unused', 'name')), ['m3', 'm1']);
+  assert.equal(metaText(file({ format: 'png' }), (n) => `${n} B`), 'PNG · 1920×1080 · 2048 B');
 });
 
 test('dropped files are sorted before anything is sent', () => {

@@ -58,9 +58,9 @@ class MediaStore {
     await this.load();
   }
 
-  /** Deletes a file; `force` is needed while streams use it. */
-  async remove(id: string, force: boolean): Promise<MediaDeleted> {
-    const done = await api.delete<MediaDeleted>(`/media/${encodeURIComponent(id)}${force ? '?force=true' : ''}`);
+  /** Deletes a file. The server refuses (409 `media_in_use`) while the configuration uses it. */
+  async remove(id: string): Promise<MediaDeleted> {
+    const done = await api.delete<MediaDeleted>(`/media/${encodeURIComponent(id)}`);
     await this.load();
     return done;
   }

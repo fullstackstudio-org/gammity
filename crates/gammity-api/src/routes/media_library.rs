@@ -2,7 +2,7 @@
 //!
 //! Reading is for every dashboard role; uploading, renaming and deleting are operator actions
 //! (see `auth::roles`). Nothing here writes the config: a stream refers to a file by its
-//! absolute path, and deleting a file that streams use is refused unless `?force=true`.
+//! absolute path, and deleting a file that the config uses is always refused (409).
 //! See `docs/media-library.md`.
 
 #![allow(
@@ -15,11 +15,10 @@ use std::time::SystemTime;
 
 use axum::Json;
 use axum::body::Body;
-use axum::extract::{Multipart, Path, Query, State};
+use axum::extract::{Multipart, Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use gammity_config::model::Config;
-use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 
 use crate::ApiState;
@@ -163,6 +162,60 @@ pub(crate) async fn thumbnail(State(api): State<ApiState>, Path(id): Path<String
         "there is no thumbnail for this file (ffmpeg is needed to make one)",
         &[],
     )
+}
+
+/// `GET /media/{id}/file`: the stored file itself, as a download (`Content-Disposition:
+/// attachment`, named after the display name), streamed from disk.
+pub(crate) async fn file(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
+    let (library, _config) = library(&api);
+    let Some(meta) = library.get(&id).await else {
+        return not_found(&id);
+    };
+    let Ok(opened) = tokio::fs::File::open(library.data_path(&meta)).await else {
+        return not_found(&id);
+    };
+    let length = opened.metadata().await.map_or(0, |m| m.len());
+    let content_type = match meta.format.as_str() {
+        "png" => "image/png",
+        "jpeg" => "image/jpeg",
+        _ => "video/mp2t",
+    };
+    // The display name is free text: keep ASCII letters, digits and a few signs for the header.
+    let ascii: String = meta
+        .name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let chunks = futures_util::stream::unfold(opened, |mut f| async move {
+        use tokio::io::AsyncReadExt;
+        let mut buf = vec![0u8; 64 * 1024];
+        match f.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok::<_, std::io::Error>(axum::body::Bytes::from(buf)), f))
+            }
+            Err(e) => Some((Err(e), f)),
+        }
+    });
+    let mut r = Response::new(Body::from_stream(chunks));
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
+    if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{ascii}\"")) {
+        h.insert(header::CONTENT_DISPOSITION, v);
+    }
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    r
 }
 
 // ---- upload ----------------------------------------------------------------------------
@@ -567,24 +620,10 @@ pub(crate) async fn rename(
     ok(&api, &to_file(&library, &config, &meta).await)
 }
 
-/// `?force` of `DELETE /media/{id}`.
-#[derive(Debug, Deserialize)]
-pub(crate) struct DeleteQuery {
-    #[serde(default)]
-    force: Option<String>,
-}
-
-/// `DELETE /media/{id}`: refused with 409 while a stream input uses the file, unless
-/// `?force=true`; the answer then lists the inputs that lose their file.
-pub(crate) async fn delete(
-    State(api): State<ApiState>,
-    Path(id): Path<String>,
-    Query(query): Query<DeleteQuery>,
-) -> Response {
-    let force = query
-        .force
-        .as_deref()
-        .is_some_and(|v| matches!(v, "" | "1" | "true" | "yes"));
+/// `DELETE /media/{id}`: refused with 409 `media_in_use` while the config refers to the file
+/// (an `image` or `file` input, a `backup.fallback`, the global fallback). There is no way
+/// around it: the streams have to be changed first.
+pub(crate) async fn delete(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
     let (library, config) = library(&api);
     let _one_at_a_time = LIBRARY.lock().await;
     if !valid_id(&id) {
@@ -594,23 +633,33 @@ pub(crate) async fn delete(
         return not_found(&id);
     };
     let affected = lib::uses(&config, &library.data_path(&meta));
-    if !affected.is_empty() && !force {
+    if !affected.is_empty() {
         let details: Vec<ErrorDetail> = affected
             .iter()
             .map(|u| ErrorDetail {
-                path: format!("streams.{}.inputs.{}", u.stream, u.input),
-                message: format!(
-                    "input '{}' of stream '{}' uses this file",
-                    u.input, u.stream
-                ),
+                path: if u.stream.is_empty() {
+                    u.input.clone()
+                } else {
+                    format!("streams.{}.{}", u.stream, u.input)
+                },
+                message: if u.input == lib::USE_GLOBAL_FALLBACK {
+                    "the global fallback uses this file".to_owned()
+                } else if u.input == lib::USE_STREAM_FALLBACK {
+                    format!("the fallback of stream '{}' uses this file", u.stream)
+                } else {
+                    format!(
+                        "input '{}' of stream '{}' uses this file",
+                        u.input, u.stream
+                    )
+                },
             })
             .collect();
         return fail(
             StatusCode::CONFLICT,
             "media_in_use",
             &format!(
-                "the file is used by {} stream input(s); pick another file for them first, or delete with ?force=true",
-                affected.len()
+                "the file is used by {}: remove it there first",
+                lib::describe_uses(&affected)
             ),
             &details,
         );
@@ -625,10 +674,14 @@ pub(crate) async fn delete(
             target: Some(id.clone()),
             detail: Some(serde_json::json!({
                 "name": meta.name,
-                "forced": force && !affected.is_empty(),
-                "affected": affected,
             })),
         });
     }
-    ok(&api, &MediaDeleted { id, affected })
+    ok(
+        &api,
+        &MediaDeleted {
+            id,
+            affected: Vec::new(),
+        },
+    )
 }

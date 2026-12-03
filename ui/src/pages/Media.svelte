@@ -1,8 +1,8 @@
 <script lang="ts">
   // The media library: the pictures and videos that streams use as a fallback. Upload them here
-  // (or in the fallback control of a stream), rename them, see which streams use them and delete
-  // what is not needed. A stream refers to a file by its path on this server; deleting a file that
-  // streams use asks first and says which.
+  // (or in the fallback control of a stream), open a file to rename it, see which streams use it,
+  // download it or delete it. A stream refers to a file by its path on this server; a file that is
+  // in use cannot be deleted until it is replaced there.
   import { bytes } from '../lib/format';
   import { live } from '../lib/live.svelte';
   import { media } from '../lib/media.svelte';

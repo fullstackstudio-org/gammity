@@ -54,12 +54,30 @@ with it. The library finds the streams that use a file by comparing these paths.
 Because the path is in the config, renaming a file in the library changes the display name only; the stored file and
 the config stay as they are.
 
-## Deleting
+## Where a file is used, and deleting
 
-`DELETE /api/v1/media/{id}` is refused with `409 media_in_use` while an input of a stream uses the file; the error
-lists them. With `?force=true` the file is removed anyway and the answer lists the inputs that lose it. They stay in
-the config and fail (and the stream fails over, or goes down) until you give them another file or remove them. The
-dashboard says which streams are affected before it deletes and offers **Delete anyway**.
+The library finds the places that use a file by comparing paths. `used_by` lists them, one entry each:
+
+- an `image` or `file` input of a stream: `{ "stream": "a", "input": "<input id>" }`;
+- the `backup.fallback` of a stream (a picture or a clip): `{ "stream": "a", "input": "backup.fallback" }`;
+- the global fallback `settings.failover.fallback`: `{ "stream": "", "input": "settings.failover.fallback" }`.
+
+`DELETE /api/v1/media/{id}` is **refused with `409 media_in_use`** while any of these refers to the file. The message
+names the streams ("the file is used by stream 'a' and the global fallback: remove it there first") and `details` has
+one entry per place. There is no override: a `?force=true` is ignored. Give the streams another file (or remove the
+fallback) first, then delete. The dashboard shows the same rule: in the side panel of a file **Delete** is off while it
+is in use, with the reason and a list of the streams (each links to its Inputs tab).
+
+## The Media page
+
+The Media page shows the files as tiles: a thumbnail, the name, a line with the type, size and (for a video) the
+length, and **Not used** or **Used by 3 streams**. A search, the filters **Pictures**, **Videos** and **Unused**, a sort
+(newest, name, size) and **Upload** (or drag files onto the page) sit above them. A tile opens the side panel of the
+file: a large preview, the name (editable), the type, resolution, duration, size and upload date, the path on this
+server (this is where the internal file name is shown), the **Used by** list, **Download** and **Delete**.
+
+`GET /api/v1/media/{id}/file` sends the stored file itself as a download. A file cannot be replaced under the same name:
+upload the new file, choose it where the old one was used, then delete the old one.
 
 ## Set the fallback of many streams
 
@@ -102,4 +120,4 @@ The upload is streamed to disk and refused as soon as it passes the limit; nothi
 
 Every dashboard role can read the library and the thumbnails. Uploading, renaming and deleting are operator actions.
 Changing the fallback of streams is a config change (administrators). The audit log has `media.upload` (with the ids,
-names and sizes), `media.rename` (from and to) and `media.delete` (with the streams that lost the file, when forced).
+names and sizes), `media.rename` (from and to) and `media.delete`.

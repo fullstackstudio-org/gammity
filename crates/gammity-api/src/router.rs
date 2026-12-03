@@ -425,6 +425,7 @@ pub fn router_with_api(
                     "/media/{id}/thumbnail",
                     get(routes::media_library::thumbnail),
                 )
+                .route("/media/{id}/file", get(routes::media_library::file))
                 .route("/rtmp", get(routes::rtmp::get))
                 .route("/rtmp/publishers/{id}", delete(routes::rtmp::disconnect))
                 .route(

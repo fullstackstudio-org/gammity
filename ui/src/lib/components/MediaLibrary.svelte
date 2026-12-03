@@ -1,21 +1,22 @@
 <script lang="ts">
-  // The files of the media library as a grid, with the drop zone above it. Two uses:
-  //  - `mode="manage"` (the Media page): every card can be renamed and deleted;
+  // The files of the media library as a calm grid of tiles with a toolbar (search, filter, sort,
+  // upload) and a drop zone. Two uses:
+  //  - `mode="manage"` (the Media page): a tile opens the side panel of the file (rename, where it
+  //    is used, download, delete);
   //  - `mode="pick"` (the dialog behind the fallback controls): a click picks the file, and an
   //    upload picks the file that was just stored.
   // `kind` limits the grid and the drop zone to pictures or videos.
   import { onMount } from 'svelte';
-  import { ApiFailure, errorText } from '../api';
   import type { MediaFile, MediaKind, MediaRejected } from '../api-types';
   import { auth } from '../auth.svelte';
-  import { copyText } from '../clipboard';
   import { bytes } from '../format';
-  import { acceptOf, detailText, pickFiles, usedStreams, usedText } from '../media';
+  import { acceptOf, arrange, metaText, pickFiles, usedStreams, usedText, type MediaFilter, type MediaSort } from '../media';
   import { media } from '../media.svelte';
   import { toasts } from '../toast.svelte';
   import Icon from './Icon.svelte';
+  import MediaDrawer from './MediaDrawer.svelte';
   import MediaThumb from './MediaThumb.svelte';
-  import Modal from './Modal.svelte';
+  import Toolbar from './Toolbar.svelte';
 
   let {
     mode = 'manage',
@@ -31,8 +32,8 @@
   } = $props();
 
   const canWrite = $derived(auth.canOperate);
-  const files = $derived(media.items.filter((m) => !kind || m.kind === kind));
   const manage = $derived(mode === 'manage');
+  const ofKind = $derived(media.items.filter((m) => !kind || m.kind === kind));
 
   let over = $state(false);
   let problems = $state<{ name: string; reason: string }[]>([]);
@@ -67,77 +68,63 @@
     void send(list);
   }
 
-  // ---- rename ----------------------------------------------------------------------------
+  // ---- search, filter, sort ---------------------------------------------------------------
 
-  let renaming = $state<string | null>(null);
-  let draft = $state('');
-  let renameError = $state('');
+  let query = $state('');
+  let filter = $state<MediaFilter>('all');
+  let sort = $state<MediaSort>('newest');
+  const files = $derived(arrange(ofKind, query, manage ? filter : 'all', sort));
+  const narrowed = $derived(query.trim() !== '' || (manage && filter !== 'all'));
 
-  function startRename(f: MediaFile) {
-    renaming = f.id;
-    draft = f.name;
-    renameError = '';
+  const FILTERS: { key: MediaFilter; label: string }[] = [
+    { key: 'all', label: 'All' },
+    { key: 'picture', label: 'Pictures' },
+    { key: 'video', label: 'Videos' },
+    { key: 'unused', label: 'Unused' },
+  ];
+
+  // ---- the side panel ----------------------------------------------------------------------
+
+  let openId = $state<string | null>(null);
+  let drawerOpen = $state(false);
+  // The panel shows the live copy of the file, so a rename shows at once.
+  const shown = $derived(media.items.find((m) => m.id === openId) ?? null);
+
+  function show(f: MediaFile) {
+    openId = f.id;
+    drawerOpen = true;
   }
-
-  async function saveRename(f: MediaFile) {
-    const name = draft.trim();
-    if (name === '' || name === f.name) {
-      renaming = null;
-      return;
-    }
-    try {
-      await media.rename(f.id, name);
-      renaming = null;
-    } catch (e) {
-      renameError = errorText(e);
-    }
-  }
-
-  // ---- delete ----------------------------------------------------------------------------
-
-  let removing = $state<MediaFile | null>(null);
-  let removeOpen = $state(false);
-  let removeError = $state('');
-  let removeBusy = $state(false);
-
-  function askRemove(f: MediaFile) {
-    removing = f;
-    removeError = '';
-    removeOpen = true;
-  }
-
-  async function remove() {
-    if (!removing) return;
-    removeBusy = true;
-    try {
-      const inUse = removing.used_by.length > 0;
-      await media.remove(removing.id, inUse);
-      toasts.show('ok', `${removing.name} deleted.`);
-      removeOpen = false;
-    } catch (e) {
-      // Somebody started to use it meanwhile: the list shows it now.
-      removeError = e instanceof ApiFailure && e.code === 'media_in_use' ? `${e.message}.` : errorText(e);
-      await media.load();
-    } finally {
-      removeBusy = false;
-    }
-  }
-
-  /** The file name part of an absolute path. */
-  function baseName(path: string): string {
-    return path.slice(path.lastIndexOf('/') + 1);
-  }
-
-  /** The folder the library writes to, taken from the stored files. */
-  const folder = $derived(files.length > 0 ? files[0].path.slice(0, files[0].path.lastIndexOf('/') + 1) : '');
 </script>
+
+<Toolbar bind:query placeholder="Search by name" searchLabel="Search files">
+  {#snippet trailing()}
+    {#if manage && !kind}
+      <div class="seg" role="group" aria-label="Show">
+        {#each FILTERS as f (f.key)}
+          <button type="button" aria-pressed={filter === f.key} onclick={() => (filter = f.key)}>{f.label}</button>
+        {/each}
+      </div>
+    {/if}
+    <select class="field compact" aria-label="Sort by" bind:value={sort}>
+      <option value="newest">Newest first</option>
+      <option value="name">Name</option>
+      <option value="size">Largest first</option>
+    </select>
+  {/snippet}
+  {#snippet primary()}
+    {#if canWrite && manage}
+      <button type="button" class="btn primary" disabled={media.busy} onclick={() => chooser?.click()}>
+        <Icon name="plus" size={14} /> {media.busy ? 'Uploading' : 'Upload'}
+      </button>
+    {/if}
+  {/snippet}
+</Toolbar>
 
 {#if canWrite}
   <div
     class="drop"
     class:over
     class:busy={media.busy}
-    class:compact={!manage}
     role="group"
     aria-label="Upload files"
     ondragover={(e) => {
@@ -147,14 +134,16 @@
     ondragleave={() => (over = false)}
     ondrop={dropped}
   >
-    <span class="drop-icon" aria-hidden="true"><Icon name="download" size={22} /></span>
-    <strong class="drop-title">
+    <Icon name="download" size={16} />
+    <span class="drop-title">
       {#if media.busy}Uploading, please wait.{:else}Drag {kind === 'picture' ? 'pictures' : kind === 'video' ? 'videos' : 'pictures or videos'} here{/if}
-    </strong>
-    <button type="button" class="btn primary" disabled={media.busy} onclick={() => chooser?.click()}>Choose files</button>
+    </span>
+    {#if !manage}
+      <button type="button" class="btn small primary" disabled={media.busy} onclick={() => chooser?.click()}>Choose files</button>
+    {/if}
     <span class="t-meta drop-limits">
       {kind === 'picture' ? 'PNG or JPEG' : kind === 'video' ? 'TS or MP4' : 'PNG, JPEG, TS or MP4'} · pictures up to {bytes(media.limits.picture)} · videos up to {bytes(media.limits.video)}
-      {#if !media.ffmpeg && kind !== 'picture'}<br />An MP4 needs ffmpeg on the server; TS files do not.{/if}
+      {#if !media.ffmpeg && kind !== 'picture'} · An MP4 needs ffmpeg on the server; TS files do not.{/if}
     </span>
     <input bind:this={chooser} class="hidden" type="file" multiple accept={acceptOf(kind)} aria-label="Files to upload" onchange={chosen} />
   </div>
@@ -182,107 +171,56 @@
   <p class="err" role="alert">{media.error}</p>
 {:else if !media.loaded}
   <p class="t-meta" aria-busy="true">Loading the library.</p>
-{:else if files.length === 0}
+{:else if ofKind.length === 0}
   <p class="empty">
     {kind === 'picture' ? 'No pictures yet.' : kind === 'video' ? 'No videos yet.' : 'The library is empty.'}
     {#if canWrite}Drop a file above to add one.{/if}
   </p>
+{:else if files.length === 0}
+  <p class="empty">
+    Nothing matches{narrowed ? '' : ' here'}.
+    {#if narrowed}<button type="button" class="btn small" onclick={() => ((query = ''), (filter = 'all'))}>Show all files</button>{/if}
+  </p>
 {:else}
-  {#if manage && folder}
-    <p class="folder t-meta">
-      Stored in <span class="mono">{folder}</span>
-      <button type="button" class="copy" aria-label="Copy the folder path" title="Copy folder path" onclick={() => void copyText(folder, 'Folder copied.')}>
-        <Icon name="copy" size={13} />
-      </button>
-    </p>
-  {/if}
   <ul class="grid" aria-label="Media files">
     {#each files as f (f.id)}
       {@const chosenNow = selected !== undefined && f.path === selected}
-      <li class="card" class:chosen={chosenNow}>
-        {#if manage}
+      {@const inUse = f.used_by.length > 0}
+      <li class="tile" class:chosen={chosenNow}>
+        <button
+          type="button"
+          class="hit"
+          aria-label={manage ? `Open ${f.name}` : `Use ${f.name}`}
+          aria-pressed={manage ? undefined : chosenNow}
+          onclick={() => (manage ? show(f) : onpick?.(f))}
+        >
           <MediaThumb file={f} />
-        {:else}
-          <button type="button" class="pick" aria-label="Use {f.name}" aria-pressed={chosenNow} onclick={() => onpick?.(f)}>
-            <MediaThumb file={f} />
-          </button>
-        {/if}
-        <div class="body">
-          {#if renaming === f.id}
-            <form
-              class="rename"
-              onsubmit={(e) => {
-                e.preventDefault();
-                void saveRename(f);
-              }}
-            >
-              <input class="field compact" aria-label="Name" bind:value={draft} onkeydown={(e) => e.key === 'Escape' && (renaming = null)} />
-              <button type="submit" class="btn small primary">Save</button>
-              <button type="button" class="btn small" onclick={() => (renaming = null)}>Cancel</button>
-            </form>
-            {#if renameError}<span class="t-small err">{renameError}</span>{/if}
-          {:else}
-            <strong class="name" title={f.name}>{f.name}</strong>
-          {/if}
-          <span class="t-meta">{detailText(f, bytes)}</span>
-          {#if manage}
-            <span class="path">
-              <span class="mono t-small" title={f.path}>{baseName(f.path)}</span>
-              <button type="button" class="copy" aria-label="Copy the path of {f.name}" title="Copy path" onclick={() => void copyText(f.path, 'Path copied.')}>
-                <Icon name="copy" size={13} />
-              </button>
-            </span>
-          {/if}
-          <span class="t-meta used" class:in-use={f.used_by.length > 0} title={usedStreams(f).join(', ')}>{usedText(f)}</span>
-          {#if f.converted_from}<span class="t-small muted">Converted from {f.converted_from.toUpperCase()}</span>{/if}
-        </div>
-        {#if manage && canWrite && renaming !== f.id}
-          <div class="acts">
-            <button type="button" class="btn small ghost" onclick={() => startRename(f)}><Icon name="edit" size={14} /> Rename</button>
-            <button type="button" class="btn small ghost danger" onclick={() => askRemove(f)}><Icon name="trash" size={14} /> Delete</button>
-          </div>
-        {/if}
+          <span class="name" title={f.name}>{f.name}</span>
+          <span class="t-meta meta">{metaText(f, bytes)}</span>
+          <span class="t-meta used" class:in-use={inUse} title={usedStreams(f).join(', ')}>
+            {#if inUse}<span class="dot" aria-hidden="true"></span><Icon name="streams" size={13} />{/if}{usedText(f)}
+          </span>
+        </button>
         {#if chosenNow}<span class="mark t-small">In use here</span>{/if}
       </li>
     {/each}
   </ul>
 {/if}
 
-<Modal title="Delete {removing?.name ?? 'file'}" bind:open={removeOpen}>
-  {#if removing}
-    {#if removing.used_by.length > 0}
-      <p>
-        {usedText(removing)}: <span class="mono">{usedStreams(removing).join(', ')}</span>.
-      </p>
-      <p>
-        If you delete it, those streams lose their fallback. The input stays in their configuration and fails until you
-        pick another file for it.
-      </p>
-    {:else}
-      <p>No stream uses this file. Deleting it cannot be undone.</p>
-    {/if}
-    {#if removeError}<p class="err" role="alert">{removeError}</p>{/if}
-  {/if}
-  {#snippet footer()}
-    <button type="button" class="btn" onclick={() => (removeOpen = false)}>Cancel</button>
-    <button type="button" class="btn danger solid" disabled={removeBusy} onclick={remove}>
-      {removing && removing.used_by.length > 0 ? 'Delete anyway' : 'Delete'}
-    </button>
-  {/snippet}
-</Modal>
+{#if manage}
+  <MediaDrawer file={shown} bind:open={drawerOpen} {canWrite} />
+{/if}
 
 <style>
   .drop {
     display: flex;
-    flex-direction: column;
     align-items: center;
-    text-align: center;
+    flex-wrap: wrap;
     gap: var(--s-3);
-    padding: var(--s-6, 40px) var(--s-4);
+    padding: var(--s-3) var(--s-4);
     border: 1.5px dashed var(--line-strong);
     border-radius: var(--r-panel);
-    background: var(--paper);
-    color: var(--ink-2);
+    color: var(--ink-3);
     transition:
       border-color 120ms ease,
       background-color 120ms ease;
@@ -290,68 +228,16 @@
   .drop.over {
     border-color: var(--navy);
     background: var(--navy-tint);
-  }
-  .drop.compact {
-    padding: var(--s-4);
+    color: var(--navy);
   }
   .drop.busy {
     opacity: 0.7;
   }
-  .drop-icon {
-    display: grid;
-    place-items: center;
-    width: 48px;
-    height: 48px;
-    border-radius: 50%;
-    background: var(--navy-tint);
-    color: var(--navy);
-  }
   .drop-title {
-    font-size: var(--t-body-l, 1.05rem);
-    color: var(--ink);
+    color: var(--ink-2);
   }
   .drop-limits {
     color: var(--ink-3);
-  }
-  .path {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    min-width: 0;
-    margin-top: 2px;
-  }
-  .path .mono {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--ink-3);
-  }
-  .folder {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin: 0;
-    color: var(--ink-3);
-  }
-  .folder .mono {
-    color: var(--ink-2);
-  }
-  .copy {
-    flex: none;
-    display: grid;
-    place-items: center;
-    width: 22px;
-    height: 22px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--r-control);
-    background: none;
-    color: var(--ink-3);
-    cursor: pointer;
-  }
-  .copy:hover {
-    background: var(--sunk);
-    color: var(--ink);
   }
   .hidden {
     display: none;
@@ -389,79 +275,80 @@
     color: var(--alarm);
     margin: 0;
   }
-  .muted {
-    color: var(--ink-3);
-  }
   .grid {
     list-style: none;
     margin: 0;
     padding: 0;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
-    gap: var(--s-4);
+    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    gap: var(--s-6, 32px) var(--s-5);
   }
-  .card {
+  .tile {
     position: relative;
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-2);
-    padding: var(--s-2);
-    border: 1px solid var(--line);
-    border-radius: var(--r-panel);
-    background: var(--paper);
-  }
-  .card.chosen {
-    border-color: var(--navy);
-    box-shadow: 0 0 0 1px var(--navy);
-  }
-  .pick {
-    display: block;
-    padding: 0;
-    border: 0;
-    background: none;
-    cursor: pointer;
-    border-radius: var(--r-control);
-  }
-  .pick:hover :global(.thumb) {
-    outline: 2px solid var(--navy-edge);
-  }
-  .body {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 0 var(--s-1);
     min-width: 0;
   }
+  /* The whole tile is one button: no border, the thumbnail carries a hairline. */
+  .hit {
+    all: unset;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    width: 100%;
+    cursor: pointer;
+    border-radius: 8px;
+  }
+  .hit:focus-visible {
+    outline: 2px solid var(--navy);
+    outline-offset: 4px;
+  }
+  .hit :global(.thumb) {
+    border-radius: 6px;
+    box-shadow: inset 0 0 0 1px var(--line);
+    transition: box-shadow 120ms ease;
+  }
+  .hit:hover :global(.thumb) {
+    box-shadow:
+      inset 0 0 0 1px var(--line),
+      0 0 0 2px var(--navy-edge);
+  }
+  .tile.chosen .hit :global(.thumb) {
+    box-shadow: 0 0 0 2px var(--navy);
+  }
   .name {
+    margin-top: 6px;
     font-size: var(--t-body);
+    font-weight: 500;
+    line-height: 1.3;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow-wrap: anywhere;
+  }
+  .meta {
+    color: var(--ink-3);
   }
   .used {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     color: var(--ink-3);
   }
   .used.in-use {
-    color: var(--ink-2);
+    color: var(--ink);
   }
-  .acts {
-    display: flex;
-    gap: var(--s-1);
-    padding: 0 var(--s-1) var(--s-1);
-  }
-  .rename {
-    display: flex;
-    gap: var(--s-1);
-    flex-wrap: wrap;
-  }
-  .rename .field {
-    flex: 1;
-    min-width: 0;
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ok, var(--navy));
   }
   .mark {
     position: absolute;
-    top: 10px;
-    right: 10px;
+    top: 8px;
+    right: 8px;
     padding: 1px 8px;
     border-radius: var(--r-pill);
     background: var(--navy);

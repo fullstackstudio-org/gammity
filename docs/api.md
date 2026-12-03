@@ -1207,9 +1207,10 @@ thumbnails and durations are available.
 ```endpoint
 GET /api/v1/media/{id}
 GET /api/v1/media/{id}/thumbnail
+GET /api/v1/media/{id}/file
 ```
 
-One item; and a JPEG (320 pixels wide) of the picture or of a frame of the video. Without ffmpeg a small picture is sent
+One item; the stored file itself as a download (`Content-Disposition: attachment`); and a JPEG (320 pixels wide) of the picture or of a frame of the video. Without ffmpeg a small picture is sent
 as it is and anything else is `404 thumbnail_unavailable`.
 
 ```endpoint
@@ -1238,12 +1239,11 @@ Operator. `{ "name": "Night slate" }` changes the display name; the stored file 
 
 ```endpoint
 DELETE /api/v1/media/{id}
-DELETE /api/v1/media/{id}?force=true
 ```
 
-Operator. `409 media_in_use` while an input of a stream uses the file (`details` lists them as
-`streams.<id>.inputs.<id>`). With `force=true` the file is removed anyway; the answer is `{ id, affected: [{ stream,
-input }] }`: those inputs stay in the config and fail until they get another file.
+Operator. `409 media_in_use` while the config uses the file: an `image` or `file` input of a stream, a
+`streams[].backup.fallback`, or `settings.failover.fallback`; the message names the streams and `details` has one entry
+per place. There is no override (`?force` is ignored). The answer is `{ id, affected: [] }`.
 
 The actions are recorded in the [audit log](#audit-log) as `media.upload`, `media.rename` and `media.delete`.
 
@@ -1431,8 +1431,9 @@ has none. The answer lists them once: `data.generated: [{ "path", "secret" }]`.
 
 Admin. A one-time join code ([cluster.md](cluster.md#adding-a-node-with-a-join-code),
 [link.md](link.md#pairing-with-a-join-code)). Cluster body: `node_id`, `roles` (default `["deliver"]`), `zone`,
-`expires_in_s` (60 to 86400, default 900), `allow_insecure`. Link body: `url` (required: this server's link listener as
-the other server reaches it), `peer_id`, `streams`, `share`, `expires_in_s`, `allow_insecure`. Answer `{ "code", "id",
+`expires_in_s` (60 to 86400, default 900), `allow_insecure`. Cluster `url` (optional): the address of this node's cluster listener as the new node reaches it, when it differs from
+the node's `url` in `cluster.nodes`. Link body: `url` (this server's link listener as the other server reaches it;
+left out, `link.advertise` is used, and without either the answer is `400 url_required`), `peer_id`, `streams`, `share`, `expires_in_s`, `allow_insecure`. Answer `{ "code", "id",
 "kind", "target", "expires_ms", "url", "fingerprint" }` (`fingerprint` is `AA:BB:...`, `null` for a plain HTTP
 listener). Errors: `409 no_cluster`, `cluster_mtls`, `no_tls_listener`, `plaintext_listener`, `no_link_listener`,
 `id_taken`; `400 bad_id`, `controller_count`, `bad_url`, `bad_grant`.
@@ -1647,7 +1648,8 @@ curl -H "Authorization: Bearer $TOKEN" \
 
 Any dashboard role. Version, uptime, CPU, memory, threads, load, network, ffmpeg present; `stats.update` (`latest`,
 `url`) when a newer release is available. CPU, memory, threads, load and network come from `/proc` and are missing
-outside Linux.
+outside Linux. `cpu_model` (`/proc/cpuinfo`, Linux) and `data_dir_disk` (`{ path, total_bytes, free_bytes }`: the file
+system that holds the data directory, `free_bytes` as available to gammity) are left out when they cannot be read.
 
 `GET /api/v1/system/update`
 

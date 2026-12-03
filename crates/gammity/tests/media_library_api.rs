@@ -722,34 +722,113 @@ async fn bulk_fallback_plan_apply_and_used_by() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn force_delete_names_the_streams_that_lose_their_file() {
-    let h = Harness::start("force").await;
+async fn a_file_in_use_cannot_be_deleted_even_with_force() {
+    let h = Harness::start("inuse").await;
     let png = bytes_of("media_slate.png");
     let r = h.upload(&h.operator, &[("slate.png", &png)]).await;
     let id = first_id(&r);
+    let path = r.body["data"]["uploaded"][0]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // The stored file can be downloaded, byte for byte, by every role.
+    let r = h
+        .send(
+            &h.observer,
+            Method::GET,
+            &format!("/api/v1/media/{id}/file"),
+            None,
+            None,
+            vec![],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.raw.as_ref() as &[u8], png.as_slice());
+    assert_eq!(r.headers["content-type"], "image/png");
+    assert!(
+        r.headers["content-disposition"]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment")
+    );
+
     let ask = json!({ "action": "set_fallback", "ids": ["b"], "fallback": { "kind": "picture", "media": id, "text": "Back soon" } });
     let r = h
         .json(&h.admin, Method::POST, "/api/v1/bulk/streams", Some(ask))
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let file: Value =
-        serde_json::from_str(&std::fs::read_to_string(h.dir.join("gammity.json")).unwrap())
-            .unwrap();
-    assert_eq!(file["streams"][1]["inputs"][1]["text"], "Back soon");
 
+    // Both with and without `?force=true`: 409, naming the stream, and the file stays.
+    for uri in [
+        format!("/api/v1/media/{id}"),
+        format!("/api/v1/media/{id}?force=true"),
+    ] {
+        let r = h.json(&h.operator, Method::DELETE, &uri, None).await;
+        assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+        assert_eq!(r.body["error"]["code"], "media_in_use");
+        let message = r.body["error"]["message"].as_str().unwrap();
+        assert!(message.contains("stream 'b'"), "{message}");
+        assert!(message.contains("remove it there first"), "{message}");
+    }
+    assert!(PathBuf::from(&path).is_file());
+
+    // A `backup.fallback` of a stream counts too, also after the input is gone.
+    let ask = json!({ "action": "set_fallback", "ids": ["b"], "fallback": { "kind": "none" } });
+    let r = h
+        .json(&h.admin, Method::POST, "/api/v1/bulk/streams", Some(ask))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = h
+        .json(
+            &h.admin,
+            Method::PATCH,
+            "/api/v1/streams/a",
+            Some(json!({ "backup": { "fallback": { "image": { "path": path } } } })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = h
+        .json(
+            &h.operator,
+            Method::GET,
+            &format!("/api/v1/media/{id}"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        r.body["data"]["used_by"],
+        json!([{ "stream": "a", "input": "backup.fallback" }])
+    );
     let r = h
         .json(
             &h.operator,
             Method::DELETE,
-            &format!("/api/v1/media/{id}?force=true"),
+            &format!("/api/v1/media/{id}"),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert!(PathBuf::from(&path).is_file());
+
+    // Free again: the delete goes through.
+    let r = h
+        .json(
+            &h.admin,
+            Method::PATCH,
+            "/api/v1/streams/a",
+            Some(json!({ "backup": { "fallback": null } })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = h
+        .json(
+            &h.operator,
+            Method::DELETE,
+            &format!("/api/v1/media/{id}"),
             None,
         )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    assert_eq!(
-        r.body["data"]["affected"],
-        json!([{ "stream": "b", "input": "fallback" }])
-    );
     assert!(h.stored_files().is_empty());
 }
 
