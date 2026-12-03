@@ -90,8 +90,14 @@ export async function openAdvanced(page: Page, within?: Locator) {
   const adv = scope.getByRole('button', { name: /^Advanced/ });
   await expect(adv.or(scope.locator('button[aria-expanded]').filter({ hasText: /More options/ })).first()).toBeVisible();
   if ((await adv.count()) === 0) {
-    for (const more of await scope.locator('button[aria-expanded="false"]').filter({ hasText: /More options|Scrambling/ }).all()) {
-      if (await more.isVisible()) await more.click();
+    // Open them one at a time, outer ones first: a disclosure inside a closed one is inert until
+    // its parent opens, and the page moves while one opens.
+    for (let i = 0; i < 30; i++) {
+      const next = scope.locator('button[aria-expanded="false"]:not([inert] *)').filter({ hasText: /More options|Scrambling/ }).first();
+      if ((await next.count()) === 0 || !(await next.isVisible())) return;
+      const controls = await next.getAttribute('aria-controls');
+      await next.click();
+      if (controls) await expect(scope.locator(`button[aria-controls="${controls}"]`)).toHaveAttribute('aria-expanded', 'true');
     }
     return;
   }

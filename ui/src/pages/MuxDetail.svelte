@@ -33,6 +33,7 @@
   import PsiTreeView from '../lib/components/PsiTreeView.svelte';
   import ScramblePanel from '../lib/components/ScramblePanel.svelte';
   import SessionsTable from '../lib/components/SessionsTable.svelte';
+  import FormSection from '../lib/form/FormSection.svelte';
   import SettingsPanel from '../lib/components/SettingsPanel.svelte';
   import StatusMark from '../lib/components/StatusMark.svelte';
   import Switch from '../lib/components/Switch.svelte';
@@ -425,7 +426,8 @@
       {/if}
 
       {#snippet general()}
-        <SettingsPanel title="General">
+        <div class="fs-list">
+        <SettingsPanel title="General" intro="The name of this multiplex, how it is described and the tags that group it.">
           <div class="fgrid">
             <Field node={s.props.id} bind:value={s.draft.id} path="id" required />
             <Field node={s.props.name} bind:value={s.draft.name} path="name" />
@@ -442,7 +444,7 @@
             <Field node={s.props.enabled} bind:value={s.draft.enabled} path="enabled" label="Enabled (the multiplex runs)" />
           {/if}
         </SettingsPanel>
-        <SettingsPanel title="Transport stream">
+        <SettingsPanel title="Transport stream" intro="The numbers that identify this transport stream to receivers, and the provider name its services carry.">
           <div class="fgrid">
             <Field node={s.props.tsid} bind:value={s.draft.tsid} path="tsid" label="TSID (transport_stream_id)" required />
             <Field node={s.props.onid} bind:value={s.draft.onid} path="onid" label="ONID (original_network_id)" required />
@@ -458,23 +460,34 @@
             <Field node={s.props.delay_ms} bind:value={s.draft.delay_ms} path="delay_ms" label="Smoothing delay (ms)" />
           </div>
         </SettingsPanel>
-        <SettingsPanel title="Output PIDs">
+        <SettingsPanel title="Output PIDs" intro="Which PID numbers the services and tables get in the outgoing stream.">
           <Field node={s.props.pids} bind:value={s.draft.pids} path="pids" bare />
         </SettingsPanel>
         {#if moreKeys.length > 0 && (moreSet || !plain)}
-          <details class="panel more" open={moreSet || moreProblems}>
-            <summary>More settings</summary>
-            <div class="fgrid">
+          <FormSection
+            title="Other settings"
+            intro="Settings of this multiplex that most people never change."
+            moreChanged={moreKeys.filter((k) => s.draft?.[k] != null).length}
+            moreProblems={moreProblems ? 1 : 0}
+            moreKey="mux-more"
+            more={muxMore}
+          >
+            {#snippet children()}{/snippet}
+          </FormSection>
+          {#snippet muxMore()}
+            <div class="fs-grid">
               {#each moreKeys as key (key)}
-                <Field node={s.props[key]} bind:value={s.draft[key]} path={key} />
+                <div data-setting={key}><Field node={s.props[key]} bind:value={s.draft[key]} path={key} /></div>
               {/each}
             </div>
-          </details>
+          {/snippet}
         {/if}
+        </div>
       {/snippet}
       {@render settingsOnly(general)}
     {:else if tab === 'services'}
       {#snippet servicesBody()}
+        <div class="fs-list">
         <SettingsPanel
           title="Services"
           intro="Each service is a program of a stream. The service ID identifies it in this multiplex; the channel number is what a receiver shows, and must be unique in the whole network."
@@ -586,10 +599,12 @@
         {#each (detail?.services ?? []).filter((x) => x.scramble) as x (x.service_id)}
           {#if x.scramble}<ScramblePanel s={x.scramble} title="Service {x.service_id} scrambling" />{/if}
         {/each}
+        </div>
       {/snippet}
       {@render settingsOnly(servicesBody)}
     {:else if tab === 'delivery'}
       {#snippet deliveryBody()}
+        <div class="fs-list">
         {#if detail}
           <section class="panel scroll" aria-label="Tables in the outgoing stream">
             <div class="panel-head">Tables in the outgoing stream</div>
@@ -649,10 +664,10 @@
             <Field node={s.props.charset} bind:value={s.draft.charset} path="charset" label="Text encoding of names" />
           </div>
         </SettingsPanel>
-        <SettingsPanel title="Network information table">
+        <SettingsPanel title="Network information table" intro="The NIT tells receivers which multiplexes and services belong to this network.">
           <Field node={s.props.nit} bind:value={s.draft.nit} path="nit" bare skip={['delivery']} />
         </SettingsPanel>
-        <SettingsPanel title="Delivery system">
+        <SettingsPanel title="Delivery system" intro="Where this multiplex is broadcast: cable, satellite or terrestrial, with its frequency.">
           {#if plain}
             {#if deliveryType !== ''}
               <div class="f plain">
@@ -679,15 +694,16 @@
             <Field node={s.props.nit && s.model ? (s.model.resolve(s.props.nit).node.properties?.delivery ?? {}) : {}} bind:value={s.draft.nit.delivery} path="nit.delivery" bare />
           {/if}
         </SettingsPanel>
-        <SettingsPanel title="Event information table">
+        <SettingsPanel title="Event information table" intro="The programme guide (EIT) this multiplex sends for its services.">
           <Field node={s.props.eit} bind:value={s.draft.eit} path="eit" bare />
         </SettingsPanel>
-        <SettingsPanel title="Time">
+        <SettingsPanel title="Time" intro="The date, time and time zone tables (TDT and TOT) that receivers set their clock by.">
           <Field node={s.props.time} bind:value={s.draft.time} path="time" bare />
         </SettingsPanel>
-        <SettingsPanel title="Table repetition">
+        <SettingsPanel title="Table repetition" intro="How often each table is sent again. The defaults follow the DVB guidelines.">
           <Field node={s.props.si} bind:value={s.draft.si} path="si" bare />
         </SettingsPanel>
+        </div>
       {/snippet}
       {@render settingsOnly(deliveryBody)}
     {:else if tab === 'outputs'}
@@ -695,16 +711,20 @@
         {#if detail}<OutputStatus output={liveOutput(item)} rate={outputRates[String(item?.id)]} sessionsHref={muxHref(watched ?? '', 'sessions')} />{/if}
       {/snippet}
       {#snippet outputsBody()}
+        <div class="fs-list">
         <SettingsPanel title="Outputs" intro="The multiplexer sets the pace, so outputs send what it produces. UDP, HTTP-TS and SRT are available.">
           <Field node={s.props.outputs} bind:value={s.draft.outputs} path="outputs" label="Outputs" headless offer={['udp', 'http_ts', 'srt']} entry={creating ? undefined : outputEntry} />
         </SettingsPanel>
+        </div>
       {/snippet}
       {@render settingsOnly(outputsBody)}
     {:else if tab === 'access'}
       {#snippet accessBody()}
+        <div class="fs-list">
         <SettingsPanel title="Access" intro="Who may watch this multiplex. Without an override the global access policy applies.">
           <Field node={s.props.play} bind:value={s.draft.play} path="play" label="Override the access policy for this multiplex" />
         </SettingsPanel>
+        </div>
       {/snippet}
       {@render settingsOnly(accessBody)}
     {:else if tab === 'sessions'}
@@ -1056,17 +1076,5 @@
     .facts {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-  }
-  .more > summary {
-    cursor: pointer;
-    padding: 10px 16px;
-    font-size: var(--t-body);
-    font-weight: 600;
-  }
-  .more[open] > summary {
-    border-bottom: 1px solid var(--line);
-  }
-  .more > .fgrid {
-    padding: 16px 18px 18px;
   }
 </style>

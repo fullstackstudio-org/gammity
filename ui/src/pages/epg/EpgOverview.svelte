@@ -27,7 +27,8 @@
     type SourceRow,
   } from '../../lib/epgsettings';
   import Field from '../../lib/form/Field.svelte';
-  import AdvancedSection from '../../lib/components/AdvancedSection.svelte';
+  import FormSection from '../../lib/form/FormSection.svelte';
+  import { hasValue } from '../../lib/streamkeys';
   import EmptyState from '../../lib/components/EmptyState.svelte';
   import Icon from '../../lib/components/Icon.svelte';
   import StatusMark from '../../lib/components/StatusMark.svelte';
@@ -82,6 +83,8 @@
     return node ? (api.model.shape(node).node.properties ?? {}) : {};
   });
   const defaults = $derived(api.draft.epg?.defaults);
+  /** The defaults most people never change; they sit under "More options". */
+  const DEFAULT_MORE = ['charset', 'schedule_days', 'max_bitrate_kbps'];
 
   const mark = (r: SourceRow) => {
     const k = statusKind(r.status);
@@ -204,48 +207,69 @@
   </section>
 {/if}
 
-<section class="block" aria-labelledby="d-title">
-  <div class="bhead">
-    <h3 id="d-title">Defaults for the guide in a stream's own signal</h3>
-    <p>
-      When a stream sends a programme guide (EIT) in its output, it starts from these values. A stream can set its own. Empty means the built-in value shown beside the field.
-    </p>
-  </div>
-  {#if defaults}
-    <div class="dgrid">
-      {#if defaultProps.language}
-        <Field node={defaultProps.language} bind:value={defaults.language} path="epg.defaults.language" label="Language of the texts" help="A three-letter code such as eng or nld." />
-      {/if}
-      {#if defaultProps.charset}
-        <Field node={defaultProps.charset} bind:value={defaults.charset} path="epg.defaults.charset" label="Text encoding" help="How the texts are written into the signal. Leave utf8 unless a receiver cannot read it." />
-      {/if}
-      {#if defaultProps.schedule_days}
-        <Field node={defaultProps.schedule_days} bind:value={defaults.schedule_days} path="epg.defaults.schedule_days" label="Days of schedule" help="How many days ahead the schedule covers, 1 to 14." />
-      {/if}
-      {#if defaultProps.max_bitrate_kbps}
-        <Field node={defaultProps.max_bitrate_kbps} bind:value={defaults.max_bitrate_kbps} path="epg.defaults.max_bitrate_kbps" label="Largest bitrate (kbit/s)" help="The guide never takes more than this from the stream." />
-      {/if}
-      {#if defaultProps.present_following}
-        <Field node={defaultProps.present_following} bind:value={defaults.present_following} path="epg.defaults.present_following" label="Send now and next" help="Sends what is on now and what follows." />
-      {/if}
-      {#if defaultProps.schedule}
-        <Field node={defaultProps.schedule} bind:value={defaults.schedule} path="epg.defaults.schedule" label="Send the schedule" help="Sends the programmes of the coming days as well." />
-      {/if}
-    </div>
-  {/if}
-</section>
-
-<AdvancedSection storageKey="settings:epg">
-  <section class="block flat" aria-labelledby="m-title">
-    <div class="bhead">
-      <h3 id="m-title">Rename channel ids everywhere</h3>
-      <p>Replaces a channel id in every guide source and every published file, old id on the left, new id on the right. Applied before the renames of a source or of a published file.</p>
-    </div>
-    {#if api.nodeAt('epg.id_map') && api.draft.epg}
-      <Field node={api.nodeAt('epg.id_map') as Node} bind:value={api.draft.epg.id_map} path="epg.id_map" label="Channel id renames" help="" />
+<div class="fs-list">
+  <FormSection
+    title="Guide in a stream's own signal"
+    intro="When a stream sends a programme guide (EIT) in its output, it starts from these values. A stream can set its own. Empty means the built-in value shown beside the field."
+    moreChanged={DEFAULT_MORE.filter((k) => hasValue(defaults?.[k])).length}
+    moreKey="epg-defaults"
+  >
+    {#if defaults}
+      <div class="fs-grid">
+        {#if defaultProps.language}
+          <div data-setting="epg.defaults.language">
+            <Field node={defaultProps.language} bind:value={defaults.language} path="epg.defaults.language" label="Language of the texts" help="A three-letter code such as eng or nld." />
+          </div>
+        {/if}
+        {#if defaultProps.present_following}
+          <div data-setting="epg.defaults.present_following">
+            <Field node={defaultProps.present_following} bind:value={defaults.present_following} path="epg.defaults.present_following" label="Send now and next" help="Sends what is on now and what follows." />
+          </div>
+        {/if}
+        {#if defaultProps.schedule}
+          <div data-setting="epg.defaults.schedule">
+            <Field node={defaultProps.schedule} bind:value={defaults.schedule} path="epg.defaults.schedule" label="Send the schedule" help="Sends the programmes of the coming days as well." />
+          </div>
+        {/if}
+      </div>
     {/if}
-  </section>
-</AdvancedSection>
+
+    {#snippet more()}
+      {#if defaults}
+        <div class="fs-grid">
+          {#if defaultProps.charset}
+            <div data-setting="epg.defaults.charset">
+              <Field node={defaultProps.charset} bind:value={defaults.charset} path="epg.defaults.charset" label="Text encoding" help="How the texts are written into the signal. Leave utf8 unless a receiver cannot read it." />
+            </div>
+          {/if}
+          {#if defaultProps.schedule_days}
+            <div data-setting="epg.defaults.schedule_days">
+              <Field node={defaultProps.schedule_days} bind:value={defaults.schedule_days} path="epg.defaults.schedule_days" label="Days of schedule" help="How many days ahead the schedule covers, 1 to 14." />
+            </div>
+          {/if}
+          {#if defaultProps.max_bitrate_kbps}
+            <div data-setting="epg.defaults.max_bitrate_kbps">
+              <Field node={defaultProps.max_bitrate_kbps} bind:value={defaults.max_bitrate_kbps} path="epg.defaults.max_bitrate_kbps" label="Largest bitrate (kbit/s)" help="The guide never takes more than this from the stream." />
+            </div>
+          {/if}
+        </div>
+      {/if}
+    {/snippet}
+  </FormSection>
+
+  {#if api.nodeAt('epg.id_map') && api.draft.epg}
+    <FormSection
+      title="Channel ids"
+      intro="Replaces a channel id in every guide source and every published file, old id on the left, new id on the right. Applied before the renames of a source or of a published file."
+    >
+      <div class="fs-grid" data-setting="epg.id_map">
+        <div class="fs-wide">
+          <Field node={api.nodeAt('epg.id_map') as Node} bind:value={api.draft.epg.id_map} path="epg.id_map" label="Channel id renames" help="" />
+        </div>
+      </div>
+    </FormSection>
+  {/if}
+</div>
 
 <style>
   .block {
@@ -253,13 +277,9 @@
     flex-direction: column;
     gap: var(--s-4);
   }
-  .block + .block {
-    padding-top: var(--s-5);
-    border-top: 1px solid var(--line);
-  }
-  .block.flat {
-    padding-top: 0;
-    border-top: 0;
+  /* The table of sources comes before the settings sections, with space between. */
+  .block {
+    margin-bottom: var(--s-6);
   }
   .bhead h3 {
     margin: 0;
@@ -379,12 +399,6 @@
   }
   .also {
     color: var(--ink-2);
-  }
-  .dgrid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-    gap: var(--s-4) var(--s-5);
-    align-items: start;
   }
   @media (max-width: 640px) {
     .from {

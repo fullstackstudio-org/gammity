@@ -115,7 +115,7 @@ test('an export added under a source is written to epg.exports, and removed agai
   await expect(row(page, 'second-guide')).toContainText('gammity-e2e-second.xml');
   await row(page, 'second-guide').click();
   await page.getByRole('button', { name: 'Remove export' }).click();
-  await page.getByRole('button', { name: 'Yes' }).click();
+  await page.getByRole('dialog').locator('[data-confirm-action]').click();
   await reviewAndSave(page);
   await expect.poll(() => epgInFile().exports?.some((e) => e.id === 'second-guide')).toBe(false);
 });
@@ -160,7 +160,7 @@ test('removing a source takes the files that only publish it along', async ({ pa
   await login(page, 'admin');
   await page.goto('/#/settings/epg/sources/fresh');
   await page.getByRole('button', { name: 'Remove guide source' }).click();
-  await page.getByRole('button', { name: 'Yes' }).click();
+  await page.getByRole('dialog').locator('[data-confirm-action]').click();
   await confirmReview(page);
   await expect(page).toHaveURL(/#\/settings\/epg$/);
   await expect.poll(() => epgInFile().sources?.some((s) => s.id === 'fresh')).toBe(false);

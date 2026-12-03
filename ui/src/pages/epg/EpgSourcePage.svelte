@@ -28,7 +28,9 @@
     type SourceKind,
   } from '../../lib/epgsettings';
   import Field from '../../lib/form/Field.svelte';
+  import FormSection from '../../lib/form/FormSection.svelte';
   import TagList from '../../lib/form/TagList.svelte';
+  import { hasValue } from '../../lib/streamkeys';
   import ConfirmButton from '../../lib/components/ConfirmButton.svelte';
   import Icon from '../../lib/components/Icon.svelte';
   import StatusMark from '../../lib/components/StatusMark.svelte';
@@ -212,6 +214,11 @@
   }
 
   const published = $derived(members.length);
+
+  /** How many of the "More options" settings of the guide source hold a value. */
+  const moreSet = $derived(
+    src ? (kind === 'eit' ? ['tables', 'days', 'schedule', 'id_map'] : ['refresh_s', 'timeout_s', 'timezone', 'id_map']).filter((k) => hasValue(src[k])).length : 0,
+  );
 </script>
 
 <nav class="crumbs" aria-label="Breadcrumb">
@@ -228,239 +235,234 @@
   </section>
 {:else}
   <header class="head">
-    <div>
-      <h2>{isNew ? 'New guide source' : streamLabel || routeId}</h2>
-      <p class="sentence">{sentence}</p>
-    </div>
-    {#if !isNew}
-      <div class="live" role="status" aria-label="Status of this guide source">
-        <StatusMark status={mark} word={false} />
-        <div>
-          <div class="strong">{say.main}{#if status && status.state === 'ok' && say.detail}{' · ' + say.detail}{/if}</div>
-          {#if status && status.state === 'error' && say.detail}<div class="bad t-small">{say.detail}</div>{/if}
-          {#if status?.eit}
-            <div class="t-small muted">{int(status.eit.schedule_complete)} of {int(status.eit.services)} services have a complete schedule</div>
-          {/if}
-        </div>
-        {#if status && live.canEditConfig}
-          <button type="button" class="btn small" disabled={refreshing || status.refreshing} onclick={refresh}>Refresh now</button>
-        {/if}
-      </div>
-    {/if}
+    <h2>{isNew ? 'New guide source' : streamLabel || routeId}</h2>
+    <p class="sentence">{sentence}</p>
   </header>
 
-  <section class="block" aria-labelledby="{uid}-from">
-    <div class="bhead">
-      <h3 id="{uid}-from">Where the guide comes from</h3>
-      <p>The programme guide gammity reads: from the broadcast itself, or from an XMLTV file somebody else makes.</p>
-    </div>
-
-    <div class="grid">
-      <Field
-        node={sp('id')}
-        bind:value={src.id}
-        path={spath('id')}
-        label="Name of this guide source"
-        required
-        help="A short name with lowercase letters, digits, - and _. Streams and published files that use it follow when you rename it."
-      />
-      <div class="f">
-        <label class="t-label" for="{uid}-type">Type</label>
-        <select id="{uid}-type" class="field" disabled={!api.editable} value={kind} onchange={(e) => setKind(e.currentTarget.value as SourceKind)}>
-          <option value="eit">From the broadcast (EIT)</option>
-          <option value="xmltv">From an XMLTV URL or file</option>
-        </select>
-        <p class="hint">
-          {kind === 'eit' ? 'Reads the programme information that is part of a stream\'s own signal.' : 'Downloads or reads an XMLTV document and refreshes it now and then.'}
-        </p>
-      </div>
-    </div>
-
-    {#if kind === 'eit'}
-      <div class="grid">
-        <div class="f">
-          <span class="t-label">Read the signal of</span>
-          <div class="choice" role="radiogroup" aria-label="Read the signal of">
-            <label class="inl"><input type="radio" name="{uid}-o" checked={origin === 'stream'} disabled={!api.editable} onchange={() => setOrigin('stream')} /> A stream</label>
-            <label class="inl"><input type="radio" name="{uid}-o" checked={origin === 'adapter'} disabled={!api.editable} onchange={() => setOrigin('adapter')} /> A DVB adapter</label>
+  <div class="fs-list">
+    <FormSection
+      title="Where the guide comes from"
+      intro="The programme guide gammity reads: from the broadcast itself, or from an XMLTV file somebody else makes."
+      moreChanged={moreSet}
+      moreKey="epg-source"
+    >
+      {#snippet aside()}
+        {#if !isNew}
+          <div class="live" role="status" aria-label="Status of this guide source">
+            <StatusMark status={mark} word={false} />
+            <div>
+              <div class="strong">{say.main}{#if status && status.state === 'ok' && say.detail}{' · ' + say.detail}{/if}</div>
+              {#if status && status.state === 'error' && say.detail}<div class="bad">{say.detail}</div>{/if}
+              {#if status?.eit}
+                <div>{int(status.eit.schedule_complete)} of {int(status.eit.services)} services have a complete schedule</div>
+              {/if}
+              {#if status && live.canEditConfig}
+                <button type="button" class="btn small" disabled={refreshing || status.refreshing} onclick={refresh}>Refresh now</button>
+              {/if}
+            </div>
           </div>
-        </div>
-      </div>
-      <div class="grid">
-        {#if origin === 'stream'}
-          <Field
-            node={sp('stream')}
-            bind:value={src.stream}
-            path={spath('stream')}
-            label="Stream"
-            required
-            help="The stream whose signal carries the guide."
-          />
-          <Field
-            node={sp('input')}
-            bind:value={src.input}
-            path={spath('input')}
-            label="Input of that stream"
-            help="Empty: the input that is on air, followed when the stream switches."
-          />
-        {:else}
-          <Field
-            node={sp('adapter')}
-            bind:value={src.adapter}
-            path={spath('adapter')}
-            label="DVB adapter"
-            required
-            help="Reads the guide of every service on the transponder this adapter is tuned to, without tuning to the whole stream."
-          />
         {/if}
-        <div class="f">
-          <span class="t-label">Services</span>
-          <div class="choice" role="radiogroup" aria-label="Services">
-            <label class="inl"><input type="radio" name="{uid}-s" checked={allServices} disabled={!api.editable} onchange={() => delete src.services} /> All services</label>
-            <label class="inl"><input type="radio" name="{uid}-s" checked={!allServices} disabled={!api.editable} onchange={() => (src.services = [])} /> Only these service ids</label>
+      {/snippet}
+
+      <div class="fs-grid">
+        <div data-setting={spath('id')}>
+          <Field
+            node={sp('id')}
+            bind:value={src.id}
+            path={spath('id')}
+            label="Name of this guide source"
+            required
+            help="A short name with lowercase letters, digits, - and _. Streams and published files that use it follow when you rename it."
+          />
+        </div>
+        <div class="f" data-setting={spath('type')}>
+          <label class="lbl" for="{uid}-type">Type</label>
+          <select id="{uid}-type" class="field" disabled={!api.editable} value={kind} onchange={(e) => setKind(e.currentTarget.value as SourceKind)}>
+            <option value="eit">From the broadcast (EIT)</option>
+            <option value="xmltv">From an XMLTV URL or file</option>
+          </select>
+          <p class="hint">
+            {kind === 'eit' ? "Reads the programme information that is part of a stream's own signal." : 'Downloads or reads an XMLTV document and refreshes it now and then.'}
+          </p>
+        </div>
+
+        {#if kind === 'eit'}
+          <div class="f" data-setting={spath(origin)}>
+            <span class="lbl">Read the signal of</span>
+            <div class="choice" role="radiogroup" aria-label="Read the signal of">
+              <label class="inl"><input type="radio" name="{uid}-o" checked={origin === 'stream'} disabled={!api.editable} onchange={() => setOrigin('stream')} /> A stream</label>
+              <label class="inl"><input type="radio" name="{uid}-o" checked={origin === 'adapter'} disabled={!api.editable} onchange={() => setOrigin('adapter')} /> A DVB adapter</label>
+            </div>
           </div>
-          {#if !allServices}
-            <TagList bind:items={src.services} id="{uid}-svc" label="Service ids" numeric placeholder="Add a service id" disabled={!api.editable} />
+          {#if origin === 'stream'}
+            <div data-setting={spath('stream')}>
+              <Field node={sp('stream')} bind:value={src.stream} path={spath('stream')} label="Stream" required help="The stream whose signal carries the guide." />
+            </div>
+            <div data-setting={spath('input')}>
+              <Field
+                node={sp('input')}
+                bind:value={src.input}
+                path={spath('input')}
+                label="Input of that stream"
+                help="Empty: the input that is on air, followed when the stream switches."
+              />
+            </div>
+          {:else}
+            <div class="fs-wide" data-setting={spath('adapter')}>
+              <Field
+                node={sp('adapter')}
+                bind:value={src.adapter}
+                path={spath('adapter')}
+                label="DVB adapter"
+                required
+                help="Reads the guide of every service on the transponder this adapter is tuned to, without tuning to the whole stream."
+              />
+            </div>
           {/if}
-          <p class="hint">A service id is the number of one channel in the stream, for example 26090.</p>
-        </div>
-        <Field
-          node={sp('tables')}
-          bind:value={src.tables}
-          path={spath('tables')}
-          label="Which tables to read"
-          help="actual: this stream only. other: what it says about other streams. both: all (default)."
-        />
-        <Field
-          node={sp('days')}
-          bind:value={src.days}
-          path={spath('days')}
-          label="Days to keep"
-          help="How many days ahead of programmes to keep, 1 to 14. Empty: 7."
-        />
-        <Field
-          node={sp('schedule')}
-          bind:value={src.schedule}
-          path={spath('schedule')}
-          label="Also read the schedule"
-          help="Off reads only what is on now and next. Empty: on."
-        />
+          <div class="f fs-wide" data-setting={spath('services')}>
+            <span class="lbl">Services</span>
+            <div class="choice" role="radiogroup" aria-label="Services">
+              <label class="inl"><input type="radio" name="{uid}-s" checked={allServices} disabled={!api.editable} onchange={() => delete src.services} /> All services</label>
+              <label class="inl"><input type="radio" name="{uid}-s" checked={!allServices} disabled={!api.editable} onchange={() => (src.services = [])} /> Only these service ids</label>
+            </div>
+            {#if !allServices}
+              <TagList bind:items={src.services} id="{uid}-svc" label="Service ids" numeric placeholder="Add a service id" disabled={!api.editable} />
+            {/if}
+            <p class="hint">A service id is the number of one channel in the stream, for example 26090.</p>
+          </div>
+        {:else}
+          <div class="f fs-wide" data-setting={spath(location)}>
+            <span class="lbl">Read it from</span>
+            <div class="choice" role="radiogroup" aria-label="Read it from">
+              <label class="inl"><input type="radio" name="{uid}-l" checked={location === 'url'} disabled={!api.editable} onchange={() => setLocation('url')} /> A URL</label>
+              <label class="inl"><input type="radio" name="{uid}-l" checked={location === 'file'} disabled={!api.editable} onchange={() => setLocation('file')} /> A file on this server</label>
+            </div>
+          </div>
+          <div class="fs-wide" data-setting={spath(location === 'url' ? 'url' : 'path')}>
+            {#if location === 'url'}
+              <Field node={sp('url')} bind:value={src.url} path={spath('url')} label="XMLTV URL" help="An http or https address of an XMLTV document, plain or gzip." />
+            {:else}
+              <Field node={sp('path')} bind:value={src.path} path={spath('path')} label="XMLTV file" help="The full path of an XMLTV file on this server." />
+            {/if}
+          </div>
+        {/if}
       </div>
-    {:else}
-      <div class="grid">
-        <div class="f">
-          <span class="t-label">Read it from</span>
-          <div class="choice" role="radiogroup" aria-label="Read it from">
-            <label class="inl"><input type="radio" name="{uid}-l" checked={location === 'url'} disabled={!api.editable} onchange={() => setLocation('url')} /> A URL</label>
-            <label class="inl"><input type="radio" name="{uid}-l" checked={location === 'file'} disabled={!api.editable} onchange={() => setLocation('file')} /> A file on this server</label>
+
+      {#snippet more()}
+        <div class="fs-grid">
+          {#if kind === 'eit'}
+            <div data-setting={spath('tables')}>
+              <Field
+                node={sp('tables')}
+                bind:value={src.tables}
+                path={spath('tables')}
+                label="Which tables to read"
+                help="actual: this stream only. other: what it says about other streams. both: all (default)."
+              />
+            </div>
+            <div data-setting={spath('days')}>
+              <Field node={sp('days')} bind:value={src.days} path={spath('days')} label="Days to keep" help="How many days ahead of programmes to keep, 1 to 14. Empty: 7." />
+            </div>
+            <div data-setting={spath('schedule')}>
+              <Field
+                node={sp('schedule')}
+                bind:value={src.schedule}
+                path={spath('schedule')}
+                label="Also read the schedule"
+                help="Off reads only what is on now and next. Empty: on."
+              />
+            </div>
+          {:else}
+            <div data-setting={spath('refresh_s')}>
+              <Field
+                node={sp('refresh_s')}
+                bind:value={src.refresh_s}
+                path={spath('refresh_s')}
+                label="Refresh every (seconds)"
+                help="How often the document is read again. Empty: every 6 hours (21600)."
+              />
+            </div>
+            <div data-setting={spath('timeout_s')}>
+              <Field node={sp('timeout_s')} bind:value={src.timeout_s} path={spath('timeout_s')} label="Give up a download after (seconds)" help="Empty: 60." />
+            </div>
+            <div data-setting={spath('timezone')}>
+              <Field
+                node={sp('timezone')}
+                bind:value={src.timezone}
+                path={spath('timezone')}
+                label="Time zone of the times"
+                help="Only for documents whose times have no offset, for example Europe/Amsterdam. Empty: UTC."
+              />
+            </div>
+          {/if}
+          <div class="fs-wide" data-setting={spath('id_map')}>
+            <Field
+              node={sp('id_map')}
+              bind:value={src.id_map}
+              path={spath('id_map')}
+              label="Rename channel ids"
+              help="Replaces channel ids as this source is read, old id on the left, new id on the right. It applies to every file this source is published in."
+            />
           </div>
         </div>
-      </div>
-      <div class="grid">
-        {#if location === 'url'}
-          <Field node={sp('url')} bind:value={src.url} path={spath('url')} label="XMLTV URL" help="An http or https address of an XMLTV document, plain or gzip." />
-        {:else}
-          <Field node={sp('path')} bind:value={src.path} path={spath('path')} label="XMLTV file" help="The full path of an XMLTV file on this server." />
-        {/if}
-        <Field
-          node={sp('refresh_s')}
-          bind:value={src.refresh_s}
-          path={spath('refresh_s')}
-          label="Refresh every (seconds)"
-          help="How often the document is read again. Empty: every 6 hours (21600)."
-        />
-        <Field
-          node={sp('timeout_s')}
-          bind:value={src.timeout_s}
-          path={spath('timeout_s')}
-          label="Give up a download after (seconds)"
-          help="Empty: 60."
-        />
-        <Field
-          node={sp('timezone')}
-          bind:value={src.timezone}
-          path={spath('timezone')}
-          label="Time zone of the times"
-          help="Only for documents whose times have no offset, for example Europe/Amsterdam. Empty: UTC."
-        />
-      </div>
-    {/if}
+      {/snippet}
+    </FormSection>
 
-    <details class="more">
-      <summary>More options</summary>
-      <div class="grid one">
-        <Field
-          node={sp('id_map')}
-          bind:value={src.id_map}
-          path={spath('id_map')}
-          label="Rename channel ids"
-          help="Replaces channel ids as this source is read, old id on the left, new id on the right. It applies to every file this source is published in."
-        />
-      </div>
-    </details>
-  </section>
+    <FormSection
+      title="Where it is published"
+      intro="What gammity makes of this guide: an XMLTV file on disk and/or a link other players can fetch. This is the result, not a source."
+    >
+      {#each members as e (e)}
+        {@const i = exports().indexOf(e)}
+        <EpgPublish {api} exp={e} index={i} sourceId={id} onremove={() => removePublish(e)} ondetach={() => detach(e)} />
+      {:else}
+        <p class="none">Not published. Add an XMLTV file or a link to make this guide available to other players.</p>
+      {/each}
 
-  <section class="block" aria-labelledby="{uid}-to">
-    <div class="bhead">
-      <h3 id="{uid}-to">Where it is published</h3>
-      <p>
-        What gammity makes of this guide: an XMLTV file on disk and/or a link other players can fetch. This is the result, not a source.
-      </p>
-    </div>
-
-    {#each members as e (e)}
-      {@const i = exports().indexOf(e)}
-      <EpgPublish {api} exp={e} index={i} sourceId={id} onremove={() => removePublish(e)} ondetach={() => detach(e)} />
-    {:else}
-      <p class="none">Not published. Add an XMLTV file or a link to make this guide available to other players.</p>
-    {/each}
-
-    {#if api.editable}
-      <div class="acts">
-        <button type="button" class="btn" onclick={addPublish}><Icon name="plus" size={15} /> {published === 0 ? 'Publish this guide' : 'Add another file or link'}</button>
-        {#if others.filter((e) => !exportReadsAll(e)).length > 0}
-          <label class="join">
-            <span class="t-small">or add this guide to an existing file</span>
-            <select
-              class="field compact"
-              aria-label="Add this guide to an existing published file"
-              onchange={(ev) => {
-                const e = others.find((o) => o.id === ev.currentTarget.value);
-                if (e) usePublish(e);
-                ev.currentTarget.value = '';
-              }}
-            >
-              <option value="">Choose a file</option>
-              {#each others.filter((e) => !exportReadsAll(e)) as e (e.id)}
-                <option value={e.id}>{publishedAs(e)} ({e.id})</option>
-              {/each}
-            </select>
-          </label>
-        {/if}
-      </div>
-    {/if}
-  </section>
-
-  {#if !isNew && api.editable}
-    <section class="block danger" aria-labelledby="{uid}-rm">
-      <div class="bhead">
-        <h3 id="{uid}-rm">Remove this guide source</h3>
-        <p>
-          Removes the source{members.length > 0 ? ' and the files and links that only publish it' : ''}. You review the change before it is saved.
-        </p>
-      </div>
-      {#if users.length > 0}
-        <p class="warn" role="note">
-          Used by {users.length === 1 ? 'stream' : 'streams'}
-          {#each users as sid, i (sid)}{i > 0 ? ', ' : ' '}<a href={streamHref(sid)}>{live.streamConfig[sid]?.name || sid}</a>{/each}. Point
-          {users.length === 1 ? 'it' : 'them'} at another guide first.
-        </p>
+      {#if api.editable}
+        <div class="acts">
+          <button type="button" class="btn" onclick={addPublish}><Icon name="plus" size={15} /> {published === 0 ? 'Publish this guide' : 'Add another file or link'}</button>
+          {#if others.filter((e) => !exportReadsAll(e)).length > 0}
+            <label class="join">
+              <span class="t-small">or add this guide to an existing file</span>
+              <select
+                class="field compact"
+                aria-label="Add this guide to an existing published file"
+                onchange={(ev) => {
+                  const e = others.find((o) => o.id === ev.currentTarget.value);
+                  if (e) usePublish(e);
+                  ev.currentTarget.value = '';
+                }}
+              >
+                <option value="">Choose a file</option>
+                {#each others.filter((e) => !exportReadsAll(e)) as e (e.id)}
+                  <option value={e.id}>{publishedAs(e)} ({e.id})</option>
+                {/each}
+              </select>
+            </label>
+          {/if}
+        </div>
       {/if}
-      <div class="acts">
-        <ConfirmButton danger label="Remove guide source" confirmText="Remove it?" disabled={users.length > 0} onconfirm={removeSource} />
-      </div>
-    </section>
-  {/if}
+    </FormSection>
+
+    {#if !isNew && api.editable}
+      <FormSection
+        title="Remove this guide source"
+        intro="Removes the source{members.length > 0 ? ' and the files and links that only publish it' : ''}. You review the change before it is saved."
+      >
+        {#if users.length > 0}
+          <p class="warn" role="note">
+            Used by {users.length === 1 ? 'stream' : 'streams'}
+            {#each users as sid, i (sid)}{i > 0 ? ', ' : ' '}<a href={streamHref(sid)}>{live.streamConfig[sid]?.name || sid}</a>{/each}. Point
+            {users.length === 1 ? 'it' : 'them'} at another guide first.
+          </p>
+        {/if}
+        <div class="acts">
+          <ConfirmButton danger label="Remove guide source" confirmText="Remove it?" disabled={users.length > 0} onconfirm={removeSource} />
+        </div>
+      </FormSection>
+    {/if}
+  </div>
 {/if}
 
 <style>
@@ -482,13 +484,6 @@
   .crumbs a:hover {
     text-decoration: underline;
   }
-  .head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: var(--s-4);
-  }
   .head h2 {
     margin: 0;
     font-size: var(--t-figure);
@@ -501,46 +496,25 @@
   }
   .live {
     display: flex;
-    align-items: center;
-    gap: var(--s-3);
-    padding: var(--s-3) var(--s-4);
-    background: var(--frame-bg);
-    border-radius: var(--r-control);
+    align-items: flex-start;
+    gap: var(--s-2);
+  }
+  .live > :global(svg) {
+    margin-top: 4px;
+  }
+  .live > div {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--s-1);
   }
   .strong {
     font-weight: 500;
-  }
-  .muted {
-    color: var(--ink-2);
+    color: var(--ink);
   }
   .bad {
     color: var(--alarm);
     max-width: 52ch;
-  }
-  .block {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-4);
-    padding-top: var(--s-5);
-    border-top: 1px solid var(--line);
-  }
-  .bhead h3 {
-    margin: 0;
-    font-size: var(--t-section);
-    line-height: 22px;
-    font-weight: 600;
-  }
-  .bhead p {
-    margin: 2px 0 0;
-    color: var(--ink-2);
-    font-size: var(--t-meta);
-    max-width: 70ch;
-  }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-    gap: var(--s-4) var(--s-5);
-    align-items: start;
   }
   .f {
     display: flex;
@@ -548,7 +522,7 @@
     gap: var(--s-1);
     min-width: 0;
   }
-  .f .t-label {
+  .lbl {
     font-size: var(--t-meta);
     line-height: 18px;
     font-weight: 500;
@@ -560,12 +534,9 @@
     gap: 7px;
     cursor: pointer;
   }
-  .grid.one {
-    grid-template-columns: minmax(0, 1fr);
-  }
   .hint {
     margin: 4px 0 0;
-    color: var(--ink-2);
+    color: var(--ink-3);
     font-size: var(--t-meta);
   }
   .choice {
@@ -573,14 +544,6 @@
     flex-wrap: wrap;
     gap: var(--s-2) var(--s-4);
     margin: var(--s-1) 0 var(--s-2);
-  }
-  .more summary {
-    cursor: pointer;
-    font-weight: 500;
-    padding: var(--s-1) 0;
-  }
-  .more[open] summary {
-    margin-bottom: var(--s-3);
   }
   .none {
     margin: 0;
@@ -614,11 +577,5 @@
   .gone h2,
   .gone p {
     margin: 0;
-  }
-  @media (max-width: 640px) {
-    .live {
-      width: 100%;
-      flex-wrap: wrap;
-    }
   }
 </style>
