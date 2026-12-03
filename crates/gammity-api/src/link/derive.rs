@@ -367,6 +367,7 @@ fn derived_stream(
         on_demand: rule.on_demand.resolve(),
         inputs: vec![Input::Gammity(input)],
         backup: Default::default(),
+        align: None,
         processing: Default::default(),
         transcode: None,
         epg: None,

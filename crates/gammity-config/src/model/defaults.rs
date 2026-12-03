@@ -117,6 +117,14 @@ default_value!(failover_low_bitrate_s: u32 = 3);
 default_value!(failover_switch_settle_ms: u32 = 300);
 default_value!(failover_switch_max_wait_s: u32 = 10);
 
+// align
+default_value!(align_min_s: u32 = 2);
+default_value!(align_max_s: u32 = 30);
+default_value!(align_max_bitrate_mbps: u32 = 20);
+default_value!(align_tolerance_ms: u32 = 250);
+default_value!(align_slew_ppm: u32 = 200);
+default_value!(align_raise_after_s: u32 = 60);
+
 // inputs
 default_value!(udp_port: u16 = 1234);
 default_value!(http_connect_timeout_s: u32 = 10);

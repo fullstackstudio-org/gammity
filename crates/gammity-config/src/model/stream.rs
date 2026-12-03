@@ -64,6 +64,11 @@ pub struct Stream {
     #[schemars(transform = d::default_schema::<Backup>)]
     #[schemars(extend("x-inherits" = true))]
     pub backup: Backup,
+    /// Cluster alignment: play this channel at the same moment as on the other servers of the
+    /// cluster. Its presence turns alignment on (`{}` uses the defaults of `settings.align`).
+    /// With inline `transcode` the alignment sits in front of the transcoder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<super::StreamAlign>,
     /// Processing of the transport stream.
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<Processing>)]

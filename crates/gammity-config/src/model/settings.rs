@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 
 use super::{
+    align::AlignDefaults,
     clients::KnownClient,
     defaults::{self as d, is_default, is_false},
     dvr::DvrSettings,
@@ -94,6 +95,11 @@ pub struct Settings {
     #[serde(skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<Failover>)]
     pub failover: Failover,
+    /// Cluster alignment defaults for every stream with an `align` section;
+    /// `streams[].align` overrides them per stream. Changes apply live.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<AlignDefaults>)]
+    pub align: AlignDefaults,
     /// Picture and audio quality monitoring defaults (black, frozen picture, silence,
     /// loudness); `streams[].quality` overrides them per stream. Needs ffmpeg. Applies live:
     /// only the monitors restart, never the streams. See `docs/quality.md`.
@@ -434,6 +440,7 @@ impl Default for Settings {
             data_dir: None,
             preview_concurrency: d::preview_concurrency::get(),
             failover: Failover::default(),
+            align: AlignDefaults::default(),
             quality: QualityDefaults::default(),
             update_check: d::yes::get(),
             update: UpdateSettings::default(),
