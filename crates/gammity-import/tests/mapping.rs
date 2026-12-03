@@ -381,6 +381,45 @@ fn epg_export_becomes_an_eit_source_and_an_xmltv_file() {
 }
 
 #[test]
+fn epg_export_without_xmltv_id_uses_the_astra_stream_id() {
+    let r = import(&json!({ "make_stream": [ {
+        "id": "News HD", "input": [ "udp://239.255.1.1#pnr=12" ],
+        "epg_export": "file:///var/www/html/news.xml"
+    }, {
+        "id": "b", "input": [ "udp://239.255.1.2" ], "epg_export": "file:///var/www/html/b.xml"
+    } ] }));
+    let c = config(&r);
+    let epg = &c["epg"];
+    // Exactly as Astra writes it, not the sanitized gammity id.
+    assert_eq!(epg["exports"][0]["channel_id"], "News HD");
+    assert_eq!(epg["exports"][1]["channel_id"], "b");
+    // The single-service export does not trip the "same id for every channel" warning.
+    let issues = gammity_config::validate(&r.config);
+    assert!(
+        !issues.iter().any(|i| i.path == "epg.exports[0].channel_id"),
+        "{issues:?}"
+    );
+}
+
+#[test]
+fn srt_interface_is_kept_with_a_warning_about_ambiguity() {
+    let r = import(&stream(&["srt://eth1@:9001"], &["srt://eth0@:9002"]));
+    let c = config(&r);
+    assert_eq!(c["streams"][0]["inputs"][0]["interface"], "eth1");
+    assert_eq!(c["streams"][0]["outputs"][0]["interface"], "eth0");
+    assert!(has(
+        &r,
+        ReportSeverity::Warning,
+        "first IPv4 address of `eth0`"
+    ));
+    assert!(has(
+        &r,
+        ReportSeverity::Warning,
+        "first IPv4 address of `eth1`"
+    ));
+}
+
+#[test]
 fn ids_are_sanitized_unique_and_reported() {
     let r = import(&json!({ "make_stream": [
         { "id": "News HD", "input": [ "udp://239.255.1.1" ] },

@@ -289,7 +289,7 @@ impl Conv {
             .and_then(|i| i.get(0))
             .and_then(|i| i.get("pnr"))
             .and_then(Value::as_u64);
-        self.epg_export(entry, &id, pnr);
+        self.epg_export(entry, &id, &source_id, pnr);
         self.stream_leftovers(entry, mpts.is_some());
 
         let mut item = Item::new(Value::Object(out), path);
@@ -728,7 +728,7 @@ impl Conv {
     }
 
     /// `epg_export`: an EIT source reading this stream and an XMLTV export file.
-    fn epg_export(&mut self, entry: &Entry, stream_id: &str, pnr: Option<u64>) {
+    fn epg_export(&mut self, entry: &Entry, stream_id: &str, astra_id: &str, pnr: Option<u64>) {
         let path = format!("{}.epg_export", entry.path);
         let Some(target) = entry.get("epg_export").and_then(as_text) else {
             if entry.get("xmltv_id").is_some() {
@@ -779,13 +779,18 @@ impl Conv {
         export.insert("id".into(), json!(export_id));
         export.insert("sources".into(), json!([source_id]));
         export.insert("file".into(), json!(file));
-        if let Some(x) = entry
+        // Astra writes `xmltv_id` as the XMLTV channel id and, without one, the stream id
+        // (exactly as in its config). Middleware matches on that id, so it is set explicitly
+        // instead of leaving gammity's `{service_id}.{tsid}.{onid}` default. A template
+        // without placeholders: the channel of this export gets this id.
+        let channel_id = entry
             .get("xmltv_id")
             .and_then(as_text)
             .filter(|x| !x.is_empty())
-        {
-            // A template without placeholders: the channel of this export gets this id.
-            export.insert("channel_id".into(), json!(x.replace(['{', '}'], "")));
+            .unwrap_or_else(|| astra_id.to_owned());
+        let channel_id = channel_id.replace(['{', '}'], "");
+        if !channel_id.is_empty() {
+            export.insert("channel_id".into(), json!(channel_id));
         }
         Conv::push_item(&mut self.out.epg_exports, Value::Object(export), &path);
         self.report.info(
@@ -1340,6 +1345,17 @@ impl Conv {
         obj.insert("port".into(), json!(port));
         if let Some(i) = iface {
             obj.insert("interface".into(), json!(i));
+            // How Astra resolves an interface name in an SRT URL is not documented, and
+            // gammity binds the first IPv4 address of the interface. With several addresses
+            // that can differ, so say so and how to pin one.
+            self.report
+                .warn(
+                    path,
+                    format!(
+                        "SRT interface `{i}` is imported as `interface`: gammity binds the first IPv4 address of `{i}`; Astra's choice with several addresses is not documented"
+                    ),
+                )
+                .hint("if the interface has more than one address, set `host` (listener) or `interface` to the IP address that Astra used");
         }
         if let Some(Some(l)) = addr.take("latency")
             && let Ok(l) = l.parse::<u64>()

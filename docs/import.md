@@ -150,7 +150,7 @@ converts such an entry into one normal stream:
 - Options on the input address that gammity has no counterpart for (for example `ua=` on an SRT input) are
   reported, never dropped silently.
 - An entry with several `sdt` services is reported as `unsupported` and not converted.
-| `xmltv_id` | `epg.exports[].channel_id` | |
+| `xmltv_id` | `epg.exports[].channel_id` | without `xmltv_id` Astra writes the stream id as the XMLTV channel id; the import sets `channel_id` to the Astra stream id exactly as written, so middleware that matches on it keeps working |
 | `epg_export_codepage` | — | info: gammity decodes EIT text by its DVB character table |
 | `http_keep_active` > 0 | — | warning with the suggestion `on_demand: { "idle_timeout_s": N }` |
 | `no_event` | — | info: gammity always monitors |
@@ -164,7 +164,7 @@ converts such an entry into one normal stream:
 | `#src=`, `#renew=`, `#socket_size=` (bytes) | `source`, `igmp_renew_s`, `socket_buffer_kb` (KiB) |
 | `http(s)://...` | `http` input; `.m3u8`/`.m3u` paths, `hls://` and `#hls` give an `hls` input |
 | `#ua=`, `#referrer=`, `#timeout=`, `#bandwidth=` (HLS) | `user_agent`, `headers.Referer`, `timeout_s`, `variant.max_bandwidth` |
-| `srt://host:port`, `srt://[iface@]:port` | `srt` input, `caller` with a host, `listener` without |
+| `srt://host:port`, `srt://[iface@]:port` | `srt` input, `caller` with a host, `listener` without; an `iface@` becomes `interface` with a warning (gammity binds the first IPv4 address of the interface; pin another with an IP address) |
 | `#latency=`, `#passphrase=`, `#pbkeylen=`, `#streamid=`, `#packetfilter=`, `#mode=` | `latency_ms`, `passphrase`, `pbkeylen`, `streamid`, `packetfilter`, `mode` |
 | `rtsp://...`, `#tcp`, `#udp`, `#ua=` | `rtsp` input, `transport`, `user_agent` |
 | `file://<path>` | `file` input (looping) |
@@ -187,7 +187,7 @@ with a warning.
 |---|---|
 | `udp://[iface@]addr[:port]`, `rtp://...` | `udp` output (port 1234 by default), `rtp` |
 | `#ttl=`, `#sap`, `#join`, `#reload=HHMM`, `#ts_size=204`, `#cbr=`, `#socket_size=` | `ttl`, `sap`, `join`, `reload: "HH:MM"`, `ts_size`, `cbr_kbps`, `socket_buffer_kb` |
-| `srt://host:port`, `srt://[iface@]:port` | `srt` output; `#oheadbw=` as `oheadbw` |
+| `srt://host:port`, `srt://[iface@]:port` | `srt` output (an `iface@` becomes `interface` with a warning: gammity binds the first IPv4 address of the interface, and how Astra picks one when the interface has several is not documented; pin the address with `host` or an IP in `interface`); `#oheadbw=` as `oheadbw` |
 | `http://addr:port/path` | `http_ts` output with that `path` (`.m3u8`: `hls`); served on the `play` listeners, the address and port of the URL are not used |
 | `hls://<dir>` | `hls` output served over HTTP; gammity does not write segment files (warning) |
 | `file://` | unsupported (no DVR) |
