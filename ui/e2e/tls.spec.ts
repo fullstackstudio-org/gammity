@@ -16,10 +16,10 @@ const TOKEN = '0123456789abcdef0123456789abcdef';
 test('TLS settings: overview, a checked upload, and a refused key of another certificate', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/settings/tls');
-  await expect(page.getByRole('heading', { name: 'TLS certificates', level: 2 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'HTTPS & certificates', level: 2 })).toBeVisible();
   const block = page.locator('[data-block="tls"]');
   await expect(block.getByRole('heading', { name: 'Certificates' })).toBeVisible();
-  await expect(block).toContainText('No listener uses TLS yet');
+  await expect(block).toContainText('No listener uses HTTPS yet');
   await expect(block).toContainText('Plain HTTP');
   // The expiry alert is set with the other alerts.
   await expect(block.getByRole('link', { name: 'Settings, Alerts' })).toHaveAttribute('href', '#/settings/alerts');

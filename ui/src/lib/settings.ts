@@ -119,8 +119,8 @@ export const MENU: { title: string; sections: Section[] }[] = [
       },
       {
         key: 'tls',
-        label: 'TLS',
-        title: 'TLS certificates',
+        label: 'HTTPS',
+        title: 'HTTPS & certificates',
         context: "HTTPS for the dashboard, the API and playback: the certificate of each listener, uploads and Let's Encrypt.",
         kind: 'page',
         admin: true,
@@ -251,7 +251,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
           {
             path: 'monitoring',
             title: 'Certificate expiry',
-            intro: 'How many days before the TLS certificate of a listener expires the tls_cert_expiring alert goes out (once more when it expired). 0 turns it off.',
+            intro: 'How many days before the HTTPS certificate of a listener expires the tls_cert_expiring alert goes out (once more when it expired). 0 turns it off.',
             only: ['tls_expiry_days'],
           },
           { path: 'monitoring', title: 'Dashboard link', intro: 'The address of this dashboard, put in alerts so a click opens the stream.', only: ['dashboard_url'], advanced: true, parent: 'Exporters' },

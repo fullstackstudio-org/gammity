@@ -230,7 +230,7 @@
         <p class="muted">Loading the certificates.</p>
       {:else}
         {#if overview.listeners.length === 0}
-          <p class="muted">No listener uses TLS yet: every address below speaks plain HTTP. Upload a certificate or get one from Let's Encrypt to serve HTTPS.</p>
+          <p class="muted">No listener uses HTTPS yet: every address below speaks plain HTTP. Upload a certificate or get one from Let's Encrypt to serve HTTPS.</p>
         {/if}
         {#each overview.listeners as l (l.bind)}
           {@const leaf = l.chain[0]}
@@ -378,7 +378,7 @@
         <div class="ld-field">
           <label class="ld-label" for="{uid}-lel">Listener</label>
           <select id="{uid}-lel" class="field mono" bind:value={leListener}>
-            <option value="">The listener with TLS, or the one on port 443</option>
+            <option value="">The listener with HTTPS, or the one on port 443</option>
             {#each allListeners as b (b)}<option value={b}>{b}</option>{/each}
           </select>
         </div>
