@@ -420,7 +420,8 @@ Unused, a sort and a drop zone to upload (PNG, JPEG, TS, MP4). Ticking tiles ope
 **Make variant...** and **Download**. Operators can upload, rename and delete files; a file that streams use cannot be
 deleted until they use another one, and the dialog names them.
 
-A tile opens the page of the file (`#/media/<id>`): a preview, the details and path, **Used by**, the **Variants** (the
+A tile opens the page of the file (`#/media/<id>`): a preview (a video plays right there, see
+[Play a video](media-library.md#play-a-video)), **Replace file**, the details and path, **Used by**, the **Variants** (the
 same picture or video resized, converted or transcoded) and **New variant**, with Rename, Download and Delete at the
 top. The same library opens as a dialog behind **Show a picture / Play a video** (When every input has failed) on the
 Inputs tab of a stream and behind the Media source of Add input, where you can also upload a new file and use it at

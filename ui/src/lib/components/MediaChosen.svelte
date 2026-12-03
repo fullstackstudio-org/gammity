@@ -7,7 +7,9 @@
   import { displayName, metaText, rootOf } from '../media';
   import { media } from '../media.svelte';
   import { versionChoices } from '../mediavariants';
+  import MediaPlayer from './MediaPlayer.svelte';
   import MediaThumb from './MediaThumb.svelte';
+  import Modal from './Modal.svelte';
   import MediaVariantSelect from './MediaVariantSelect.svelte';
 
   let {
@@ -29,6 +31,8 @@
 
   // With a version choice the name is the original's and the choice says which version; without
   // one a variant is named in full.
+  let previewing = $state(false);
+
   const name = $derived(file.parent && versionChoices(media.items, path).length > 1 ? rootOf(media.items, file).name : (displayName(media.items, path) ?? file.name));
 </script>
 
@@ -39,8 +43,17 @@
     <span class="t-meta">{metaText(file, bytes)}</span>
     <MediaVariantSelect {path} {disabled} onchange={onversion} />
   </div>
+  {#if file.kind === 'video'}
+    <button type="button" class="btn" onclick={() => (previewing = true)}>Preview</button>
+  {/if}
   <button type="button" class="btn" {disabled} onclick={onchange}>Change</button>
 </div>
+
+{#if file.kind === 'video'}
+  <Modal title="Preview of {name}" bind:open={previewing}>
+    {#if previewing}<MediaPlayer {file} variants={file.parent ? [] : media.variantsOf(file.id)} ffmpeg={media.ffmpeg} />{/if}
+  </Modal>
+{/if}
 
 <style>
   .mc {
@@ -63,6 +76,8 @@
   }
   .mc > .btn {
     flex: none;
+  }
+  .mc > .what + .btn {
     margin-left: auto;
   }
 </style>

@@ -428,7 +428,14 @@ pub fn router_with_api(
                     "/media/{id}/thumbnail",
                     get(routes::media_library::thumbnail),
                 )
-                .route("/media/{id}/file", get(routes::media_library::file))
+                .route(
+                    "/media/{id}/file",
+                    get(routes::media_library::file)
+                        .put(routes::media_library::replace)
+                        // Like an upload: streamed to disk and capped by `settings.media`.
+                        .layer(axum::extract::DefaultBodyLimit::disable()),
+                )
+                .route("/media/{id}/play", get(routes::media_library::play))
                 .route(
                     "/media/{id}/variants",
                     axum::routing::post(routes::media_library::create_variant),

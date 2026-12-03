@@ -9,6 +9,21 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- **Play a library video in the dashboard**: the page of a video in the media library has a player (mpegts.js, the player
+  of the live view, loaded when you press play) and the chosen file of a fallback or input control has a **Preview**
+  button. The bytes come from the new `GET /api/v1/media/{id}/play` (the same login or token as every other route, `Content-Disposition:
+  inline`, byte ranges so the player reads ahead without loading the whole file); `GET /media/{id}/file` takes ranges too.
+  A browser that cannot decode the codecs (MPEG-2 video, AC-3 or MP2 audio) is told so by name instead of showing a black
+  picture, and **Make a browser preview** makes an H.264 + AAC variant with the existing variant queue (only the sound is
+  encoded when the video is playable); once it is ready it plays instead of the original. A video now reports its
+  `video_codec` and `audio_codec` (read with ffmpeg at upload, and on the first read of a file stored before). Pictures keep
+  their image preview.
+- **Replace file** on the page of a library file: `PUT /api/v1/media/{id}/file` (operator, audited as `media.replace`) puts a
+  new upload under the same id, name and path, so streams that use the file keep using it. It must be the same kind and
+  format (PNG for PNG, JPEG for JPEG, TS or MP4 for a video) and is refused while the file has variants
+  (`409 media_has_variants`: delete them first, they were made from the old content); a variant cannot be replaced
+  (`409 media_is_variant`). A thumbnail address now carries `?v=` (the modified time of the file), so a replaced
+  picture shows at once.
 - **Saved DVB scans on the server**: every scan that ends with services is written to `<data_dir>/scans/<adapter>-<UTC time>.json`
   (atomically, readable by the server's user only) with its metadata (adapter, device, delivery system, frequency range,
   times, transponder and service counts) and the whole result; the newest 50 are kept. New API: `GET /scans` (newest first,
@@ -254,6 +269,10 @@ All notable changes to gammity are documented in this file. The format is based 
 - `media_info.json` now has `is_progressive` for MPEG-2 video as well (from the sequence extension).
 
 ### Fixed
+
+- **The dashboard's Content-Security-Policy refused video from the players**: without `media-src blob:` and `worker-src blob:` a
+  `<video>` fed by mpegts.js or hls.js was blocked ("Media load rejected by URL safety check"), so a player in the
+  dashboard could not show a picture. Both are allowed now (the embed page already had them).
 
 - DVB adapters on multi-tuner cards: `device_path` names the card, and every adapter of an octa DVB-C/T2 card
   shares it, so an adapter with `device_path` opened the card's first adapter, which another adapter already had

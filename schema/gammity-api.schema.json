@@ -10791,6 +10791,13 @@
     "MediaFile": {
       "description": "One file of the media library.",
       "properties": {
+        "audio_codec": {
+          "description": "Of a video: the codec of its first audio stream (`aac`, `ac3`, `mp2`); none without audio.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "converted_from": {
           "description": "The format the file was uploaded in, when it was converted (`mp4`).",
           "type": [
@@ -10923,6 +10930,13 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "video_codec": {
+          "description": "Of a video: the codec of its video stream in ffmpeg's name (`h264`, `mpeg2video`), when\nknown (needs ffmpeg). The dashboard uses it to tell whether a browser can play the file.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "width": {
           "description": "Picture width in pixels, when known.",

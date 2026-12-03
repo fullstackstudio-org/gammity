@@ -941,6 +941,8 @@ async fn check(job: &Job, recipe: &MediaRecipe, temp: &Path) -> Result<Meta, Str
                 return Err("the result has no video stream".to_owned());
             }
             meta.duration_s = info.duration_s;
+            meta.video_codec = info.video_codec;
+            meta.audio_codec = info.audio_codec;
             meta.width = info.size.map(|s| s.0);
             meta.height = info.size.map(|s| s.1);
         }

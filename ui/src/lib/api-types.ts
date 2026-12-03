@@ -3483,6 +3483,8 @@ export interface MediaDeleted {
 
 /** One file of the media library. */
 export interface MediaFile {
+  /** Of a video: the codec of its first audio stream (`aac`, `ac3`, `mp2`); none without audio. */
+  audio_codec?: string | null;
   /** The format the file was uploaded in, when it was converted (`mp4`). */
   converted_from?: string | null;
   /** When the file was uploaded, in milliseconds since the Unix epoch. */
@@ -3530,6 +3532,9 @@ export interface MediaFile {
   variant_items?: MediaFile[] | null;
   /** Of an original: the ids of its variants, newest first. Empty for a variant. */
   variants: string[];
+  /** Of a video: the codec of its video stream in ffmpeg's name (`h264`, `mpeg2video`), when
+   * known (needs ffmpeg). The dashboard uses it to tell whether a browser can play the file. */
+  video_codec?: string | null;
   /** Picture width in pixels, when known. */
   width?: number | null;
 }
