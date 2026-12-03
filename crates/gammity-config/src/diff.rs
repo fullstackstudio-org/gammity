@@ -975,20 +975,32 @@ fn cluster_sections(old: &Config, new: &Config, out: &mut Vec<SectionDiff>) {
 }
 
 /// The nodes that were added, removed or changed, as `nodes[<id>]` (removed ones first, then
-/// the new order). An entry is the same node when relation and id match.
+/// the new order). An entry is the same node when relation and id match; an id that two
+/// relations share (a mutual pair) is named `nodes[<relation>:<id>]`.
 fn node_fields(old: &Config, new: &Config) -> Vec<String> {
-    let same = |a: &crate::model::Node, b: &crate::model::Node| {
-        a.relation() == b.relation() && a.id() == b.id()
+    use crate::model::Node;
+    let same = |a: &Node, b: &Node| a.relation() == b.relation() && a.id() == b.id();
+    let name = |n: &Node| {
+        let shared = old
+            .nodes
+            .iter()
+            .chain(&new.nodes)
+            .any(|o| o.id() == n.id() && o.relation() != n.relation());
+        if shared {
+            format!("nodes[{}:{}]", n.relation().as_str(), n.id())
+        } else {
+            format!("nodes[{}]", n.id())
+        }
     };
     let mut out = Vec::new();
     for o in &old.nodes {
         if !new.nodes.iter().any(|n| same(o, n)) {
-            out.push(format!("nodes[{}]", o.id()));
+            out.push(name(o));
         }
     }
     for n in &new.nodes {
         if old.nodes.iter().find(|o| same(o, n)) != Some(n) {
-            out.push(format!("nodes[{}]", n.id()));
+            out.push(name(n));
         }
     }
     out.dedup();

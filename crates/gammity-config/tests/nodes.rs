@@ -133,9 +133,11 @@ fn resolve_lists_equal(a: &Config, b: &Config) -> bool {
     fn marks<T: gammity_config::model::Marked>(l: &[T]) -> Vec<Option<Made>> {
         l.iter().map(|e| e.mark().made()).collect()
     }
+    let cluster_marks = |c: &Config| c.cluster.as_ref().map(|k| marks(&k.nodes));
     a.link == b.link
         && a.ui == b.ui
         && a.cluster == b.cluster
+        && cluster_marks(a) == cluster_marks(b)
         && marks(&a.link.peers) == marks(&b.link.peers)
         && marks(&a.link.upstreams) == marks(&b.link.upstreams)
         && marks(&a.link.mirrors) == marks(&b.link.mirrors)
@@ -378,7 +380,8 @@ fn a_node_change_is_listed_and_reaches_the_link_section() {
         .iter()
         .find(|s| s.section == Section::Nodes)
         .unwrap();
-    assert_eq!(nodes.fields, ["nodes[origin]"]);
+    // `origin` is an upstream and a downstream: the field says which.
+    assert_eq!(nodes.fields, ["nodes[downstream:origin]"]);
     assert!(d.sections.iter().any(|s| s.section == Section::Link));
     // Nothing changed: nothing listed.
     assert!(
@@ -400,7 +403,12 @@ fn known_configs() -> Vec<(String, Value)> {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
             if keep(&name) {
                 let text = std::fs::read_to_string(&path).unwrap();
-                out.push((name, serde_json::from_str(&text).unwrap()));
+                let mut doc: Value = serde_json::from_str(&text).unwrap();
+                // The import fixtures wrap the config: `{ "config": {...}, "report": ... }`.
+                if let Some(inner) = doc.get_mut("config").filter(|c| c.is_object()) {
+                    doc = inner.take();
+                }
+                out.push((name, doc));
             }
         }
     };
@@ -430,11 +438,13 @@ fn generated_configs() -> Vec<(String, Value)> {
             ],
             "mirrors": [{ "id": "all", "from": ["origin", "fra"] }]
         },
-        "ui": { "servers": [{ "name": "Headend B", "url": "https://headend-b.example.net:8000", "token": "t" }],
+        "ui": { "servers": [{ "name": "Headend B", "url": "https://headend-b.example.net:8000", "token": "t" },
+                            { "name": "Headend C", "url": "https://headend-c.example.net:8000" }],
                 "review_changes": true }
     });
     let cluster = json!({
         "version": 1,
+        "http": { "listeners": [{ "bind": "127.0.0.1:8000", "roles": ["api", "cluster"] }] },
         "cluster": {
             "id": "a", "secret": SECRET,
             "nodes": [
@@ -506,9 +516,8 @@ fn slug(name: &str) -> String {
 #[test]
 fn a_config_without_nodes_resolves_to_exactly_what_it_parsed_to() {
     for (name, doc) in known_configs().into_iter().chain(generated_configs()) {
-        let Ok(loaded) = load_value(&doc) else {
-            continue;
-        };
+        let loaded =
+            load_value(&doc).unwrap_or_else(|e| panic!("{name}: a known config must load: {e}"));
         let c = loaded.config;
         assert!(c.nodes.is_empty(), "{name}");
         // Nothing was made: the runtime lists are the parsed lists.
@@ -529,13 +538,18 @@ fn a_config_without_nodes_resolves_to_exactly_what_it_parsed_to() {
 #[test]
 fn the_nodes_spelling_resolves_to_the_same_config() {
     let mut converted_any = 0;
+    let mut relations: std::collections::BTreeMap<String, usize> = Default::default();
     for (name, doc) in known_configs().into_iter().chain(generated_configs()) {
-        let Ok(before) = load_value(&doc) else {
+        let before =
+            load_value(&doc).unwrap_or_else(|e| panic!("{name}: a known config must load: {e}"));
+        let converted = to_nodes(&doc);
+        let Some(nodes) = converted.get("nodes").and_then(Value::as_array) else {
             continue;
         };
-        let converted = to_nodes(&doc);
-        if converted.get("nodes").is_none() {
-            continue;
+        for n in nodes {
+            *relations
+                .entry(n["relation"].as_str().unwrap().to_owned())
+                .or_default() += 1;
         }
         converted_any += 1;
         let after = load_value(&converted)
@@ -554,6 +568,13 @@ fn the_nodes_spelling_resolves_to_the_same_config() {
         converted_any >= 4,
         "only {converted_any} configs had entries to convert"
     );
+    for relation in ["upstream", "downstream", "neighbor", "managed"] {
+        let n = relations.get(relation).copied().unwrap_or(0);
+        assert!(
+            n >= 2,
+            "only {n} {relation} entries were converted: {relations:?}"
+        );
+    }
 }
 
 #[test]
@@ -587,4 +608,74 @@ fn take_and_manage_in_the_older_spelling_resolve_too() {
     d.link.mirrors[0].enabled = false;
     assert_eq!(d.document().clone(), doc);
     assert!(d.link.mirrors[0].enabled);
+}
+
+#[test]
+fn a_removed_node_and_a_rotated_key_in_one_change_both_land() {
+    let doc = every_relation();
+    let mut d = draft(&doc);
+    // nodes[0] goes on nodes[] itself; the runtime entry of nodes[2] gets a new key.
+    d.nodes.remove(0);
+    let up = d
+        .link
+        .upstreams
+        .iter_mut()
+        .find(|u| u.id == "origin")
+        .unwrap();
+    up.key = gammity_config::Secret::new(KEY_B);
+    let written = d.document().clone();
+    let nodes = written["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 5);
+    assert_eq!(nodes[0]["id"], "n2");
+    assert_eq!(nodes[1]["id"], "origin");
+    assert_eq!(nodes[1]["key"], KEY_B);
+    assert_eq!(
+        nodes[3]["key"], KEY_B,
+        "the downstream origin keeps its own"
+    );
+    assert_eq!(ids(&d.cluster.as_ref().unwrap().nodes, |n| &n.id), ["n2"]);
+}
+
+#[test]
+fn a_neighbor_waits_for_its_cluster_section() {
+    let mut doc = every_relation();
+    let cluster = doc
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("cluster")
+        .unwrap();
+    let c = parse_value(&doc).unwrap();
+    assert!(c.cluster.is_none());
+    // Not placed: no dashboard entry for n2 either.
+    assert_eq!(ids(&c.ui.servers, |s| &s.name), ["Headend B"]);
+    let mut d = Draft::new(c, doc.clone());
+    // A typed change elsewhere keeps the unplaced neighbors.
+    d.link.peers[0].max_streams = 7;
+    assert_eq!(d.document()["nodes"].as_array().unwrap().len(), 6);
+    // The cluster section arrives later: they are placed then.
+    d.cluster = Some(serde_json::from_value(cluster).unwrap());
+    let written = d.document().clone();
+    assert_eq!(written["nodes"].as_array().unwrap().len(), 6);
+    assert_eq!(
+        ids(&d.cluster.as_ref().unwrap().nodes, |n| &n.id),
+        ["n1", "n2"]
+    );
+    assert_eq!(ids(&d.ui.servers, |s| &s.name), ["n2", "Headend B"]);
+}
+
+#[test]
+fn a_runtime_entry_replaced_by_a_new_struct_stays_a_node() {
+    let doc = every_relation();
+    let mut d = draft(&doc);
+    // As code that rebuilds an entry does it: remove, then push a new value with the same id.
+    d.link.peers.retain(|p| p.id != "origin");
+    let mut fresh = peer("origin");
+    fresh.max_streams = 9;
+    d.link.peers.push(fresh);
+    let written = d.document().clone();
+    assert!(written.get("link").is_none(), "{written}");
+    assert_eq!(written["nodes"][4]["relation"], "downstream");
+    assert_eq!(written["nodes"][4]["max_streams"], 9);
+    assert_eq!(written["nodes"][4]["key"], KEY_A);
+    assert_eq!(d.link.peers.len(), 1);
 }

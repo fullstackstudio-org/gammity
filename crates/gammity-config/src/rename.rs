@@ -758,8 +758,27 @@ fn link_upstream(config: &mut Value, ctx: &mut Ctx<'_>) {
 }
 
 /// The places that name an upstream, a cluster node or a group as a source: `from` of mirror
-/// rules and `gammity` inputs, `from` of `dvr.sync`.
+/// rules and `gammity` inputs, `from` of `dvr.sync`, `from` of a `gammity` fallback (the
+/// global one and per stream).
 fn upstream_references(config: &mut Value, ctx: &mut Ctx<'_>) {
+    if let Some(g) = config
+        .get_mut("settings")
+        .and_then(|v| v.get_mut("failover"))
+        .and_then(|v| v.get_mut("fallback"))
+        .and_then(|v| v.get_mut("gammity"))
+    {
+        ctx.hit_list(g, "from", "settings.failover.fallback.gammity");
+    }
+    for s in list_mut(config, "streams") {
+        let path = format!("streams[{}].backup.fallback.gammity", label(s, "id"));
+        if let Some(g) = s
+            .get_mut("backup")
+            .and_then(|v| v.get_mut("fallback"))
+            .and_then(|v| v.get_mut("gammity"))
+        {
+            ctx.hit_list(g, "from", &path);
+        }
+    }
     for m in list_mut(config, "link.mirrors") {
         let path = format!("link.mirrors[{}]", label(m, "id"));
         ctx.hit_list(m, "from", &path);
@@ -1062,6 +1081,40 @@ mod tests {
         assert_eq!(v["link"]["upstreams"][0]["id"], "site-a");
         assert_eq!(v["link"]["mirrors"][0]["from"], json!(["site-a"]));
         assert_eq!(v["streams"][1]["inputs"][2]["from"], json!(["site-a"]));
+    }
+
+    #[test]
+    fn upstreams_and_cluster_nodes_follow_into_gammity_fallbacks() {
+        let config = || {
+            json!({
+                "settings": { "failover": { "fallback": { "gammity": { "from": ["up1", "n2"], "stream": "x" } } } },
+                "streams": [{ "id": "s", "backup": { "fallback": { "gammity": { "from": ["n2", "up1"], "stream": "y" } } } }],
+                "link": { "upstreams": [{ "id": "up1" }] },
+                "cluster": { "id": "n1", "nodes": [{ "id": "n1" }, { "id": "n2" }] }
+            })
+        };
+        let mut v = config();
+        let places = rename_id_json(&mut v, &IdKind::LinkUpstream, "up1", "site-a");
+        assert!(places.contains(&"settings.failover.fallback.gammity.from[0]".to_owned()));
+        assert_eq!(
+            v["settings"]["failover"]["fallback"]["gammity"]["from"],
+            json!(["site-a", "n2"])
+        );
+        assert_eq!(
+            v["streams"][0]["backup"]["fallback"]["gammity"]["from"],
+            json!(["n2", "site-a"])
+        );
+        let mut v = config();
+        rename_id_json(&mut v, &IdKind::ClusterNode, "n2", "n3");
+        assert_eq!(
+            v["settings"]["failover"]["fallback"]["gammity"]["from"],
+            json!(["up1", "n3"])
+        );
+        assert_eq!(
+            v["streams"][0]["backup"]["fallback"]["gammity"]["from"],
+            json!(["n3", "up1"])
+        );
+        assert_eq!(v["cluster"]["nodes"][1]["id"], "n3");
     }
 
     #[test]

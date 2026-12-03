@@ -243,7 +243,10 @@ impl Draft {
         }
     }
 
-    /// The typed config.
+    /// The typed config. Inside a change it is the view as changed so far, not yet resolved:
+    /// a node added to `nodes[]` is not in its runtime list yet, and a runtime entry of a node
+    /// that was changed is not written back yet (both happen with [`Draft::document`],
+    /// [`Draft::into_parts`] or [`Config::resolve`]).
     #[must_use]
     pub fn config(&self) -> &Config {
         &self.config

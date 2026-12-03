@@ -122,6 +122,30 @@ macro_rules! clear {
 
 clear!(LinkUpstream, LinkPeer, ClusterNode);
 
+/// Takes out of its runtime list the entry without a marker that has the id of `before` (of
+/// the same relation), as the node it replaces.
+fn take_replacement(config: &mut Config, before: &Node) -> Option<Node> {
+    fn take<T>(list: &mut Vec<T>, hit: impl Fn(&T) -> bool) -> Option<T> {
+        let at = list.iter().position(hit)?;
+        Some(list.remove(at))
+    }
+    let id = before.id();
+    match before {
+        Node::Upstream(_) => take(&mut config.link.upstreams, |e| {
+            !e.node.is_made() && e.id == id
+        })
+        .map(Node::Upstream),
+        Node::Downstream(_) => {
+            take(&mut config.link.peers, |e| !e.node.is_made() && e.id == id).map(Node::Downstream)
+        }
+        Node::Neighbor(_) => take(&mut config.cluster.as_mut()?.nodes, |e| {
+            !e.node.is_made() && e.id == id
+        })
+        .map(Node::Neighbor),
+        Node::Managed(_) => None,
+    }
+}
+
 /// Writes typed changes of runtime entries made from `nodes[]` back into their node.
 fn write_back(config: &mut Config, baseline: &Baseline) {
     let mut changes: Vec<(usize, Change)> = Vec::new();
@@ -129,23 +153,30 @@ fn write_back(config: &mut Config, baseline: &Baseline) {
         if !baseline.placed.get(i).copied().unwrap_or(false) {
             continue;
         }
-        let change = match read_back(config, i, before) {
-            None => Change::Removed,
-            // Markers are not part of the value: this compares the fields.
-            Some(now) if now != *before => Change::Changed(Box::new(now)),
-            Some(_) => continue,
-        };
+        let now = read_back(config, i, before);
+        // Markers are not part of the value: this compares the fields.
+        if now.as_ref() == Some(before) {
+            continue;
+        }
         // The node as it was resolved; a node that was changed itself (or is gone) wins.
         let at = if config.nodes.get(i) == Some(before) {
             Some(i)
         } else {
             config.nodes.iter().position(|n| n == before)
         };
-        if let Some(at) = at
-            && !changes.iter().any(|(j, _)| *j == at)
-        {
-            changes.push((at, change));
-        }
+        let Some(at) = at.filter(|at| !changes.iter().any(|(j, _)| j == at)) else {
+            continue;
+        };
+        let change = match now {
+            Some(now) => Change::Changed(Box::new(now)),
+            // Replaced by an entry without a marker (a new struct with the same id): that is
+            // the node's new value, not an entry in the older spelling.
+            None => match take_replacement(config, before) {
+                Some(now) => Change::Changed(Box::new(now)),
+                None => Change::Removed,
+            },
+        };
+        changes.push((at, change));
     }
     let mut removed: Vec<usize> = Vec::new();
     for (at, change) in changes {
@@ -251,12 +282,15 @@ fn place(config: &mut Config) -> Vec<bool> {
                     }
                     None => ok = false,
                 }
-                servers.extend(manage_entry(
-                    &n.id,
-                    n.manage.as_ref(),
-                    n.api_url.as_deref(),
-                    Made::Manage(at),
-                ));
+                // A neighbor outside a cluster is not placed: no dashboard entry either.
+                if ok {
+                    servers.extend(manage_entry(
+                        &n.id,
+                        n.manage.as_ref(),
+                        n.api_url.as_deref(),
+                        Made::Manage(at),
+                    ));
+                }
             }
             Node::Managed(m) => servers.push(UiServer {
                 name: managed_name(m).to_owned(),

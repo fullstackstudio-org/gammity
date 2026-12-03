@@ -339,6 +339,11 @@ pub(crate) struct JoinAnswer {
 /// (an `${env:NAME}` of A is resolved, B has no such variable), no TLS files, no standby pair.
 /// After an automatic key rotation, `key` is the current cluster key: B starts on it (and
 /// fetches the previous one, for nodes still catching up, from the others).
+///
+/// Every member goes out in the older spelling (`cluster.nodes`), also those written in
+/// `nodes[]` here (their marker is cleared, or the serialisation would leave them out), and
+/// without `manage`: dashboard access is this server's own, and pairing never hands out an
+/// API token (AD-N5).
 fn section_for(
     cluster: &Cluster,
     id: &str,
@@ -348,6 +353,10 @@ fn section_for(
     c.id = id.to_owned();
     c.tls = None;
     c.standby = None;
+    for n in &mut c.nodes {
+        n.manage = None;
+        n.node = gammity_config::model::NodeMark::default();
+    }
     let literal = |path: &str, s: &Secret| -> Result<Secret, String> {
         s.resolve()
             .map(|v| Secret::new(v.into_owned()))
@@ -370,6 +379,18 @@ fn section_for(
         c.next_secret = None;
     }
     serde_json::to_value(&c).map_err(|e| e.to_string())
+}
+
+/// On a re-join: a member this server keeps in `nodes[]` stays there (its marker makes the
+/// change go back into that node), and every member keeps this server's own dashboard access
+/// (`manage`), which the answer never carries.
+fn keep_local_members(section: &mut Cluster, old: &Cluster) {
+    for n in &mut section.nodes {
+        if let Some(o) = old.nodes.iter().find(|o| o.id == n.id) {
+            n.manage.clone_from(&o.manage);
+            n.node = o.node;
+        }
+    }
 }
 
 /// `POST /pair/v1/cluster` on A.
@@ -795,6 +816,7 @@ pub(crate) async fn join(State(api): State<ApiState>, body: Bytes) -> Response {
                 // settings are the cluster's.
                 section.tls.clone_from(&old.tls);
                 section.standby.clone_from(&old.standby);
+                keep_local_members(&mut section, old);
             }
             _ => {
                 return Err(MutationError::rejected(
@@ -839,5 +861,87 @@ pub(crate) async fn join(State(api): State<ApiState>, body: Bytes) -> Response {
             ),
             &[],
         ),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const SECRET: &str = "cccccccccccccccccccccccccccccccccccccccc";
+
+    /// A cluster written in `nodes[]`, with dashboard access (an API token) on one member
+    /// and one member in the older spelling.
+    fn controller() -> gammity_config::Config {
+        gammity_config::load_value(&json!({
+            "version": 1,
+            "http": { "listeners": [{ "bind": "127.0.0.1:8000", "roles": ["api", "cluster"] }] },
+            "cluster": { "id": "a", "secret": SECRET,
+                         "nodes": [{ "id": "c", "url": "https://192.0.2.3:8443",
+                                     "manage": { "url": "https://192.0.2.3:8000",
+                                                 "token": "MANAGETOKENMARK-c" } }] },
+            "nodes": [
+                { "relation": "neighbor", "id": "a", "url": "https://192.0.2.1:8443",
+                  "roles": ["controller", "ingest", "deliver"] },
+                { "relation": "neighbor", "id": "b", "url": "https://192.0.2.2:8443",
+                  "api_url": "https://192.0.2.2:8000",
+                  "manage": { "token": "MANAGETOKENMARK-b" } }
+            ]
+        }))
+        .unwrap()
+        .config
+    }
+
+    #[test]
+    fn the_join_answer_carries_every_member_and_no_api_token() {
+        let config = controller();
+        let section = section_for(config.cluster.as_ref().unwrap(), "d", None).unwrap();
+        let answer = serde_json::to_string(&JoinAnswer {
+            cluster: section.clone(),
+        })
+        .unwrap();
+        assert!(!answer.contains("MANAGETOKENMARK"), "{answer}");
+        assert!(!answer.contains("manage"), "{answer}");
+        let ids: Vec<&str> = section["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["c", "a", "b"]);
+        // The joiner (also one on the previous release) reads it as its cluster section.
+        let joined: Cluster = serde_json::from_value(section).unwrap();
+        assert_eq!(joined.nodes.len(), 3);
+        assert_eq!(joined.id, "d");
+    }
+
+    #[test]
+    fn a_rejoin_keeps_the_members_written_in_nodes_and_their_access() {
+        let mut config = controller();
+        let doc = gammity_config::document::canonical(&config);
+        let mut draft = gammity_config::Draft::new(config.clone(), doc);
+        // The answer: every member, b with another address.
+        let mut section = config.cluster.clone().unwrap();
+        for n in &mut section.nodes {
+            n.manage = None;
+            n.node = gammity_config::model::NodeMark::default();
+            if n.id == "b" {
+                n.url = "https://192.0.2.22:8443".to_owned();
+            }
+        }
+        keep_local_members(&mut section, config.cluster.as_ref().unwrap());
+        draft.cluster = Some(section);
+        let written = draft.document().clone();
+        let nodes = written["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 2, "{written}");
+        assert_eq!(nodes[1]["url"], "https://192.0.2.22:8443");
+        assert_eq!(nodes[1]["manage"]["token"], "MANAGETOKENMARK-b");
+        let old_spelling = written["cluster"]["nodes"].as_array().unwrap();
+        assert_eq!(old_spelling.len(), 1);
+        assert_eq!(old_spelling[0]["manage"]["token"], "MANAGETOKENMARK-c");
+        config.resolve();
+        assert!(draft.config().is_resolved());
     }
 }
