@@ -15,6 +15,7 @@
   import MoreOptions from '../form/MoreOptions.svelte';
   import type { Choice } from '../form/SearchableSelect.svelte';
   import { hasValue } from '../streamkeys';
+  import { modeToStore } from '../qualitymode';
   import NumberField from './NumberField.svelte';
   import SettingRow from './SettingRow.svelte';
   import Toggle from './Toggle.svelte';
@@ -59,6 +60,17 @@
     silence: { threshold_db: -60, min_duration_s: 5 },
     loudness: { target_lufs: -23, tolerance_lu: 5, min_duration_s: 10 },
   } as const;
+
+  const VIDEO_MODES = [
+    { value: 'keyframes', label: 'Keyframes', help: 'One picture every few seconds, light on the CPU.' },
+    { value: 'full', label: 'Every picture', help: 'Precise, uses about as much CPU as decoding.' },
+    { value: 'off', label: 'Off', help: 'The picture is not checked.' },
+  ];
+  const AUDIO_MODES = [
+    { value: 'loudness', label: 'Silence and loudness', help: 'Reports silence and a level outside the target.' },
+    { value: 'silence', label: 'Silence only', help: 'Reports silence, not the loudness.' },
+    { value: 'off', label: 'Off', help: 'The sound is not checked.' },
+  ];
 
   type Group = 'black' | 'freeze' | 'silence' | 'loudness';
 
@@ -146,10 +158,6 @@
     MORE.filter((k) => hasValue(value?.[k])).length + (own('black', 'threshold') !== undefined ? 1 : 0),
   );
   const moreProblems = $derived(problems(...MORE, 'black.threshold'));
-
-  function pick(e: Event & { currentTarget: HTMLSelectElement }, key: 'video' | 'audio') {
-    put(null, key, e.currentTarget.value === '' ? undefined : e.currentTarget.value);
-  }
 </script>
 
 {#snippet qn(group: Group, key: string, label: string, aria: string, step: string, unit: string, off: boolean)}
@@ -211,24 +219,24 @@
 
     <MoreOptions changed={moreChanged} problems={moreProblems} storageKey="quality-{scope}">
       <div class="fs-grid">
-        <label class="f" data-setting="{path}.video_mode">
-          <span class="t-label">How the picture is checked</span>
-          <select class="field" disabled={readonly} value={value?.video ?? ''} onchange={(e) => pick(e, 'video')}>
-            {#if stream}<option value="">Server default ({inhVideo === 'full' ? 'every picture' : inhVideo})</option>{/if}
-            <option value="keyframes">Keyframes: one picture every few seconds, light on the CPU</option>
-            <option value="full">Every picture: precise, uses about as much CPU as decoding</option>
-            <option value="off">Off</option>
-          </select>
-        </label>
-        <label class="f" data-setting="{path}.audio_mode">
-          <span class="t-label">How the sound is checked</span>
-          <select class="field" disabled={readonly} value={value?.audio ?? ''} onchange={(e) => pick(e, 'audio')}>
-            {#if stream}<option value="">Server default ({inhAudio})</option>{/if}
-            <option value="loudness">Silence and loudness</option>
-            <option value="silence">Silence only</option>
-            <option value="off">Off</option>
-          </select>
-        </label>
+        <div class="f" data-setting="{path}.video_mode">
+          <span class="t-label" id="{path}-vm">How the picture is checked</span>
+          <div class="seg" role="group" aria-labelledby="{path}-vm">
+            {#each VIDEO_MODES as m (m.value)}
+              <button type="button" disabled={readonly} title={m.help} aria-pressed={video === m.value} onclick={() => put(null, 'video', modeToStore(m.value, inhVideo))}>{m.label}{m.value === inhVideo ? ' (default)' : ''}</button>
+            {/each}
+          </div>
+          <span class="help">{VIDEO_MODES.find((m) => m.value === video)?.help}{stream && value?.video === undefined ? ' Follows the server default.' : ''}</span>
+        </div>
+        <div class="f" data-setting="{path}.audio_mode">
+          <span class="t-label" id="{path}-am">How the sound is checked</span>
+          <div class="seg" role="group" aria-labelledby="{path}-am">
+            {#each AUDIO_MODES as m (m.value)}
+              <button type="button" disabled={readonly} title={m.help} aria-pressed={audio === m.value} onclick={() => put(null, 'audio', modeToStore(m.value, inhAudio))}>{m.label}{m.value === inhAudio ? ' (default)' : ''}</button>
+            {/each}
+          </div>
+          <span class="help">{AUDIO_MODES.find((m) => m.value === audio)?.help}{stream && value?.audio === undefined ? ' Follows the server default.' : ''}</span>
+        </div>
         <label class="f" data-setting="{path}.keyframe_interval_s">
           <span class="t-label">Look at the picture every (seconds)</span>
           <input

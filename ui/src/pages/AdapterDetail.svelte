@@ -670,11 +670,12 @@
               </div>
               {#if s.draft.diseqc?.committed !== undefined && s.draft.diseqc?.uncommitted !== undefined}
                 <div class="f">
-                  <label for="dq-order">Order</label>
-                  <select id="dq-order" class="field" disabled={s.saving || !s.editable} value={s.draft.diseqc.order ?? 'uncommitted_first'} onchange={setOrder}>
-                    <option value="committed_first">Committed first</option>
-                    <option value="uncommitted_first">Uncommitted first</option>
-                  </select>
+                  <span class="t-label" id="dq-order-l">Order</span>
+                  <div class="seg" id="dq-order" role="group" aria-labelledby="dq-order-l">
+                    {#each [['committed_first', 'Committed first'], ['uncommitted_first', 'Uncommitted first']] as [v, t] (v)}
+                      <button type="button" disabled={s.saving || !s.editable} aria-pressed={(s.draft.diseqc.order ?? 'uncommitted_first') === v} onclick={() => setOrder({ currentTarget: { value: v } } as unknown as Event)}>{t}</button>
+                    {/each}
+                  </div>
                 </div>
               {/if}
               </div>

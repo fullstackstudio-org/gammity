@@ -158,11 +158,11 @@
               <input id="{id}-op" type="range" min="0" max="1" step="0.05" {disabled} value={opacity} oninput={(e) => set('opacity', Number(e.currentTarget.value) === 1 ? undefined : Number(e.currentTarget.value))} />
             </div>
             <div class="f">
-              <label for="{id}-when">Applied</label>
-              <select id="{id}-when" class="field" {disabled} onchange={(e) => set('when', e.currentTarget.value === 'after_resize' ? undefined : e.currentTarget.value)}>
-                <option value="after_resize" selected={when === 'after_resize'}>After scaling (same size in every rendition)</option>
-                <option value="before_resize" selected={when === 'before_resize'}>Before scaling (scales with the picture)</option>
-              </select>
+              <span class="t-label" id="{id}-when-l">Applied</span>
+              <div class="seg" id="{id}-when" role="group" aria-labelledby="{id}-when-l">
+                <button type="button" {disabled} title="Same size in every rendition" aria-pressed={when === 'after_resize'} onclick={() => set('when', undefined)}>After scaling</button>
+                <button type="button" {disabled} title="Scales with the picture" aria-pressed={when === 'before_resize'} onclick={() => set('when', 'before_resize')}>Before scaling</button>
+              </div>
             </div>
           </div>
         </div>
