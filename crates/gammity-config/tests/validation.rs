@@ -765,11 +765,108 @@ fn auth_backends_are_checked() {
     assert!(gammity_config::parse_value(&old).is_err());
 }
 
+fn udp_stream(id: &str, port: u16) -> Value {
+    json!({ "id": id, "inputs": [{ "id": "i", "type": "udp", "address": "239.1.1.1", "port": port }] })
+}
+
 #[test]
-fn the_stream_input_type_is_still_reserved() {
+fn stream_inputs_name_another_existing_stream() {
     let mut c = base();
-    c["streams"][0]["inputs"] = json!([{ "id": "d", "type": "stream", "stream": "other" }]);
-    assert_error(&c, "streams[0].inputs[0].type", "not supported yet");
+    c["streams"]
+        .as_array_mut()
+        .unwrap()
+        .push(udp_stream("b", 5001));
+    c["streams"][1]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "id": "from-a", "type": "stream", "stream": "a" }));
+    assert_valid(&c);
+
+    let mut bad = c.clone();
+    bad["streams"][1]["inputs"][1]["stream"] = json!("missing");
+    assert_error(&bad, "streams[1].inputs[1].stream", "missing");
+    bad["streams"][1]["inputs"][1]["stream"] = json!("b");
+    assert_error(&bad, "streams[1].inputs[1].stream", "itself");
+
+    let mut disabled = c.clone();
+    disabled["streams"][0]["enabled"] = json!(false);
+    assert_warning(&disabled, "streams[1].inputs[1].stream", "disabled");
+}
+
+#[test]
+fn streams_cannot_read_each_other_in_a_loop() {
+    let mut c = base();
+    c["streams"]
+        .as_array_mut()
+        .unwrap()
+        .push(udp_stream("b", 5001));
+    c["streams"]
+        .as_array_mut()
+        .unwrap()
+        .push(udp_stream("c", 5002));
+    // a -> b -> c -> a
+    c["streams"][0]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "id": "s", "type": "stream", "stream": "b" }));
+    c["streams"][1]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "id": "s", "type": "stream", "stream": "c" }));
+    assert_valid(&c);
+    let mut looped = c.clone();
+    looped["streams"][2]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "id": "s", "type": "stream", "stream": "a" }));
+    let found = errors(&looped);
+    assert_eq!(found.len(), 1, "one error per loop: {found:?}");
+    assert!(found[0].message.contains("loop"), "{found:?}");
+    assert!(found[0].message.contains("a -> b -> c -> a") || found[0].message.contains("c -> a"));
+
+    // Through a per-stream fallback as well.
+    let mut through = c.clone();
+    through["streams"][2]["backup"] = json!({ "fallback": { "stream": "a" } });
+    assert_error(&through, "streams[2].backup.fallback.stream", "loop");
+    // A disabled input makes no loop.
+    looped["streams"][2]["inputs"][1]["enabled"] = json!(false);
+    assert_valid(&looped);
+}
+
+#[test]
+fn fallbacks_are_checked_where_they_are_written() {
+    let mut c = base();
+    c["streams"]
+        .as_array_mut()
+        .unwrap()
+        .push(udp_stream("slate", 5001));
+    c["settings"] = json!({ "failover": { "fallback": { "stream": "slate" } } });
+    assert_valid(&c);
+    c["settings"]["failover"]["fallback"] = json!({ "stream": "nope" });
+    assert_error(&c, "settings.failover.fallback.stream", "nope");
+    c["settings"]["failover"]["fallback"] = json!({ "image": {} });
+    assert_error(&c, "settings.failover.fallback.image", "path or url");
+    c["settings"]["failover"]["fallback"] =
+        json!({ "file": { "path": "/srv/clip.ts", "loop": false } });
+    assert_error(&c, "settings.failover.fallback.file.loop", "loop");
+    c["settings"]["failover"]["fallback"] = json!({ "file": { "path": "clip.ts" } });
+    assert_warning(&c, "settings.failover.fallback.file.path", "absolute");
+    c["settings"]["failover"]["fallback"] =
+        json!({ "gammity": { "from": ["hq"], "stream": "news" } });
+    assert_error(&c, "settings.failover.fallback.gammity.from[0]", "hq");
+    c["settings"]["failover"]["fallback"] = json!("none");
+    assert_valid(&c);
+
+    // Per stream: itself is an error, an own fallback input wins with a warning.
+    c["streams"][1]["backup"] = json!({ "fallback": { "stream": "slate" } });
+    assert_error(&c, "streams[1].backup.fallback.stream", "itself");
+    c["streams"][1]["backup"] =
+        json!({ "fallback": { "image": { "url": "https://example.com/s.png" } } });
+    c["streams"][1]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "id": "pic", "type": "image", "path": "/srv/slate.png" }));
+    assert_warning(&c, "streams[1].backup.fallback", "is not used");
 }
 
 #[test]

@@ -40,7 +40,7 @@ pub enum Input {
     Capture(CaptureInput),
     /// A still image (PNG or JPEG) turned into a low-bitrate TS: a "no signal" slate.
     Image(ImageInput),
-    /// The output of another stream. Reserved for a later phase.
+    /// The output of another stream of this server (after its processing), in process.
     Stream(StreamInput),
     /// One rendition of a transcoder (`transcoders[]`): the transcoded stream.
     Transcode(TranscodeInput),
@@ -1035,7 +1035,10 @@ pub struct ImageInput {
     pub text: Option<String>,
 }
 
-/// The output of another stream as input. Reserved: validation rejects it for now.
+/// The output of another stream of this server as input: what its outputs get, after its
+/// processing, read in process (no network). An on-demand stream is started by the first
+/// reader. The input counts as failed by the normal `fail_on` rules while the other stream
+/// delivers nothing; a restart of the other stream is survived like a reconnect.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StreamInput {
@@ -1061,7 +1064,7 @@ pub struct StreamInput {
     #[schemars(range(min = 1))]
     #[schemars(extend("default" = 5))]
     pub timeout_s: Option<u32>,
-    /// Id of the stream to take as input. Reserved.
+    /// Id of the stream to take as input (another stream of this server).
     pub stream: String,
     /// Descramble this input. Descrambling is only lawful for content you hold the rights to
     /// or have the provider's permission for; see docs/cas.md.

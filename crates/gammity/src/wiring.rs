@@ -85,6 +85,12 @@ pub struct WiringCtx<'a> {
     /// only on the active node (`outputs[].standby`, default for push outputs) send through.
     /// A pair has no placement, so a stream never has both.
     pub standby: Option<&'a gammity_core::gate::Gates>,
+    /// The running streams, which `stream` inputs read (none in unit tests of the wiring:
+    /// such inputs then fail).
+    pub runtime: Option<&'a gammity_core::RuntimeRegistry>,
+    /// The fallback in force for the stream when the runtime appends one
+    /// ([`gammity_config::fallback::resolve`]): built as the stream's last input.
+    pub fallback: Option<&'a Input>,
 }
 
 /// Live handles of a stream, kept by the caller across restarts so counters do not reset on a
@@ -359,6 +365,17 @@ pub fn build_stream(
     ctx: WiringCtx<'_>,
     analyzers: &mut StreamAnalyzers,
 ) -> BuiltStream {
+    // The fallback in force (global or per stream) is the last input; never in the config.
+    let with_fallback;
+    let stream = match ctx.fallback {
+        Some(input) => {
+            let mut s = stream.clone();
+            s.inputs.push(input.clone());
+            with_fallback = s;
+            &with_fallback
+        }
+        None => stream,
+    };
     let id = StreamId::new(&stream.id);
     let base = format!("streams[id={}]", stream.id);
     let mut warnings = Vec::new();
@@ -426,6 +443,13 @@ pub fn build_stream(
                             as Arc<dyn gammity_core::SourceFactory>)
                     }
                     None => Err("the transcoders are not available".to_owned()),
+                },
+                Input::Stream(s) => match ctx.runtime {
+                    Some(runtime) => Ok(Arc::new(gammity_core::StreamSourceFactory::new(
+                        &s.stream, runtime,
+                    ))
+                        as Arc<dyn gammity_core::SourceFactory>),
+                    None => Err("the streams of this server are not available".to_owned()),
                 },
                 Input::Gammity(g) => match ctx.link {
                     Some(state) => Ok(Arc::new(gammity_api::link::source::GammityFactory::new(
@@ -1155,6 +1179,8 @@ mod tests {
             service_defaults: &gammity_config::model::ServiceDefaults::default(),
             gates: None,
             standby: None,
+            runtime: None,
+            fallback: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let a = stream(
@@ -1195,6 +1221,8 @@ mod tests {
             service_defaults: &gammity_config::model::ServiceDefaults::default(),
             gates: None,
             standby: None,
+            runtime: None,
+            fallback: None,
         };
         let s = stream(
             r#"{ "id": "a",
@@ -1271,6 +1299,8 @@ mod tests {
             service_defaults: &gammity_config::model::ServiceDefaults::default(),
             gates: None,
             standby: None,
+            runtime: None,
+            fallback: None,
         };
         let s = stream(
             r#"{ "id": "a",
@@ -1325,6 +1355,8 @@ mod tests {
                 service_defaults: &gammity_config::model::ServiceDefaults::default(),
                 gates: None,
                 standby: None,
+                runtime: None,
+                fallback: None,
             };
             let mut analyzers = StreamAnalyzers::default();
             let _ = build_stream(s, ctx, &mut analyzers);
@@ -1488,6 +1520,8 @@ mod tests {
             service_defaults: &gammity_config::model::ServiceDefaults::default(),
             gates: None,
             standby: None,
+            runtime: None,
+            fallback: None,
         };
         let mut analyzers = StreamAnalyzers::default();
         let _ = build_stream(&over, ctx, &mut analyzers);

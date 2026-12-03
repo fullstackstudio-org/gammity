@@ -782,6 +782,9 @@ impl Engine {
             // A new stream starts with fresh counters and in automatic input selection.
             extras.analyzers = StreamAnalyzers::new(events);
         }
+        // The fallback in force (settings.failover.fallback, backup.fallback) is appended as
+        // the last input; a change of it restarts only the streams it touches (see the diff).
+        let fallback = gammity_config::fallback::resolve(config, stream).input;
         let ctx = WiringCtx {
             play: &self.play,
             rtmp: Some(self.rtmp.registry()),
@@ -805,6 +808,8 @@ impl Engine {
                 .as_deref()
                 .filter(|_| gammity_config::effective::is_placed(config, stream)),
             standby: self.standby.as_ref().map(|(g, _)| g.as_ref()),
+            runtime: Some(&self.runtime),
+            fallback: fallback.as_ref(),
         };
         // A hidden part of a stream transcoded inline goes by its parent's name (AD-75).
         let named;

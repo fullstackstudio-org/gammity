@@ -10,6 +10,7 @@ mod defaults;
 mod drm;
 mod dvr;
 mod epg;
+mod fallback;
 mod filter;
 mod input;
 mod link;
@@ -75,6 +76,7 @@ pub use epg::{
     AllKeyword, EpgChannels, EpgCharset, EpgConfig, EpgDefaults, EpgExport, EpgResolved,
     EpgServices, EpgSource, EpgSourceType, EpgTables, StreamEpg,
 };
+pub use fallback::{Fallback, FallbackFile, FallbackGammity, FallbackImage};
 pub use filter::{Component, ComponentFilter, StreamCluster, TableKind};
 pub use input::{
     CAPTURE_RENDITION, CaptureFormat, CaptureInput, DvbInput, FallbackInput, FallbackSource,

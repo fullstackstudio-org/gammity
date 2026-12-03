@@ -1334,6 +1334,50 @@ impl Ctx<'_> {
                 };
                 item.affected_streams = users;
             }
+            (Section::Settings, SectionAction::Live)
+                if s.fields.iter().any(|f| f == "settings.failover.fallback") =>
+            {
+                // The fallback is an input the runtime appends: the streams whose fallback in
+                // force changes restart with it, the others keep running.
+                let touched = sorted(
+                    gammity_config::fallback::changed(self.before, self.after)
+                        .into_iter()
+                        .map(|id| gammity_config::inline::owner_id(&id).to_owned())
+                        .collect::<BTreeSet<_>>(),
+                );
+                let others: Vec<String> = s
+                    .fields
+                    .iter()
+                    .filter(|f| *f != "settings.failover.fallback")
+                    .map(|f| format!("`{f}`"))
+                    .collect();
+                let mut text = if touched.is_empty() {
+                    "The global fallback changes; no stream uses it (they have a fallback of \
+                     their own or opt out), so nothing restarts"
+                        .to_owned()
+                } else {
+                    item.interrupts = true;
+                    item.severity = PlanSeverity::Global;
+                    format!(
+                        "The global fallback changes: {} {} with the new fallback input ({}; \
+                         their other inputs and outputs keep running); streams with a fallback \
+                         of their own or that opt out are not touched",
+                        count(touched.len(), "stream", "streams"),
+                        if touched.len() == 1 {
+                            "restarts"
+                        } else {
+                            "restart"
+                        },
+                        RESTART_GAP
+                    )
+                };
+                if !others.is_empty() {
+                    text.push_str(&format!("; {} apply live", others.join(", ")));
+                }
+                text.push('.');
+                item.description = text;
+                item.affected_streams = touched;
+            }
             (Section::Settings, SectionAction::Live) => {
                 item.description = format!("Applies {fields} live; nothing restarts.");
             }
@@ -2000,6 +2044,30 @@ mod tests {
             plan.summary
         );
         assert!(plan.summary.contains("restarted"), "{}", plan.summary);
+    }
+
+    #[test]
+    fn a_global_fallback_lists_the_streams_it_restarts() {
+        let mut opted_out = file_stream("c");
+        opted_out["backup"] = json!({ "fallback": "none" });
+        let before = base(vec![file_stream("a"), file_stream("b"), opted_out]);
+        let after = with(
+            before.clone(),
+            "settings",
+            json!({ "failover": { "fallback": { "image": { "path": "/srv/slate.png" } } } }),
+        );
+        let plan = plan_of(&before, &after);
+        let s = item(&plan, PlanItemKind::Section, "settings");
+        assert_eq!(s.affected_streams, vec!["a", "b"]);
+        assert!(s.interrupts);
+        assert_eq!(s.fields, vec!["settings.failover.fallback"]);
+        assert!(
+            s.description.contains("2 streams restart"),
+            "{}",
+            s.description
+        );
+        // The restarted streams have no items of their own.
+        assert_eq!(plan.items.len(), 1, "{plan:#?}");
     }
 
     #[test]

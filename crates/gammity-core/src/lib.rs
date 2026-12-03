@@ -56,6 +56,7 @@ pub mod source;
 pub mod stable;
 pub mod stats;
 pub mod stream;
+pub mod stream_source;
 pub mod supervisor;
 pub mod t2mi;
 pub mod time_offset;
@@ -115,6 +116,7 @@ pub use stream::{
     PipelineFactory, Selector, StageCtx, StreamCarry, StreamError, StreamId, StreamMeta,
     StreamSettings, StreamSpec,
 };
+pub use stream_source::StreamSourceFactory;
 pub use supervisor::{
     ApplyPlan, OutputInfo, StreamInfo, Supervisor, SupervisorConfig, SupervisorView,
 };

@@ -1750,6 +1750,17 @@
           "description": "Automatic input selection (no manual selection).",
           "type": "boolean"
         },
+        "fallback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FallbackInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The fallback in force: the stream's own, its `backup.fallback`, the global\n`settings.failover.fallback`, or none. Absent for a stream that is not configured."
+        },
         "last_switch": {
           "anyOf": [
             {
@@ -7338,6 +7349,54 @@
       "required": [
         "ok",
         "duration_ms"
+      ],
+      "type": "object"
+    },
+    "FallbackInfo": {
+      "description": "Where the fallback of a stream comes from and what it is.",
+      "properties": {
+        "input": {
+          "description": "The id of the input that is the fallback: the stream's own input, or the input the\nruntime appends (it is listed in `inputs` like the others, but is not in the config).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "What it is: `image`, `file`, `stream` or `gammity`; absent for `none`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origin": {
+          "description": "`own` (the stream's last input is its fallback), `stream` (`backup.fallback` of the\nstream), `global` (`settings.failover.fallback`) or `none`.",
+          "type": "string"
+        },
+        "skipped": {
+          "description": "Why a configured fallback does not apply to this stream (it is the fallback stream\nitself, the fallback stream reads it, it is a rendition of a transcoder).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "description": "The picture or clip (path or URL), the stream id, or `<from>/<stream>` of a stream of\nanother server.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "A line of text drawn over a picture.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "origin"
       ],
       "type": "object"
     },

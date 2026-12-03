@@ -16,8 +16,40 @@ make a loop. The second tab, *In the cluster and other servers*, lists the strea
 link upstreams and makes a `gammity` input (`from` and `stream`), as the card **External gammity** does for a server
 outside the cluster. Inputs are numbered 1, 2, 3 ... by the dashboard (nobody types an id); a `stream` input shows the
 name of the source stream in its row, as a link to that stream. The server checks the input again on save and its
-message shows at the field. Note: the server still rejects `type: "stream"` as "not supported yet" (see `StreamInput`
-in `gammity-config`), so a `stream` input cannot be saved until the runtime part lands.
+message shows at the field. What the input does is in [Another stream as input](#another-stream-as-input).
+
+## Another stream as input
+
+A `stream` input reads the output of another stream of this server: what that stream's outputs get, after its
+processing (PID mapping, service settings, descrambling, ...). It is read in process, without the network.
+
+```json
+{ "id": "news-backup", "inputs": [
+    { "id": "main", "type": "udp", "address": "239.1.1.1", "port": 1234 },
+    { "id": "news", "type": "stream", "stream": "news", "pnr": 1 }
+] }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `stream` | the id of the other stream (required) |
+| `pnr` | the program to take when the other stream carries several |
+| `priority`, `timeout_s`, `enabled` | as for every input |
+
+- **Shared**: every stream that reads the same stream shares one reader (like two inputs with the same URL).
+- **On demand**: an on-demand stream is started by the first stream that reads it, and stays up while a reader runs.
+  A backup `stream` input that is not running does not keep it up.
+- **Failure**: the input counts as failed by the normal `fail_on` rules (no data, no PAT/PMT) while the other stream
+  delivers nothing: stopped, disabled, removed, or itself without a working input. Then the stream fails over to its
+  next input like for any source.
+- **Restarts**: a restart of the other stream (a config change, `POST /streams/{id}/restart`) keeps its bus, so the
+  reader carries on; a stream that is removed and added again is found again within a quarter of a second. Changing
+  `stream` of the input restarts only the reading stream.
+- **Validation**: the other stream must exist (a disabled one is a warning: it never delivers), a stream cannot read
+  itself, and streams cannot read each other in a loop (`a -> b -> a`, also through a fallback); the message is at
+  the field that closes the loop.
+
+A stream of this server is also a possible [fallback](failover.md#global-fallback) for one stream or all of them.
 
 
 ## Stable mode

@@ -744,6 +744,65 @@ pub(crate) fn backup_info(status: &gammity_core::BackupStatus) -> dto::BackupInf
             at_ms: s.at_ms,
             measured: s.metrics.as_ref().map(switch_measured),
         }),
+        fallback: None,
+    }
+}
+
+/// The API form of the fallback in force for `stream` of `config` (see
+/// [`gammity_config::fallback::resolve`]).
+pub(crate) fn fallback_info(
+    config: &gammity_config::model::Config,
+    stream: &gammity_config::model::Stream,
+) -> dto::FallbackInfo {
+    use gammity_config::fallback::Origin;
+    use gammity_config::model::{Fallback, Input};
+    let r = gammity_config::fallback::resolve(config, stream);
+    let origin = match r.origin {
+        Origin::Own => "own",
+        Origin::Stream => "stream",
+        Origin::Global => "global",
+        Origin::None => "none",
+    };
+    let (kind, target, text) = match (&r.fallback, r.origin) {
+        (Some(f), _) => match f {
+            Fallback::None => (None, None, None),
+            Fallback::Image(i) => (
+                Some("image"),
+                i.path.clone().or_else(|| i.url.clone()),
+                i.text.clone(),
+            ),
+            Fallback::File(file) => (Some("file"), Some(file.path.clone()), None),
+            Fallback::Stream(t) => (Some("stream"), Some(t.clone()), None),
+            Fallback::Gammity(g) => (
+                Some("gammity"),
+                Some(format!("{}/{}", g.from.join(","), g.stream)),
+                None,
+            ),
+        },
+        (None, Origin::Own) => {
+            match stream
+                .inputs
+                .iter()
+                .find(|i| Some(i.id()) == r.input_id.as_deref())
+            {
+                Some(Input::Image(i)) => (
+                    Some("image"),
+                    i.path.clone().or_else(|| i.url.clone()),
+                    i.text.clone(),
+                ),
+                Some(Input::File(f)) => (Some("file"), Some(f.path.clone()), None),
+                _ => (None, None, None),
+            }
+        }
+        (None, _) => (None, None, None),
+    };
+    dto::FallbackInfo {
+        origin: origin.to_owned(),
+        kind: kind.map(str::to_owned),
+        input: r.input_id,
+        target,
+        text,
+        skipped: r.skipped,
     }
 }
 

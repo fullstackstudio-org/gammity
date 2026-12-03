@@ -562,6 +562,9 @@ export interface BackupInfo {
   all_failed: boolean;
   /** Automatic input selection (no manual selection). */
   automatic: boolean;
+  /** The fallback in force: the stream's own, its `backup.fallback`, the global
+   * `settings.failover.fallback`, or none. Absent for a stream that is not configured. */
+  fallback?: FallbackInfo | null;
   /** The last switch. */
   last_switch?: SwitchInfo | null;
   /** Input selected by hand, when not automatic. */
@@ -2342,6 +2345,26 @@ export interface ExporterTestResult {
   error?: string | null;
   /** The receiver accepted the test message. */
   ok: boolean;
+}
+
+/** Where the fallback of a stream comes from and what it is. */
+export interface FallbackInfo {
+  /** The id of the input that is the fallback: the stream's own input, or the input the
+   * runtime appends (it is listed in `inputs` like the others, but is not in the config). */
+  input?: string | null;
+  /** What it is: `image`, `file`, `stream` or `gammity`; absent for `none`. */
+  kind?: string | null;
+  /** `own` (the stream's last input is its fallback), `stream` (`backup.fallback` of the
+   * stream), `global` (`settings.failover.fallback`) or `none`. */
+  origin: string;
+  /** Why a configured fallback does not apply to this stream (it is the fallback stream
+   * itself, the fallback stream reads it, it is a rendition of a transcoder). */
+  skipped?: string | null;
+  /** The picture or clip (path or URL), the stream id, or `<from>/<stream>` of a stream of
+   * another server. */
+  target?: string | null;
+  /** A line of text drawn over a picture. */
+  text?: string | null;
 }
 
 /** Inner FEC / code rate. */

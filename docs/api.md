@@ -2765,7 +2765,11 @@ continue, the timeline continues (`processing.timestamps`) and the PMT gets a ne
 differs; see [failover.md](failover.md). Every switch is a `stream.event` (`input_switch`) with a `switch` object
 (`cause`, `gap_ms`, `keyframe_aligned`, `wait_ms`); `backup.last_switch.measured` holds the same for the last one.
 Defaults live in `settings.failover`; `streams[].backup` overrides any of them per stream. Both apply to running
-streams without a restart.
+streams without a restart, except the fallback (`settings.failover.fallback`, `backup.fallback`): it is an input the
+runtime appends, so the streams whose fallback changes restart. `backup.fallback` of the stream status says which
+fallback is in force (`origin`: `own`, `stream`, `global` or `none`, with `kind`, `input`, `target`, `text` and
+`skipped`), and the appended input is listed in `inputs` like the others; see
+[failover.md](failover.md#global-fallback).
 
 Each connection has a bounded queue. Numbers are "last one wins": when the queue is full a `streams.update` is
 dropped and a full `streams.snapshot` follows later. Log lines that do not fit are counted in `dropped`. A client

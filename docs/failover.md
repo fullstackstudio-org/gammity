@@ -171,6 +171,62 @@ fallback sit in front of the transcoder, so a failover never changes the PIDs, c
 renditions and never restarts the worker. While the transcoder itself is down the stream sends its fallback too,
 rendered for each rendition ([transcoding.md](transcoding.md#when-the-transcoder-is-down)).
 
+## Global fallback
+
+`settings.failover.fallback` gives every stream a fallback in one place, so a stream without one of its own still
+shows something when all its inputs are down. It is one of:
+
+| Value | The fallback |
+| --- | --- |
+| `{ "image": { "path": "/var/lib/gammity/media/slate.png", "text": "No signal" } }` | a picture (`path` or `url`, optional `text`), like an `image` input |
+| `{ "file": { "path": "/var/lib/gammity/media/loop.ts" } }` | a clip played in a loop, like a `file` input with `loop: true` |
+| `{ "stream": "slate" }` | another stream of this server, like a [`stream` input](inputs.md#another-stream-as-input) |
+| `{ "gammity": { "from": ["node-b"], "stream": "slate" } }` | a stream of a cluster node or linked server, like a [`gammity` input](link.md) (`from`, `stream`, and optionally `stage`, `transport`, `latency_ms`) |
+
+```json
+{
+  "settings": { "failover": { "fallback": { "image": { "path": "/var/lib/gammity/media/slate.png", "text": "No signal" } } } },
+  "streams": [
+    { "id": "news", "inputs": [{ "id": "main", "type": "udp", "address": "239.1.1.1", "port": 1234 }] },
+    { "id": "sport", "inputs": [{ "id": "main", "type": "srt", "mode": "caller", "host": "203.0.113.10", "port": 9000 }],
+      "backup": { "fallback": { "stream": "sport-slate" } } },
+    { "id": "radio", "inputs": [{ "id": "main", "type": "http", "url": "http://203.0.113.20/radio.ts" }],
+      "backup": { "fallback": "none" } }
+  ]
+}
+```
+
+How a stream gets its fallback:
+
+1. A stream whose **last input is a fallback of its own** (an `image` input, or a looping `file` input behind another
+   input, as the stream page and the bulk editor make them) keeps it. The global fallback does not apply.
+2. Otherwise `backup.fallback` of the stream, when set: the same shapes, or `"none"` to have no fallback. It lives in
+   `backup` with the other per-stream overrides of `settings.failover`.
+3. Otherwise `settings.failover.fallback`.
+
+The fallback in force is **appended at runtime** as the stream's last input, with a lower priority than every other
+input (one more than the highest), and the id `fallback` (`fallback-2`, ... when the stream has an input with that
+id). It is never written into the stream: the config file, `GET /config` and the config history keep it in one
+place. The stream status shows it like the other inputs, and `backup.fallback` of `GET /streams/{id}/status` says
+where it comes from: `origin` is `own`, `stream` (its `backup.fallback`), `global` or `none`, with `kind`, `input`
+(the input id), `target` (the picture, clip or stream) and `skipped` (why a configured fallback does not apply).
+
+Some streams never get the global fallback:
+
+- the fallback stream itself, and every stream it reads (through `stream` inputs and fallbacks, directly or
+  indirectly): it would loop. A per-stream fallback that makes a loop is a validation error;
+- a rendition of a transcoder (a stream with a `transcode` input): a fallback there would bypass the transcoder. Its
+  source stream gets it, so the transcoder encodes the fallback. For a stream transcoded itself (`transcode`) that is
+  the input side of the stream; note that the per-rendition fallback that plays while the transcoder itself is down
+  ([transcoding.md](transcoding.md#when-the-transcoder-is-down)) is only rendered from a fallback input of the
+  stream's own, not from the global one.
+
+**Changing it.** A change of `settings.failover.fallback` (or of a stream's `backup.fallback`) restarts the stream
+task of the streams whose fallback changes, and no other: the change plan lists them under the `settings` item. The
+stream bus, the outputs and their viewers stay, and the other inputs keep their sources running (a source is shared
+and outlives the restart), so viewers see a short gap at most. The other `settings.failover` values still apply live
+without any restart.
+
 ## Settings
 
 All in `settings.failover`; `streams[].backup` overrides any of them per stream. Changes apply to
@@ -192,6 +248,7 @@ running streams without a restart.
 | `low_bitrate_s` | 3 | `low_bitrate`: how long the bitrate must stay below it |
 | `switch_settle_ms` | 300 | how long the new input must deliver data before it goes on air |
 | `switch_max_wait_s` | 10 | the switch happens at the latest this long after it was decided (the old input stays on air meanwhile; transcoders often send a keyframe only every few seconds) |
+| `fallback` | none | what a stream sends when all its inputs failed, appended as its last input; see [Global fallback](#global-fallback) |
 
 `processing.timestamps` (`continuous` or `passthrough`) is set per stream.
 

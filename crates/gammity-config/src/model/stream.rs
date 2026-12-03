@@ -8,6 +8,7 @@ use super::{
     cas::CaMode,
     defaults::{self as d, is_default, is_false},
     epg::StreamEpg,
+    fallback::Fallback,
     input::Input,
     output::Output,
     pid::PidSelector,
@@ -275,6 +276,12 @@ pub struct Backup {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 60))]
     pub switch_max_wait_s: Option<u32>,
+    /// What the stream sends when every input has failed, appended as its last input.
+    /// Empty: `settings.failover.fallback`. `"none"`: no fallback for this stream. A stream
+    /// whose last input is a fallback of its own (an `image` input, or a looping `file` input
+    /// behind another input) keeps that one. See "Global fallback" in docs/failover.md.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<Fallback>,
 }
 
 /// Failover defaults for every stream (`settings.failover`); `streams[].backup` overrides any
@@ -354,6 +361,14 @@ pub struct Failover {
     #[schemars(transform = d::failover_switch_max_wait_s::schema)]
     #[schemars(range(min = 1, max = 60))]
     pub switch_max_wait_s: u32,
+    /// What every stream sends when all its inputs have failed: a picture, a looping clip,
+    /// another stream of this server, or a stream of a cluster node or linked server. It is
+    /// appended as the last input of every stream at runtime (never written into the
+    /// stream); `streams[].backup.fallback` overrides it, and a stream with a fallback input
+    /// of its own keeps that one. Empty: no fallback. See "Global fallback" in
+    /// docs/failover.md.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<Fallback>,
 }
 
 impl Default for Failover {
@@ -373,6 +388,7 @@ impl Default for Failover {
             low_bitrate_s: d::failover_low_bitrate_s::get(),
             switch_settle_ms: d::failover_switch_settle_ms::get(),
             switch_max_wait_s: d::failover_switch_max_wait_s::get(),
+            fallback: None,
         }
     }
 }
@@ -413,6 +429,7 @@ impl Backup {
                 low_bitrate_s: self.low_bitrate_s.unwrap_or(global.low_bitrate_s),
                 switch_settle_ms: self.switch_settle_ms.unwrap_or(global.switch_settle_ms),
                 switch_max_wait_s: self.switch_max_wait_s.unwrap_or(global.switch_max_wait_s),
+                fallback: self.fallback.clone().or_else(|| global.fallback.clone()),
             },
         }
     }

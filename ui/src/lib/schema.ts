@@ -57,6 +57,7 @@ export type Kind =
   | 'subtitles'
   | 'ts_subtitles'
   | 'two_factor'
+  | 'fallback'
   | 'object'
   | 'map'
   | 'array'
@@ -141,6 +142,7 @@ export class SchemaModel {
     if (ref === 'Subtitles') return { kind: 'subtitles', node, ref, nullable };
     if (ref === 'TsSubtitles') return { kind: 'ts_subtitles', node, ref, nullable };
     if (ref === 'Require2fa') return { kind: 'two_factor', node, ref, nullable };
+    if (ref === 'Fallback') return { kind: 'fallback', node, ref, nullable };
 
     if (node.enum) {
       return { kind: 'enum', node, ref, nullable, options: node.enum.map((v) => ({ value: String(v) })) };
@@ -334,6 +336,17 @@ function walk(model: SchemaModel, input: Node, value: unknown, at: (string | num
     case 'two_factor':
       if (value !== false && value !== 'admins' && value !== 'all') add('Pick off, administrators or everyone.');
       return;
+    case 'fallback': {
+      if (value === 'none') return;
+      const o = value as Record<string, Record<string, unknown> | string>;
+      if (typeof value !== 'object' || Object.keys(o).length !== 1) return add('Pick none, a picture, a video or a stream.');
+      const image = o.image as Record<string, unknown> | undefined;
+      const file = o.file as Record<string, unknown> | undefined;
+      if (image && !image.path && !image.url) add('Pick a picture.');
+      if (file && !file.path) add('Pick a video.');
+      if ('stream' in o && !o.stream) add('Pick a stream.');
+      return;
+    }
     case 'hls_variant':
       if (value !== 'highest' && value !== 'lowest' && typeof value !== 'object') add('Pick highest, lowest or a limit.');
       return;

@@ -1265,6 +1265,36 @@ pub struct BackupInfo {
     /// The last switch.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub last_switch: Option<SwitchInfo>,
+    /// The fallback in force: the stream's own, its `backup.fallback`, the global
+    /// `settings.failover.fallback`, or none. Absent for a stream that is not configured.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub fallback: Option<FallbackInfo>,
+}
+
+/// Where the fallback of a stream comes from and what it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FallbackInfo {
+    /// `own` (the stream's last input is its fallback), `stream` (`backup.fallback` of the
+    /// stream), `global` (`settings.failover.fallback`) or `none`.
+    pub origin: String,
+    /// What it is: `image`, `file`, `stream` or `gammity`; absent for `none`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub kind: Option<String>,
+    /// The id of the input that is the fallback: the stream's own input, or the input the
+    /// runtime appends (it is listed in `inputs` like the others, but is not in the config).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub input: Option<String>,
+    /// The picture or clip (path or URL), the stream id, or `<from>/<stream>` of a stream of
+    /// another server.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub target: Option<String>,
+    /// A line of text drawn over a picture.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub text: Option<String>,
+    /// Why a configured fallback does not apply to this stream (it is the fallback stream
+    /// itself, the fallback stream reads it, it is a rendition of a transcoder).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub skipped: Option<String>,
 }
 
 /// `POST /streams/{id}/input`: select an input by hand, or return to automatic selection with

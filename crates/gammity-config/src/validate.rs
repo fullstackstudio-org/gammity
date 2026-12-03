@@ -28,6 +28,7 @@ mod clients;
 mod cluster;
 mod drm;
 mod dvr;
+mod fallback;
 mod filter;
 mod inline;
 mod ladder;
@@ -189,8 +190,6 @@ pub fn validate(config: &Config) -> Vec<Issue> {
 }
 
 mod mux;
-
-const NOT_SUPPORTED: &str = "not supported yet";
 
 #[derive(Default)]
 struct Validator {
@@ -404,6 +403,7 @@ impl Validator {
         self.transcoder_index(c);
         self.link_upstream_index(c);
         self.streams(c);
+        self.stream_references(c);
         self.multiplexes(c);
         self.ui(c);
         self.known_clients(c);
@@ -1366,10 +1366,8 @@ impl Validator {
             Input::Gammity(i) => self.gammity_input(base, i),
             // Made by the lowering from an input checked where the operator wrote it (AD-75a).
             Input::Fallback(_) => {}
-            Input::Stream(_) => self.error(
-                &format!("{base}.type"),
-                format!("input type \"stream\" is {NOT_SUPPORTED}"),
-            ),
+            // Checked with the other references between streams, see `stream_references`.
+            Input::Stream(_) => {}
         }
     }
 

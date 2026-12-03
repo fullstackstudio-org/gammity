@@ -420,6 +420,20 @@ fn stream(config: &mut Value, ctx: &mut Ctx<'_>) {
             string_field(input, "stream", &path, ctx);
         }
     }
+    // A fallback that is another stream of this server: the global one and per stream.
+    if let Some(f) = config
+        .get_mut("settings")
+        .and_then(|v| v.get_mut("failover"))
+        .and_then(|v| v.get_mut("fallback"))
+    {
+        string_field(f, "stream", "settings.failover.fallback", ctx);
+    }
+    for s in list_mut(config, "streams") {
+        let path = format!("streams[{}].backup.fallback", label(s, "id"));
+        if let Some(f) = s.get_mut("backup").and_then(|v| v.get_mut("fallback")) {
+            string_field(f, "stream", &path, ctx);
+        }
+    }
     for m in list_mut(config, "multiplexes") {
         let mid = label(m, "id");
         if let Some(services) = m.get_mut("services").and_then(Value::as_array_mut) {
@@ -670,6 +684,7 @@ mod tests {
     fn sample() -> Value {
         json!({
             "version": 1,
+            "settings": { "failover": { "fallback": { "stream": "news" } } },
             "auth": {
                 "play": { "backend": "gate" },
                 "publish": { "backend": "gate" },
@@ -710,7 +725,7 @@ mod tests {
                   "epg": { "source": "guide" },
                   "scramble": { "cas": [{ "id": "sc1" }] },
                   "play": { "backend": "gate" } },
-                { "id": "sport", "inputs": [
+                { "id": "sport", "backup": { "fallback": { "stream": "news" } }, "inputs": [
                     { "type": "stream", "id": "from-news", "stream": "news" },
                     { "type": "transcode", "id": "tc", "transcoder": "ladder", "rendition": "hd" },
                     { "type": "gammity", "id": "remote", "from": ["up1"] }
@@ -835,6 +850,8 @@ mod tests {
         assert_eq!(v["streams"][1]["inputs"][0]["stream"], "headlines");
         assert_eq!(v["multiplexes"][0]["services"][0]["stream"], "headlines");
         assert_eq!(v["epg"]["sources"][1]["stream"], "headlines");
+        assert_eq!(v["settings"]["failover"]["fallback"]["stream"], "headlines");
+        assert_eq!(v["streams"][1]["backup"]["fallback"]["stream"], "headlines");
         assert_eq!(v["transcoders"][0]["source"], "headlines");
         assert_eq!(
             v["auth"]["backends"][0]["users"][0]["streams"],

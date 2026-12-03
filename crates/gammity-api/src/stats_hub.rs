@@ -846,9 +846,13 @@ impl StatsHub {
         let out_scrambled = rt
             .as_ref()
             .is_some_and(|rt| rt.output_analyzer.snapshot().scrambled);
+        // The fallback the runtime appends is an input like the others (not in the config).
+        let fallback = convert::fallback_info(&config, cfg);
+        let appended = gammity_config::fallback::resolve(&config, cfg).input;
         let inputs = cfg
             .inputs
             .iter()
+            .chain(appended.as_ref())
             .enumerate()
             .map(|(position, input)| {
                 let irt = rt
@@ -922,7 +926,8 @@ impl StatsHub {
                 }
             })
             .collect();
-        let backup = backup.map_or_else(convert::empty_backup, |b| convert::backup_info(&b));
+        let mut backup = backup.map_or_else(convert::empty_backup, |b| convert::backup_info(&b));
+        backup.fallback = Some(fallback);
 
         let outputs = cfg
             .outputs

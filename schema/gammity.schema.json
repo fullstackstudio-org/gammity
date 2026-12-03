@@ -873,6 +873,17 @@
             "null"
           ]
         },
+        "fallback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Fallback"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the stream sends when every input has failed, appended as its last input.\nEmpty: `settings.failover.fallback`. `\"none\"`: no fallback for this stream. A stream\nwhose last input is a fallback of its own (an `image` input, or a looping `file` input\nbehind another input) keeps that one. See \"Global fallback\" in docs/failover.md."
+        },
         "initial_delay_s": {
           "description": "Grace time after an input starts before it can count as failed, so a slow start is not a\nfailure. Empty: 5 s for UDP, SRT and files, 10 s for HTTP and HLS, 120 s for DVB.",
           "format": "uint32",
@@ -4350,6 +4361,17 @@
           "minItems": 1,
           "type": "array"
         },
+        "fallback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Fallback"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What every stream sends when all its inputs have failed: a picture, a looping clip,\nanother stream of this server, or a stream of a cluster node or linked server. It is\nappended as the last input of every stream at runtime (never written into the\nstream); `streams[].backup.fallback` overrides it, and a stream with a fallback input\nof its own keeps that one. Empty: no fallback. See \"Global fallback\" in\ndocs/failover.md."
+        },
         "initial_delay_s": {
           "description": "Grace time after an input starts before it can count as failed, so a slow start is not a\nfailure. Empty: 5 s for UDP, SRT and files, 10 s for HTTP and HLS, 120 s for DVB.",
           "format": "uint32",
@@ -4434,6 +4456,160 @@
         "warm_standby": {
           "description": "Keep every backup running and analyzed all the time, so a switch is instant. Costs the\nbandwidth and CPU of every input.",
           "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "Fallback": {
+      "description": "A fallback: a picture, a looping clip, another stream of this server, or a stream of a\ncluster node or linked server.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "No fallback. On a stream: do not use `settings.failover.fallback`.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A still picture (PNG or JPEG) with an optional line of text, like an `image` input.",
+          "properties": {
+            "image": {
+              "$ref": "#/$defs/FallbackImage"
+            }
+          },
+          "required": [
+            "image"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A transport stream file played in a loop, like a `file` input with `loop: true`.",
+          "properties": {
+            "file": {
+              "$ref": "#/$defs/FallbackFile"
+            }
+          },
+          "required": [
+            "file"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The output of another stream of this server (its id), like a `stream` input.",
+          "properties": {
+            "stream": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "stream"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A stream of a cluster node or a linked server, pulled over the gammity link, like a\n`gammity` input.",
+          "properties": {
+            "gammity": {
+              "$ref": "#/$defs/FallbackGammity"
+            }
+          },
+          "required": [
+            "gammity"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "FallbackFile": {
+      "additionalProperties": false,
+      "description": "A clip as fallback.",
+      "properties": {
+        "loop": {
+          "default": true,
+          "description": "Start over at the end of the file. A fallback has to keep going, so it must be on.",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "Absolute path of the TS file (for example one of the media library).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "FallbackGammity": {
+      "additionalProperties": false,
+      "description": "A stream of another server as fallback: the fields of a `gammity` input that name it.",
+      "properties": {
+        "from": {
+          "description": "The upstreams (ids of `link.upstreams`) or, in a cluster, the nodes or groups that\nprovide the stream, best first.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "latency_ms": {
+          "description": "SRT latency in milliseconds (only for the SRT transport).",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 20,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "stage": {
+          "description": "Inside a cluster: pull only from a node that runs this stage of the stream (`ingest`,\n`transcode`, `local`), or from any node that has it (`any`, the default).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stream": {
+          "description": "The id of the stream there.",
+          "type": "string"
+        },
+        "transport": {
+          "$ref": "#/$defs/LinkPull",
+          "default": "auto",
+          "description": "How the transport stream is pulled: `http`, `srt` or `auto` (the default)."
+        }
+      },
+      "required": [
+        "from",
+        "stream"
+      ],
+      "type": "object"
+    },
+    "FallbackImage": {
+      "additionalProperties": false,
+      "description": "A picture as fallback. Exactly one of `path` and `url` is required.",
+      "properties": {
+        "path": {
+          "description": "Absolute path of a PNG or JPEG file (for example one of the media library).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "One line of text drawn over the bottom of the picture, for example \"No signal\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "`http://` or `https://` URL of a PNG or JPEG picture, fetched when the input starts.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -6406,7 +6582,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "The output of another stream. Reserved for a later phase.",
+          "description": "The output of another stream of this server (after its processing), in process.",
           "properties": {
             "descramble": {
               "anyOf": [
@@ -6448,7 +6624,7 @@
               ]
             },
             "stream": {
-              "description": "Id of the stream to take as input. Reserved.",
+              "description": "Id of the stream to take as input (another stream of this server).",
               "type": "string"
             },
             "timeout_s": {

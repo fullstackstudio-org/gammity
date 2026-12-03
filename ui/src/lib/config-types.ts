@@ -264,6 +264,11 @@ export interface Backup {
   down_after_s?: number | null;
   /** What makes an input count as failed. Empty: the global setting. */
   fail_on?: FailOn[] | null;
+  /** What the stream sends when every input has failed, appended as its last input.
+   * Empty: `settings.failover.fallback`. `"none"`: no fallback for this stream. A stream
+   * whose last input is a fallback of its own (an `image` input, or a looping `file` input
+   * behind another input) keeps that one. See "Global fallback" in docs/failover.md. */
+  fallback?: Fallback | null;
   /** Grace time after an input starts before it can count as failed, so a slow start is not a
    * failure. Empty: 5 s for UDP, SRT and files, 10 s for HTTP and HLS, 120 s for DVB. */
   initial_delay_s?: number | null;
@@ -1365,6 +1370,13 @@ export interface Failover {
   down_after_s?: number;
   /** What makes an input count as failed. Default: no data, or no PAT/PMT. */
   fail_on?: FailOn[];
+  /** What every stream sends when all its inputs have failed: a picture, a looping clip,
+   * another stream of this server, or a stream of a cluster node or linked server. It is
+   * appended as the last input of every stream at runtime (never written into the
+   * stream); `streams[].backup.fallback` overrides it, and a stream with a fallback input
+   * of its own keeps that one. Empty: no fallback. See "Global fallback" in
+   * docs/failover.md. */
+  fallback?: Fallback | null;
   /** Grace time after an input starts before it can count as failed, so a slow start is not a
    * failure. Empty: 5 s for UDP, SRT and files, 10 s for HTTP and HLS, 120 s for DVB. */
   initial_delay_s?: number | null;
@@ -1400,6 +1412,52 @@ export interface Failover {
   /** Keep every backup running and analyzed all the time, so a switch is instant. Costs the
    * bandwidth and CPU of every input. */
   warm_standby?: boolean;
+}
+
+/** A fallback: a picture, a looping clip, another stream of this server, or a stream of a
+ * cluster node or linked server. */
+export type Fallback = "none" | {
+  image: FallbackImage;
+} | {
+  file: FallbackFile;
+} | {
+  stream: string;
+} | {
+  gammity: FallbackGammity;
+};
+
+/** A clip as fallback. */
+export interface FallbackFile {
+  /** Start over at the end of the file. A fallback has to keep going, so it must be on. */
+  loop?: boolean;
+  /** Absolute path of the TS file (for example one of the media library). */
+  path: string;
+}
+
+/** A stream of another server as fallback: the fields of a `gammity` input that name it. */
+export interface FallbackGammity {
+  /** The upstreams (ids of `link.upstreams`) or, in a cluster, the nodes or groups that
+   * provide the stream, best first. */
+  from: string[];
+  /** SRT latency in milliseconds (only for the SRT transport). */
+  latency_ms?: number | null;
+  /** Inside a cluster: pull only from a node that runs this stage of the stream (`ingest`,
+   * `transcode`, `local`), or from any node that has it (`any`, the default). */
+  stage?: string | null;
+  /** The id of the stream there. */
+  stream: string;
+  /** How the transport stream is pulled: `http`, `srt` or `auto` (the default). */
+  transport?: LinkPull;
+}
+
+/** A picture as fallback. Exactly one of `path` and `url` is required. */
+export interface FallbackImage {
+  /** Absolute path of a PNG or JPEG file (for example one of the media library). */
+  path?: string | null;
+  /** One line of text drawn over the bottom of the picture, for example "No signal". */
+  text?: string | null;
+  /** `http://` or `https://` URL of a PNG or JPEG picture, fetched when the input starts. */
+  url?: string | null;
 }
 
 /** Inner FEC / code rate. */
@@ -1983,7 +2041,7 @@ export type Input = {
   /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
    * in the list. */
   priority?: number | null;
-  /** Id of the stream to take as input. Reserved. */
+  /** Id of the stream to take as input (another stream of this server). */
   stream: string;
   /** How long the input may deliver no data before it counts as failed. Default: 5 s. */
   timeout_s?: number | null;

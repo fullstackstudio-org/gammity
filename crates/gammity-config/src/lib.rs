@@ -13,6 +13,7 @@ pub mod diff;
 pub mod document;
 pub mod effective;
 pub mod extra_args;
+pub mod fallback;
 pub mod history;
 pub mod ids;
 pub mod inline;

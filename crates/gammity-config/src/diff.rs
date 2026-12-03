@@ -20,7 +20,9 @@
 //! Global sections: `users`, `api_tokens`, `auth`, `logging`, `epg` and `monitoring` are applied
 //! `http` rebinds listeners; `settings.flush_ms` restarts every running stream (it is a
 //! datapath tunable); `settings.failover` is applied live (the failover controllers of the
-//! running streams get the new values); `settings.service` is applied live (the streams that
+//! running streams get the new values), except `settings.failover.fallback`: the fallback in
+//! force is an input appended at runtime ([`crate::fallback`]), so the streams whose fallback
+//! changes (by that setting or by `backup.fallback`) restart, and no other; `settings.service` is applied live (the streams that
 //! inherit its provider are [`StreamChange::UpdateMeta`]); `settings.threads` and the bus sizes
 //! need a process restart.
 //!
@@ -380,6 +382,9 @@ pub fn diff(old: &Config, new: &Config) -> ConfigDiff {
     let global_changed = old.descramble != new.descramble;
     let changed_upstreams = changed_upstreams(old, new);
     let changed_providers = changed_providers(old, new);
+    // The appended fallback is an input: a stream whose fallback in force changes restarts.
+    let new_fallback: std::collections::HashSet<String> =
+        crate::fallback::changed(old, new).into_iter().collect();
     let mut streams = Vec::new();
     for o in old.streams.iter().filter(|s| s.enabled) {
         if !new.streams.iter().any(|n| n.id == o.id && n.enabled) {
@@ -396,7 +401,8 @@ pub fn diff(old: &Config, new: &Config) -> ConfigDiff {
                 let change = stream_change(o, n);
                 let adapter_default = uses_adapter_default(n, &descramble_adapters)
                     || (global_changed && uses_global_default(old, new, n))
-                    || uses_upstream(n, &changed_upstreams);
+                    || uses_upstream(n, &changed_upstreams)
+                    || new_fallback.contains(&n.id);
                 if (restart_all || adapter_default) && change != StreamChange::Restart {
                     StreamChange::Restart
                 } else if change == StreamChange::Unchanged && uses_provider(n, &changed_providers)
@@ -989,7 +995,23 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
         "preview_concurrency",
         &mut live,
     );
-    field(old.failover != new.failover, "failover", &mut live);
+    field(
+        crate::model::Failover {
+            fallback: None,
+            ..old.failover.clone()
+        } != crate::model::Failover {
+            fallback: None,
+            ..new.failover.clone()
+        },
+        "failover",
+        &mut live,
+    );
+    // The streams it applies to restart with the new fallback input (see `diff`).
+    field(
+        old.failover.fallback != new.failover.fallback,
+        "failover.fallback",
+        &mut live,
+    );
     field(old.quality != new.quality, "quality", &mut live);
     field(
         old.manual_ad_breaks != new.manual_ad_breaks,
@@ -1079,6 +1101,50 @@ mod tests {
             .iter()
             .map(|s| (s.id.as_str(), s.change))
             .collect()
+    }
+
+    #[test]
+    fn a_global_fallback_restarts_only_the_streams_it_applies_to() {
+        let streams = format!(
+            "{}, {}, {}",
+            stream("a", ""),
+            stream("out", r#", "backup": { "fallback": "none" }"#),
+            r#"{ "id": "own", "inputs": [{ "type": "file", "id": "a", "path": "/x.ts" }, { "type": "image", "id": "p", "path": "/p.png" }] }"#
+        );
+        let without = config(&streams, "");
+        let with = config(
+            &streams,
+            r#""settings": { "failover": { "fallback": { "image": { "path": "/slate.png" } } } },"#,
+        );
+        let d = diff(&without, &with);
+        assert_eq!(
+            changes(&d),
+            vec![
+                ("a", StreamChange::Restart),
+                ("out", StreamChange::Unchanged),
+                ("own", StreamChange::Unchanged)
+            ]
+        );
+        assert!(d.sections.iter().any(|s| s.section == Section::Settings
+            && s.action == SectionAction::Live
+            && s.fields == vec!["settings.failover.fallback".to_owned()]));
+        // The per-stream override restarts that stream only.
+        let opted_out = config(
+            &streams.replacen(
+                r#""id": "a", "inputs""#,
+                r#""id": "a", "backup": { "fallback": "none" }, "inputs""#,
+                1,
+            ),
+            r#""settings": { "failover": { "fallback": { "image": { "path": "/slate.png" } } } },"#,
+        );
+        assert_eq!(
+            changes(&diff(&with, &opted_out)),
+            vec![
+                ("a", StreamChange::Restart),
+                ("out", StreamChange::Unchanged),
+                ("own", StreamChange::Unchanged)
+            ]
+        );
     }
 
     #[test]
