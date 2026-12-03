@@ -1834,6 +1834,10 @@ export type Input = {
   /** Variant to play when the URL is a master playlist. */
   variant?: HlsVariant;
 } | {
+  /** Bond several network paths into one connection (SRT socket groups): `broadcast`
+   * sends every packet over every path, `backup` uses one path and switches when it
+   * fails. Needs `paths`; the peer must support bonding. See docs/srt-bonding.md. */
+  bonding?: SrtBonding | null;
   /** Connection timeout in seconds. */
   connect_timeout_s?: number;
   /** Descramble this input. Descrambling is only lawful for content you hold the rights to
@@ -1857,13 +1861,17 @@ export type Input = {
   packetfilter?: string | null;
   /** Encryption passphrase (10 to 79 characters). */
   passphrase?: Secret | null;
+  /** With `bonding`: the network paths (2 to 8), each with its own `host`, `port` and
+   * optional `interface` and `weight`. They take the place of `host`, `port` and
+   * `interface`. */
+  paths?: SrtPath[];
   /** Key length in bytes: 16, 24 or 32. Only valid together with `passphrase`. */
   pbkeylen?: number | null;
   /** The program (service) to take from a source that carries several. Empty: the source
    * is taken as it is. */
   pnr?: number | null;
-  /** Remote port (caller) or local port (listener). */
-  port: number;
+  /** Remote port (caller) or local port (listener). Not set for a bonded input (`paths`). */
+  port?: number;
   /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
    * in the list. */
   priority?: number | null;
@@ -3139,6 +3147,10 @@ export type Output = {
   standby?: OutputStandby | null;
   type: "icecast";
 } | {
+  /** Bond several network paths into one connection (SRT socket groups): `broadcast`
+   * sends every packet over every path, `backup` uses one path and switches when it
+   * fails. Needs `paths`; the peer must support bonding. See docs/srt-bonding.md. */
+  bonding?: SrtBonding | null;
   /** Connection timeout in seconds. */
   connect_timeout_s?: number;
   /** Disabled outputs are not started. */
@@ -3174,6 +3186,10 @@ export type Output = {
   packetfilter?: string | null;
   /** Encryption passphrase (10 to 79 characters). */
   passphrase?: Secret | null;
+  /** With `bonding`: the network paths (2 to 8), each with its own `host`, `port` and
+   * optional `interface` and `weight`. They take the place of `host`, `port` and
+   * `interface`. */
+  paths?: SrtPath[];
   /** Key length in bytes: 16, 24 or 32. Only valid together with `passphrase`. */
   pbkeylen?: number | null;
   /** Access policy for callers of this listener; replaces the stream's `play` and
@@ -4158,8 +4174,26 @@ export interface Softcam {
 /** The kind of softcam server. */
 export type SoftcamType = "newcamd";
 
+/** How an SRT connection uses several network paths at once (libsrt socket groups, "SRT
+ * bonding"). Both ends must support bonding. See docs/srt-bonding.md. */
+export type SrtBonding = "broadcast" | "backup";
+
 /** SRT connection mode. */
 export type SrtMode = "caller" | "listener";
+
+/** One network path of a bonded SRT input or output. */
+export interface SrtPath {
+  /** Remote host (caller) or local address to bind (listener). */
+  host?: string | null;
+  /** Local network interface (name or IP address) this path leaves from (caller) or
+   * listens on (listener). */
+  interface?: string | null;
+  /** Remote port (caller) or local port (listener). */
+  port: number;
+  /** `backup` bonding, caller side: the priority of the path; the highest weight is the
+   * main path. Default 0 (the order of the list breaks ties). */
+  weight?: number | null;
+}
 
 /** The shared SRT listener. It runs while at least one enabled `srt` output has `shared: true`. */
 export interface SrtSharedConfig {

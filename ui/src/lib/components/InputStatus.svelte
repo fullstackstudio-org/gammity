@@ -10,6 +10,7 @@
   import { live } from '../live.svelte';
   import { adapterHref } from '../router.svelte';
   import AdapterStateMark from './AdapterStateMark.svelte';
+  import BondingStatus from './BondingStatus.svelte';
 
   let {
     input,
@@ -98,6 +99,7 @@
         </div>
       {/if}
     </dl>
+    <BondingStatus bonding={input.bonding} />
     {#if input.error}<p class="err" title={input.error}>Error: {input.error}</p>{/if}
     {#if input.capture}
       {@const c = input.capture}

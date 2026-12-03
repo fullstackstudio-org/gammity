@@ -612,6 +612,42 @@ export interface BlockedStream {
   stream?: string;
 }
 
+/** The paths of a bonded SRT input or output (docs/srt-bonding.md). */
+export interface BondingInfo {
+  /** `broadcast` or `backup`. */
+  mode: string;
+  /** Every configured path, in config order. */
+  paths: BondingPathInfo[];
+}
+
+/** One path of a bonded SRT connection. The counters are those of the path's current link,
+ * since it connected. */
+export interface BondingPathInfo {
+  /** The path as configured (`host:port`; `*:port` for a listener on all addresses). */
+  address: string;
+  /** Bytes (received or sent). */
+  bytes: number;
+  /** Packets dropped as too late. */
+  dropped: number;
+  /** The local network interface of the path. */
+  interface?: string | null;
+  /** Packets lost (input: detected; output: reported by the peer). */
+  lost: number;
+  /** Data packets (received or sent), retransmissions included. */
+  packets: number;
+  /** The peer of the link. */
+  peer?: string | null;
+  /** Current rate in kbit/s (received for an input, sent for an output). */
+  rate_kbps: number;
+  /** Packets retransmitted. */
+  retransmitted: number;
+  /** Round-trip time in microseconds. */
+  rtt_us?: number | null;
+  /** `active` (carries the stream), `standby` (up, waiting: backup bonding), `connecting`,
+   * `broken` (the link just broke) or `down` (no link). */
+  state: string;
+}
+
 /** The fallback of the bulk action `set_fallback`. */
 export interface BulkFallback {
   /** Picture, video or none. */
@@ -2723,6 +2759,8 @@ export interface InputInfo {
   adapter?: string | null;
   /** Numbers of the raw TS of this input. */
   analyzer?: AnalyzerInfo | null;
+  /** The paths of a bonded SRT input (`bonding`); absent for every other input. */
+  bonding?: BondingInfo | null;
   /** The device state of a `capture` input. */
   capture?: CaptureInfo | null;
   /** Descrambling of this input, when it has `descramble`. */
@@ -4359,6 +4397,9 @@ export interface OutputEncryption {
 
 /** One output of a stream, in the stream detail. */
 export interface OutputInfo {
+  /** The paths of a bonded SRT output (`bonding`; a listener shows its first caller);
+   * absent for every other output. */
+  bonding?: BondingInfo | null;
   /** Bytes taken from the stream bus. */
   bytes: number;
   /** Chunks missed because the output lagged. */

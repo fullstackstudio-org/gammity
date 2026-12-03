@@ -355,6 +355,8 @@ export const KEY_LABELS: Record<string, string> = {
   pbkeylen: 'Key length',
   statsout_s: 'Write statistics every',
   streamid: 'Stream ID',
+  bonding: 'Bonding',
+  weight: 'Weight',
   reconnect_s: 'Reconnect after',
   attenuation_db: 'Attenuation',
   // Logging, monitoring
@@ -462,6 +464,8 @@ export const ENUM_WORDS: Record<string, string> = {
   rtsp: 'RTSP', rtmp: 'RTMP', file: 'File', dvb: 'DVB', capture: 'Capture device', image: 'Still picture', gammity: 'Gammity link',
   satip: 'SAT>IP', linux: 'Linux DVB', icecast: 'Internet radio (Icecast)', modulator: 'DVB modulator', http_push: 'HTTP push (TS)',
   preview: 'Preview', meta: 'Metadata', epg: 'Programme guide', link: 'Link', static: 'Static',
+  // SRT bonding
+  broadcast: 'Broadcast', backup: 'Backup',
   // Tuning
   dvb_c: 'DVB-C (cable)', dvb_s: 'DVB-S (satellite)', dvb_s2: 'DVB-S2 (satellite)', dvb_t: 'DVB-T (terrestrial)',
   dvbs: 'DVB-S', dvbs2: 'DVB-S2', dvbt: 'DVB-T', dvbt2: 'DVB-T2', dvbc: 'DVB-C',
