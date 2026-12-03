@@ -18,30 +18,23 @@
   import Icon from '../lib/components/Icon.svelte';
   import MuxFill from '../lib/components/MuxFill.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
+  import StateStrip, { type StripGroup } from '../lib/components/StateStrip.svelte';
   import StatusMark from '../lib/components/StatusMark.svelte';
   import Switch from '../lib/components/Switch.svelte';
+  import Toolbar from '../lib/components/Toolbar.svelte';
 
   let search = $state('');
   let filter = $state<'all' | MuxState>('all');
 
   const rank: Record<MuxState, number> = { error: 0, starting: 1, onair: 2, off: 3 };
 
-  const counts = $derived.by(() => {
-    const c = { all: 0, onair: 0, error: 0, starting: 0, off: 0 };
-    for (const m of live.muxes) {
-      c.all += 1;
-      c[m.status] += 1;
-    }
-    return c;
-  });
-
-  const chips: { key: 'all' | MuxState; label: string }[] = [
-    { key: 'onair', label: 'Online' },
-    { key: 'starting', label: 'Waiting' },
-    { key: 'error', label: 'Error' },
-    { key: 'off', label: 'Off' },
-    { key: 'all', label: 'All' },
+  const groups: StripGroup[] = [
+    { key: 'onair', word: 'online', mark: 'onair' },
+    { key: 'starting', word: 'waiting', mark: 'starting' },
+    { key: 'error', word: 'error', mark: 'error', alarm: true },
+    { key: 'off', word: 'off', mark: 'off' },
   ];
+  const stripItems = $derived(live.muxes.map((m) => ({ id: m.id, group: m.status, name: m.name, href: muxHref(m.id) })));
 
   function matches(m: MuxRow, q: string): boolean {
     if (!q) return true;
@@ -84,377 +77,215 @@
     return sum > 0 ? Math.round((m.null_bps / sum) * 100) : 0;
   };
 
-  const emptyText = $derived(
-    !live.muxLoaded
-      ? 'Loading multiplexes.'
-      : live.muxes.length === 0
-        ? 'No multiplexes yet. A multiplex combines several streams into one transport stream with its own network information and channel numbers.'
-        : 'No multiplexes match this filter.',
+  const noMatch = $derived(
+    filter === 'error' ? 'No multiplex has an error.' : filter !== 'all' ? `No multiplex is ${groups.find((g) => g.key === filter)?.word}.` : 'No multiplex matches.',
   );
+
+  function clearAll() {
+    search = '';
+    filter = 'all';
+  }
+
+  /** The whole row opens the multiplex; links, buttons and the switch keep their own click. */
+  function rowClick(e: MouseEvent, id: string) {
+    if ((e.target as HTMLElement).closest('a, button, input, select, label')) return;
+    if (window.getSelection()?.toString()) return;
+    open(id);
+  }
 </script>
 
-<PageHeader
-  title="Multiplexes"
-  context="Several streams combined into one constant-bitrate transport stream."
-  add={live.canEditConfig ? { href: newMuxHref(), label: 'Add multiplex' } : undefined}
->
-  {#snippet actions()}
-    {#if !live.canEditConfig && auth.canAdmin}
-      <span class="t-small" role="note">The configuration is read-only on this server, so multiplexes cannot be added or edited here.</span>
-    {/if}
-  {/snippet}
-</PageHeader>
+<PageHeader title="Multiplexes" context="Several streams combined into one constant-bitrate transport stream." />
 
 <div class="pg" class:stale={live.stale}>
+  {#if live.muxes.length > 0}
+    <StateStrip
+      items={stripItems}
+      {groups}
+      noun="multiplex"
+      plural="multiplexes"
+      group={filter}
+      ongroup={(g) => (filter = g as 'all' | MuxState)}
+      label="Multiplexes status"
+    />
+  {/if}
+
   <div class="bar">
-    <h2 class="sum" role="group" aria-label="Filter by status">
-      <button type="button" class="cnt all" aria-pressed={filter === 'all'} onclick={() => (filter = 'all')}>
-        <span class="num">{counts.all}</span> {counts.all === 1 ? 'multiplex' : 'multiplexes'}
-      </button>
-      {#each chips.filter((c) => c.key !== 'all' && counts[c.key] > 0) as c (c.key)}
-        <button type="button" class="cnt {c.key}" aria-pressed={filter === c.key} onclick={() => (filter = filter === c.key ? 'all' : c.key)}>
-          <span class="num">{counts[c.key]}</span> {c.label.toLowerCase()}
-        </button>
-      {/each}
-    </h2>
-    <label class="search">
-      <span class="sr-only">Search multiplexes</span>
-      <Icon name="search" size={16} />
-      <input type="search" class="field compact" bind:value={search} placeholder="Search by name, id, network, TSID or tag" />
-    </label>
+    <Toolbar bind:query={search} placeholder="Search by name, id, network, TSID or tag" searchLabel="Search multiplexes">
+      {#snippet primary()}
+        {#if live.canEditConfig}
+          <a class="btn primary" href={newMuxHref()}><Icon name="plus" size={16} /> New multiplex</a>
+        {/if}
+      {/snippet}
+    </Toolbar>
   </div>
+
+  {#if !live.canEditConfig && auth.canAdmin}
+    <p class="t-small note" role="note">The configuration is read-only on this server, so multiplexes cannot be added or edited here.</p>
+  {/if}
 
   <EntityBulkBar selection={sel} entity="multiplexes" noun="multiplex" {order} onToggle="operate" restart={restartOne} restartAs="operate" />
 
-  <div class="panel list">
-    <table class="tbl">
-      <thead>
-        <tr>
-          {#if auth.canOperate}<th class="chk"><SelectCheck selection={sel} {order} label="Select all listed multiplexes" /></th>{/if}
-          <th>Multiplex</th>
-          <th class="wide">Network</th>
-          <th>Bit rate</th>
-          <th>Services</th>
-          <th>Outputs</th>
-          <th class="r sw">On/off</th>
-        </tr>
-      </thead>
-      <tbody>
-        {#each visible as m (m.id)}
-          {@const outs = outputKinds(m.id)}
-          <tr class="row st-{m.status}" class:off={m.status === 'off'} onclick={() => open(m.id)}>
-            {#if auth.canOperate}
-              <td class="chk" onclick={(e) => e.stopPropagation()}><SelectCheck selection={sel} {order} id={m.id} label="Select {m.name}" /></td>
-            {/if}
-            <td class="c-mux">
-              <a href={muxHref(m.id)} class="name display" onclick={(e) => e.stopPropagation()}>{m.name}</a>
-              <div class="meta">
-                <span class="mono">{m.id}</span>
-                {#each m.tags as tag (tag)}<span class="tag">{tag}</span>{/each}
-              </div>
-              <div class="state"><StatusMark status={m.status} /></div>
-              {#if m.issue}<div class="issue" title={m.issue}>{capital(m.issue)}</div>{/if}
-            </td>
-            <td class="c-net wide">
-              <div title={m.network_id !== undefined && m.network_id !== null ? `Network id ${m.network_id}` : undefined}>{m.network_name ?? 'No network name'}</div>
-              <div class="t-small num">TSID {m.tsid}, ONID {m.onid}</div>
-            </td>
-            <td class="c-rate">
-              <div class="rate num">
-                <strong>{m.status === 'off' ? '-' : bitrate(m.bitrate_bps)}</strong>
-                <span class="t-small">of {bitrate(m.target_bitrate_bps)}</span>
-              </div>
-              <MuxFill payload={m.payload_bps} si={m.si_bps} eit={m.eit_bps} nulls={m.null_bps} target={m.target_bitrate_bps} />
-              <div class="t-small num">
-                {#if m.status === 'off'}Not running{:else}{bitrate(m.payload_bps)} payload, {nullShare(m)}% null{/if}
-              </div>
-              {#if m.status !== 'off' && m.payload_bps === 0}<div class="warn num">No service payload: only tables and null packets</div>{/if}
-              {#if m.cc_errors > 0}<div class="cc num">{int(m.cc_errors)} CC errors</div>{/if}
-            </td>
-            <td class="c-svc">
-              <div class="num"><strong>{int(m.services_running)}</strong> of {int(m.services_total)} on air</div>
-              {#if m.services_waiting > 0 && m.status !== 'off'}
-                <div class="warn num">{int(m.services_waiting)} waiting</div>
-              {/if}
-              {#if m.services_problem > 0}
-                <div class="bad num">{int(m.services_problem)} with a problem</div>
-              {/if}
-            </td>
-            <td class="c-out">
-              <div class="tags">
-                {#each outs.shown as k (k)}<span class="tag kind">{k}</span>{/each}
-                {#if outs.more > 0}<span class="t-small">+{outs.more}</span>{/if}
-                {#if outs.shown.length === 0}<span class="t-small">No outputs</span>{/if}
-              </div>
-              {#if m.outputs_total > 0}
-                <div class="t-small num">{m.outputs_running} of {m.outputs_total} running</div>
-              {/if}
-              <div class="viewers num" class:zero={m.sessions === 0}>
-                {int(m.sessions)} {m.sessions === 1 ? 'viewer' : 'viewers'}
-              </div>
-            </td>
-            <td class="r sw" onclick={(e) => e.stopPropagation()}>
-              <Switch
-                checked={m.enabled}
-                label="Turn {m.name} {m.enabled ? 'off' : 'on'}"
-                disabledReason={muxSwitchReason()}
-                onchange={(next) => void setMuxEnabled(m.id, m.name, next)}
-              />
-            </td>
+  {#if !live.muxLoaded}
+    <p class="quiet" aria-busy="true">Loading multiplexes.</p>
+  {:else if live.muxes.length === 0}
+    <EmptyState art="multiplexes" title="No multiplexes." text="A multiplex combines several streams into one transport stream with its own network information and channel numbers.">
+      {#if live.canEditConfig}<a class="btn primary" href={newMuxHref()}><Icon name="plus" size={15} /> New multiplex</a>{/if}
+    </EmptyState>
+  {:else if visible.length === 0}
+    <EmptyState title={noMatch}><button type="button" class="btn" onclick={clearAll}>Clear filters</button></EmptyState>
+  {:else}
+    <div class="list">
+      <table class="rl" aria-label="Multiplexes">
+        <thead>
+          <tr>
+            <th style="width: 24%">
+              <span class="hd">
+                {#if auth.canOperate}<SelectCheck selection={sel} {order} label="Select all listed multiplexes" />{/if}
+                Multiplex
+              </span>
+            </th>
+            <th style="width: 15%">Network</th>
+            <th style="width: 24%">Bit rate</th>
+            <th style="width: 15%">Services</th>
+            <th>Outputs</th>
+            <th class="rl-act"><span class="sr-only">Actions</span></th>
           </tr>
-        {/each}
-      </tbody>
-    </table>
-    {#if visible.length === 0}
-      {#if live.muxLoaded && live.muxes.length === 0}
-        <EmptyState art="multiplexes" title="No multiplexes." text="A multiplex combines several streams into one transport stream with its own network information and channel numbers.">
-          {#if live.canEditConfig}<a class="btn primary" href={newMuxHref()}><Icon name="plus" size={15} /> New multiplex</a>{/if}
-        </EmptyState>
-      {:else}
-        <p class="emptycell">{emptyText}</p>
-      {/if}
-    {/if}
-  </div>
+        </thead>
+        <tbody>
+          {#each visible as m (m.id)}
+            {@const outs = outputKinds(m.id)}
+            {@const off = m.status === 'off'}
+            <tr class="rl-click" class:off data-id={m.id} onclick={(e) => rowClick(e, m.id)}>
+              <td class="rl-name-cell">
+                <div class="rl-stack">
+                  <span class="nm">
+                    {#if auth.canOperate}<SelectCheck selection={sel} {order} id={m.id} label="Select {m.name}" />{/if}
+                    <a class="rl-name" href={muxHref(m.id)}>{m.name}</a>
+                  </span>
+                  <span class="rl-meta">
+                    <span class="mono">{m.id}</span>
+                    {#each m.tags as tag (tag)}<span class="tag">{tag}</span>{/each}
+                  </span>
+                  <span class="st"><StatusMark status={m.status} /></span>
+                  {#if m.issue}<span class="rl-why" title={m.issue}>{capital(m.issue)}</span>{/if}
+                </div>
+              </td>
+              <td class:dim={off}>
+                <div class="rl-stack">
+                  <span class="rl-kv" title={m.network_id !== undefined && m.network_id !== null ? `Network id ${m.network_id}` : undefined}>
+                    {#if m.network_name}{m.network_name}{:else}<span class="rl-muted">No network name</span>{/if}
+                  </span>
+                  <span class="rl-kv num"><span class="k">TSID</span> {m.tsid}</span>
+                  <span class="rl-kv num"><span class="k">ONID</span> {m.onid}</span>
+                </div>
+              </td>
+              <td class:dim={off}>
+                <div class="rl-stack">
+                  <span class="rl-kv num">
+                    <strong>{off ? '-' : bitrate(m.bitrate_bps)}</strong>
+                    <span class="k">of {bitrate(m.target_bitrate_bps)}</span>
+                  </span>
+                  <MuxFill payload={m.payload_bps} si={m.si_bps} eit={m.eit_bps} nulls={m.null_bps} target={m.target_bitrate_bps} />
+                  <span class="rl-kv num">
+                    {#if off}<span class="k">Not running</span>{:else}<span class="k">Payload</span> {bitrate(m.payload_bps)}, {nullShare(m)}% null{/if}
+                  </span>
+                  {#if !off && m.payload_bps === 0}<span class="rl-kv warn-line">No service payload: only tables and null packets</span>{/if}
+                  {#if m.cc_errors > 0}<span class="rl-why num">{int(m.cc_errors)} CC errors</span>{/if}
+                </div>
+              </td>
+              <td class:dim={off}>
+                <div class="rl-stack">
+                  <span class="rl-kv num"><strong>{int(m.services_running)}</strong> of {int(m.services_total)} on air</span>
+                  {#if m.services_waiting > 0 && !off}<span class="rl-kv num warn-line">{int(m.services_waiting)} waiting</span>{/if}
+                  {#if m.services_problem > 0}<span class="rl-why num">{int(m.services_problem)} with a problem</span>{/if}
+                </div>
+              </td>
+              <td class:dim={off}>
+                <div class="rl-stack">
+                  <div class="rl-chips">
+                    {#each outs.shown as k (k)}<span class="tag kind">{k}</span>{/each}
+                    {#if outs.more > 0}<span class="rl-meta">+{outs.more}</span>{/if}
+                    {#if outs.shown.length === 0}<span class="rl-muted">No outputs</span>{/if}
+                  </div>
+                  {#if m.outputs_total > 0}<span class="rl-kv num"><span class="k">Running</span> {m.outputs_running} of {m.outputs_total}</span>{/if}
+                  <span class="rl-kv num"><span class="k">{m.sessions === 1 ? 'Viewer' : 'Viewers'}</span> {int(m.sessions)}</span>
+                </div>
+              </td>
+              <td class="rl-act">
+                <div class="rl-acts">
+                  <Switch
+                    checked={m.enabled}
+                    label="Turn {m.name} {m.enabled ? 'off' : 'on'}"
+                    disabledReason={muxSwitchReason()}
+                    onchange={(next) => void setMuxEnabled(m.id, m.name, next)}
+                  />
+                  <a class="rl-ibtn" href={muxHref(m.id)} title="Open {m.name}" aria-label="Open {m.name}"><Icon name="external" size={17} /></a>
+                </div>
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  {/if}
 </div>
 
 <style>
-  .list .tbl th.chk,
-  .list .tbl td.chk {
-    width: 40px;
-    padding-right: 0;
+  .pg {
+    gap: var(--s-5);
+    padding-top: var(--s-4);
   }
-  .bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px 12px;
+  .bar :global(.tb) {
+    gap: var(--s-3) var(--s-4);
   }
-  .sum {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 2px var(--s-4);
+  .bar :global(.trail),
+  .bar :global(.prim) {
+    gap: var(--s-3);
+  }
+  .bar :global(.search) {
+    flex-basis: 380px;
+  }
+  .bar :global(.field.compact),
+  .bar :global(.btn) {
+    min-height: 36px;
+  }
+  .bar :global(.btn) {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+  .note {
     margin: 0;
-    font-size: var(--t-section);
-    line-height: 22px;
-    font-weight: 600;
   }
-  /* The counts are the filters: type first, controls second. */
-  .cnt {
-    all: unset;
-    cursor: pointer;
-    font-weight: 500;
-    color: var(--ink-2);
-    border-radius: var(--r-control);
-  }
-  .cnt.all {
-    font-weight: 600;
-    color: var(--ink);
-  }
-  .cnt.error {
-    color: var(--alarm);
-  }
-  .cnt[aria-pressed='true']:not(.all) {
-    text-decoration: underline;
-    text-underline-offset: 4px;
-  }
-  .cnt:focus-visible {
-    outline: 2px solid var(--navy);
-    outline-offset: 2px;
-  }
-  .search {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-left: auto;
-    color: var(--ink-2);
-  }
-  .search input {
-    width: 320px;
-    max-width: 100%;
-  }
-  .emptycell {
-    padding: 40px 16px;
+  .quiet {
+    margin: 0;
+    padding: var(--s-6) var(--s-4);
     text-align: center;
     color: var(--ink-2);
   }
   .list {
     overflow-x: auto;
   }
-  .list .tbl td {
-    padding: 10px 12px;
-    vertical-align: top;
-  }
-  .row {
+  tr.rl-click {
     cursor: pointer;
   }
-  .row.off .c-mux .name,
-  .row.off .c-net,
-  .row.off .c-rate,
-  .row.off .c-svc,
-  .row.off .c-out {
+  .hd,
+  .nm {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s-3);
+    min-width: 0;
+  }
+  .st {
+    font-size: 13.5px;
+  }
+  tr.off .rl-name {
+    opacity: 0.65;
+  }
+  td.dim {
     opacity: 0.6;
   }
-  .name {
-    font-size: var(--t-body);
-    font-weight: 600;
-    line-height: 20px;
-    color: var(--ink);
-    text-decoration: none;
-  }
-  .name:hover,
-  .name:focus-visible {
-    color: var(--accent);
-  }
-  .meta {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px 6px;
-    margin-top: 2px;
-    color: var(--ink-2);
-  }
-  .state {
-    margin-top: 5px;
-    font-size: 13.5px;
-  }
-  .issue {
-    margin-top: 3px;
-    max-width: 22rem;
-    color: var(--alarm);
-    font-size: var(--t-meta);
-    font-weight: 500;
-  }
-  .c-mux {
-    min-width: 210px;
-  }
-  .c-net {
-    min-width: 170px;
-    font-size: 14px;
-  }
-  .c-rate {
-    min-width: 250px;
-    width: 28%;
-  }
-  .rate {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    margin-bottom: 6px;
-    font-size: 15px;
-  }
-  .c-rate .t-small {
-    display: block;
-    margin-top: 5px;
-  }
-  .rate .t-small {
-    display: inline;
-    margin: 0;
-  }
-  .cc {
-    margin-top: 3px;
-    color: var(--alarm);
-    font-weight: 500;
-    font-size: var(--t-meta);
-  }
-  .c-svc {
-    min-width: 130px;
-    font-size: 14px;
-  }
-  .warn {
+  .warn-line {
     color: var(--warn);
     font-weight: 500;
-    font-size: var(--t-meta);
-  }
-  .bad {
-    color: var(--alarm);
-    font-weight: 500;
-    font-size: var(--t-meta);
-  }
-  .c-out {
-    min-width: 140px;
-  }
-  .tags {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px;
-  }
-  .viewers {
-    margin-top: 2px;
-    font-size: 13.5px;
-    color: var(--ink-2);
-  }
-  .viewers:not(.zero) {
-    color: var(--ink);
-    font-weight: 500;
-  }
-  .sw {
-    width: 80px;
-  }
-  .list :global(.sw) {
-    text-align: right;
-  }
-  @media (max-width: 1100px) {
-    .wide {
-      display: none;
-    }
-  }
-  /* On a phone a row is a small card: name and switch on top, the bit rate under them, then
-     the services and the outputs side by side. The table does not scroll sideways. */
-  @media (max-width: 760px) {
-    .list {
-      overflow: visible;
-    }
-    .list .tbl thead {
-      display: none;
-    }
-    .list .tbl,
-    .list .tbl tbody {
-      display: block;
-    }
-    .list .tbl tr {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: flex-start;
-      gap: var(--s-3);
-      padding: var(--s-3) var(--s-4);
-      border-bottom: 1px solid var(--line);
-    }
-    .list .tbl tr:last-child {
-      border-bottom: 0;
-    }
-    .list .tbl td,
-    .list .tbl td.chk {
-      display: block;
-      width: auto;
-      min-width: 0;
-      padding: 0;
-      border: 0;
-    }
-    .list .tbl td.c-mux {
-      flex: 1 1 0;
-    }
-    .list .tbl td.c-rate {
-      flex: 1 1 100%;
-      width: auto;
-      order: 3;
-    }
-    .list .tbl td.c-svc,
-    .list .tbl td.c-out {
-      flex: 1 1 40%;
-      order: 4;
-      min-width: 0;
-    }
-    .list .tbl td.sw {
-      width: auto;
-      order: 2;
-    }
-    .list .tbl tbody tr:hover td {
-      background: transparent;
-    }
-    .list .tbl tbody tr:hover {
-      background: var(--frame-bg);
-    }
   }
 </style>

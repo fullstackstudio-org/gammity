@@ -203,7 +203,7 @@ test('an observer sees no editing controls', async ({ page }) => {
   await expect(backup.getByRole('link', { name: 'Raw config (JSON)' })).toBeVisible();
   for (const name of ['Versions', 'Audit log', 'Import']) await expect(backup.getByRole('link', { name })).toHaveCount(0);
   await page.goto('/#/multiplexes');
-  await expect(page.getByRole('link', { name: 'Add multiplex' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'New multiplex' })).toHaveCount(0);
   await page.goto('/#/streams');
   await page.goto('/#/streams/demo');
   // The stream page names the stream in its breadcrumb heading.

@@ -166,3 +166,34 @@ test('libraryName: the display name of a library file, else the path itself', ()
   assert.equal(libraryName(items, '/elsewhere/own.png'), '/elsewhere/own.png');
   assert.equal(libraryName([], '/data/media/m0123456789ab.png'), '/data/media/m0123456789ab.png');
 });
+
+// ---- bulk actions: delete plan, skip text, kinds -----------------------------------------------
+
+import { deleteResult, planDelete, skipText, splitKinds, whereUsed } from '../src/lib/mediabulk.ts';
+
+test('a bulk delete skips files in use, also through a variant, and counts the variants that go along', () => {
+  const free = file({ id: 'm1', name: 'free.png' });
+  const used = file({ id: 'm2', name: 'slate.png', used_by: [{ stream: 'npo1', input: 'fallback' }] });
+  const viaVariant = file({ id: 'm3', name: 'clip.ts', kind: 'video', variants: ['v1'] });
+  const variant = file({ id: 'v1', name: 'clip 720p', kind: 'video', parent: 'm3', used_by: [{ stream: '', input: GLOBAL_FALLBACK }] });
+  const withKids = file({ id: 'm4', name: 'kids.png', variants: ['v2', 'v3'] });
+  const items = [free, used, viaVariant, variant, withKids, file({ id: 'v2', parent: 'm4' }), file({ id: 'v3', parent: 'm4' })];
+  const plan = planDelete([free, used, viaVariant, withKids], items);
+  assert.deepEqual(plan.remove.map((f) => f.id), ['m1', 'm4']);
+  assert.equal(plan.variants, 2);
+  assert.deepEqual(plan.skipped.map((s) => [s.file.id, s.reason]), [['m2', 'stream npo1'], ['m3', 'global fallback']]);
+  assert.equal(skipText(plan.skipped), '2 in use, skipped: slate.png (stream npo1), clip.ts (global fallback)');
+  assert.equal(skipText([]), '');
+});
+
+test('where a file is used, in words', () => {
+  assert.equal(whereUsed({ used_by: [{ stream: 'a', input: 'x' }, { stream: 'b', input: 'x' }] }), 'streams a, b');
+  assert.equal(whereUsed({ used_by: [{ stream: 'a', input: 'x' }, { stream: '', input: GLOBAL_FALLBACK }] }), 'stream a and global fallback');
+});
+
+test('ticked files split per kind, and the delete toast tells what happened', () => {
+  const kinds = splitKinds([file({ id: 'a' }), file({ id: 'b', kind: 'video' }), file({ id: 'c' })]);
+  assert.deepEqual([kinds.picture.length, kinds.video.length], [2, 1]);
+  assert.deepEqual(deleteResult(3, 0, 0), { tone: 'ok', text: '3 files deleted.' });
+  assert.deepEqual(deleteResult(1, 1, 2), { tone: 'warn', text: '1 file deleted, 1 failed, 2 in use, skipped.' });
+});

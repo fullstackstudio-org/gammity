@@ -58,7 +58,7 @@ test.beforeAll(async ({ playwright }) => {
 test.afterAll(async ({ playwright }) => {
   const { api, csrf, rev } = await admin(playwright);
   // Streams first: a file that a stream uses cannot be deleted.
-  await api.post('/api/v1/bulk/streams', { data: { action: 'delete', ids: ['mf-a', 'mf-b', 'mf-img'] }, headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
+  await api.post('/api/v1/bulk/streams', { data: { action: 'delete', ids: ['mf-a', 'mf-b', 'mf-img', 'mf-bulk'] }, headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
   const list = (await (await api.get('/api/v1/media')).json()) as { data: { items: { id: string }[] } };
   for (const m of list.data.items) await api.delete(`/api/v1/media/${m.id}`, { headers: { 'X-CSRF-Token': csrf } });
   await api.dispose();
@@ -340,4 +340,68 @@ test('an image input shows its library name and its picture is changed again fro
   await page.getByRole('dialog').getByRole('button', { name: /^Save/ }).click();
   await expect.poll(() => streamInputs('mf-img')[0]?.path).toBe(second);
   expect(streamInputs('mf-img')[0]).not.toHaveProperty('url');
+});
+
+test('bulk actions on the Media page: tick tiles, a file in use is skipped with its reason, the rest is deleted; the tile menu deletes one', async ({ page, playwright }) => {
+  const { api, csrf, rev } = await admin(playwright);
+  const upload = async (name: string) => {
+    const up = await api.post('/api/v1/media', { headers: { 'X-CSRF-Token': csrf }, multipart: { file: { name, mimeType: 'image/png', buffer: readFileSync(png) } } });
+    expect(up.ok(), await up.text()).toBe(true);
+    return ((await up.json()) as { data: { uploaded: { path: string }[] } }).data.uploaded[0].path;
+  };
+  await upload('bulk-free-1.png');
+  await upload('bulk-free-2.png');
+  const used = await upload('bulk-used.png');
+  await upload('bulk-menu.png');
+  const data = { id: 'mf-bulk', name: 'Media bulk', enabled: false, inputs: [{ type: 'image', id: 'slate', path: used }], outputs: [{ type: 'http_ts', id: 'ts' }] };
+  const made = await api.post('/api/v1/streams', { data, headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
+  expect(made.ok(), await made.text()).toBe(true);
+  await api.dispose();
+
+  await login(page);
+  await page.goto('/#/media');
+  await page.getByRole('searchbox', { name: 'Search files' }).fill('bulk-');
+  const bar = page.getByRole('region', { name: 'Actions for the selection' });
+  await expect(bar).toHaveCount(0);
+
+  // Tick two tiles, then Escape clears the selection.
+  await card(page, 'bulk-free-1.png').getByRole('checkbox').check();
+  await card(page, 'bulk-used.png').getByRole('checkbox').check();
+  await expect(bar).toContainText('2 files selected');
+  await page.keyboard.press('Escape');
+  await expect(bar).toHaveCount(0);
+
+  await card(page, 'bulk-free-1.png').getByRole('checkbox').check();
+  await card(page, 'bulk-free-2.png').getByRole('checkbox').check();
+  await card(page, 'bulk-used.png').getByRole('checkbox').check();
+  await expect(bar).toContainText('3 files selected');
+
+  // The confirm lists what goes and says what is skipped, and why.
+  await bar.getByRole('button', { name: 'Delete…' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Delete 3 files?' });
+  await expect(dialog).toContainText('bulk-free-1.png');
+  await expect(dialog).toContainText('bulk-free-2.png');
+  await expect(dialog).toContainText('1 in use, skipped: bulk-used.png (stream mf-bulk)');
+  await expect(dialog).toContainText('also removes its variants');
+  await dialog.getByRole('button', { name: 'Delete 2', exact: true }).click();
+  await expect(page.getByText('2 files deleted, 1 in use, skipped.')).toBeVisible();
+  await expect(card(page, 'bulk-free-1.png')).toHaveCount(0);
+  await expect(card(page, 'bulk-free-2.png')).toHaveCount(0);
+  await expect(card(page, 'bulk-used.png')).toBeVisible();
+
+  // The "..." menu of one tile: Open, Download, Delete. A file in use only gets the reason.
+  await card(page, 'bulk-used.png').getByRole('button', { name: 'More for bulk-used.png' }).click();
+  await page.getByRole('menuitem', { name: 'Delete…' }).click();
+  const refused = page.getByRole('dialog', { name: 'Delete bulk-used.png?' });
+  await expect(refused).toContainText('1 in use, skipped: bulk-used.png (stream mf-bulk)');
+  await expect(refused.getByRole('button', { name: /^Delete/ })).toHaveCount(0);
+  await refused.getByRole('button', { name: 'Close', exact: true }).first().click();
+
+  await card(page, 'bulk-menu.png').getByRole('button', { name: 'More for bulk-menu.png' }).click();
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('menuitem', { name: 'Download' }).click()]);
+  expect(download.suggestedFilename()).toBe('bulk-menu.png');
+  await card(page, 'bulk-menu.png').getByRole('button', { name: 'More for bulk-menu.png' }).click();
+  await page.getByRole('menuitem', { name: 'Delete…' }).click();
+  await page.getByRole('dialog', { name: 'Delete bulk-menu.png?' }).getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(card(page, 'bulk-menu.png')).toHaveCount(0);
 });

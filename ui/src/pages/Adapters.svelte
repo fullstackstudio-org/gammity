@@ -19,7 +19,9 @@
   import EmptyState from '../lib/components/EmptyState.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
+  import StateStrip, { type StripGroup } from '../lib/components/StateStrip.svelte';
   import Tabs from '../lib/components/Tabs.svelte';
+  import Toolbar from '../lib/components/Toolbar.svelte';
 
   let { view }: { view: 'list' | 'devices' } = $props();
 
@@ -27,7 +29,30 @@
   onDestroy(() => live.unwatchAdapters());
 
   const rank = (r: AdapterRow) => (STATE_META[r.status.state].bad ? 0 : 1);
-  const rows = $derived(live.adapters.slice().sort((a, b) => rank(a) - rank(b)));
+  const all = $derived(live.adapters.slice().sort((a, b) => rank(a) - rank(b)));
+
+  // The strip counts four groups: locked, tuning or scanning, a problem, off. The counts filter the list.
+  const groups: StripGroup[] = [
+    { key: 'locked', word: 'locked', mark: 'onair' },
+    { key: 'tuning', word: 'tuning', mark: 'starting' },
+    { key: 'problem', word: 'with a problem', mark: 'error', alarm: true },
+    { key: 'off', word: 'off', mark: 'off' },
+  ];
+  const groupOf = (r: AdapterRow): string => {
+    const state = r.status.state;
+    return state === 'locked' ? 'locked' : state === 'tuning' || state === 'scanning' ? 'tuning' : state === 'disabled' ? 'off' : 'problem';
+  };
+  let group = $state('all');
+  let search = $state('');
+  const stripItems = $derived(all.map((r) => ({ id: r.id, group: groupOf(r), name: r.name ?? r.id, href: adapterHref(r.id) })));
+  const rows = $derived.by(() => {
+    const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return all.filter((r) => {
+      if (group !== 'all' && groupOf(r) !== group) return false;
+      const hay = `${r.id} ${r.name ?? ''} ${STATE_META[r.status.state].label}`.toLowerCase();
+      return words.every((w) => hay.includes(w));
+    });
+  });
 
   const sel = new Selection();
   /** The checkboxes of the bulk actions show after "Select", and stay while something is selected. */
@@ -40,15 +65,6 @@
     if (live.adapters.find((a) => a.id === id)?.enabled === false) return 'it is disabled';
     await api.post(`/adapters/${encodeURIComponent(id)}/restart`);
   }
-
-  // "3 adapters: 1 locked, 1 no lock, 1 off": the state counts in the order of the state list.
-  const counts = $derived.by(() => {
-    const by = new Map<string, number>();
-    for (const r of rows) by.set(r.status.state, (by.get(r.status.state) ?? 0) + 1);
-    return (Object.keys(STATE_META) as (keyof typeof STATE_META)[])
-      .filter((k) => by.has(k))
-      .map((k) => ({ n: by.get(k) ?? 0, label: STATE_META[k].label.toLowerCase(), bad: STATE_META[k].bad }));
-  });
 
   // ---- devices ---------------------------------------------------------------------------
 
@@ -94,7 +110,6 @@
 <PageHeader
   title="DVB"
   context="Tuners that stay on one transponder. Streams read their services from them."
-  add={live.canEditConfig ? { href: newAdapterHref(), label: 'Add adapter' } : undefined}
 >
   {#snippet tabs()}
     <Tabs items={tabItems} current={view} href={tabHref} label="Adapter sections" />
@@ -127,29 +142,38 @@
         </section>
       {/if}
     {:else}
-      <div class="summary">
-        <h2 class="sum">
-          <span class="num">{rows.length}</span> {rows.length === 1 ? 'adapter' : 'adapters'}
-          {#if counts.length > 0}<span class="colon">:</span>{/if}
-          {#each counts as c, i (c.label)}<span class="cnt" class:bad={c.bad}><span class="num">{c.n}</span> {c.label}</span>{i < counts.length - 1 ? ',' : ''}{/each}
-        </h2>
-        {#if auth.canAdmin && rows.length > 1}
-          {#if selectable}
-            <span class="all">
-              <label><SelectCheck selection={sel} {order} label="Select all listed adapters" /> <span class="t-small">Select all</span></label>
-              <button type="button" class="btn ghost small" onclick={() => { selecting = false; sel.clear(); }}>Done</button>
-            </span>
-          {:else}
-            <button type="button" class="btn ghost small" onclick={() => (selecting = true)}>Select</button>
-          {/if}
-        {/if}
+      <StateStrip items={stripItems} {groups} noun="adapter" {group} ongroup={(g) => (group = g)} label="Adapters status" />
+      <div class="bar">
+        <Toolbar bind:query={search} placeholder="Search by name or id" searchLabel="Search adapters">
+          {#snippet trailing()}
+            {#if auth.canAdmin && all.length > 1}
+              {#if selectable}
+                <span class="all">
+                  <label><SelectCheck selection={sel} {order} label="Select all listed adapters" /> <span class="t-small">Select all</span></label>
+                  <button type="button" class="btn ghost small" onclick={() => { selecting = false; sel.clear(); }}>Done</button>
+                </span>
+              {:else}
+                <button type="button" class="btn" onclick={() => (selecting = true)}>Select</button>
+              {/if}
+            {/if}
+          {/snippet}
+          {#snippet primary()}
+            {#if live.canEditConfig}<a class="btn primary" href={newAdapterHref()}><Icon name="plus" size={16} /> Add adapter</a>{/if}
+          {/snippet}
+        </Toolbar>
       </div>
       <EntityBulkBar selection={sel} entity="adapters" noun="adapter" {order} restart={restartOne} />
-      <div class="grid">
-        {#each rows as r (r.id)}
-          <AdapterCard row={r} devices={devices ?? []} selection={sel} {selectable} {order} />
-        {/each}
-      </div>
+      {#if rows.length === 0}
+        <EmptyState title="No adapter matches.">
+          <button type="button" class="btn" onclick={() => ((search = ''), (group = 'all'))}>Clear filters</button>
+        </EmptyState>
+      {:else}
+        <div class="grid">
+          {#each rows as r (r.id)}
+            <AdapterCard row={r} devices={devices ?? []} selection={sel} {selectable} {order} />
+          {/each}
+        </div>
+      {/if}
     {/if}
   {:else}
     <div class="devhead">
@@ -213,29 +237,23 @@
 </div>
 
 <style>
-  .summary {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
+  .pg {
+    gap: var(--s-5);
+    padding-top: var(--s-4);
+  }
+  .bar :global(.tb) {
+    gap: var(--s-3) var(--s-4);
+  }
+  .bar :global(.trail),
+  .bar :global(.prim) {
     gap: var(--s-3);
-    flex-wrap: wrap;
   }
-  .sum {
-    margin: 0;
-    font-size: var(--t-section);
-    line-height: 22px;
-    font-weight: 600;
+  .bar :global(.search) {
+    flex-basis: 380px;
   }
-  .sum .colon {
-    margin-left: -2px;
-  }
-  .cnt {
-    margin-left: var(--s-1);
-    font-weight: 500;
-    color: var(--ink-2);
-  }
-  .cnt.bad {
-    color: var(--alarm);
+  .bar :global(.field.compact),
+  .bar :global(.btn) {
+    min-height: 36px;
   }
   .all {
     display: inline-flex;
