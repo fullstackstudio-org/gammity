@@ -484,7 +484,17 @@ impl TestCluster {
             std::thread::sleep(Duration::from_millis(100));
         }
         let views: Vec<String> = (0..self.nodes.len())
-            .map(|i| format!("n{i}: {}", self.nodes_view(i)))
+            .map(|i| {
+                let view = self.nodes_view(i);
+                if !view.is_null() {
+                    return format!("n{i}: {view}");
+                }
+                // A node that does not answer: the end of its log says whether it is gone.
+                let log = self.nodes[i].log();
+                let lines: Vec<&str> = log.lines().collect();
+                let tail = lines[lines.len().saturating_sub(5)..].join("\n    ");
+                format!("n{i}: does not answer; the end of its log:\n    {tail}")
+            })
             .collect();
         panic!("timed out waiting for {what}:\n{}", views.join("\n"));
     }
@@ -628,7 +638,11 @@ fn spawn(node: &Node) -> Child {
         .arg(node.config_path())
         .envs(node.env.iter().map(|(n, v)| (n.as_str(), v.as_str())))
         .env("GAMMITY_CLUSTER_FAULTS", &node.faults)
-        .env("RUST_LOG", "info")
+        // `GAMMITY_TEST_RUST_LOG` raises the log level of the nodes when chasing a flaky run.
+        .env(
+            "RUST_LOG",
+            std::env::var("GAMMITY_TEST_RUST_LOG").unwrap_or_else(|_| "info".to_owned()),
+        )
         .stdin(Stdio::null())
         .stdout(log)
         .stderr(err)
@@ -640,6 +654,12 @@ impl Drop for TestCluster {
     fn drop(&mut self) {
         for i in 0..self.nodes.len() {
             self.stop(i);
+        }
+        // A failed test keeps the directory (configs and the log of every node) for the
+        // post-mortem; so does every test with `GAMMITY_TEST_KEEP` set.
+        if std::thread::panicking() || std::env::var_os("GAMMITY_TEST_KEEP").is_some() {
+            eprintln!("cluster directory kept: {}", self.root.display());
+            return;
         }
         let _ = std::fs::remove_dir_all(&self.root);
     }

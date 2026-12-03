@@ -154,6 +154,10 @@ fn default_threads() -> usize {
 }
 
 async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer) -> Result<()> {
+    // Before anything listens: the default action of SIGHUP ends the process, so a reload
+    // requested as soon as the API answers must already find the handler. A signal that
+    // arrives before its task runs waits in the stream.
+    let signals = Signals::install();
     let tracker = TaskTracker::new();
     let backend = crate::dvb::backend_from_env().map_err(anyhow::Error::msg)?;
     let mut engine = Engine::with_backend(store.boot_settings(), tracker.clone(), backend);
@@ -293,7 +297,11 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
             None
         }
     };
-    spawn_signal_handlers(&store, &cancel);
+    // A file written between opening it and starting the watcher raised no event: read it
+    // once more (the same bytes change nothing). Its change event reaches the loop below.
+    let reread = store.clone();
+    let _ = tokio::task::spawn_blocking(move || reread.reload()).await;
+    spawn_signal_handlers(signals, &store, &cancel);
 
     let mut applied_logging = config.logging.clone();
     // Play clients of idle on-demand streams ask for them here; idle ones stop on a tick.
@@ -509,16 +517,34 @@ async fn apply_streams(
     }
 }
 
-/// SIGINT/SIGTERM cancel `cancel`; SIGHUP reloads the config.
-fn spawn_signal_handlers(store: &ConfigStore, cancel: &tokio_util::sync::CancellationToken) {
-    use tokio::signal::unix::{SignalKind, signal};
+/// The signal streams of the process, registered at the start of [`serve`].
+struct Signals {
+    int: Option<tokio::signal::unix::Signal>,
+    term: Option<tokio::signal::unix::Signal>,
+    hup: Option<tokio::signal::unix::Signal>,
+}
 
+impl Signals {
+    fn install() -> Self {
+        use tokio::signal::unix::{SignalKind, signal};
+        Self {
+            int: signal(SignalKind::interrupt()).ok(),
+            term: signal(SignalKind::terminate()).ok(),
+            hup: signal(SignalKind::hangup()).ok(),
+        }
+    }
+}
+
+/// SIGINT/SIGTERM cancel `cancel`; SIGHUP reloads the config.
+fn spawn_signal_handlers(
+    signals: Signals,
+    store: &ConfigStore,
+    cancel: &tokio_util::sync::CancellationToken,
+) {
+    let Signals { int, term, hup } = signals;
     let cancel = cancel.clone();
     tokio::spawn(async move {
-        let (Ok(mut sigint), Ok(mut sigterm)) = (
-            signal(SignalKind::interrupt()),
-            signal(SignalKind::terminate()),
-        ) else {
+        let (Some(mut sigint), Some(mut sigterm)) = (int, term) else {
             tracing::error!("cannot install signal handlers");
             return;
         };
@@ -532,10 +558,12 @@ fn spawn_signal_handlers(store: &ConfigStore, cancel: &tokio_util::sync::Cancell
 
     let store = store.clone();
     tokio::spawn(async move {
-        let Ok(mut hup) = signal(SignalKind::hangup()) else {
+        let Some(mut hup) = hup else {
             tracing::error!("cannot install the SIGHUP handler");
             return;
         };
+        // Signals that arrive during a reload are merged into one more reload after it, which
+        // reads the file as it is then: no request is lost.
         while hup.recv().await.is_some() {
             tracing::info!("SIGHUP: reloading config");
             let store = store.clone();

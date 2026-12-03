@@ -95,37 +95,55 @@ fn agreed(c: &TestCluster) -> Option<usize> {
 
 /// Replaces the `link` section of node `i`'s config through the API.
 fn put_link(c: &TestCluster, i: usize, link: &Value) {
-    let view = get(c.nodes[i].api(), "/api/v1/config", &[])
-        .expect("the node answers")
-        .json();
-    let mut config = view["data"]["config"].clone();
-    config["link"] = link.clone();
-    config["revision"] = view["revision"].clone();
-    let r = send(
-        c.nodes[i].api(),
-        "PUT",
-        "/api/v1/config",
-        Some(&config),
-        &[],
-    )
-    .unwrap();
+    let r = until_ready(|| {
+        let view = get(c.nodes[i].api(), "/api/v1/config", &[])
+            .expect("the node answers")
+            .json();
+        let mut config = view["data"]["config"].clone();
+        config["link"] = link.clone();
+        config["revision"] = view["revision"].clone();
+        send(
+            c.nodes[i].api(),
+            "PUT",
+            "/api/v1/config",
+            Some(&config),
+            &[],
+        )
+        .unwrap()
+    });
     assert_eq!(r.status, 200, "{}", r.body);
+}
+
+/// Sends a change again while the node answers `shared_not_ready` (a controller that just
+/// took over; on a busy host that can last a few seconds), for at most 30 s.
+fn until_ready(send: impl Fn() -> support::cluster::Reply) -> support::cluster::Reply {
+    let started = Instant::now();
+    loop {
+        let r = send();
+        let not_ready = r.status == 503 && r.json()["error"]["code"] == "shared_not_ready";
+        if !not_ready || started.elapsed() > Duration::from_secs(30) {
+            return r;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// Adds a stream to node `i` through the API.
 fn create_stream(c: &TestCluster, i: usize, stream: &Value) {
-    let view = get(c.nodes[i].api(), "/api/v1/config", &[])
-        .expect("the node answers")
-        .json();
-    let revision = view["revision"].as_str().unwrap().to_owned();
-    let r = send(
-        c.nodes[i].api(),
-        "POST",
-        "/api/v1/streams",
-        Some(stream),
-        &[("If-Match", revision.as_str())],
-    )
-    .unwrap();
+    let r = until_ready(|| {
+        let view = get(c.nodes[i].api(), "/api/v1/config", &[])
+            .expect("the node answers")
+            .json();
+        let revision = view["revision"].as_str().unwrap().to_owned();
+        send(
+            c.nodes[i].api(),
+            "POST",
+            "/api/v1/streams",
+            Some(stream),
+            &[("If-Match", revision.as_str())],
+        )
+        .unwrap()
+    });
     assert_eq!(r.status, 200, "{}", r.body);
 }
 
@@ -220,11 +238,14 @@ fn an_edge_mirrors_the_streams_of_the_origins_through_one_shared_rule() {
     );
     // The rule reached every node (it is shared), but the origins are outside its scope:
     // they derive nothing, and a stream the other origin has is not theirs.
+    // (A follower applies the shared change on its own tick: on a busy host it can come a
+    // little after the edge derived from it.)
     for i in [0, 1] {
-        let config = data(&c, i, "/api/v1/config");
-        assert_eq!(
-            config["config"]["link"]["mirrors"][0]["id"], "mirror",
-            "the rule travelled to n{i}: {config}"
+        wait(
+            &c,
+            &format!("the rule travelled to n{i}"),
+            Duration::from_secs(30),
+            || data(&c, i, "/api/v1/config")["config"]["link"]["mirrors"][0]["id"] == "mirror",
         );
     }
     assert!(row(&c, 0, "only1").is_null(), "n0 ignores the rule");
