@@ -45,8 +45,9 @@ transcoding profiles, media variants, cluster maintenance, viewer countries and 
   limit, `limits.on_limit` decides: `kill_oldest` (default, "last one wins": the oldest sessions end with the new end
   reason `replaced_by_newer_session`; an HLS/DASH client gets `403` on its next request), `refuse` (`429` for the new
   one; a race ends the newest with `viewer_limit`) or `notice` (an HTTP-TS connection switches to `notice_stream` for
-  `notice_s` seconds with continuous counters, table versions and timestamps; other protocols end as with
-  `kill_oldest`). Decided under one lock, so concurrent plays converge. The viewer is shown in the sessions list, the
+  `notice_s` seconds with continuous counters, table versions and timestamps; an HLS or DASH client keeps its URLs:
+  its playlists continue with the notice stream's segments after a discontinuity, its manifest with a new period;
+  other protocols end as with `kill_oldest`). Decided under one lock, so concurrent plays converge. The viewer is shown in the sessions list, the
   session records, the CSV export (new last column `viewer`) and the `session_end` webhook;
   `gammity_viewer_sessions_ended_total{reason}` counts the ended viewer sessions without a viewer label.
 

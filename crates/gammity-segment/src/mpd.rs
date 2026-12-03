@@ -27,6 +27,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::cmaf::{CmafSegment, Period, TrackInfo, TrackKind};
+use crate::cutter::PTS_HZ;
 use crate::subtitles::{SubtitleSegment, SubtitleTrack, stpp, wvtt};
 
 /// Inputs of [`render`] besides the segments.
@@ -488,14 +489,105 @@ pub fn render_ladder(
     opts: &MpdOptions<'_>,
     period_head: &dyn Fn(&Period, &[&Arc<CmafSegment>]) -> String,
 ) -> String {
+    render_inner(segments, members, opts, period_head, None)
+}
+
+/// The periods of another output spliced in after the segments of a manifest
+/// ([`render_spliced`]): the notice stream of the per-viewer limit, for a viewer whose
+/// session was switched to it.
+#[derive(Debug, Clone, Copy)]
+pub struct Splice<'a> {
+    /// The other output's segments from the splice point on, oldest first.
+    pub segments: &'a [Arc<CmafSegment>],
+    /// The start of the splice point on the other output's 90 kHz timeline.
+    pub from_90k: u64,
+    /// Where the splice point lies on the manifest's timeline, in seconds (the end of the
+    /// manifest's own last segment).
+    pub at_secs: f64,
+    /// The manifest's `availabilityStartTime` (kept when its own segments are gone).
+    pub availability_start: SystemTime,
+    /// The directory of the other output's files, relative to the manifest (`notice`):
+    /// its representations are `{dir}.{track key}` with files below `{dir}/{track key}/`.
+    pub dir: &'a str,
+}
+
+/// [`render_with`] for `segments` (the manifest's own, up to the splice point) followed by
+/// the periods of `splice`: one `Period` per period of the other output, id `{dir}{id}`, the
+/// first starting at [`Splice::at_secs`] with the `presentationTimeOffset` of the splice
+/// point, the later ones as far after it as on the other output's timeline. They carry the
+/// other output's video and audio tracks (no text tracks, no event streams).
+pub fn render_spliced(
+    segments: &[Arc<CmafSegment>],
+    opts: &MpdOptions<'_>,
+    period_head: &dyn Fn(&Period, &[&Arc<CmafSegment>]) -> String,
+    splice: &Splice<'_>,
+) -> String {
+    render_inner(segments, &[], opts, period_head, Some(splice))
+}
+
+/// The spliced periods of [`render_spliced`].
+fn spliced_periods(out: &mut String, splice: &Splice<'_>, suffix: &str, licence: Option<&str>) {
+    let mut i = 0;
+    while i < splice.segments.len() {
+        let period = &splice.segments[i].period;
+        let group: Vec<&Arc<CmafSegment>> = splice.segments[i..]
+            .iter()
+            .take_while(|s| Arc::ptr_eq(&s.period, period))
+            .collect();
+        i += group.len();
+        // The first period starts at the splice point: its offset is the splice point's.
+        let from = period.start_90k.max(splice.from_90k);
+        let mut shown = Period::clone(period);
+        shown.start_90k = from;
+        let start = splice.at_secs + (from - splice.from_90k) as f64 / PTS_HZ as f64;
+        let _ = writeln!(
+            out,
+            "  <Period id=\"{}{}\" start=\"{}\">",
+            escape(splice.dir),
+            period.id,
+            xs_duration(start)
+        );
+        for (index, track) in shown.tracks.iter().enumerate() {
+            adaptation_set_head(out, index + 1, track);
+            content_protection(out, &shown, licence, suffix);
+            representation(
+                out,
+                index,
+                track,
+                &shown,
+                &group,
+                suffix,
+                &format!("{}.{}", splice.dir, track.key),
+                &format!("{}/{}", splice.dir, track.key),
+            );
+            out.push_str("    </AdaptationSet>\n");
+        }
+        out.push_str("  </Period>\n");
+    }
+}
+
+fn render_inner(
+    segments: &[Arc<CmafSegment>],
+    members: &[LadderMember<'_>],
+    opts: &MpdOptions<'_>,
+    period_head: &dyn Fn(&Period, &[&Arc<CmafSegment>]) -> String,
+    splice: Option<&Splice<'_>>,
+) -> String {
     let mut out = String::with_capacity(2048 + segments.len() * 200);
-    let ast = segments.last().map_or(opts.now, |s| s.availability_start);
+    let ast = match splice {
+        Some(s) => s.availability_start,
+        None => segments.last().map_or(opts.now, |s| s.availability_start),
+    };
     let segment_s = f64::from(opts.segment_s.max(1));
     let depth = segment_s * opts.window.max(1) as f64;
     let delay = (segment_s * 3.0).min(depth);
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     // The namespaces of the `ContentProtection` children, when a period is encrypted.
-    let drm_ns = if segments.iter().any(|s| s.period.drm.is_some()) {
+    let drm_ns = if segments
+        .iter()
+        .chain(splice.map(|s| s.segments).unwrap_or_default())
+        .any(|s| s.period.drm.is_some())
+    {
         " xmlns:cenc=\"urn:mpeg:cenc:2013\" xmlns:dashif=\"https://dashif.org/CPS\" \
          xmlns:mspr=\"urn:microsoft:playready\""
     } else {
@@ -622,6 +714,9 @@ pub fn render_ladder(
             }
         }
         out.push_str("  </Period>\n");
+    }
+    if let Some(splice) = splice {
+        spliced_periods(&mut out, splice, opts.uri_suffix, opts.clearkey_licence);
     }
     let _ = writeln!(
         out,
@@ -856,6 +951,71 @@ mod tests {
             subtitle_segments: &[],
             clearkey_licence: licence,
         }
+    }
+
+    #[test]
+    fn a_spliced_manifest_goes_on_with_the_periods_of_the_other_output() {
+        let old = audio_period(None);
+        let ours = vec![segment(&old)];
+        // The other output: a period that started before the splice point (at 1 s) and
+        // segments from 9 s (its timeline) on, then a period of its own at 13 s.
+        let mut theirs_period = Period::clone(&audio_period(None));
+        theirs_period.id = 500;
+        theirs_period.start_90k = 90_000;
+        theirs_period.tracks[0].key = "audio0_500".into();
+        let theirs_period = Arc::new(theirs_period);
+        let mut second = Period::clone(&theirs_period);
+        second.id = 502;
+        second.start_90k = 13 * 90_000;
+        second.tracks[0].key = "audio0_502".into();
+        let second = Arc::new(second);
+        let at = |period: &Arc<Period>, sequence: u64, secs: u64| {
+            let mut s = CmafSegment::clone(&segment(period));
+            s.sequence = sequence;
+            s.start_90k = secs * 90_000;
+            s.fragments[0].base_time = secs * 48_000;
+            s.availability_start = UNIX_EPOCH + Duration::from_secs(99);
+            Arc::new(s)
+        };
+        let notice = vec![
+            at(&theirs_period, 500, 9),
+            at(&theirs_period, 501, 11),
+            at(&second, 502, 13),
+        ];
+        let splice = Splice {
+            segments: &notice,
+            from_90k: 9 * 90_000,
+            at_secs: 4.0,
+            availability_start: UNIX_EPOCH,
+            dir: "notice",
+        };
+        let xml = render_spliced(&ours, &opts(None), &|_, _| String::new(), &splice);
+        well_formed(&xml);
+        assert!(xml.contains("availabilityStartTime=\"1970-01-01T00:00:00.000Z\""));
+        assert!(xml.contains("<Period id=\"p100\" start=\"PT0S\">"), "{xml}");
+        // The first spliced period starts where ours ends, with the offset of the splice
+        // point; the next one 4 s later, as on the other output's timeline.
+        assert!(
+            xml.contains("<Period id=\"notice500\" start=\"PT4S\">"),
+            "{xml}"
+        );
+        assert!(xml.contains("presentationTimeOffset=\"432000\""), "{xml}");
+        assert!(
+            xml.contains("<Period id=\"notice502\" start=\"PT8S\">"),
+            "{xml}"
+        );
+        assert!(xml.contains("presentationTimeOffset=\"624000\""), "{xml}");
+        assert!(xml.contains("<Representation id=\"notice.audio0_500\""));
+        assert!(xml.contains(
+            "initialization=\"notice/audio0_500/init.mp4?t=1&amp;u=2\" \
+             media=\"notice/audio0_500/$Number$.m4s?t=1&amp;u=2\""
+        ));
+        assert!(xml.contains("startNumber=\"500\""));
+        // Without segments of its own the manifest keeps its availability start time.
+        let xml = render_spliced(&[], &opts(None), &|_, _| String::new(), &splice);
+        well_formed(&xml);
+        assert!(!xml.contains("p100"));
+        assert!(xml.contains("availabilityStartTime=\"1970-01-01T00:00:00.000Z\""));
     }
 
     /// The manifest is well-formed XML (every element closed, namespaces declared).

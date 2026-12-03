@@ -49,8 +49,9 @@ use std::time::{Duration, Instant, SystemTime};
 use async_trait::async_trait;
 use bytes::Bytes;
 use gammity_config::model::DashOutput;
+use gammity_core::access::NoticeTarget;
 use gammity_core::{
-    Output, OutputCtx, OutputError, OutputFactory, OutputId, OutputStatus, RecvError,
+    Output, OutputCtx, OutputError, OutputFactory, OutputId, OutputStatus, RecvError, Session,
     SessionProtocol, StreamId,
 };
 use gammity_segment::cmaf::encrypt::Encryptor;
@@ -60,6 +61,7 @@ use gammity_segment::{CmafSegment, CmafStore, CmafStoreConfig};
 use tokio_util::sync::CancellationToken;
 
 use crate::ad_markers::{AdMarkers, SharedTimeline, dash_events};
+use crate::notice_splice::{DashSplice, NOTICE_DIR, NoticePlan};
 use crate::push::{
     PushConfig, PushFile, PushSource, PushStats, Pusher, SYNC_INTERVAL, fingerprint,
 };
@@ -69,6 +71,7 @@ use crate::segmented::{
     srt_download, subtitle_pipeline, subtitle_selection, subtitle_store, valid_subtitle_name,
     valid_track_key,
 };
+use crate::segmented::{KnownClient, NoticePlanner};
 use crate::sync::SegmentSync;
 use crate::{OutputBuildError, PlayRegistry, PlayRegistryError};
 
@@ -99,6 +102,9 @@ pub enum DashResource {
     ClearKeyLicence,
     /// `v/{stream}/{track}/...`: a file of variant `stream` of an ABR ladder (`variants`).
     Variant(String, Box<DashResource>),
+    /// `notice/{track}/...`: an init or media segment of the notice stream, for a session
+    /// the per-viewer limit switched to it (see [`crate::notice_splice`]).
+    Notice(Box<DashResource>),
 }
 
 impl DashResource {
@@ -114,7 +120,7 @@ impl DashResource {
     pub fn track(&self) -> Option<&str> {
         match self {
             Self::Init(t) | Self::Segment(t, _) => Some(t),
-            Self::Variant(_, inner) => inner.track(),
+            Self::Variant(_, inner) | Self::Notice(inner) => inner.track(),
             Self::Manifest | Self::Srt(_) | Self::ClearKeyLicence => None,
         }
     }
@@ -323,6 +329,17 @@ impl DashEndpoint {
 
     /// The manifest for `segments`; `suffix` is appended to every URI (`?token=...`).
     fn render_manifest(&self, segments: &[Arc<CmafSegment>], suffix: &str) -> String {
+        self.render_manifest_spliced(segments, suffix, None)
+    }
+
+    /// [`Self::render_manifest`], followed by the periods of `splice` (a session switched to
+    /// the notice stream).
+    fn render_manifest_spliced(
+        &self,
+        segments: &[Arc<CmafSegment>],
+        suffix: &str,
+        splice: Option<&mpd::Splice<'_>>,
+    ) -> String {
         let (tracks, texts) = self
             .subtitles
             .as_ref()
@@ -358,11 +375,14 @@ impl DashEndpoint {
             .iter()
             .map(|(stream, segments)| mpd::LadderMember { stream, segments })
             .collect();
-        match &self.ads {
-            Some(timeline) => mpd::render_ladder(segments, &members, &opts, &|period, group| {
+        let events = |period: &gammity_segment::cmaf::Period, group: &[&Arc<CmafSegment>]| {
+            self.ads.as_ref().map_or_else(String::new, |timeline| {
                 gammity_segment::scte35::event_stream(period, group, &|seq| timeline.marks(seq))
-            }),
-            None => mpd::render_ladder(segments, &members, &opts, &|_, _| String::new()),
+            })
+        };
+        match splice {
+            Some(splice) => mpd::render_spliced(segments, &opts, &events, splice),
+            None => mpd::render_ladder(segments, &members, &opts, &events),
         }
     }
 
@@ -402,6 +422,12 @@ impl DashEndpoint {
         }
         if let Some(gate) = &self.gate {
             gate.touch();
+        }
+        // A session switched to the notice stream of the per-viewer limit.
+        if let Some((session, plan)) = clients.noticed(&client)
+            && let NoticePlan::Dash(splice) = &*plan
+        {
+            return self.serve_noticed(resource, &client, head, clients, &session, splice);
         }
         let reply = match resource {
             DashResource::Manifest => {
@@ -447,6 +473,12 @@ impl DashEndpoint {
             DashResource::Variant(..) | DashResource::ClearKeyLicence => {
                 return DashReply::NotFound;
             }
+            DashResource::Notice(_) => {
+                return match clients.touch_existing(&client) {
+                    KnownClient::Closed => DashReply::SessionClosed,
+                    KnownClient::Live(_) | KnownClient::Unknown => DashReply::NotFound,
+                };
+            }
         };
         let Some(session) = clients.touch(client) else {
             return DashReply::SessionClosed;
@@ -480,6 +512,111 @@ impl DashEndpoint {
     /// Ends idle sessions (see [`ClientSessions`]).
     pub fn expire_sessions(&self, now: Instant) {
         self.clients.expire(now);
+    }
+
+    /// Answers a request of a session that the per-viewer limit switched to the notice
+    /// stream (see [`crate::notice_splice`]): the manifest with the notice's periods after the
+    /// splice point, the notice files below `notice/`, and the old files up to the splice
+    /// point. Bytes count for the notice session.
+    fn serve_noticed(
+        &self,
+        resource: DashResource,
+        client: &DashClient,
+        head: bool,
+        clients: &ClientSessions,
+        session: &Session,
+        splice: &DashSplice,
+    ) -> DashReply {
+        let reply = match resource {
+            DashResource::Manifest => {
+                let old: Vec<Arc<CmafSegment>> = self
+                    .store
+                    .playlist_segments()
+                    .into_iter()
+                    .take_while(|s| s.sequence <= splice.last_old)
+                    .collect();
+                let notice = splice.notice.notice_segments(splice.first_notice);
+                let spliced = mpd::Splice {
+                    segments: &notice,
+                    from_90k: splice.from_90k,
+                    at_secs: splice.at_secs,
+                    availability_start: splice.availability_start,
+                    dir: NOTICE_DIR,
+                };
+                return DashReply::Manifest(self.render_manifest_spliced(
+                    &old,
+                    &client.uri_suffix(),
+                    Some(&spliced),
+                ));
+            }
+            DashResource::Notice(inner) => splice.notice.notice_file(*inner),
+            DashResource::Segment(_, n) if n > splice.last_old => DashReply::NotFound,
+            DashResource::Init(track) => match self.serve_subtitle(&track, None) {
+                Some(reply) => reply,
+                None => self
+                    .store
+                    .init(&track)
+                    .map_or(DashReply::NotFound, DashReply::Init),
+            },
+            DashResource::Segment(track, n) => match self.serve_subtitle(&track, Some(n)) {
+                Some(reply) => reply,
+                None => self
+                    .store
+                    .fragment(&track, n)
+                    .map_or(DashReply::NotFound, DashReply::Segment),
+            },
+            _ => DashReply::NotFound,
+        };
+        if !head && let DashReply::Segment(data) | DashReply::Init(data) = &reply {
+            clients.sent(session, data.len());
+        }
+        reply
+    }
+
+    /// Whether this output can be spliced into the sessions of another as the notice stream:
+    /// running, not a ladder, clear, with remuxable codecs.
+    fn can_be_notice(&self) -> bool {
+        !self.cancel.is_cancelled()
+            && self.variants.is_empty()
+            && self.drm.is_none()
+            && self.unsupported().is_none()
+    }
+
+    /// This output as the notice stream: its segments from `first` on, up to the first gap
+    /// in their numbers.
+    fn notice_segments(&self, first: u64) -> Vec<Arc<CmafSegment>> {
+        if let Some(gate) = &self.gate {
+            gate.touch();
+        }
+        let mut next = None;
+        self.store
+            .playlist_segments()
+            .into_iter()
+            .skip_while(|s| s.sequence < first)
+            .take_while(|s| {
+                let ok = next.is_none_or(|n| n == s.sequence);
+                next = Some(s.sequence + 1);
+                ok
+            })
+            .collect()
+    }
+
+    /// This output as the notice stream: one of its init or media segments.
+    fn notice_file(&self, resource: DashResource) -> DashReply {
+        if let Some(gate) = &self.gate {
+            gate.touch();
+        }
+        match resource {
+            DashResource::Init(track) => self
+                .store
+                .init(&track)
+                .map_or(DashReply::NotFound, DashReply::Init),
+            DashResource::Segment(track, n) => self
+                .store
+                .fragment(&track, n)
+                .map_or(DashReply::NotFound, DashReply::Segment),
+            _ => DashReply::NotFound,
+        }
     }
 }
 
@@ -580,6 +717,16 @@ impl DashRegistry {
             && let Some(resource) = DashResource::parse(&format!("{track}/{last}"))
         {
             return Some((endpoint, resource));
+        }
+        // A file of the notice stream of a switched session: `{base}/notice/{track}/{name}`.
+        if let Some((rest, track)) = head.rsplit_once('/')
+            && let Some((base, dir)) = rest.rsplit_once('/')
+            && dir == NOTICE_DIR
+            && let Some(endpoint) = self.inner.get(base)
+            && let Some(inner @ (DashResource::Init(_) | DashResource::Segment(..))) =
+                DashResource::parse(&format!("{track}/{last}"))
+        {
+            return Some((endpoint, DashResource::Notice(Box::new(inner))));
         }
         // A file of a variant of a ladder: `{base}/v/{stream}/{track}/{name}`.
         let mut from = path.len();
@@ -770,15 +917,26 @@ impl Output for DashTask {
             variants: f.variants.clone(),
             drm: f.drm.clone(),
             drm_registry: f.registry.drm().clone(),
-            clients: ClientSessions::new(
-                f.stream.clone(),
-                f.output.clone(),
-                SessionProtocol::Dash,
-                f.segment_s,
-                cancel.clone(),
-                Arc::clone(&stats),
-                f.registry.sessions().clone(),
-            ),
+            clients: {
+                let clients = ClientSessions::new(
+                    f.stream.clone(),
+                    f.output.clone(),
+                    SessionProtocol::Dash,
+                    f.segment_s,
+                    cancel.clone(),
+                    Arc::clone(&stats),
+                    f.registry.sessions().clone(),
+                );
+                // A ladder ends its sessions as `kill_oldest` (see `crate::notice_splice`).
+                if f.variants.is_empty() {
+                    clients.with_notice(notice_planner(
+                        f.registry.dash().clone(),
+                        Arc::clone(&store),
+                    ))
+                } else {
+                    clients
+                }
+            },
         });
         let _registration = f
             .registry
@@ -900,3 +1058,35 @@ impl Output for DashTask {
 #[cfg(test)]
 #[path = "dash_tests.rs"]
 mod tests;
+
+/// How a DASH output splices the notice stream into a switched session: after its newest
+/// segment, continuing with the notice stream's DASH output from that output's second newest
+/// segment. `None` (the session ends) when the notice stream has no DASH output, it cannot be
+/// spliced in ([`DashEndpoint::can_be_notice`]) or either output has no segments.
+fn notice_planner(registry: DashRegistry, store: Arc<CmafStore>) -> NoticePlanner {
+    Arc::new(move |target: &NoticeTarget| {
+        let Some(notice) = registry
+            .member(target.stream.as_str())
+            .filter(|n| n.can_be_notice())
+        else {
+            tracing::info!(notice = %target.stream, "the notice stream has no DASH output to splice in");
+            return None;
+        };
+        if let Some(gate) = &notice.gate {
+            gate.touch();
+        }
+        let last = store.playlist_segments().last().cloned()?;
+        let new = notice.store.playlist_segments();
+        let first = new.iter().rev().nth(1).or(new.last())?;
+        let end_90k = last.start_90k + last.duration_90k;
+        Some(NoticePlan::Dash(DashSplice {
+            last_old: last.sequence,
+            first_notice: first.sequence,
+            from_90k: first.start_90k,
+            #[allow(clippy::cast_precision_loss)]
+            at_secs: end_90k as f64 / gammity_segment::PTS_HZ as f64,
+            availability_start: last.availability_start,
+            notice,
+        }))
+    })
+}

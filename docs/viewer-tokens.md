@@ -290,9 +290,39 @@ What happens when a new session takes the viewer over its limit, `limits.on_limi
 | --- | --- |
 | `kill_oldest` (default) | "Last one wins": the new session plays, the viewer's **oldest** sessions end with the reason `replaced_by_newer_session`. A TS, RTMP, RTSP or SRT connection is closed; an HLS or DASH client gets `403 session closed` on its next playlist or segment request. |
 | `refuse` | The new session is refused with `429` (`too many streams for this viewer`); the running ones go on. Should two plays of the same viewer race, the newer one ends with `viewer_limit`. |
-| `notice` | The oldest session is switched to `notice_stream` (for example a looping file "You are watching on another device") for `notice_s` seconds, then ends. HTTP-TS clients get the notice on the same connection: their session ends with `replaced_by_newer_session` and a session of the notice stream (same viewer, not counted) takes over the connection, its timestamps continuing the old ones. Clients of other protocols end as with `kill_oldest`. |
+| `notice` | The oldest session is switched to `notice_stream` (for example a looping file "You are watching on another device") for `notice_s` seconds, then ends. HTTP-TS clients get the notice on the same connection: their session ends with `replaced_by_newer_session` and a session of the notice stream (same viewer, not counted) takes over the connection, its timestamps continuing the old ones. HLS and DASH clients keep their playlist or manifest URL, which goes on with the notice stream, see [The notice on HLS and DASH](#the-notice-on-hls-and-dash). Clients of other protocols end as with `kill_oldest`. |
 
 The decision is made under one lock, so two plays that arrive at the same moment end up with the same survivors.
+
+### The notice on HLS and DASH
+
+An HLS or DASH client has no connection to switch, so gammity switches its session the moment the limit picks it: the
+session ends with `replaced_by_newer_session`, a session of the notice stream (same client, not counted) takes its
+place, and the same URLs with the same token answer with the notice stream spliced in:
+
+- **HLS** (TS and fMP4 segments): every media playlist continues its media sequence. It lists the old segments up to
+  the switch while the old output still has them, then `#EXT-X-DISCONTINUITY` and the segments of the notice stream,
+  numbered on after the old ones (the `EXT-X-DISCONTINUITY-SEQUENCE` stays right once the old segments are gone). After
+  encrypted old segments comes `#EXT-X-KEY:METHOD=NONE`; fMP4 gets the notice's `#EXT-X-MAP`. The notice files are
+  served below the session's own path (`{base}/notice/...`), so the viewer's token admits them. Subtitle playlists end
+  at the switch (`#EXT-X-ENDLIST`); the multivariant playlist stays as it was.
+- **DASH**: the manifest keeps the old periods up to the switch and goes on with a new period (id `notice...`) for the
+  notice stream, starting where the last old segment ends; its files are below `{base}/notice/` too.
+
+When `notice_s` is over, the notice session ends (`max_duration`) and the next request gets `403 session closed`.
+
+For this the notice stream needs its own output of the same kind: an HLS output with the same `container` for HLS
+sessions, a DASH output for DASH sessions. Give it the same `segment_s` as the streams it stands in for and do not run it
+`on_demand` (an idle output has no segments to splice in). A session ends as with `kill_oldest` instead when:
+
+- the notice stream has no such output, or it is an ABR ladder, low-latency, encrypted or DRM protected, or has no
+  segments yet;
+- the session's own output is an ABR ladder (`variants`) or low-latency HLS: the parts and blocking playlist reloads
+  would need the notice in the session's own numbering;
+- with fMP4 HLS: the notice stream lacks a video or audio track that the old stream has.
+
+The player plays the old segments it already has before the notice starts, so with long segments a few seconds of
+`notice_s` pass before the viewer sees the notice.
 
 Where you see it:
 

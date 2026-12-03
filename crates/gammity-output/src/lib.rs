@@ -50,6 +50,7 @@ pub mod modulator;
 #[allow(unsafe_code)] // Interface lookups (`getifaddrs`, `if_nametoindex`) need libc; see `net`.
 mod net;
 pub mod notice;
+mod notice_splice;
 pub mod pacer;
 pub mod preview;
 pub(crate) mod push;

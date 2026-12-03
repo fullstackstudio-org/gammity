@@ -162,6 +162,35 @@ async fn playlist_waits_for_two_segments_then_lists_the_window() {
     assert_eq!(lookup.1, HlsResource::Playlist);
     assert!(out.play.hls().lookup("/hls/s1/x.m3u8").is_none());
     assert!(out.play.hls().lookup("/hls/other/index.m3u8").is_none());
+    // The notice files of a switched session (see `crate::notice_splice`).
+    let notice = |path: &str| out.play.hls().lookup(path).map(|(_, r)| r);
+    assert_eq!(
+        notice("/hls/s1/notice/12.ts"),
+        Some(HlsResource::Notice(Box::new(HlsResource::Segment(12))))
+    );
+    assert_eq!(
+        notice("/hls/s1/notice/video_1/init.mp4"),
+        Some(HlsResource::Notice(Box::new(HlsResource::Init(
+            "video_1".into()
+        ))))
+    );
+    assert_eq!(
+        notice("/hls/s1/notice/video_1/3.m4s"),
+        Some(HlsResource::Notice(Box::new(HlsResource::Fragment(
+            "video_1".into(),
+            3
+        ))))
+    );
+    assert_eq!(notice("/hls/s1/notice/index.m3u8"), None);
+    assert_eq!(
+        ep.serve(
+            HlsResource::Notice(Box::new(HlsResource::Segment(12))),
+            HlsClient::default(),
+            false
+        ),
+        HlsReply::NotFound,
+        "a client that was not switched gets nothing there"
+    );
 
     let mut synth = Synth::video(25, 25);
     out.send(&synth.frames(25 + 5)).await; // one segment finished at most
