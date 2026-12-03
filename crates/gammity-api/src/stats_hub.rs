@@ -115,6 +115,8 @@ struct Inner {
     drm: OnceLock<gammity_output::drm::DrmRegistry>,
     /// The running HLS outputs, once the server has set them up (low-latency figures).
     hls: OnceLock<HlsRegistry>,
+    /// The shared SRT port, once the server has set it up.
+    srt_shared: OnceLock<gammity_output::SrtSharedPort>,
     /// Conditional access, once the server has set it up.
     cas: OnceLock<crate::CasHub>,
     /// Quality monitoring, once the server has set it up.
@@ -157,6 +159,7 @@ impl StatsHub {
                 pushes: OnceLock::new(),
                 drm: OnceLock::new(),
                 hls: OnceLock::new(),
+                srt_shared: OnceLock::new(),
                 cas: OnceLock::new(),
                 quality: OnceLock::new(),
                 dvr: OnceLock::new(),
@@ -203,6 +206,16 @@ impl StatsHub {
     /// first registry set counts.
     pub fn set_hls(&self, hls: HlsRegistry) {
         let _ = self.inner.hls.set(hls);
+    }
+
+    /// Serves `GET /srt` from the shared SRT port of the engine. Only the first one counts.
+    pub fn set_srt_shared(&self, port: gammity_output::SrtSharedPort) {
+        let _ = self.inner.srt_shared.set(port);
+    }
+
+    /// The shared SRT port, when the server has set it up.
+    pub fn srt_shared(&self) -> Option<&gammity_output::SrtSharedPort> {
+        self.inner.srt_shared.get()
     }
 
     /// Lets the rows show the `ca` badge and the stream status the `descramble` blocks. Only

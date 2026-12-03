@@ -543,6 +543,11 @@ impl Engine {
         self.rtmp.apply(&config.rtmp).await;
         // `rtsp` restarts only the RTSP server; the `rtsp` outputs keep their registration.
         self.rtsp.apply(&config.rtsp).await;
+        // The shared SRT port binds again only when its port or interface changes; its outputs
+        // register while they run, so other outputs never disturb its callers.
+        self.play
+            .srt_shared()
+            .apply(&config.srt, config.shared_srt_in_use());
         // Transcoders before the streams: a `transcode` input finds its rendition bus. A
         // changed transcoder restarts only its worker; the rendition streams keep running.
         self.transcode_sources.apply(&config);
@@ -896,6 +901,7 @@ impl Engine {
         self.sessions.close_all(REASON_SHUTDOWN);
         self.rtmp.stop().await;
         self.rtsp.stop().await;
+        self.play.srt_shared().stop();
         self.quality.shutdown().await;
         for id in self.muxes.ids() {
             self.sessions.close_stream(&id, REASON_SHUTDOWN);

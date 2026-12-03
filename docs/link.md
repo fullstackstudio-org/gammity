@@ -725,7 +725,8 @@ With `"srt": "outputs"` the link runs no SRT listener of its own. The descriptor
 `srt_output`, with the output's port and the larger of the two latencies) when the stream has an enabled `srt` output in
 listener mode that a subscriber can call with nothing typed in:
 
-- no `streamid` and no `packetfilter` (the subscriber could not know them), and not bound to a loopback `host`;
+- no `streamid` and no `packetfilter` (the subscriber could not know them), not on the shared SRT port
+  ([srt-shared-port.md](srt-shared-port.md), which needs a stream id), and not bound to a loopback `host`;
 - its `passphrase` is the link SRT passphrase (below): both empty, or the same. An output with another passphrase, or
   with none while the link has one, is not offered, and validation says so at the output's `passphrase`. The link never
   carries an output's own passphrase.

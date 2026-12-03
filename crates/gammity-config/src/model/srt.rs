@@ -1,0 +1,80 @@
+//! The shared SRT port (`srt`): one UDP port of the server on which every `srt` output with
+//! `shared: true` serves its callers, as Flussonic does. A caller picks the stream with its SRT
+//! stream id (`#!::r=npo1` or just `npo1`). See docs/srt-shared-port.md.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::SrtOutput;
+use super::defaults as d;
+
+/// The shared SRT listener. It runs while at least one enabled `srt` output has `shared: true`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SrtSharedConfig {
+    /// UDP port of the shared listener (default 8891, next to the link's 8890).
+    #[serde(
+        default = "d::srt_shared_port::get",
+        skip_serializing_if = "d::srt_shared_port::is"
+    )]
+    #[schemars(transform = d::srt_shared_port::schema)]
+    #[schemars(range(min = 1))]
+    pub port: u16,
+    /// Network interface to listen on: a name (every IPv4 address of it) or one IP address.
+    /// Default: all IPv4 addresses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    /// The stream a caller gets when its stream id names none (no stream id, or one with only
+    /// options such as `tracks`). Default: such callers are refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_stream: Option<String>,
+}
+
+impl Default for SrtSharedConfig {
+    fn default() -> Self {
+        Self {
+            port: d::srt_shared_port::get(),
+            interface: None,
+            default_stream: None,
+        }
+    }
+}
+
+/// The name a caller of the shared SRT port uses for `output` of stream `stream_id`: the
+/// output's `streamid` when it has one, else the stream id.
+#[must_use]
+pub fn srt_route_key(stream_id: &str, output: &SrtOutput) -> String {
+    match output.streamid.as_deref().map(str::trim) {
+        Some(name) if !name.is_empty() => name.to_owned(),
+        _ => stream_id.to_owned(),
+    }
+}
+
+impl SrtOutput {
+    /// Whether this output serves its callers on the shared SRT port.
+    #[must_use]
+    pub fn on_shared_port(&self) -> bool {
+        self.shared && self.mode == super::SrtMode::Listener
+    }
+}
+
+impl super::Config {
+    /// Whether the shared SRT listener is needed: an enabled `srt` output of an enabled stream
+    /// or multiplex has `shared: true`.
+    #[must_use]
+    pub fn shared_srt_in_use(&self) -> bool {
+        let stream_outputs = self
+            .streams
+            .iter()
+            .filter(|s| s.enabled)
+            .flat_map(|s| s.outputs.iter());
+        let mux_outputs = self
+            .multiplexes
+            .iter()
+            .filter(|m| m.enabled)
+            .flat_map(|m| m.outputs.iter());
+        stream_outputs
+            .chain(mux_outputs)
+            .any(|o| matches!(o, super::Output::Srt(s) if s.enabled && s.on_shared_port()))
+    }
+}

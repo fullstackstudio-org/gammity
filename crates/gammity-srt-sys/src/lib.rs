@@ -97,6 +97,7 @@ pub const SRT_REJX_BAD_REQUEST: c_int = 1400;
 pub const SRT_REJX_UNAUTHORIZED: c_int = 1401;
 pub const SRT_REJX_OVERLOAD: c_int = 1402;
 pub const SRT_REJX_FORBIDDEN: c_int = 1403;
+pub const SRT_REJX_NOTFOUND: c_int = 1404;
 /// First user-defined reject code.
 pub const SRT_REJC_USERDEFINED: c_int = 2000;
 

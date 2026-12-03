@@ -5,6 +5,7 @@
 
 import type { CfgStream } from './streamcfg';
 import { partIdOf, renditionIds } from './transcode/inline.ts';
+import { onSharedPort, sharedCallerUrl, sharedSrtPort, srtRouteName } from './srtshared.ts';
 
 export type PlayGroup = 'web' | 'srt' | 'rtmp' | 'rtsp' | 'push';
 
@@ -107,7 +108,10 @@ export function playUrls(stream: CfgStream, config: unknown, here: { protocol: s
       case 'srt': {
         const port = num('port');
         const streamid = str('streamid');
-        if (str('mode') === 'listener') {
+        if (onSharedPort(o)) {
+          // On the shared SRT port the caller names the stream in its stream id.
+          out.push({ group: 'srt', protocol: 'SRT', output: o.id, url: sharedCallerUrl(here.hostname, sharedSrtPort(config), srtRouteName(part, o)), enabled });
+        } else if (str('mode') === 'listener') {
           const host = here.hostname.includes(':') ? `[${here.hostname}]` : here.hostname;
           out.push({ group: 'srt', protocol: 'SRT', output: o.id, url: `srt://${host}:${port ?? ''}${streamid ? `?streamid=${streamid}` : ''}`, enabled });
         } else {

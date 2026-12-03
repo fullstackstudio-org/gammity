@@ -215,7 +215,7 @@ impl InstanceCell {
         self.stored(config).instance
     }
 
-    /// The link id while `link.id` is empty: `cluster.id` (every node presents the one
+    /// The link id while `link.id` is empty: `cluster.id` (this node's own id in the cluster)
     /// publisher), else the stored link id.
     pub(crate) fn default_link_id(&self, config: &Config) -> String {
         if let Some(cluster) = &config.cluster {

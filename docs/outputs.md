@@ -131,6 +131,26 @@ The Outputs tab of the stream has a **Rendition** choice per output and shows th
 `/{stream}/media_info.json` and `/{stream}/recording_status.json` describe the tracks and the archive of a stream in
 Flussonic's shape; see [stream-info-json.md](stream-info-json.md).
 
+## Many SRT outputs on one port
+
+An `srt` output in listener mode can serve its callers on the **shared SRT port** of the server instead of a port of
+its own, as Flussonic does: one UDP port (default **8891**, next to the link's 8890) for every such output, and the
+caller picks the stream with its SRT stream id.
+
+```json
+{ "srt": { "port": 8891 },
+  "streams": [
+    { "id": "npo1", "outputs": [{ "type": "srt", "id": "srt", "mode": "listener", "shared": true }] },
+    { "id": "npo2", "outputs": [{ "type": "srt", "id": "srt", "mode": "listener", "shared": true,
+                                  "passphrase": "${env:NPO2_SRT_PASS}" }] } ] }
+```
+
+A caller opens `srt://server:8891?streamid=#!::r=npo1` (or just `streamid=npo1`); `u`, `a`, `tracks` and `alang` in the
+stream id work as on an own port. Each output keeps its own passphrase, latency, `max_clients`, `play` policy and
+filter; a caller of an unknown stream is refused with SRT reject code 1404. New SRT outputs made in the dashboard use
+the shared port; outputs with a `port` work exactly as before. Adding, changing or removing an output never restarts
+the shared listener or touches the callers of other outputs. See [srt-shared-port.md](srt-shared-port.md).
+
 ## SRT listener addresses
 
 An `srt` output in `listener` mode with `"interface": "eth0"` (a name, no `host`) listens on **all IPv4 addresses

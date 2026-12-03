@@ -59,6 +59,7 @@ mod rtsp;
 mod sap;
 mod segmented;
 mod srt;
+pub mod srt_shared;
 pub mod subtitle_insert;
 pub mod sync;
 #[cfg(any(test, feature = "test-util"))]
@@ -105,6 +106,7 @@ pub use rtsp::{
 };
 pub use segmented::{ClientSessions, KnownClient, SegmentAdmission, SegmentClient};
 pub use srt::{SrtOutputFactory, SrtOutputStats};
+pub use srt_shared::{SrtSharedPort, SrtSharedRoute, SrtSharedStatus};
 pub use sync::{Ladder, Numbered, SegmentSync, SyncCursor};
 /// The TLS acceptor of an RTSPS listener ([`RtspServerListener::tls`]).
 pub use tokio_rustls::TlsAcceptor as RtspTlsAcceptor;
@@ -277,11 +279,10 @@ fn plain_factory(
             o,
             play.previews().clone(),
         )?)),
-        Output::Srt(o) => Ok(Arc::new(SrtOutputFactory::new(
-            stream_id,
-            o,
-            play.sessions().clone(),
-        )?)),
+        Output::Srt(o) => Ok(Arc::new(
+            SrtOutputFactory::new(stream_id, o, play.sessions().clone())?
+                .with_shared_port(play.srt_shared().clone()),
+        )),
         Output::Rtmp(o) => Ok(Arc::new(
             RtmpOutputFactory::new(stream_id, o)?
                 .with_play(play.rtmp().clone(), play.sessions().clone()),

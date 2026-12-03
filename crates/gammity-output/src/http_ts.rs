@@ -509,6 +509,8 @@ pub struct PlayRegistry {
     rtmp: gammity_core::rtmp_play::RtmpPlayRegistry,
     /// The path names of the `rtsp` outputs, which the RTSP server serves.
     rtsp: crate::rtsp::RtspRegistry,
+    /// The shared SRT port, where the `srt` outputs with `shared: true` register.
+    srt_shared: crate::srt_shared::SrtSharedPort,
     /// Shared segment numbering of the ABR ladders, by ladder key (AD-36).
     syncs: Arc<std::sync::Mutex<HashMap<String, crate::sync::SegmentSync>>>,
 }
@@ -547,6 +549,7 @@ impl PlayRegistry {
             sessions,
             rtmp: gammity_core::rtmp_play::RtmpPlayRegistry::default(),
             rtsp: crate::rtsp::RtspRegistry::default(),
+            srt_shared: crate::srt_shared::SrtSharedPort::default(),
             syncs: Arc::default(),
         }
     }
@@ -568,6 +571,11 @@ impl PlayRegistry {
     /// The registry of the RTSP server, where the `rtsp` outputs register their path name.
     pub fn rtsp(&self) -> &crate::rtsp::RtspRegistry {
         &self.rtsp
+    }
+
+    /// The shared SRT port, where the `srt` outputs with `shared: true` register.
+    pub fn srt_shared(&self) -> &crate::srt_shared::SrtSharedPort {
+        &self.srt_shared
     }
 
     /// The status of the HTTP pushes of the running outputs.

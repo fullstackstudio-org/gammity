@@ -731,6 +731,9 @@ pub enum Handshake {
         /// The passphrase of this connection (never shown in `Debug`).
         passphrase: Option<crate::SrtPassphrase>,
     },
+    /// Let the caller connect with connection settings of its own (one listener serving
+    /// several outputs, each with its passphrase and latency).
+    AcceptWith(Box<crate::AcceptOptions>),
     /// Refuse the caller with this reject code (at least `SRT_REJC_PREDEFINED`, 1000; the
     /// caller sees it as the reason of the failed connect).
     Reject(i32),
@@ -743,6 +746,7 @@ impl std::fmt::Debug for Handshake {
                 .debug_struct("Accept")
                 .field("passphrase", &passphrase.as_ref().map(|_| "***"))
                 .finish(),
+            Self::AcceptWith(opts) => f.debug_tuple("AcceptWith").field(opts).finish(),
             Self::Reject(code) => f.debug_tuple("Reject").field(code).finish(),
         }
     }
@@ -861,6 +865,19 @@ impl ListenerShared {
         match hook(&HandshakeInfo { peer, stream_id }) {
             Handshake::Reject(code) => Some(code.max(ffi::SRT_REJC_PREDEFINED)),
             Handshake::Accept { passphrase: None } => None,
+            Handshake::AcceptWith(opts) => {
+                // `ns` belongs to libsrt for the length of the callback: the wrapper must not
+                // close it. It is not open yet, so every option set here applies to the
+                // connection the handshake makes.
+                let sock = std::mem::ManuallyDrop::new(Sock(ns));
+                match opts.apply(&sock) {
+                    Ok(()) => None,
+                    Err(e) => {
+                        tracing::warn!(target: "gammity::srt", "cannot set the options of a caller: {e}");
+                        Some(ffi::SRT_REJC_PREDEFINED + 500)
+                    }
+                }
+            }
             Handshake::Accept {
                 passphrase: Some(passphrase),
             } => {

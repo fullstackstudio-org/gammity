@@ -785,7 +785,7 @@ pub(crate) fn srt_port_wanted(config: &Config) -> Option<SrtPort> {
 }
 
 /// The UDP ports of the SRT listeners the config names (`srt` inputs and outputs in listener
-/// mode): an automatic port never takes one of them.
+/// mode, the shared SRT port): an automatic port never takes one of them.
 pub(crate) fn configured_srt_ports(config: &Config) -> HashSet<u16> {
     use gammity_config::model::{Input, Output, SrtMode};
     let outputs = config
@@ -796,9 +796,11 @@ pub(crate) fn configured_srt_ports(config: &Config) -> HashSet<u16> {
     let inputs = config.streams.iter().flat_map(|s| s.inputs.iter());
     outputs
         .filter_map(|o| match o {
-            Output::Srt(srt) if srt.mode == SrtMode::Listener => Some(srt.port),
+            Output::Srt(srt) if srt.mode == SrtMode::Listener && !srt.shared => Some(srt.port),
             _ => None,
         })
+        // The shared SRT port, while an output uses it.
+        .chain(config.shared_srt_in_use().then_some(config.srt.port))
         .chain(inputs.filter_map(|i| match i {
             Input::Srt(srt) if srt.mode == SrtMode::Listener => Some(srt.port),
             _ => None,

@@ -656,11 +656,13 @@ pub fn link_srt_output<'a>(
 }
 
 /// Whether a subscriber of the link could call `srt` (an enabled listener without a stream
-/// id or packet filter, not bound to loopback), whatever its passphrase.
+/// id or packet filter, not on the shared SRT port, not bound to loopback), whatever its
+/// passphrase.
 #[must_use]
 pub fn srt_output_callable(srt: &super::SrtOutput) -> bool {
     srt.enabled
         && srt.mode == super::SrtMode::Listener
+        && !srt.shared
         && srt.streamid.as_deref().is_none_or(str::is_empty)
         && srt.packetfilter.is_none()
         && !srt.host.as_deref().is_some_and(is_loopback_host)

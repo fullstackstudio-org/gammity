@@ -23,6 +23,9 @@
 //!   a selection reads the stream through its own component filter state (PAT and PMT rewritten,
 //!   continuity counters of the passing streams kept), from the next PAT and PMT on; callers
 //!   without one get the shared chunks as they are.
+//! - Shared port (`shared: true`): the output binds nothing; it registers its name on the
+//!   [`SrtSharedPort`] of the process, which routes callers to it by their stream id (see
+//!   [`crate::srt_shared`]). From there a caller is handled as one of its own listener.
 //! - One bus chunk (at most 7 packets, 1316 bytes) is one SRT message. Sending never waits:
 //!   when libsrt's send buffer of a peer is full the chunk is dropped for that peer and
 //!   counted. A peer that keeps falling behind (3 lag episodes within 10 s, or a full buffer
@@ -56,6 +59,7 @@ use tokio::time::MissedTickBehavior;
 use crate::OutputBuildError;
 use crate::http_ts::{LagTracker, SlowPolicy};
 use crate::net;
+use crate::srt_shared::{RouteGuard, RouteSpec, SrtSharedPort};
 use crate::tracks::{self, TrackError, TrackSelection};
 
 /// First wait between two caller attempts.
@@ -201,6 +205,8 @@ pub struct SrtOutputFactory {
     stats: Arc<SrtOutputStats>,
     /// The stream as logs name it ([`log_name`]).
     log_stream: Arc<str>,
+    /// The shared SRT port of the process (for an output with `shared: true`).
+    shared: Option<SrtSharedPort>,
 }
 
 impl SrtOutputFactory {
@@ -211,8 +217,17 @@ impl SrtOutputFactory {
         cfg: &SrtOutput,
         sessions: SessionRegistry,
     ) -> Result<Self, OutputBuildError> {
-        let endpoint = SrtEndpoint::new(cfg.mode, cfg.host.as_deref(), cfg.port)
-            .map_err(|e| OutputBuildError::Invalid(e.to_string()))?;
+        let endpoint = if cfg.shared {
+            if cfg.mode != SrtMode::Listener {
+                return Err(OutputBuildError::Invalid(
+                    "`shared` is only possible in listener mode".into(),
+                ));
+            }
+            SrtEndpoint::Listener { port: 0 }
+        } else {
+            SrtEndpoint::new(cfg.mode, cfg.host.as_deref(), cfg.port)
+                .map_err(|e| OutputBuildError::Invalid(e.to_string()))?
+        };
         if cfg.mode == SrtMode::Listener
             && let Some(host) = &cfg.host
             && host
@@ -257,7 +272,16 @@ impl SrtOutputFactory {
             sessions,
             stats: Arc::new(SrtOutputStats::default()),
             log_stream: log_name(stream_id).into(),
+            shared: None,
         })
+    }
+
+    /// The same factory with the shared SRT port of the process, which an output with
+    /// `shared: true` serves its callers on.
+    #[must_use]
+    pub fn with_shared_port(mut self, port: SrtSharedPort) -> Self {
+        self.shared = Some(port);
+        self
     }
 
     /// Counters shared by every output this factory creates.
@@ -272,8 +296,10 @@ impl OutputFactory for SrtOutputFactory {
         // picked up at the next restart.
         let mut opts =
             SrtOptions::from_output(&self.cfg).map_err(|e| OutputError::Other(e.to_string()))?;
-        opts.local_ip = local_ip(&self.cfg)?;
-        opts.listen_ips = listen_ips(&self.cfg)?;
+        if !self.cfg.shared {
+            opts.local_ip = local_ip(&self.cfg)?;
+            opts.listen_ips = listen_ips(&self.cfg)?;
+        }
         Ok(Box::new(SrtOutputTask {
             factory: self.clone(),
             opts,
@@ -327,6 +353,7 @@ impl Output for SrtOutputTask {
     async fn run(self: Box<Self>, ctx: OutputCtx) -> Result<(), OutputError> {
         match self.factory.endpoint.clone() {
             SrtEndpoint::Caller { .. } => self.run_caller(ctx).await,
+            SrtEndpoint::Listener { .. } if self.factory.cfg.shared => self.run_shared(ctx).await,
             SrtEndpoint::Listener { port } => self.run_listener(port, ctx).await,
         }
     }
@@ -473,17 +500,13 @@ impl SrtOutputTask {
         end
     }
 
-    async fn run_listener(&self, port: u16, mut ctx: OutputCtx) -> Result<(), OutputError> {
+    async fn run_listener(&self, port: u16, ctx: OutputCtx) -> Result<(), OutputError> {
         let f = &self.factory;
-        let stats = &f.stats;
         ctx.set_status(OutputStatus::Starting);
         let max = f.cfg.max_clients.map(|n| n as usize);
-        let mut server =
-            SrtServer::bind_with_hook(port, &self.opts, max, Some(self.selection_hook()))
-                .await
-                .map_err(|e| {
-                    OutputError::Other(format!("cannot listen on SRT port {port}: {e}"))
-                })?;
+        let server = SrtServer::bind_with_hook(port, &self.opts, max, Some(self.selection_hook()))
+            .await
+            .map_err(|e| OutputError::Other(format!("cannot listen on SRT port {port}: {e}")))?;
         let bound: Vec<String> = server
             .local_addrs()
             .iter()
@@ -491,6 +514,40 @@ impl SrtOutputTask {
             .collect();
         tracing::info!(stream = %self.factory.log_stream, output = %ctx.output_id, "SRT output listening on {}", bound.join(", "));
         ctx.set_status(OutputStatus::Running);
+        self.serve(Callers::Own(Box::new(server)), ctx).await
+    }
+
+    /// Registers the output on the shared SRT port and serves the callers it routes here.
+    async fn run_shared(&self, ctx: OutputCtx) -> Result<(), OutputError> {
+        let f = &self.factory;
+        ctx.set_status(OutputStatus::Starting);
+        let Some(port) = &f.shared else {
+            return Err(OutputError::Other(
+                "no shared SRT port in this process".into(),
+            ));
+        };
+        let guard = port
+            .register(RouteSpec {
+                name: gammity_config::model::srt_route_key(f.stream.as_str(), &f.cfg),
+                stream: f.stream.clone(),
+                output: f.output.clone(),
+                options: self.opts.clone(),
+                max: f.cfg.max_clients.map(|n| n as usize),
+                stats: Arc::clone(&f.stats),
+            })
+            .map_err(|e| OutputError::Other(e.to_string()))?;
+        tracing::info!(stream = %f.log_stream, output = %ctx.output_id, "SRT output on the shared SRT port as {:?}", guard.name());
+        self.serve(Callers::Shared(guard), ctx).await
+    }
+
+    /// Serves the callers of a listener (its own or the shared port) until the output stops.
+    async fn serve(&self, mut callers: Callers, mut ctx: OutputCtx) -> Result<(), OutputError> {
+        let stats = &self.factory.stats;
+        // The last status set for an output on the shared port (`Some(true)`: running).
+        let mut shared_ok = None;
+        if let Callers::Shared(guard) = &callers {
+            shared_ok = Some(set_shared_status(guard, &ctx, None));
+        }
         let mut peers: Vec<Peer> = Vec::new();
         // Callers waiting for their access decision; dropping the set disconnects them.
         let mut pending: JoinSet<Decided> = JoinSet::new();
@@ -499,14 +556,18 @@ impl SrtOutputTask {
         let reason = loop {
             tokio::select! {
                 biased;
-                request = server.next_request() => match request {
-                    Some(request) => self.admit(request, &mut pending, &ctx).await,
+                request = callers.next_request() => match request {
+                    Some(request) => {
+                        self.admit(request, &mut pending, &ctx).await;
+                        callers.set_busy(peers.len() + pending.len());
+                    }
                     None => break Err(OutputError::Other("SRT listener stopped".into())),
                 },
                 Some(decided) = pending.join_next(), if !pending.is_empty() => {
                     if let Ok(decided) = decided {
                         self.open_peer(decided, &mut peers, &ctx);
                     }
+                    callers.set_busy(peers.len() + pending.len());
                 }
                 ev = ctx.next() => match ev {
                     OutputEvent::Chunk(chunk) => {
@@ -524,6 +585,10 @@ impl SrtOutputTask {
                     let rtt = peers.iter().map(|p| p.link.rtt_us()).max().unwrap_or(0);
                     stats.rtt_us.set(rtt);
                     stats.peers.set(peers.len() as u64);
+                    callers.set_busy(peers.len() + pending.len());
+                    if let Callers::Shared(guard) = &callers {
+                        shared_ok = Some(set_shared_status(guard, &ctx, shared_ok));
+                    }
                 }
             }
         };
@@ -697,6 +762,48 @@ impl SrtOutputTask {
             }
         }
     }
+}
+
+/// Where the callers of a listener output come from.
+enum Callers {
+    /// A listener of its own.
+    Own(Box<SrtServer>),
+    /// The shared SRT port.
+    Shared(RouteGuard),
+}
+
+impl Callers {
+    async fn next_request(&mut self) -> Option<SrtRequest> {
+        match self {
+            Self::Own(server) => server.next_request().await,
+            Self::Shared(guard) => guard.next_request().await,
+        }
+    }
+
+    /// The callers held (connected or waiting for a decision): `max_clients` of the shared
+    /// port counts them in the handshake (an own listener counts in libsrt).
+    fn set_busy(&self, n: usize) {
+        if let Self::Shared(guard) = self {
+            guard.set_busy(n);
+        }
+    }
+}
+
+/// An output on the shared port runs while the port is bound and fails with its reason while
+/// it is not (the port retries by itself). The status is only set when it changes from
+/// `last`; returns whether the port is bound.
+fn set_shared_status(guard: &RouteGuard, ctx: &OutputCtx, last: Option<bool>) -> bool {
+    let error = guard.listener_error();
+    let ok = error.is_none();
+    if last != Some(ok) {
+        match error {
+            Some(e) => ctx.set_status(OutputStatus::Failed {
+                reason: format!("shared SRT port not bound: {e}"),
+            }),
+            None => ctx.set_status(OutputStatus::Running),
+        }
+    }
+    ok
 }
 
 fn send(conn: &SrtConnection, chunk: &TsChunk, stats: &SrtOutputStats) -> Result<Sent, SrtError> {

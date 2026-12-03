@@ -1376,8 +1376,15 @@ pub struct SrtOutput {
     /// Remote host (caller) or local address to bind (listener).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
-    /// Remote port (caller) or local port (listener).
+    /// Remote port (caller) or local port (listener). Not set for an output on the shared SRT
+    /// port (`shared`).
+    #[serde(default, skip_serializing_if = "d::is_zero_u16")]
     pub port: u16,
+    /// Listener only: serve the callers on the shared SRT port of the server (`srt.port`)
+    /// instead of a port of its own. Callers pick this output with their stream id
+    /// (`#!::r=<stream>` or just `<stream>`).
+    #[serde(default, skip_serializing_if = "d::is_false")]
+    pub shared: bool,
     /// Local network interface (name or IP address).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface: Option<String>,
@@ -1395,7 +1402,8 @@ pub struct SrtOutput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 16, max = 32))]
     pub pbkeylen: Option<u8>,
-    /// SRT stream id (access control string).
+    /// SRT stream id (access control string) that a caller sends. On the shared SRT port: the
+    /// name callers ask for in their stream id instead of the stream id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub streamid: Option<String>,
     /// Connection timeout in seconds.

@@ -42,6 +42,10 @@ pub(crate) fn is_false(v: &bool) -> bool {
     !*v
 }
 
+pub(crate) fn is_zero_u16(v: &u16) -> bool {
+    *v == 0
+}
+
 // settings
 default_value!(flush_ms: u32 = 5);
 default_value!(udp_flush_ms: u32 = 4);
@@ -121,6 +125,7 @@ default_value!(hls_segment_timeout_s: u32 = 10);
 default_value!(hls_live_edge_segments: u32 = 3);
 default_value!(srt_latency_ms: u32 = 120);
 default_value!(srt_connect_timeout_s: u32 = 5);
+default_value!(srt_shared_port: u16 = 8891);
 default_value!(rtsp_connect_timeout_s: u32 = 5);
 default_value!(stable_delay_s: u32 = 15);
 default_value!(stable_hold_s: u32 = 5);

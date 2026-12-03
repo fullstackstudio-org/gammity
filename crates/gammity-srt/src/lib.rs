@@ -124,6 +124,9 @@ pub enum RejectKind {
     Unauthorized,
     /// The listener's handshake hook refused the caller's request (reject code 1403).
     Forbidden,
+    /// The listener's handshake hook knows nothing by the name the caller asked for (reject
+    /// code 1404).
+    NotFound,
     /// Any other reason, as reported by libsrt.
     Other(String),
 }
@@ -139,6 +142,7 @@ impl fmt::Display for RejectKind {
             Self::BadRequest => f.write_str("bad request"),
             Self::Unauthorized => f.write_str("not authorised"),
             Self::Forbidden => f.write_str("forbidden"),
+            Self::NotFound => f.write_str("not found"),
             Self::Other(s) => f.write_str(s),
         }
     }
@@ -154,6 +158,7 @@ impl RejectKind {
             ffi::SRT_REJX_BAD_REQUEST => Self::BadRequest,
             ffi::SRT_REJX_UNAUTHORIZED => Self::Unauthorized,
             ffi::SRT_REJX_FORBIDDEN => Self::Forbidden,
+            ffi::SRT_REJX_NOTFOUND => Self::NotFound,
             ffi::SRT_REJ_UNKNOWN => Self::Other("handshake failed".into()),
             other => Self::Other(rt::reject_reason_text(other)),
         }
@@ -247,6 +252,57 @@ impl Default for SrtOptions {
             statsout: None,
             stats_label: None,
         }
+    }
+}
+
+/// The settings of one caller of a listener that serves several outputs, set during its
+/// handshake by a [`HandshakeHook`] ([`Handshake::AcceptWith`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AcceptOptions {
+    /// Encryption passphrase of this connection; `None`: unencrypted (a caller with a
+    /// passphrase is then refused).
+    pub passphrase: Option<SrtPassphrase>,
+    /// Latency of this connection.
+    pub latency: Option<Duration>,
+    /// Absolute send bandwidth limit in kbit/s (`SRTO_MAXBW`).
+    pub maxbw_kbps: Option<u64>,
+    /// Expected input rate in kbit/s (`SRTO_INPUTBW`).
+    pub inputbw_kbps: Option<u64>,
+    /// Retransmission overhead in percent (`SRTO_OHEADBW`).
+    pub oheadbw: Option<u8>,
+}
+
+impl AcceptOptions {
+    /// The settings of an SRT output for its callers on a shared listener (passphrase,
+    /// latency, bandwidth).
+    pub fn from_options(opts: &SrtOptions) -> Self {
+        Self {
+            passphrase: opts.passphrase.clone(),
+            latency: Some(opts.latency),
+            maxbw_kbps: opts.maxbw_kbps,
+            inputbw_kbps: opts.inputbw_kbps,
+            oheadbw: opts.oheadbw,
+        }
+    }
+
+    /// Sets the options on the handshake socket of a caller.
+    fn apply(&self, s: &Sock) -> Result<(), SrtError> {
+        if let Some(latency) = self.latency {
+            let ms = i32::try_from(latency.as_millis()).unwrap_or(i32::MAX);
+            s.set_int(ffi::SRTO_RCVLATENCY, ms)?;
+            s.set_int(ffi::SRTO_PEERLATENCY, ms)?;
+        }
+        if let Some(pass) = &self.passphrase {
+            s.set_bytes(ffi::SRTO_PASSPHRASE, pass.0.as_bytes())
+                .map_err(|e| SrtError::Invalid(format!("passphrase: {e}")))?;
+        }
+        let bw = SrtOptions {
+            maxbw_kbps: self.maxbw_kbps,
+            inputbw_kbps: self.inputbw_kbps,
+            oheadbw: self.oheadbw,
+            ..SrtOptions::default()
+        };
+        bw.set_bandwidth(s)
     }
 }
 
