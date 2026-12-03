@@ -9,6 +9,14 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- **Custom PSI/SI tables**: streams (`processing.psi.custom_tables[]`) and multiplexes (`custom_tables[]`) send tables of
+  your own next to the generated ones, or instead of one with `mode: "replace"`: PAT, PMT, CAT, NIT, BAT, SDT, EIT, TDT,
+  TOT, AIT and any long or short section, as JSON that follows the table syntax (typed descriptors plus `generic` tag and
+  hex), or as binary sections in hex or base64. gammity computes the CRCs, moves the version on when a table changes,
+  checks PIDs, section sizes and clashes with the generated tables, and fills a TDT/TOT without a time with the clock.
+  TSDuck XML table files import as they are (`POST /api/v1/custom-tables/import/tsduck`); the encoder matches sections
+  compiled by TSDuck byte for byte. The dashboard has a Custom tables editor with a live decoded preview under *Program
+  tables* on a stream's Processing tab and on a multiplex's Delivery tab. See [docs/custom-tables.md](docs/custom-tables.md).
 - **Saved DVB scans on the server**: every scan that ends with services is written to `<data_dir>/scans/<adapter>-<UTC time>.json`
   (atomically, readable by the server's user only) with its metadata (adapter, device, delivery system, frequency range,
   times, transponder and service counts) and the whole result; the newest 50 are kept. New API: `GET /scans` (newest first,

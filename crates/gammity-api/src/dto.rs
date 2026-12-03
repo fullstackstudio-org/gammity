@@ -3256,6 +3256,44 @@ pub struct PlanCluster {
     pub controller: Option<String>,
 }
 
+/// Result of `POST /custom-tables/preview`: the table as gammity sends it (version 0; the
+/// carousel moves it on when the content changes).
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct CustomTablePreview {
+    /// `table_id` of the sections.
+    pub table_id: u8,
+    /// Readable name of the table (`SDT actual`, `BAT`, ...).
+    pub table_name: String,
+    /// `table_id_extension` (long sections).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extension: Option<u16>,
+    /// The PID it goes out on (the standard PID when none is given; empty when the table
+    /// type has none).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u16>,
+    /// The repetition interval in milliseconds (the default of the table type when none is
+    /// given).
+    pub interval_ms: u32,
+    /// Bitrate of the table at that interval, in bit/s.
+    pub bitrate_bps: u64,
+    /// A TDT or TOT whose time is the clock of the server.
+    pub live_time: bool,
+    /// The sections decoded into the JSON model (absent when they do not decode).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decoded: Option<gammity_config::model::TableDef>,
+    /// Every section: numbering, size, CRC and the bytes in hexadecimal.
+    pub sections: Vec<gammity_config::custom_table::DecodedSection>,
+}
+
+/// Result of `POST /custom-tables/import/tsduck`. Nothing is saved.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct CustomTableImport {
+    /// One custom table per table of the file.
+    pub tables: Vec<gammity_config::model::CustomTable>,
+    /// What was left out (unknown descriptors and tables).
+    pub warnings: Vec<String>,
+}
+
 /// Result of `POST /import/{platform}`. Nothing is saved.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct ImportResponse {
@@ -4055,6 +4093,8 @@ struct ApiTypes {
     validation: ValidationResult,
     change_plan: ChangePlan,
     import: ImportResponse,
+    custom_table_preview: CustomTablePreview,
+    custom_table_import: CustomTableImport,
     softcam: SoftcamInfo,
     cas_snapshot: CasSnapshot,
     ui_server: UiServerInfo,

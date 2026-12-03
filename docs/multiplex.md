@@ -59,6 +59,7 @@ publisher like a stream: `/play/mux-1` plays it over HTTP-TS, and its id shares 
 | `time` | `tdt` (true by default) and `tot` (`country`, `timezone`, `region_id`), see "Time" |
 | `services[]` | `stream` (required), `pnr`, `service_id` (required, unique in the multiplex), `lcn`, `visible`, `name`, `provider`, `type`, `pid_base`, `eit` (`auto`, `pass`, `off`), `scramble` (DVB Simulcrypt, see [Scrambled services](#scrambled-services)) |
 | `outputs[]` | `udp` (also RTP), `http_ts` and `srt`; `cbr_kbps` is not allowed, the multiplex sets the pace |
+| `custom_tables[]` | tables of your own (a BAT, an AIT, a NIT of your own), next to the generated tables or instead of one, see [custom-tables.md](custom-tables.md) |
 | `placement` | in a cluster: `group` (role `ingest`), `priority`, `adapters[]`, `zone`; the scheduler runs the multiplex on one node of the group and moves it when that node fails, see [In a cluster](#in-a-cluster) |
 | `cluster.nodes` | in a cluster: the one node that runs the multiplex (no job, not fenced, no failover); exclusive with `placement` |
 
