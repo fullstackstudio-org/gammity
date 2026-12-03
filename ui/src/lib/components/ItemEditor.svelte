@@ -14,6 +14,10 @@
   import { followLabel } from '../descramble';
   import { live } from '../live.svelte';
   import { labelOf, type Node } from '../schema';
+  import { findByPath } from '../media';
+  import { media } from '../media.svelte';
+  import MediaField from './MediaField.svelte';
+  import { onMount } from 'svelte';
   import { hasValue, splitKeys, variantProps, type ItemKind } from '../streamkeys';
   import AdvancedSection from './AdvancedSection.svelte';
   import FormSection from '../form/FormSection.svelte';
@@ -83,6 +87,27 @@
   const descrambleNow = $derived(split.descramble && list === 'inputs' && (item?.descramble != null || showDescramble));
   const descrambleAdvanced = $derived(split.descramble && list === 'inputs' && !descrambleNow);
 
+  // A picture (`image`) or a looping video (`file`) of the media library is picked from the library
+  // instead of typed; the raw path and URL stay editable under More options. A `file` input counts
+  // as a library file when its path is one at the moment the drawer opens (latched, so typing a
+  // path by hand does not swap the field away under the cursor).
+  onMount(() => {
+    if (!media.loaded) void media.load();
+  });
+  let latch = $state({ key: '', on: false });
+  $effect(() => {
+    const k = `${list}:${index}:${type}:${String(item?.id ?? '')}`;
+    if (latch.key === k || !media.loaded) return;
+    latch = { key: k, on: list === 'inputs' && type === 'file' && !!findByPath(media.items, item?.path) };
+  });
+  const mediaInput = $derived(list === 'inputs' && 'path' in parts.props && (type === 'image' || (type === 'file' && latch.on)));
+  const mediaKind = $derived(type === 'image' ? ('picture' as const) : type === 'file' ? ('video' as const) : undefined);
+  function pickMedia(p: string) {
+    item.path = p;
+    // Exactly one of path and url: choosing a library file replaces a URL.
+    if ('url' in parts.props && item.url != null) item.url = undefined;
+  }
+
   const defaultOf = (key: string) => ctx.model.shape(parts.props[key]).node.default;
   /** Advanced settings that hold a value other than their default. */
   const changed = $derived(
@@ -92,8 +117,23 @@
   const matches = (key: string, q: string) => q === '' || key.includes(q) || labelOf(key).toLowerCase().includes(q);
 </script>
 
+{#snippet mediaField()}
+  <div data-setting="path" class="fs-wide wide">
+    <span class="t-label">{type === 'image' ? 'Picture' : 'Video'}</span>
+    <MediaField kind={mediaKind} path={String(item.path ?? '')} url={String(item.url ?? '')} disabled={off} onchange={pickMedia} />
+  </div>
+{/snippet}
+
+{#snippet rawPath()}
+  <div data-setting="path-raw" class="fs-wide">
+    <Field node={parts.props.path} bind:value={item.path} path="{base}.path" label="Use a file path instead" />
+  </div>
+{/snippet}
+
 {#snippet keyField(key: string)}
-  {#if list === 'inputs' && type === 'stream' && key === 'stream'}
+  {#if mediaInput && key === 'path'}
+    {@render mediaField()}
+  {:else if list === 'inputs' && type === 'stream' && key === 'stream'}
     <div data-setting={key}>
       <StreamInputField bind:value={item[key] as string | undefined} path="{base}.{key}" selfId={s.id ?? ''} disabled={off} />
     </div>
@@ -158,6 +198,7 @@
         {/if}
         {#snippet more()}
           <div class="fs-grid">
+            {#if mediaInput}{@render rawPath()}{/if}
             {#if descrambleAdvanced && !keysOnly}<div class="fs-wide">{@render descrambleField()}</div>{/if}
             {#each advancedKeys as key (key)}
               <div data-setting={key} class:fs-wide={['object', 'array', 'union'].includes(ctx.model.shape(parts.props[key]).kind)}>
@@ -225,6 +266,7 @@
     {#if !keysOnly}
       <AdvancedSection storageKey="item-{list}-{type}" {changed} filterable={advancedKeys.length >= 25}>
         {#snippet children(q)}
+          {#if mediaInput && matches('path', q)}{@render rawPath()}{/if}
           {#if descrambleAdvanced && matches('descramble', q)}
             <div data-setting="descramble">
               <Field

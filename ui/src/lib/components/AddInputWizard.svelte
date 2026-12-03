@@ -8,6 +8,7 @@
   import { untrack } from 'svelte';
   import type { InputConfig } from '../prefill';
   import { nextItemId } from '../form/layout';
+  import { media } from '../media.svelte';
   import { describeItem, typeWord } from '../streamkeys';
   import { art } from '../illustrations/art';
   import SourceStep, { type Kind } from './SourceStep.svelte';
@@ -77,7 +78,7 @@
       <div class="step check">
         <img class="ok-art" src={art.success} alt="" width="88" height="88" />
         <dl class="sum">
-          <div class="fs-kv"><dt>Source</dt><dd>{typeWord(String(picked.type))} <span class="mono">{picked.type === 'stream' ? (live.rows[String((picked as { stream?: unknown }).stream)]?.name ?? describeItem(picked as Record<string, unknown>)) : describeItem(picked as Record<string, unknown>)}</span></dd></div>
+          <div class="fs-kv"><dt>Source</dt><dd>{typeWord(String(picked.type))} <span class="mono">{picked.type === 'stream' ? (live.rows[String((picked as { stream?: unknown }).stream)]?.name ?? describeItem(picked as Record<string, unknown>, media.items)) : describeItem(picked as Record<string, unknown>, media.items)}</span></dd></div>
           <div class="fs-kv"><dt>Place in the list</dt><dd>Input {position}{position === 1 ? ', the main input' : ', a backup'}</dd></div>
         </dl>
         {#if count > 0}

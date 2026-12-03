@@ -10,6 +10,7 @@
   import { copyText } from '../clipboard';
   import { bitrate, duration, int } from '../format';
   import { live } from '../live.svelte';
+  import { media } from '../media.svelte';
   import { describeItem, inputState, typeWord } from '../streamkeys';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
@@ -54,7 +55,7 @@
 
   const id = $derived(String(item.id));
   const look = $derived(li ? inputState(li) : { mark: 'off' as const, word: item.enabled === false ? 'Off' : 'Not saved yet', line: 'standby' as const });
-  const address = $derived(describeItem(item));
+  const address = $derived(describeItem(item, media.items));
   /** A `stream` input: the stream it takes, shown by name and linked (the id is what is copied). */
   const takes = $derived(item.type === 'stream' && typeof item.stream === 'string' && item.stream !== '' ? item.stream : null);
   const takesName = $derived(takes ? (live.rows[takes]?.name ?? takes) : '');

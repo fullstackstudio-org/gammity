@@ -11,6 +11,7 @@
   import { bitrate, dateTime } from '../../lib/format';
   import { live } from '../../lib/live.svelte';
   import type { InputConfig } from '../../lib/prefill';
+  import { media } from '../../lib/media.svelte';
   import { describeItem, inputState, typeWord } from '../../lib/streamkeys';
   import FormSection from '../../lib/form/FormSection.svelte';
   import ConfirmButton from '../../lib/components/ConfirmButton.svelte';
@@ -43,6 +44,11 @@
   const detail = $derived(st.detail);
   const items = $derived((s.draft?.inputs ?? []) as Obj[]);
   const liveOf = (item: Obj): InputInfo | undefined => detail?.inputs.find((i) => i.id === item?.id);
+
+  // The rows show the display name of a library file instead of its internal path.
+  onMount(() => {
+    if (!media.loaded) void media.load();
+  });
 
   // ---- the drawer ----------------------------------------------------------------------------
 
@@ -238,7 +244,7 @@
     {/if}
   </div>
 
-  <Drawer title={current ? `${typeWord(String(current.type))} input ${(openAt ?? 0) + 1}` : 'Input'} subtitle={current ? describeItem(current) : undefined} bind:open={drawerOpen} wide>
+  <Drawer title={current ? `${typeWord(String(current.type))} input ${(openAt ?? 0) + 1}` : 'Input'} subtitle={current ? describeItem(current, media.items) : undefined} bind:open={drawerOpen} wide>
     {#snippet actions()}
       {@const li = current ? liveOf(current) : undefined}
       {#if li && auth.canOperate && li.enabled && !li.error && !li.active && openAt !== null}

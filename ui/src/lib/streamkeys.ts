@@ -2,9 +2,10 @@
 // directly. Every other setting of the type sits in the one Advanced section of the drawer, so
 // nothing the schema has is unreachable (the drawer draws "all properties minus these").
 
-import type { InputInfo, OutputInfo } from './api-types';
+import type { InputInfo, MediaFile, OutputInfo } from './api-types';
 import type { MarkState } from './components/StatusMark.svelte';
 import { FAIL_CLOSED, failedClosed } from './drm';
+import { libraryName } from './media.ts';
 import type { Node, SchemaModel } from './schema';
 
 /** Fields of an input shown at once, by type. `id` is always first and `descramble` has its own block. */
@@ -16,6 +17,7 @@ export const INPUT_KEYS: Record<string, string[]> = {
   rtsp: ['url', 'transport'],
   rtmp: ['mode', 'url', 'name', 'key'],
   file: ['path', 'loop'],
+  image: ['path', 'text'],
   dvb: ['adapter', 'pnr'],
   capture: ['video_device', 'audio_device', 'format', 'width', 'height', 'fps'],
   gammity: ['from', 'stream', 'transport'],
@@ -93,7 +95,7 @@ export function splitKeys(
 type Obj = Record<string, unknown>;
 
 /** An input or output in a few words, without credentials: `udp://239.1.1.1:5000`, `adapter t1, program 103`. */
-export function describeItem(item: Obj): string {
+export function describeItem(item: Obj, library: MediaFile[] = []): string {
   const str = (k: string) => (typeof item[k] === 'string' && item[k] !== '' ? (item[k] as string) : undefined);
   const port = typeof item.port === 'number' ? `:${item.port}` : '';
   switch (item.type) {
@@ -112,8 +114,11 @@ export function describeItem(item: Obj): string {
       if (!url) return str('name') ?? str('path') ?? 'not set';
       return url.replace(/\/\/[^/@]*@/, '//').replace(/\?.*$/, '');
     }
-    case 'file':
-      return str('path') ?? 'path not set';
+    case 'file': {
+      // A library file shows its display name, not the internal path.
+      const p = str('path');
+      return p ? libraryName(library, p) : 'path not set';
+    }
     case 'dvb':
       return `adapter ${str('adapter') ?? '?'}${typeof item.pnr === 'number' ? `, program ${item.pnr}` : ''}`;
     case 'capture': {
@@ -134,6 +139,10 @@ export function describeItem(item: Obj): string {
     case 'dash':
     case 'icecast':
       return str('path') ?? 'default address';
+    case 'image': {
+      const p = str('path');
+      return p ? libraryName(library, p) : (str('url') ?? 'picture not set');
+    }
     default:
       return str('path') ?? str('url') ?? '';
   }

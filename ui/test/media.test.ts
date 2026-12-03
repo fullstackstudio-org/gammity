@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import type { MediaFile } from '../src/lib/api-types.ts';
 import { applyFallback, fallbackIndex, fallbackSkip, previewFallback, type FallbackSpec } from '../src/lib/bulkfallback.ts';
 import { initialValues, recipeOf, splitStreams } from '../src/lib/bulkrecipes.ts';
-import { acceptOf, arrange, deleteBlock, detailText, findByPath, GLOBAL_FALLBACK, metaText, pickFiles, STREAM_FALLBACK, useRows, usedStreams, usedText } from '../src/lib/media.ts';
+import { acceptOf, arrange, deleteBlock, detailText, findByPath, GLOBAL_FALLBACK, libraryName, metaText, pickFiles, STREAM_FALLBACK, useRows, usedStreams, usedText } from '../src/lib/media.ts';
 
 const file = (over: Partial<MediaFile> = {}): MediaFile => ({
   id: 'm0123456789ab',
@@ -158,4 +158,11 @@ test('the recipe builds the request and leaves streams out', () => {
   const removal = def.build({ ...initialValues(def), kind: 'none' }, { count: 1 });
   assert.deepEqual(removal.errors, []);
   assert.deepEqual(removal.action, { action: 'set_fallback', fallback: { kind: 'none' }, spec: { kind: 'none' } });
+});
+
+test('libraryName: the display name of a library file, else the path itself', () => {
+  const items = [file({ path: '/data/media/m0123456789ab.png', name: 'iptv-slate-outage-720p.png' })];
+  assert.equal(libraryName(items, '/data/media/m0123456789ab.png'), 'iptv-slate-outage-720p.png');
+  assert.equal(libraryName(items, '/elsewhere/own.png'), '/elsewhere/own.png');
+  assert.equal(libraryName([], '/data/media/m0123456789ab.png'), '/data/media/m0123456789ab.png');
 });

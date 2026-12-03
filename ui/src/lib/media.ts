@@ -13,6 +13,14 @@ export function findByPath(items: MediaFile[], path: unknown): MediaFile | undef
   return items.find((m) => m.path === path);
 }
 
+/**
+ * The display name of the library file stored at `path`, or the path itself when it is not a
+ * library file (a hand-typed path, a deleted file, a library that is not loaded yet).
+ */
+export function libraryName(items: MediaFile[], path: string): string {
+  return findByPath(items, path)?.name ?? path;
+}
+
 /** What `MediaUse.input` says for the global fallback (`settings.failover.fallback`); its stream is empty. */
 export const GLOBAL_FALLBACK = 'settings.failover.fallback';
 /** What `MediaUse.input` says for the `backup.fallback` of a stream. */

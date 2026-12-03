@@ -58,7 +58,7 @@ test.beforeAll(async ({ playwright }) => {
 test.afterAll(async ({ playwright }) => {
   const { api, csrf, rev } = await admin(playwright);
   // Streams first: a file that a stream uses cannot be deleted.
-  await api.post('/api/v1/bulk/streams', { data: { action: 'delete', ids: ['mf-a', 'mf-b'] }, headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
+  await api.post('/api/v1/bulk/streams', { data: { action: 'delete', ids: ['mf-a', 'mf-b', 'mf-img'] }, headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
   const list = (await (await api.get('/api/v1/media')).json()) as { data: { items: { id: string }[] } };
   for (const m of list.data.items) await api.delete(`/api/v1/media/${m.id}`, { headers: { 'X-CSRF-Token': csrf } });
   await api.dispose();
@@ -291,4 +291,52 @@ test('an observer sees the library but cannot change it', async ({ page, playwri
   await expect(panel(page).getByRole('button', { name: 'Download' })).toBeVisible();
   await expect(panel(page).getByRole('button', { name: 'Delete' })).toHaveCount(0);
   await expect(panel(page).getByRole('textbox', { name: 'Name' })).toHaveCount(0);
+});
+
+test('an image input shows its library name and its picture is changed again from the input drawer', async ({ page, playwright }) => {
+  const { api, csrf, rev } = await admin(playwright);
+  const upload = async (name: string) => {
+    const up = await api.post('/api/v1/media', { headers: { 'X-CSRF-Token': csrf }, multipart: { file: { name, mimeType: 'image/png', buffer: readFileSync(png) } } });
+    expect(up.ok(), await up.text()).toBe(true);
+    return ((await up.json()) as { data: { uploaded: { path: string }[] } }).data.uploaded[0].path;
+  };
+  const first = await upload('pick-first.png');
+  const second = await upload('pick-second.png');
+  const data = { id: 'mf-img', name: 'Media image', enabled: false, inputs: [{ type: 'image', id: 'slate', path: first }], outputs: [{ type: 'http_ts', id: 'ts' }] };
+  const made = await api.post('/api/v1/streams', { data, headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
+  expect(made.ok(), await made.text()).toBe(true);
+  await api.dispose();
+
+  await login(page);
+  await page.goto('/#/streams/mf-img/inputs');
+  // The row says the display name, not the internal path.
+  const row = page.locator('li.irow').filter({ hasText: 'pick-first.png' }).first();
+  await expect(row).toBeVisible();
+  await expect(page.getByText(first)).toHaveCount(0);
+  await row.getByText('pick-first.png').click();
+
+  const drawer = page.locator('[data-item="inputs:0"]');
+  const field = drawer.locator('[data-setting="path"]');
+  await expect(field.getByTestId('media-name')).toHaveText('pick-first.png');
+  await expect(field).toContainText('PNG · 64×36');
+  // The raw path stays reachable, but only under More options.
+  await drawer.getByRole('button', { name: /More options/ }).click();
+  await expect(drawer.locator('[data-setting="path-raw"] input')).toHaveValue(first);
+  await expect(drawer.locator('[data-setting="path-raw"] input')).toBeVisible();
+
+  await field.getByRole('button', { name: 'Change' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Choose a picture' });
+  // Pictures only.
+  await expect(dialog.getByText('h264_aac_spts.ts')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Use pick-second.png' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(field.getByTestId('media-name')).toHaveText('pick-second.png');
+  await page.getByRole('button', { name: 'Done' }).click();
+  // The row follows the draft before it is saved.
+  await expect(page.locator('li.irow')).toContainText('pick-second.png');
+
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: /^Save/ }).click();
+  await expect.poll(() => streamInputs('mf-img')[0]?.path).toBe(second);
+  expect(streamInputs('mf-img')[0]).not.toHaveProperty('url');
 });
