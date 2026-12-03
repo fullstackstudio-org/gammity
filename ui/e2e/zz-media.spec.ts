@@ -228,3 +228,40 @@ test('an observer sees the library but cannot change it', async ({ page, playwri
   await expect(card(page, 'obs.png').getByRole('button', { name: 'Delete' })).toHaveCount(0);
   await expect(card(page, 'obs.png').getByRole('button', { name: 'Rename' })).toHaveCount(0);
 });
+
+const streamBackup = (id: string): { fallback?: unknown } =>
+  ((JSON.parse(readFileSync(CONFIG, 'utf8')) as { streams: { id: string; backup?: { fallback?: unknown } }[] }).streams.find((s) => s.id === id)?.backup) ?? {};
+
+test('the one fallback control: picture, none and another stream clean up each other', async ({ page }) => {
+  await login(page);
+  await page.goto('/#/streams/mf-b/inputs');
+  const fb = page.locator('section.fb');
+  const save = async () => {
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.getByRole('dialog').getByRole('button', { name: /^Save/ }).click();
+  };
+  // Nothing set: the server default is named.
+  await fb.getByRole('button', { name: 'Server default', exact: true }).click();
+  await expect(fb).toContainText('Server default:');
+
+  // Another stream: the picker lists this server's other streams, never the stream itself.
+  await fb.getByRole('button', { name: 'Another stream', exact: true }).click();
+  await expect(fb.getByRole('button', { name: /Media B/ })).toHaveCount(0);
+  await fb.getByRole('button', { name: /Media A/ }).click();
+  await save();
+  await expect.poll(() => streamBackup('mf-b').fallback).toEqual({ stream: 'mf-a' });
+
+  // Picture replaces it: the own input is added and backup.fallback is cleared.
+  await fb.getByRole('button', { name: 'Picture', exact: true }).click();
+  await fb.getByRole('button', { name: 'Choose a picture' }).click();
+  await page.getByRole('dialog', { name: 'Choose a picture' }).getByRole('button', { name: 'Use No signal' }).click();
+  await save();
+  await expect.poll(() => streamInputs('mf-b').at(-1)?.type).toBe('image');
+  expect(streamBackup('mf-b').fallback).toBeUndefined();
+
+  // None removes the own input and sets "none".
+  await fb.getByRole('button', { name: 'None', exact: true }).click();
+  await save();
+  await expect.poll(() => streamBackup('mf-b').fallback).toBe('none');
+  expect(streamInputs('mf-b').some((i) => i.type === 'image')).toBe(false);
+});

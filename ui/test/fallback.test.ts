@@ -1,7 +1,7 @@
 // The fallback of a stream as a config value and in words. Run with `npm run test:unit`.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { describeInfo, describeValue, fallbackMode, fromInput, toInput, withMode } from '../src/lib/fallback.ts';
+import { applyStreamMode, describeInfo, describeValue, fallbackMode, fromInput, ownFallbackKind, streamFallbackMode, toInput, withMode } from '../src/lib/fallback.ts';
 
 test('the mode follows the shape of the value', () => {
   assert.equal(fallbackMode(undefined), 'unset');
@@ -41,4 +41,51 @@ test('values and status lines in words', () => {
   assert.equal(describeInfo({ origin: 'stream', kind: 'gammity', target: 'hq,east/news' }), 'Fallback of this stream: stream news on hq,east');
   assert.equal(describeInfo({ origin: 'none' }), 'No fallback');
   assert.equal(describeInfo(undefined), 'No fallback');
+});
+
+const udp = { id: 'a', type: 'udp' };
+const pic = { id: 'fb', type: 'image', path: '/m/a.png' };
+const clip = { id: 'fb', type: 'file', path: '/m/a.ts', loop: true };
+
+test('the stream control derives one mode from the own input and backup.fallback', () => {
+  assert.equal(streamFallbackMode([udp], undefined), 'default');
+  assert.equal(streamFallbackMode([udp], 'none'), 'none');
+  assert.equal(streamFallbackMode([udp], { stream: 'news' }), 'stream');
+  assert.equal(streamFallbackMode([udp], { gammity: { from: ['hq'], stream: 'news' } }), 'stream');
+  assert.equal(streamFallbackMode([udp, pic], undefined), 'picture');
+  assert.equal(streamFallbackMode([udp, clip], undefined), 'video');
+  // An own input wins over backup.fallback; a lone looping file is the primary input, not a fallback.
+  assert.equal(streamFallbackMode([udp, pic], 'none'), 'picture');
+  assert.equal(streamFallbackMode([clip], undefined), 'default');
+  assert.equal(ownFallbackKind([udp, { id: 'f', type: 'file', path: 'x', loop: false }]), null);
+});
+
+test('changing the mode cleans up the other side', () => {
+  // default -> picture: own input appended, nothing in backup.fallback
+  let r = applyStreamMode([udp], undefined, 'picture', 'fallback');
+  assert.deepEqual(r.inputs, [udp, { id: 'fallback', type: 'image', path: '' }]);
+  assert.equal(r.fallback, undefined);
+  // picture -> video keeps the input id
+  r = applyStreamMode([udp, pic], undefined, 'video');
+  assert.deepEqual(r.inputs, [udp, { id: 'fb', type: 'file', path: '', loop: true }]);
+  // picture -> none removes the own input and sets "none"
+  r = applyStreamMode([udp, pic], undefined, 'none');
+  assert.deepEqual(r.inputs, [udp]);
+  assert.equal(r.fallback, 'none');
+  // none -> picture clears backup.fallback
+  r = applyStreamMode([udp], 'none', 'picture');
+  assert.equal(r.fallback, undefined);
+  assert.equal(r.inputs.length, 2);
+  // video -> stream: input removed, an empty stream awaits the picker
+  r = applyStreamMode([udp, clip], undefined, 'stream');
+  assert.deepEqual(r.inputs, [udp]);
+  assert.deepEqual(r.fallback, { stream: '' });
+  // stream -> default unsets; same mode changes nothing
+  r = applyStreamMode([udp], { stream: 'news' }, 'default');
+  assert.equal(r.fallback, undefined);
+  const same = [udp];
+  const keep = { stream: 'news' };
+  r = applyStreamMode(same, keep, 'stream');
+  assert.equal(r.inputs, same);
+  assert.equal(r.fallback, keep);
 });

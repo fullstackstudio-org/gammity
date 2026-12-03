@@ -19,8 +19,6 @@
   import EmptyState from '../../lib/components/EmptyState.svelte';
   import FailoverSettings from '../../lib/components/FailoverSettings.svelte';
   import FallbackPicker from '../../lib/components/FallbackPicker.svelte';
-  import FallbackField from '../../lib/form/FallbackField.svelte';
-  import { describeInfo, describeValue } from '../../lib/fallback';
   import { settingsHref } from '../../lib/nav';
   import Icon from '../../lib/components/Icon.svelte';
   import InputStatus from '../../lib/components/InputStatus.svelte';
@@ -135,12 +133,6 @@
     if (i > 0 && last && (it?.type === 'image' || (it?.type === 'file' && it?.loop !== false && items.length > 2))) return 'Fallback';
     return i === 0 ? 'Primary' : `Backup ${i}`;
   }
-  // The fallback in force (saved state) and the per-stream override of the global one.
-  const ownFallback = $derived(roleOf(items.length - 1) === 'Fallback' || (items.length === 1 && items[0]?.type === 'image'));
-  const fallbackLine = $derived(describeInfo(detail?.backup.fallback, (id) => live.streams.find((r) => r.id === id)?.name ?? id));
-  const globalFallback = $derived(globalFailover.fallback);
-  let overriding = $state(false);
-  const showOverride = $derived(overriding || (s.draft?.backup?.fallback !== undefined && s.draft?.backup?.fallback !== null));
 </script>
 
 <SettingsBoundary {s}>
@@ -240,26 +232,8 @@
     {/if}
 
     {#if s.draft}
-      <FormSection title="Fallback" intro="What viewers see when every input has failed: nothing, a still picture or a video loop. It is added as the last input of the list.">
-        <FallbackPicker {s} streamId={st.id} bare />
-        {#if !ownFallback}
-          <div class="fbline">
-            <span>
-              {fallbackLine}{#if detail?.backup.fallback?.origin === 'global'}{' '}(<a href={settingsHref('defaults')}>Settings › Stream defaults</a>){/if}{#if detail?.backup.fallback?.skipped}: not used, {detail.backup.fallback.skipped}{/if}
-            </span>
-            {#if s.editable && !showOverride}
-              <button type="button" class="btn small ghost" onclick={() => (overriding = true)}>Change for this stream</button>
-            {/if}
-          </div>
-          {#if showOverride && s.draft.backup}
-            <div class="fbover" data-setting="backup.fallback">
-              <span class="t-meta">
-                For this stream: Global follows {globalFallback ? `the global fallback (${describeValue(globalFallback)})` : 'Settings › Stream defaults (no fallback set there)'}; a picture or video above is the stream's own.
-              </span>
-              <FallbackField bind:value={s.draft.backup.fallback} disabled={!s.editable} unsetLabel="Global" modes={['unset', 'none', 'stream']} selfId={st.id} />
-            </div>
-          {/if}
-        {/if}
+      <FormSection title="Fallback" intro="What viewers see when every input has failed.">
+        <FallbackPicker {s} streamId={st.id} bare info={detail?.backup.fallback} />
       </FormSection>
     {/if}
   </div>
@@ -313,19 +287,6 @@
 </SettingsBoundary>
 
 <style>
-  .fbline {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: var(--s-2) var(--s-3);
-    margin-top: var(--s-3);
-  }
-  .fbover {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-2);
-    margin-top: var(--s-2);
-  }
   .head {
     display: flex;
     align-items: baseline;

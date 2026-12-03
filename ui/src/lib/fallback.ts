@@ -144,3 +144,66 @@ export function describeInfo(info: FallbackInfoLike | null | undefined, name: (i
       return 'No fallback';
   }
 }
+
+// ---- the one control on a stream's Inputs tab ------------------------------------------------
+//
+// A stream has two places a fallback can live: its own last input (a picture or a looping clip,
+// edited in the input list) and `backup.fallback` (follow the server default, none, or another
+// stream). The control shows them as one choice; these functions derive its mode from both and
+// keep the two sides clean when the mode changes.
+
+/** What the control shows for one stream. */
+export type StreamFallbackMode = 'default' | 'none' | 'picture' | 'video' | 'stream';
+
+type InputLike = Record<string, unknown>;
+
+/** The own-input fallback of a stream: its last input when that is a picture or a looping clip. */
+export function ownFallbackKind(inputs: readonly InputLike[] | null | undefined): 'picture' | 'video' | null {
+  const list = inputs ?? [];
+  const last = list.length > 0 ? list[list.length - 1] : undefined;
+  if (last?.type === 'image') return 'picture';
+  if (last?.type === 'file' && last?.loop !== false && list.length > 1) return 'video';
+  return null;
+}
+
+/** The mode of a stream: an own input wins over `backup.fallback`, as it does on the server. */
+export function streamFallbackMode(inputs: readonly InputLike[] | null | undefined, fallback: unknown): StreamFallbackMode {
+  const own = ownFallbackKind(inputs);
+  if (own) return own;
+  const m = fallbackMode(fallback);
+  if (m === 'none') return 'none';
+  if (m === 'stream') return 'stream';
+  return 'default';
+}
+
+/**
+ * The inputs and `backup.fallback` after the user picks `next`. Leaving picture or video removes
+ * the own fallback input; picking picture or video clears `backup.fallback` (an own input wins
+ * anyway); none and stream set it; "default" unsets it. `newId` names a fresh own input. Returns
+ * the same arrays and value when nothing changes.
+ */
+export function applyStreamMode(
+  inputs: readonly InputLike[],
+  fallback: unknown,
+  next: StreamFallbackMode,
+  newId = 'fallback',
+): { inputs: InputLike[]; fallback: FallbackValue | undefined } {
+  const current = streamFallbackMode(inputs, fallback);
+  if (next === current) return { inputs: inputs as InputLike[], fallback: fallback as FallbackValue | undefined };
+  const own = ownFallbackKind(inputs) !== null;
+  const keep = own ? inputs.slice(0, -1) : [...inputs];
+  switch (next) {
+    case 'picture':
+    case 'video': {
+      const id = own ? String(inputs[inputs.length - 1]?.id ?? newId) : newId;
+      const input: InputLike = next === 'picture' ? { id, type: 'image', path: '' } : { id, type: 'file', path: '', loop: true };
+      return { inputs: [...keep, input], fallback: undefined };
+    }
+    case 'none':
+      return { inputs: keep, fallback: 'none' };
+    case 'stream':
+      return { inputs: keep, fallback: fallbackMode(fallback) === 'stream' ? (fallback as FallbackValue) : { stream: '' } };
+    case 'default':
+      return { inputs: keep, fallback: undefined };
+  }
+}
