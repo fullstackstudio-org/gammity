@@ -113,6 +113,16 @@ impl PidTable {
         usize::from(new)
     }
 
+    /// The state of `pid`, if it was seen.
+    #[inline]
+    pub(crate) fn get(&self, pid: u16) -> Option<&PidState> {
+        let slot = self.slots.get(usize::from(pid & 0x1FFF)).copied()?;
+        if slot == NO_SLOT {
+            return None;
+        }
+        self.pids.get(usize::from(slot))
+    }
+
     /// Bytes of state this table holds (slot array plus the reserved slot capacity).
     pub(crate) fn state_bytes(&self) -> usize {
         std::mem::size_of::<[u16; 0x2000]>()
