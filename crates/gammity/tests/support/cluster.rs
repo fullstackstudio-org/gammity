@@ -128,6 +128,9 @@ pub struct Options {
     pub play_urls: bool,
     /// Extra keys of the `http` section per node (merged into it, next to the listeners).
     pub http_extra: Vec<(usize, Value)>,
+    /// Extra keys of the entry of node `i` in `cluster.nodes` (merged into it, in the config
+    /// of every node).
+    pub node_extra: Vec<(usize, Value)>,
 }
 
 /// One gammity process.
@@ -319,6 +322,12 @@ impl TestCluster {
                 })
             })
             .collect();
+        let mut nodes_json = nodes_json;
+        for (i, extra) in &options.node_extra {
+            for (k, v) in extra.as_object().into_iter().flatten() {
+                nodes_json[*i][k] = v.clone();
+            }
+        }
         let mut nodes = Vec::new();
         for (i, (api_port, cluster_port)) in ports.iter().copied().enumerate() {
             let id = format!("n{i}");

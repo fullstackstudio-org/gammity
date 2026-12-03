@@ -585,14 +585,112 @@ pub struct ClusterSync {
     /// (`"epg.sources"`) or entries of a shared list (`"streams:tag=local"`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<String>,
+    /// Fields of the shared streams that every node of the cluster (or of the group) keeps
+    /// for itself: `inputs` (with `backup`), `outputs`, `dvr`, `transcode`, `epg`. A stream
+    /// that arrives new starts with the controller's value; after that each node changes its
+    /// own. Needs cluster protocol 1.2 on every node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own: Vec<StreamPart>,
 }
 
 impl ClusterSync {
     /// Whether it names nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.share.is_empty() && self.exclude.is_empty()
+        self.share.is_empty() && self.exclude.is_empty() && self.own.is_empty()
     }
+}
+
+/// A field of a shared stream that a node can keep for itself (`own`).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamPart {
+    /// `inputs` and `backup`.
+    Inputs,
+    /// `outputs`.
+    Outputs,
+    /// `dvr`.
+    Dvr,
+    /// `transcode`.
+    Transcode,
+    /// `epg`.
+    Epg,
+}
+
+impl StreamPart {
+    /// The name in the config.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Inputs => "inputs",
+            Self::Outputs => "outputs",
+            Self::Dvr => "dvr",
+            Self::Transcode => "transcode",
+            Self::Epg => "epg",
+        }
+    }
+
+    /// The keys of a stream this part stands for.
+    #[must_use]
+    pub fn fields(self) -> &'static [&'static str] {
+        match self {
+            Self::Inputs => &["inputs", "backup"],
+            Self::Outputs => &["outputs"],
+            Self::Dvr => &["dvr"],
+            Self::Transcode => &["transcode"],
+            Self::Epg => &["epg"],
+        }
+    }
+}
+
+/// The keyword `none`, used where either a selection or nothing can be given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NoneKeyword {
+    /// Nothing.
+    None,
+}
+
+/// Which of the shared entries of a list a node takes: `"none"` or a selector by id,
+/// category or tag (an entry that matches any list is taken).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum NodeSelection {
+    /// None of the shared entries.
+    None(NoneKeyword),
+    /// The shared entries that match the selector.
+    Selector(super::LinkSelector),
+}
+
+/// What one node takes of what its cluster and groups share (`cluster.nodes[].sync`, the
+/// `sync` of a neighbor node). A node can only take less: it narrows lists, keeps parts
+/// local and keeps fields of the shared streams for itself. Written by the controller into
+/// every node's file, so every node agrees on who takes what; change it on the controller.
+/// Needs cluster protocol 1.2 on every node.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeSync {
+    /// Which shared streams the node takes. Absent: every shared stream. A shared stream
+    /// it does not take is removed from the node when the node's copy equals the shared one
+    /// (fields it keeps for itself aside); a different stream with that id stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streams: Option<NodeSelection>,
+    /// Which shared multiplexes the node takes (absent: every one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multiplexes: Option<NodeSelection>,
+    /// Which shared transcoders the node takes, by id (absent: every one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcoders: Option<NodeSelection>,
+    /// Shared parts the node keeps local: a section (`"users"`, `"transcode_profiles"`) or
+    /// a part of one (`"epg.sources"`, `"settings.failover"`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local: Vec<String>,
+    /// Fields of the shared streams the node keeps for itself. Absent: those of the cluster
+    /// or group (`own` there); `[]`: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<Vec<StreamPart>>,
 }
 
 impl Cluster {
@@ -796,6 +894,10 @@ pub struct ClusterNode {
     /// (`url` defaults to `api_url`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manage: Option<super::NodeManage>,
+    /// What this node takes of the shared config: less than its cluster and groups share.
+    /// Controller-managed: the controller writes it into every node's file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync: Option<NodeSync>,
     /// Set by `Config::resolve` on an entry made from `nodes[]`; never from a config file.
     #[serde(skip)]
     #[schemars(skip)]

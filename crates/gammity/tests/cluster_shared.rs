@@ -829,3 +829,143 @@ fn a_controller_that_refuses_its_adopted_state_takes_a_fixing_change() {
         },
     );
 }
+
+/// The stream `id` of node `i`'s running config (`Null` when it has none).
+fn running_stream(c: &TestCluster, i: usize, id: &str) -> Value {
+    api(c, i, "/api/v1/config")["data"]["config"]["streams"]
+        .as_array()
+        .and_then(|l| l.iter().find(|s| s["id"] == id).cloned())
+        .unwrap_or(Value::Null)
+}
+
+/// The input path of stream `id` on node `i`.
+fn input_path(c: &TestCluster, i: usize, id: &str) -> String {
+    running_stream(c, i, id)["inputs"][0]["path"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned()
+}
+
+/// `PATCH /api/v1/streams/{id}` on node `i`.
+fn patch_stream(c: &TestCluster, i: usize, id: &str, body: &Value) -> support::cluster::Reply {
+    let rev = revision(c, i);
+    send(
+        c.nodes[i].api(),
+        "PATCH",
+        &format!("/api/v1/streams/{id}"),
+        Some(body),
+        &[("If-Match", rev.as_str())],
+    )
+    .expect("the node answers")
+}
+
+/// Node-level sharing (task 9) end to end: n1 takes only the `hd` streams, n2 keeps its own
+/// inputs. The controller moves from n0 to the narrowed n1 and then to n2: neither shrinks
+/// the shared streams nor spreads what it keeps for itself.
+#[test]
+fn node_policies_hold_through_controller_changes() {
+    let own_inputs = |path: &str| json!([{ "type": "file", "id": "f", "path": path }]);
+    let mut c = TestCluster::start(
+        "shared-policy",
+        3,
+        &Options {
+            cluster_extra: (0..3)
+                .map(|i| (i, json!({ "sync": { "share": ["streams"] } })))
+                .collect(),
+            node_extra: vec![
+                (1, json!({ "sync": { "streams": { "tags": ["hd"] } } })),
+                (2, json!({ "sync": { "own": ["inputs"] } })),
+            ],
+            ..Options::default()
+        },
+    );
+    let all = [0, 1, 2];
+    assert!(make_controller(&mut c, 0), "n0 never became controller");
+    wait_for(&c, "in sync", PROPAGATE, |c| in_sync(c, 0));
+
+    for (id, tag) in [("hd1", "hd"), ("sd1", "sd")] {
+        let r = create_stream(&c, 0, &stream(id, json!({ "tags": [tag] })));
+        assert_eq!(r.status, 200, "{}", r.body);
+    }
+    wait_for(&c, "the streams where they are taken", PROPAGATE, |c| {
+        let has = |i: usize, id: &str| streams(c, i).contains(&id.to_owned());
+        has(0, "sd1") && has(2, "hd1") && has(2, "sd1") && has(1, "hd1") && in_sync(c, 0)
+    });
+    assert!(
+        !streams(&c, 1).contains(&"sd1".to_owned()),
+        "n1 takes hd only"
+    );
+
+    // n2 keeps its own inputs; n1 may not change a shared field, but a stream it does not
+    // take is its own.
+    let r = patch_stream(
+        &c,
+        2,
+        "hd1",
+        &json!({ "inputs": own_inputs("/nonexistent/n2.ts") }),
+    );
+    assert_eq!(r.status, 200, "own inputs are a local change: {}", r.body);
+    let r = patch_stream(
+        &c,
+        1,
+        "hd1",
+        &json!({ "inputs": own_inputs("/nonexistent/n1.ts") }),
+    );
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert_eq!(r.json()["error"]["code"], "not_controller", "{}", r.body);
+    let r = create_stream(&c, 1, &stream("n1-local", json!({ "tags": ["sd"] })));
+    assert_eq!(
+        r.status, 200,
+        "a stream n1 does not take is local: {}",
+        r.body
+    );
+
+    // The narrowed node becomes controller and adds a stream: the streams it does not take
+    // stay shared, and n2 keeps its inputs.
+    assert!(make_controller(&mut c, 1), "n1 never became controller");
+    wait_for(&c, "in sync under n1", PROPAGATE, |c| in_sync(c, 1));
+    let r = loop {
+        let r = create_stream(&c, 1, &stream("hd2", json!({ "tags": ["hd"] })));
+        if r.status != 503 {
+            break r;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(r.status, 200, "{}", r.body);
+    wait_for(&c, "hd2 everywhere", PROPAGATE, |c| {
+        all.iter()
+            .all(|&i| streams(c, i).contains(&"hd2".to_owned()))
+            && in_sync(c, 1)
+    });
+    for &i in &[0, 2] {
+        assert!(
+            streams(&c, i).contains(&"sd1".to_owned()),
+            "node {i} lost sd1"
+        );
+        assert!(!streams(&c, i).contains(&"n1-local".to_owned()), "node {i}");
+    }
+    assert!(streams(&c, 1).contains(&"n1-local".to_owned()));
+    assert_eq!(input_path(&c, 2, "hd1"), "/nonexistent/n2.ts");
+    assert_eq!(input_path(&c, 0, "hd1"), "/nonexistent/hd1.ts");
+
+    // n2 (own inputs) becomes controller and renames hd1: the name reaches everyone, its
+    // inputs reach no one.
+    assert!(make_controller(&mut c, 2), "n2 never became controller");
+    wait_for(&c, "in sync under n2", PROPAGATE, |c| in_sync(c, 2));
+    let r = loop {
+        let r = patch_stream(&c, 2, "hd1", &json!({ "description": "evening" }));
+        if r.status != 503 {
+            break r;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(r.status, 200, "{}", r.body);
+    wait_for(&c, "the description everywhere", PROPAGATE, |c| {
+        all.iter()
+            .all(|&i| running_stream(c, i, "hd1")["description"] == "evening")
+    });
+    assert_eq!(input_path(&c, 0, "hd1"), "/nonexistent/hd1.ts");
+    assert_eq!(input_path(&c, 1, "hd1"), "/nonexistent/hd1.ts");
+    assert_eq!(input_path(&c, 2, "hd1"), "/nonexistent/n2.ts");
+    assert!(streams(&c, 0).contains(&"sd1".to_owned()));
+}

@@ -376,10 +376,187 @@ impl Validator {
             return;
         }
         for node in &cluster.nodes {
-            if let Err(conflicts) = crate::shared::node_pieces(cluster, &node.id) {
+            if let Err(conflicts) = crate::shared::inherited_pieces(cluster, &node.id) {
                 for message in conflicts {
                     self.error("cluster.groups", message);
                 }
+            }
+        }
+        self.sync_own(cluster);
+        for (j, node) in cluster.nodes.iter().enumerate() {
+            self.node_sync(cluster, j, node);
+        }
+    }
+
+    /// `cluster.sync.own` and `cluster.groups[].sync.own`: fields of shared streams every
+    /// member keeps for itself, the controller as well.
+    fn sync_own(&mut self, cluster: &Cluster) {
+        let specs = std::iter::once(("cluster.sync".to_owned(), "*", cluster.sync.as_ref())).chain(
+            cluster.groups.iter().enumerate().map(|(i, g)| {
+                (
+                    format!("cluster.groups[{i}].sync"),
+                    g.id.as_str(),
+                    g.sync.as_ref(),
+                )
+            }),
+        );
+        for (path, scope, spec) in specs {
+            let Some(spec) = spec.filter(|s| !s.own.is_empty()) else {
+                continue;
+            };
+            let shares_streams = crate::shared::all_pieces(cluster)
+                .iter()
+                .any(|p| p.scope == scope && p.section == "streams");
+            if shares_streams {
+                self.warn(
+                    &format!("{path}.own"),
+                    "the controller keeps these fields for itself as well: a change of them on the controller changes only the controller (a stream created there starts on every node with the controller's value)",
+                );
+            } else {
+                self.warn(
+                    &format!("{path}.own"),
+                    "has no effect: this list shares no streams",
+                );
+            }
+            for (k, part) in spec.own.iter().enumerate() {
+                if spec.own[..k].contains(part) {
+                    self.error(
+                        &format!("{path}.own[{k}]"),
+                        format!("{} is listed twice", part.as_str()),
+                    );
+                }
+            }
+        }
+    }
+
+    /// `cluster.nodes[j].sync` (the `sync` of a neighbor node): what one node takes of what
+    /// its cluster and groups share (AD-N8). It can only take less: naming a part that is not
+    /// shared with it has no effect, and a controller candidate that takes less cannot change
+    /// what it does not take while it is the controller (AD-N9).
+    fn node_sync(&mut self, cluster: &Cluster, j: usize, node: &crate::model::ClusterNode) {
+        use crate::model::NodeSelection;
+        use crate::shared::{Part, Selector};
+        let Some(spec) = &node.sync else {
+            return;
+        };
+        let base = format!("cluster.nodes[{j}].sync");
+        let inherited = crate::shared::inherited_pieces(cluster, &node.id).unwrap_or_default();
+        let has_entries = |section: &str| {
+            inherited
+                .iter()
+                .any(|p| p.section == section && matches!(p.part, Part::Entries { .. }))
+        };
+        for (k, text) in spec.local.iter().enumerate() {
+            let path = format!("{base}.local[{k}]");
+            if spec.local[..k].contains(text) {
+                self.error(&path, format!("\"{text}\" is listed twice"));
+                continue;
+            }
+            let one = crate::model::NodeSync {
+                local: vec![text.clone()],
+                ..crate::model::NodeSync::default()
+            };
+            let selectors = match crate::shared::local_selectors(&one) {
+                Ok(s) => s,
+                Err(e) => {
+                    for message in e {
+                        self.error(&path, message);
+                    }
+                    continue;
+                }
+            };
+            let shared = selectors.iter().any(|s| match s {
+                Selector::Section(section) => inherited.iter().any(|p| p.section == *section),
+                Selector::Part(section, key) => inherited.iter().any(|p| {
+                    p.section == *section
+                        && match &p.part {
+                            Part::Key(k) => k == key,
+                            Part::Whole { except } => !except.contains(key),
+                            Part::Entries { .. } => false,
+                        }
+                }),
+                Selector::Entries(..) | Selector::None(_) => false,
+            });
+            if !shared {
+                self.warn(
+                    &path,
+                    format!(
+                        "\"{text}\" is not shared with node {}: keeping it local has no effect",
+                        node.id
+                    ),
+                );
+            }
+        }
+        for (field, section, sel) in [
+            ("streams", "streams", &spec.streams),
+            ("multiplexes", "multiplexes", &spec.multiplexes),
+            ("transcoders", "transcoders", &spec.transcoders),
+        ] {
+            let Some(sel) = sel else { continue };
+            let path = format!("{base}.{field}");
+            if section == "transcoders"
+                && let NodeSelection::Selector(s) = sel
+                && (!s.categories.is_empty() || !s.tags.is_empty())
+            {
+                self.error(&path, "transcoders are chosen by id (ids)");
+            }
+            if let NodeSelection::Selector(s) = sel
+                && s.is_empty()
+            {
+                self.warn(
+                    &path,
+                    "an empty selection takes none of the shared entries; write \"none\" to say so",
+                );
+            }
+            if !has_entries(section) {
+                self.warn(
+                    &path,
+                    format!(
+                        "no {section} are shared with node {}: the selection has no effect",
+                        node.id
+                    ),
+                );
+            }
+        }
+        if let Some(own) = &spec.own {
+            for (k, part) in own.iter().enumerate() {
+                if own[..k].contains(part) {
+                    self.error(
+                        &format!("{base}.own[{k}]"),
+                        format!("{} is listed twice", part.as_str()),
+                    );
+                }
+            }
+            if !own.is_empty() && !has_entries("streams") {
+                self.warn(
+                    &format!("{base}.own"),
+                    format!(
+                        "no streams are shared with node {}: keeping fields of them has no effect",
+                        node.id
+                    ),
+                );
+            }
+        }
+        if node.has_role(ClusterRole::Controller) {
+            let pieces = crate::shared::node_pieces(cluster, &node.id).unwrap_or_default();
+            let narrows = pieces.iter().any(|p| p.narrow.is_some());
+            let keeps = !spec.local.is_empty() || spec.own.as_ref().is_some_and(|o| !o.is_empty());
+            let mut what = Vec::new();
+            if narrows {
+                what.push("does not take all shared channels");
+            }
+            if keeps {
+                what.push("keeps shared parts for itself");
+            }
+            if !what.is_empty() {
+                self.warn(
+                    &base,
+                    format!(
+                        "controller candidate {} {}: while it is the controller it cannot change what it does not take, which keeps its last shared value; prefer controller candidates that take everything",
+                        node.id,
+                        what.join(" and ")
+                    ),
+                );
             }
         }
     }
@@ -1740,6 +1917,87 @@ mod tests {
                 .any(|m| m.starts_with("streams[0].cluster.nodes[1]")),
             "{e:?}"
         );
+    }
+
+    fn with_node_sync(share: &str, sync_b: &str, roles_b: &str) -> Vec<Issue> {
+        // An odd number of controller candidates.
+        let roles_c = if roles_b.contains("controller") {
+            r#"["controller"]"#
+        } else {
+            r#"["ingest"]"#
+        };
+        let text = format!(
+            r#"{{ "version": 1, "http": {{ "listeners": {LISTENERS} }},
+                "cluster": {{ "id": "a", "secret": "{SECRET}", "allow_plaintext": true,
+                  "sync": {share},
+                  "nodes": [
+                    {{ "id": "a", "url": "http://127.0.0.1:18001", "roles": ["controller"] }},
+                    {{ "id": "c", "url": "http://127.0.0.1:18021", "roles": {roles_c} }}
+                  ] }},
+                "nodes": [ {{ "id": "b", "relation": "neighbor", "url": "http://127.0.0.1:18011",
+                  "roles": {roles_b}, "sync": {sync_b} }} ] }}"#
+        );
+        let config = crate::parse_str(&text).expect("model");
+        crate::validate(&config)
+    }
+
+    fn at<'a>(list: &'a [Issue], path: &str) -> Vec<&'a Issue> {
+        list.iter().filter(|i| i.path == path).collect()
+    }
+
+    #[test]
+    fn a_node_sync_takes_less_and_says_what_has_no_effect() {
+        let share = r#"{ "share": ["streams", "users", "epg"] }"#;
+        let ok = with_node_sync(
+            share,
+            r#"{ "streams": { "tags": ["hd"] }, "local": ["users", "epg.sources"], "own": ["inputs"] }"#,
+            r#"["ingest"]"#,
+        );
+        assert!(ok.is_empty(), "{ok:?}");
+        // Parts that are not shared with the node, and entries named in `local`.
+        let found = with_node_sync(
+            share,
+            r#"{ "multiplexes": "none", "transcoders": { "tags": ["x"] },
+                 "local": ["auth", "streams:tag=x", "epg.nope"] }"#,
+            r#"["ingest"]"#,
+        );
+        assert!(
+            !at(&found, "nodes[0].sync.multiplexes")[0].is_error(),
+            "{found:?}"
+        );
+        assert!(
+            at(&found, "nodes[0].sync.transcoders")[0].is_error(),
+            "{found:?}"
+        );
+        assert!(
+            !at(&found, "nodes[0].sync.local[0]")[0].is_error(),
+            "{found:?}"
+        );
+        assert!(
+            at(&found, "nodes[0].sync.local[1]")[0].is_error(),
+            "{found:?}"
+        );
+        assert!(
+            at(&found, "nodes[0].sync.local[2]")[0].is_error(),
+            "{found:?}"
+        );
+        // A controller candidate that takes less is warned about.
+        let found = with_node_sync(share, r#"{ "streams": "none" }"#, r#"["controller"]"#);
+        let w = at(&found, "nodes[0].sync");
+        assert!(
+            w[0].message
+                .contains("controller candidate b does not take all shared channels"),
+            "{found:?}"
+        );
+        assert!(!w[0].is_error());
+        // `own` of the cluster: the controller keeps the fields too.
+        let found = with_node_sync(
+            r#"{ "share": ["streams"], "own": ["inputs", "inputs"] }"#,
+            "{}",
+            r#"["ingest"]"#,
+        );
+        assert!(!at(&found, "cluster.sync.own")[0].is_error(), "{found:?}");
+        assert!(at(&found, "cluster.sync.own[1]")[0].is_error(), "{found:?}");
     }
 
     fn pair(standby: &str, roles: &str, streams: &str) -> Vec<Issue> {

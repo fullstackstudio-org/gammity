@@ -1809,6 +1809,17 @@
           },
           "type": "array"
         },
+        "sync": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeSync"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What this node takes of the shared config: less than its cluster and groups share.\nController-managed: the controller writes it into every node's file."
+        },
         "url": {
           "description": "Base URL of the node's cluster listener, for example `https://10.0.0.11:8443`.",
           "type": "string"
@@ -1925,6 +1936,13 @@
           "description": "Parts of what `share` names that stay local: a part of a shared section\n(`\"epg.sources\"`) or entries of a shared list (`\"streams:tag=local\"`).",
           "items": {
             "type": "string"
+          },
+          "type": "array"
+        },
+        "own": {
+          "description": "Fields of the shared streams that every node of the cluster (or of the group) keeps\nfor itself: `inputs` (with `backup`), `outputs`, `dvr`, `transcode`, `epg`. A stream\nthat arrives new starts with the controller's value; after that each node changes its\nown. Needs cluster protocol 1.2 on every node.",
+          "items": {
+            "$ref": "#/$defs/StreamPart"
           },
           "type": "array"
         },
@@ -9044,6 +9062,17 @@
               },
               "type": "array"
             },
+            "sync": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeSync"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What this node takes of the shared config: less than its cluster and groups share.\nController-managed: the controller writes it into every node's file."
+            },
             "url": {
               "description": "Base URL of the node's cluster listener, for example `https://10.0.0.11:8443`.",
               "type": "string"
@@ -9191,6 +9220,76 @@
       },
       "type": "object"
     },
+    "NodeSelection": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NoneKeyword",
+          "description": "None of the shared entries."
+        },
+        {
+          "$ref": "#/$defs/LinkSelector",
+          "description": "The shared entries that match the selector."
+        }
+      ],
+      "description": "Which of the shared entries of a list a node takes: `\"none\"` or a selector by id,\ncategory or tag (an entry that matches any list is taken)."
+    },
+    "NodeSync": {
+      "additionalProperties": false,
+      "description": "What one node takes of what its cluster and groups share (`cluster.nodes[].sync`, the\n`sync` of a neighbor node). A node can only take less: it narrows lists, keeps parts\nlocal and keeps fields of the shared streams for itself. Written by the controller into\nevery node's file, so every node agrees on who takes what; change it on the controller.\nNeeds cluster protocol 1.2 on every node.",
+      "properties": {
+        "local": {
+          "description": "Shared parts the node keeps local: a section (`\"users\"`, `\"transcode_profiles\"`) or\na part of one (`\"epg.sources\"`, `\"settings.failover\"`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "multiplexes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which shared multiplexes the node takes (absent: every one)."
+        },
+        "own": {
+          "description": "Fields of the shared streams the node keeps for itself. Absent: those of the cluster\nor group (`own` there); `[]`: none.",
+          "items": {
+            "$ref": "#/$defs/StreamPart"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "streams": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which shared streams the node takes. Absent: every shared stream. A shared stream\nit does not take is removed from the node when the node's copy equals the shared one\n(fields it keeps for itself aside); a different stream with that id stays."
+        },
+        "transcoders": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which shared transcoders the node takes, by id (absent: every one)."
+        }
+      },
+      "type": "object"
+    },
     "NodeTake": {
       "additionalProperties": false,
       "description": "Channels of an upstream that this server takes by itself (`take`): one mirror rule\n`_node_<id>` in `link.mirrors` that mirrors this upstream, then the `failover` ones.\nAbsent: no channel is taken by itself (a `gammity` input names the channels).",
@@ -9274,6 +9373,16 @@
         }
       ],
       "description": "Which channels of an upstream `take` adds by itself: `\"all\"` or a selector."
+    },
+    "NoneKeyword": {
+      "description": "The keyword `none`, used where either a selection or nothing can be given.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Nothing.",
+          "type": "string"
+        }
+      ]
     },
     "Offset": {
       "additionalProperties": false,
@@ -13549,6 +13658,36 @@
         "channel"
       ],
       "type": "object"
+    },
+    "StreamPart": {
+      "description": "A field of a shared stream that a node can keep for itself (`own`).",
+      "oneOf": [
+        {
+          "const": "inputs",
+          "description": "`inputs` and `backup`.",
+          "type": "string"
+        },
+        {
+          "const": "outputs",
+          "description": "`outputs`.",
+          "type": "string"
+        },
+        {
+          "const": "dvr",
+          "description": "`dvr`.",
+          "type": "string"
+        },
+        {
+          "const": "transcode",
+          "description": "`transcode`.",
+          "type": "string"
+        },
+        {
+          "const": "epg",
+          "description": "`epg`.",
+          "type": "string"
+        }
+      ]
     },
     "StreamPlacement": {
       "additionalProperties": false,

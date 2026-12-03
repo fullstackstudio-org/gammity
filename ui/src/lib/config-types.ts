@@ -582,6 +582,9 @@ export interface ClusterNode {
   play_url?: string | null;
   /** What the node may do. */
   roles?: ClusterRole[];
+  /** What this node takes of the shared config: less than its cluster and groups share.
+   * Controller-managed: the controller writes it into every node's file. */
+  sync?: NodeSync | null;
   /** Base URL of the node's cluster listener, for example `https://10.0.0.11:8443`. */
   url: string;
   /** Location label (a site or a data centre), for placement and the balancer. */
@@ -629,6 +632,11 @@ export interface ClusterSync {
   /** Parts of what `share` names that stay local: a part of a shared section
    * (`"epg.sources"`) or entries of a shared list (`"streams:tag=local"`). */
   exclude?: string[];
+  /** Fields of the shared streams that every node of the cluster (or of the group) keeps
+   * for itself: `inputs` (with `backup`), `outputs`, `dvr`, `transcode`, `epg`. A stream
+   * that arrives new starts with the controller's value; after that each node changes its
+   * own. Needs cluster protocol 1.2 on every node. */
+  own?: StreamPart[];
   /** The shared parts: a section (`"auth"`), a part of a section (`"epg.sources"`,
    * `"settings.failover"`, `"link.mirrors"`), entries of a list by tag or id pattern
    * (`"streams:tag=news"`, `"streams:id=npo-*"`), `"<section>:none"` (local, also when the
@@ -2966,6 +2974,9 @@ export type Node = {
   relation: "neighbor";
   /** What the node may do. */
   roles?: ClusterRole[];
+  /** What this node takes of the shared config: less than its cluster and groups share.
+   * Controller-managed: the controller writes it into every node's file. */
+  sync?: NodeSync | null;
   /** Base URL of the node's cluster listener, for example `https://10.0.0.11:8443`. */
   url: string;
   /** Location label (a site or a data centre), for placement and the balancer. */
@@ -3017,6 +3028,32 @@ export interface NodeManage {
   url?: string | null;
 }
 
+/** Which of the shared entries of a list a node takes: `"none"` or a selector by id,
+ * category or tag (an entry that matches any list is taken). */
+export type NodeSelection = NoneKeyword | LinkSelector;
+
+/** What one node takes of what its cluster and groups share (`cluster.nodes[].sync`, the
+ * `sync` of a neighbor node). A node can only take less: it narrows lists, keeps parts
+ * local and keeps fields of the shared streams for itself. Written by the controller into
+ * every node's file, so every node agrees on who takes what; change it on the controller.
+ * Needs cluster protocol 1.2 on every node. */
+export interface NodeSync {
+  /** Shared parts the node keeps local: a section (`"users"`, `"transcode_profiles"`) or
+   * a part of one (`"epg.sources"`, `"settings.failover"`). */
+  local?: string[];
+  /** Which shared multiplexes the node takes (absent: every one). */
+  multiplexes?: NodeSelection | null;
+  /** Fields of the shared streams the node keeps for itself. Absent: those of the cluster
+   * or group (`own` there); `[]`: none. */
+  own?: StreamPart[] | null;
+  /** Which shared streams the node takes. Absent: every shared stream. A shared stream
+   * it does not take is removed from the node when the node's copy equals the shared one
+   * (fields it keeps for itself aside); a different stream with that id stays. */
+  streams?: NodeSelection | null;
+  /** Which shared transcoders the node takes, by id (absent: every one). */
+  transcoders?: NodeSelection | null;
+}
+
 /** Channels of an upstream that this server takes by itself (`take`): one mirror rule
  * `_node_<id>` in `link.mirrors` that mirrors this upstream, then the `failover` ones.
  * Absent: no channel is taken by itself (a `gammity` input names the channels). */
@@ -3047,6 +3084,9 @@ export interface NodeTake {
 
 /** Which channels of an upstream `take` adds by itself: `"all"` or a selector. */
 export type NodeTakeStreams = AllKeyword | LinkSelector;
+
+/** The keyword `none`, used where either a selection or nothing can be given. */
+export type NoneKeyword = "none";
 
 /** Distance from the edge the position names, in pixels of the output picture. */
 export interface Offset {
@@ -4593,6 +4633,9 @@ export interface StreamEpg {
   /** Channel id of this stream in exports; overrides the export's `channel_id` template. */
   xmltv_id?: string | null;
 }
+
+/** A field of a shared stream that a node can keep for itself (`own`). */
+export type StreamPart = "inputs" | "outputs" | "dvr" | "transcode" | "epg";
 
 /** Where the stages of a stream run in a cluster (`streams[].placement`). The
  * controller's scheduler places the ingest stage on one node of the `ingest` group and each

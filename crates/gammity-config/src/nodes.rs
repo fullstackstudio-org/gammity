@@ -9,6 +9,7 @@
 //! document at the authored path. See [`resolve`] for the rules.
 
 mod convert;
+pub mod policy;
 mod resolve;
 
 pub use convert::{Moved, Note, convert_counted, convert_document, resolves_equal};
