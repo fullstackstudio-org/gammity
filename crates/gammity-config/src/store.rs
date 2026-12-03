@@ -704,10 +704,16 @@ impl ConfigStore {
         // The store's own last write, still running: the watcher event it caused. (Once
         // another version ran, the same bytes are an ordinary change again.)
         if state.own_write.as_ref() == Some(&revision) && current.revision == revision {
+            tracing::debug!(revision = %revision.short(), "config reload: the file is the store's own write");
             state.last_seen = Some(revision);
             return ReloadOutcome::OwnWrite;
         }
         if state.last_seen.as_ref() == Some(&revision) {
+            tracing::debug!(
+                revision = %revision.short(),
+                running = %current.revision.short(),
+                "config reload: the file is unchanged since the last reload"
+            );
             return ReloadOutcome::Unchanged;
         }
         state.last_seen = Some(revision.clone());

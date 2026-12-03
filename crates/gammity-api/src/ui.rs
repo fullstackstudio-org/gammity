@@ -16,10 +16,13 @@ const INDEX: &str = "index.html";
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 const NO_CACHE: &str = "no-cache";
 /// Strict CSP: only own scripts (no inline scripts), own styles (the UI sets some style
-/// attributes), same-origin API and WebSocket.
+/// attributes), same-origin API and WebSocket. `media-src` and `worker-src` allow `blob:` for the
+/// players (mpegts.js and hls.js hand Media Source Extensions a `blob:` URL and mpegts.js runs
+/// its demuxer in a worker made from a blob); without them a `<video>` fed by the player is
+/// refused ("Media load rejected by URL safety check") and nothing plays.
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; \
-form-action 'self'; frame-ancestors 'none'";
+img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self'; \
+object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 /// The CSP of the dashboard for `config`: [`CSP`], plus the origins of `ui.servers` (and their
 /// WebSocket form) in `connect-src` so the server switcher can reach them, and the origins of
