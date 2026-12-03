@@ -52,8 +52,83 @@ fn an_invalid_address_or_unknown_key_does_not_parse() {
     let unknown = r#"{ "version": 1, "settings": { "known_clients": [
         { "name": "x", "match": ["10.0.0.1"], "ip": "10.0.0.1" }] } }"#;
     assert!(load_str(unknown).is_err());
-    let no_match = r#"{ "version": 1, "settings": { "known_clients": [{ "name": "x" }] } }"#;
-    assert!(load_str(no_match).is_err());
+    let bad_combine = r#"{ "version": 1, "settings": { "known_clients": [
+        { "name": "x", "match": ["10.0.0.1"], "combine": "both" }] } }"#;
+    assert!(load_str(bad_combine).is_err());
+}
+
+#[test]
+fn user_agents_and_combine_parse_round_trip_and_default_to_any() {
+    let text = r#"{ "version": 1, "settings": {
+        "known_clients": [
+            { "name": "Flussonic", "user_agents": ["Flussonic"] },
+            { "name": "Box", "match": ["192.0.2.0/24"], "user_agents": ["Exo"], "combine": "all" }
+        ],
+        "known_players": [
+            { "name": "Set-top", "user_agent": ["ExoPlayer"], "addresses": ["2001:db8::/32"], "combine": "all" },
+            { "name": "Lab", "addresses": ["192.0.2.0/24"] }
+        ] } }"#;
+    let config = load_str(text).unwrap().config;
+    let written = serde_json::to_value(&config).unwrap();
+    // Defaults are not written: no empty `match`, no `combine: any`.
+    assert_eq!(
+        written["settings"]["known_clients"][0],
+        json!({ "name": "Flussonic", "user_agents": ["Flussonic"] })
+    );
+    assert_eq!(written["settings"]["known_clients"][1]["combine"], "all");
+    assert_eq!(
+        written["settings"]["known_players"][1],
+        json!({ "name": "Lab", "addresses": ["192.0.2.0/24"] })
+    );
+    assert_valid(&serde_json::from_str(text).unwrap());
+}
+
+#[test]
+fn a_client_or_player_needs_an_address_or_a_user_agent() {
+    assert_error(
+        &with_clients(json!([{ "name": "a" }])),
+        "settings.known_clients[0].match",
+        "at least one",
+    );
+    assert_error(
+        &with_clients(json!([{ "name": "a", "match": [], "user_agents": [] }])),
+        "settings.known_clients[0].match",
+        "at least one",
+    );
+    let mut c = base();
+    c["settings"] = json!({ "known_players": [{ "name": "p" }] });
+    assert_error(&c, "settings.known_players[0].user_agent", "at least one");
+    c["settings"] = json!({ "known_players": [{ "name": "p", "addresses": ["192.0.2.1"] }] });
+    assert_valid(&c);
+}
+
+#[test]
+fn user_agent_texts_are_capped_and_plain() {
+    assert_error(
+        &with_clients(json!([{ "name": "a", "user_agents": [""] }])),
+        "settings.known_clients[0].user_agents[0]",
+        "1 to 128",
+    );
+    assert_error(
+        &with_clients(json!([{ "name": "a", "user_agents": ["x".repeat(129)] }])),
+        "settings.known_clients[0].user_agents[0]",
+        "1 to 128",
+    );
+    assert_error(
+        &with_clients(json!([{ "name": "a", "user_agents": ["two\nlines"] }])),
+        "settings.known_clients[0].user_agents[0]",
+        "single-line",
+    );
+    let many: Vec<String> = (0..33).map(|n| format!("agent{n}")).collect();
+    assert_error(
+        &with_clients(json!([{ "name": "a", "user_agents": many }])),
+        "settings.known_clients[0].user_agents",
+        "at most 32",
+    );
+    let addrs: Vec<String> = (0..65).map(|n| format!("10.0.0.{n}")).collect();
+    let mut c = base();
+    c["settings"] = json!({ "known_players": [{ "name": "p", "addresses": addrs }] });
+    assert_error(&c, "settings.known_players[0].addresses", "at most 64");
 }
 
 #[test]
@@ -100,12 +175,7 @@ fn names_must_be_plain_and_unique() {
 }
 
 #[test]
-fn every_client_needs_addresses_and_the_lists_are_capped() {
-    assert_error(
-        &with_clients(json!([{ "name": "a", "match": [] }])),
-        "settings.known_clients[0].match",
-        "at least one",
-    );
+fn the_client_lists_are_capped() {
     let many: Vec<String> = (0..65).map(|n| format!("10.0.0.{n}")).collect();
     assert_error(
         &with_clients(json!([{ "name": "a", "match": many }])),

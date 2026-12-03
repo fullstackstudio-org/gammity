@@ -187,24 +187,30 @@ pub fn configure_known_clients(
     sessions: &gammity_core::SessionRegistry,
     config: &gammity_config::Config,
 ) {
-    sessions.set_known_clients(
-        gammity_core::KnownClients::new(config.settings.known_clients.iter().map(|c| {
-            (
-                c.name.as_str(),
-                c.r#match
-                    .iter()
-                    .map(|net| (net.addr(), net.prefix()))
-                    .collect::<Vec<_>>(),
-            )
-        }))
-        .with_players(
-            config
-                .settings
-                .known_players
-                .iter()
-                .map(|p| (p.name.as_str(), p.user_agent.clone())),
-        ),
-    );
+    use gammity_config::model::MatchCombine;
+    let all = |c: MatchCombine| c == MatchCombine::All;
+    sessions.set_known_clients(gammity_core::KnownClients::from_rules(
+        config
+            .settings
+            .known_clients
+            .iter()
+            .map(|c| gammity_core::ClientRule {
+                name: c.name.clone(),
+                nets: c.r#match.iter().map(|n| (n.addr(), n.prefix())).collect(),
+                user_agents: c.user_agents.clone(),
+                all: all(c.combine),
+            }),
+        config
+            .settings
+            .known_players
+            .iter()
+            .map(|p| gammity_core::ClientRule {
+                name: p.name.clone(),
+                nets: p.addresses.iter().map(|n| (n.addr(), n.prefix())).collect(),
+                user_agents: p.user_agent.clone(),
+                all: all(p.combine),
+            }),
+    ));
 }
 
 /// Points the HLS key source of `play` at `<data_dir>/keys` of `config` (loaded from

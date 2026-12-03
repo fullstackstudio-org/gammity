@@ -22,7 +22,7 @@ export const PRIMARY: Record<string, string[]> = {
   // the encode (profile, hardware, video, audio) under "More options".
   'Input:capture': ['id', 'video_device', 'audio_device', 'format', 'width', 'height', 'fps', 'priority', 'timeout_s', 'profile'],
   // A still picture as a slate, usually the fallback (the last input).
-  'Input:image': ['id', 'path', 'url', 'text', 'priority', 'audio', 'audio_codec'],
+  'Input:image': ['id', 'path', 'url', 'priority', 'audio', 'audio_codec'],
   // A rendition of a transcoder (docs/transcoding.md).
   'Input:transcode': ['id', 'transcoder', 'rendition', 'priority'],
   // A stream of an external gammity over the link: the upstreams that provide it first.
@@ -48,7 +48,8 @@ export const PRIMARY: Record<string, string[]> = {
   'PushAuth:basic': ['username', 'password'],
   'PushAuth:bearer': ['token'],
   'PushAuth:sigv4': ['region', 'service', 'access_key', 'secret_key', 'session_token'],
-  'Output:srt': ['id', 'mode', 'host', 'port', 'passphrase', 'streamid', 'latency_ms', 'max_clients', 'subtitles'],
+  // `shared` is drawn by the port field of a listener (the shared SRT port or a port of its own).
+  'Output:srt': ['id', 'mode', 'host', 'port', 'shared', 'passphrase', 'streamid', 'latency_ms', 'max_clients', 'subtitles'],
   'Output:rtmp': ['id', 'mode', 'url', 'key', 'reconnect_s', 'name', 'max_clients', 'play', 'ad_markers'],
   'Output:rtsp': ['id', 'name', 'max_clients', 'play'],
   'Output:preview': ['id', 'source', 'mode', 'path', 'interval_s', 'width'],
@@ -96,7 +97,8 @@ export const PRIMARY: Record<string, string[]> = {
   Softcam: ['id', 'name', 'type', 'host', 'port', 'user', 'password', 'des_key', 'caid', 'enabled'],
   Cas: ['id', 'name', 'super_cas_id', 'ecmg', 'emmg', 'fail', 'enabled'],
   UiServer: ['name', 'url', 'token'],
-  KnownClient: ['name', 'match', 'description'],
+  KnownClient: ['name', 'match', 'user_agents', 'combine', 'description'],
+  KnownPlayer: ['name', 'addresses', 'user_agent', 'combine'],
   ApiToken: ['name', 'role', 'token_hash'],
   Logging: ['level', 'format', 'stdout', 'file', 'syslog', 'ring_size'],
   Auth: ['play', 'publish', 'backends', 'login_rate_limit', 'session_ttl_s'],
@@ -106,6 +108,16 @@ export const PRIMARY: Record<string, string[]> = {
   Burn: ['type', 'name', 'text', 'format', 'timezone', 'track', 'position', 'size', 'color'],
   AdapterCi: ['enabled', 'device', 'ts_node', 'ca_delay_s', 'max_services'],
 };
+
+/**
+ * Whether a known client (`match` and `user_agents`) or known player (`addresses` and `user_agent`)
+ * lists both addresses and user agents: only then does "Any of these / All of these" mean something.
+ */
+export function bothListed(value: unknown, layout: string): boolean {
+  const row = (value ?? {}) as Record<string, unknown>;
+  const filled = (k: string) => Array.isArray(row[k]) && (row[k] as unknown[]).length > 0;
+  return layout === 'KnownClient' ? filled('match') && filled('user_agents') : filled('addresses') && filled('user_agent');
+}
 
 /** Types offered when adding an input or output (the reserved ones stay out of the menu). */
 export const OFFERED: Record<string, string[]> = {
@@ -228,6 +240,12 @@ export function newItem(
   // somebody typed stays.
   if (typeof item.id === 'string' && typeof previous?.type === 'string' && isTypeId(item.id, previous.type)) delete item.id;
   if (item.id === undefined) item.id = uniqueId(typeBase(tag), taken);
+  // A new SRT output listens on the shared SRT port of the server (fewest clicks): callers pick
+  // the stream with their stream id, no port to choose.
+  if (tag === 'srt' && model.shape(unionNode).ref === 'Output' && item.mode === undefined && 'shared' in props) {
+    item.mode = 'listener';
+    item.shared = true;
+  }
   // The entry starts with the defaults of the settings its form shows (task 18.7), so it is pinned.
   return prefillDefaults(model, variant, `${model.shape(unionNode).ref ?? ''}:${tag}`, PRIMARY, item);
 }

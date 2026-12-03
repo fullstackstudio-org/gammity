@@ -2,7 +2,7 @@
 // of a list at the paths the server uses, and the label a session gets.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { clientCounts, clientLabel, isNetwork, knownClientIssues } from '../src/lib/clients.ts';
+import { clientCounts, clientLabel, isNetwork, knownClientIssues, knownPlayerIssues } from '../src/lib/clients.ts';
 
 test('addresses and networks are checked like the server does', () => {
   for (const ok of ['172.30.8.20', '192.168.30.0/28', '0.0.0.0/0', '2001:db8::/48', '::1', '::', '::ffff:192.0.2.7', '2001:db8:0:0:0:0:0:1', 'fe80::1/64']) {
@@ -33,7 +33,7 @@ test('problems come at the paths of the server', () => {
   const at = Object.fromEntries(issues.map((i) => [i.path, i.message]));
   assert.match(at['settings.known_clients[0].match'], /"nope" is not an IP address or network/);
   assert.match(at['settings.known_clients[1].name'], /unique/);
-  assert.match(at['settings.known_clients[1].match'], /at least one/i);
+  assert.match(at['settings.known_clients[1].match'], /IP address or network, or a user agent text/i);
   assert.match(at['settings.known_clients[2].name'], /Give the client a name/);
   assert.match(at['settings.known_clients[3].name'], /start or end with a space/);
   assert.equal(issues.length, 5);
@@ -60,4 +60,31 @@ test('client names are counted, sorted, claimed ones too, and unnamed sessions a
     ['b', 3],
     ['c', 2],
   ]);
+});
+
+test('a client or player may list addresses, user agents or both', () => {
+  assert.deepEqual(
+    knownClientIssues([
+      { name: 'Flussonic', user_agents: ['Flussonic'] },
+      { name: 'Box', match: ['192.0.2.0/24'], user_agents: ['Exo'], combine: 'all' },
+    ]),
+    [],
+  );
+  assert.deepEqual(
+    knownPlayerIssues([
+      { name: 'VLC', user_agent: ['VLC/'] },
+      { name: 'Lab', addresses: ['192.0.2.0/24'] },
+    ]),
+    [],
+  );
+  const at = Object.fromEntries(
+    [
+      ...knownClientIssues([{ name: 'a', user_agents: [''] }, { name: 'b', user_agents: ['x'.repeat(129)] }]),
+      ...knownPlayerIssues([{ name: 'p' }, { name: 'q', addresses: ['nope'] }]),
+    ].map((i) => [i.path, i.message]),
+  );
+  assert.match(at['settings.known_clients[0].user_agents'], /1 to 128 characters/);
+  assert.match(at['settings.known_clients[1].user_agents'], /1 to 128 characters/);
+  assert.match(at['settings.known_players[0].user_agent'], /user agent text, or an IP address/);
+  assert.match(at['settings.known_players[1].addresses'], /"nope" is not an IP address or network/);
 });

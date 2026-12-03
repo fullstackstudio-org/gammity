@@ -9,6 +9,9 @@ export const MAX_KNOWN_CLIENTS = 256;
 export const MAX_CLIENT_MATCHES = 64;
 export const MAX_CLIENT_NAME = 64;
 export const MAX_CLIENT_DESCRIPTION = 256;
+export const MAX_CLIENT_PATTERNS = 32;
+export const MAX_CLIENT_PATTERN = 128;
+export const MAX_KNOWN_PLAYERS = 256;
 
 function isIPv4(text: string): boolean {
   const parts = text.split('.');
@@ -45,9 +48,57 @@ export function isNetwork(text: string): boolean {
   return /^\d{1,3}$/.test(prefix) && Number(prefix) <= (v4 ? 32 : 128);
 }
 
+/** The problems of a list of addresses or networks at `path`: too many, and each one that is not an address. */
+function addressIssues(nets: unknown[], path: string, noun: string): Issue[] {
+  const out: Issue[] = [];
+  if (nets.length > MAX_CLIENT_MATCHES) out.push({ path, message: `At most ${MAX_CLIENT_MATCHES} addresses or networks per ${noun}.` });
+  // One message at the list of addresses (the field shows problems at its own path), naming each
+  // address that is wrong.
+  const bad = nets.filter((net) => typeof net !== 'string' || !isNetwork(net)).map((net) => `"${String(net)}"`);
+  if (bad.length > 0) {
+    out.push({
+      path,
+      message: `${bad.join(', ')} ${bad.length === 1 ? 'is' : 'are'} not ${bad.length === 1 ? 'an IP address or network' : 'IP addresses or networks'}. Use 172.30.8.20, 192.168.30.0/28 or 2001:db8::/48.`,
+    });
+  }
+  return out;
+}
+
+/** The problems of a list of user agent texts at `path`: too many, empty, too long or on several lines. */
+function agentIssues(agents: unknown[], path: string): Issue[] {
+  const out: Issue[] = [];
+  if (agents.length > MAX_CLIENT_PATTERNS) out.push({ path, message: `At most ${MAX_CLIENT_PATTERNS} user agent texts.` });
+  const bad = agents.some((a) => typeof a !== 'string' || a.trim() === '' || a.length > MAX_CLIENT_PATTERN || /[\u0000-\u001f]/.test(a));
+  if (bad) out.push({ path, message: `Each user agent text is 1 to ${MAX_CLIENT_PATTERN} characters on one line.` });
+  return out;
+}
+
+/**
+ * The problems of a `settings.known_players` list: an entry needs a user agent text or an address
+ * (checked as the server does). `base` is the path of the settings object.
+ */
+export function knownPlayerIssues(list: unknown, base = 'settings'): Issue[] {
+  const out: Issue[] = [];
+  if (!Array.isArray(list)) return out;
+  const at = `${base}.known_players`;
+  if (list.length > MAX_KNOWN_PLAYERS) out.push({ path: at, message: `At most ${MAX_KNOWN_PLAYERS} known players are allowed.` });
+  list.forEach((row: ClientRow, i) => {
+    const here = `${at}[${i}]`;
+    const nets = Array.isArray(row?.addresses) ? (row.addresses as unknown[]) : [];
+    const agents = Array.isArray(row?.user_agent) ? (row.user_agent as unknown[]) : [];
+    if (nets.length === 0 && agents.length === 0) out.push({ path: `${here}.user_agent`, message: 'Add a user agent text, or an IP address or network.' });
+    out.push(...addressIssues(nets, `${here}.addresses`, 'player'));
+    out.push(...agentIssues(agents, `${here}.user_agent`));
+  });
+  return out;
+}
+
 interface ClientRow {
   name?: unknown;
   match?: unknown;
+  user_agents?: unknown;
+  addresses?: unknown;
+  user_agent?: unknown;
   description?: unknown;
 }
 
@@ -71,17 +122,10 @@ export function knownClientIssues(list: unknown, base = 'settings'): Issue[] {
     else if (seen.has(name)) out.push({ path: `${here}.name`, message: `"${name}" is already used by the client above. Names must be unique.` });
     else seen.set(name, i);
     const nets = Array.isArray(row?.match) ? (row.match as unknown[]) : [];
-    if (nets.length === 0) out.push({ path: `${here}.match`, message: 'Add at least one IP address or network.' });
-    else if (nets.length > MAX_CLIENT_MATCHES) out.push({ path: `${here}.match`, message: `At most ${MAX_CLIENT_MATCHES} addresses or networks per client.` });
-    // One message at the list of addresses (the field shows problems at its own path), naming each
-    // address that is wrong.
-    const bad = nets.filter((net) => typeof net !== 'string' || !isNetwork(net)).map((net) => `"${String(net)}"`);
-    if (bad.length > 0) {
-      out.push({
-        path: `${here}.match`,
-        message: `${bad.join(', ')} ${bad.length === 1 ? 'is' : 'are'} not ${bad.length === 1 ? 'an IP address or network' : 'IP addresses or networks'}. Use 172.30.8.20, 192.168.30.0/28 or 2001:db8::/48.`,
-      });
-    }
+    const agents = Array.isArray(row?.user_agents) ? (row.user_agents as unknown[]) : [];
+    if (nets.length === 0 && agents.length === 0) out.push({ path: `${here}.match`, message: 'Add an IP address or network, or a user agent text.' });
+    out.push(...addressIssues(nets, `${here}.match`, 'client'));
+    out.push(...agentIssues(agents, `${here}.user_agents`));
     if (typeof row?.description === 'string' && row.description.length > MAX_CLIENT_DESCRIPTION) {
       out.push({ path: `${here}.description`, message: `At most ${MAX_CLIENT_DESCRIPTION} characters.` });
     }

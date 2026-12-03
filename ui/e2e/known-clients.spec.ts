@@ -23,9 +23,9 @@ function viewer(query = ''): Promise<http.ClientRequest> {
 
 const section = (page: Page) => page.getByRole('region', { name: 'Known clients', exact: true });
 
-/** Types an address into the Match field of a known client row and confirms it with Enter. */
+/** Types an address into the Addresses field of a known client row and confirms it with Enter. */
 async function addAddress(page: Page, row: ReturnType<typeof section>, text: string) {
-  const field = row.getByRole('textbox', { name: /^Match/ }).first();
+  const field = row.getByRole('textbox', { name: /^Addresses/ }).first();
   await field.fill(text);
   await field.press('Enter');
 }
@@ -43,7 +43,7 @@ test('known clients: the settings section checks while typing and saves the list
   await addAddress(page, first, '172.30.8');
   await expect(first.getByText('"172.30.8" is not an IP address or network.')).toBeVisible();
   await page.screenshot({ path: 'e2e/.run/known-clients-invalid.png', fullPage: true });
-  await first.getByRole('button', { name: /^Remove entry 1 of Match/ }).click();
+  await first.getByRole('button', { name: /^Remove entry 1 of Addresses/ }).click();
   await addAddress(page, first, '127.0.0.1');
   await expect(first.getByText(/is not an IP address/)).toHaveCount(0);
 
@@ -66,6 +66,28 @@ test('known clients: the settings section checks while typing and saves the list
       { name: 'transcoder80', match: ['127.0.0.1'] },
       { name: 'DVR server', match: ['192.168.30.0/28', '2001:db8::/48'] },
     ]);
+});
+
+test('known clients: a user agent list and the Any / All choice that shows with both lists', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/settings/access');
+  const known = section(page);
+  await known.getByRole('button', { name: 'Add known client' }).click();
+  const row = known.getByRole('region', { name: 'known client 1' });
+  await row.getByLabel(/^Name/).fill('Flussonic box');
+  const agents = row.getByRole('textbox', { name: /^User agents/ }).first();
+  await agents.fill('Flussonic');
+  await agents.press('Enter');
+  // One list only: nothing to choose between.
+  await expect(row.getByRole('radio', { name: 'All of these' })).toHaveCount(0);
+  await addAddress(page, row, '192.0.2.0/24');
+  await expect(row.getByRole('radio', { name: 'All of these' })).toBeVisible();
+  await row.getByRole('radio', { name: 'All of these' }).click();
+  await reviewAndSave(page);
+  await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
+  await expect
+    .poll(() => configInFile().settings?.known_clients)
+    .toEqual([{ name: 'Flussonic box', match: ['192.0.2.0/24'], user_agents: ['Flussonic'], combine: 'all' }]);
 });
 
 test('known clients: the sessions list names the machine, filters on it and follows a rename', async ({ page }) => {

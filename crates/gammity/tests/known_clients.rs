@@ -15,9 +15,13 @@ use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 
 fn config(known_clients: &Value) -> String {
+    config_with(&json!({ "known_clients": known_clients }))
+}
+
+fn config_with(settings: &Value) -> String {
     serde_json::to_string_pretty(&json!({
         "version": 1,
-        "settings": { "known_clients": known_clients },
+        "settings": settings,
         "streams": [{
             "id": "news",
             "name": "News 24",
@@ -172,6 +176,58 @@ async fn sessions_carry_the_known_client_and_a_reload_relabels_them() {
             .unwrap()
             .ends_with(",client_closed,,workstation,,,")
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clients_and_players_match_on_user_agent_and_address() {
+    let settings = json!({
+        "known_clients": [
+            { "name": "Box", "match": ["198.51.100.0/24"], "user_agents": ["exo"], "combine": "all" },
+            { "name": "Flussonic", "user_agents": ["Flussonic"] },
+            { "name": "Office", "match": ["192.0.2.0/24"] }
+        ],
+        "known_players": [
+            { "name": "Set-top", "user_agent": ["ExoPlayer"], "addresses": ["198.51.100.0/24"], "combine": "all" },
+            { "name": "Lab net", "addresses": ["192.0.2.0/24"] }
+        ]
+    });
+    let s = Server::start("knownclients-ua", &config_with(&settings)).await;
+    s.wait_until("the stream is on air", async |s| {
+        s.row("news").await["status"] == "onair"
+    })
+    .await;
+    for (ip, ua) in [
+        ("198.51.100.5", "ExoPlayerLib/2.19"),
+        ("198.51.100.6", "curl/8.0"),
+        ("192.0.2.90", "Flussonic/26.11"),
+        ("192.0.2.91", "curl/8.0"),
+    ] {
+        let r = s
+            .call(
+                Method::GET,
+                "/hls/news/index.m3u8",
+                ip,
+                &[("user-agent", ua)],
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    }
+    s.wait_until("all sessions are listed", async |s| {
+        sessions(s, "").await.len() == 4
+    })
+    .await;
+    // Both listed (all): the address and the user agent are both needed.
+    let both = one_session(&s, "198.51.100.5").await;
+    assert_eq!(both["client"], "Box");
+    assert_eq!(both["player"], "Set-top");
+    let wrong_agent = one_session(&s, "198.51.100.6").await;
+    assert!(wrong_agent.get("client").is_none(), "{wrong_agent}");
+    assert!(wrong_agent.get("player").is_none(), "{wrong_agent}");
+    // User agent alone names a client from any address, and the first entry wins over the network.
+    assert_eq!(one_session(&s, "192.0.2.90").await["client"], "Flussonic");
+    assert_eq!(one_session(&s, "192.0.2.91").await["client"], "Office");
+    // An address-only player.
+    assert_eq!(one_session(&s, "192.0.2.91").await["player"], "Lab net");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

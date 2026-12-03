@@ -185,20 +185,73 @@ pub fn sanitize_query(raw: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// One known client: a name and the networks it owns, as `(address, prefix length)`.
+/// One entry of the known clients or known players: a name, the networks it owns (as
+/// `(address, prefix length)`) and the user agent texts (lowercased) it looks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct KnownClient {
+struct Rule {
     name: Arc<str>,
     nets: Vec<(IpAddr, u8)>,
+    agents: Vec<String>,
+    /// `true`: both lists must match (when both are filled); `false`: either one.
+    all: bool,
 }
 
-/// Names for the machines that pull streams, matched on the client address of a session
-/// (`settings.known_clients`). The first entry with a matching network wins. Cheap to clone.
+impl Rule {
+    fn new(r: ClientRule) -> Self {
+        Self {
+            name: r.name.into(),
+            // Written in canonical form so an IPv4-mapped network matches like the IPv4
+            // one it stands for.
+            nets: r.nets.into_iter().map(canonical_net).collect(),
+            agents: r
+                .user_agents
+                .into_iter()
+                .map(|t| t.to_lowercase())
+                .filter(|t| !t.is_empty())
+                .collect(),
+            all: r.all,
+        }
+    }
+
+    /// Whether a session with this canonical address and lowercased user agent matches. A
+    /// missing address or user agent never matches its own list, so with `all` a protocol
+    /// without a user agent never matches an entry that lists user agents.
+    fn matches(&self, ip: Option<IpAddr>, ua_lower: Option<&str>) -> bool {
+        let addr = ip.map(|ip| self.nets.iter().any(|&(n, p)| in_net(n, p, ip)));
+        let agent = ua_lower.map(|ua| self.agents.iter().any(|t| ua.contains(t.as_str())));
+        let addr_ok = addr.unwrap_or(false);
+        let agent_ok = agent.unwrap_or(false);
+        match (self.nets.is_empty(), self.agents.is_empty()) {
+            (true, true) => false,
+            (false, true) => addr_ok,
+            (true, false) => agent_ok,
+            (false, false) if self.all => addr_ok && agent_ok,
+            (false, false) => addr_ok || agent_ok,
+        }
+    }
+}
+
+/// The input of one known client or known player, see [`KnownClients::from_rules`].
+#[derive(Debug, Clone, Default)]
+pub struct ClientRule {
+    /// Display name.
+    pub name: String,
+    /// Networks as `(address, prefix length)`; a prefix longer than the address family allows
+    /// never matches.
+    pub nets: Vec<(IpAddr, u8)>,
+    /// Texts to look for in the user agent, ignoring case.
+    pub user_agents: Vec<String>,
+    /// `true` when address and user agent must both match (only when both are listed).
+    pub all: bool,
+}
+
+/// Names for the machines that pull streams, matched on the client address and/or user agent
+/// of a session (`settings.known_clients`, `settings.known_players`). The first matching entry
+/// wins. Cheap to clone.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KnownClients {
-    clients: Arc<Vec<KnownClient>>,
-    /// `settings.known_players`: a name and its user agent texts, lowercased.
-    players: Arc<Vec<(Arc<str>, Vec<String>)>>,
+    clients: Arc<Vec<Rule>>,
+    players: Arc<Vec<Rule>>,
 }
 
 impl KnownClients {
@@ -209,18 +262,27 @@ impl KnownClients {
         N: Into<Arc<str>>,
         I: IntoIterator<Item = (IpAddr, u8)>,
     {
-        let clients = entries
-            .into_iter()
-            .map(|(name, nets)| KnownClient {
-                name: name.into(),
-                // Written in canonical form so an IPv4-mapped network matches like the IPv4
-                // one it stands for.
-                nets: nets.into_iter().map(canonical_net).collect(),
-            })
-            .collect();
+        Self::from_rules(
+            entries.into_iter().map(|(name, nets)| {
+                let name: Arc<str> = name.into();
+                ClientRule {
+                    name: name.to_string(),
+                    nets: nets.into_iter().collect(),
+                    ..ClientRule::default()
+                }
+            }),
+            std::iter::empty(),
+        )
+    }
+
+    /// A matcher from known client and known player entries, each in priority order.
+    pub fn from_rules(
+        clients: impl IntoIterator<Item = ClientRule>,
+        players: impl IntoIterator<Item = ClientRule>,
+    ) -> Self {
         Self {
-            clients: Arc::new(clients),
-            players: Arc::new(Vec::new()),
+            clients: Arc::new(clients.into_iter().map(Rule::new).collect()),
+            players: Arc::new(players.into_iter().map(Rule::new).collect()),
         }
     }
 
@@ -237,10 +299,12 @@ impl KnownClients {
             players
                 .into_iter()
                 .map(|(name, texts)| {
-                    (
-                        name.into(),
-                        texts.into_iter().map(|t| t.to_lowercase()).collect(),
-                    )
+                    let name: Arc<str> = name.into();
+                    Rule::new(ClientRule {
+                        name: name.to_string(),
+                        user_agents: texts.into_iter().collect(),
+                        ..ClientRule::default()
+                    })
                 })
                 .collect(),
         );
@@ -250,15 +314,14 @@ impl KnownClients {
     /// The name of the first known player whose texts occur in `user_agent`.
     #[must_use]
     pub fn player_for(&self, user_agent: &str) -> Option<&str> {
-        let ua = user_agent.to_lowercase();
-        self.players
-            .iter()
-            .find(|(_, texts)| {
-                texts
-                    .iter()
-                    .any(|t| !t.is_empty() && ua.contains(t.as_str()))
-            })
-            .map(|(name, _)| &**name)
+        self.player_match(None, Some(user_agent))
+    }
+
+    /// The name of the first known player that matches the address and/or user agent of a
+    /// session. Either may be missing (a protocol without a user agent).
+    #[must_use]
+    pub fn player_match(&self, ip: Option<IpAddr>, user_agent: Option<&str>) -> Option<&str> {
+        first_match(&self.players, ip, user_agent)
     }
 
     /// True when no client is known.
@@ -271,12 +334,34 @@ impl KnownClients {
     /// address (`::ffff:192.0.2.7`) is matched as the IPv4 address it carries.
     #[must_use]
     pub fn lookup(&self, ip: IpAddr) -> Option<&str> {
-        let ip = ip.to_canonical();
-        self.clients
-            .iter()
-            .find(|c| c.nets.iter().any(|&(net, prefix)| in_net(net, prefix, ip)))
-            .map(|c| &*c.name)
+        self.client_match(Some(ip), None)
     }
+
+    /// The name of the first known client that matches the address and/or user agent of a
+    /// session. Either may be missing (a protocol without a user agent).
+    #[must_use]
+    pub fn client_match(&self, ip: Option<IpAddr>, user_agent: Option<&str>) -> Option<&str> {
+        first_match(&self.clients, ip, user_agent)
+    }
+}
+
+fn first_match<'a>(
+    rules: &'a [Rule],
+    ip: Option<IpAddr>,
+    user_agent: Option<&str>,
+) -> Option<&'a str> {
+    if rules.is_empty() {
+        return None;
+    }
+    let ip = ip.map(|ip| ip.to_canonical());
+    // Lowercased once for all entries, and only when some entry looks at it.
+    let ua = user_agent
+        .filter(|_| rules.iter().any(|r| !r.agents.is_empty()))
+        .map(str::to_lowercase);
+    rules
+        .iter()
+        .find(|r| r.matches(ip, ua.as_deref()))
+        .map(|r| &*r.name)
 }
 
 /// An IPv4-mapped network (`::ffff:a.b.c.d/96+n`) as the IPv4 network it stands for.
@@ -527,8 +612,11 @@ impl Session {
 
     /// The name of the known client this session's address belongs to, if any.
     pub fn client(&self) -> Option<String> {
-        let ip = self.remote?.ip();
-        self.clients.load().lookup(ip).map(str::to_owned)
+        let ip = self.remote.map(|r| r.ip());
+        self.clients
+            .load()
+            .client_match(ip, self.user_agent.as_deref())
+            .map(str::to_owned)
     }
 
     /// The name the client claims for itself (SRT stream id `u`, `client` query parameter):
@@ -543,13 +631,16 @@ impl Session {
     }
 
     /// The player: the name given on the play URL (`player`), else the first known player
-    /// whose texts occur in the user agent (`settings.known_players`).
+    /// that matches the user agent and/or address (`settings.known_players`).
     pub fn player(&self) -> Option<String> {
         if let Some(p) = &self.player_claimed {
             return Some(p.clone());
         }
-        let ua = self.user_agent.as_deref()?;
-        self.clients.load().player_for(ua).map(str::to_owned)
+        let ip = self.remote.map(|r| r.ip());
+        self.clients
+            .load()
+            .player_match(ip, self.user_agent.as_deref())
+            .map(str::to_owned)
     }
 
     /// Monotonic start time.
@@ -1274,6 +1365,68 @@ mod tests {
             Some("Living room")
         );
         assert_eq!(claimed_player(SessionProtocol::HttpTs, None, &[]), None);
+    }
+
+    fn rule(name: &str, nets: &[&str], agents: &[&str], all: bool) -> ClientRule {
+        ClientRule {
+            name: name.to_owned(),
+            nets: nets.iter().map(|n| net(n)).collect(),
+            user_agents: agents.iter().map(|a| (*a).to_owned()).collect(),
+            all,
+        }
+    }
+
+    #[test]
+    fn a_client_matches_on_address_or_user_agent_or_both() {
+        let k = KnownClients::from_rules(
+            [
+                rule("any", &["192.0.2.0/24"], &["Flussonic"], false),
+                rule("both", &["198.51.100.0/24"], &["VLC/"], true),
+                rule("agent only", &[], &["ExoPlayer"], false),
+            ],
+            [],
+        );
+        let ip = |s: &str| Some(s.parse::<IpAddr>().unwrap());
+        // Any: the address alone, the user agent alone (from anywhere).
+        assert_eq!(k.client_match(ip("192.0.2.9"), None), Some("any"));
+        assert_eq!(
+            k.client_match(ip("203.0.113.1"), Some("flussonic/26.11")),
+            Some("any")
+        );
+        // All: both are needed; a protocol without a user agent never matches.
+        assert_eq!(k.client_match(ip("198.51.100.5"), Some("Kodi/20")), None);
+        assert_eq!(
+            k.client_match(ip("198.51.100.5"), Some("vlc/3.0")),
+            Some("both")
+        );
+        assert_eq!(k.client_match(ip("198.51.100.5"), None), None);
+        assert_eq!(k.client_match(ip("203.0.113.1"), Some("VLC/3.0")), None);
+        // User agent only: no user agent, no match; a mapped IPv6 address still reads as IPv4.
+        assert_eq!(
+            k.client_match(ip("203.0.113.1"), Some("ExoPlayerLib/2")),
+            Some("agent only")
+        );
+        assert_eq!(k.client_match(ip("203.0.113.1"), None), None);
+        assert_eq!(k.client_match(ip("::ffff:192.0.2.9"), None), Some("any"));
+        assert_eq!(k.client_match(None, None), None);
+    }
+
+    #[test]
+    fn a_player_matches_on_address_and_user_agent_in_order() {
+        let k = KnownClients::from_rules(
+            [],
+            [
+                rule("Box", &["192.0.2.0/24"], &["Exo"], true),
+                rule("Lab", &["192.0.2.0/24"], &[], false),
+                rule("VLC", &[], &["vlc/"], false),
+            ],
+        );
+        let ip = Some("192.0.2.7".parse::<IpAddr>().unwrap());
+        assert_eq!(k.player_match(ip, Some("ExoPlayer")), Some("Box"));
+        // No user agent: the all-entry is skipped, the address-only entry names it.
+        assert_eq!(k.player_match(ip, None), Some("Lab"));
+        assert_eq!(k.player_match(None, Some("VLC/3")), Some("VLC"));
+        assert_eq!(k.player_match(None, None), None);
     }
 
     #[test]
