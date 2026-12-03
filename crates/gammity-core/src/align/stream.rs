@@ -230,6 +230,12 @@ pub(crate) struct AlignRun {
 
 impl Drop for AlignRun {
     fn drop(&mut self) {
+        // A run that ends in a panic may leave the buffer half updated: the next run starts
+        // with an empty one rather than inherit it.
+        if std::thread::panicking() {
+            self.playout = None;
+            return;
+        }
         if let Some(p) = self.playout.take() {
             *self
                 .handle
@@ -365,5 +371,53 @@ impl AlignRun {
             fed_from,
         };
         self.handle.0.status.store(Arc::new(status));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn handle() -> AlignHandle {
+        AlignHandle::new(AlignConfig {
+            min: Duration::from_secs(2),
+            max: Duration::from_secs(30),
+            max_bitrate_bps: 20_000_000,
+            tolerance: Duration::from_millis(250),
+            slew_ppm: 200,
+            stable: HashMap::new(),
+            fed_from: HashMap::new(),
+            alone: true,
+        })
+    }
+
+    fn carried(h: &AlignHandle) -> bool {
+        h.0.playout
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
+    #[test]
+    fn a_run_that_ends_hands_its_buffer_back() {
+        let h = handle();
+        drop(h.run(Instant::now()));
+        assert!(carried(&h));
+    }
+
+    #[test]
+    fn a_run_that_panics_discards_its_buffer() {
+        let h = handle();
+        let run = h.run(Instant::now());
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _run = run;
+            panic!("stage bug");
+        }));
+        assert!(result.is_err());
+        assert!(!carried(&h));
+        // The next run starts with a fresh buffer.
+        drop(h.run(Instant::now()));
+        assert!(carried(&h));
     }
 }
