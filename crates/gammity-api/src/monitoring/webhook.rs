@@ -3,6 +3,11 @@
 //!
 //! The events come from the alert pipeline (`events.rs`) and are queued, retried and counted
 //! by the generic sink (`sink.rs`); this file is the delivery only.
+//!
+//! Every request carries the hook headers of the common contract (`X-Gammity-Hook:
+//! event.notify`, the payload version, and a delivery id that stays the same on every retry
+//! of one event) and, with a `secret`, the signature over the body as sent (docs/hooks.md).
+//! The body itself is unchanged.
 
 use std::time::Duration;
 
@@ -24,6 +29,8 @@ pub(crate) struct Webhook {
     content_type: String,
     template: Option<Template>,
     json: bool,
+    /// Signs the requests (`secret`).
+    key: Option<ring::hmac::Key>,
     ctx: Context,
 }
 
@@ -50,6 +57,13 @@ impl Webhook {
             v.set_sensitive(true);
             headers.insert(n, v);
         }
+        let key = match &cfg.secret {
+            Some(secret) => {
+                let raw = secret.resolve().map_err(|e| format!("secret: {e}"))?;
+                Some(crate::hooks::sign::key(raw.as_bytes()))
+            }
+            None => None,
+        };
         let content_type = cfg
             .content_type
             .clone()
@@ -67,6 +81,7 @@ impl Webhook {
             json: is_json_content_type(&content_type),
             content_type,
             template,
+            key,
             ctx,
         })
     }
@@ -90,14 +105,26 @@ impl Webhook {
 impl Delivery for Webhook {
     async fn deliver(&self, batch: &[AlertEvent]) -> Result<(), DeliveryError> {
         for event in batch {
-            let result = self
+            let body = self.body(event);
+            let delivery = event
+                .delivery
+                .clone()
+                .unwrap_or_else(crate::hooks::sign::delivery_id);
+            let builder = self
                 .client
                 .post(&self.url)
                 .headers(self.headers.clone())
-                .header(reqwest::header::CONTENT_TYPE, &self.content_type)
-                .body(self.body(event))
-                .send()
-                .await;
+                .header(reqwest::header::CONTENT_TYPE, &self.content_type);
+            let result = crate::hooks::sign::add_hook_headers(
+                builder,
+                "event.notify",
+                &delivery,
+                self.key.as_ref(),
+                body.as_bytes(),
+            )
+            .body(body)
+            .send()
+            .await;
             match result {
                 Ok(r) if r.status().is_success() => {}
                 Ok(r) => return Err(DeliveryError::transient(format!("HTTP {}", r.status()))),

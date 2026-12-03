@@ -134,6 +134,32 @@ impl Fields {
             }
             return line;
         }
+        // Events without a stream that are about something else say so in their own words.
+        match self.event.as_str() {
+            "hook_failing" | "hook_recovered" => {
+                let what = if self.event == "hook_failing" {
+                    "failing"
+                } else {
+                    "works again"
+                };
+                line.push_str(&format!("hook {}: {what}", self.input));
+                if !self.reason.is_empty() {
+                    line.push_str(" - ");
+                    line.push_str(&self.reason);
+                }
+                return line;
+            }
+            "config_changed" => {
+                line.push_str(&format!("config changed: revision {}", self.input));
+                if !self.reason.is_empty() {
+                    line.push_str(" (");
+                    line.push_str(&self.reason);
+                    line.push(')');
+                }
+                return line;
+            }
+            _ => {}
+        }
         line.push_str(&format!("{}: {}", self.stream_label(), self.event));
         if !self.part.is_empty() {
             line.push_str(&format!(", {}", self.part_words()));
@@ -240,6 +266,31 @@ mod tests {
             version: "0.2.0".into(),
             url: String::new(),
         }
+    }
+
+    #[test]
+    fn hook_and_config_events_have_their_own_line() {
+        let mut f = fields();
+        f.event = "hook_failing".into();
+        f.stream = String::new();
+        f.stream_name = String::new();
+        f.input = "policy".into();
+        f.from = String::new();
+        f.reason = "no answer in time".into();
+        assert_eq!(
+            f.describe(),
+            "[edge1] hook policy: failing - no answer in time"
+        );
+        f.event = "hook_recovered".into();
+        f.reason = String::new();
+        assert_eq!(f.describe(), "[edge1] hook policy: works again");
+        f.event = "config_changed".into();
+        f.input = "0123456789abcdef".into();
+        f.reason = "api by admin".into();
+        assert_eq!(
+            f.describe(),
+            "[edge1] config changed: revision 0123456789abcdef (api by admin)"
+        );
     }
 
     #[test]
