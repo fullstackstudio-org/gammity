@@ -84,6 +84,13 @@
       grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
       gap: var(--s-6) var(--s-7);
     }
+    /* Beside a long list of fields the title and its sentence stay in view while it scrolls. A page
+       with a sticky header of its own sets --fs-sticky-top to the height of that header. */
+    .fsec-head {
+      position: sticky;
+      top: var(--fs-sticky-top, var(--s-5));
+      align-self: start;
+    }
   }
   .fsec-head {
     display: flex;

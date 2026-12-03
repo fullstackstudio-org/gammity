@@ -184,10 +184,10 @@
   }
   label,
   .lbl {
-    font-size: var(--t-meta);
+    font-size: var(--t-body);
     font-weight: 500;
-    line-height: 18px;
-    color: var(--ink-2);
+    line-height: 20px;
+    color: var(--ink);
   }
   .seg {
     background: var(--paper);

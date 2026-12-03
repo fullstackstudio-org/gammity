@@ -129,9 +129,10 @@
     min-height: 120px;
   }
   label {
-    font-size: var(--t-meta);
+    font-size: var(--t-body);
     font-weight: 500;
-    color: var(--ink-2);
+    color: var(--ink);
+    line-height: 20px;
   }
   p {
     margin: 0;

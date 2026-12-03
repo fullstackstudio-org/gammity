@@ -39,10 +39,8 @@
 />
 
 <style>
+  /* The checkbox look is global (app.css). */
   .sel {
-    width: 16px;
-    height: 16px;
-    cursor: pointer;
-    accent-color: var(--accent);
+    display: block;
   }
 </style>

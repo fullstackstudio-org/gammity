@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toggle from './/Toggle.svelte';
   // The "Allow insecure pairing" option of every pairing dialog, under Advanced, with what it
   // costs. Off by default: pairing normally pins the certificate of the server that made the code.
   import type { Snippet } from 'svelte';
@@ -12,10 +13,7 @@
   {#snippet children()}
     <div class="adv">
       {#if extra}{@render extra()}{/if}
-      <label class="chk" for="{uid}-ins">
-        <input id="{uid}-ins" type="checkbox" bind:checked={allow} />
-        <span>Allow insecure pairing</span>
-      </label>
+      <Toggle id="{uid}-ins" checked={allow} onchange={(v) => (allow = v)} label="Allow insecure pairing" />
       <p class="warn" role="note">
         Only for a network you fully control. Without a certificate pin the other server cannot check that it talks to the right server, and anyone on the path between the two can read the secret that pairing hands over.
       </p>
@@ -28,12 +26,6 @@
     display: flex;
     flex-direction: column;
     gap: var(--s-3);
-  }
-  .chk {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    cursor: pointer;
   }
   .warn {
     margin: 0;

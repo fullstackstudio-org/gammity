@@ -114,10 +114,11 @@
   .lbl {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    font-size: 13px;
+    gap: 6px;
+    font-size: var(--t-body);
     font-weight: 500;
-    color: var(--muted);
+    color: var(--ink);
+    line-height: 20px;
   }
   .codes {
     display: grid;

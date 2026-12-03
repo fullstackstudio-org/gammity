@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toggle from '../lib/components/Toggle.svelte';
   // Dashboard users (administrators only): list, add, change, turn off, remove, set a password.
   // Users live in the config file; every change names the revision of the list it was based on.
   // Add, edit, turn on or off and delete go through the review dialog (the diff of the user entry,
@@ -452,10 +453,7 @@
       </select>
       <span class="t-small">{ROLES.find((r) => r.key === fRole)?.text}</span>
     </label>
-    <label class="check">
-      <input type="checkbox" bind:checked={fEnabled} />
-      Can sign in
-    </label>
+    <Toggle checked={fEnabled} onchange={(v) => (fEnabled = v)} label="Can sign in" />
     <div class="lbl">
       <label for="allow-tags">Allowed networks</label>
       <TagList bind:items={fAllow} id="allow-tags" label="Allowed networks" placeholder="For example 10.0.0.0/8" />
@@ -500,10 +498,7 @@
       <span>New password</span>
       <input class="field" type="password" autocomplete="new-password" bind:value={pwValue} />
     </label>
-    <label class="check">
-      <input type="checkbox" bind:checked={pwMustChange} />
-      Must choose a new password at the next sign-in
-    </label>
+    <Toggle checked={pwMustChange} onchange={(v) => (pwMustChange = v)} label="Must choose a new password at the next sign-in" />
     {#if pwError}<p class="error" role="alert">{pwError}</p>{/if}
   </form>
   {#snippet footer()}
@@ -538,21 +533,16 @@
   .stack {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: var(--s-5);
   }
   .lbl {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    font-size: 13px;
+    gap: 6px;
+    font-size: var(--t-body);
     font-weight: 500;
-    color: var(--muted);
-  }
-  .check {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    font-size: 14px;
+    color: var(--ink);
+    line-height: 20px;
   }
   .error {
     margin: 0;

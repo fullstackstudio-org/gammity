@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toggle from './/Toggle.svelte';
   // "Add input" as a guided flow in three steps: what kind of source (large illustrated choices),
   // where it comes from (only the essential fields of that kind, from the same SourcePicker the
   // new stream wizard uses) and a check before it is added (its place in the failover
@@ -145,11 +146,12 @@
           <div class="fs-kv"><dt>Place in the list</dt><dd>Input {position}{position === 1 ? ', the main input' : ', a backup'}</dd></div>
         </dl>
         {#if count > 0}
-          <label class="inl">
-            <input type="checkbox" bind:checked={first} />
-            Make it the main input
-          </label>
-          <p class="help indent">On: it goes first in the list and is used whenever it is healthy. Off: it is a backup after the {count === 1 ? 'input' : `${count} inputs`} there are now.</p>
+          <Toggle
+            checked={first}
+            onchange={(v) => (first = v)}
+            label="Make it the main input"
+            help={`On: it goes first in the list and is used whenever it is healthy. Off: it is a backup after the ${count === 1 ? 'input' : `${count} inputs`} there are now.`}
+          />
         {/if}
         <p class="help">Everything else (timeouts, descrambling, the advanced options) is in the input's panel after it is added. Nothing is saved until you press Save.</p>
       </div>
@@ -191,17 +193,6 @@
     font-size: var(--t-meta);
     line-height: 18px;
     color: var(--ink-3);
-  }
-  .indent {
-    margin-top: -12px;
-    padding-left: 23px;
-  }
-  .inl {
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-    font-weight: 500;
-    width: fit-content;
   }
   .check {
     align-items: flex-start;

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toggle from '../Toggle.svelte';
   // Step 1 of the scan wizard: pick what the scan does and how long it waits. Modes that retune
   // the adapter interrupt every stream that reads from it; the operator has to agree first.
   import type { AdapterScan } from '../../api-types';
@@ -147,10 +148,7 @@
             {#each uses.slice(0, 5) as u (u.stream + u.input)}<li>{u.streamName}</li>{/each}
             {#if uses.length > 5}<li>and {uses.length - 5} more</li>{/if}
           </ul>
-          <label class="inl consent">
-            <input type="checkbox" bind:checked={setup.interrupt} />
-            Interrupt these streams for the scan
-          </label>
+          <Toggle checked={setup.interrupt} onchange={(v) => (setup.interrupt = v)} label="Interrupt these streams for the scan" />
         </div>
       </div>
     {/if}
@@ -268,12 +266,6 @@
   .warn ul {
     margin: 6px 0;
     padding-left: 18px;
-  }
-  .consent {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    font-weight: 600;
   }
   .err {
     margin: 0;

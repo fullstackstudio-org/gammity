@@ -25,7 +25,7 @@ const section = (page: Page) => page.getByRole('region', { name: 'Known clients'
 
 /** Types an address into the Match field of a known client row and confirms it with Enter. */
 async function addAddress(page: Page, row: ReturnType<typeof section>, text: string) {
-  const field = row.getByLabel(/^Match/).first();
+  const field = row.getByRole('textbox', { name: /^Match/ }).first();
   await field.fill(text);
   await field.press('Enter');
 }
@@ -43,7 +43,7 @@ test('known clients: the settings section checks while typing and saves the list
   await addAddress(page, first, '172.30.8');
   await expect(first.getByText('"172.30.8" is not an IP address or network.')).toBeVisible();
   await page.screenshot({ path: 'e2e/.run/known-clients-invalid.png', fullPage: true });
-  await first.getByRole('button', { name: 'Remove 172.30.8' }).click();
+  await first.getByRole('button', { name: /^Remove entry 1 of Match/ }).click();
   await addAddress(page, first, '127.0.0.1');
   await expect(first.getByText(/is not an IP address/)).toHaveCount(0);
 

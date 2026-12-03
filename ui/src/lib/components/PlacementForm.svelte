@@ -7,6 +7,7 @@
   import { onMount } from 'svelte';
   import { groupHint, groupsWithRole } from '../cluster';
   import { live } from '../live.svelte';
+  import Toggle from './Toggle.svelte';
 
   type Obj = Record<string, unknown>;
   let {
@@ -79,26 +80,27 @@
 </script>
 
 <div class="pf" data-placement-form={kind}>
-  <label class="check">
-    <input type="checkbox" checked={placed} {disabled} onchange={(e) => (e.currentTarget.checked ? turnOn() : (value = null))} />
-    <span>Let the cluster place {kind === 'stream' ? 'this stream' : 'this transcoder'}<small>The scheduler picks the node inside the group and moves the job when a node fails.</small></span>
-  </label>
-
-  {#if placed}
-    <div class="grid">
+  <Toggle
+    checked={placed}
+    {disabled}
+    label="Let the cluster place {kind === 'stream' ? 'this stream' : 'this transcoder'}"
+    help="The scheduler picks the node inside the group and moves the job when a node fails."
+    onchange={(on) => (on ? turnOn() : (value = null))}
+  >
+    <div class="fs-grid">
       <div class="f">
-        <label class="t-label" for="{uid}-main">{kind === 'stream' ? 'Ingest group' : 'Group that transcodes'}</label>
-        <select id="{uid}-main" class="cl-sel" {disabled} value={main} onchange={(e) => set({ [mainKey]: e.currentTarget.value })}>
+        <label class="lbl" for="{uid}-main">{kind === 'stream' ? 'Ingest group' : 'Group that transcodes'}</label>
+        <select id="{uid}-main" class="field" {disabled} value={main} onchange={(e) => set({ [mainKey]: e.currentTarget.value })}>
           {#if main === ''}<option value="">Choose a group</option>{/if}
           {#each offered(ROLE, [main]) as g (g.id)}<option value={g.id}>{g.id}{lacksRole(g.id, ROLE) ? ` (does not share ${ROLE})` : ''}</option>{/each}
         </select>
-        <p class="t-small hint">{main ? groupHint(groups.find((g) => g.id === main), nodes).text : `One member of the group runs it. Needs a group that shares the role ${ROLE}.`}</p>
+        <p class="hint">{main ? groupHint(groups.find((g) => g.id === main), nodes).text : `One member of the group runs it. Needs a group that shares the role ${ROLE}.`}</p>
       </div>
 
       {#if kind === 'stream'}
-        <fieldset class="f wide">
-          <legend class="t-label">Serve viewers from</legend>
-          {#if offered('deliver', deliver).length === 0}<p class="t-small hint">No group shares the role deliver.</p>{/if}
+        <fieldset class="f fs-wide">
+          <legend class="lbl">Serve to viewers from groups</legend>
+          {#if offered('deliver', deliver).length === 0}<p class="hint">No group shares the role deliver.</p>{/if}
           {#each offered('deliver', deliver) as g (g.id)}
             <label class="check">
               <input type="checkbox" checked={deliver.includes(g.id)} {disabled} onchange={(e) => toggleDeliver(g.id, e.currentTarget.checked)} />
@@ -107,108 +109,99 @@
           {/each}
         </fieldset>
 
-        <div class="f wide">
-          <label class="check">
-            <input type="checkbox" checked={dvr !== null} {disabled} onchange={(e) => setDvr(e.currentTarget.checked)} />
-            <span>Record in the cluster (DVR)<small>On nodes of a group that shares the role dvr.</small></span>
-          </label>
-          {#if dvr}
-            <div class="row">
-              <div class="f">
-                <label class="t-label" for="{uid}-dvr">Recording group</label>
-                <select id="{uid}-dvr" class="cl-sel" {disabled} value={dvr.group} onchange={(e) => set({ dvr: { ...dvr, group: e.currentTarget.value } })}>
-                  {#each offered('dvr', [dvr.group]) as g (g.id)}<option value={g.id}>{g.id}</option>{/each}
-                </select>
-                <p class="t-small hint">{groupHint(groups.find((g) => g.id === dvr.group), nodes).text}</p>
+        <div class="fs-wide">
+          <Toggle
+            checked={dvr !== null}
+            {disabled}
+            label="Record on DVR nodes"
+            help="On nodes of a group that shares the role dvr."
+            onchange={setDvr}
+          >
+            {#if dvr}
+              <div class="fs-grid">
+                <div class="f">
+                  <label class="lbl" for="{uid}-dvr">Recording group</label>
+                  <select id="{uid}-dvr" class="field" {disabled} value={dvr.group} onchange={(e) => set({ dvr: { ...dvr, group: e.currentTarget.value } })}>
+                    {#each offered('dvr', [dvr.group]) as g (g.id)}<option value={g.id}>{g.id}</option>{/each}
+                  </select>
+                  <p class="hint">{groupHint(groups.find((g) => g.id === dvr.group), nodes).text}</p>
+                </div>
+                <div class="f">
+                  <label class="lbl" for="{uid}-rep">Number of recordings</label>
+                  <input id="{uid}-rep" class="field" type="number" min="1" max="8" {disabled} value={dvr.replicas ?? 1} onchange={(e) => setReplicas(e.currentTarget.value)} />
+                  <p class="hint">Each on another node.</p>
+                </div>
               </div>
-              <div class="f">
-                <label class="t-label" for="{uid}-rep">Replicas</label>
-                <input id="{uid}-rep" class="field" type="number" min="1" max="8" {disabled} value={dvr.replicas ?? 1} onchange={(e) => setReplicas(e.currentTarget.value)} />
-                <p class="t-small hint">Each on another node.</p>
-              </div>
-            </div>
-          {/if}
+            {/if}
+          </Toggle>
         </div>
       {/if}
 
       <div class="f">
-        <label class="t-label" for="{uid}-prio">Priority</label>
+        <label class="lbl" for="{uid}-prio">Priority</label>
         <input id="{uid}-prio" class="field" type="number" min="0" max="1000" {disabled} value={typeof cur.priority === 'number' ? cur.priority : 0} onchange={(e) => setNumber('priority', e.currentTarget.value, 0, 1000)} />
-        <p class="t-small hint">Higher is placed first when capacity is short.</p>
+        <p class="hint">Higher is placed first when capacity is short.</p>
       </div>
       <div class="f">
-        <label class="t-label" for="{uid}-zone">Zone</label>
+        <label class="lbl" for="{uid}-zone">Zone</label>
         <input id="{uid}-zone" class="field" type="text" {disabled} value={typeof cur.zone === 'string' ? cur.zone : ''} placeholder="Any" onchange={(e) => set({ zone: e.currentTarget.value.trim() })} />
-        <p class="t-small hint">Only nodes with this zone may run it.</p>
+        <p class="hint">Only nodes with this zone may run it.</p>
       </div>
       {#if kind === 'stream'}
         <div class="f">
-          <label class="t-label" for="{uid}-bps">Expected bitrate (Mbit/s)</label>
+          <label class="lbl" for="{uid}-bps">Assumed bit rate (Mbit/s)</label>
           <input id="{uid}-bps" class="field" type="number" min="0" step="0.5" {disabled} value={typeof cur.bitrate_mbps === 'number' ? cur.bitrate_mbps : ''} placeholder="8" onchange={(e) => setNumber('bitrate_mbps', e.currentTarget.value, 0, 100_000)} />
-          <p class="t-small hint">What the scheduler counts until the stream reports its own.</p>
+          <p class="hint">What the scheduler counts until the stream reports its own.</p>
         </div>
       {:else}
         <div class="f">
-          <label class="t-label" for="{uid}-cpu">CPU cores</label>
+          <label class="lbl" for="{uid}-cpu">CPU cores to reserve</label>
           <input id="{uid}-cpu" class="field" type="number" min="0" step="0.5" {disabled} value={typeof cur.cpu === 'number' ? cur.cpu : ''} placeholder="Estimated" onchange={(e) => setNumber('cpu', e.currentTarget.value, 0, 1024)} />
-          <p class="t-small hint">What the scheduler counts; by default an estimate per rendition.</p>
+          <p class="hint">What the scheduler counts; by default an estimate per rendition.</p>
         </div>
       {/if}
     </div>
-  {/if}
+  </Toggle>
 </div>
 
 <style>
-  .pf {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-3);
-  }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-    gap: var(--s-4);
-    align-items: start;
-  }
   .f {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 6px;
     min-width: 0;
     border: 0;
     padding: 0;
     margin: 0;
   }
-  .wide {
-    grid-column: 1 / -1;
-  }
-  .row {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-    gap: var(--s-4);
-    margin-top: var(--s-2);
+  .lbl {
+    padding: 0;
+    font-size: var(--t-body);
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--ink);
   }
   .check {
     display: flex;
     align-items: flex-start;
-    gap: var(--s-2);
+    gap: 10px;
+    font-size: var(--t-body);
+    line-height: 20px;
+    color: var(--ink);
+  }
+  .check input {
+    margin-top: 1px;
   }
   .check small {
     display: block;
-    color: var(--ink-3);
+    color: var(--ink-2);
     font-size: var(--t-meta);
+    line-height: 18px;
   }
   .hint {
     margin: 0;
-    color: var(--ink-3);
-  }
-  .cl-sel {
-    min-height: 32px;
-    border: 1px solid var(--line-strong);
-    border-radius: var(--r-control);
-    background: var(--paper);
-    color: var(--ink);
-    padding: 4px 8px;
-    font: inherit;
+    font-size: var(--t-meta);
+    line-height: 18px;
+    color: var(--ink-2);
   }
 </style>

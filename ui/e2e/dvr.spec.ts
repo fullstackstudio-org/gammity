@@ -51,7 +51,7 @@ test('the DVR tab shows the recording settings and the archive', async ({ page }
   await expect(page).toHaveURL(/#\/streams\/second\/dvr$/);
   await expect(page.getByRole('navigation', { name: 'Stream sections' }).getByRole('link', { name: 'DVR' })).toHaveAttribute('aria-current', 'page');
   // The settings are form sections: recording is on, the depth is one hour, the storage is the server's.
-  await expect(page.getByRole('checkbox', { name: 'Record this stream (DVR)' })).toBeChecked();
+  await expect(page.getByRole('switch', { name: 'Record this stream (DVR)' })).toBeChecked();
   await expect(page.getByRole('heading', { name: 'Archive depth' })).toBeVisible();
   // An operator reads the settings as plain values.
   await expect(page.getByRole('region', { name: 'Archive depth' })).toContainText(/Archive depth\s*1/);
@@ -69,7 +69,7 @@ test('the DVR tab shows the recording settings and the archive', async ({ page }
   await expect(page.getByRole('region', { name: /DVR archive of/ })).toHaveCount(0);
   // A stream without DVR has the tab too, with the switch to turn it on.
   await page.goto('/#/streams/demo/dvr');
-  await expect(page.getByRole('checkbox', { name: 'Record this stream (DVR)' })).not.toBeChecked();
+  await expect(page.getByRole('switch', { name: 'Record this stream (DVR)' })).not.toBeChecked();
   await expect(page.getByText('This stream is not recorded.')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Archive depth' })).toHaveCount(0);
 });
@@ -77,7 +77,7 @@ test('the DVR tab shows the recording settings and the archive', async ({ page }
 test('turning recording on in the DVR tab starts a section with a day of archive; turning it off again leaves nothing', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams/demo/dvr');
-  const record = page.getByRole('checkbox', { name: 'Record this stream (DVR)' });
+  const record = page.getByRole('switch', { name: 'Record this stream (DVR)' });
   await record.check();
   await expect(page.getByRole('spinbutton', { name: 'Archive depth' })).toHaveValue('24');
   await expect(page.getByRole('navigation', { name: 'Stream sections' }).getByRole('link', { name: /^DVR/ }).getByRole('img', { name: 'unsaved changes' })).toBeVisible();

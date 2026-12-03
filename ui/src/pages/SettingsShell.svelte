@@ -59,7 +59,10 @@
     if (!nav) return;
     const place = () => {
       if (window.scrollY > 0) return;
-      nav.style.top = `${Math.max(0, Math.round(nav.getBoundingClientRect().top))}px`;
+      const top = `${Math.max(0, Math.round(nav.getBoundingClientRect().top))}px`;
+      nav.style.top = top;
+      // Section titles stick at the same height as the section list, under the page header.
+      nav.parentElement?.style.setProperty('--fs-sticky-top', top);
     };
     place();
     window.addEventListener('resize', place);

@@ -12,6 +12,7 @@
   import GammityStreamField from './GammityStreamField.svelte';
   import CaptureDeviceField from './CaptureDeviceField.svelte';
   import DrmOutputField from './DrmOutputField.svelte';
+  import FallbackField from './FallbackField.svelte';
   import { refOptions, refSpec } from './refs';
   import { live } from '../live.svelte';
   import SubtitlesInput from './SubtitlesInput.svelte';
@@ -19,6 +20,7 @@
   import TagList from './TagList.svelte';
   import PidBuilder from './PidBuilder.svelte';
   import Icon from '../components/Icon.svelte';
+  import Toggle from '../components/Toggle.svelte';
   import { FORM, type FormContext } from './context.svelte';
   import { OFFERED, PRIMARY, SINGULAR, newItem, refusedTypes, retag, typeLabel } from './layout';
   import { hintOf, labelOf, type Node } from '../schema';
@@ -27,7 +29,7 @@
   import { IdFollower, numberedId, slugId, uniqueId } from '../ids';
   import { followLabel } from '../descramble';
   import { FORM_SECTION } from './section';
-  import { docLinkOf, enumLabel, fieldLabel, helpOf, placeholderOf, unitOf } from './labels';
+  import { docLinkOf, enumLabel, fieldLabel, helpOf, itemNoun, placeholderOf, unitOf } from './labels';
 
   let {
     node,
@@ -184,6 +186,16 @@
   });
 
   const itemShape = $derived(shape.item ? ctx.model.shape(shape.item) : null);
+  /** An enum of two or three options with a default: a segmented control when the words are short, else option rows. */
+  const fewOptions = $derived(sectioned && shape.kind === 'enum' && def !== undefined && (shape.options?.length ?? 0) >= 2 && (shape.options?.length ?? 0) <= 3);
+  const optionChars = $derived((shape.options ?? []).reduce((n, o) => n + optionText(o.value).length, 0));
+  const segEnum = $derived(fewOptions && optionChars <= 28);
+  const rowEnum = $derived(fewOptions && !segEnum);
+  /** The sentence under an option row: only when it says more than the option itself. */
+  function optHelp(o: { value: string; description?: string }): string {
+    const d = o.description ? wordsOf(o.description) : '';
+    return d.length >= 30 && !d.toLowerCase().includes(optionText(o.value).toLowerCase()) ? d : '';
+  }
 
   /**
    * The types of a tagged-union child that validation refuses in this object (the form never
@@ -303,17 +315,6 @@
   function enumChange(e: Event) {
     const v = (e.currentTarget as HTMLSelectElement).value;
     value = v === '' ? undefined : v;
-  }
-
-  // Booleans that may be unset (inherit) are a three-way choice.
-  function triChange(e: Event) {
-    const v = (e.currentTarget as HTMLSelectElement).value;
-    value = v === '' ? undefined : v === 'yes';
-  }
-
-  function rtpChange(e: Event) {
-    const v = (e.currentTarget as HTMLSelectElement).value;
-    value = v === 'true' ? true : v === 'false' ? false : v === 'auto' ? undefined : v;
   }
 
   /** The Unicable position: "a", "b" or a number from 1 to 64. */
@@ -444,6 +445,34 @@
   /** The list's name inside a sentence: "exporters", but "API tokens" keeps its capitals. */
   const lowered = $derived(text.replace(/^([A-Z])(?=[a-z])/, (c) => c.toLowerCase()));
   const singular = $derived(singularOf(keyName));
+  /** The noun of the add button: a plain word from form/labels.ts, else the singular of the key. */
+  const nounOf = $derived.by(() => {
+    const named = itemNoun(path);
+    return named ? `${/^[aeiou]/i.test(named) ? 'an' : 'a'} ${named}` : singular;
+  });
+  /**
+   * The keys of an entry of a list of objects that fit one compact row (up to three short
+   * settings: text, number, PID, choice), or null when the entry is bigger or has its own header.
+   */
+  const rowKeys = $derived.by((): string[] | null => {
+    if (shape.kind !== 'array' || itemShape?.kind !== 'object' || entry) return null;
+    const props = itemShape.node.properties ?? {};
+    const keys = Object.keys(props).filter((k) => !skip.includes(k));
+    if (keys.length === 0 || keys.length > 3) return null;
+    const ok = keys.every((k) => ['string', 'pid', 'integer', 'number', 'enum'].includes(ctx.model.shape(props[k]).kind));
+    return ok ? keys : null;
+  });
+  const rowLabel = (k: string) => fieldLabel(`${path}.${k}`) ?? labelOf(k);
+  /** The title of an entry that is not a row: its id or name, "from → to", or its first values. */
+  function summaryOf(item: Record<string, unknown> | undefined, i: number): string {
+    if (!item) return `${singular} ${i + 1}`;
+    const named = item.id ?? item.name ?? item.bind;
+    if (named !== undefined && named !== null && named !== '') return String(named);
+    const word = (v: unknown) => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');
+    if (word(item.from) && word(item.to)) return `${word(item.from)} → ${word(item.to)}`;
+    const first = Object.values(item).map(word).filter(Boolean).slice(0, 2);
+    return first.length > 0 ? first.join(' · ') : `${singular} ${i + 1}`;
+  }
 
   // Maps (request headers, tags): rows of a name and a value of the map's item type.
   const mapItem = $derived(shape.kind === 'map' && shape.item ? ctx.model.shape(shape.item) : null);
@@ -533,28 +562,38 @@
   {/if}
 {:else if shape.kind === 'boolean' && !shape.nullable}
   <div class="f check">
-    <label class="inl">
-      <input
-        id={uid}
-        type="checkbox"
-        checked={value ?? def ?? false}
-        disabled={off}
-        aria-describedby={describedby}
-        onchange={(e) => (value = e.currentTarget.checked)}
-      />
-      {text}
-      {#if dflt}<span class="dflt inline num" data-default>{dflt}</span>{/if}
-    </label>
-    {@render message()}
+    <Toggle
+      id={uid}
+      checked={value ?? def ?? false}
+      label={text}
+      help={invalid ? undefined : hint}
+      note={dflt}
+      disabled={off}
+      {invalid}
+      describedby={invalid ? `${uid}-m` : undefined}
+      onchange={(next) => (value = next)}
+    >
+      {#snippet aside()}{@render docMore()}{/snippet}
+    </Toggle>
+    {#if invalid}<p class="err" id="{uid}-m">{messages.join(' ')}</p>{/if}
   </div>
 {:else if shape.kind === 'boolean'}
   <div class="f">
     {@render caption()}
-    <select id={uid} class="field" disabled={off} aria-describedby={describedby} onchange={triChange}>
-      <option value="" selected={value === undefined || value === null}>{inherit ? `Inherit (currently: ${inherit})` : sectioned ? 'Not set' : 'Inherit'}</option>
-      <option value="yes" selected={value === true}>{sectioned ? 'On' : 'Yes'}</option>
-      <option value="no" selected={value === false}>{sectioned ? 'Off' : 'No'}</option>
-    </select>
+    <div class="seg tri" role="group" aria-label={text} aria-describedby={describedby}>
+      {#each [
+        { v: undefined, t: inherit ? `Inherit (currently: ${inherit})` : sectioned ? 'Not set' : 'Inherit' },
+        { v: true, t: sectioned ? 'On' : 'Yes' },
+        { v: false, t: sectioned ? 'Off' : 'No' },
+      ] as o (String(o.v))}
+        <button
+          type="button"
+          id={o.v === undefined ? uid : undefined}
+          disabled={off}
+          aria-pressed={(value === undefined || value === null ? undefined : value) === o.v}
+          onclick={() => (value = o.v)}>{o.t}</button>
+      {/each}
+    </div>
     {@render message()}
   </div>
 {:else if shape.kind === 'string' || shape.kind === 'integer' || shape.kind === 'number'}
@@ -643,6 +682,36 @@
     />
     {@render message()}
   </div>
+{:else if shape.kind === 'enum' && segEnum}
+  <div class="f">
+    {@render caption()}
+    <div class="seg" role="group" id={uid} aria-label={text} aria-describedby={describedby}>
+      {#each shape.options ?? [] as opt (opt.value)}
+        <button
+          type="button"
+          disabled={off}
+          title={opt.description ? wordsOf(opt.description) : undefined}
+          aria-pressed={(value ?? def) === opt.value}
+          onclick={() => (value = opt.value)}>{optionText(opt.value)}</button>
+      {/each}
+    </div>
+    {@render message()}
+  </div>
+{:else if shape.kind === 'enum' && rowEnum}
+  <div class="f">
+    {@render caption()}
+    <div class="optrows" role="radiogroup" id={uid} aria-label={text} aria-describedby={describedby}>
+      {#each shape.options ?? [] as opt (opt.value)}
+        {@const chosen = (value ?? def) === opt.value}
+        <label class="optrow" class:chosen>
+          <input type="radio" name={uid} disabled={off} checked={chosen} onchange={() => (value = opt.value)} />
+          <span class="optt">{optionText(opt.value)}</span>
+          {#if optHelp(opt)}<span class="optx">{optHelp(opt)}</span>{/if}
+        </label>
+      {/each}
+    </div>
+    {@render message()}
+  </div>
 {:else if shape.kind === 'enum'}
   <div class="f">
     {@render caption()}
@@ -660,7 +729,8 @@
 {:else if shape.kind === 'pid'}
   <div class="f">
     {@render caption()}
-    <SearchableSelect
+    <div class="pidrow">
+    <div class="pidsel"><SearchableSelect
       id={uid}
       label={text}
       options={pidChoices}
@@ -674,9 +744,14 @@
       {invalid}
       {describedby}
       disabled={off}
-    />
+    /></div>
     {#if ctx.pidStream && !off}
-      <button type="button" class="btn small build" aria-expanded={building} onclick={() => (building = !building)}>{building ? 'Hide selector builder' : 'Build a selector'}</button>
+      <button type="button" class="btn small build-in" aria-expanded={building} aria-label={building ? 'Hide selector builder' : 'Build a selector'} title={building ? 'Hide selector builder' : 'Build a selector'} onclick={() => (building = !building)}>
+        <Icon name="search" size={14} /> Build
+      </button>
+    {/if}
+    </div>
+    {#if ctx.pidStream && !off}
       {#if building}
         <PidBuilder streamId={ctx.pidStream} mode={buildMode} onuse={addSelector} rules={ctx.pidRules()} index={ruleAt === undefined ? -1 : Number(ruleAt)} idBase={uid} />
       {/if}
@@ -686,11 +761,11 @@
 {:else if shape.kind === 'rtp'}
   <div class="f">
     {@render caption()}
-    <select id={uid} class="field" disabled={off} aria-describedby={describedby} onchange={rtpChange}>
-      <option value="auto" selected={value === undefined || value === 'auto'}>Detect automatically</option>
-      <option value="true" selected={value === true}>Always RTP</option>
-      <option value="false" selected={value === false}>Never RTP</option>
-    </select>
+    <div class="seg" role="group" id={uid} aria-label={text} aria-describedby={describedby}>
+      {#each [{ v: undefined, t: 'Detect automatically' }, { v: true, t: 'Always RTP' }, { v: false, t: 'Never RTP' }] as o (String(o.v))}
+        <button type="button" disabled={off} aria-pressed={(value === 'auto' ? undefined : value) === o.v} onclick={() => (value = o.v)}>{o.t}</button>
+      {/each}
+    </div>
     {@render message()}
   </div>
 {:else if shape.kind === 'unicable_position'}
@@ -724,6 +799,12 @@
       <option value="admins" selected={value === 'admins'}>Administrators must use it</option>
       <option value="all" selected={value === 'all'}>Everyone must use it</option>
     </select>
+    {@render message()}
+  </div>
+{:else if shape.kind === 'fallback'}
+  <div class="f wide">
+    {@render caption()}
+    <FallbackField bind:value id={uid} disabled={off} unsetLabel={inherit !== undefined ? 'Global' : 'None'} modes={inherit !== undefined ? ['unset', 'none', 'picture', 'video', 'stream'] : ['unset', 'picture', 'video', 'stream']} />
     {@render message()}
   </div>
 {:else if shape.kind === 'subtitles'}
@@ -777,7 +858,7 @@
 {:else if shape.kind === 'array' && itemShape && (itemShape.kind === 'string' || itemShape.kind === 'pid')}
   <div class="f wide">
     {@render caption()}
-    <TagList
+    <div class="pidrow"><div class="pidsel"><TagList
       bind:items={value}
       id={uid}
       label={text}
@@ -788,9 +869,14 @@
       {invalid}
       {describedby}
       disabled={off}
-    />
+    /></div>
     {#if ctx.pidStream && !off && itemShape.kind === 'pid'}
-      <button type="button" class="btn small build" aria-expanded={building} onclick={() => (building = !building)}>{building ? 'Hide selector builder' : 'Build a selector'}</button>
+      <button type="button" class="btn small build-in" aria-expanded={building} aria-label={building ? 'Hide selector builder' : 'Build a selector'} title={building ? 'Hide selector builder' : 'Build a selector'} onclick={() => (building = !building)}>
+        <Icon name="search" size={14} /> Build
+      </button>
+    {/if}
+    </div>
+    {#if ctx.pidStream && !off && itemShape.kind === 'pid'}
       {#if building}
         <PidBuilder streamId={ctx.pidStream} mode={buildMode} onuse={addSelector} rules={ctx.pidRules()} index={ruleAt === undefined ? -1 : Number(ruleAt)} idBase={uid} />
       {/if}
@@ -914,37 +1000,74 @@
       <div class="listhead"><span class="lt">{text}</span></div>
       {@render message()}
     {/if}
-    {#each value ?? [] as item, i (i)}
-      {@const itemPath = `${path}[${i}]`}
-      {@const count = ctx.under(itemPath)}
-      <section class="card" class:bad={count > 0} aria-label="{singular} {i + 1}">
-        <header>
-          <span class="idx num" aria-hidden="true">{i + 1}</span>
-          <strong class="ctitle">{item?.id ?? item?.name ?? item?.bind ?? `${singular} ${i + 1}`}</strong>
-          {#if count > 0}<span class="badge" role="status">{count} {count === 1 ? 'problem' : 'problems'}</span>{/if}
-          <span class="sp"></span>
-          {#if !plain}
-            <button type="button" class="ib" disabled={off || i === 0} aria-label="Move {singular} {i + 1} up" onclick={() => move(i, -1)}>
-              <Icon name="up" size={16} />
-            </button>
-            <button type="button" class="ib" disabled={off || i === value.length - 1} aria-label="Move {singular} {i + 1} down" onclick={() => move(i, 1)}>
-              <Icon name="down" size={16} />
-            </button>
-            <button type="button" class="ib danger" disabled={off} aria-label="Remove {singular} {i + 1}" onclick={() => removeAt(i)}>
-              <Icon name="close" size={16} />
-            </button>
-          {/if}
-        </header>
-        {#if entry}<div class="entry">{@render entry(item, i)}</div>{/if}
-        <Field node={shape.item as Node} bind:value={value[i]} path={itemPath} bare />
-      </section>
-    {/each}
+    {#if rowKeys && (value ?? []).length > 0}
+      <!-- Small objects: one compact row per entry, the column names once above. -->
+      <div class="rlist">
+        <div class="rgrid rhead" style:--rcols={rowKeys.length} aria-hidden="true">
+          <span></span>
+          {#each rowKeys as k (k)}<span>{rowLabel(k)}</span>{/each}
+          <span></span>
+        </div>
+        {#each value ?? [] as item, i (i)}
+          {@const itemPath = `${path}[${i}]`}
+          {@const count = ctx.under(itemPath)}
+          <div class="rgrid rrow" class:bad={count > 0} style:--rcols={rowKeys.length} role="group" aria-label="{singular} {i + 1}">
+            <span class="idx num" aria-hidden="true">{i + 1}</span>
+            {#each rowKeys as k (k)}
+              <div class="rcell">
+                <Field
+                  node={(itemShape.node.properties ?? {})[k]}
+                  bind:value={value[i][k]}
+                  path="{itemPath}.{k}"
+                  required={(itemShape.node.required ?? []).includes(k)}
+                  captionless
+                  help=""
+                />
+              </div>
+            {/each}
+            <span class="racts">
+              {#if !plain}
+                <button type="button" class="ib" disabled={off || i === 0} aria-label="Move {singular} {i + 1} up" onclick={() => move(i, -1)}><Icon name="up" size={16} /></button>
+                <button type="button" class="ib" disabled={off || i === value.length - 1} aria-label="Move {singular} {i + 1} down" onclick={() => move(i, 1)}><Icon name="down" size={16} /></button>
+                <button type="button" class="ib danger" disabled={off} aria-label="Remove {singular} {i + 1}" onclick={() => removeAt(i)}><Icon name="close" size={16} /></button>
+              {/if}
+            </span>
+          </div>
+        {/each}
+      </div>
+    {:else}
+      {#each value ?? [] as item, i (i)}
+        {@const itemPath = `${path}[${i}]`}
+        {@const count = ctx.under(itemPath)}
+        <section class="card" class:bad={count > 0} aria-label="{singular} {i + 1}">
+          <header>
+            <span class="idx num" aria-hidden="true">{i + 1}</span>
+            <strong class="ctitle">{summaryOf(item, i)}</strong>
+            {#if count > 0}<span class="badge" role="status">{count} {count === 1 ? 'problem' : 'problems'}</span>{/if}
+            <span class="sp"></span>
+            {#if !plain}
+              <button type="button" class="ib" disabled={off || i === 0} aria-label="Move {singular} {i + 1} up" onclick={() => move(i, -1)}>
+                <Icon name="up" size={16} />
+              </button>
+              <button type="button" class="ib" disabled={off || i === value.length - 1} aria-label="Move {singular} {i + 1} down" onclick={() => move(i, 1)}>
+                <Icon name="down" size={16} />
+              </button>
+              <button type="button" class="ib danger" disabled={off} aria-label="Remove {singular} {i + 1}" onclick={() => removeAt(i)}>
+                <Icon name="close" size={16} />
+              </button>
+            {/if}
+          </header>
+          {#if entry}<div class="entry">{@render entry(item, i)}</div>{/if}
+          <Field node={shape.item as Node} bind:value={value[i]} path={itemPath} bare />
+        </section>
+      {/each}
+    {/if}
     {#if (value ?? []).length === 0}
       <p class="none">{plain ? `No ${lowered}.` : `No ${lowered} yet.`}</p>
     {/if}
     {#if !plain}
     <div class="addrow">
-      <button type="button" class="btn" disabled={off} onclick={addItem}><Icon name="plus" size={15} /> Add {singular}</button>
+      <button type="button" class="btn" disabled={off} onclick={addItem}><Icon name="plus" size={15} /> Add {nounOf}</button>
     </div>
     {/if}
   </div>
@@ -1004,21 +1127,22 @@
     <DrmOutputField bind:value {path} id={uid} disabled={off} {parent} />
   </div>
 {:else if shape.kind === 'object' && shape.nullable}
-  <fieldset class="f wide fset">
-    <legend>
-      <label class="inl">
-        <input
-          type="checkbox"
-          disabled={off}
-          checked={value !== undefined && value !== null}
-          onchange={(e) => (value = e.currentTarget.checked ? {} : undefined)}
-        />
-        {text}
-      </label>
-    </legend>
-    {#if invalid}<p class="err">{messages.join(' ')}</p>{:else if hint && !(value !== undefined && value !== null)}<p class="hint">{hint} {@render docMore()}</p>{/if}
-    {#if value !== undefined && value !== null}{@render fields(true)}{/if}
-  </fieldset>
+  <div class="f wide">
+    <Toggle
+      id={uid}
+      checked={value !== undefined && value !== null}
+      label={text}
+      help={invalid ? undefined : hint}
+      disabled={off}
+      {invalid}
+      describedby={invalid ? `${uid}-m` : undefined}
+      onchange={(next) => (value = next ? {} : undefined)}
+    >
+      {#snippet aside()}{@render docMore()}{/snippet}
+      {#snippet children()}{@render fields(true)}{/snippet}
+    </Toggle>
+    {#if invalid}<p class="err" id="{uid}-m">{messages.join(' ')}</p>{/if}
+  </div>
 {:else if shape.kind === 'object'}
   <fieldset class="f wide fset">
     <legend>{text}</legend>
@@ -1085,7 +1209,6 @@
   .f.wide {
     grid-column: 1 / -1;
   }
-  .f > label:not(.inl),
   .cap > label,
   .group legend,
   .lt {
@@ -1098,6 +1221,7 @@
   .cap {
     display: flex;
     align-items: baseline;
+    justify-content: space-between;
     gap: var(--s-1);
   }
   .range {
@@ -1106,18 +1230,59 @@
   }
   /* The default of an empty setting: small, on the label line, to the right. */
   .dflt {
-    margin-left: auto;
+    margin-left: 0;
     color: var(--ink-3);
     font-size: var(--t-meta);
     font-weight: 400;
     white-space: nowrap;
   }
-  .dflt.inline {
-    margin-left: var(--s-2);
-  }
+  /* A toggle row brings its own height and spacing. */
   .f.check {
-    justify-content: center;
-    min-height: 36px;
+    gap: 0;
+  }
+  .f :global(.seg) {
+    width: fit-content;
+    max-width: 100%;
+  }
+  /* Two or three options with sentences: one row each (radio, title, one line). */
+  .optrows {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+    max-width: 62ch;
+  }
+  .optrow {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    column-gap: 10px;
+    row-gap: 2px;
+    padding: 10px 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-panel, 8px);
+    cursor: pointer;
+    transition: border-color 120ms ease;
+  }
+  .optrow:hover {
+    border-color: var(--ink-3);
+  }
+  .optrow.chosen {
+    border-color: var(--navy);
+    box-shadow: inset 0 0 0 1px var(--navy);
+  }
+  .optrow input {
+    margin: 2px 0 0;
+    accent-color: var(--navy);
+  }
+  .optt {
+    font-weight: 500;
+    color: var(--ink);
+    line-height: 20px;
+  }
+  .optx {
+    grid-column: 2;
+    font-size: var(--t-meta);
+    line-height: 18px;
+    color: var(--ink-2);
   }
   .inl {
     display: inline-flex;
@@ -1214,33 +1379,80 @@
   .more .fgrid {
     margin-top: var(--s-3);
   }
-  /* A list entry (an input, an output): until the drawer takes over, a quiet outline with a tone-step header. */
+  /* A larger list entry: no box, a hairline above, a small title line with a summary, the fields under it. */
   .card {
-    border: 1px solid var(--line);
-    border-radius: var(--r-panel);
-    background: var(--paper);
-    margin-top: var(--s-2);
+    border: 0;
+    border-top: 1px solid var(--line);
+    background: none;
+    margin-top: var(--s-3);
+    padding-top: var(--s-3);
   }
   .card.bad {
-    border-color: color-mix(in srgb, var(--alarm) 60%, var(--line));
+    border-top-color: color-mix(in srgb, var(--alarm) 60%, var(--line));
   }
   .card header {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: var(--s-2) var(--s-3);
-    padding: var(--s-2) 10px var(--s-2) var(--s-3);
-    background: var(--sunk);
-    border-bottom: 1px solid var(--line);
-    border-radius: var(--r-panel) var(--r-panel) 0 0;
+    padding: 0 0 var(--s-3);
   }
   .card > :global(.fgrid),
   .card > :global(.more) {
-    margin: var(--s-4) var(--s-4) 0;
+    margin: 0;
   }
-  .card > :global(.more:last-child),
-  .card > :global(.fgrid:last-child) {
-    margin-bottom: var(--s-4);
+  /* Small entries: one row each, [number] field field field [move, move, remove]; names once above. */
+  .rlist {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+    container-type: inline-size;
+  }
+  .rgrid {
+    display: grid;
+    grid-template-columns: 24px repeat(var(--rcols), minmax(0, 1fr)) auto;
+    gap: var(--s-2) var(--s-3);
+    align-items: start;
+  }
+  .rhead {
+    font-size: var(--t-meta);
+    line-height: 18px;
+    font-weight: 500;
+    color: var(--ink-2);
+  }
+  .rrow .idx {
+    margin-top: 7px;
+  }
+  .rcell {
+    min-width: 0;
+  }
+  .racts {
+    display: inline-flex;
+    gap: 2px;
+    align-items: center;
+    min-height: 36px;
+  }
+  .rhead span:last-child,
+  .racts {
+    min-width: 98px;
+  }
+  @container (max-width: 520px) {
+    .rhead {
+      display: none;
+    }
+  }
+  .pidrow {
+    display: flex;
+    gap: var(--s-2);
+    align-items: flex-start;
+  }
+  .pidsel {
+    flex: 1;
+    min-width: 0;
+  }
+  .build-in {
+    flex: none;
+    min-height: 36px;
   }
   .card > :global(.fgrid + .more) {
     margin-top: var(--s-3);
@@ -1410,6 +1622,7 @@
   /* The default goes right of the label when both fit, else on its own line: the label never squeezes. */
   :global(.fsec) .cap {
     flex-wrap: wrap;
+    justify-content: space-between;
     column-gap: var(--s-3);
   }
   :global(.fsec) .cap > label {
@@ -1428,25 +1641,6 @@
   :global(.fsec) .hint {
     line-height: 18px;
     max-width: 62ch;
-  }
-  :global(.fsec) .f.check {
-    justify-content: flex-start;
-    min-height: 0;
-    gap: 2px;
-  }
-  :global(.fsec) .f.check > .inl {
-    font-weight: 500;
-    align-items: flex-start;
-    gap: 10px;
-    line-height: 20px;
-  }
-  :global(.fsec) .f.check > .inl > input {
-    margin: 3px 0 0;
-    flex: none;
-  }
-  :global(.fsec) .f.check > .hint,
-  :global(.fsec) .f.check > .err {
-    padding-left: 23px;
   }
   :global(.fsec) .fset > legend {
     font-size: var(--t-body);

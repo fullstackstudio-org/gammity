@@ -136,9 +136,10 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
-    font-size: var(--t-meta);
+    font-size: var(--t-body);
     font-weight: 500;
-    color: var(--ink-2);
+    color: var(--ink);
+    line-height: 20px;
   }
   .field {
     width: 100%;

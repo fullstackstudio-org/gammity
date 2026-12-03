@@ -523,10 +523,10 @@
     min-width: 0;
   }
   .lbl {
-    font-size: var(--t-meta);
-    line-height: 18px;
+    font-size: var(--t-body);
+    line-height: 20px;
     font-weight: 500;
-    color: var(--ink-2);
+    color: var(--ink);
   }
   .inl {
     display: inline-flex;

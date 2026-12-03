@@ -168,6 +168,6 @@ test('statistics: the settings are in Settings, Storage & DVR', async ({ page })
   await page.goto('/#/settings/storage');
   const group = page.getByRole('region', { name: 'Session records', exact: true });
   await expect(group.getByRole('spinbutton', { name: 'Retention days' })).toBeVisible();
-  await expect(group.getByRole('checkbox', { name: 'Record IP' })).toBeChecked();
-  await expect(group.getByRole('checkbox', { name: 'Enabled' })).toBeChecked();
+  await expect(group.getByRole('switch', { name: 'Record IP' })).toBeChecked();
+  await expect(group.getByRole('switch', { name: 'Enabled' })).toBeChecked();
 });

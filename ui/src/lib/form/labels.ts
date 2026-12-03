@@ -96,6 +96,8 @@ export const FIELD_LABELS: Record<string, string> = {
   'dvr.encryption': 'Encrypt over HLS',
   'dvr.allow_clear': 'Serve the clear forms of a protected stream',
   'dvr.sync': 'Take recordings from another server',
+  'tvg_id': 'Channel ID in playlists (tvg-id)',
+  'logo': 'Logo URL',
   // Where a stream, a transcoder or a multiplex runs in a cluster (the cluster placement form).
   ...Object.fromEntries(
     ['placement', 'transcode.placement', 'transcoders.placement', 'multiplexes.placement'].flatMap((p) => [
@@ -122,6 +124,12 @@ export const FIELD_LABELS: Record<string, string> = {
   ...failover('backup'),
   ...failover('settings.failover'),
 };
+
+/** What one entry of a list of objects is called on its add button ("Add a rule"), by path. */
+export const ITEM_NOUNS: Record<string, string> = {
+  'processing.pid_map': 'renumbering rule',
+};
+export const itemNoun = (path: string): string | undefined => ITEM_NOUNS[plainPath(path)];
 
 /** Option labels of enum settings by path: the stored value stays, the person reads words. */
 export const ENUM_LABELS: Record<string, Record<string, string>> = {

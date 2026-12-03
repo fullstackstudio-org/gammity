@@ -57,7 +57,7 @@ test('descrambling: a primary and backup softcams in order, parallel mode and th
   await expect(rows.nth(1)).toContainText('cam2');
 
   // Mode and the tunables (failures before failover, return-after).
-  await global.getByLabel(/^Mode/).selectOption('parallel');
+  await global.getByRole('group', { name: /^Mode/ }).getByRole('button', { name: 'parallel', exact: true }).click();
   await global.getByText('More options').first().click();
   await global.getByLabel(/^Failover after/).fill('2');
   await global.getByLabel(/^Return after/).fill('45');

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toggle from '../Toggle.svelte';
   // Step 5 of the scan wizard: the streams exactly as they will be written (the preview of the API),
   // the clashes with the running config, and the one button that creates them. Nothing is written
   // before that button.
@@ -85,13 +86,12 @@
       {/if}
 
       {#if needsApply}
-        <label class="apply">
-          <input type="checkbox" bind:checked={applyTune} />
-          <span>
-            <strong>Apply this transponder to the adapter</strong>
-            <span class="t-small">The adapter is retuned to {tuneSummary}. Other streams on it lose their transponder. Required for these services.</span>
-          </span>
-        </label>
+        <Toggle
+          checked={applyTune}
+          onchange={(v) => (applyTune = v)}
+          label="Apply this transponder to the adapter"
+          help={`The adapter is retuned to ${tuneSummary}. Other streams on it lose their transponder. Required for these services.`}
+        />
       {/if}
 
       <p class="t-small">Creating changes the config file in one step. The streams start at once.</p>
@@ -149,22 +149,6 @@
   .err {
     color: var(--alarm);
     margin: 0;
-  }
-  .apply {
-    display: flex;
-    gap: 10px;
-    align-items: flex-start;
-    padding: 10px 12px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    cursor: pointer;
-  }
-  .apply span {
-    display: flex;
-    flex-direction: column;
-  }
-  .apply input {
-    margin-top: 3px;
   }
   p {
     margin: 0;

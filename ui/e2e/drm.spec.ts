@@ -39,7 +39,7 @@ test('DRM settings: a static provider is saved and tested, a BuyDRM key server k
   await list.getByRole('button', { name: 'Add key provider' }).click();
   const server = page.getByRole('region', { name: 'key provider 2' });
   await expect(server.getByLabel(/^ID/)).toHaveValue(/^buydrm/);
-  await expect(server.getByLabel(/^Preset/)).toHaveValue(/^buydrm/);
+  await expect(server.getByRole('group', { name: /^Preset/ }).getByRole('button', { pressed: true })).toHaveText(/buydrm/i);
   await server.getByLabel(/^ID/).fill('e2e-kms');
   // A closed port on loopback: the request fails at once (https is required).
   await server.getByLabel(/^URL/).fill('https://127.0.0.1:9/cpix');
@@ -104,7 +104,7 @@ test('the DRM block of a DASH and an HLS output offers the systems of the provid
   await expect(drawer).toContainText('DASH output');
 
   const block = drawer.locator('[data-block="output-drm"]');
-  await expect(block).toContainText('Without it the output is clear.');
+  await expect(block).toContainText('Common encryption');
   await block.getByLabel('Encrypt with DRM').check();
   // The first provider is picked: the static one gives ClearKey and the Widevine it has pssh data for.
   const provider = block.getByLabel('Key provider');
@@ -125,7 +125,7 @@ test('the DRM block of a DASH and an HLS output offers the systems of the provid
   // FairPlay needs cbcs: said at once, gone when the scheme is cbcs.
   await fairplay.check();
   await expect(block).toContainText('FairPlay needs the cbcs scheme.');
-  await block.getByLabel('Scheme').selectOption('cbcs');
+  await block.getByRole('group', { name: 'Scheme' }).getByRole('button', { name: /cbcs/i }).click();
   await expect(block).not.toContainText('FairPlay needs the cbcs scheme.');
 
   // Rotation with a key server needs nothing more; a static provider with one key cannot rotate.
@@ -147,7 +147,7 @@ test('the DRM block of a DASH and an HLS output offers the systems of the provid
   const hlsBlock = hls.locator('[data-block="output-drm"]');
   await hlsBlock.getByLabel('Encrypt with DRM').check();
   await expect(hlsBlock).toContainText('DRM needs fMP4 segments');
-  await hls.getByLabel(/^Container/).selectOption('fmp4');
+  await hls.getByRole('group', { name: /^Container/ }).getByRole('button', { name: 'fmp4', exact: true }).click();
   await expect(hlsBlock).not.toContainText('DRM needs fMP4 segments');
   // The HLS output was only a check: it goes again, the DASH output is saved.
   await hls.getByRole('button', { name: 'Remove output' }).click();

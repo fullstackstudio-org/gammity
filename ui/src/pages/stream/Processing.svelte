@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toggle from '../../lib/components/Toggle.svelte';
   // Processing of one stream: what happens to the transport stream between the input and the
   // outputs, as form sections (form/FormSection.svelte): the service receivers see, the audio and
   // subtitle languages, the PIDs, the program tables, ad markers, the timeline across input
@@ -175,16 +176,19 @@
 
       <FormSection title="Ad markers (SCTE-35)" intro="Ad markers in the input always pass through to the outputs. Here you choose whether operators may also start their own ad breaks.">
         <div class="fs-grid" data-setting="processing.scte35">
-          <div class="fs-wide f-toggle">
-            <label class="toggle">
-              <input type="checkbox" checked={inserting} disabled={!s.editable} onchange={(e) => setInserting(e.currentTarget.checked)} />
-              <span>Let operators insert ad breaks</span>
-            </label>
-            <p class="help">
-              Adds "Ad break now" and "Return now" to the stream page, which send SCTE-35 markers so a downstream system can insert or skip ads. Off: only the markers of the input go out.
-              {#if inserting && !adBreaksGlobal}<br /><span class="warn">Manual ad breaks are off for this server: turn them on in <a href="#/settings/defaults">Stream defaults</a> as well.</span>{/if}
-              {#if inserting && !regenerate}<br /><span class="warn">Needs the program tables rebuilt (Program tables, above).</span>{/if}
-            </p>
+          <div class="fs-wide">
+            <Toggle
+              checked={inserting}
+              disabled={!s.editable}
+              onchange={setInserting}
+              label="Let operators insert ad breaks"
+              help={'Adds "Ad break now" and "Return now" to the stream page, which send SCTE-35 markers so a downstream system can insert or skip ads. Off: only the markers of the input go out.'}
+            >
+              {#snippet aside()}
+                {#if inserting && !adBreaksGlobal}<br /><span class="warn">Manual ad breaks are off for this server: turn them on in <a href="#/settings/defaults">Stream defaults</a> as well.</span>{/if}
+                {#if inserting && !regenerate}<br /><span class="warn">Needs the program tables rebuilt (Program tables, above).</span>{/if}
+              {/snippet}
+            </Toggle>
           </div>
           {#if inserting && scte35.pid}
             <div><Field node={scte35.pid} bind:value={s.draft.processing.scte35.pid} path="processing.scte35.pid" /></div>
@@ -229,23 +233,6 @@
   }
   .tab-head p {
     margin: 0;
-  }
-  .f-toggle {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .toggle {
-    display: inline-flex;
-    align-items: flex-start;
-    gap: 10px;
-    font-weight: 500;
-    line-height: 20px;
-    cursor: pointer;
-    width: fit-content;
-  }
-  .toggle input {
-    margin: 3px 0 0;
   }
   .help {
     margin: 0;

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toggle from './/Toggle.svelte';
   // One picker for "where does the signal come from": the services a DVB adapter sees, a network
   // address (UDP, SRT, HTTP, HLS, RTSP, RTMP), a file, a capture device (a webcam or capture card
   // on this server) or a stream another gammity server offers over the link. It returns the config of one input. The new stream wizard uses it for its first
@@ -405,10 +406,7 @@
   {:else if tab === 'file'}
     <div class="form">
       <label class="f"><span class="t-label">File path<span class="req" aria-hidden="true"> *</span></span><input class="field mono" placeholder="/var/lib/gammity/media/demo.ts" bind:value={path} autocomplete="off" spellcheck="false" /><span class="help">The full path of a transport stream file on this server. It is played at its own pace.</span></label>
-      <div class="f">
-        <label class="inl"><input type="checkbox" bind:checked={loop} /> Play in a loop</label>
-        <span class="help">On: it starts again when it ends.</span>
-      </div>
+      <Toggle checked={loop} onchange={(v) => (loop = v)} label="Play in a loop" help="On: it starts again when it ends." />
     </div>
   {:else if tab === 'capture'}
     {#if capError}
@@ -640,11 +638,6 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
-  }
-  .inl {
-    display: inline-flex;
-    gap: 8px;
-    align-items: center;
   }
   .probe {
     display: flex;

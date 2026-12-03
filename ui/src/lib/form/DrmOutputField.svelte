@@ -8,6 +8,7 @@
   import { drmIssues, defaultSystems, providersOf, supportedSystems, systemsAfterProviderChange, typeWord, SCHEME_LABEL, SYSTEM_LABEL, type DrmField, type DrmScheme, type DrmSystem } from '../drm';
   import { live } from '../live.svelte';
   import { FORM, type FormContext } from './context.svelte';
+  import Toggle from '../components/Toggle.svelte';
 
   type Obj = Record<string, unknown>;
 
@@ -66,9 +67,8 @@
     value = { ...value, provider: next?.id ?? '', systems: systemsAfterProviderChange(systems, next) };
   }
 
-  function pickScheme(e: Event) {
+  function pickScheme(next: DrmScheme) {
     if (!value) return;
-    const next = (e.currentTarget as HTMLSelectElement).value as DrmScheme;
     value = { ...value, scheme: next };
   }
 
@@ -90,20 +90,16 @@
   }
 </script>
 
-<fieldset class="drm" data-block="output-drm">
-  <legend>
-    <label class="inl">
-      <input type="checkbox" {disabled} checked={on} onchange={(e) => switchOn(e.currentTarget.checked)} />
-      Encrypt with DRM
-    </label>
-  </legend>
-
-  {#if !on}
-    <p class="hint">Common encryption (cenc or cbcs) with keys from a key provider, signalled for Widevine, PlayReady or FairPlay. Without it the output is clear.</p>
-  {/if}
+<div class="drm" data-block="output-drm">
+  <Toggle
+    checked={on}
+    {disabled}
+    label="Encrypt with DRM"
+    help="Common encryption (cenc or cbcs) with keys from a key provider, signalled for Widevine, PlayReady or FairPlay. Without it the output is clear."
+    onchange={switchOn}
+  >
   {#each messages('block') as m (m.text)}<p class={m.warn ? 'warn' : 'err'} role="alert">{m.text}</p>{/each}
 
-  {#if on}
     <div class="grid">
       <div class="f">
         <label for={id}>Key provider</label>
@@ -119,11 +115,11 @@
 
       <div class="f">
         <label for="{id}-scheme">Scheme</label>
-        <select id="{id}-scheme" class="field" {disabled} onchange={pickScheme}>
+        <div class="seg" role="group" id="{id}-scheme" aria-label="Scheme">
           {#each ['cenc', 'cbcs'] as s (s)}
-            <option value={s} selected={scheme === s}>{SCHEME_LABEL[s as DrmScheme]}</option>
+            <button type="button" {disabled} aria-pressed={scheme === s} onclick={() => pickScheme(s as DrmScheme)}>{SCHEME_LABEL[s as DrmScheme]}</button>
           {/each}
-        </select>
+        </div>
         {#each messages('scheme') as m (m.text)}<p class={m.warn ? 'warn' : 'err'}>{m.text}</p>{/each}
         <p class="hint">cbcs is what FairPlay needs and what most current players accept.</p>
       </div>
@@ -165,8 +161,8 @@
         <p class="hint">A new key every this many seconds of media. 0 keeps one key.</p>
       </div>
     </div>
-  {/if}
-</fieldset>
+  </Toggle>
+</div>
 
 <style>
   .drm {
@@ -178,18 +174,10 @@
     padding: 0;
     border: 0;
   }
-  legend {
-    padding: 0;
-    margin-bottom: var(--s-2);
-    font-size: var(--t-body);
-    line-height: 20px;
-    font-weight: 600;
-    color: var(--ink);
-  }
   .inl {
     display: inline-flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
     font-size: var(--t-body);
     color: var(--ink);
     cursor: pointer;
@@ -203,18 +191,23 @@
   .f {
     display: flex;
     flex-direction: column;
-    gap: var(--s-1);
+    gap: 6px;
     min-width: 0;
+  }
+  .f :global(.seg) {
+    width: fit-content;
+    max-width: 100%;
+    flex-wrap: wrap;
   }
   .f.wide {
     grid-column: 1 / -1;
   }
   .f > label,
   .lab {
-    font-size: var(--t-meta);
-    line-height: 18px;
+    font-size: var(--t-body);
+    line-height: 20px;
     font-weight: 500;
-    color: var(--ink-2);
+    color: var(--ink);
   }
   .checks {
     display: flex;
@@ -227,7 +220,7 @@
     line-height: 18px;
   }
   .hint {
-    color: var(--ink-3);
+    color: var(--ink-2);
   }
   .err {
     color: var(--alarm);

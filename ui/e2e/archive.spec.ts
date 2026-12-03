@@ -266,7 +266,7 @@ test('without an archive the tab says how to turn it on', async ({ page }) => {
   await login(page, 'operator');
   await page.goto('/#/streams/demo/dvr');
   await expect(page.getByText('This stream is not recorded.')).toBeVisible();
-  await expect(page.getByRole('checkbox', { name: 'Record this stream (DVR)' })).not.toBeChecked();
+  await expect(page.getByRole('switch', { name: 'Record this stream (DVR)' })).not.toBeChecked();
   // Every stream has the tab: it holds the recording settings.
   await expect(page.getByRole('navigation', { name: 'Stream sections' }).getByRole('link', { name: 'DVR' })).toBeVisible();
 });

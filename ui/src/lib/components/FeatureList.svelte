@@ -2,7 +2,7 @@
   // The Settings > Features list: one row per optional dashboard part, with a switch that shows the
   // effective state (an unset feature shows its default). A pure view over `ui.features`; the
   // settings form owns the draft and the save flow.
-  import Switch from './Switch.svelte';
+  import Toggle from './Toggle.svelte';
 
   type Features = Record<string, boolean | undefined>;
 
@@ -62,19 +62,13 @@
   {#each rows as r (r.key)}
     {@const set = value?.[r.key]}
     {@const on = set ?? r.def}
-    <li class="flex items-center gap-4 border-b border-line py-3" data-setting={`${path}.${r.key}`}>
-      <div class="min-w-0 flex-1">
-        <div class="font-semibold text-ink">{r.title}</div>
-        <div class="text-sm text-ink-2">{r.text}</div>
-        {#if r.note}<div class="mt-0.5 text-xs text-ink-3">{r.note}</div>{/if}
-      </div>
-      {#if set === undefined || set === r.def}
-        <span class="text-xs text-ink-3" data-default>Default</span>
-      {/if}
-      <Switch
+    <li class="border-b border-line" data-setting={`${path}.${r.key}`}>
+      <Toggle
         checked={on}
         label={r.title}
-        disabledReason={readonly ? 'Settings cannot be changed right now' : undefined}
+        help={r.text + (r.note ? ` ${r.note}` : '')}
+        note={set === undefined || set === r.def ? 'Default' : undefined}
+        disabled={readonly}
         onchange={(next) => onchange(r.key, next)}
       />
     </li>

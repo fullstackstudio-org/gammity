@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toggle from './Toggle.svelte';
   // The settings of one input or output of a stream, for its drawer: the type, the id and the key
   // fields of that type on top; the descrambling block of an input when its service is scrambled
   // (or descrambling is set); every other setting of the type in the one Advanced section. The
@@ -146,16 +147,13 @@
         {#if perPart}<OutputRendition {s} {item} path={base} />{/if}
         {#if hasEnabled && !hideType && !ctx.plain}
           <div class="en">
-            <label class="inl">
-              <input
-                type="checkbox"
-                disabled={off}
-                checked={Boolean(item.enabled ?? true)}
-                onchange={(e) => (item.enabled = e.currentTarget.checked ? undefined : false)}
-              />
-              Use this {singular}
-            </label>
-            <p class="en-help">Off: it stays in the list but is never started or switched to.</p>
+            <Toggle
+              checked={Boolean(item.enabled ?? true)}
+              disabled={off}
+              onchange={(v) => (item.enabled = v ? undefined : false)}
+              label="Use this {singular}"
+              help="Off: it stays in the list but is never started or switched to."
+            />
           </div>
         {/if}
         {#snippet more()}
@@ -207,15 +205,7 @@
       </div>
       {#if perPart}<OutputRendition {s} {item} path={base} />{/if}
       {#if hasEnabled && !hideType && !ctx.plain}
-        <label class="inl">
-          <input
-            type="checkbox"
-            disabled={off}
-            checked={Boolean(item.enabled ?? true)}
-            onchange={(e) => (item.enabled = e.currentTarget.checked ? undefined : false)}
-          />
-          Enabled
-        </label>
+        <Toggle checked={Boolean(item.enabled ?? true)} disabled={off} onchange={(v) => (item.enabled = v ? undefined : false)} label="Enabled" />
       {/if}
     </div>
 
@@ -297,11 +287,6 @@
     flex-direction: column;
     gap: 6px;
   }
-  .inl {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-  }
   .cap-l {
     font-size: var(--t-body);
     line-height: 20px;
@@ -312,18 +297,6 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-  }
-  .en .inl {
-    font-weight: 500;
-    gap: 10px;
-    width: fit-content;
-  }
-  .en-help {
-    margin: 0;
-    padding-left: 23px;
-    font-size: var(--t-meta);
-    line-height: 18px;
-    color: var(--ink-3);
   }
   @media (max-width: 560px) {
     .two,

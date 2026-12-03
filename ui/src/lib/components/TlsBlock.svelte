@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toggle from './/Toggle.svelte';
   // Settings > TLS: the certificate of every HTTPS listener (names, issuer, expiry, fingerprint,
   // what is wrong), an upload that recognises whatever files people have (PEM in any order, a
   // full chain, separate key, DER, PKCS#12/PFX with its password), and Let's Encrypt through
@@ -383,17 +384,21 @@
         </div>
         <div class="ld-checks">
           {#if overview && !overview.challenge_listener}
-            <label class="ld-check">
-              <input type="checkbox" bind:checked={createHttp} />
-              <span>Add a listener on port 80 for the challenge <small>Let's Encrypt checks the domain over plain HTTP on port 80. This listener serves nothing but that check. Without it, certbot answers itself, which needs port 80 free.</small></span>
-            </label>
+            <Toggle
+              checked={createHttp}
+              onchange={(v) => (createHttp = v)}
+              label="Add a listener on port 80 for the challenge"
+              help="Let's Encrypt checks the domain over plain HTTP on port 80. This listener serves nothing but that check. Without it, certbot answers itself, which needs port 80 free."
+            />
           {:else if overview?.challenge_listener}
             <p class="t-small">Listener <span class="mono">{overview.challenge_listener}</span> answers the challenge.</p>
           {/if}
-          <label class="ld-check">
-            <input type="checkbox" bind:checked={staging} />
-            <span>Test certificate <small>From the Let's Encrypt staging service: browsers do not trust it, but its limits are high. Good for a first try.</small></span>
-          </label>
+          <Toggle
+            checked={staging}
+            onchange={(v) => (staging = v)}
+            label="Test certificate"
+            help="From the Let's Encrypt staging service: browsers do not trust it, but its limits are high. Good for a first try."
+          />
         </div>
         {#if leError}<p class="ld-err" role="alert">{leError}</p>{/if}
         <div class="row"><button type="submit" class="btn primary" disabled={preparing}>{preparing ? 'Checking' : 'Check and prepare'}</button></div>

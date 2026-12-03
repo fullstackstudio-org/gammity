@@ -12,10 +12,10 @@ test('PIDs of the input are suggested on focus, languages fall back to free text
   await expect(page.getByRole('option').filter({ hasText: 'video h264' }).first()).toBeVisible();
   await expect(page.getByRole('option').filter({ hasText: 'audio aac' }).first()).toBeVisible();
 
-  const audio = page.getByRole('combobox', { name: 'Audio languages to keep' });
-  await audio.click();
+  // Languages are free text: a plain list with an input, no suggestions.
+  const audio = page.getByRole('textbox', { name: 'Audio languages to keep' });
   await audio.fill('xyz');
-  await expect(page.getByRole('option').filter({ hasText: /xyz/ })).toHaveCount(1);
+  await expect(audio).toHaveValue('xyz');
 });
 
 test('the selector builder resolves a selector against the live stream', async ({ page }) => {

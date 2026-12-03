@@ -41,6 +41,22 @@ Settings screens are being moved to one form design; the Processing and Inputs t
   sensible width and name their unit as a suffix.
 - **More options.** The settings few people change sit under the section's own "More options", which says how many of
   them are set and opens by itself when one has a problem. There is no single Advanced bucket at the bottom.
+- **House rules for every form** (so the same thing looks the same on every screen):
+  1. *One field anatomy.* Label (body size, weight 500, ink) over the control over the help line (meta size,
+     `ink-2`); 6 px between the three and `--s-5` between fields. The default sits on the label line, right. No small grey
+     label for an ordinary field (the `t-label` class inside a form section or drawer draws like a field label).
+  2. *On/off is a switch*, never a checkbox: `Toggle` (`lib/components/Toggle.svelte`), a row of at least 44 px with the
+     switch on the left, the label next to it and one short help sentence under the label (the rest behind "More"). The
+     whole row is clickable and takes the focus ring; a disabled row is muted. A toggle that enables a nested group
+     (Placement, DVR, Stable mode, Encrypt with DRM) shows that group under it behind a 2 px line. `Field` draws every
+     boolean and every "enable this object" setting this way. A plain checkbox (18 px, rounded 4 px, navy when checked)
+     stays only for choosing several from a set (roles, DRM systems, which outputs) and for row selection in tables.
+  3. *Two or three options* are a segmented control (`.seg`) or option rows; a select is for four or more.
+  4. *Free-text lists* are `TagList`: one row per entry and an input to add the next.
+  5. *Widths.* On a page fields follow the `.fs-grid` columns; in a drawer or dialog they are one column (`.fs-stack`).
+     A long list or a nested object takes the whole row (`.fs-wide`).
+  6. *Plain labels.* No config words ("Dvr", "Bitrate mbps"): add the plain label to `form/labels.ts` by path.
+  7. *Sections* are always `FormSection`, with its own "More options"; do not style section titles locally.
 - **Drawers.** A form drawer (an input) is about 720 px wide (45 % of a wide screen, the full width of a phone), with
   the live state as a grid of label-over-value facts at the top and its one action in the title row.
 - **Guided flows.** Adding something is a short wizard (`WizardDialog`): "What kind?" as large illustrated choices

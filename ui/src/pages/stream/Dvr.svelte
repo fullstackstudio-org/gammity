@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toggle from '../../lib/components/Toggle.svelte';
   // The DVR tab of one stream: its recording settings as form sections (form/FormSection.svelte),
   // then the archive itself (Archive.svelte: state, timeline, player, clip export, catch-up
   // addresses). The settings are the stream's own `dvr` section; where the archives are written
@@ -67,14 +68,14 @@
         moreKey="dvr-recording"
       >
         <div class="fs-grid" data-setting="dvr">
-          <div class="fs-wide f-toggle">
-            <label class="toggle">
-              <input type="checkbox" checked={recording} disabled={!s.editable} onchange={(e) => setRecording(e.currentTarget.checked)} />
-              <span>Record this stream (DVR)</span>
-            </label>
-            {#if s.draft?.on_demand}
-              <p class="help">This stream starts on demand, so it is recorded only while it runs.</p>
-            {/if}
+          <div class="fs-wide">
+            <Toggle
+              checked={recording}
+              disabled={!s.editable}
+              onchange={setRecording}
+              label="Record this stream (DVR)"
+              help={s.draft?.on_demand ? 'This stream starts on demand, so it is recorded only while it runs.' : undefined}
+            />
           </div>
         </div>
         {#snippet more()}
@@ -188,23 +189,6 @@
   }
   .archive h3 {
     margin: 0;
-  }
-  .f-toggle {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .toggle {
-    display: inline-flex;
-    align-items: flex-start;
-    gap: 10px;
-    font-weight: 500;
-    line-height: 20px;
-    cursor: pointer;
-    width: fit-content;
-  }
-  .toggle input {
-    margin: 3px 0 0;
   }
   .help {
     margin: 0;

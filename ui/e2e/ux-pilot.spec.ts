@@ -134,14 +134,9 @@ test('screenshots of the pilot screens', async ({ browser }) => {
     const failover = page.getByRole('region', { name: 'Failover' }).first();
     await failover.scrollIntoViewIfNeeded();
     await shoot(page, `failover-${w}`, { locator: failover });
-    // The custom conditions and every failover option (nothing is saved).
-    const custom = failover.getByRole('button', { name: 'Custom' });
-    if (await custom.isVisible()) {
-      await custom.click();
-      await openAll(page, failover);
-      await shoot(page, `failover-custom-${w}`, { locator: failover });
-      await failover.getByRole('button', { name: 'Follow global' }).click();
-    }
+    // Every failover option, also the ones under More options (nothing is saved).
+    await openAll(page, failover);
+    await shoot(page, `failover-all-${w}`, { locator: failover });
 
     await page.getByRole('button', { name: 'Edit input dvb' }).click();
     const drawer = page.getByRole('dialog');
@@ -202,8 +197,8 @@ test('Processing: sections with plain labels, and More options per section', asy
   await more.click();
   await expect(service.getByLabel('Transport stream ID')).toBeVisible();
   // Options read as words; the stored value stays the same.
-  const tables = page.getByRole('region', { name: 'Program tables', exact: true }).getByLabel('Program tables');
-  await expect(tables.locator('option:checked')).toHaveText('Rebuild for this stream');
+  const tables = page.getByRole('region', { name: 'Program tables', exact: true }).getByRole('radiogroup', { name: 'Program tables' });
+  await expect(tables.getByRole('radio', { name: /Rebuild for this stream/ })).toBeChecked();
   // Ad markers: the toggle says what it does; on, the PID appears.
   const ads = page.getByRole('region', { name: 'Ad markers (SCTE-35)' });
   await expect(ads.getByLabel('Ad marker PID')).toHaveCount(0);
@@ -250,40 +245,43 @@ test('Inputs: Switch to asks first, then the list shows the new input on air', a
   await expect(dvbRow.getByText(/On air/).first()).toBeVisible({ timeout: 20_000 });
 });
 
-test('Inputs: the failover section says what failover is, what the global values are, and groups the rest', async ({ page }) => {
+test('Inputs: the failover section says how failover works, shows the defaults per row and offers a reset', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams/mtv/inputs');
   const failover = page.getByRole('region', { name: 'Failover', exact: true });
-  await expect(failover.getByText(/gammity switches to the next healthy input in the list/)).toBeVisible();
-  await expect(failover.getByText(/it only plays when every input has failed/)).toBeVisible();
+  await expect(failover.getByText(/A stream plays its first healthy input/)).toBeVisible();
   // The order as a chain, the fallback last.
   await expect(failover.getByRole('list', { name: 'Failover order' }).getByRole('listitem')).toHaveCount(4);
   await expect(failover.getByRole('list', { name: 'Failover order' })).toContainText('Fallback');
-  // Follow global says what the global values are.
-  await expect(failover.getByText(/^Switches after \d+ s of no data or no PAT\/PMT, and goes back to a higher input after \d+ s healthy\.$/)).toBeVisible();
-  await expect(failover.getByRole('link', { name: 'Change them in Stream defaults' })).toBeVisible();
+  await expect(failover.getByRole('link', { name: 'Settings › Stream defaults' })).toBeVisible();
 
-  // Custom: the same settings, prefilled with the global values.
-  await failover.getByRole('button', { name: 'Custom' }).click();
-  for (const name of ['No data', 'No PAT/PMT', 'Scrambled', 'CC errors', 'Low bit rate']) await expect(failover.getByLabel(name, { exact: true })).toBeVisible();
-  await expect(failover.getByLabel('No data', { exact: true })).toBeChecked();
-  await expect(failover.getByText('10 or more continuity errors per second: packets are being lost.')).toBeVisible();
-  const ret = failover.getByLabel('Go back to a higher input after it is healthy for');
-  await expect(ret).toHaveValue(/^\d+$/);
-  await expect(failover.getByText(/once it has been healthy for this many seconds\. Empty: the global setting\. 0: return immediately\./)).toBeVisible();
-  await expect(failover.getByLabel('Switch after an input has failed for')).toHaveValue(/^\d+$/);
+  // The conditions are switches with plain words; the defaults show as state and number.
+  const fail = failover.getByRole('region', { name: 'When does an input fail?' });
+  await expect(fail.getByRole('switch', { name: 'No data' })).toBeChecked();
+  await expect(fail.getByRole('switch', { name: 'No program tables' })).toBeChecked();
+  await expect(fail.getByRole('switch', { name: 'Scrambled' })).not.toBeChecked();
+  await expect(fail.getByRole('switch', { name: 'Continuity errors' })).not.toBeChecked();
+  await expect(fail.getByRole('switch', { name: 'Low bit rate' })).not.toBeChecked();
+  await expect(fail.getByText(/Server default/).first()).toBeVisible();
+  await expect(failover.getByLabel('Seconds the input must have failed before the stream switches')).toHaveAttribute('placeholder', /^\d+$/);
 
-  // More options: grouped by purpose, each empty field says what it inherits.
+  // Changing a row writes an override and offers the reset on that row only.
+  await fail.getByRole('switch', { name: 'Low bit rate' }).click();
+  const low = fail.locator('[data-setting="backup.cond.low_bitrate"]');
+  await expect(low.getByRole('button', { name: 'Use the server default' })).toBeVisible();
+  await expect(low.getByLabel('Low bit rate: percentage of the normal bit rate')).toHaveAttribute('placeholder', '50');
+  await low.getByRole('button', { name: 'Use the server default' }).click();
+  await expect(fail.getByRole('switch', { name: 'Low bit rate' })).not.toBeChecked();
+  await expect(low.getByRole('button', { name: 'Use the server default' })).toHaveCount(0);
+
+  // The way the input on air is chosen, in words.
+  await expect(failover.getByRole('radio', { name: /Automatic, with return/ })).toBeChecked();
+  await expect(failover.getByRole('radio', { name: /Manual only/ })).toBeVisible();
+
+  // More options: the warm backup while the input degrades.
   await failover.getByRole('button', { name: /More options/ }).click();
-  for (const name of ['When an input counts as failed', 'Switching', 'Backups kept ready', 'If everything fails']) await expect(failover.getByRole('heading', { name })).toBeVisible();
-  await expect(failover.getByLabel('How the input on air is chosen')).toBeVisible();
-  await expect(failover.getByLabel('Keep every backup running').locator('option:checked')).toHaveText('Inherit (currently: off)');
-  await expect(failover.locator('[data-setting="backup.warm_grace_s"] [data-default]')).toHaveText(/^Inherited: \d+ s$/);
-  await expect(failover.getByRole('searchbox')).toHaveCount(0);
-
-  // Follow global drops the custom values again.
-  await failover.getByRole('button', { name: 'Follow global' }).click();
-  await expect(failover.getByLabel('Go back to a higher input after it is healthy for')).toHaveCount(0);
+  await expect(failover.getByRole('switch', { name: 'Start a backup when the input on air degrades' })).not.toBeChecked();
+  await expect(failover.getByLabel('Seconds a backup keeps running after the input on air recovered')).toBeDisabled();
   const bar = page.getByRole('region', { name: 'Unsaved changes' });
   if (await bar.getByRole('button', { name: 'Discard' }).isVisible()) {
     await bar.getByRole('button', { name: 'Discard' }).click();

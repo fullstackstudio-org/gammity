@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toggle from './Toggle.svelte';
   // The full editor of the bulk editor page: every setting shows what the streams hold now (one
   // common value, or "mixed") and stays "Leave unchanged" until you touch it. Only the touched
   // fields become operations (the `edit` action of POST /bulk/streams); "Review" then shows the
@@ -306,7 +307,7 @@
                 <input id="be-add-addr" class="field compact" placeholder="239.1.1.1" bind:value={add.address} />
                 <label class="t-label" for="be-add-port">Port</label>
                 <input id="be-add-port" class="field compact" inputmode="numeric" placeholder="5000" bind:value={add.port} />
-                <label class="check"><input type="checkbox" bind:checked={add.own} /> Each stream gets its own port (this port, then +1 for every next stream)</label>
+                <Toggle checked={add.own} onchange={(v) => (add.own = v)} label="Each stream gets its own port" help="This port, then +1 for every next stream." />
               {:else}
                 <label class="t-label" for="be-add-path">URL path (optional)</label>
                 <input id="be-add-path" class="field compact" placeholder="/live/{'{stream.id}'}" bind:value={add.path} />
@@ -391,7 +392,7 @@
     <p class="t-small none" role="status">No setting matches "{find.trim()}". Try another word, or clear the search.</p>
   {/if}
 
-  <label class="check strict"><input type="checkbox" bind:checked={strict} /> Refuse the whole change when a stream has nothing to change for an operation (default: skip it and say so)</label>
+  <Toggle checked={strict} onchange={(v) => (strict = v)} label="Refuse the whole change when a stream has nothing to change for an operation" help="Default: skip it and say so." />
 
   <div class="bar">
     {#if built.errors.length > 0}<p class="err t-small" role="alert">{built.errors[0]}</p>{/if}
@@ -467,18 +468,6 @@
     grid-template-columns: 150px minmax(0, 1fr);
     gap: var(--s-2) var(--s-3);
     align-items: center;
-  }
-  .sub .check {
-    grid-column: 2;
-  }
-  .check {
-    display: flex;
-    gap: var(--s-2);
-    align-items: flex-start;
-    font-size: var(--t-meta);
-  }
-  .strict {
-    margin: var(--s-3) 0 0;
   }
   .find {
     display: flex;
