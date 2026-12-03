@@ -6,8 +6,18 @@
   import { int } from '../format';
   import { languageName } from '../mediainfo';
   import { kindColor } from '../pidkind';
+  import { copyText } from '../clipboard';
+  import Icon from './Icon.svelte';
 
   let { tracks }: { tracks: SubtitleTrackRow[] } = $props();
+
+  /** The OCR setup page of the documentation on gammity.com. */
+  const OCR_DOCS = 'https://gammity.com/docs/subtitles#ocr-of-dvb-subtitles';
+  /** Why OCR is not available, when a DVB subtitle track needs it: shown once under the table. */
+  const ocrMissing = $derived.by((): string | null => {
+    const t = tracks.find((x) => x.kind === 'dvb_subtitle' && x.ocr && x.ocr.status !== 'active' && x.ocr.status !== 'off');
+    return t?.ocr ? t.ocr.status.replace(/^unavailable:?\s*/, '') : null;
+  });
 
   function trackName(s: SubtitleTrackRow): string {
     switch (s.kind) {
@@ -39,7 +49,7 @@
       if (o.status === 'off') return { text: 'OCR off', tone: 'muted', title: 'No output asks for text from this track.', detail: '' };
       const reason = o.status.replace(/^unavailable:?\s*/, '');
       return {
-        text: 'OCR not available on this server',
+        text: 'OCR not available',
         tone: 'warn',
         title: `Reading the pictures needs the OCR models and ffmpeg on this server${reason ? ` (${reason})` : ''}. Run "gammity models fetch" and check that ffmpeg is installed.`,
         detail: '',
@@ -89,7 +99,59 @@
   </table>
 </div>
 
+{#if ocrMissing !== null}
+  <!-- Why DVB subtitles cannot become text here, and the one step that fixes it. -->
+  <div class="ocr-note" role="note">
+    <span class="ic" aria-hidden="true"><Icon name="info" size={16} /></span>
+    <div class="txt">
+      <p>
+        DVB subtitles are pictures. To offer them as text in HLS and DASH, this server needs the OCR models and ffmpeg{ocrMissing ? ` (${ocrMissing})` : ''}.
+      </p>
+      <p class="fix">
+        <code>gammity models fetch</code>
+        <button type="button" class="btn ghost small" onclick={() => void copyText('gammity models fetch', 'Command copied.')}><Icon name="copy" size={13} /> Copy</button>
+        <a href={OCR_DOCS} target="_blank" rel="noopener noreferrer">How to set up OCR <Icon name="external" size={13} /></a>
+      </p>
+    </div>
+  </div>
+{/if}
+
 <style>
+  .ocr-note {
+    display: flex;
+    gap: var(--s-3);
+    margin-top: var(--s-4);
+    padding-top: var(--s-4);
+    border-top: 1px solid var(--line);
+    color: var(--ink-2);
+    font-size: var(--t-meta);
+    max-width: 760px;
+  }
+  .ocr-note .ic {
+    color: var(--warn);
+    flex: none;
+    padding-top: 1px;
+  }
+  .ocr-note p {
+    margin: 0;
+  }
+  .ocr-note .fix {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-3);
+    margin-top: var(--s-2);
+  }
+  .ocr-note code {
+    font-family: var(--font-mono);
+    color: var(--ink);
+  }
+  .ocr-note a {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--navy);
+  }
   .scroll {
     overflow-x: auto;
   }
