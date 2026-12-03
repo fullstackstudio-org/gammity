@@ -36,6 +36,12 @@ export const RAIL: RailItem[] = [
   { key: 'settings', label: 'Settings', icon: 'gear', href: '#/settings', paths: ['/settings'], bottom: true },
 ];
 
+/** Whether the config has a cluster or link peers: then the Cluster section and the Cluster tab of a stream are listed. */
+export function clusterPresent(config: unknown): boolean {
+  const cfg = config as { cluster?: unknown; link?: { peers?: unknown[]; upstreams?: unknown[]; mirrors?: unknown[] } } | null | undefined;
+  return !!cfg && (!!cfg.cluster || (cfg.link?.peers?.length ?? 0) + (cfg.link?.upstreams?.length ?? 0) + (cfg.link?.mirrors?.length ?? 0) > 0);
+}
+
 export function railOf(path: string): RailKey | null {
   return RAIL.find((r) => r.paths.includes(path))?.key ?? null;
 }

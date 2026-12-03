@@ -87,7 +87,7 @@ test('every setting of a stream has a place: a key setting or the Advanced secti
 
   await login(page, 'admin');
   const header = new Set<string>();
-  for (const tab of ['inputs', 'outputs', 'processing', 'transcoding', 'dvr', 'settings'] as const) {
+  for (const tab of ['inputs', 'outputs', 'cluster', 'processing', 'transcoding', 'dvr', 'settings'] as const) {
     await page.goto(`/#/streams/demo/${tab}`);
     await expect(page.getByRole('navigation', { name: 'Stream sections' })).toBeVisible();
     // The Transcoding tab of a stream that is not transcoded is one switch: it has no Advanced section yet.

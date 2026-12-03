@@ -41,7 +41,7 @@ export const routes: Route[] = [
 
 export { settingsHref };
 
-export type StreamTab = 'overview' | 'inputs' | 'processing' | 'transcoding' | 'dvr' | 'outputs' | 'settings' | 'analysis' | 'sessions';
+export type StreamTab = 'overview' | 'inputs' | 'processing' | 'transcoding' | 'dvr' | 'outputs' | 'cluster' | 'settings' | 'analysis' | 'sessions';
 
 /** `settings`: the tab holds settings (it shows the unsaved-changes dot and problem counts). */
 export const streamTabs: { key: StreamTab; label: string; settings?: boolean }[] = [
@@ -51,6 +51,7 @@ export const streamTabs: { key: StreamTab; label: string; settings?: boolean }[]
   { key: 'transcoding', label: 'Transcoding', settings: true },
   { key: 'dvr', label: 'DVR', settings: true },
   { key: 'outputs', label: 'Outputs', settings: true },
+  { key: 'cluster', label: 'Cluster', settings: true },
   { key: 'settings', label: 'Settings', settings: true },
   { key: 'analysis', label: 'Analysis' },
   { key: 'sessions', label: 'Sessions' },

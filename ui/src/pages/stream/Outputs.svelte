@@ -22,6 +22,7 @@
   import OutputStatus from '../../lib/components/OutputStatus.svelte';
   import StatusMark from '../../lib/components/StatusMark.svelte';
   import { live } from '../../lib/live.svelte';
+  import { clusterPresent } from '../../lib/nav';
   import { streamHref } from '../../lib/router.svelte';
   import { sectionState } from '../../lib/transcode/inline';
   import type { Node } from '../../lib/schema';
@@ -83,6 +84,8 @@
   const sub = $derived(
     s.ctx && s.props.cluster ? s.ctx.model.shape(s.props.cluster).node : undefined,
   );
+  /** With a cluster or link peers the Forward downstream section lives in the Cluster tab. */
+  const clustered = $derived(clusterPresent(live.configRaw));
   const clusterChanged = $derived(s.draft?.cluster != null ? 1 : 0);
 </script>
 
@@ -141,27 +144,24 @@
       </div>
     </FormSection>
 
-    <FormSection
-      title="Forward downstream"
-      intro="Which parts of the stream (video, audio, subtitles, data) travel on through each output, the cluster and linked servers."
-      moreChanged={clusterChanged}
-      moreProblems={s.ctx?.under('cluster') ?? 0}
-      moreKey="stream-outputs-cluster"
-      more={s.props.cluster ? clusterMore : undefined}
-    >
-      <ForwardPanel {s} pids={detail?.output_analyzer.pids ?? []} config={live.configRaw} />
-      {#if detail}
-        <p class="t-meta num">
-          {int(detail.counters.input_packets)} packets in, {int(detail.counters.output_packets)} out,
-          {int(detail.counters.input_lagged_chunks)} chunks missed, {int(detail.counters.starts)} starts, {int(detail.counters.panics)} panics.
-        </p>
-      {/if}
-    </FormSection>
-    {#snippet clusterMore()}
-      <div data-setting="cluster">
-        <Field node={s.props.cluster} bind:value={s.draft.cluster} path="cluster" label={sub ? 'Replicate this stream over the cluster' : 'Cluster'} />
-      </div>
-    {/snippet}
+    {#if !clustered}
+      <!-- Without a cluster or link peers there is no Cluster tab; the per-output filters still control these outputs, so they stay here. -->
+      <FormSection
+        title="Forward downstream"
+        intro="Which parts of the stream (video, audio, subtitles, data) travel on through each output."
+        moreChanged={clusterChanged}
+        moreProblems={s.ctx?.under('cluster') ?? 0}
+        moreKey="stream-outputs-cluster"
+        more={s.props.cluster ? clusterMore : undefined}
+      >
+        <ForwardPanel {s} pids={detail?.output_analyzer.pids ?? []} config={live.configRaw} />
+      </FormSection>
+      {#snippet clusterMore()}
+        <div data-setting="cluster">
+          <Field node={s.props.cluster} bind:value={s.draft.cluster} path="cluster" label={sub ? 'Replicate this stream over the cluster' : 'Cluster'} />
+        </div>
+      {/snippet}
+    {/if}
   </div>
 
   <Drawer title={current ? `${typeWord(String(current.type))} output` : 'Output'} subtitle={current ? describeItem(current) : undefined} bind:open={drawerOpen} wide>

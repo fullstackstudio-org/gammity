@@ -7,6 +7,7 @@
   import type { PidRow } from '../api-types';
   import type { EditSession } from '../editsession.svelte';
   import { forwardRows, isKeep, passes, processingPasses, toggled, type ForwardRow } from '../forward';
+  import { typeWord } from '../streamkeys';
   import SettingsPanel from './SettingsPanel.svelte';
 
   let { s, pids = [], config }: { s: EditSession; pids?: PidRow[]; config: unknown } = $props();
@@ -67,6 +68,15 @@
       .map((p) => ({ id: String(p.id), filter: p.filter }));
   });
 
+  const tables = $derived(rows.filter((r) => !r.key.includes(':')));
+  const tracks = $derived(rows.filter((r) => r.key.includes(':')));
+  const groups = $derived([
+    { title: 'Tables and data', rows: tables },
+    { title: 'Tracks', rows: tracks },
+  ].filter((g) => g.rows.length > 0));
+  /** Columns: component, in the stream, outputs, cluster, peers. */
+  const span = $derived(3 + outputs.length + peers.length);
+
   const clusterFilter = $derived((s.draft?.cluster as Obj | undefined)?.filter);
   const readonly = $derived(!s.editable);
 
@@ -97,64 +107,70 @@
 
 <SettingsPanel
   title="Forward downstream"
-  intro="Which components travel on, by type: a filter keeps working when the provider moves a component to another PID. Untick to remove a component from an output or from what the cluster replicates. The peer columns show what each link peer gets (stream, link output and peer filter together)."
+  intro="Untick to stop a part of the stream from going out through an output, to the cluster or to a linked server. A part the stream already removes cannot be forwarded."
 >
   <div class="wrap">
-    <table class="tbl fwd">
+    <table class="fwd">
       <thead>
         <tr>
-          <th scope="col">Component</th>
-          <th scope="col" title="What the stream's processing lets through">Stream</th>
+          <th scope="col" class="first">Component</th>
+          <th scope="col" class="c" title="What the stream's processing lets through">In the stream</th>
           {#each outputs as o, i (i)}
-            <th scope="col" class="c">{String(o.id)} <span class="kind">{String(o.type)}</span></th>
+            <th scope="col" class="c" title="Output {String(o.id)}">{typeWord(String(o.type))}<span class="sub">{String(o.id)}</span></th>
           {/each}
           <th scope="col" class="c" title="Intra-cluster replication (streams[].cluster.filter; without it the link output's filter)">Cluster</th>
           {#each peers as p (p.id)}
-            <th scope="col" class="c" title="What link peer {p.id} gets">Peer {p.id}</th>
+            <th scope="col" class="c" title="What link peer {p.id} gets">Peer<span class="sub">{p.id}</span></th>
           {/each}
         </tr>
       </thead>
-      <tbody>
-        {#each rows as row (row.key)}
-          {@const base = stream(row)}
-          <tr>
-            <th scope="row">{row.label}</th>
-            <td class="c">{#if base}<span class="yes">Yes</span>{:else}<span class="no">Removed</span>{/if}</td>
-            {#each outputs as o, i (i)}
+      {#each groups as g (g.title)}
+        <tbody>
+          <tr class="grp"><th scope="colgroup" colspan={span}>{g.title}</th></tr>
+          {#each g.rows as row (row.key)}
+            {@const base = stream(row)}
+            <tr>
+              <th scope="row" class="first">{row.label}</th>
+              <td class="c"><span class:muted={!base}>{base ? 'Kept' : 'Removed by the stream'}</span></td>
+              {#each outputs as o, i (i)}
+                <td class="c">
+                  {#if !base}
+                    <span class="muted" title="Removed by the stream">&mdash;</span>
+                  {:else if isKeep(o.filter)}
+                    <span class="t-small" title="This output has a keep filter; edit it in the output's settings">{passes(o.filter, row) ? 'Kept' : 'Not kept'}</span>
+                  {:else}
+                    <input
+                      type="checkbox"
+                      aria-label="{row.label} on output {String(o.id)}"
+                      checked={passes(o.filter, row)}
+                      disabled={readonly}
+                      onchange={(e) => setOutput(o, row, e.currentTarget.checked)}
+                    />
+                  {/if}
+                </td>
+              {/each}
               <td class="c">
-                {#if isKeep(o.filter)}
-                  <span class="t-small" title="This output has a keep filter; edit it in the output's settings">{passes(o.filter, row) ? 'kept' : 'not kept'}</span>
+                {#if !base}
+                  <span class="muted" title="Removed by the stream">&mdash;</span>
+                {:else if isKeep(clusterFilter)}
+                  <span class="t-small">{passes(clusterFilter, row) ? 'Kept' : 'Not kept'}</span>
                 {:else}
                   <input
                     type="checkbox"
-                    aria-label="{row.label} on output {String(o.id)}"
-                    checked={passes(o.filter, row)}
+                    aria-label="{row.label} in cluster replication"
+                    checked={passes(clusterFilter ?? linkOutput?.filter, row)}
                     disabled={readonly}
-                    onchange={(e) => setOutput(o, row, e.currentTarget.checked)}
+                    onchange={(e) => setCluster(row, e.currentTarget.checked)}
                   />
-                  {#if !base}<span class="t-small muted">(removed by the stream)</span>{/if}
                 {/if}
               </td>
-            {/each}
-            <td class="c">
-              {#if isKeep(clusterFilter)}
-                <span class="t-small">{passes(clusterFilter, row) ? 'kept' : 'not kept'}</span>
-              {:else}
-                <input
-                  type="checkbox"
-                  aria-label="{row.label} in cluster replication"
-                  checked={passes(clusterFilter ?? linkOutput?.filter, row)}
-                  disabled={readonly}
-                  onchange={(e) => setCluster(row, e.currentTarget.checked)}
-                />
-              {/if}
-            </td>
-            {#each peers as p (p.id)}
-              <td class="c">{#if peerGets(p, row)}<span class="yes">Yes</span>{:else}<span class="no">Removed</span>{/if}</td>
-            {/each}
-          </tr>
-        {/each}
-      </tbody>
+              {#each peers as p (p.id)}
+                <td class="c"><span class:muted={!peerGets(p, row)}>{peerGets(p, row) ? 'Kept' : 'Removed'}</span></td>
+              {/each}
+            </tr>
+          {/each}
+        </tbody>
+      {/each}
     </table>
   </div>
   {#if peers.length === 0}
@@ -166,30 +182,63 @@
   .wrap {
     overflow-x: auto;
   }
-  .fwd th[scope='row'] {
+  .fwd {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--t-body);
+  }
+  .fwd th,
+  .fwd td {
+    padding: 9px var(--s-3);
+    border-bottom: 1px solid var(--line);
+    vertical-align: middle;
+  }
+  .fwd thead th {
+    border-bottom: 1px solid var(--line-strong);
+    color: var(--ink-2);
+    font-size: var(--t-meta);
     font-weight: 500;
-    color: var(--ink);
+    white-space: nowrap;
+    vertical-align: bottom;
+  }
+  .fwd th.first {
+    text-align: left;
     white-space: nowrap;
   }
+  .fwd tbody th.first {
+    font-weight: 500;
+    color: var(--ink);
+  }
   .c {
+    width: 104px;
+    min-width: 104px;
     text-align: center;
     white-space: nowrap;
   }
-  .kind {
+  .c:nth-child(2) {
+    width: 150px;
+    min-width: 150px;
+  }
+  .sub {
     display: block;
     font-weight: 400;
     font-size: 11.5px;
+    color: var(--ink-3);
   }
-  .yes {
-    color: var(--ok, #1f7a4d);
-  }
-  .no {
-    color: var(--muted);
-  }
+  .fwd td .muted,
   .muted {
-    color: var(--muted);
+    color: var(--ink-3);
   }
-  input[type='checkbox'] {
-    accent-color: var(--accent);
+  .fwd td:not(.first) {
+    color: var(--ink-2);
+  }
+  .grp th {
+    padding: 14px var(--s-3) 6px;
+    text-align: left;
+    font-size: var(--t-meta);
+    font-weight: 600;
+    color: var(--ink-2);
+    background: var(--sunk);
+    border-bottom: 1px solid var(--line);
   }
 </style>

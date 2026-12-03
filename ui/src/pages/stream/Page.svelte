@@ -1,6 +1,6 @@
 <script lang="ts">
-  // The page of one stream: a header every tab shares, nine tabs (Overview, Inputs, Processing,
-  // Transcoding, DVR, Outputs, Settings, Analysis, Sessions) and a bar at the bottom that collects the unsaved changes of
+  // The page of one stream: a header every tab shares, ten tabs (Overview, Inputs, Processing,
+  // Transcoding, DVR, Outputs, Cluster (only with a cluster or link peers), Settings, Analysis, Sessions) and a bar at the bottom that collects the unsaved changes of
   // all tabs. The state comes live over the WebSocket (see ./state.svelte.ts); the settings are
   // edited in place in the tabs through one edit session (lib/editsession.svelte.ts), and every
   // write goes through its review dialog.
@@ -9,6 +9,7 @@
   import { EditSession } from '../../lib/editsession.svelte';
   import { streamKind } from '../../lib/editkinds';
   import { live } from '../../lib/live.svelte';
+  import { clusterPresent } from '../../lib/nav';
   import { router, streamHref, streamTabs, type StreamTab } from '../../lib/router.svelte';
   import { deleteStream } from '../../lib/streamactions';
   import DeleteReview from '../../lib/components/DeleteReview.svelte';
@@ -21,6 +22,7 @@
   import StreamSuggestions from '../../lib/components/StreamSuggestions.svelte';
   import Tabs from '../../lib/components/Tabs.svelte';
   import Analysis from './Analysis.svelte';
+  import Cluster from './Cluster.svelte';
   import Dvr from './Dvr.svelte';
   import Header from './Header.svelte';
   import Inputs from './Inputs.svelte';
@@ -76,14 +78,24 @@
   const gone = $derived(st.missing || s.missing);
   const settingsTab = $derived(streamTabs.find((t) => t.key === tab)?.settings === true);
 
+  /** The Cluster tab shows only with a cluster or link peers; without one its settings stay in Settings (placement) and Outputs (replication). */
+  const clustered = $derived(clusterPresent(live.configRaw));
+  const topKey = (p: string) => p.split(/[.[]/)[0];
+  const changedAt = (key: string) => s.changes.some((p) => topKey(p) === key);
   const tabItems = $derived(
-    streamTabs.map((t) => ({
-      key: t.key,
-      label: t.label,
-      count: t.key === 'sessions' ? (row?.sessions ?? 0) : undefined,
-      dirty: s.dirtyTabs.has(t.key),
-      problems: s.problemsIn(t.key),
-    })),
+    streamTabs
+      .filter((t) => t.key !== 'cluster' || clustered || tab === 'cluster')
+      .map((t) => {
+        // Hidden Cluster tab: its two settings are drawn in Settings and Outputs, so those carry the dot and the problems.
+        const home = clustered ? undefined : t.key === 'settings' ? 'placement' : t.key === 'outputs' ? 'cluster' : undefined;
+        return {
+          key: t.key,
+          label: t.label,
+          count: t.key === 'sessions' ? (row?.sessions ?? 0) : undefined,
+          dirty: s.dirtyTabs.has(t.key) || (!!home && changedAt(home)),
+          problems: s.problemsIn(t.key) + (home ? (s.ctx?.under(home) ?? 0) : 0),
+        };
+      }),
   );
 
   /** The review of the delete: the stored stream against nothing, sent with the revision it was read at. */
@@ -160,6 +172,8 @@
       <Inputs {st} />
     {:else if tab === 'outputs'}
       <Outputs {st} />
+    {:else if tab === 'cluster'}
+      <Cluster {st} />
     {:else if tab === 'processing'}
       <Processing {st} />
     {:else if tab === 'transcoding'}

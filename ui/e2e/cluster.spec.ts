@@ -183,19 +183,20 @@ test('archives and balancer: the lag of a copy, the weights and the last decisio
 test('placement form: pick the groups, the review shows only what changed, and the stream is saved with it', async ({ page }) => {
   const mock = await mockCluster(page);
   await login(page, 'admin');
-  await page.goto('/#/streams/demo/settings');
+  await page.goto('/#/streams/demo/cluster');
+  await expect(page.getByRole('navigation', { name: 'Stream sections' }).getByRole('link', { name: 'Cluster' })).toBeVisible();
   const form = page.locator('[data-placement-form="stream"]');
   await expect(form).toBeVisible();
   // Not placed yet: only the switch.
   await expect(form.getByLabel('Ingest group')).toHaveCount(0);
-  await form.getByRole('checkbox', { name: /Let the cluster place this stream/ }).check();
+  await form.getByRole('switch', { name: /Let the cluster place this stream/ }).check();
   // Only groups that share the role are offered, with a capacity hint.
   await expect(form.getByLabel('Ingest group').locator('option')).toHaveText(['in']);
   await expect(form).toContainText('2 of 2 nodes up');
   await form.getByRole('checkbox', { name: /^edge/ }).check();
-  await form.getByRole('checkbox', { name: /Record in the cluster/ }).check();
-  await form.getByLabel('Replicas').fill('2');
-  await form.getByLabel('Replicas').press('Tab');
+  await form.getByRole('switch', { name: /Record on DVR nodes/ }).check();
+  await form.getByLabel('Number of recordings').fill('2');
+  await form.getByLabel('Number of recordings').press('Tab');
 
   await reviewButton(page).click();
   const review = page.getByRole('dialog');
@@ -216,6 +217,8 @@ test('without a cluster the stream settings keep the plain placement field and t
   await login(page, 'admin');
   await page.goto('/#/streams/demo/settings');
   await expect(page.locator('[data-placement-form]')).toHaveCount(0);
+  await expect(page.locator('[data-setting="placement"]')).toBeAttached();
+  await expect(page.getByRole('navigation', { name: 'Stream sections' }).getByRole('link', { name: 'Cluster' })).toHaveCount(0);
   await page.goto('/#/cluster');
   await expect(page.getByRole('navigation', { name: 'Cluster sections' }).getByRole('link')).toHaveText(['Nodes', 'Link']);
 });
