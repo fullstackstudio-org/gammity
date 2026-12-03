@@ -52,12 +52,27 @@
     import: () => import('./Import.svelte'),
     link: () => import('./Link.svelte'),
   };
+
+  // The section list stays where it is while the view scrolls: it sticks at the place it starts,
+  // not higher up, so it does not first travel with the page and then stop.
+  let subNav = $state<HTMLElement>();
+  $effect(() => {
+    const nav = subNav;
+    if (!nav) return;
+    const place = () => {
+      if (window.scrollY > 0) return;
+      nav.style.top = `${Math.max(0, Math.round(nav.getBoundingClientRect().top))}px`;
+    };
+    place();
+    window.addEventListener('resize', place);
+    return () => window.removeEventListener('resize', place);
+  });
 </script>
 
 <PageHeader title="Settings" />
 
 <div class="settings" class:stale={live.stale}>
-  <nav class="sub hscroll" aria-label="Settings sections" use:scrollfade>
+  <nav class="sub hscroll" aria-label="Settings sections" use:scrollfade bind:this={subNav}>
     {#each links as link (link.key)}
       <a href={link.href} class:active={link.active} aria-current={link.active ? 'page' : undefined} onclick={leave}>{link.label}</a>
     {/each}

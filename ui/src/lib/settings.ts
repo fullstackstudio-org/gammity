@@ -291,7 +291,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
           {
             path: 'ui',
             title: 'Dashboard features',
-            intro: 'Multiplexes and Transcoders are tabs under Streams; a tab always shows while the config has a multiplex or a shared transcoder. Mosaic is a page with a live picture of every stream. Tags and categories are the labels you give streams to group and filter them.',
+            intro: 'Parts of the dashboard you can show or hide; streams are not affected.',
             only: ['features'],
           },
         ],
