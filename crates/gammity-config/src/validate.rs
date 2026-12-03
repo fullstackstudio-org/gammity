@@ -1787,16 +1787,16 @@ impl Validator {
                     );
                 }
             }
-            if c.paths[..k].contains(path)
-                || c.paths[..k]
-                    .iter()
-                    .any(|p| p.host == path.host && p.port == path.port)
-            {
+            // Two caller paths may go to the same address over different interfaces.
+            let all_addresses = |p: &SrtPath| p.host.is_none() && p.interface.is_none();
+            if c.paths[..k].iter().any(|p| {
+                p.host == path.host && p.port == path.port && p.interface == path.interface
+            }) {
                 self.error(&at, "is the same path as an earlier one");
             } else if c.mode == SrtMode::Listener
                 && c.paths[..k]
                     .iter()
-                    .any(|p| p.port == path.port && (p.host.is_none() || path.host.is_none()))
+                    .any(|p| p.port == path.port && (all_addresses(p) || all_addresses(path)))
             {
                 self.error(
                     &format!("{at}.port"),

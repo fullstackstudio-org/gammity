@@ -2305,11 +2305,22 @@ fn srt_bonding_checks_every_path() {
         "caller",
         "broadcast",
         json!([
-            { "host": "a.example", "port": 9000 },
-            { "host": "a.example", "port": 9000, "interface": "eth1" }
+            { "host": "a.example", "port": 9000, "interface": "eth1" },
+            { "host": "a.example", "port": 9000, "interface": "eth1", "weight": 3 }
         ])
     )]);
     assert_error(&c, "streams[0].inputs[0].paths[1]", "same path");
+
+    // One remote address over two interfaces is two paths.
+    c["streams"][0]["inputs"] = json!([bonded(
+        "caller",
+        "broadcast",
+        json!([
+            { "host": "a.example", "port": 9000, "interface": "eth0" },
+            { "host": "a.example", "port": 9000, "interface": "eth1" }
+        ])
+    )]);
+    assert_valid(&c);
 }
 
 #[test]
