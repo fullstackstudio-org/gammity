@@ -5,7 +5,8 @@
 //!   had started, and the default action of `SIGHUP` is to terminate: a cluster test that
 //!   reloaded a node right after it came up lost that node.)
 //! - Bursts of file writes, each followed by a `SIGHUP`, while the engine applies configs of
-//!   very different sizes: the node always ends up running the last file.
+//!   very different sizes: the node always ends up running the last file, and the log says
+//!   what each reload did.
 
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -233,5 +234,23 @@ fn bursts_of_writes_and_sighups_always_end_on_the_last_file() {
             );
             std::thread::sleep(Duration::from_millis(100));
         }
+    }
+    // Every reload decision is in the log: what the runtime applied, and a SIGHUP that finds
+    // nothing new (so a reload that ran is told apart from one that never did).
+    assert!(
+        node.log().contains("config applied to the runtime"),
+        "{}",
+        node.log()
+    );
+    node.hup();
+    let started = Instant::now();
+    while !node.log().contains("SIGHUP: the config file is unchanged") {
+        node.assert_alive("after a SIGHUP without a change");
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "no log line for a SIGHUP without a change\n{}",
+            node.log()
+        );
+        std::thread::sleep(Duration::from_millis(50));
     }
 }

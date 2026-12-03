@@ -166,8 +166,10 @@ test('the Optimize section is in the Settings menu after System and Features', a
   await login(page, 'admin');
   await page.goto('/#/settings/system');
   const links = await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link').allTextContents();
-  // System, then the Features section, then Optimize.
-  expect(links.indexOf('Features')).toBe(links.indexOf('System') + 1);
+  // System, then (the Transcoding profiles page) the Features section, then Optimize straight after it.
+  expect(links.indexOf('System')).toBeGreaterThanOrEqual(0);
+  expect(links.indexOf('Features')).toBeGreaterThan(links.indexOf('System'));
+  expect(links.slice(links.indexOf('System') + 1, links.indexOf('Features'))).toEqual(['Transcoding profiles']);
   expect(links.indexOf('Optimize')).toBe(links.indexOf('Features') + 1);
   await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Optimize' }).click();
   await expect(page).toHaveURL(/#\/settings\/optimize$/);

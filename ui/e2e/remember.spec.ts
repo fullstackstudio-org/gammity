@@ -7,12 +7,12 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PASSWORD } from './helpers';
+import { PASSWORD, RUN_DIR } from './helpers';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..', '..');
 const bin = join(root, 'target', 'debug', 'gammity');
-const dir = join(here, '.run', 'remember');
+const dir = join(RUN_DIR, 'remember');
 const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080) + 1;
 const base = `http://127.0.0.1:${port}`;
 
@@ -95,7 +95,7 @@ test('a remembered login survives a restart of the server; devices can be signed
   const secondPage = await second.newPage();
   await signIn(secondPage, true);
 
-  await page.getByRole('button', { name: 'admin', exact: true }).click();
+  await page.getByRole('button', { name: /^admin/ }).click();
   await page.getByRole('menuitem', { name: 'Signed-in devices' }).click();
   const dialog = page.getByRole('dialog', { name: 'Signed-in devices' });
   const rows = dialog.getByRole('list', { name: 'Signed-in devices' }).getByRole('listitem');
