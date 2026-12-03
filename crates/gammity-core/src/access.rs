@@ -958,7 +958,7 @@ mod tests {
         hls.ip = Some("192.0.2.1".parse().unwrap());
         hls.user_agent = Some("other player".into());
         assert!(sessions.token_client_allowed("fp", &TokenClient::of_request(&hls)));
-        let mut d2 = d.clone();
+        let mut d2 = d;
         if let Some(g) = d2.grant.as_mut() {
             g.token_fp = "fp2".into();
         }
