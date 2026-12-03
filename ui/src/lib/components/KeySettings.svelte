@@ -17,7 +17,7 @@
   } = $props();
 </script>
 
-<section class="key sunk" aria-label={title}>
+<section class="key" aria-label={title}>
   {#if title}<h2>{title}</h2>{/if}
   <div class="grid" style:--cols={columns}>{@render children()}</div>
   {#if actions}<div class="act">{@render actions()}</div>{/if}
@@ -28,7 +28,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--s-4);
-    padding: var(--s-4);
+    padding: var(--s-4) 0;
   }
   .grid {
     display: grid;

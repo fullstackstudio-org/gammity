@@ -95,7 +95,7 @@
     </button>
   </div>
 
-  <div class="tune sunk">
+  <div class="tune">
     <p>
       Most network and file-limit values below are set together, and kept after a reboot, by the tune script. It shows every change
       first with <code class="mono">tune.sh check</code>, and <code class="mono">tune.sh uninstall</code> puts the old values back.

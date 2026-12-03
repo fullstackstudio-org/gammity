@@ -135,7 +135,7 @@
       {:else if !s.loaded}
         <p class="reading" aria-busy="true">Loading the settings.</p>
       {:else}
-        <div class="edit sunk">
+        <div class="edit">
           <TuneFields bind:tune={s.draft.tune} systems={device?.systems} disabled={s.saving} issues={tuneIssues} />
           <div class="act">
             <button type="button" class="btn ghost" onclick={cancel} disabled={s.saving}>Cancel</button>

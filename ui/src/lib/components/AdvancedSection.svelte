@@ -52,7 +52,7 @@
   }
 </script>
 
-<section class="adv sunk" class:open>
+<section class="adv" class:open>
   <button type="button" class="head" aria-expanded={open} aria-controls="{uid}-body" onclick={toggle}>
     <span class="chev"><Icon name="chevron-down" size={16} /></span>
     <span class="t">{title}</span>
@@ -71,6 +71,7 @@
 </section>
 
 <style>
+  /* A quiet disclosure like "More options": no grey card around the settings. */
   .adv {
     overflow: hidden;
   }
@@ -80,10 +81,15 @@
     display: flex;
     align-items: center;
     gap: var(--s-2);
-    width: 100%;
-    padding: var(--s-3) var(--s-4);
+    padding: 4px 0;
     cursor: pointer;
-    font-weight: 600;
+    font-size: var(--t-meta);
+    font-weight: 500;
+    color: var(--navy);
+  }
+  .head:hover .t {
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
   .head:focus-visible {
     outline: 2px solid var(--navy);
@@ -118,7 +124,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--s-4);
-    padding: var(--s-1) var(--s-4) var(--s-4);
+    padding: var(--s-4) 0 4px;
   }
   .filter {
     max-width: 320px;

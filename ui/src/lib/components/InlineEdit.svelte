@@ -45,7 +45,7 @@
 
 {#if editing}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="ie edit sunk" onkeydown={keys}>
+  <div class="ie edit" onkeydown={keys}>
     <div class="fields">{@render children()}</div>
     <div class="act">
       <button type="button" class="btn ghost" onclick={cancel}>Cancel</button>
