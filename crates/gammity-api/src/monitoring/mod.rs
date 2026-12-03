@@ -332,6 +332,12 @@ impl MonitoringManager {
         }
     }
 
+    /// The alert bus every alert exporter listens to (other producers publish on it too).
+    #[must_use]
+    pub fn bus(&self) -> &AlertBus {
+        &self.bus
+    }
+
     /// Ids of the running exporters.
     #[must_use]
     pub fn running(&self) -> Vec<String> {

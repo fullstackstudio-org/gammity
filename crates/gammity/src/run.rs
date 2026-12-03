@@ -264,6 +264,8 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     }
     let mut monitoring =
         gammity_api::monitoring::MonitoringManager::new(api.clone(), cancel.child_token());
+    // The hooks publish `hook_failing` and `hook_recovered` on the alert bus.
+    api.hooks().set_alerts(monitoring.bus().clone());
     // The certificates of the TLS listeners: `tls_cert_expiring` before they run out.
     gammity_api::tls_status::spawn_expiry_watch(api.clone(), cancel.child_token());
     // The built-in ACME client: certificates of listeners with `tls.acme`, and their renewals.
@@ -286,6 +288,8 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     epg::apply_effective(&epg, &state);
     epg::apply_eit(&mut eit, &engine, &config);
     monitoring.apply(&config.monitoring.exporters);
+    // Builds the hook callers now, so a definition that cannot be used is logged at start.
+    api.hooks().sync(&store.config());
     let failed = listeners
         .apply(&config.http.listeners, config.users.len())
         .await;
@@ -358,6 +362,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
                         );
                     }
                     monitoring.apply(&config.monitoring.exporters);
+                    api.hooks().sync(&store.config());
                     if config.logging != applied_logging {
                         log.apply(&config.logging);
                         api.logs().set_capacity(

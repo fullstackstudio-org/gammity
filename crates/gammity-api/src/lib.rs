@@ -24,6 +24,7 @@ mod dvr_programmes;
 mod epg_http;
 pub mod geoip;
 pub mod history;
+pub mod hooks;
 mod inline_facade;
 pub mod letsencrypt;
 pub mod link;
@@ -149,6 +150,8 @@ struct ApiInner {
     listener_guard: listener_guard::ListenerGuard,
     /// The built-in ACME client (Let's Encrypt certificates of the listeners).
     letsencrypt: letsencrypt::Manager,
+    /// The hook callers of the running config (`hooks.endpoints`).
+    hooks: Arc<hooks::HookSet>,
 }
 
 /// Everything the API handlers read and control. Cheap to clone; clones share state.
@@ -220,6 +223,7 @@ impl ApiState {
                 media_variants: Arc::default(),
                 listener_guard: listener_guard::ListenerGuard::default(),
                 letsencrypt: letsencrypt::Manager::default(),
+                hooks: Arc::default(),
             }),
         };
         (state, rx)
@@ -262,6 +266,7 @@ impl ApiState {
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
+                hooks: Arc::clone(&inner.hooks),
             }),
         }
     }
@@ -304,6 +309,7 @@ impl ApiState {
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
+                hooks: Arc::clone(&inner.hooks),
             }),
         }
     }
@@ -363,6 +369,7 @@ impl ApiState {
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
+                hooks: Arc::clone(&inner.hooks),
             }),
         }
     }
@@ -406,6 +413,7 @@ impl ApiState {
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
+                hooks: Arc::clone(&inner.hooks),
             }),
         }
     }
@@ -447,6 +455,7 @@ impl ApiState {
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
+                hooks: Arc::clone(&inner.hooks),
             }),
         }
     }
@@ -489,6 +498,7 @@ impl ApiState {
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
+                hooks: Arc::clone(&inner.hooks),
             }),
         }
     }
@@ -558,6 +568,7 @@ impl ApiState {
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
+                hooks: Arc::clone(&inner.hooks),
             }),
         }
     }
@@ -652,6 +663,7 @@ impl ApiState {
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
+                hooks: Arc::clone(&inner.hooks),
             }),
         }
     }
@@ -760,6 +772,18 @@ impl ApiState {
     #[must_use]
     pub fn listener_guard(&self) -> &listener_guard::ListenerGuard {
         &self.inner.listener_guard
+    }
+
+    /// The hook callers (`hooks.endpoints`); they follow the running config.
+    #[must_use]
+    pub fn hooks(&self) -> &hooks::HookSet {
+        &self.inner.hooks
+    }
+
+    /// The caller of hook `id` of the running config.
+    #[must_use]
+    pub fn hook(&self, id: &str) -> Option<Arc<hooks::HookCaller>> {
+        self.inner.hooks.get(&self.inner.config.config(), id)
     }
 
     /// The built-in ACME client.
