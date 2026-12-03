@@ -189,10 +189,9 @@
     gap: 4px;
     min-width: 12ch;
   }
+  /* The number starts under its label; the item keeps its width through the min-width of .v. */
   .rate .n {
-    display: inline-block;
-    min-width: 4.2ch;
-    text-align: right;
+    font-variant-numeric: tabular-nums;
   }
   .rate .u {
     color: var(--ink-3);

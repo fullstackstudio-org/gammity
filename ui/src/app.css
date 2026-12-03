@@ -1,4 +1,7 @@
 @import 'tailwindcss';
+/* Test runs and builds are not sources of classes; scanning them restyles the dev page on every write. */
+@source not "../e2e*";
+@source not "../dist";
 
 /*
   gammity design system (see docs/dashboard.md, "Design system"). Light only: a white page on a

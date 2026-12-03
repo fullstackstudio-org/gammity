@@ -9,6 +9,8 @@ const backend = process.env.GAMMITY_BACKEND ?? 'http://127.0.0.1:8000';
 export default defineConfig({
   plugins: [tailwindcss(), svelte()],
   server: {
+    // Test runs write results, traces and builds; watching them reloads the dev page for nothing.
+    watch: { ignored: ['**/e2e*/**', '**/dist/**', '**/test-results/**', '**/playwright*.config.ts'] },
     proxy: {
       '/api': { target: backend, changeOrigin: true, ws: true },
       // Play paths of streams (`/{stream}/index.m3u8`, `/{stream}/mpegts`, segments, previews):
