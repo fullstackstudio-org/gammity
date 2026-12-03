@@ -598,6 +598,7 @@ fn cause_label(reason: Option<SwitchReason>) -> &'static str {
         Some(SwitchReason::Return) => "return",
         Some(SwitchReason::Manual) => "manual",
         Some(SwitchReason::Recovered) => "recovered",
+        Some(SwitchReason::Maintenance) => "maintenance",
         Some(SwitchReason::Start) | None => "start",
     }
 }
@@ -763,6 +764,10 @@ impl Failover {
 
     /// One control step: measure, decide, start/stop inputs, move the pipeline.
     fn step(&mut self, core: &mut StreamCore, now: Instant) -> Result<(), StreamError> {
+        // Inputs whose source is in maintenance (set by the cluster, runtime state only).
+        let avoid = self.backup.avoided();
+        let avoided: Vec<bool> = self.inputs.iter().map(|s| avoid.contains(&s.id)).collect();
+        self.ctl.set_avoided(&avoided);
         let wall = now.into_std();
         let low_bitrate = self.ctl.policy().low_bitrate;
         let no_data_after = self.ctl.policy().no_data_after;
@@ -1298,6 +1303,7 @@ impl Failover {
                 health: s.health,
                 // Whole seconds, so the status does not change on every tick.
                 since_ms: s.since.map(|d| d.as_secs().saturating_mul(1000)),
+                avoided: s.avoided,
             })
             .collect();
         self.backup.publish(BackupStatus {
@@ -1307,6 +1313,7 @@ impl Failover {
             on_air: self.on_air.map(|i| self.input_id(i)),
             all_failed: snap.all_failed,
             preparing: snap.preparing,
+            maintenance_target: snap.maintenance_target.map(|i| self.input_id(i)),
             inputs,
             last_switch: self.last_switch.clone(),
         });
@@ -2283,6 +2290,96 @@ mod tests {
             .collect();
         assert_eq!(gaps.len(), 2, "{gaps:?}");
         assert_eq!(gaps[0].cause, "manual");
+        for g in &gaps {
+            assert!(g.keyframe_aligned, "{g:?}");
+            assert!(g.gap_us.is_some_and(|us| us <= 20_000), "{g:?}");
+        }
+        cancel.cancel();
+        assert_eq!(task.await.expect("join"), Ok(()));
+        registry.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn maintenance_moves_to_the_next_input_without_a_gap_and_back_after_it() {
+        let tracker = tokio_util::task::TaskTracker::new();
+        let registry = SourceRegistry::new(tracker.clone());
+        let a = mock::MockSourceFactory::new("mock://mt-a");
+        let b = mock::MockSourceFactory::new("mock://mt-b");
+        let out = BusTx::new(8192);
+        let mut rx = out.subscribe();
+        let cancel = CancellationToken::new();
+        let backup = BackupHandle::default();
+        backup.set_policy(crate::stream::backup::BackupPolicy {
+            return_after: Duration::from_secs(2),
+            initial_delay: Some(Duration::from_secs(1)),
+            ..Default::default()
+        });
+        let mut events = backup.events().subscribe();
+        let ctx = StreamTaskCtx {
+            id: StreamId::new("mt"),
+            inputs: vec![
+                InputSlotSpec::new("a", a.as_factory(), crate::Demand::all()).with_priority(1),
+                InputSlotSpec::new("b", b.as_factory(), crate::Demand::all()).with_priority(2),
+            ],
+            backup: backup.clone(),
+            pipeline: processor(),
+            settings: StreamSettings::default(),
+            registry: registry.clone(),
+            out,
+            stats: Arc::new(StreamStats::default()),
+            psi: Arc::new(PsiSnapshot::new()),
+            carry: StreamCarry::default(),
+            cancel: cancel.clone(),
+            live: None,
+        };
+        let task = tokio::spawn(run_stream(ctx));
+        let mut sa = Synth::new(0, 0);
+        let mut sb = Synth::new(B_BASE, 5_000_000);
+        let mut seen = Seen::default();
+        let mut a_stopped_after_switch = false;
+        for step in 0..(12_000 / 20) {
+            let t = step * 20;
+            if t == 2_000 {
+                backup.set_avoided(["a".to_owned()].into());
+            }
+            if t == 7_000 {
+                let st = backup.status();
+                assert_eq!(st.on_air.as_deref(), Some("b"));
+                a_stopped_after_switch = st
+                    .inputs
+                    .iter()
+                    .any(|i| i.id == "a" && !i.running && i.avoided);
+                backup.set_avoided(std::collections::BTreeSet::new());
+            }
+            a.feed(sa.step());
+            b.feed(sb.step());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            drain_av(&mut rx, t + 20, &mut seen);
+        }
+        check_seamless(&seen, B_BASE);
+        assert!(
+            a_stopped_after_switch,
+            "the avoided input stops after the switch"
+        );
+        let first_b = seen
+            .video
+            .iter()
+            .find(|v| v.1 >= B_BASE)
+            .expect("b went on air")
+            .0;
+        // b starts cold (1 s grace is not needed: it is healthy at once), settles 2 s, then
+        // the cut waits for its keyframe; a stays on air all that time.
+        assert!(
+            (4_000..=5_500).contains(&first_b),
+            "b on air at {first_b} ms"
+        );
+        assert!(seen.video.last().is_some_and(|v| v.1 < B_BASE), "back on a");
+        let gaps: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|e| e.switch.filter(|_| e.from.is_some()))
+            .collect();
+        assert_eq!(gaps.len(), 2, "{gaps:?}");
+        assert_eq!(gaps[0].cause, "maintenance");
+        assert_eq!(gaps[1].cause, "return");
         for g in &gaps {
             assert!(g.keyframe_aligned, "{g:?}");
             assert!(g.gap_us.is_some_and(|us| us <= 20_000), "{g:?}");

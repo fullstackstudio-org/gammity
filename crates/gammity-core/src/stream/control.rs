@@ -10,6 +10,7 @@
 //! - the stream task publishes the controller state ([`BackupStatus`]) for the API and the
 //!   dashboard, and sends [`StreamEvent`]s (input switches with their reason) to the event bus.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -203,7 +204,7 @@ pub struct StreamEvent {
 /// How an input switch went, as the stream task measured it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SwitchMetrics {
-    /// `start`, `failover`, `return`, `manual` or `recovered`.
+    /// `start`, `failover`, `return`, `manual`, `recovered` or `maintenance`.
     pub cause: &'static str,
     /// Time between the last packet of the old input and the first packet of the new one in
     /// the output, in microseconds (`None` for the first input of the stream). For an input
@@ -270,6 +271,8 @@ pub struct InputBackupStatus {
     pub health: Health,
     /// Milliseconds in the current health (healthy or unhealthy), when known.
     pub since_ms: Option<u64>,
+    /// The input is avoided because its source is in maintenance.
+    pub avoided: bool,
 }
 
 /// The last switch of the input on air.
@@ -304,6 +307,9 @@ pub struct BackupStatus {
     pub all_failed: bool,
     /// Standby inputs were started because the active input is unavailable.
     pub preparing: bool,
+    /// The input the stream is moving to because the source of its active input is in
+    /// maintenance.
+    pub maintenance_target: Option<String>,
     /// Per input, in config order.
     pub inputs: Vec<InputBackupStatus>,
     /// The last switch.
@@ -313,6 +319,8 @@ pub struct BackupStatus {
 struct Inner {
     policy: watch::Sender<BackupPolicy>,
     manual: watch::Sender<Option<String>>,
+    /// Inputs (by id) whose source is in maintenance.
+    avoided: ArcSwap<BTreeSet<String>>,
     status: ArcSwap<BackupStatus>,
     events: StreamEvents,
 }
@@ -342,6 +350,7 @@ impl BackupHandle {
         Self(Arc::new(Inner {
             policy: watch::Sender::new(BackupPolicy::default()),
             manual: watch::Sender::new(None),
+            avoided: ArcSwap::from_pointee(BTreeSet::new()),
             status: ArcSwap::from_pointee(BackupStatus::default()),
             events,
         }))
@@ -368,6 +377,23 @@ impl BackupHandle {
             *m = input;
             changed
         });
+    }
+
+    /// Sets the inputs (by id) whose source is in maintenance: the stream moves off them
+    /// make-before-break and does not choose them again while another input can serve (see
+    /// [`crate::stream::backup`]). Runtime state, read by the stream at its next control step.
+    /// Returns true if it changed.
+    pub fn set_avoided(&self, inputs: BTreeSet<String>) -> bool {
+        if **self.0.avoided.load() == inputs {
+            return false;
+        }
+        self.0.avoided.store(Arc::new(inputs));
+        true
+    }
+
+    /// The inputs whose source is in maintenance.
+    pub fn avoided(&self) -> Arc<BTreeSet<String>> {
+        self.0.avoided.load_full()
     }
 
     /// The manual selection, if any.

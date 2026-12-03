@@ -30,6 +30,8 @@ export class FormContext {
   pendingSources = $state.raw<Record<string, unknown>[]>([]);
   /** Called when a field wants a list filled (for example the channels of an EPG source). */
   onWant: ((name: string, hint: string) => void) | undefined;
+  /** A placeholder of a number field from live state, by its path (the detected link speed of a cluster node). */
+  placeholderFor: ((path: string) => string | undefined) | undefined;
 
   /** The element id of the control of each path, filled by the fields that are on screen. */
   readonly ids = new Map<string, string>();

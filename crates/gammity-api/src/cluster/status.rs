@@ -9,8 +9,8 @@ use gammity_transcode::GpuVendor;
 use gammity_transcode::report::NodeReport;
 
 use crate::dto::{
-    ControllerInfo, GpuReport, NodeLoad, NodeResources, NodeStatus, SessionInfo, StreamRow,
-    StreamState, TranscodeReport,
+    ControllerInfo, DetectedLink, GpuReport, NodeLoad, NodeResources, NodeStatus, SessionInfo,
+    StreamRow, StreamState, TranscodeReport,
 };
 
 use super::view::PROTOCOL;
@@ -43,6 +43,9 @@ pub struct LocalFacts<'a> {
     /// What the transcoders of this node can do and take (task 15.8); `None` before the
     /// capability probe ran or without a transcoder manager.
     pub transcode: Option<&'a NodeReport>,
+    /// The detected link speed of the interface the node serves on: the bandwidth capacity
+    /// in and out when the config declares none.
+    pub detected: Option<&'a DetectedLink>,
 }
 
 /// The GPU list and the transcode report of capacity and usage, from the manager's report.
@@ -176,8 +179,14 @@ pub fn build(f: &LocalFacts<'_>) -> NodeStatus {
         },
         capacity: NodeResources {
             cpu: Some(declared.cpu.unwrap_or(cores)),
-            mbps_in: declared.mbps_in.map(f64::from),
-            mbps_out: declared.mbps_out.map(f64::from),
+            mbps_in: declared
+                .mbps_in
+                .map(f64::from)
+                .or(f.detected.map(|d| d.mbps)),
+            mbps_out: declared
+                .mbps_out
+                .map(f64::from)
+                .or(f.detected.map(|d| d.mbps)),
             sessions: declared.sessions,
             dvr_gb: declared.dvr_gb.map(f64::from).or(f.dvr_free_gb),
             tuners: enabled_adapters,
@@ -203,6 +212,8 @@ pub fn build(f: &LocalFacts<'_>) -> NodeStatus {
         catalogue_gen: f.catalogue_gen,
         dvr_gen: f.dvr_gen,
         dvr_lag_ms: None,
+        detected: f.detected.cloned(),
+        pulls_from: std::collections::BTreeMap::new(),
     }
 }
 
@@ -265,13 +276,20 @@ mod tests {
             dvr_gen: 0,
             revision: "abc",
             transcode: None,
+            detected: Some(&DetectedLink {
+                interfaces: vec!["eth0".to_owned()],
+                mbps: 10_000.0,
+            }),
         });
         assert_eq!(s.node, "n1");
         assert_eq!(s.protocol, PROTOCOL);
         assert_eq!(s.groups, vec!["in".to_owned()]);
         assert_eq!(s.zone.as_deref(), Some("ams"));
         assert_eq!(s.capacity.cpu, Some(8.0));
+        // Declared wins over detected; detected fills what is not declared.
         assert_eq!(s.capacity.mbps_out, Some(1000.0));
+        assert_eq!(s.capacity.mbps_in, Some(10_000.0));
+        assert_eq!(s.detected.as_ref().map(|d| d.mbps), Some(10_000.0));
         assert_eq!(s.capacity.sessions, Some(50));
         assert_eq!(s.capacity.dvr_gb, Some(120.5));
         assert_eq!(s.capacity.tuners, vec!["sat1", "sat2"]);
@@ -283,5 +301,64 @@ mod tests {
         assert_eq!(s.catalogue_gen, 3);
         let stamped = stamp(s, 99, 7);
         assert_eq!((stamped.now_ms, stamped.uptime_s), (99, 7));
+    }
+
+    #[test]
+    fn the_scheduler_counts_against_the_detected_link_speed() {
+        use crate::cluster::capacity::{capacity_of, fits};
+        use crate::cluster::jobs::Demand;
+        let mut config = config();
+        let mut cluster = config.cluster.clone().unwrap();
+        cluster.nodes[0].capacity = gammity_config::model::NodeCapacity::default();
+        config.cluster = Some(cluster.clone());
+        let detected = DetectedLink {
+            interfaces: vec!["eth0".to_owned()],
+            mbps: 1_000.0,
+        };
+        let s = build(&LocalFacts {
+            config: &config,
+            cluster: &cluster,
+            rows: &[],
+            sessions: &[],
+            cpu_percent: None,
+            host_cpu_percent: None,
+            cores: 8,
+            dvr_free_gb: None,
+            catalogue_gen: 0,
+            dvr_gen: 0,
+            revision: "abc",
+            transcode: None,
+            detected: Some(&detected),
+        });
+        let cap = capacity_of(&s.capacity);
+        let load = [0.0, 0.0, 900.0, 0.0];
+        let demand = |mbps: f64| Demand {
+            cpu: 0.0,
+            mbps_in: 0.0,
+            mbps_out: mbps,
+            dvr_gb: 0.0,
+        };
+        assert!(fits(&cap, &load, &demand(100.0)));
+        assert!(
+            !fits(&cap, &load, &demand(101.0)),
+            "1 Gbit/s detected is the limit"
+        );
+        // Nothing detected and nothing declared: unlimited.
+        let s = build(&LocalFacts {
+            detected: None,
+            config: &config,
+            cluster: &cluster,
+            rows: &[],
+            sessions: &[],
+            cpu_percent: None,
+            host_cpu_percent: None,
+            cores: 8,
+            dvr_free_gb: None,
+            catalogue_gen: 0,
+            dvr_gen: 0,
+            revision: "abc",
+            transcode: None,
+        });
+        assert!(fits(&capacity_of(&s.capacity), &load, &demand(1e9)));
     }
 }

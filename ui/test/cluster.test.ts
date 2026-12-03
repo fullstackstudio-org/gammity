@@ -2,7 +2,7 @@
 // switch rules, replication lag and the sync words.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { gpuLines, groupHint, lagTone, lagWord, loadBars, nodeUiBase, skewWord, streamHrefOn, switchPlan, syncWord, toneOf, witnessText } from '../src/lib/cluster.ts';
+import { bandwidthPair, capacityPlaceholder, gpuLines, groupHint, lagTone, lagWord, loadBars, maintenanceConfirm, maintenanceProgress, nodeUiBase, skewWord, streamHrefOn, switchPlan, syncWord, toneOf, witnessText } from '../src/lib/cluster.ts';
 
 const status = (extra: object = {}) => ({
   load: { cpu_percent: 42, mbps_out: 800, sessions: 90 },
@@ -18,7 +18,8 @@ test('load bars: CPU from the percentage, bandwidth and sessions against the dec
   assert.equal(cpu.tone, 'ok');
   assert.equal(bw.fraction, 0.8);
   assert.equal(bw.tone, 'warn');
-  assert.equal(bw.text, '800 Mbit/s of 1.0 Gbit/s');
+  assert.equal(bw.text, '0.8 / 1 Gbit/s');
+  assert.equal(bw.note, undefined, 'declared, not detected');
   assert.equal(sess.fraction, 0.9);
   assert.equal(sess.tone, 'bad');
   assert.deepEqual(loadBars({ status: null } as never), []);
@@ -94,4 +95,34 @@ test('click-through addresses: this dashboard, another node, or none known', () 
   assert.equal(streamHrefOn('', 'a b'), '#/streams/a%20b');
   assert.equal(streamHrefOn('https://n2.example:8000', 'x'), 'https://n2.example:8000/#/streams/x');
   assert.equal(streamHrefOn(null, 'x'), null);
+});
+
+test('bandwidth: used against the capacity in one unit, the detected link speed noted', () => {
+  assert.equal(bandwidthPair(3200, 10_000), '3.2 / 10 Gbit/s');
+  assert.equal(bandwidthPair(120, 500), '120 / 500 Mbit/s');
+  assert.equal(bandwidthPair(0, 2500), '0 / 2.5 Gbit/s');
+  const [, bw] = loadBars({ status: { load: { mbps_out: 3200 }, capacity: { mbps_out: 10_000 }, detected: { interfaces: ['eth0'], mbps: 10_000 } } } as never);
+  assert.equal(bw.label, 'Out');
+  assert.equal(bw.text, '3.2 / 10 Gbit/s');
+  assert.equal(bw.note, 'Detected link speed of eth0');
+});
+
+test('maintenance: the confirmation and the progress in words', () => {
+  assert.match(maintenanceConfirm({ streams: 12, movable: 10 } as never), /12 streams on other nodes take their input from it: 10 switch to their next input without a gap, 2 cannot \(no other input\) and stay on it\./);
+  assert.match(maintenanceConfirm({ streams: 3, movable: 3 } as never), /3 streams .*: 3 switch to their next input without a gap\.$/);
+  assert.match(maintenanceConfirm(undefined), /No stream on another node/);
+  assert.equal(maintenanceProgress({ streams: 12, moved: 4, moving: 2 } as never), 'Moved 4 of 12 streams, 2 moving');
+  assert.equal(maintenanceProgress({ streams: 1, moved: 1 } as never), 'Moved 1 of 1 stream');
+});
+
+test('capacity placeholder: the detected link speed of the node in that row', () => {
+  const nodes = [
+    { id: 'n1', status: { detected: { interfaces: ['eth0'], mbps: 10_000 } } },
+    { id: 'n2', status: {} },
+  ];
+  const cfg = [{ id: 'n1' }, { id: 'n2' }, { id: 'n3' }];
+  assert.equal(capacityPlaceholder('cluster.nodes[0].capacity.mbps_out', cfg, nodes as never), 'Detected: 10 Gbit/s');
+  assert.equal(capacityPlaceholder('cluster.nodes[1].capacity.mbps_in', cfg, nodes as never), 'Not detected: no limit');
+  assert.equal(capacityPlaceholder('cluster.nodes[2].capacity.mbps_out', cfg, nodes as never), undefined, 'no status yet');
+  assert.equal(capacityPlaceholder('cluster.nodes[0].capacity.cpu', cfg, nodes as never), undefined);
 });

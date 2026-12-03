@@ -9,6 +9,36 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- Maintenance of a cluster node, with its own docs page [docs/maintenance.md](docs/maintenance.md): the Nodes tab of
+  the Cluster page has a **Maintenance** action per node (the drain flag, one concept) whose confirmation says how many
+  streams on other nodes take their input from it, how many will switch to their next input and how many cannot. Its
+  jobs move away as before, and every other node now moves its streams whose input pulls from the node to their next
+  input make-before-break: the next input starts, the switch waits until it has been healthy for 2 s and is cut at its
+  keyframe, then the old input stops (switch cause `maintenance`). At most 2 streams per node move at a time; a stream
+  without another input stays and is listed with why (`no_other_input`, `no_healthy_input`, `manual`). While the node
+  is in maintenance it is not chosen as a source again (failover, return and the pulls of `gammity` inputs put it
+  last), and after **End maintenance** streams return gradually (2 per second, then the usual `return_after`).
+  The node row shows a Maintenance badge, the progress ("Moved 8 of 12 streams") and the streams that cannot move;
+  `GET /api/v1/cluster/nodes` has `maintenance` per node, the status documents `pulls_from`, and a stream's failover
+  state `avoided` and `maintenance_target`.
+- Bandwidth per cluster node is detected by default ([docs/cluster.md](docs/cluster.md#bandwidth-per-node)): the link
+  speed of the network interface the node serves on (Linux sysfs; bonds, VLANs and bridges followed, virtual
+  interfaces ignored, unknown is no limit) is reported as `detected` and is the node's `capacity.mbps_in` /
+  `mbps_out` unless declared. The scheduler counts job demand against it, the balancer weighs nodes by their free
+  bandwidth below `max_load`, and a `gammity` input with several nodes now prefers the node with the most free
+  outgoing bandwidth. The Nodes tab shows `Out 3.2 / 10 Gbit/s` with a bar, and the capacity fields in the cluster
+  settings show the detected value as placeholder ("Detected: 10 Gbit/s"); a value is stored only to override it.
+
+- Media library variants ([docs/media-library.md](docs/media-library.md#variants)): a picture or video in the library
+  can get variants made inside gammity with ffmpeg, such as a picture resized or converted to JPEG, or a video transcoded
+  to H.264 / H.265 + AAC at another size, frame rate or bit rate (always a transport stream), so it fits a stream or
+  the transcoder. A variant is a library file of its own (`parent`, `source`, `recipe`, `status`, `progress`, `error`),
+  picked like any other file. `POST /api/v1/media/{id}/variants` (operator, `202`; the same recipe again returns the
+  existing variant or retries a failed one); `GET /api/v1/media/{id}` embeds the variants of an original, and
+  `GET /api/v1/media?originals=true` lists originals only. Jobs run in the background (one picture and one video at a
+  time), are stopped at shutdown and show `interrupted` afterwards. Deleting an original deletes its variants and is
+  refused while any of them is in use.
+
 - Viewer countries (GeoIP), for statistics only, with their own docs page [docs/geoip.md](docs/geoip.md). A session now
   has a `country` (ISO 3166-1 alpha-2) looked up once from the client address, shown in the Sessions list (a Country
   column and the session details), counted in a **Viewers by country** list on the Sessions overview and available as

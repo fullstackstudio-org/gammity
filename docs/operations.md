@@ -492,7 +492,7 @@ Labels are bounded by the config: `stream`, `input`, `output`, `mux` and `servic
 | `gammity_stream_sessions` | gauge | `stream`, `protocol` | sessions per delivery protocol |
 | `gammity_stream_active_input_priority` | gauge | `stream` | priority of the input on air (1 = highest) |
 | `gammity_stream_failovers_total` | counter | `stream` | input switches since start (not the first input) |
-| `gammity_input_switches_total` | counter | `stream`, `reason` | input switches since start per cause: `failover`, `return`, `manual`, `recovered` |
+| `gammity_input_switches_total` | counter | `stream`, `reason` | input switches since start per cause: `failover`, `return`, `manual`, `recovered`, `maintenance` |
 | `gammity_input_switch_gap_seconds` | histogram | `stream` | time between the old input's last packet and the new input's first packet in the output, per switch |
 | `gammity_stream_restarts_total` | counter | `stream` | restarts of the stream task after a failure |
 | `gammity_input_up`, `gammity_input_bitrate_bps` | gauge | `stream`, `input` | data arrives / bitrate |

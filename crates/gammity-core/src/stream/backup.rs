@@ -35,6 +35,16 @@
 //!   the active input then fails, the target is warm and the switch is seamless; if it
 //!   recovers, the standby inputs stop again `warm_grace` after the last degraded moment.
 //!
+//! - Maintenance ([`BackupController::set_avoided`]): an input whose source is in maintenance
+//!   (the cluster node it pulls from) is *avoided*. While the active input is avoided, the
+//!   first input in priority order that is not avoided and not failing is started, and once it
+//!   has been healthy for [`MAINTENANCE_SETTLE`] the stream switches to it
+//!   ([`SwitchReason::Maintenance`]): make-before-break, the old input stays on air until then
+//!   and stops after the switch. Avoided inputs are no failover or return target while another
+//!   input can serve, and only run while needed (the active one, or every input when the
+//!   active one fails). Without such an input the stream stays where it is. An avoided input
+//!   that is no longer avoided is an ordinary input again (the usual return rules apply).
+//!
 //! Mode `passive` fails over to the next input in priority order (after the last comes the
 //! first) and stops the previous one; it never returns by itself. Mode `disabled` never switches
 //! by itself. A manual selection ([`BackupController::set_manual`]) overrides every mode until
@@ -42,6 +52,9 @@
 
 use std::fmt;
 use std::time::{Duration, Instant};
+
+/// How long the input a stream moves to for maintenance must be healthy before the switch.
+pub const MAINTENANCE_SETTLE: Duration = Duration::from_secs(2);
 
 /// How the active input is chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -323,6 +336,9 @@ pub enum SwitchReason {
     Manual,
     /// An input recovered after the stream had stopped (`on_all_failed: stop`).
     Recovered,
+    /// The source of the active input went into maintenance; the stream moved to the next
+    /// input make-before-break.
+    Maintenance,
 }
 
 impl fmt::Display for SwitchReason {
@@ -333,6 +349,9 @@ impl fmt::Display for SwitchReason {
             Self::Return => f.write_str("return to a higher priority input"),
             Self::Manual => f.write_str("manual switch"),
             Self::Recovered => f.write_str("an input recovered after all inputs had failed"),
+            Self::Maintenance => {
+                f.write_str("maintenance: the source of the input is in maintenance")
+            }
         }
     }
 }
@@ -403,6 +422,8 @@ pub struct BackupSnapshot {
     pub all_failed: bool,
     /// Standby inputs were started because the active input is unhealthy (or its data stalled).
     pub preparing: bool,
+    /// The input the stream moves to because its active input is avoided (maintenance).
+    pub maintenance_target: Option<usize>,
     /// Per input.
     pub inputs: Vec<InputState>,
 }
@@ -418,6 +439,8 @@ pub struct InputState {
     pub health: Health,
     /// How long the input has been in its current health (healthy or unhealthy), if known.
     pub since: Option<Duration>,
+    /// The input is avoided (its source is in maintenance).
+    pub avoided: bool,
 }
 
 /// The failover state machine; see the module docs.
@@ -437,6 +460,14 @@ pub struct BackupController {
     preparing: bool,
     /// Standby inputs run because the active input was degraded, until then.
     warm_until: Option<Instant>,
+    /// Per input: avoided because its source is in maintenance.
+    avoided: Vec<bool>,
+    /// The input started to take over from an avoided active input.
+    maint_target: Option<usize>,
+    /// The inputs that run for the move off an avoided active input: every candidate up to
+    /// the target, so a candidate that failed keeps running (and is passed over) instead of
+    /// being started again.
+    maint_run: Vec<usize>,
     events: Vec<BackupEvent>,
 }
 
@@ -470,6 +501,9 @@ impl BackupController {
             quiet_failovers: 0,
             preparing: false,
             warm_until: None,
+            avoided: vec![false; inputs.len()],
+            maint_target: None,
+            maint_run: Vec::new(),
             events: Vec::new(),
         }
     }
@@ -546,6 +580,15 @@ impl BackupController {
             .collect();
         let mut order: Vec<usize> = (0..slots.len()).collect();
         order.sort_by_key(|&i| (slots[i].desc.priority, i));
+        self.avoided = kept
+            .iter()
+            .map(|k| {
+                k.and_then(|o| self.avoided.get(o).copied())
+                    .unwrap_or(false)
+            })
+            .collect();
+        self.maint_target = None;
+        self.maint_run.clear();
         self.slots = slots;
         self.order = order;
         self.active = active;
@@ -590,6 +633,24 @@ impl BackupController {
         self.events.push(BackupEvent::Manual { input });
     }
 
+    /// Marks the inputs whose source is in maintenance (`avoided[i]`, missing entries count as
+    /// not avoided). Takes effect at the next [`tick`](Self::tick).
+    pub fn set_avoided(&mut self, avoided: &[bool]) {
+        for (i, a) in self.avoided.iter_mut().enumerate() {
+            *a = avoided.get(i).copied().unwrap_or(false);
+        }
+    }
+
+    /// Whether input `i` is avoided.
+    pub fn avoided(&self, i: usize) -> bool {
+        self.avoided.get(i).copied().unwrap_or(false)
+    }
+
+    /// The input the stream moves to because its active input is avoided.
+    pub fn maintenance_target(&self) -> Option<usize> {
+        self.maint_target
+    }
+
     /// The last measured conditions of the active input (for logs).
     pub fn active_conditions(&self) -> Option<Conditions> {
         self.active.and_then(|a| self.slots[a].cond)
@@ -610,6 +671,9 @@ impl BackupController {
     /// seamless. `None` while nothing is being prepared or under a manual selection.
     pub fn standby_target(&self, now: Instant) -> Option<usize> {
         let a = self.active?;
+        if self.manual.is_none() && self.maint_target.is_some() {
+            return self.maint_target;
+        }
         if self.manual.is_some() || !self.preparing || self.slots.len() < 2 {
             return None;
         }
@@ -712,6 +776,7 @@ impl BackupController {
             active: self.active,
             all_failed: self.all_failed,
             preparing: self.preparing,
+            maintenance_target: self.maint_target,
             inputs: (0..self.slots.len())
                 .map(|i| {
                     let health = self.health(i, now);
@@ -724,6 +789,7 @@ impl BackupController {
                             Health::Unhealthy(_) => self.down_for(i, now),
                             _ => None,
                         },
+                        avoided: self.avoided(i),
                     }
                 })
                 .collect(),
@@ -746,10 +812,12 @@ impl BackupController {
         self.health_events(now);
         if let Some(m) = self.manual {
             self.preparing = false;
+            self.maint_target = None;
+            self.maint_run.clear();
             if self.active != Some(m) {
                 self.switch(m, SwitchReason::Manual);
             }
-        } else {
+        } else if !self.tick_maintenance(now) {
             match self.policy.mode {
                 BackupMode::Active => self.tick_active(now),
                 BackupMode::Passive => self.tick_passive(now),
@@ -814,6 +882,8 @@ impl BackupController {
         self.active = Some(to);
         self.preparing = false;
         self.warm_until = None;
+        self.maint_target = None;
+        self.maint_run.clear();
         if !matches!(reason, SwitchReason::Return) {
             self.all_failed = false;
         }
@@ -855,12 +925,53 @@ impl BackupController {
         self.warm_until.is_some_and(|until| now < until)
     }
 
-    /// The healthy input with the highest priority, other than `except`.
+    /// Moves the stream off an avoided active input (see the module docs): picks the input to
+    /// take over and switches once it has been healthy for [`MAINTENANCE_SETTLE`]. Returns true
+    /// when it switched.
+    fn tick_maintenance(&mut self, now: Instant) -> bool {
+        self.maint_target = None;
+        self.maint_run.clear();
+        let Some(a) = self.active else {
+            return false;
+        };
+        if !self.avoided(a) {
+            return false;
+        }
+        let candidates: Vec<usize> = self
+            .order
+            .iter()
+            .copied()
+            .filter(|&i| i != a && !self.avoided(i))
+            .collect();
+        if let Some(&ready) = candidates
+            .iter()
+            .find(|&&i| self.up_for(i, now).is_some_and(|u| u >= MAINTENANCE_SETTLE))
+        {
+            self.switch(ready, SwitchReason::Maintenance);
+            return true;
+        }
+        // The first candidate that is not failing runs (and warms up); a failing one is
+        // passed over for the next but keeps running (it may recover). None at all: the
+        // stream stays where it is.
+        for &i in &candidates {
+            self.maint_run.push(i);
+            if !matches!(self.health(i, now), Health::Unhealthy(_)) {
+                self.maint_target = Some(i);
+                break;
+            }
+        }
+        false
+    }
+
+    /// The healthy input with the highest priority, other than `except`; an avoided input
+    /// only when no other one is healthy.
     fn best_healthy(&self, except: Option<usize>, now: Instant) -> Option<usize> {
+        let healthy = |i: usize| Some(i) != except && self.health(i, now) == Health::Healthy;
         self.order
             .iter()
             .copied()
-            .find(|&i| Some(i) != except && self.health(i, now) == Health::Healthy)
+            .find(|&i| healthy(i) && !self.avoided(i))
+            .or_else(|| self.order.iter().copied().find(|&i| healthy(i)))
     }
 
     /// True when every input other than `except` runs and is unhealthy.
@@ -913,6 +1024,7 @@ impl BackupController {
         let prio = self.priority(a);
         let back = self.order.iter().copied().find(|&i| {
             self.priority(i) < prio
+                && !self.avoided(i)
                 && self
                     .up_for(i, now)
                     .is_some_and(|u| u >= self.policy.return_after)
@@ -989,10 +1101,10 @@ impl BackupController {
                 BackupMode::Active => {
                     let prio = active.map(|a| self.priority(a));
                     for (i, w) in want.iter_mut().enumerate() {
-                        *w |= warm
-                            || self.preparing
-                            || active.is_none()
-                            || prio.is_some_and(|p| self.slots[i].desc.priority < p);
+                        // An avoided input runs only when it may be needed: the active input
+                        // is failing, or nothing is on air.
+                        let wanted = warm || prio.is_some_and(|p| self.slots[i].desc.priority < p);
+                        *w |= (wanted && !self.avoided[i]) || self.preparing || active.is_none();
                     }
                 }
                 BackupMode::Passive => {
@@ -1002,14 +1114,21 @@ impl BackupController {
                         want[self.next_in_order(a)] = true;
                     }
                     if warm {
-                        want.fill(true);
+                        for (i, w) in want.iter_mut().enumerate() {
+                            *w |= !self.avoided[i];
+                        }
                     }
                 }
                 BackupMode::Disabled => {
                     if warm {
-                        want.fill(true);
+                        for (i, w) in want.iter_mut().enumerate() {
+                            *w |= !self.avoided[i];
+                        }
                     }
                 }
+            }
+            for &i in &self.maint_run {
+                want[i] = true;
             }
         } else if warm {
             want.fill(true);
@@ -1189,6 +1308,112 @@ mod tests {
             );
         }
         sim
+    }
+
+    #[test]
+    fn maintenance_moves_make_before_break_and_the_avoided_input_is_not_chosen_again() {
+        for mode in [
+            BackupMode::Active,
+            BackupMode::Passive,
+            BackupMode::Disabled,
+        ] {
+            let pol = BackupPolicy {
+                mode,
+                return_after: Duration::from_secs(3),
+                ..policy()
+            };
+            let mut sim = Sim::new(vec![input(1, &[]), input(2, &[]), input(3, &[])], pol);
+            sim.run_to(5.0);
+            assert_eq!(sim.ctl.active(), Some(0), "{mode:?}");
+            assert!(!sim.ctl.wants_running(1), "{mode:?}: cold standby");
+            sim.ctl.set_avoided(&[true, false, false]);
+            sim.step();
+            // The next input starts while the avoided one stays on air.
+            assert_eq!(sim.ctl.active(), Some(0), "{mode:?}");
+            assert!(
+                sim.ctl.wants_running(0) && sim.ctl.wants_running(1),
+                "{mode:?}"
+            );
+            assert!(
+                !sim.ctl.wants_running(2),
+                "{mode:?}: only the next input starts"
+            );
+            assert_eq!(sim.ctl.maintenance_target(), Some(1));
+            assert_eq!(
+                sim.ctl.standby_target(sim.base + sim.t),
+                Some(1),
+                "warmed up"
+            );
+            // Healthy from its first report; the switch waits for the settle time.
+            sim.run_to(5.0 + 1.8);
+            assert_eq!(sim.ctl.active(), Some(0), "{mode:?}: not settled yet");
+            sim.run_to(5.0 + 2.5);
+            assert_eq!(sim.ctl.active(), Some(1), "{mode:?}");
+            assert_eq!(
+                sim.switches().last(),
+                Some(&(1, SwitchReason::Maintenance)),
+                "{mode:?}"
+            );
+            // The avoided input stops and is not returned to, although it is the best one.
+            sim.run_to(20.0);
+            assert_eq!(sim.ctl.active(), Some(1), "{mode:?}");
+            assert!(!sim.ctl.wants_running(0), "{mode:?}");
+            let snap = sim.ctl.snapshot(sim.base + sim.t);
+            assert!(snap.inputs[0].avoided && !snap.inputs[1].avoided);
+            // Maintenance ends: the usual rules (return to a higher priority) apply again.
+            sim.ctl.set_avoided(&[]);
+            sim.run_to(30.0);
+            let back = if mode == BackupMode::Active { 0 } else { 1 };
+            assert_eq!(sim.ctl.active(), Some(back), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn maintenance_skips_a_failing_input_and_stays_without_another() {
+        // The next input fails: the one after it takes over.
+        let mut sim = Sim::new(
+            vec![input(1, &[]), input(2, &[(0.0, 100.0)]), input(3, &[])],
+            policy(),
+        );
+        sim.run_to(3.0);
+        sim.ctl.set_avoided(&[true, false, false]);
+        sim.run_to(5.5);
+        assert_eq!(sim.ctl.maintenance_target(), Some(2), "input 2 fails");
+        sim.run_to(9.0);
+        assert_eq!(sim.ctl.active(), Some(2));
+        // Only avoided inputs: the stream stays on air where it is.
+        let mut sim = Sim::new(vec![input(1, &[]), input(2, &[])], policy());
+        sim.run_to(3.0);
+        sim.ctl.set_avoided(&[true, true]);
+        sim.run_to(20.0);
+        assert_eq!(sim.ctl.active(), Some(0));
+        assert_eq!(sim.ctl.maintenance_target(), None);
+        assert!(sim.ctl.wants_running(0));
+        // A manual selection wins over maintenance.
+        let mut sim = Sim::new(vec![input(1, &[]), input(2, &[])], policy());
+        sim.ctl.set_manual(Some(0));
+        sim.run_to(3.0);
+        sim.ctl.set_avoided(&[true, false]);
+        sim.run_to(20.0);
+        assert_eq!(sim.ctl.active(), Some(0));
+    }
+
+    #[test]
+    fn a_failing_avoided_input_still_fails_over_and_avoided_inputs_are_last_resort() {
+        // The avoided active input dies before the move is done: ordinary failover.
+        let mut sim = Sim::new(
+            vec![
+                input(1, &[(3.5, 100.0)]),
+                input(2, &[(0.0, 100.0)]),
+                input(3, &[]),
+            ],
+            policy(),
+        );
+        sim.run_to(3.0);
+        sim.ctl.set_avoided(&[false, false, true]);
+        // Input 0 fails at 3.5; input 1 is down; only the avoided input 2 can serve.
+        sim.run_to(20.0);
+        assert_eq!(sim.ctl.active(), Some(2), "{:?}", sim.events);
     }
 
     #[test]

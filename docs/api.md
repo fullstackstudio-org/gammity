@@ -1527,16 +1527,20 @@ GET /api/v1/cluster/nodes/{id}
 
 Any dashboard role. Every node (this one first, `self: true`) with roles, groups, zone, `state` (`up`, `suspect`,
 `down`, `draining`, `incompatible`, `unauthorized`), `state_since_ms`, `last_seen_ms_ago`, `rtt_ms`, `clock_skew_ms`,
-`clock_warning` (above 5 s), `error`, `catalogue_streams` and its last status document (load, capacity and usage per
-resource); `404 not_found` for an unknown id.
+`clock_warning` (above 5 s), `error`, `catalogue_streams`, its last status document (load, capacity and usage per
+resource; `detected`, the detected link speed `{ interfaces, mbps }`; `pulls_from`, per node its streams pull from:
+`on_node`, `movable`, `moving`, `moved`, `blocked`) and `maintenance` (merged from every node's `pulls_from`: `active`,
+`streams`, `moved`, `moving`, `movable`, `blocked[] { node, stream, reason }` with reason `no_other_input`,
+`no_healthy_input` or `manual`; see [maintenance.md](maintenance.md)); `404 not_found` for an unknown id.
 
 ```endpoint
 POST /api/v1/cluster/nodes/{id}/drain
 POST /api/v1/cluster/nodes/{id}/undrain
 ```
 
-Admin. Starts or ends draining node `id` (this node or another, reached over the cluster link); the controller moves
-its jobs away one at a time. Answers `{ "id", "draining" }`; `404` for an unknown node, `502 unreachable` when the node
+Admin. Starts or ends draining node `id`, its maintenance ([maintenance.md](maintenance.md)), on this node or another,
+reached over the cluster link; the controller moves its jobs away one at a time, and the other nodes switch their
+streams whose input pulls from it to their next input, make-before-break. Answers `{ "id", "draining" }`; `404` for an unknown node, `502 unreachable` when the node
 cannot be reached or did not take it, `500 not_persisted` when this node cannot write `drain.json` (the flag holds
 until a restart).
 

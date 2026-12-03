@@ -42,6 +42,8 @@ mod election_sim;
 pub mod jobs;
 pub mod ladder;
 pub mod link_keys;
+pub mod link_speed;
+pub mod maintenance;
 #[cfg(test)]
 mod placement_sim;
 pub mod resolver;
@@ -155,7 +157,13 @@ struct Local {
     /// What the transcoders of this node hold, by job id (`transcode:<id>`): the job report
     /// carries it (task 15.8).
     transcode_jobs: std::collections::BTreeMap<String, gammity_transcode::report::JobUse>,
+    /// The detected link speed and when it was read (read again every
+    /// [`LINK_SPEED_EVERY`]).
+    detected: Option<(Instant, Option<crate::dto::DetectedLink>)>,
 }
+
+/// How often the link speed of the node's interface is read again.
+const LINK_SPEED_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
 struct Inner {
@@ -193,6 +201,8 @@ struct Inner {
     balancer: balancer::Stats,
     /// The hot-standby pair (task 15.12), with `cluster.standby`.
     standby: Option<standby::Standby>,
+    /// Moves this node's streams off nodes in maintenance.
+    maintenance: std::sync::Mutex<maintenance::Coordinator>,
 }
 
 /// A node whose archive holds a requested range (task 15.11): its id and the base URL
@@ -397,6 +407,7 @@ impl ClusterService {
                 assignments: tokio::sync::watch::channel(0).0,
                 balancer: balancer::Stats::default(),
                 standby: standby::Standby::new(cluster),
+                maintenance: std::sync::Mutex::new(maintenance::Coordinator::default()),
             }),
         })
     }
@@ -796,6 +807,8 @@ impl ClusterService {
         );
         let archives = local_archives(api, &config);
         let revision = api.config().revision();
+        let pulls_from = self.maintenance_step(api, &cluster);
+        let detected = self.detected_link(&cluster);
         // What the transcoders can do and take (task 15.8): a node with the role `transcode`
         // probes ffmpeg at once, so the scheduler knows its capabilities before a ladder is
         // placed on it.
@@ -831,8 +844,10 @@ impl ClusterService {
             dvr_gen,
             revision: revision.short(),
             transcode: transcode.as_ref(),
+            detected: detected.as_ref(),
         });
         built.dvr_lag_ms = dvr_ranges::worst_lag_ms(&archives);
+        built.pulls_from = pulls_from;
         local.transcode_jobs = transcode
             .map(|r| {
                 r.jobs
@@ -850,6 +865,98 @@ impl ClusterService {
             .filter(|m| m.status == crate::dto::MuxState::Onair)
             .map(|m| (m.id, m.bitrate_bps))
             .collect();
+    }
+
+    /// The link speed of the interface this node serves on, read at most every
+    /// [`LINK_SPEED_EVERY`] (see [`link_speed`]).
+    fn detected_link(&self, cluster: &Cluster) -> Option<crate::dto::DetectedLink> {
+        let now = Instant::now();
+        if let Some((at, d)) = &self
+            .inner
+            .local
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .detected
+            && now.saturating_duration_since(*at) < LINK_SPEED_EVERY
+        {
+            return d.clone();
+        }
+        let own = cluster.own();
+        let urls: Vec<&str> = own
+            .into_iter()
+            .flat_map(|n| n.play_url.as_deref().into_iter().chain([n.url.as_str()]))
+            .collect();
+        let d = link_speed::detect(std::path::Path::new("/"), &urls);
+        self.inner
+            .local
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .detected = Some((now, d.clone()));
+        d
+    }
+
+    /// One step of the maintenance coordinator over this node's streams (see
+    /// [`maintenance`]): applies the inputs to avoid and returns the report per node pulled
+    /// from.
+    fn maintenance_step(
+        &self,
+        api: &ApiState,
+        cluster: &Cluster,
+    ) -> std::collections::BTreeMap<String, crate::dto::PullsFrom> {
+        let (maint, up): (
+            std::collections::BTreeSet<String>,
+            std::collections::BTreeSet<String>,
+        ) = self.with_view(|view| {
+            let mut maint = std::collections::BTreeSet::new();
+            let mut up = std::collections::BTreeSet::new();
+            for n in cluster.nodes.iter().filter(|n| n.id != cluster.id) {
+                match view.peer(&n.id).map(|p| p.state) {
+                    Some(NodeState::Draining) => {
+                        maint.insert(n.id.clone());
+                    }
+                    Some(NodeState::Up) => {
+                        up.insert(n.id.clone());
+                    }
+                    _ => {}
+                }
+            }
+            (maint, up)
+        });
+        let config = api.config().effective();
+        let by_id: std::collections::HashMap<&str, &gammity_config::model::Stream> =
+            config.streams.iter().map(|s| (s.id.as_str(), s)).collect();
+        let runtimes = api.runtime().streams();
+        let link = api.link().state();
+        let facts: Vec<maintenance::StreamFacts> = runtimes
+            .values()
+            .filter_map(|rt| {
+                let stream = by_id.get(rt.id.as_str())?;
+                let status = rt.backup.status();
+                Some(maintenance::StreamFacts {
+                    id: stream.id.clone(),
+                    inputs: stream
+                        .inputs
+                        .iter()
+                        .map(|input| maintenance_input(cluster, link, &stream.id, input))
+                        .collect(),
+                    active: status.active.clone(),
+                    manual: status.manual.clone(),
+                    avoided: (*rt.backup.avoided()).clone(),
+                })
+            })
+            .collect();
+        let plan = self
+            .inner
+            .maintenance
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .step(&facts, &maint, |n| up.contains(n), Instant::now());
+        for (id, avoid) in plan.set {
+            if let Some(rt) = runtimes.get(&gammity_core::StreamId::new(&id)) {
+                rt.backup.set_avoided(avoid);
+            }
+        }
+        plan.report
     }
 
     /// This node's own catalogue (what it offers its peers).
@@ -1103,6 +1210,7 @@ impl ClusterService {
                     .unwrap_or(u32::MAX),
                 ),
                 status: Some(self.local_status()),
+                maintenance: crate::dto::NodeMaintenance::default(),
             });
         }
         for node in cluster.nodes.iter().filter(|n| n.id != cluster.id) {
@@ -1130,8 +1238,10 @@ impl ClusterService {
                     .and_then(|p| p.catalogue.as_ref())
                     .map(|c| u32::try_from(c.streams.len()).unwrap_or(u32::MAX)),
                 status: peer.and_then(|p| p.status.as_deref().cloned()),
+                maintenance: crate::dto::NodeMaintenance::default(),
             });
         }
+        merge_maintenance(&mut out);
         out
     }
 
@@ -1397,6 +1507,77 @@ fn log_transition(id: &str, before: Option<NodeState>, after: NodeState, error: 
 }
 
 // ---- node-to-node routes ---------------------------------------------------------------
+
+/// One input of a stream for the maintenance coordinator: the node it pulls from now and the
+/// cluster nodes its `from` names.
+fn maintenance_input(
+    cluster: &Cluster,
+    link: &crate::link::state::LinkState,
+    stream: &str,
+    input: &gammity_config::model::Input,
+) -> maintenance::InputFacts {
+    let mut facts = maintenance::InputFacts {
+        id: input.id().to_owned(),
+        enabled: input.enabled(),
+        others: true,
+        ..maintenance::InputFacts::default()
+    };
+    if let gammity_config::model::Input::Gammity(g) = input {
+        let mut others = g.from.is_empty();
+        for p in &g.from {
+            if let Some(group) = cluster.groups.iter().find(|gr| gr.id == *p) {
+                facts.nodes.extend(
+                    group
+                        .nodes
+                        .iter()
+                        .filter(|n| **n != cluster.id && !facts.nodes.contains(n))
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                );
+            } else if cluster.node(p).is_some() {
+                if *p != cluster.id && !facts.nodes.contains(p) {
+                    facts.nodes.push(p.clone());
+                }
+            } else {
+                others = true;
+            }
+        }
+        facts.others = others;
+        facts.provider = link.active_provider(stream, &g.id);
+    }
+    facts
+}
+
+/// Fills in the maintenance of every node from the reports of all nodes (`pulls_from` of
+/// their status documents).
+fn merge_maintenance(nodes: &mut [ClusterNodeView]) {
+    let reports: Vec<(
+        String,
+        std::collections::BTreeMap<String, crate::dto::PullsFrom>,
+    )> = nodes
+        .iter()
+        .filter_map(|n| Some((n.id.clone(), n.status.as_ref()?.pulls_from.clone())))
+        .collect();
+    for node in nodes.iter_mut() {
+        let m = &mut node.maintenance;
+        m.active =
+            node.state == NodeState::Draining || node.status.as_ref().is_some_and(|s| s.draining);
+        for (reporter, pulls) in &reports {
+            let Some(p) = pulls.get(&node.id) else {
+                continue;
+            };
+            m.streams += p.on_node + p.moved;
+            m.moved += p.moved;
+            m.moving += p.moving;
+            m.movable += p.movable;
+            m.blocked
+                .extend(p.blocked.iter().map(|b| crate::dto::BlockedStream {
+                    node: reporter.clone(),
+                    ..b.clone()
+                }));
+        }
+    }
+}
 
 /// The router of the `cluster` role: everything under [`PREFIX`], behind [`guard`]. Without
 /// a cluster section every path answers 404.

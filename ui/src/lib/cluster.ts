@@ -6,6 +6,7 @@ import type {
   ClusterJobView,
   ClusterNodeView,
   GpuReport,
+  NodeMaintenance,
   NodeState,
   SharedSync,
   StandbyView,
@@ -25,9 +26,24 @@ export interface LoadBar {
   fraction: number | null;
   text: string;
   tone: Tone;
+  /** Where the capacity comes from, when it was detected rather than set. */
+  note?: string;
 }
 
 const mbps = (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(v >= 10_000 ? 0 : 1)} Gbit/s` : `${Math.round(v)} Mbit/s`);
+
+/** A number without a needless decimal: 10, 2.5. */
+const short = (v: number) => (Number.isInteger(Math.round(v * 10) / 10) ? String(Math.round(v)) : (Math.round(v * 10) / 10).toFixed(1));
+
+/** Bandwidth used against a capacity in one unit, the capacity's: `3.2 / 10 Gbit/s`, `120 / 500 Mbit/s`. */
+export function bandwidthPair(used: number, cap: number): string {
+  return cap >= 1000 ? `${short(used / 1000)} / ${short(cap / 1000)} Gbit/s` : `${Math.round(used)} / ${Math.round(cap)} Mbit/s`;
+}
+
+/** A link speed in words: `10 Gbit/s`, `100 Mbit/s`. */
+export function linkSpeed(v: number): string {
+  return v >= 1000 ? `${short(v / 1000)} Gbit/s` : `${Math.round(v)} Mbit/s`;
+}
 
 /** The bars of a node: CPU, outgoing bandwidth and viewer sessions. Without a status: none. */
 export function loadBars(node: Pick<ClusterNodeView, 'status'>): LoadBar[] {
@@ -44,10 +60,12 @@ export function loadBars(node: Pick<ClusterNodeView, 'status'>): LoadBar[] {
   );
   const out = load.mbps_out ?? 0;
   const outCap = cap.mbps_out;
+  const detected = st.detected?.mbps;
+  const note = detected != null && outCap === detected ? `Detected link speed of ${(st.detected?.interfaces ?? []).join(', ') || 'the interface'}` : undefined;
   bars.push(
     outCap != null && outCap > 0
-      ? { key: 'bandwidth', label: 'Bandwidth out', fraction: Math.min(1, out / outCap), text: `${mbps(out)} of ${mbps(outCap)}`, tone: toneOf(out / outCap) }
-      : { key: 'bandwidth', label: 'Bandwidth out', fraction: null, text: mbps(out), tone: 'ok' },
+      ? { key: 'bandwidth', label: 'Out', fraction: Math.min(1, out / outCap), text: bandwidthPair(out, outCap), tone: toneOf(out / outCap), note }
+      : { key: 'bandwidth', label: 'Out', fraction: null, text: mbps(out), tone: 'ok' },
   );
   const sessions = load.sessions ?? 0;
   const sCap = cap.sessions;
@@ -269,4 +287,54 @@ export function lagWord(s: number | null | undefined): string {
 export function lagTone(s: number | null | undefined): Tone {
   if (s == null) return 'ok';
   return s > 300 ? 'bad' : s > 30 ? 'warn' : 'ok';
+}
+
+/** Why a stream stays on a node in maintenance, in words. */
+export const BLOCKED_REASON: Record<string, string> = {
+  no_other_input: 'no other input',
+  no_healthy_input: 'no other input is healthy',
+  manual: 'input selected by hand',
+};
+
+const streamsWord = (n: number) => `${n} ${n === 1 ? 'stream' : 'streams'}`;
+
+/**
+ * The sentence of the Maintenance confirmation: how many streams on other nodes take their input
+ * from this node, how many will switch to their next input and how many cannot (they stay on it).
+ */
+export function maintenanceConfirm(m: NodeMaintenance | undefined): string {
+  const total = m?.streams ?? 0;
+  const movable = Math.min(m?.movable ?? 0, total);
+  const jobs = 'Its jobs move to other nodes one by one.';
+  if (total === 0) return `${jobs} No stream on another node takes its input from it.`;
+  const cannot = total - movable;
+  const switching = movable === 0 ? 'none can switch' : `${movable} switch to their next input without a gap`;
+  const staying = cannot === 0 ? '' : `, ${cannot} cannot (no other input) and stay on it`;
+  return `${jobs} ${streamsWord(total)} on other nodes take their input from it: ${switching}${staying}.`;
+}
+
+/** The progress of a node in maintenance: `Moved 4 of 12 streams, 2 moving`. */
+export function maintenanceProgress(m: NodeMaintenance | undefined): string {
+  const total = m?.streams ?? 0;
+  if (total === 0) return 'No stream takes its input from it.';
+  const moving = m?.moving ? `, ${m.moving} moving` : '';
+  return `Moved ${m?.moved ?? 0} of ${streamsWord(total)}${moving}`;
+}
+
+/**
+ * The placeholder of `nodes[i].capacity.mbps_out` / `mbps_in` in the cluster settings: the link
+ * speed the node detected (`Detected: 10 Gbit/s`), so an empty field shows what counts.
+ */
+export function capacityPlaceholder(
+  path: string,
+  configNodes: { id?: string }[] | undefined,
+  nodes: Pick<ClusterNodeView, 'id' | 'status'>[] | undefined,
+): string | undefined {
+  const m = /nodes\[(\d+)\]\.capacity\.(mbps_out|mbps_in)$/.exec(path);
+  if (!m) return undefined;
+  const id = configNodes?.[Number(m[1])]?.id;
+  const node = nodes?.find((n) => n.id === id);
+  if (!node?.status) return undefined;
+  const d = node.status.detected?.mbps;
+  return d != null && d > 0 ? `Detected: ${linkSpeed(d)}` : 'Not detected: no limit';
 }

@@ -800,11 +800,15 @@ pub struct NodeCapacity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0.1))]
     pub cpu: Option<f64>,
-    /// Incoming bandwidth, Mbit/s.
+    /// Incoming bandwidth, Mbit/s. Default: the link speed detected on the network interface
+    /// the node serves on (Linux); nothing detected is no limit. The scheduler, the balancer
+    /// and the nodes that pull from this one count against it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub mbps_in: Option<u32>,
-    /// Outgoing bandwidth, Mbit/s.
+    /// Outgoing bandwidth, Mbit/s. Default: the link speed detected on the network interface
+    /// the node serves on (Linux); nothing detected is no limit. The scheduler, the balancer
+    /// and the nodes that pull from this one count against it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub mbps_out: Option<u32>,

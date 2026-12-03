@@ -1,6 +1,6 @@
 <script lang="ts">
   // Cluster, Jobs: what the scheduler placed (ingest, transcode and record jobs), where each runs or
-  // why it waits, the share of each node, and the moves. Move, drain and rebalance show a preview
+  // why it waits, the share of each node, and the moves. Move, maintenance (drain) and rebalance show a preview
   // first: the server plans a move or rebalance with `?preview=1` and changes nothing; a drain is
   // previewed as the list of jobs the node holds. "Recent moves" are the moves this page saw while
   // it was open (the server keeps no history), including the ones made here. Controller only: the
@@ -118,9 +118,9 @@
     const held = (jobs?.jobs ?? []).filter((j) => j.node === node);
     plan = {
       kind: 'drain',
-      title: `Drain ${node}`,
+      title: `Maintenance of ${node}`,
       moves: held.map((j) => ({ job: j.id, from: node, to: '(best other node)', cause: 'drain' })),
-      empty: `${node} holds no jobs: draining only keeps new ones away.`,
+      empty: `${node} holds no jobs: maintenance only keeps new ones away.`,
       apply: () => api.post(`/cluster/nodes/${encodeURIComponent(node)}/drain`),
     };
   }
@@ -187,7 +187,7 @@
             {#if plan.kind !== 'drain'}<p class="t-small cl-none">Non-exclusive jobs move make-before-break: the old node keeps the job until the new one is on air.</p>{/if}
           {/if}
           <div class="cl-strip">
-            <button type="button" class="btn primary" disabled={busy || (plan.kind !== 'drain' && plan.moves.length === 0)} onclick={() => void applyPlan()}>{plan.kind === 'drain' ? 'Drain' : 'Apply'}</button>
+            <button type="button" class="btn primary" disabled={busy || (plan.kind !== 'drain' && plan.moves.length === 0)} onclick={() => void applyPlan()}>{plan.kind === 'drain' ? 'Start maintenance' : 'Apply'}</button>
             <button type="button" class="btn" disabled={busy} onclick={() => (plan = null)}>Cancel</button>
           </div>
         </div>
@@ -203,13 +203,13 @@
             {#each jobs.nodes as n (n.id)}
               <tr data-node={n.id}>
                 <td class="first"><strong class="mono">{n.id}</strong></td>
-                <td data-label="State">{n.draining ? 'Draining' : n.state}</td>
+                <td data-label="State">{n.draining ? 'In maintenance' : n.state}</td>
                 <td class="r num" data-label="Jobs">{n.jobs}</td>
                 <td data-label="Share">
                   {#if n.utilisation != null}<Meter fraction={Math.min(1, n.utilisation)} text="{Math.round(n.utilisation * 100)} %" label="Share of {n.id}" tone={toneOf(n.utilisation)} width={90} />{:else}<span class="t-small">capacity unknown</span>{/if}
                 </td>
                 <td class="r cl-acts">
-                  {#if canMove && !n.draining}<button type="button" class="btn small" disabled={busy} onclick={() => previewDrain(n.id)}>Drain…</button>{/if}
+                  {#if canMove && !n.draining}<button type="button" class="btn small" disabled={busy} onclick={() => previewDrain(n.id)}>Maintenance…</button>{/if}
                 </td>
               </tr>
             {/each}

@@ -150,7 +150,7 @@ with a discontinuity flag, as it does for any source discontinuity.
   the same in a `switch` object, and its reason says it, for example `manual switch; gap 0 ms, at
   a keyframe`. The stream status has it for the last switch (`backup.last_switch.measured`).
 - **Prometheus**: `gammity_input_switches_total{stream,reason}` (reasons `failover`, `return`,
-  `manual`, `recovered`) and the histogram `gammity_input_switch_gap_seconds{stream}`.
+  `manual`, `recovered`, `maintenance`: see [maintenance.md](maintenance.md)) and the histogram `gammity_input_switch_gap_seconds{stream}`.
 
 ## A fallback picture or video
 

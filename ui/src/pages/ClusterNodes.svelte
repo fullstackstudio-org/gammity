@@ -1,12 +1,12 @@
 <script lang="ts">
   // Cluster, Nodes: every node as this server sees it (state, roles, groups, version, load per
-  // resource, GPUs, clock skew, config sync) with the controller and its term, and drain / undrain
-  // for operators. When `cluster.standby` is set the hot-standby pair panel sits above the table.
+  // resource, GPUs, clock skew, config sync) with the controller and its term, and Maintenance for
+  // operators (the drain flag: jobs move away, streams elsewhere switch to their next input). When `cluster.standby` is set the hot-standby pair panel sits above the table.
   // State arrives over the `cluster` topic (latest wins); nothing here asks another node.
   import { api, errorText } from '../lib/api';
   import type { ClusterNodeView } from '../lib/api-types';
   import { auth } from '../lib/auth.svelte';
-  import { gpuLines, loadBars, NODE_STATE_TEXT, nodeLamp, nodeUiBase, skewWord, syncWord } from '../lib/cluster';
+  import { BLOCKED_REASON, gpuLines, loadBars, maintenanceConfirm, maintenanceProgress, NODE_STATE_TEXT, nodeLamp, nodeUiBase, skewWord, syncWord } from '../lib/cluster';
   import { duration } from '../lib/format';
   import { live } from '../lib/live.svelte';
   import { toasts } from '../lib/toast.svelte';
@@ -32,13 +32,18 @@
   /** Bumped when a join code was made, so the list of codes loads again. */
   let codesSeq = $state(0);
 
-  const isDraining = (n: ClusterNodeView) => n.state === 'draining' || n.status?.draining === true;
+  const inMaintenance = (n: ClusterNodeView) => n.maintenance?.active === true || n.state === 'draining' || n.status?.draining === true;
 
-  async function drain(n: ClusterNodeView, on: boolean) {
+  async function maintenance(n: ClusterNodeView, on: boolean) {
     busy = n.id;
     try {
       await api.post(`/cluster/nodes/${encodeURIComponent(n.id)}/${on ? 'drain' : 'undrain'}`);
-      toasts.show('ok', on ? `Node ${n.id} drains: its jobs move away one by one.` : `Node ${n.id} takes jobs again.`);
+      toasts.show(
+        'ok',
+        on
+          ? `Node ${n.id} is in maintenance: its jobs and the streams that take their input from it move away, a few at a time.`
+          : `Maintenance of ${n.id} ended: it takes jobs again and streams return to it gradually.`,
+      );
     } catch (e) {
       toasts.show('bad', `Node ${n.id}: ${errorText(e)}`);
     } finally {
@@ -112,10 +117,26 @@
                       <strong class="mono">{n.id}</strong>
                       {#if n.self}<span class="tag">this node</span>{/if}
                       {#if controller?.id === n.id}<span class="tag kind" title="The controller of the cluster">Controller · term {controller.term}</span>{/if}
+                      {#if inMaintenance(n)}<span class="tag maint" title="Jobs and streams move away from this node">Maintenance</span>{/if}
                     </span>
                     <span class="t-small" class:cl-bad={n.state === 'down' || n.state === 'unauthorized' || n.state === 'incompatible'}>
-                      {isDraining(n) && n.state !== 'draining' ? 'Up, draining' : NODE_STATE_TEXT[n.state]}{#if n.last_seen_ms_ago != null && !n.self && n.state !== 'up'}, last seen {duration(n.last_seen_ms_ago / 1000)} ago{/if}
+                      {inMaintenance(n) ? 'In maintenance' : NODE_STATE_TEXT[n.state]}{#if n.last_seen_ms_ago != null && !n.self && n.state !== 'up' && n.state !== 'draining'}, last seen {duration(n.last_seen_ms_ago / 1000)} ago{/if}
                     </span>
+                    {#if inMaintenance(n)}
+                      {@const m = n.maintenance}
+                      <span class="t-small">{maintenanceProgress(m)}</span>
+                      {#if m?.streams}<Meter fraction={(m.moved ?? 0) / m.streams} text="{m.moved ?? 0} of {m.streams}" label="Streams moved off {n.id}" tone="ok" width={110} />{/if}
+                      {#if m?.blocked && m.blocked.length > 0}
+                        <details class="cl-blocked">
+                          <summary class="t-small cl-warn">{m.blocked.length} cannot move</summary>
+                          <ul>
+                            {#each m.blocked as b (`${b.node}/${b.stream}`)}
+                              <li class="t-small"><span class="mono">{b.stream}</span> on {b.node}: {BLOCKED_REASON[b.reason ?? ''] ?? b.reason}</li>
+                            {/each}
+                          </ul>
+                        </details>
+                      {/if}
+                    {/if}
                     <span class="t-small">{n.status?.version ? `gammity ${n.status.version}` : 'version unknown'}{n.zone ? ` · ${n.zone}` : ''}</span>
                   </div>
                 </td>
@@ -131,7 +152,7 @@
                   {:else}
                     <div class="cl-c bars">
                       {#each bars as b (b.key)}
-                        <div class="bar"><span class="t-small bl">{b.label}</span><Meter fraction={b.fraction} text={b.text} label="{b.label} of {n.id}" tone={b.tone} width={70} /></div>
+                        <div class="bar" title={b.note}><span class="t-small bl">{b.label}</span><Meter fraction={b.fraction} text={b.text} label="{b.label} of {n.id}" tone={b.tone} width={70} /></div>
                       {/each}
                     </div>
                   {/if}
@@ -152,10 +173,19 @@
                 <td class="r cl-acts">
                   {#if base !== null && !n.self}<a class="btn small" href="{base}/#/cluster/nodes" target="_blank" rel="noopener">Open</a>{/if}
                   {#if auth.canOperate}
-                    {#if isDraining(n)}
-                      <button type="button" class="btn small" disabled={busy === n.id} onclick={() => void drain(n, false)}>Undrain</button>
+                    {#if inMaintenance(n)}
+                      <button type="button" class="btn small" disabled={busy === n.id} onclick={() => void maintenance(n, false)}>End maintenance</button>
                     {:else}
-                      <ConfirmButton small label="Drain" confirmText="Drain {n.id}?" busy={busy === n.id} title="Move the jobs of this node away, one by one" onconfirm={() => void drain(n, true)} />
+                      <ConfirmButton
+                        small
+                        label="Maintenance"
+                        confirmText="Put {n.id} in maintenance?"
+                        detail={maintenanceConfirm(n.maintenance)}
+                        actionLabel="Start maintenance"
+                        busy={busy === n.id}
+                        title="Move the jobs of this node away and switch the streams that take their input from it to their next input"
+                        onconfirm={() => void maintenance(n, true)}
+                      />
                     {/if}
                   {/if}
                 </td>
@@ -164,7 +194,7 @@
           </tbody>
         </table>
       </div>
-      {#if !auth.canOperate}<p class="t-meta cl-none">Your role can look at the cluster but not drain nodes.</p>{/if}
+      {#if !auth.canOperate}<p class="t-meta cl-none">Your role can look at the cluster but not put nodes in maintenance.</p>{/if}
     </section>
 
     <JoinCodes kind="cluster" refresh={codesSeq} heading="Join codes for new nodes" />
@@ -184,5 +214,17 @@
   }
   .bl {
     white-space: nowrap;
+  }
+  .tag.maint {
+    background: var(--warn-tint);
+    color: var(--warn);
+    font-weight: 500;
+  }
+  .cl-blocked ul {
+    margin: var(--s-1) 0 0;
+    padding-left: var(--s-4);
+  }
+  .cl-blocked summary {
+    cursor: pointer;
   }
 </style>

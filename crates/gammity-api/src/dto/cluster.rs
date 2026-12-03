@@ -5,6 +5,8 @@
 //! The node-to-node documents are read leniently (unknown fields are ignored and missing ones
 //! take their default), so nodes of a newer minor protocol version can talk to older ones.
 
+use std::collections::BTreeMap;
+
 use gammity_config::model::ClusterRole;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -99,6 +101,75 @@ pub struct NodeStatus {
     pub dvr_lag_ms: Option<u64>,
     /// The shared config of the cluster on this node.
     pub shared: SharedSync,
+    /// The link speed of the network interface the node serves on, as detected (Linux
+    /// sysfs). Without a declared `capacity.mbps_out` / `mbps_in` it is the node's
+    /// bandwidth capacity. Absent when unknown (no limit).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detected: Option<DetectedLink>,
+    /// Per other node: the streams of this node whose input pulls from it, for maintenance
+    /// (how many would or did move to another input, and those that cannot). Only nodes
+    /// with something to say are listed.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub pulls_from: BTreeMap<String, PullsFrom>,
+}
+
+/// The detected link speed of a node (`NodeStatus.detected`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct DetectedLink {
+    /// The interface(s) it was read from (`eth0`, or `bond0` over its members).
+    pub interfaces: Vec<String>,
+    /// Link speed, Mbit/s (full duplex: the same in and out).
+    pub mbps: f64,
+}
+
+/// What one node's streams take from another node (`NodeStatus.pulls_from`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct PullsFrom {
+    /// Streams whose input on air pulls from the node now.
+    pub on_node: u32,
+    /// Of those, the streams that have another input to move to.
+    pub movable: u32,
+    /// Streams switching to another input now (maintenance).
+    pub moving: u32,
+    /// Streams that moved to another input because the node is in maintenance.
+    pub moved: u32,
+    /// Streams that stay on the node in maintenance, with why (at most 100).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blocked: Vec<BlockedStream>,
+}
+
+/// A stream that cannot move off a node in maintenance.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct BlockedStream {
+    /// The node that runs the stream (filled in when the reports of the nodes are merged).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub node: String,
+    /// Stream id.
+    pub stream: String,
+    /// Why: `no_other_input`, `no_healthy_input` or `manual`.
+    pub reason: String,
+}
+
+/// Maintenance of one node, merged from what every node reports (`ClusterNodeView`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct NodeMaintenance {
+    /// The node is in maintenance (draining).
+    pub active: bool,
+    /// Streams elsewhere that pull from the node, or did before maintenance moved them.
+    pub streams: u32,
+    /// Of those, moved to another input.
+    pub moved: u32,
+    /// Switching now.
+    pub moving: u32,
+    /// Would switch input when maintenance starts (before it starts: the preview).
+    pub movable: u32,
+    /// Streams that stay on the node, with why.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blocked: Vec<BlockedStream>,
 }
 
 /// A revision of the shared config of the cluster: the term of the controller that wrote it
@@ -816,6 +887,10 @@ pub struct ClusterNodeView {
     /// The last status document of the node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<NodeStatus>,
+    /// Maintenance of the node: whether it is on, and the streams of the other nodes that
+    /// pull from it (moved, moving, and those that cannot move).
+    #[serde(default)]
+    pub maintenance: NodeMaintenance,
 }
 
 /// What the `cluster` WebSocket topic carries: the answers of

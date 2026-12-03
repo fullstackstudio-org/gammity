@@ -652,7 +652,7 @@
           max={shape.node.maximum}
           value={value ?? ''}
           disabled={off}
-          placeholder={placeholderProp ?? (def !== undefined ? String(def) : undefined)}
+          placeholder={placeholderProp ?? ctx.placeholderFor?.(path) ?? (def !== undefined ? String(def) : undefined)}
           aria-invalid={invalid}
           aria-describedby={describedby}
           oninput={numberInput}

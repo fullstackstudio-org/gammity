@@ -73,7 +73,7 @@ A node (`nodes[]`):
 | `play_url` | Base URL viewers use to reach the node (for redirects of the balancer and of catch-up). |
 | `roles` | What the node may do: `controller`, `ingest`, `transcode`, `dvr`, `origin`, `deliver`, `balancer`. |
 | `zone` | A location label (site, data centre). |
-| `capacity` | Declared limits: `cpu` (cores), `mbps_in`, `mbps_out`, `sessions`, `dvr_gb`. What is not declared is probed (CPU cores, tuners) or unlimited. |
+| `capacity` | Declared limits: `cpu` (cores), `mbps_in`, `mbps_out`, `sessions`, `dvr_gb`. What is not declared is probed (CPU cores, tuners, the link speed of the network interface for `mbps_in` and `mbps_out`, see [Bandwidth per node](#bandwidth-per-node)) or unlimited. |
 
 A group (`groups[]`) has an `id`, its member `nodes` and the `roles` it shares; every member must hold each of
 those roles. A node may be in several groups.
@@ -669,11 +669,13 @@ on the cluster clock (the end of the fence while the table gives the node the jo
 flush, so a lapsed fence stops the output at its next flush without a timer, a packet or a running task; and a timer
 on the fence's end derives again, which stops a tuner or Simulcrypt job.
 
-**Drain.** `POST /api/v1/cluster/nodes/{id}/drain` (on any node; it reaches the node over `/cluster/v1/drain`) makes
-the node `draining`; the controller moves its jobs one at a time. A non-exclusive job moves make-before-break: the
+**Drain (Maintenance).** `POST /api/v1/cluster/nodes/{id}/drain` (on any node; it reaches the node over
+`/cluster/v1/drain`) makes the node `draining`, called **Maintenance** in the dashboard and in
+[maintenance.md](maintenance.md); the controller moves its jobs one at a time, and the other nodes switch their
+streams whose input pulls from it to their next input (see [Maintenance](#maintenance)). A non-exclusive job moves make-before-break: the
 new node starts it, and the old one keeps it until the new one reports it on air (`moving` in the API; at most 30 s
 when the new node never does). An exclusive job moves break-before-make: it waits as `stopping` until the old node
-applied the table and stopped it, then starts on the new node. `undrain` ends it; nothing moves back by itself. The
+applied the table and stopped it, then starts on the new node. `undrain` ends it; no job moves back by itself. The
 flag lives on the node and is kept in `<data_dir>/cluster/drain.json`, so a restarted node is still draining; when the
 file cannot be written the API answers `500 not_persisted` (the flag holds until a restart).
 
@@ -1029,12 +1031,14 @@ traffic only (there is no `/cluster/v1/streams` route and no `cluster` input typ
 - **`from` names nodes and groups.** A `gammity` input may name nodes and groups (a group stands for its members,
   without this node); a name that is both a link upstream and a node or group is an error, and so is this node's own
   id. Link upstreams may be mixed in: they come after the nodes.
-- **Ranking.** Candidates are the nodes of `from` that are `up`, have the stream in their catalogue, run the stage the
-  input asks for (`stage`: `ingest`, `transcode`, `local` for a stream of the node's own config; `any` or unset takes
-  every stage), and whose descriptor says the stream is on air or starts on demand without looping back. Nodes below
-  0.85 of their scarcest resource (CPU, outgoing bandwidth, sessions, as far as the node reports a capacity) come
-  before overloaded ones; then the node pulled from last (stickiness); then the least loaded; then the order of
-  `from`. The input keeps a provider that works and moves on after `timeout_s` without data, on disconnect, or when
+- **Ranking.** Candidates are the nodes of `from` that are `up` (or in maintenance, as a last resort), have the stream
+  in their catalogue, run the stage the input asks for (`stage`: `ingest`, `transcode`, `local` for a stream of the
+  node's own config; `any` or unset takes every stage), and whose descriptor says the stream is on air or starts on
+  demand without looping back. Nodes in maintenance come after all others (an input that has nothing else keeps
+  pulling from one). Nodes below 0.85 of their scarcest resource (CPU, outgoing bandwidth, sessions, as far as the
+  node reports a capacity) come before overloaded ones; then the node pulled from last (stickiness); then the node
+  with the most free outgoing bandwidth (its capacity, declared or [detected](#bandwidth-per-node), minus what it
+  sends; when both nodes know it); then the least loaded; then the order of `from`. The input keeps a provider that works and moves on after `timeout_s` without data, on disconnect, or when
   the node no longer has the stream (an on-demand stream starts with the first pull). When the scheduler moves its
   assignments (the assignment generation of the cluster), every input ranks again at once, the sticky choices made
   before stop counting, and an input whose working node is no longer the best choice moves once. Without a controller nothing changes: `from` is
@@ -1286,9 +1290,11 @@ redirect needs one), when no node has the `deliver` role, and when a zone names 
   table covers the time (the lookup of [Catch-up from the node that has the range](#catch-up-from-the-node-that-has-the-range)),
   then the nodes of the client's zone are kept, and a weighted rendezvous hash picks one: each node scores
   `-ln(h) / weight` for a hash `h` of the client address, the stream and the node id, and the lowest score wins. The
-  weight is the node's size times its headroom below `max_load`; the size is the declared or probed outgoing
+  weight is the node's size times its headroom below `max_load`; the size is the declared or detected outgoing
   bandwidth of the node when every candidate has one, else the viewer session capacity when every one has it, else
-  all nodes count the same. The shares of the nodes follow their weights, and a viewer that asks again for the same
+  all nodes count the same. When bandwidth is a node's scarcest resource this is its free bandwidth below the mark:
+  a 10 Gbit/s node sending 3.2 Gbit/s weighs `0.85 x 10000 - 3200 = 5300`, a 1 Gbit/s node sending 100 Mbit/s
+  `0.85 x 1000 - 100 = 750`. The shares of the nodes follow their weights, and a viewer that asks again for the same
   stream lands on the same node while the weights stay about the same; a node that drops out only moves its own
   viewers. The client address is the TCP peer, or the forwarded address when the peer is in `http.trusted_proxies`.
 - **Cost.** Everything reads the in-memory cluster view: O(nodes) per request, no I/O.
@@ -1297,6 +1303,64 @@ redirect needs one), when no node has the `deliver` role, and when a zone names 
   per target node and reason and the last 32 decisions (no client addresses and no paths). The counter
   `gammity_cluster_balancer_redirects_total{node,reason}` counts decisions (reasons `weighted`, `zone`, `dvr_range`,
   `overloaded`, `draining`, `no_candidate`; node `none` when nothing could serve).
+## Maintenance
+
+Putting a node in maintenance (the dashboard's **Maintenance** action, the drain flag in the API) moves everything
+away from it calmly: its jobs as described under [Drain](#placement-and-the-scheduler), and on every other node the
+streams whose input pulls from it. The feature page [maintenance.md](maintenance.md) describes it for operators; in
+short:
+
+- Every node checks its own streams once a second. An input whose link pulls from a node in maintenance (or, while it
+  does not run, whose `from` names only nodes in maintenance or down) is *avoided* on the stream's failover
+  controller.
+- An avoided active input is left make-before-break: the next input in priority order that is not avoided starts, the
+  switch waits until it has been healthy for 2 s and is cut at its keyframe (the same splice as a failover), then the
+  old input stops. A candidate that fails is passed over for the next one.
+- At most 2 streams per node move at a time; a move that finds no healthy input in 30 s frees its slot and is
+  reported as `no_healthy_input` (it still moves as soon as an input turns healthy).
+- Avoided inputs are no failover or return target while another input can serve; when nothing else can serve they
+  are used anyway. A stream without another input, or with an input selected by hand, stays (`no_other_input`,
+  `manual`). The [resolver](#streams-between-nodes-the-cluster-on-the-link) puts nodes in maintenance last, so a
+  `gammity` input with several nodes pulls from another one when it starts again.
+- After maintenance the marks are lifted for 2 streams per second; the usual `return_after` rules apply from then on.
+- Status: each node reports `pulls_from` per node it pulls from (`on_node`, `movable`, `moving`, `moved`, `blocked`);
+  `GET /api/v1/cluster/nodes` merges them into `maintenance` of every node (`active`, `streams`, `moved`, `moving`,
+  `movable`, `blocked[] { node, stream, reason }`). A switch is a `stream.event` `input_switch` with cause
+  `maintenance`; the stream's failover state lists the `avoided` inputs and the `maintenance_target`.
+
+The logic is in `crates/gammity-api/src/cluster/maintenance.rs` (the coordinator, pure, with unit tests) and
+`crates/gammity-core/src/stream/backup.rs` (the make-before-break switch); the stream task test
+`maintenance_moves_to_the_next_input_without_a_gap_and_back_after_it` measures the gap of a real switch.
+
+## Bandwidth per node
+
+Every node has a maximum bandwidth in and out. By default it is **detected**: on Linux gammity reads the link speed
+of the network interface the node serves on and reports it in its status (`detected { interfaces, mbps }`), where it is
+the node's `capacity.mbps_in` and `capacity.mbps_out` unless `cluster.nodes[].capacity` declares them. Set
+`capacity.mbps_out` (or `mbps_in`) only to override the detected value, for example when the uplink beyond the server
+is slower than its network card; the field in the cluster settings shows the detected value as its placeholder
+("Detected: 10 Gbit/s").
+
+- **Which interface.** The host of the node's `play_url`, else of its `url`: an IPv4 address through the interface of
+  the longest matching route (`/proc/net/route`), an IPv6 address through the interface that holds it
+  (`/proc/net/if_inet6`), a host name or `0.0.0.0` through the interface of the default route.
+- **Which speed.** `/sys/class/net/<if>/speed` of a physical interface or a bond (the sum of its active members). A
+  VLAN or macvlan counts as the interface it runs on, a bridge as its fastest member. Loopback, tunnels, veth and an
+  unknown speed (`-1`) give nothing, and nothing detected is no limit. It is read again every minute.
+
+What counts against it:
+
+- **The scheduler** counts the demand of the jobs (`bitrate_mbps` of a stream, else its measured bitrate) against
+  `mbps_in` and `mbps_out` when it places a job; a node without room for a job is not chosen (`no_capacity`).
+- **The balancer** weighs the delivery nodes by their free bandwidth below `balancer.max_load` (0.85 by default, so
+  balancing aims below the maximum) when bandwidth is their scarcest resource, and skips a node above the mark while
+  another has room ([The balancer](#the-balancer)).
+- **Pulls between nodes**: a `gammity` input whose `from` names several nodes prefers the one with the most free
+  outgoing bandwidth, after the overload mark and stickiness
+  ([Ranking](#streams-between-nodes-the-cluster-on-the-link)).
+
+The Nodes tab shows per node `Out 3.2 / 10 Gbit/s` with a bar (a detected capacity says so in its tooltip).
+
 ## The hot-standby pair
 
 Two servers can run as a hot-standby pair instead of a cluster with a controller: both run every stream warm (inputs,
@@ -1476,11 +1540,14 @@ asks another for the page: what a node shows is the view it has (so a node that 
 and an observer sees exactly the same, read only). The tabs, with a cluster configured:
 
 - **Nodes**: state (with the words, not only a lamp), roles, groups, zone, gammity version, load bars for CPU,
-  outgoing bandwidth and viewer sessions (against the declared capacity; without a capacity only the number), GPUs with
+  outgoing bandwidth (`Out 3.2 / 10 Gbit/s`) and viewer sessions (against the declared or detected capacity; without
+  a capacity only the number), GPUs with
   their sessions and memory and a mark when one is degraded, clock skew (red above 5 s), the shared-config state
   (`In sync`, `Catching up`, `Out of sync`) and a badge for the controller with its term. Warnings (clock skew,
   a node that refused the newest shared config, a node that does not answer) are listed above the table. Operators
-  can drain a node (after a confirmation) and undrain it; another node's dashboard opens from its `api_url`. When
+  can put a node in **Maintenance** (the confirmation says how many streams of other nodes will switch input and how
+  many cannot) and end it; a node in maintenance has a badge, its progress ("Moved 8 of 12 streams") and the streams
+  that cannot move with why ([maintenance.md](maintenance.md)). Another node's dashboard opens from its `api_url`. When
   `cluster.standby` is set the **standby pair** panel sits above the table: the role of both nodes and why, the peer's
   state and last heartbeat, the witnesses, the `forced` flag, and the switch. The switch asks first; it hands the
   active role over (the active node steps down first). **Force** is only offered on a passive node whose peer does
@@ -1495,7 +1562,7 @@ and an observer sees exactly the same, read only). The tabs, with a cluster conf
   library; the unit tests run it with 64 nodes and 500 flows.
 - **Jobs**: every placed job (ingest, transcode, record) with its group, node, state and, when it waits, why (no
   group, no candidates, no capacity, stopping, fencing); the share of each node; **Move** (to a chosen node or the
-  best one), **Drain** and **Rebalance** each show a preview first (`?preview=1` for a move and a rebalance; a drain
+  best one), **Maintenance** (the drain) and **Rebalance** each show a preview first (`?preview=1` for a move and a rebalance; a drain
   is previewed as the jobs the node holds) and change nothing until you apply it. Only the controller moves jobs;
   on another node the page says which node is the controller. "Recent moves" are the moves the page saw while it was
   open, plus the ones made from it: the server keeps no history.
@@ -1529,7 +1596,8 @@ cores (a transcoder). Settings left at their default are not written, so the rev
   (`controller.id`, `controller.term`, `controller.lease_remaining_ms`).
 - `GET /api/v1/cluster/nodes` and `GET /api/v1/cluster/nodes/{id}`: every node with its configured roles, groups and
   zone, its state and since when, the time since its last answer, round trip, clock skew, the last error, the number
-  of streams in its catalogue and its last status document.
+  of streams in its catalogue, its last status document (with `detected`, the detected link speed, and `pulls_from`)
+  and `maintenance` (see [Maintenance](#maintenance)).
 - Metrics (label `node`): `gammity_cluster_node_up` (1 when up or draining), `gammity_cluster_rtt_seconds` and
   `gammity_cluster_clock_skew_seconds`; `gammity_cluster_controller` (per candidate: 1 for the controller this node
   knows, 0 for the others) and `gammity_cluster_term` (the highest controller term seen).

@@ -7,10 +7,16 @@
 //! unset takes every stage), and that the link can pull from (the descriptor fetched from the
 //! node says the stream is on air or starts on demand, and it does not loop back).
 //!
-//! **Order**: candidates before everything else; among them nodes below the overload mark
-//! ([`OVERLOADED`] of their scarcest resource) before overloaded ones, so an overloaded node
-//! is skipped while another one can serve; then the node the input pulled from last
-//! (stickiness), then the least loaded, then the order of `from`. The source itself never
+//! A node in maintenance (`draining`) is a candidate of last resort: it comes after every
+//! node that is `up`, so it is not chosen again while another node can serve, and an input
+//! that has nothing else keeps pulling from it (maintenance never cuts a stream off).
+//!
+//! **Order**: candidates before everything else; nodes in maintenance after the others;
+//! among them nodes below the overload mark ([`OVERLOADED`] of their scarcest resource)
+//! before overloaded ones, so an overloaded node is skipped while another one can serve; then
+//! the node the input pulled from last (stickiness), then the most free outgoing bandwidth
+//! (when both nodes know their bandwidth capacity, declared or detected), then the least
+//! loaded, then the order of `from`. The source itself never
 //! leaves a provider that works for a better ranked one; stickiness makes the choice after a
 //! short failure or a rebuild of the source land on the same node.
 //!
@@ -61,6 +67,19 @@ pub struct NodeFacts {
     pub catalogue_known: bool,
     /// The stage it runs the stream as, when its catalogue lists the stream.
     pub stage: Option<String>,
+    /// Its free outgoing bandwidth, Mbit/s, when it reports a bandwidth capacity.
+    pub free_mbps: Option<f64>,
+}
+
+/// The free outgoing bandwidth of a node from its status (capacity minus what it sends),
+/// when it reports a capacity (declared or detected).
+#[must_use]
+pub fn free_mbps(status: &NodeStatus) -> Option<f64> {
+    status
+        .capacity
+        .mbps_out
+        .filter(|c| *c > 0.0)
+        .map(|c| (c - status.load.mbps_out).max(0.0))
 }
 
 /// The load of a node from its status: the largest used share of CPU, outgoing bandwidth and
@@ -94,7 +113,7 @@ pub fn rank_nodes(
     let mut ready: Vec<(usize, &NodeFacts)> = Vec::new();
     let mut rest: Vec<ProviderChoice> = Vec::new();
     for (index, node) in nodes.iter().enumerate() {
-        let state = if node.state == NodeState::Up {
+        let state = if matches!(node.state, NodeState::Up | NodeState::Draining) {
             match &node.stage {
                 None if !node.catalogue_known => ProviderState::Pending,
                 None => ProviderState::Missing,
@@ -114,11 +133,19 @@ pub fn rank_nodes(
         }
     }
     ready.sort_by(|(ia, a), (ib, b)| {
+        let draining = |n: &NodeFacts| n.state == NodeState::Draining;
         let over = |n: &NodeFacts| n.load >= OVERLOADED;
         let not_sticky = |n: &NodeFacts| sticky != Some(n.id.as_str());
-        over(a)
-            .cmp(&over(b))
+        // More free bandwidth first, when both know theirs.
+        let free = match (a.free_mbps, b.free_mbps) {
+            (Some(fa), Some(fb)) => fb.total_cmp(&fa),
+            _ => std::cmp::Ordering::Equal,
+        };
+        draining(a)
+            .cmp(&draining(b))
+            .then(over(a).cmp(&over(b)))
             .then(not_sticky(a).cmp(&not_sticky(b)))
+            .then(free)
             .then(a.load.total_cmp(&b.load))
             .then(ia.cmp(ib))
     });
@@ -200,6 +227,7 @@ impl ClusterResolver {
                         load: peer
                             .and_then(|p| p.status.as_deref())
                             .map_or(0.0, node_load),
+                        free_mbps: peer.and_then(|p| p.status.as_deref()).and_then(free_mbps),
                         catalogue_known: peer.is_some_and(|p| p.catalogue.is_some()),
                         stage: peer
                             .and_then(|p| p.catalogue_entry(stream))
@@ -306,6 +334,7 @@ mod tests {
             load,
             catalogue_known: true,
             stage: stage.map(str::to_owned),
+            free_mbps: None,
         }
     }
 
@@ -407,6 +436,52 @@ mod tests {
             r[2].state,
             ProviderState::Down("the node is suspect".to_owned())
         );
+    }
+
+    #[test]
+    fn a_node_in_maintenance_is_a_last_resort() {
+        let mut maint = node("m", 0.0, Some("local"));
+        maint.state = NodeState::Draining;
+        // Sticky and the least loaded, yet after every up node, even an overloaded one.
+        let r = rank_nodes(
+            &[maint.clone(), node("hot", 0.95, Some("local"))],
+            None,
+            Some("m"),
+            all_ready,
+        );
+        assert_eq!(
+            ids(&r),
+            vec![("hot", &ProviderState::Ready), ("m", &ProviderState::Ready)]
+        );
+        // Nothing else: it still serves (maintenance never cuts a stream off).
+        let r = rank_nodes(std::slice::from_ref(&maint), None, None, all_ready);
+        assert_eq!(ids(&r), vec![("m", &ProviderState::Ready)]);
+    }
+
+    #[test]
+    fn the_node_with_the_most_free_bandwidth_comes_first() {
+        let mut a = node("a", 0.1, Some("local"));
+        a.free_mbps = Some(200.0);
+        let mut b = node("b", 0.5, Some("local"));
+        b.free_mbps = Some(8_000.0);
+        let r = rank_nodes(&[a.clone(), b.clone()], None, None, all_ready);
+        assert_eq!(r[0].provider, "b", "more free bandwidth beats a lower load");
+        // Stickiness and the overload mark still come first.
+        let r = rank_nodes(&[a.clone(), b.clone()], None, Some("a"), all_ready);
+        assert_eq!(r[0].provider, "a");
+        b.load = 0.9;
+        let r = rank_nodes(&[a.clone(), b], None, None, all_ready);
+        assert_eq!(r[0].provider, "a");
+        // Unknown on one side: the load decides.
+        let c = node("c", 0.05, Some("local"));
+        let r = rank_nodes(&[a, c], None, None, all_ready);
+        assert_eq!(r[0].provider, "c");
+        // From a status: capacity (declared or detected) minus what it sends.
+        let mut s = NodeStatus::default();
+        assert_eq!(free_mbps(&s), None);
+        s.capacity.mbps_out = Some(10_000.0);
+        s.load.mbps_out = 3_200.0;
+        assert_eq!(free_mbps(&s), Some(6_800.0));
     }
 
     #[test]

@@ -32,6 +32,7 @@
   import type { ConfigView, WriteResult } from '../lib/api-types';
   import { api, ApiFailure, errorText } from '../lib/api';
   import { live } from '../lib/live.svelte';
+  import { capacityPlaceholder } from '../lib/cluster';
   import { toasts } from '../lib/toast.svelte';
   import { shortRevision } from '../lib/format';
   import { pinDefaults } from '../lib/defaults';
@@ -264,6 +265,10 @@
       confirming = null;
       pinned = false;
       const context = new FormContext(m);
+      if (section.key === 'cluster') {
+        // An empty capacity shows the link speed the node detected: the value that counts.
+        context.placeholderFor = (path) => capacityPlaceholder(path, draft.cluster?.nodes, live.cluster?.overview?.nodes);
+      }
       ctx = context;
     } catch (e) {
       failure = errorText(e);

@@ -1267,6 +1267,14 @@ pub struct BackupInfo {
     pub all_failed: bool,
     /// Standby inputs were started because the active input is unavailable.
     pub preparing: bool,
+    /// The inputs avoided because their source is a cluster node in maintenance
+    /// ([maintenance.md](../docs/maintenance.md)).
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub avoided: Vec<String>,
+    /// The input the stream is moving to because the source of its active input is in
+    /// maintenance.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub maintenance_target: Option<String>,
     /// The last switch.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub last_switch: Option<SwitchInfo>,

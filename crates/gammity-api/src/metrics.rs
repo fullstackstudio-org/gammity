@@ -1194,7 +1194,7 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
     );
     let mut switches = counter(
         "gammity_input_switches_total",
-        "Input switches of the stream since gammity started, per cause (failover, return, manual, recovered).",
+        "Input switches of the stream since gammity started, per cause (failover, return, manual, recovered, maintenance).",
     );
     let mut switch_gap = histogram(
         "gammity_input_switch_gap_seconds",

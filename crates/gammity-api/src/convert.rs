@@ -738,6 +738,13 @@ pub(crate) fn backup_info(status: &gammity_core::BackupStatus) -> dto::BackupInf
         on_air: status.on_air.clone(),
         all_failed: status.all_failed,
         preparing: status.preparing,
+        avoided: status
+            .inputs
+            .iter()
+            .filter(|i| i.avoided)
+            .map(|i| i.id.clone())
+            .collect(),
+        maintenance_target: status.maintenance_target.clone(),
         last_switch: status.last_switch.as_ref().map(|s| dto::SwitchInfo {
             from: s.from.clone(),
             to: s.to.clone(),

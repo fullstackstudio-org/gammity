@@ -1217,6 +1217,20 @@ mod tests {
     }
 
     #[test]
+    fn the_weight_is_the_free_bandwidth_below_the_mark() {
+        // A 10 Gbit/s node sending 3.2 and a 1 Gbit/s node sending 0.1 (capacities declared
+        // or detected from the link speed): with bandwidth as the scarcest resource the weight
+        // is max_load x capacity minus what the node sends.
+        let settings = BalancerSettings::default();
+        let mut cands = vec![node("big", 0.32), node("small", 0.1)];
+        cands[0].mbps_out = Some(10_000.0);
+        cands[1].mbps_out = Some(1_000.0);
+        let w = weights(&cands, &settings);
+        assert!((w[0] - (0.85 * 10_000.0 - 3_200.0)).abs() < 1e-6, "{w:?}");
+        assert!((w[1] - (0.85 * 1_000.0 - 100.0)).abs() < 1e-6, "{w:?}");
+    }
+
+    #[test]
     fn a_hundred_thousand_clients_spread_by_the_weights() {
         let settings = BalancerSettings::default();
         // Weights follow size x headroom: 1000 x 0.75, 2000 x 0.55, 1000 x 0.35.
