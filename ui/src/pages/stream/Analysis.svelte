@@ -163,14 +163,14 @@
     </div>
 
     {#if analyzer}
+      <!-- The state is in the header; only a problem with the signal gets a line of its own here. -->
+      {#if !analyzer.onair || analyzer.scrambled}
+        <p class="sigline">
+          {#if !analyzer.onair}<span class="bad">No signal</span>{/if}
+          {#if analyzer.scrambled}<span class="warn">Scrambled</span>{/if}
+        </p>
+      {/if}
       <dl class="figs num">
-        <div class="fs-kv">
-          <dt>Signal</dt>
-          <dd>
-            {#if analyzer.onair}<span class="ok">Online</span>{:else}<span class="bad">No signal</span>{/if}
-            {#if analyzer.scrambled}<span class="warn">Scrambled</span>{/if}
-          </dd>
-        </div>
         <div class="fs-kv"><dt>Bit rate</dt><dd>{bitrate(analyzer.bitrate_bps)}</dd></div>
         <div class="fs-kv"><dt>Packets</dt><dd>{int(analyzer.packets)}</dd></div>
         <div class="fs-kv"><dt>CC errors</dt><dd class:bad={analyzer.cc_errors > 0}>{int(analyzer.cc_errors)}</dd></div>
@@ -269,10 +269,16 @@
   .side .seg {
     flex-wrap: wrap;
   }
+  .sigline {
+    display: flex;
+    gap: var(--s-3);
+    margin: 0 0 var(--s-3);
+    font-weight: 600;
+  }
   /* The figures sit on a grid of fixed columns: a value that grows never moves its neighbours. */
   .figs {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
     gap: var(--s-4) var(--s-5);
     margin: 0;
     padding: var(--s-5) 0;
@@ -285,10 +291,6 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     min-height: 22px;
-  }
-  .figs dd .warn {
-    margin-left: var(--s-2);
-    font-size: var(--t-body);
   }
   .bad {
     color: var(--alarm);
