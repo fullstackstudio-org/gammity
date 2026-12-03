@@ -378,7 +378,7 @@ async fn feed(
     stats: &SinkStats,
     cancel: &CancellationToken,
 ) {
-    let mut last: HashMap<(String, WebhookEvent), Instant> = HashMap::new();
+    let mut last: HashMap<CooldownKey, Instant> = HashMap::new();
     loop {
         let event = tokio::select! {
             () = cancel.cancelled() => return,
@@ -398,7 +398,7 @@ async fn feed(
         }
         if !config.cooldown.is_zero() {
             let now = Instant::now();
-            let key = (event.stream.clone(), event.kind);
+            let key = cooldown_key(&event);
             if let Some(before) = last.get(&key)
                 && now.duration_since(*before) < config.cooldown
             {
@@ -407,8 +407,26 @@ async fn feed(
             }
             last.insert(key, now);
         }
-        queue.push((*event).clone());
+        let mut event = (*event).clone();
+        // One id per event and exporter, the same on every retry.
+        event.delivery = Some(crate::hooks::sign::delivery_id());
+        queue.push(event);
     }
+}
+
+/// What the cooldown tells apart: the stream and the event, and for events without a stream
+/// what they are about (the hook of `hook_failing`/`hook_recovered`, the revision of
+/// `config_changed`), so two hooks failing within one cooldown do not hide each other.
+type CooldownKey = (String, WebhookEvent, Option<String>);
+
+fn cooldown_key(event: &AlertEvent) -> CooldownKey {
+    let about = match event.kind {
+        WebhookEvent::HookFailing | WebhookEvent::HookRecovered | WebhookEvent::ConfigChanged => {
+            event.input.clone()
+        }
+        _ => None,
+    };
+    (event.stream.clone(), event.kind, about)
 }
 
 /// Delivers the queued events one batch after the other.

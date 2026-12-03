@@ -43,6 +43,7 @@ use std::sync::Arc;
 use crate::ApiState;
 use crate::cluster::shared_store::SharedRev;
 use crate::dto::{ConfigIssue, ErrorDetail, PlanCluster, ValidationResult};
+use crate::hooks::validate as hooks;
 use crate::router::{fail, ok};
 
 /// Largest accepted request body of a mutation.
@@ -249,7 +250,7 @@ where
 {
     match mode {
         Mode::Write(revision) => run_with(api, revision, mutate, data, rename).await,
-        Mode::Plan(revision) => plan_with(api, revision, mutate, rename).await,
+        Mode::Plan(revision) => plan_with(api, VersionSource::Api, revision, mutate, rename).await,
     }
 }
 
@@ -283,11 +284,26 @@ pub(crate) async fn plan<F>(api: &ApiState, if_match: Option<String>, mutate: F)
 where
     F: FnOnce(&mut Draft) -> Result<(), MutationError> + Send + 'static,
 {
-    plan_with(api, if_match, mutate, None).await
+    plan_with(api, VersionSource::Api, if_match, mutate, None).await
+}
+
+/// [`plan`] for a change with another cause than a plain API change (a restore); the
+/// validators are told so.
+pub(crate) async fn plan_as<F>(
+    api: &ApiState,
+    source: VersionSource,
+    if_match: Option<String>,
+    mutate: F,
+) -> Response
+where
+    F: FnOnce(&mut Draft) -> Result<(), MutationError> + Send + 'static,
+{
+    plan_with(api, source, if_match, mutate, None).await
 }
 
 async fn plan_with<F>(
     api: &ApiState,
+    source: VersionSource,
     if_match: Option<String>,
     mutate: F,
     rename: Rename,
@@ -309,11 +325,20 @@ where
     let cluster = api.cluster().cloned();
     let runtime = api.runtime().clone();
     let mut draft = Draft::new((*before).clone(), (*snapshot.document).clone());
+    let validators = hooks::validators(api.hooks(), &before);
+    let ask_hooks = !validators.is_empty();
+    let running_doc = Arc::clone(&snapshot.document);
+    let hook_before = Arc::clone(&before);
     let result = tokio::task::spawn_blocking(move || {
         mutate(&mut draft)?;
-        let (next, _) = draft.into_parts();
+        let (next, next_doc) = draft.into_parts();
+        // What the validators are asked about: a valid change of the document.
+        let mut candidate = None;
         let plan = match gammity_config::load::finish(next) {
             Ok(loaded) => {
+                if ask_hooks && !gammity_config::document::same_order(&next_doc, &running_doc) {
+                    candidate = Some(loaded.config.clone());
+                }
                 let mut plan = crate::plan::build_renamed_live(
                     &store.effective_of(&before),
                     &store.effective_of(&Arc::new(loaded.config.clone())),
@@ -346,11 +371,36 @@ where
                 },
             ),
         };
-        Ok::<_, MutationError>(plan)
+        Ok::<_, MutationError>((plan, candidate))
     })
     .await;
     match result {
-        Ok(Ok(plan)) => ok(api, &plan),
+        Ok(Ok((mut plan, candidate))) => {
+            if let Some(candidate) = candidate {
+                let request = hooks::Request {
+                    origin: hooks::Request::origin_of(source),
+                    actor: actor_label(),
+                    dry_run: true,
+                    revision: snapshot.revision.short().to_owned(),
+                };
+                let verdict = hooks::ask(&validators, &request, &hook_before, &candidate).await;
+                let warnings = verdict.warnings.into_iter().map(ConfigIssue::from);
+                if verdict.problems.is_empty() {
+                    plan.validation.warnings.extend(warnings);
+                } else {
+                    let mut validation = plan.validation;
+                    validation.valid = false;
+                    validation.problems = verdict
+                        .problems
+                        .into_iter()
+                        .map(ConfigIssue::from)
+                        .collect();
+                    validation.warnings.extend(warnings);
+                    plan = crate::plan::invalid(&snapshot.revision, validation);
+                }
+            }
+            ok(api, &plan)
+        }
         Ok(Err(MutationError::Invalid(problems))) => ok(
             api,
             &crate::plan::invalid(
@@ -439,18 +489,40 @@ where
     let written: Arc<std::sync::Mutex<Option<Committed>>> = Arc::default();
     let gate_written = Arc::clone(&written);
     let base = store.revision();
+    // The validators of the running config (`config.validate`), asked inside the mutation.
+    let verdict: Arc<std::sync::Mutex<Option<hooks::Verdict>>> = Arc::default();
+    let hook_gate = hooks::Gate {
+        callers: hooks::validators(api.hooks(), &store.config()),
+        request: hooks::Request {
+            origin: hooks::Request::origin_of(source),
+            actor: meta.actor.clone(),
+            dry_run: false,
+            revision: base.short().to_owned(),
+        },
+        handle: tokio::runtime::Handle::current(),
+        verdict: Arc::clone(&verdict),
+    };
+    let hook_store = store.clone();
     let result = tokio::task::spawn_blocking(move || {
+        // The validators are asked after the change ran on the draft and the built-in
+        // validation passed, and before anything irreversible: the cluster's shared gate and
+        // the file write. The running config is read under the store's lock.
+        //
         // In a cluster that shares config, a change of shared parts is refused on a node
         // that is not the controller, and on the controller stored on a majority of the
         // candidates before it is written here (task 15.3).
         let mutate = move |config: &mut Draft| -> Result<(), MutationError> {
+            let running = hook_store.config();
+            let running_doc = hook_store.document();
             let Some(cluster) = gate_cluster else {
-                return mutate(config);
+                mutate(config)?;
+                return hook_gate.check(&running, &running_doc, config);
             };
             let before = config.config().clone();
             let prepared = cluster.shared().prepare(&cluster, config)?;
             let before_doc = config.document().clone();
             mutate(config)?;
+            hook_gate.check(&running, &running_doc, config)?;
             let after_doc = config.document().clone();
             crate::cluster::shared_config::SharedConfig::gate_document(
                 &cluster,
@@ -491,10 +563,22 @@ where
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take();
+    let verdict = verdict
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let (Ok(Err(MutationError::Invalid(_))), Some(v)) = (&result, &verdict) {
+        record_refusal(api, v);
+    }
     match result {
         Ok(Ok((applied, mut plan))) => {
             if let (Some(c), Some(done)) = (&cluster, &committed) {
                 c.shared().mark_applied(done.rev, applied.revision.clone());
+            }
+            if let Some(v) = &verdict {
+                plan.validation
+                    .warnings
+                    .extend(v.warnings.iter().cloned().map(ConfigIssue::from));
             }
             plan.cluster = cluster
                 .as_ref()
@@ -577,6 +661,26 @@ where
             &[],
         ),
     }
+}
+
+/// Records in the audit log that validators refused a change (hook ids and the number of
+/// problems each gave; never the problems themselves, they may quote config values).
+fn record_refusal(api: &ApiState, verdict: &hooks::Verdict) {
+    if verdict.refusals.is_empty() {
+        return;
+    }
+    let hooks: Vec<Value> = verdict
+        .refusals
+        .iter()
+        .map(|r| json!({ "hook": r.hook, "problems": r.problems }))
+        .collect();
+    api.audit().event(
+        "config.refused_by_hook",
+        None,
+        json!({ "hooks": hooks }),
+        true,
+        None,
+    );
 }
 
 /// A shared revision a change committed before its local write.
