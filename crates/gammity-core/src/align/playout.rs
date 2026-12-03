@@ -1,0 +1,1042 @@
+//! The playout buffer: plays the single program of a stream on a content schedule.
+//!
+//! The buffer cuts what the stream task publishes into GOPs with the stable-mode
+//! [`Cutter`] (streaming mode, so a GOP is placed as soon as its keyframe arrived) and gives
+//! every GOP a moment of sending by its **content**: the source PTS of its keyframe.
+//!
+//! # The mapping and the target
+//!
+//! Playout follows a *mapping* `M`: an affine function from content time to the local clock
+//! (an anchor and a rate). At the start of every GOP (and only there) the buffer compares `M`
+//! with the *target* of that GOP:
+//!
+//! - **without a schedule**: the live edge plus the floor (a fixed delay);
+//! - **with a [`Schedule`]**: the moment the plan names, kept inside the *window* of this
+//!   server: at least the floor and at most the maximum after the live edge (and at most what
+//!   the byte cap leaves room for). A plan below the window makes the server `behind` (it
+//!   plays with its floor), above it `ahead` (it holds its maximum and never more);
+//! - **after a jump of the source timeline** away from the plan: the GOP is laid end to end
+//!   after the content before it, as stable mode does, and the server is `different_source`
+//!   until a schedule of a new generation comes.
+//!
+//! A difference of more than half the tolerance is corrected by a **step** at that keyframe:
+//! the mapping is re-anchored on the target (a wait, or a skip of the content that would now
+//! be due before the content in front of it). A smaller one is corrected by the **servo**: the
+//! rate of `M` follows the target rate plus a correction of at most `slew_ppm`. The servo also
+//! keeps a long-running buffer from creeping empty or full against the source clock.
+//!
+//! # Layout by content
+//!
+//! A GOP goes where its content belongs, not behind the GOP before it:
+//!
+//! - content that is missing (an outage of the input) leaves a gap of its own length;
+//! - a GOP whose content was queued or played already is dropped (a switch to an input that
+//!   lags behind does not repeat content);
+//! - a GOP whose moment lies before the end of the content in front of it is dropped (the
+//!   skipped stretch of a drop step);
+//! - a GOP that arrives after its moment is dropped while the server follows a plan (until
+//!   the plan is met again, or for [`LATE_PERSIST_NS`], after which the live edge is taken to
+//!   have moved); without a plan, or when the plan cannot be followed anyway, the live edge
+//!   moves at once and the output waits.
+//!
+//! The *live edge* is the low envelope over 10 s of arrival minus content time
+//! ([`Envelope`]): when this server receives content, without the bursts of its input.
+//!
+//! # Output
+//!
+//! [`Continuity`] keeps continuity counters, PCR, PTS and DTS continuous over every drop,
+//! gap and step: a GOP whose output timestamps do not advance like its moment of sending is
+//! played with a jump boundary, so the timestamps fold there. Memory stays within
+//! `max_bytes` (the maximum delay times the bit-rate cap): beyond it the oldest GOPs that were
+//! not started yet are dropped at a keyframe.
+//!
+//! Content time is the source PTS of the keyframe: the output PTS the cutter sees minus the
+//! offset the timeline stage added (the caller's `source_offset`). Within a GOP the packets
+//! keep the spacing of their PCR. PTS arithmetic is 33-bit, so the wrap is invisible.
+
+use std::collections::VecDeque;
+use std::time::Duration;
+
+use gammity_ts::packet::TS_PACKET_SIZE;
+use tokio::time::Instant;
+
+use super::facts::{AlignReason, AlignState, Facts, LiveEdge, PlayoutCounters, Sample};
+use super::sample::{Digest, Envelope};
+use super::schedule::{NS_PER_S, PTS_WRAP, Schedule, pts_add, pts_diff, stretch};
+use crate::stable::buffer::Boundary;
+use crate::stable::continuity::Continuity;
+use crate::stable::cutter::{CLOCK_HZ, Cutter, Unit};
+
+/// The smallest floor: what the buffer needs to place a GOP before it is due.
+pub const MIN_FLOOR: Duration = Duration::from_millis(300);
+/// Content (and moments) closer than this to the end of the content in front count as
+/// continuing it; further back, a GOP overlaps; further on, it leaves a gap.
+const CONTIG_TOL_NS: i128 = 100_000_000;
+/// A GOP whose output timestamps advance more than this differently from its moment of
+/// sending is played with a jump boundary.
+const JUMP_TOL_NS: i128 = 100_000_000;
+/// A change of the arrival offset by more than this is a jump of the source timeline (another
+/// encoder, a restart): at least ten minutes, or the maximum plus a minute.
+const FAR_MIN_NS: i128 = 600 * NS_PER_S;
+/// The servo corrects an error over about this long (60 s), within `slew_ppm`.
+const SERVO_HORIZON_NS: i128 = 60 * NS_PER_S;
+/// GOPs that keep arriving after their moment for this long (3 s) move the live edge.
+pub const LATE_PERSIST_NS: i128 = 3 * NS_PER_S;
+/// The smallest step: below it the servo corrects.
+const MIN_STEP_NS: i128 = 20_000_000;
+/// While the target is the maximum, it is held this far inside it (so the servo never
+/// crosses it).
+const MAX_MARGIN_NS: i128 = 50_000_000;
+/// The cutter hands a packet out one PCR interval after it arrived (at most 100 ms by the
+/// standard): the window ends this much before the maximum, so no packet is held longer than
+/// the maximum after it arrived.
+const CUTTER_SLACK_NS: i128 = 100_000_000;
+/// A piece is never laid out longer than this (a broken clock).
+const MAX_PIECE_TICKS: u64 = 12 * CLOCK_HZ;
+/// A GOP start is held for its keyframe packet up to this many packets.
+const MAX_HELD_PACKETS: usize = 64;
+/// Samples kept for the facts.
+const SAMPLES: usize = 6;
+
+/// Settings of a playout buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayoutSettings {
+    /// The smallest delay after the live edge (at least [`MIN_FLOOR`]).
+    pub floor: Duration,
+    /// The largest delay after the live edge; never exceeded.
+    pub max: Duration,
+    /// Memory bound of the buffer (beyond the GOP being played).
+    pub max_bytes: usize,
+    /// Within this of the plan the buffer counts as aligned; steps correct more than half of
+    /// it.
+    pub tolerance: Duration,
+    /// Largest rate correction of the servo, in parts per million.
+    pub slew_ppm: u32,
+}
+
+impl PlayoutSettings {
+    /// Settings from the configured values: `max_bitrate_bps` bounds the memory to `max`
+    /// times that rate. The floor is at least [`MIN_FLOOR`] and the maximum at least the floor.
+    #[must_use]
+    pub fn new(
+        floor: Duration,
+        max: Duration,
+        max_bitrate_bps: u64,
+        tolerance: Duration,
+        slew_ppm: u32,
+    ) -> Self {
+        let floor = floor.max(MIN_FLOOR);
+        let max = max.max(floor);
+        let max_bytes = u128::from(max_bitrate_bps / 8) * max.as_millis() / 1000;
+        Self {
+            floor,
+            max,
+            max_bytes: usize::try_from(max_bytes).unwrap_or(usize::MAX).max(1),
+            tolerance,
+            slew_ppm,
+        }
+    }
+
+    fn floor_ns(&self) -> i128 {
+        self.floor.max(MIN_FLOOR).as_nanos() as i128
+    }
+
+    fn max_ns(&self) -> i128 {
+        (self.max.as_nanos() as i128).max(self.floor_ns())
+    }
+
+    fn step_ns(&self) -> i128 {
+        (self.tolerance.as_nanos() as i128 / 2).max(MIN_STEP_NS)
+    }
+
+    fn far_ns(&self) -> i128 {
+        FAR_MIN_NS.max(self.max_ns() + 60 * NS_PER_S)
+    }
+}
+
+/// 27 MHz ticks to nanoseconds.
+fn ticks_ns(t: i64) -> i128 {
+    i128::from(t) * 1000 / 27
+}
+
+/// Nanoseconds to 27 MHz ticks.
+fn ns_ticks(ns: i128) -> i64 {
+    i64::try_from(ns * 27 / 1000).unwrap_or(if ns < 0 { i64::MIN } else { i64::MAX })
+}
+
+/// Index of the first packet of `data` that starts a PES on `pid`.
+fn first_pes_start(data: &[u8], pid: u16) -> Option<usize> {
+    data.as_chunks::<TS_PACKET_SIZE>().0.iter().position(|p| {
+        let t = gammity_ts::TsPacket::new(p);
+        t.pid() == pid && t.pusi()
+    })
+}
+
+/// Appends the piece `next` to `unit` (the same GOP); it arrived when `next` did.
+fn append(unit: &mut Unit, next: &Unit) {
+    let base = unit.packets();
+    unit.data.extend_from_slice(&next.data);
+    unit.times.extend_from_slice(&next.times);
+    unit.jumps.extend(next.jumps.iter().map(|j| j + base));
+    unit.end = next.end;
+    unit.clean &= next.clean;
+    unit.arrived = next.arrived;
+}
+
+/// Cuts `unit` before packet `at`: the end of the data is the time of that packet.
+fn truncate(unit: &mut Unit, at: usize) {
+    if let Some(&end) = unit.times.get(at) {
+        unit.end = end;
+    }
+    unit.data.truncate(at * TS_PACKET_SIZE);
+    unit.times.truncate(at);
+    unit.jumps.retain(|&j| j < at);
+}
+
+/// The affine map from content time to the local clock that playout follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Mapping {
+    /// Content time (27 MHz, unwrapped) of the anchor.
+    content: i64,
+    /// Its moment (ns since the buffer's epoch).
+    at: i128,
+    /// Rate correction (parts per billion).
+    rate_ppb: i64,
+}
+
+impl Mapping {
+    fn time(&self, content: i64) -> i128 {
+        self.at + stretch(ticks_ns(content - self.content), self.rate_ppb)
+    }
+}
+
+/// The end of the content queued last (where the next content continues it).
+#[derive(Debug, Clone, Copy)]
+struct Tail {
+    /// Content time after it (27 MHz, unwrapped).
+    content_end: i64,
+    /// Output PTS after it (33-bit).
+    out_end: u64,
+    /// Its moment of sending (ns since the epoch).
+    due_end: i128,
+    rate_ppb: i64,
+}
+
+/// A piece of a GOP waiting to be played.
+#[derive(Debug)]
+struct Piece {
+    data: Vec<u8>,
+    times: Vec<u64>,
+    /// Packets where the source does not continue (from the cutter).
+    jumps: Vec<usize>,
+    /// Moment of the first packet (ns since the epoch).
+    due: i128,
+    rate_ppb: i64,
+    /// Packets played so far.
+    pos: usize,
+    /// The piece does not continue the one played before it.
+    jump: bool,
+    /// The piece starts a GOP (where it may be dropped).
+    unit_start: bool,
+    /// Its length on the source clock (27 MHz).
+    span: u64,
+}
+
+impl Piece {
+    fn packets(&self) -> usize {
+        self.data.len() / TS_PACKET_SIZE
+    }
+
+    fn due_of(&self, k: usize) -> i128 {
+        let first = self.times.first().copied().unwrap_or(0);
+        let rel = self
+            .times
+            .get(k)
+            .map_or(0, |t| t.saturating_sub(first))
+            .min(MAX_PIECE_TICKS);
+        self.due + stretch(ticks_ns(rel as i64), self.rate_ppb)
+    }
+
+    fn jump_in(&self, from: usize, to: usize) -> Option<usize> {
+        self.jumps.iter().copied().find(|&j| j > from && j < to)
+    }
+
+    fn jump_at(&self, from: usize) -> bool {
+        (from == 0 && self.jump) || self.jumps.contains(&from)
+    }
+}
+
+/// The last evaluation of the target, at a GOP start (for the facts).
+#[derive(Debug, Clone, Copy)]
+struct Eval {
+    state: AlignState,
+    reason: Option<AlignReason>,
+    reason_ns: Option<i128>,
+    /// Moment of the GOP minus its live-edge arrival.
+    delay_ns: i128,
+    /// Target minus live-edge arrival.
+    target_ns: i128,
+    /// Moment minus plan, with a plan.
+    error_ns: Option<i128>,
+    /// Source PTS and live-edge arrival of the GOP.
+    src: u64,
+    edge: i128,
+}
+
+/// What the target says for one GOP.
+#[derive(Debug, Clone, Copy)]
+struct Target {
+    /// Moment (ns since the epoch).
+    at: i128,
+    rate_ppb: i64,
+    /// The plan's own moment, when there is a plan the content is on.
+    plan: Option<i128>,
+    state: AlignState,
+    reason: Option<AlignReason>,
+    reason_ns: Option<i128>,
+    /// End of the window of the GOP.
+    hi: i128,
+}
+
+/// See the module documentation.
+#[derive(Debug)]
+pub struct Playout {
+    settings: PlayoutSettings,
+    epoch: Instant,
+    cutter: Cutter,
+    scratch: Vec<Unit>,
+    queue: VecDeque<Piece>,
+    bytes: usize,
+    continuity: Continuity,
+    schedule: Option<Schedule>,
+    /// The source timeline jumped away from the plan of this generation (`None` inside:
+    /// without a plan).
+    off_plan: Option<Option<u64>>,
+    map: Option<Mapping>,
+    tail: Option<Tail>,
+    /// The GOP being received was dropped: its other pieces go too.
+    dropping: bool,
+    env: Envelope,
+    /// Since when GOPs arrive after their moment (while following a plan).
+    late_since: Option<i128>,
+    digest: Option<(Digest, u64, i128)>,
+    /// A GOP start waiting for the piece with its keyframe packet.
+    held: Option<Unit>,
+    samples: VecDeque<Sample>,
+    eval: Option<Eval>,
+    /// Content time and bytes received at the last GOP start (bit-rate estimate).
+    rate_mark: Option<(i64, usize)>,
+    received: usize,
+    /// Smoothed bytes per second of content.
+    byte_rate: Option<u64>,
+    counters: PlayoutCounters,
+}
+
+impl Playout {
+    /// An empty buffer.
+    #[must_use]
+    pub fn new(settings: PlayoutSettings, now: Instant) -> Self {
+        Self {
+            settings,
+            epoch: now,
+            cutter: Cutter::new(0)
+                .streaming()
+                .with_cap((settings.max_bytes / 4).clamp(1 << 20, 32 << 20)),
+            scratch: Vec::new(),
+            queue: VecDeque::new(),
+            bytes: 0,
+            continuity: Continuity::new(),
+            schedule: None,
+            off_plan: None,
+            map: None,
+            tail: None,
+            dropping: false,
+            env: Envelope::default(),
+            late_since: None,
+            digest: None,
+            held: None,
+            samples: VecDeque::with_capacity(SAMPLES),
+            eval: None,
+            rate_mark: None,
+            received: 0,
+            byte_rate: None,
+            counters: PlayoutCounters::default(),
+        }
+    }
+
+    /// The settings in force.
+    #[must_use]
+    pub fn settings(&self) -> PlayoutSettings {
+        self.settings
+    }
+
+    /// New settings; they apply from the next GOP on (a step when the window moved).
+    pub fn set_settings(&mut self, settings: PlayoutSettings) {
+        self.settings = settings;
+    }
+
+    /// The schedule in force (`None`: play with the floor).
+    #[must_use]
+    pub fn schedule(&self) -> Option<&Schedule> {
+        self.schedule.as_ref()
+    }
+
+    /// A new plan (or none). It applies from the next GOP on; a plan of another generation
+    /// ends the `different_source` state of a timeline jump.
+    pub fn set_schedule(&mut self, schedule: Option<Schedule>) {
+        let generation = schedule.as_ref().map(|s| s.generation);
+        if self.schedule.as_ref().map(|s| s.generation) != generation {
+            self.off_plan = None;
+        }
+        self.schedule = schedule;
+    }
+
+    /// Bytes held.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Counters since the buffer was made.
+    #[must_use]
+    pub fn counters(&self) -> PlayoutCounters {
+        self.counters
+    }
+
+    fn ns(&self, t: Instant) -> i128 {
+        if t >= self.epoch {
+            (t - self.epoch).as_nanos() as i128
+        } else {
+            -((self.epoch - t).as_nanos() as i128)
+        }
+    }
+
+    fn instant(&self, ns: i128) -> Instant {
+        let d = Duration::from_nanos(u64::try_from(ns.unsigned_abs()).unwrap_or(u64::MAX));
+        if ns >= 0 {
+            self.epoch + d
+        } else {
+            self.epoch.checked_sub(d).unwrap_or(self.epoch)
+        }
+    }
+
+    /// Feeds packets the stream published at `now`. `source_offset` gives the offset (90 kHz)
+    /// the timeline stage added to the output PTS it is called with (the PTS of a keyframe);
+    /// it is called once per keyframe, in stream order.
+    pub fn push(
+        &mut self,
+        packets: &[u8],
+        now: Instant,
+        source_offset: &mut dyn FnMut(u64) -> i64,
+    ) {
+        self.received += packets.len();
+        let mut units = std::mem::take(&mut self.scratch);
+        self.cutter.push(packets, now, &mut units);
+        for unit in units.drain(..) {
+            self.push_piece(unit, source_offset);
+        }
+        self.scratch = units;
+        self.trim_bytes();
+    }
+
+    fn unsupported(&self) -> bool {
+        self.cutter.program_known() && self.cutter.video_pid().is_none()
+    }
+
+    /// Takes a piece from the cutter. A GOP start is held until the piece with its keyframe
+    /// packet came (the cutter may hand out the PAT and PMT in front of it one PCR interval
+    /// earlier), so the keyframe packet is what gets its moment.
+    fn push_piece(&mut self, unit: Unit, source_offset: &mut dyn FnMut(u64) -> i64) {
+        if unit.data.is_empty() {
+            return;
+        }
+        let keyed = unit.unit_start && unit.key.is_some();
+        let unit = match self.held.take() {
+            Some(held) if keyed => {
+                self.push_start(held, source_offset);
+                unit
+            }
+            Some(mut held) => {
+                append(&mut held, &unit);
+                held
+            }
+            None => unit,
+        };
+        if !(unit.unit_start && unit.key.is_some()) {
+            self.push_continuation(unit);
+            return;
+        }
+        let has_keyframe = match self.cutter.video_pid() {
+            Some(pid) => first_pes_start(&unit.data, pid).is_some(),
+            None => true,
+        };
+        if has_keyframe || unit.packets() > MAX_HELD_PACKETS {
+            self.push_start(unit, source_offset);
+        } else {
+            self.held = Some(unit);
+        }
+    }
+
+    fn push_start(&mut self, unit: Unit, source_offset: &mut dyn FnMut(u64) -> i64) {
+        let arrival = self.ns(unit.arrived);
+        let Some(out_key) = unit.key else {
+            return;
+        };
+        self.finish_sample();
+        self.dropping = false;
+        let offset = source_offset(out_key);
+        let src = pts_add(out_key, -offset);
+        let content = self.unwrap(src);
+        self.measure_rate(content);
+        let o = arrival - ticks_ns(content);
+        if let Some(edge) = self.env.min()
+            && (o - edge).abs() > self.settings.far_ns()
+        {
+            self.timeline_jump(arrival, o, content);
+        } else {
+            self.env.push(arrival, o);
+        }
+        let edge = ticks_ns(content) + self.env.min().unwrap_or(o);
+        self.start_sample(&unit, src, edge);
+        let mut unit = unit;
+        // A jump after the keyframe (the source stopped inside this piece): the rest of the GOP
+        // cannot be placed by its content.
+        let cut = self.cutter.video_pid().and_then(|pid| {
+            let first = first_pes_start(&unit.data, pid)?;
+            unit.jumps.iter().copied().find(|&j| j > first)
+        });
+        if let Some(j) = cut {
+            truncate(&mut unit, j);
+        }
+        self.place_start(unit, content, src, out_key, arrival);
+        if cut.is_some() {
+            self.dropping = true;
+        }
+    }
+
+    /// Content time (27 MHz, unwrapped) of a source PTS: the representation closest to the
+    /// content queued last.
+    fn unwrap(&self, src: u64) -> i64 {
+        match &self.tail {
+            None => (src * 300) as i64,
+            Some(t) => {
+                let reference = t.content_end.div_euclid(300);
+                let r33 = reference.rem_euclid(PTS_WRAP as i64) as u64;
+                (reference + pts_diff(src, r33)) * 300
+            }
+        }
+    }
+
+    /// The source timeline jumped: lay the content end to end after what is queued.
+    fn timeline_jump(&mut self, arrival: i128, o: i128, content: i64) {
+        self.counters.timeline_jumps += 1;
+        self.env.reset(arrival, o);
+        self.late_since = None;
+        if let Some(s) = &self.schedule {
+            self.off_plan = Some(Some(s.generation));
+        }
+        let floor = self.settings.floor_ns();
+        let due = self
+            .tail
+            .map_or(arrival + floor, |t| t.due_end.max(arrival + floor));
+        let rate_ppb = self.map.map_or(0, |m| m.rate_ppb);
+        self.map = Some(Mapping {
+            content,
+            at: due,
+            rate_ppb,
+        });
+        if let Some(t) = &mut self.tail {
+            t.content_end = content;
+        }
+    }
+
+    fn push_continuation(&mut self, unit: Unit) {
+        if let Some((d, _, _)) = &mut self.digest {
+            d.feed(&unit.data);
+        }
+        let Some(tail) = self.tail.filter(|_| !self.dropping) else {
+            return;
+        };
+        let mut unit = unit;
+        if let Some(&j) = unit.jumps.first() {
+            // The source does not continue inside the GOP (an outage longer than the PCR
+            // allows): what follows cannot be placed by its content before the next keyframe.
+            self.dropping = true;
+            if j == 0 {
+                return;
+            }
+            truncate(&mut unit, j);
+        }
+        let arrival = self.ns(unit.arrived);
+        if self.fit_max(&mut unit, tail.due_end, tail.rate_ppb, arrival) {
+            self.counters.max_cuts += 1;
+            self.dropping = true;
+            if unit.data.is_empty() {
+                return;
+            }
+        }
+        let span = unit.duration().min(MAX_PIECE_TICKS);
+        let piece = Piece {
+            due: tail.due_end,
+            rate_ppb: tail.rate_ppb,
+            pos: 0,
+            jump: false,
+            unit_start: false,
+            span,
+            jumps: unit.jumps,
+            times: unit.times,
+            data: unit.data,
+        };
+        self.bytes += piece.data.len();
+        self.queue.push_back(piece);
+        self.tail = Some(Tail {
+            content_end: tail.content_end + span as i64,
+            out_end: pts_add(tail.out_end, (span / 300) as i64),
+            due_end: tail.due_end + stretch(ticks_ns(span as i64), tail.rate_ppb),
+            rate_ppb: tail.rate_ppb,
+        });
+    }
+
+    fn measure_rate(&mut self, content: i64) {
+        if let Some((c, bytes)) = self.rate_mark {
+            let span = content - c;
+            if span > 0 && span < 20 * CLOCK_HZ as i64 {
+                let rate = (self.received - bytes) as i128 * NS_PER_S / ticks_ns(span);
+                let rate = u64::try_from(rate).unwrap_or(u64::MAX);
+                self.byte_rate = Some(match self.byte_rate {
+                    Some(r) => (r * 7 + rate) / 8,
+                    None => rate,
+                });
+            }
+        }
+        self.rate_mark = Some((content, self.received));
+    }
+
+    /// The delay the byte cap leaves room for, once the bit rate is known.
+    fn cap_ns(&self) -> Option<i128> {
+        let rate = i128::from(self.byte_rate?.max(1));
+        Some(self.settings.max_bytes as i128 * NS_PER_S / rate * 9 / 10)
+    }
+
+    fn start_sample(&mut self, unit: &Unit, src: u64, edge: i128) {
+        let Some(pid) = self.cutter.video_pid() else {
+            self.digest = None;
+            return;
+        };
+        let mut d = Digest::new(pid);
+        d.feed(&unit.data);
+        self.digest = Some((d, src, edge));
+        if self.digest.as_ref().is_some_and(|(d, _, _)| d.done()) {
+            self.finish_sample();
+        }
+    }
+
+    fn finish_sample(&mut self) {
+        let Some((d, pts, edge)) = self.digest.take() else {
+            return;
+        };
+        let Some(digest) = d.value() else { return };
+        if self.samples.len() == SAMPLES {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(Sample {
+            pts,
+            digest,
+            arrival: self.instant(edge),
+        });
+    }
+
+    /// The target of the GOP with content `content` (source PTS `src`); see the module
+    /// documentation.
+    fn target(&self, content: i64, src: u64) -> Target {
+        let base = ticks_ns(content) + self.env.min().unwrap_or(0);
+        let floor = self.settings.floor_ns();
+        let max = (self.settings.max_ns() - CUTTER_SLACK_NS).max(floor);
+        let cap = self.cap_ns().filter(|&c| c < max);
+        let hi = base + cap.unwrap_or(max);
+        let lo = (base + floor).min(hi);
+        let free = |state, reason| Target {
+            at: lo,
+            rate_ppb: 0,
+            plan: None,
+            state,
+            reason,
+            reason_ns: None,
+            hi,
+        };
+        if self.unsupported() {
+            return free(AlignState::Unsupported, Some(AlignReason::NoVideo));
+        }
+        if self.off_plan.is_some() {
+            // End to end: keep the mapping, inside the window.
+            let at = self
+                .map
+                .map_or(lo, |m| m.time(content).clamp(lo, hi.max(lo)));
+            let state = if self.schedule.is_some() {
+                AlignState::DifferentSource
+            } else {
+                AlignState::NoPlan
+            };
+            return Target {
+                at,
+                reason: (state == AlignState::DifferentSource).then_some(AlignReason::TimelineJump),
+                ..free(state, None)
+            };
+        }
+        let Some(s) = &self.schedule else {
+            return free(AlignState::NoPlan, None);
+        };
+        let shifted = s.shifted(src);
+        let anchor = s.anchor_for(shifted);
+        let plan = self.ns(anchor.at) + anchor.offset_ns(shifted);
+        let far = self.settings.far_ns();
+        if plan < lo - far || plan > hi + far {
+            let at = self.map.map_or(lo, |m| m.time(content).clamp(lo, hi));
+            return Target {
+                at,
+                reason: Some(AlignReason::TimelineJump),
+                ..free(AlignState::DifferentSource, None)
+            };
+        }
+        if plan < lo {
+            Target {
+                plan: Some(plan),
+                reason_ns: Some(lo - plan),
+                ..free(AlignState::Behind, Some(AlignReason::TooFarBehind))
+            }
+        } else if plan > hi {
+            let reason = if cap.is_some() {
+                AlignReason::ByteCap
+            } else {
+                AlignReason::MaxReached
+            };
+            Target {
+                at: (hi - MAX_MARGIN_NS.min((hi - lo) / 2)).max(lo),
+                plan: Some(plan),
+                reason_ns: Some(plan - hi),
+                ..free(AlignState::Ahead, Some(reason))
+            }
+        } else {
+            Target {
+                at: plan,
+                rate_ppb: anchor.rate_ppb,
+                plan: Some(plan),
+                ..free(AlignState::Converging, None)
+            }
+        }
+    }
+
+    /// Places a GOP start: compares the mapping with the target, steps or servos, and queues
+    /// the GOP where its content belongs (or drops it).
+    ///
+    /// The moment of a GOP is the moment of its keyframe packet: the PAT and PMT the cutter
+    /// puts in front of it go out just before, so a hop that packs PSI differently does not
+    /// move the picture.
+    fn place_start(&mut self, unit: Unit, content: i64, src: u64, out_key: u64, arrival: i128) {
+        // Source time from the first packet of the piece to the keyframe packet.
+        let lead = self
+            .cutter
+            .video_pid()
+            .and_then(|pid| first_pes_start(&unit.data, pid))
+            .and_then(|k| Some(unit.times.get(k)?.saturating_sub(*unit.times.first()?)))
+            .unwrap_or(0)
+            .min(CLOCK_HZ / 2) as i64;
+        let first = content - lead;
+        let span = unit.duration().min(MAX_PIECE_TICKS) as i64;
+        if let Some(t) = &self.tail {
+            let tol = ns_ticks(CONTIG_TOL_NS);
+            if first < t.content_end - tol {
+                // This content was queued or played already.
+                self.counters.overlaps += 1;
+                self.dropping = true;
+                return;
+            }
+            if first > t.content_end + tol {
+                self.counters.gaps += 1;
+            }
+        }
+        let mut target = self.target(content, src);
+        self.map = Some(self.steer(content, &target));
+        let mut due = self.map.map_or(target.at, |m| m.time(content));
+        let lead_ns = |rate| stretch(ticks_ns(lead), rate);
+        if let Some(t) = &self.tail
+            && due - lead_ns(t.rate_ppb) < t.due_end - CONTIG_TOL_NS
+        {
+            // The skipped stretch of a drop step: due before the content in front ends.
+            self.skip(first + span);
+            return;
+        }
+        if due < arrival - CONTIG_TOL_NS {
+            let following = matches!(
+                target.state,
+                AlignState::Aligned | AlignState::Converging | AlignState::Ahead
+            );
+            let since = *self.late_since.get_or_insert(arrival);
+            if following && arrival - since < LATE_PERSIST_NS {
+                // Late for the plan: dropped until the plan is met again.
+                self.counters.late += 1;
+                self.skip(first + span);
+                return;
+            }
+            // The live edge moved: content arrives later than the envelope says.
+            self.late_since = None;
+            let o = arrival - ticks_ns(content);
+            self.env.reset(arrival, o);
+            target = self.target(content, src);
+            let old = due;
+            self.map = Some(Mapping {
+                content,
+                at: target.at,
+                rate_ppb: target.rate_ppb,
+            });
+            due = target.at;
+            self.counters.steps_wait += 1;
+            self.counters.waited += Duration::from_nanos((due - old).max(0) as u64);
+            if due < arrival - CONTIG_TOL_NS {
+                self.counters.late += 1;
+                self.skip(first + span);
+                return;
+            }
+        } else {
+            self.late_since = None;
+        }
+        let rate_ppb = self.map.map_or(0, |m| m.rate_ppb);
+        let start = due - lead_ns(rate_ppb);
+        let mut unit = unit;
+        let span = if self.fit_max(&mut unit, start, rate_ppb, arrival) {
+            self.counters.max_cuts += 1;
+            self.dropping = true;
+            unit.duration().min(MAX_PIECE_TICKS) as i64
+        } else {
+            span
+        };
+        let out_start = pts_add(out_key, -lead / 300);
+        let jump = self.tail.is_some_and(|t| {
+            let out = super::schedule::pts_ns(pts_diff(out_start, t.out_end));
+            (out - (start - t.due_end)).abs() > JUMP_TOL_NS
+        });
+        let piece = Piece {
+            due: start,
+            rate_ppb,
+            pos: 0,
+            jump,
+            unit_start: true,
+            span: span as u64,
+            jumps: unit.jumps,
+            times: unit.times,
+            data: unit.data,
+        };
+        self.bytes += piece.data.len();
+        self.queue.push_back(piece);
+        self.tail = Some(Tail {
+            content_end: first + span,
+            out_end: pts_add(out_start, span / 300),
+            due_end: start + stretch(ticks_ns(span), rate_ppb),
+            rate_ppb,
+        });
+        let edge = ticks_ns(content) + self.env.min().unwrap_or(0);
+        let error_ns = target.plan.map(|p| due - p);
+        let tolerance = self.settings.tolerance.as_nanos() as i128;
+        let state = match (target.state, error_ns) {
+            (AlignState::Converging, Some(e)) if e.abs() <= tolerance => AlignState::Aligned,
+            (s, _) => s,
+        };
+        self.eval = Some(Eval {
+            state,
+            reason: target.reason,
+            reason_ns: target.reason_ns,
+            delay_ns: due - edge,
+            target_ns: target.at - edge,
+            error_ns,
+            src,
+            edge,
+        });
+    }
+
+    /// Cuts the packets of a piece that would be held longer than the maximum after the piece
+    /// arrived (`due`: moment of its first packet). That happens only inside a GOP placed
+    /// during a burst of the input, when the live edge moves before the GOP ends; the next
+    /// keyframe is placed inside the window again. Returns whether anything was cut.
+    fn fit_max(&self, unit: &mut Unit, due: i128, rate_ppb: i64, arrival: i128) -> bool {
+        let limit =
+            arrival + (self.settings.max_ns() - CUTTER_SLACK_NS).max(self.settings.floor_ns());
+        let first = unit.times.first().copied().unwrap_or(0);
+        let at = |t: u64| {
+            due + stretch(
+                ticks_ns(t.saturating_sub(first).min(MAX_PIECE_TICKS) as i64),
+                rate_ppb,
+            )
+        };
+        let Some(k) = unit.times.iter().position(|&t| at(t) > limit) else {
+            return false;
+        };
+        truncate(unit, k);
+        true
+    }
+
+    /// Drops a GOP whose content counts as passed (skipped or late) up to `end`: what
+    /// follows it continues it, so it is no gap; the output timestamps jump there.
+    fn skip(&mut self, end: i64) {
+        self.dropping = true;
+        if let Some(t) = &mut self.tail {
+            t.content_end = t.content_end.max(end);
+        }
+    }
+
+    /// The mapping for the GOP at `content`: a step onto the target, or the servo.
+    fn steer(&mut self, content: i64, target: &Target) -> Mapping {
+        let onto = Mapping {
+            content,
+            at: target.at,
+            rate_ppb: target.rate_ppb,
+        };
+        let Some(m) = self.map else {
+            return onto;
+        };
+        let current = m.time(content);
+        let error = current - target.at;
+        if error.abs() > self.settings.step_ns() || current > target.hi {
+            if error > 0 {
+                self.counters.steps_drop += 1;
+                self.counters.skipped += Duration::from_nanos(error as u64);
+            } else {
+                self.counters.steps_wait += 1;
+                self.counters.waited += Duration::from_nanos((-error) as u64);
+            }
+            return onto;
+        }
+        let slew = i128::from(self.settings.slew_ppm) * 1000;
+        let correction = (-error * NS_PER_S / SERVO_HORIZON_NS).clamp(-slew, slew);
+        Mapping {
+            content,
+            at: current,
+            rate_ppb: target.rate_ppb + correction as i64,
+        }
+    }
+
+    /// Drops the oldest GOPs that were not started yet while over the byte cap.
+    fn trim_bytes(&mut self) {
+        while self.bytes > self.settings.max_bytes {
+            let first = usize::from(self.queue.front().is_some_and(|p| p.pos > 0));
+            // The start of the oldest GOP that may go, and the next GOP after it.
+            let Some(start) = (first..self.queue.len()).find(|&i| self.queue[i].unit_start) else {
+                break;
+            };
+            let Some(next) = (start + 1..self.queue.len()).find(|&i| self.queue[i].unit_start)
+            else {
+                break;
+            };
+            let mut span = 0;
+            for p in self.queue.drain(start..next) {
+                self.bytes -= p.data.len();
+                span += p.span;
+            }
+            self.counters.capped += 1;
+            self.counters.skipped += Duration::from_nanos(ticks_ns(span as i64) as u64);
+        }
+    }
+
+    /// After the stream task was down: drops what became overdue (more than the continuity
+    /// tolerance) up to the next GOP that is not, so the new run does not burst it out.
+    pub fn skip_overdue(&mut self, now: Instant) {
+        let now = self.ns(now);
+        let mut dropped = false;
+        while let Some(p) = self.queue.front() {
+            let overdue = p.due_of(p.pos) < now - CONTIG_TOL_NS;
+            if !overdue && (!dropped || p.unit_start) {
+                break;
+            }
+            if let Some(p) = self.queue.pop_front() {
+                self.bytes -= p.data.len();
+                self.counters.skipped += Duration::from_nanos(ticks_ns(p.span as i64) as u64);
+            }
+            dropped = true;
+        }
+        if dropped {
+            match self.queue.front_mut() {
+                Some(p) => p.jump = true,
+                // Whatever comes is placed anew (its GOP start is dropped).
+                None => self.dropping = true,
+            }
+        }
+    }
+
+    /// Moment at which the next packet is due.
+    #[must_use]
+    pub fn next_due(&self) -> Option<Instant> {
+        let p = self.queue.front()?;
+        Some(self.instant(p.due_of(p.pos)))
+    }
+
+    /// Plays every packet that is due at `now`; `emit` gets runs of packets with continuity
+    /// counters and timestamps made continuous.
+    pub fn play(&mut self, now: Instant, mut emit: impl FnMut(&[u8])) {
+        let now = self.ns(now);
+        let Self {
+            queue,
+            continuity,
+            bytes,
+            ..
+        } = self;
+        while let Some(p) = queue.front_mut() {
+            let total = p.packets();
+            let mut to = p.pos;
+            while to < total && p.due_of(to) <= now {
+                to += 1;
+            }
+            while p.pos < to {
+                let from = p.pos;
+                let end = p.jump_in(from, to).unwrap_or(to);
+                continuity.boundary(Boundary {
+                    switch: false,
+                    jump: p.jump_at(from),
+                });
+                let run = &mut p.data[from * TS_PACKET_SIZE..end * TS_PACKET_SIZE];
+                continuity.process(run);
+                emit(run);
+                p.pos = end;
+            }
+            if p.pos < total {
+                return;
+            }
+            if let Some(done) = queue.pop_front() {
+                *bytes -= done.data.len();
+            }
+        }
+    }
+
+    /// What the buffer reports at `now`.
+    #[must_use]
+    pub fn facts(&self) -> Facts {
+        let eval = self.eval;
+        let ms = |ns: i128| u64::try_from(ns.max(0) / 1_000_000).unwrap_or(u64::MAX);
+        let dur = |ns: i128| Duration::from_nanos(u64::try_from(ns.max(0)).unwrap_or(u64::MAX));
+        let state = match eval {
+            Some(e) => e.state,
+            None if self.unsupported() => AlignState::Unsupported,
+            None => AlignState::NoPlan,
+        };
+        Facts {
+            state,
+            reason: eval
+                .and_then(|e| e.reason)
+                .or_else(|| (state == AlignState::Unsupported).then_some(AlignReason::NoVideo)),
+            reason_ms: eval.and_then(|e| e.reason_ns).map(ms),
+            generation: self.schedule.as_ref().map(|s| s.generation),
+            samples: self.samples.iter().copied().collect(),
+            edge: eval.map(|e| LiveEdge {
+                pts: e.src,
+                at: self.instant(e.edge),
+            }),
+            floor: self.settings.floor,
+            max: self.settings.max,
+            delay: eval.map(|e| dur(e.delay_ns)),
+            target_delay: eval.map(|e| dur(e.target_ns)),
+            error_ns: eval
+                .and_then(|e| e.error_ns)
+                .map(|e| i64::try_from(e).unwrap_or(if e < 0 { i64::MIN } else { i64::MAX })),
+            buffer_bytes: self.bytes,
+            counters: self.counters,
+        }
+    }
+}

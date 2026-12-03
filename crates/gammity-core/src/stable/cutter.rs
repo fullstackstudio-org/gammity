@@ -300,6 +300,18 @@ impl Cutter {
         self.data.len()
     }
 
+    /// The video PID the units are cut on (from the PMT), if the program has video.
+    #[must_use]
+    pub fn video_pid(&self) -> Option<u16> {
+        self.video.as_ref().map(|(pid, _)| *pid)
+    }
+
+    /// Whether the PMT of the program has been seen.
+    #[must_use]
+    pub fn program_known(&self) -> bool {
+        self.psi_known
+    }
+
     /// Data was lost before the next chunk (the unit it falls in is not clean).
     pub fn gap(&mut self) {
         self.gap = true;
