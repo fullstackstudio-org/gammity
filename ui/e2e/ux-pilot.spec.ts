@@ -11,6 +11,7 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CONFIG } from './helpers';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..', '..');
@@ -19,7 +20,7 @@ const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
 const SHOTS = process.env.GAMMITY_UX_SHOTS;
 const shotDir = SHOTS ? join(here, '..', 'test-results', 'ux', SHOTS) : '';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const configInFile = (): any => JSON.parse(readFileSync(join(here, '.run', 'config.json'), 'utf8'));
+const configInFile = (): any => JSON.parse(readFileSync(CONFIG, 'utf8'));
 
 async function login(page: Page, user: string) {
   await page.goto('/');
@@ -188,6 +189,9 @@ test('Processing: sections with plain labels, and More options per section', asy
   await expect(service.getByLabel('Program number')).toHaveValue('101');
   await expect(service.getByLabel('Channel name')).toHaveValue('MTV');
   // A help line says what the field does and what empty means.
+  // The first sentence shows; the rest (what empty means) is behind its More.
+  await expect(service.getByText(/The program number \(service id\) the outgoing stream gets/)).toBeVisible();
+  await service.getByRole('button', { name: 'More', exact: true }).first().click();
   await expect(service.getByText(/Empty: the program number of the input is kept/)).toBeVisible();
   // No raw keys as labels.
   for (const raw of ['Set pnr', 'Scte35', 'Pid map', 'Set tsid', 'Set onid']) await expect(page.getByText(raw, { exact: true })).toHaveCount(0);
@@ -262,7 +266,7 @@ test('Inputs: the failover section says how failover works, shows the defaults p
   await expect(fail.getByRole('switch', { name: 'Scrambled' })).not.toBeChecked();
   await expect(fail.getByRole('switch', { name: 'Continuity errors' })).not.toBeChecked();
   await expect(fail.getByRole('switch', { name: 'Low bit rate' })).not.toBeChecked();
-  await expect(fail.locator('[data-default]').first()).toHaveText('Server default');
+  await expect(fail.locator('[data-default]').first()).toHaveText(/^Server default(: on)?$/);
   // The number of a row is a normal field under its help, the default as the placeholder.
   await expect(fail.getByLabel('No data: seconds before the input counts as failed')).toHaveAttribute('placeholder', '2');
   await expect(failover.getByLabel('Switch to a backup: seconds the input must have failed')).toHaveAttribute('placeholder', /^\d+$/);
@@ -308,7 +312,7 @@ test('Inputs: Add input is a guided flow, Save applies at once with Undo, and ev
   await page.getByRole('button', { name: 'Add input', exact: true }).first().click();
   const wiz = page.getByRole('dialog', { name: 'Add input' });
   // Step 1: the kinds as large choices; picking one goes on by itself.
-  for (const name of [/^DVB/, /^SRT/, /^UDP \/ multicast/, /^HTTP \/ HLS/, /^File/, /^Picture/]) await expect(wiz.getByRole('radio', { name })).toBeVisible();
+  for (const name of [/^DVB/, /^SRT/, /^UDP \/ multicast/, /^HTTP \/ HLS/, /^File/, /^Media/]) await expect(wiz.getByRole('radio', { name })).toBeVisible();
   await expect(wiz.getByRole('button', { name: 'Next' })).toBeDisabled();
   await wiz.getByRole('radio', { name: /^File/ }).click();
   // Step 2: only the fields of that kind, no tabs.
@@ -326,7 +330,7 @@ test('Inputs: Add input is a guided flow, Save applies at once with Undo, and ev
   const bar = page.getByRole('region', { name: 'Unsaved changes' });
   await bar.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Review the changes' })).toHaveCount(0);
-  const toast = page.getByRole('status').filter({ hasText: /^Saved\b/ });
+  const toast = page.getByRole('status').filter({ hasText: /^\s*Saved\b/ });
   await expect(toast).toBeVisible();
   await expect(toast.getByRole('button', { name: 'Undo' })).toBeVisible();
   await toast.getByRole('button', { name: 'Details' }).click();
@@ -341,7 +345,7 @@ test('Inputs: Add input is a guided flow, Save applies at once with Undo, and ev
   await expect(page.getByRole('button', { name: /^Edit input/ })).toHaveCount(4);
   await bar.getByRole('button', { name: 'Save', exact: true }).click();
   await expect.poll(() => configInFile().streams.find((x: { id: string }) => x.id === 'mtv').inputs.length).toBe(4);
-  await page.getByRole('status').filter({ hasText: /^Saved\b/ }).last().getByRole('button', { name: 'Undo' }).click();
+  await page.getByRole('status').filter({ hasText: /^\s*Saved\b/ }).last().getByRole('button', { name: 'Undo' }).click();
   await expect(page.getByText('Change undone.')).toBeVisible();
   await expect.poll(() => configInFile().streams.find((x: { id: string }) => x.id === 'mtv').inputs.length).toBe(5);
   await expect(page.getByRole('button', { name: /^Edit input/ })).toHaveCount(5);

@@ -3,11 +3,13 @@
 import { expect, type Browser, type Locator, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { pick } from './pick';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-export const CONFIG = join(here, '.run', 'config.json');
+// The data directory of the test server (see serve.mjs; GAMMITY_E2E_RUN_DIR overrides it).
+export const RUN_DIR = process.env.GAMMITY_E2E_RUN_DIR ? resolve(process.env.GAMMITY_E2E_RUN_DIR) : join(here, '.run');
+export const CONFIG = join(RUN_DIR, 'config.json');
 export const SCHEMA = join(here, '..', '..', 'schema', 'gammity.schema.json');
 // The password serve.mjs gives the three test users.
 export const PASSWORD = 'e2e-password-1';
