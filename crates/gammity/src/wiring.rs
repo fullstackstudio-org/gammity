@@ -351,6 +351,43 @@ fn stable_factory(
     )))
 }
 
+/// An aligned stream with the `stable` buffers of its inputs resolved: an unwritten
+/// `stable.delay_s` follows `align.min_s`, an unwritten `stable.max_delay_s` stays below
+/// `align.max_s`.
+fn aligned_stable<'a>(
+    stream: &'a Stream,
+    align: &gammity_config::model::EffectiveAlign,
+) -> std::borrow::Cow<'a, Stream> {
+    if !stream.inputs.iter().any(|i| i.stable().is_some()) {
+        return std::borrow::Cow::Borrowed(stream);
+    }
+    let mut s = stream.clone();
+    for input in &mut s.inputs {
+        if let Some(stable) = input.stable_mut() {
+            let delay = gammity_config::model::aligned_stable_delay_s(stable, align);
+            let max = gammity_config::model::aligned_stable_max_delay_s(stable, align);
+            stable.delay_s = delay;
+            stable.max_delay_s = Some(max);
+        }
+    }
+    std::borrow::Cow::Owned(s)
+}
+
+/// The alignment settings of `stream` under `settings` and `cluster` (`None`: not aligned):
+/// what a running stream's handle follows when `settings.align` or the cluster changes.
+pub(crate) fn stream_align_config(
+    stream: &Stream,
+    settings: &gammity_config::model::Settings,
+    cluster: Option<&gammity_config::model::Cluster>,
+) -> Option<gammity_core::align::AlignConfig> {
+    let align = gammity_config::model::effective_align(stream, settings)?;
+    Some(align_config(
+        &aligned_stable(stream, &align),
+        &align,
+        cluster,
+    ))
+}
+
 /// The runtime settings of an aligned stream: its window, the delay its stable inputs hold
 /// already (part of the floor and of the maximum), the providers of its `gammity` inputs, and
 /// whether there is anything to align with.
@@ -452,20 +489,11 @@ pub fn build_stream(
     let align = gammity_config::model::effective_align(stream, config_settings);
     let with_align_stable;
     let stream = match &align {
-        Some(a) if stream.inputs.iter().any(|i| i.stable().is_some()) => {
-            let mut s = stream.clone();
-            for input in &mut s.inputs {
-                if let Some(stable) = input.stable_mut() {
-                    let delay = gammity_config::model::aligned_stable_delay_s(stable, a);
-                    let max = gammity_config::model::aligned_stable_max_delay_s(stable, a);
-                    stable.delay_s = delay;
-                    stable.max_delay_s = Some(max);
-                }
-            }
-            with_align_stable = s;
-            &with_align_stable
+        Some(a) => {
+            with_align_stable = aligned_stable(stream, a);
+            with_align_stable.as_ref()
         }
-        _ => stream,
+        None => stream,
     };
     let id = StreamId::new(&stream.id);
     let base = format!("streams[id={}]", stream.id);

@@ -493,6 +493,12 @@ impl Engine {
         self.simulcrypt.as_ref()
     }
 
+    /// The alignment handle of an aligned stream (`None`: not aligned or not running).
+    #[must_use]
+    pub fn align(&self, id: &StreamId) -> Option<gammity_core::align::AlignHandle> {
+        self.extras.get(id)?.analyzers.align.clone()
+    }
+
     /// The config applied last.
     pub fn applied(&self) -> &Arc<Config> {
         &self.applied
@@ -675,6 +681,14 @@ impl Engine {
                     &config.adapters,
                     config.descramble.as_ref(),
                 ));
+                // `settings.align` and the cluster section apply live too: the window and
+                // whether there is anything to align with.
+                if let (Some(handle), Some(align)) = (
+                    &extras.analyzers.align,
+                    wiring::stream_align_config(stream, &config.settings, config.cluster.as_ref()),
+                ) {
+                    handle.set_config(align);
+                }
             }
         }
         self.apply_muxes(&config).await;
@@ -991,5 +1005,51 @@ mod tests {
         let mut held = held_streams(&lowered);
         held.sort();
         assert_eq!(held, ["tv", "tv~sd", "tv~source"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn settings_align_and_the_cluster_reach_running_aligned_streams() {
+        let config = |settings: &str, cluster: &str| {
+            let file = gammity_config::parse_str(&format!(
+                r#"{{ "version": 1, "settings": {{ "align": {settings} }}{cluster},
+                  "streams": [
+                    {{ "id": "tv", "align": {{}},
+                      "inputs": [{{ "type": "file", "id": "f", "path": "/nonexistent/a.ts" }}] }}
+                  ] }}"#
+            ))
+            .expect("parses");
+            gammity_config::Effective::of_file(Arc::new(file)).config
+        };
+        let first = config(r#"{ "min_s": 2, "max_s": 30 }"#, "");
+        let mut engine = Engine::new(&first.settings, TaskTracker::new());
+        engine.apply(first).await;
+        let id = StreamId::new("tv");
+        let handle = engine.align(&id).expect("aligned");
+        assert_eq!(handle.config().min, Duration::from_secs(2));
+        assert!(handle.config().alone);
+        let starts = engine.view().stream(&id).map(|s| s.stats.starts.get());
+
+        // Other defaults: the running stream follows them without a restart.
+        let second = config(r#"{ "min_s": 5, "max_s": 40 }"#, "");
+        engine.apply(second).await;
+        let now = engine.align(&id).expect("aligned");
+        assert!(now.same(&handle));
+        assert_eq!(handle.config().min, Duration::from_secs(5));
+        assert_eq!(handle.config().max, Duration::from_secs(40));
+        assert_eq!(
+            engine.view().stream(&id).map(|s| s.stats.starts.get()),
+            starts
+        );
+
+        // A cluster with another node: there is something to align with now.
+        let cluster = r#", "cluster": { "id": "a1", "secret": "0123456789abcdef0123456789abcdef",
+            "allow_plaintext": true,
+            "nodes": [ { "id": "a1", "url": "http://192.0.2.1:8443" },
+                       { "id": "a2", "url": "http://192.0.2.2:8443" } ] }"#;
+        engine
+            .apply(config(r#"{ "min_s": 5, "max_s": 40 }"#, cluster))
+            .await;
+        assert!(!engine.align(&id).expect("aligned").config().alone);
+        engine.shutdown().await;
     }
 }
