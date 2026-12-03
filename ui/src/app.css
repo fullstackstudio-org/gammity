@@ -398,8 +398,11 @@ a {
 /*
   Form sections (form/FormSection.svelte, docs/dashboard.md "Form sections"): a settings screen is
   a list of sections (.fs-list), each a title, one sentence and its fields, separated by space
-  and a hairline. Fields sit in .fs-grid; .fs-wide takes the whole row, .fs-narrow keeps a
-  number or a short code at a sensible width.
+  and a hairline. Fields sit in .fs-grid, which is ONE column of at most 640px, on pages and in
+  drawers alike: one field per row (label, control, help line), so rows never misalign when the
+  help lines differ in length. A pair that belongs together and is short (host + port, width +
+  height, min + max) goes in a .fs-pair inside the grid: two equal columns on one row, stacked
+  again on a phone. .fs-wide and .fs-narrow only matter for a field inside such a pair.
 */
 .fs-list {
   display: flex;
@@ -407,25 +410,15 @@ a {
 }
 .fs-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
-  gap: var(--s-5) var(--s-5);
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 640px;
+  gap: var(--s-5);
   align-items: start;
 }
 .fs-wide {
   grid-column: 1 / -1;
 }
-/*
-  Drawers and dialogs: put .fs-stack on the container (the Drawer body has it) and every .fs-grid
-  inside is ONE column, one field per row (label, control, help line), at most 640px wide. A pair
-  that belongs together and is short (host + port, width + height) goes in a .fs-pair inside the
-  grid: two equal columns on one row, stacked again on a phone. Full-page screens do not use it.
-*/
-.fs-stack .fs-grid {
-  grid-template-columns: minmax(0, 1fr);
-  max-width: 640px;
-  gap: var(--s-5);
-}
-.fs-stack .fs-pair {
+.fs-pair {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--s-4);
@@ -436,7 +429,7 @@ a {
   grid-template-columns: minmax(0, 1fr);
 }
 @media (max-width: 560px) {
-  .fs-stack .fs-pair {
+  .fs-pair {
     grid-template-columns: minmax(0, 1fr);
   }
 }

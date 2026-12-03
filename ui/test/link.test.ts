@@ -51,7 +51,7 @@ test('ids and addresses are checked in words', () => {
 test('states are named for what is wrong, with a shape for each', () => {
   assert.deepEqual(upstreamMark('unauthorized'), { mark: 'error', label: 'Key refused' });
   assert.deepEqual(upstreamMark('up'), { mark: 'onair', label: 'Connected' });
-  assert.equal(peerMark({ enabled: false, usable: true, sessions: 0 }).label, 'Off');
+  assert.equal(peerMark({ enabled: false, usable: true, sessions: 0 }).label, 'Disabled');
   assert.equal(peerMark({ enabled: true, usable: false, sessions: 0 }).label, 'Key unusable');
   assert.equal(peerMark({ enabled: true, usable: true, sessions: 2 }).label, 'Pulling 2 streams');
   assert.equal(skewText(120), 'in step');

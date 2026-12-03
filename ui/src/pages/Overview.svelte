@@ -4,7 +4,8 @@
   // when nothing is), the channel wall with the live pictures, the traffic and viewer charts of the
   // last hour, and the DVB adapters and multiplexes when the server has them.
   import { onMount } from 'svelte';
-  import { STATE_META } from '../lib/adapters';
+  import { snrFraction, snrText, snrTone, STATE_META, tuneOf, tuneParts } from '../lib/adapters';
+  import { adapterTitle } from '../lib/adaptersignal';
   import { auth } from '../lib/auth.svelte';
   import { bitrate, bitrateParts, bytes, capital, duration, int, percent } from '../lib/format';
   import { live } from '../lib/live.svelte';
@@ -19,6 +20,7 @@
   import AttentionList, { type AttentionItem } from '../lib/components/AttentionList.svelte';
   import ChannelTile from '../lib/components/ChannelTile.svelte';
   import Chart, { type ChartSeries } from '../lib/components/Chart.svelte';
+  import Meter from '../lib/components/Meter.svelte';
   import Heatmap from '../lib/components/Heatmap.svelte';
   import MuxFill from '../lib/components/MuxFill.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
@@ -227,6 +229,19 @@
     window.location.hash = '#/streams';
   }
 
+  // The adapters worth a line here: the ones with a problem first, then the others, at most five.
+  const ADAPTER_ROWS = 5;
+  const adapterRows = $derived(
+    live.adapters
+      .map((a, i) => ({ a, i, bad: STATE_META[a.status.state]?.bad ? 0 : 1 }))
+      .sort((x, y) => x.bad - y.bad || x.i - y.i)
+      .slice(0, ADAPTER_ROWS)
+      .map((x) => {
+        const parts = tuneParts(tuneOf(x.a.id));
+        return { a: x.a, title: adapterTitle(x.a.name, parts, x.a.id), tuning: parts.join(' · ') || x.a.tune || '–' };
+      }),
+  );
+
   const adapterCounts = $derived.by(() => {
     const enabled = live.adapters.filter((a) => a.enabled);
     const locked = enabled.filter((a) => a.status.state === 'locked').length;
@@ -410,16 +425,24 @@
 
   {#if live.adapters.length > 0}
     <section aria-labelledby="ad-h">
-      <h2 id="ad-h" class="lh">DVB adapters<span class="n num">{int(adapterCounts.locked)} of {int(adapterCounts.enabled)} locked</span><a class="more t-small" href="#/adapters">All adapters</a></h2>
+      <h2 id="ad-h" class="lh">DVB adapters<span class="n num">{int(adapterCounts.locked)} of {int(adapterCounts.enabled)} locked</span><a class="more t-small" href="#/adapters">All adapters ({int(live.adapters.length)})</a></h2>
       <ul class="rows adapters">
-        {#each live.adapters as a (a.id)}
+        {#each adapterRows as { a, title, tuning } (a.id)}
           {@const sig = a.status.signal}
           <li>
-            <a class="rname narrow" href={adapterHref(a.id)}>{a.name || a.id}</a>
-            <span><AdapterStateMark state={a.status.state} /></span>
-            <span class="t-small num">{a.tune || '–'}</span>
-            <span class="num t-small">{#if sig?.signal_pct != null}Signal {Math.round(sig.signal_pct)}%{/if}{#if sig?.snr_db != null}{sig?.signal_pct != null ? ', ' : ''}SNR {sig.snr_db.toFixed(1)} dB{/if}</span>
-            <span class="num rnum">{a.status.state === 'locked' ? bitrate(a.status.bitrate_bps) : ''}</span>
+            <a class="rname narrow" href={adapterHref(a.id)} title={title}>{title}</a>
+            <span class="lockcell">
+              <AdapterStateMark state={a.status.state} />
+              {#if a.status.state !== 'disabled'}<span class="t-small since num">for {duration(Math.max(0, (live.now - a.status.since_ms) / 1000))}</span>{/if}
+            </span>
+            <span class="t-small num tuning" title={tuning}>{tuning}</span>
+            <span class="num t-small cn">
+              {#if sig && (sig.snr_db != null || sig.snr_pct != null)}
+                <span class="k">C/N</span> {snrText(sig)}
+                <Meter fraction={snrFraction(sig, a.system)} text="" label="Carrier to noise" tone={snrTone(sig, a.system)} width={44} />
+              {/if}
+            </span>
+            <span class="num rnum">{a.status.state === 'locked' || a.status.state === 'scanning' ? bitrate(a.status.bitrate_bps) : ''}</span>
           </li>
         {/each}
       </ul>
@@ -705,7 +728,26 @@
     border-top: 1px solid var(--line);
   }
   .adapters li {
-    grid-template-columns: minmax(10rem, 1.2fr) 7rem minmax(8rem, 1fr) minmax(10rem, 1.2fr) 7rem;
+    /* Tight columns that stay together instead of stretching over a wide window. */
+    grid-template-columns: minmax(9rem, 14rem) 9.5rem minmax(12rem, 22rem) 10rem 6.5rem;
+    justify-content: start;
+  }
+  .lockcell,
+  .cn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s-2);
+    white-space: nowrap;
+  }
+  .since,
+  .cn .k {
+    color: var(--ink-3);
+  }
+  .tuning {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink-2);
   }
   .muxes li {
     grid-template-columns: minmax(10rem, 1.2fr) 7rem minmax(8rem, 2fr) minmax(9rem, 1fr) minmax(7rem, 0.8fr);

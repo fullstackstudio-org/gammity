@@ -34,6 +34,7 @@
   import ItemEditor from '../../lib/components/ItemEditor.svelte';
   import QuickSaveDialogs from '../../lib/components/QuickSaveDialogs.svelte';
   import ReviewDialog from '../../lib/components/ReviewDialog.svelte';
+  import Toggle from '../../lib/components/Toggle.svelte';
   import SourceStep, { type Kind } from '../../lib/components/SourceStep.svelte';
   import WizardSteps from '../../lib/components/WizardSteps.svelte';
 
@@ -258,6 +259,13 @@
     return true;
   };
   const ok = $derived(canNext(step));
+  /** Why Next is off, in words, shown next to the button; empty while it is on or while the page is busy. */
+  const whyNot = $derived.by((): string => {
+    if (ok || !s.loaded || s.saving) return '';
+    if (step === 0) return kind === undefined ? 'Choose a kind of source to go on, or skip it.' : 'Fill in the fields marked * to go on, or skip it.';
+    if (step === 2) return typeof s.draft.id === 'string' && s.draft.id.trim() !== '' ? 'This ID is already taken. Pick another one.' : 'Give the stream an ID to go on.';
+    return '';
+  });
 
   /** What the page started with; anything else is data the operator entered. */
   let baseline = '';
@@ -357,26 +365,20 @@
       </div>
 
       <div class="step" hidden={step !== 1}>
-        <FormSection title="Outputs" intro="Where the stream is delivered. Key fields only; each output has its own Advanced section.">
-          <ul class="protos">
+        <FormSection title="Outputs" intro="Where the stream is delivered. Switch on the ones you want; each shows its key fields, and its own More options.">
+          <div class="protos">
             {#each PROTOCOLS as p (p.type)}
               {@const at = indexOf(p.type)}
-              <li class:on={at >= 0}>
-                <label class="head">
-                  <input type="checkbox" checked={at >= 0} onchange={(e) => toggleOutput(p.type, e.currentTarget.checked)} />
-                  <span class="lbl"><b>{p.label}</b> <span class="t-meta">{p.note}</span></span>
-                </label>
+              <Toggle checked={at >= 0} label={p.label} help={p.note} onchange={(on) => toggleOutput(p.type, on)}>
                 {#if at >= 0}
-                  <div class="body">
-                    <ItemEditor {s} list="outputs" index={at} hideType />
-                    {#if clash(outputs[at])}
-                      <p class="warnnote" role="alert">Another stream already sends to this address and port. Pick another one.</p>
-                    {/if}
-                  </div>
+                  <ItemEditor {s} list="outputs" index={at} hideType />
+                  {#if clash(outputs[at])}
+                    <p class="warnnote" role="alert">Another stream already sends to this address and port. Pick another one.</p>
+                  {/if}
                 {/if}
-              </li>
+              </Toggle>
             {/each}
-          </ul>
+          </div>
           {#each outputs.filter((o) => !PROTOCOLS.some((p) => p.type === o.type)) as o (o.id)}
             <p class="t-meta">Also copied: {typeWord(String(o.type))} {describeItem(o)}. Change it on the stream page.</p>
           {/each}
@@ -485,6 +487,7 @@
         <button type="button" class="btn ghost" onclick={cancel}>Cancel</button>
         <span class="count t-meta" aria-live="polite">Step {step + 1} of {steps.length}</span>
         <span class="sp"></span>
+        {#if whyNot}<span class="why t-meta" role="status">{whyNot}</span>{/if}
         {#if step > 0}<button type="button" class="btn" disabled={s.saving} onclick={back}>Back</button>{/if}
         <button type="button" class="btn primary" disabled={!ok} onclick={next}>
           {step === last ? (s.saving ? 'Creating' : 'Create stream') : 'Next'}
@@ -576,36 +579,10 @@
     padding: var(--s-3) var(--s-4);
   }
   .protos {
-    margin: 0;
-    padding: 0;
-    list-style: none;
     display: flex;
     flex-direction: column;
     gap: var(--s-2);
-    max-width: 760px;
-  }
-  .protos li {
-    border: 1px solid var(--line);
-    border-radius: var(--r-control);
-  }
-  .protos li.on {
-    border-color: var(--navy-edge);
-  }
-  .head {
-    display: flex;
-    align-items: center;
-    gap: var(--s-3);
-    padding: var(--s-3);
-    cursor: pointer;
-  }
-  .lbl {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 2px var(--s-3);
-    align-items: baseline;
-  }
-  .body {
-    padding: 0 var(--s-3) var(--s-3);
+    max-width: 640px;
   }
   .warnnote {
     margin: var(--s-2) 0 0;
@@ -670,5 +647,9 @@
   }
   .sp {
     flex: 1;
+  }
+  .why {
+    color: var(--ink-2);
+    text-align: right;
   }
 </style>

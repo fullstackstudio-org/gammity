@@ -509,7 +509,8 @@
     </div>
     <label class="lbl">
       <span>{editing ? 'New password' : 'Password'}</span>
-      <input class="field" type="password" autocomplete="new-password" bind:value={fPassword} placeholder={editing ? 'Leave empty to keep the current one' : ''} />
+      <input class="field" type="password" autocomplete="new-password" bind:value={fPassword} />
+      <span class="t-small">{editing ? 'Leave empty to keep the current password. ' : ''}Any password is accepted here; 12 or more characters is better. The user can change it later from the user menu, where 12 characters is the minimum.</span>
     </label>
     {#if fError}<p class="error" role="alert">{fError}</p>{/if}
   </form>
@@ -562,6 +563,7 @@
     <label class="lbl">
       <span>New password</span>
       <input class="field" type="password" autocomplete="new-password" bind:value={pwValue} />
+      <span class="t-small">Any password is accepted here; 12 or more characters is better. Without the switch below, the user keeps it until they change it.</span>
     </label>
     <Toggle checked={pwMustChange} onchange={(v) => (pwMustChange = v)} label="Must choose a new password at the next sign-in" />
     {#if pwError}<p class="error" role="alert">{pwError}</p>{/if}

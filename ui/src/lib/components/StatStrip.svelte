@@ -97,10 +97,10 @@
     padding-left: var(--s-2);
     align-self: center;
   }
+  /* The muted line wraps instead of being cut: its words are what tell the figure apart. */
   .sub {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
     font-size: var(--t-meta);
     line-height: 18px;
     color: var(--ink-3);

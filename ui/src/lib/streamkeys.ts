@@ -158,7 +158,7 @@ const reasonText: Record<string, string> = {
 
 export function inputState(i: InputInfo): { mark: MarkState; word: string; line: 'live' | 'standby' | 'failed' } {
     const why = i.health_reason ? `: ${reasonText[i.health_reason] ?? i.health_reason}` : '';
-    if (!i.enabled) return { mark: 'off', word: 'Off', line: 'standby' };
+    if (!i.enabled) return { mark: 'off', word: 'Disabled', line: 'standby' };
     if (i.error) return { mark: 'error', word: 'Error', line: 'failed' };
     // A capture device that is missing or held by another program is waited for (AD-74).
     if (i.capture?.state === 'waiting_for_device') return { mark: 'error', word: 'Waiting for the device', line: 'failed' };
@@ -185,7 +185,7 @@ export function outputState(o: OutputInfo): { mark: MarkState; word: string } {
       case 'unsupported_codec':
         return { mark: 'degraded', word: 'Unsupported codec' };
       default:
-        return { mark: 'off', word: o.state === 'disabled' ? 'Off' : 'Stopped' };
+        return { mark: 'off', word: o.state === 'disabled' ? 'Disabled' : 'Stopped' };
     }
   }
 

@@ -3,7 +3,9 @@
   // last answer and the counters; a row opens to the last error and the figures, and "Test" asks
   // the provider once for a key (POST /drm/providers/{id}/test) and shows whether a usable key
   // and which systems came back. It sits above the form of the providers in Settings > DRM, so
-  // the state is next to the thing that fixes it. The overview is for administrators.
+  // the state is next to the thing that fixes it. The overview is for administrators. With no
+  // provider it draws nothing: the empty state and its Add button belong to the list of the form
+  // below (SettingsForm).
   import { onDestroy, onMount } from 'svelte';
   import type { DrmProviderInfo, DrmProviderTestResult, DrmProviders, DrmSystem } from '../api-types';
   import { api, ApiFailure, errorText } from '../api';
@@ -11,7 +13,6 @@
   import { ago, providerState, providersOf, SYSTEM_LABEL, typeWord } from '../drm';
   import { int } from '../format';
   import { live } from '../live.svelte';
-  import EmptyState from './EmptyState.svelte';
   import Icon from './Icon.svelte';
   import StatusMark from './StatusMark.svelte';
   import TestResult, { type TestOutcome } from './TestResult.svelte';
@@ -85,14 +86,6 @@
     }
   }
 
-  /** Scrolls to the list of the form below and opens a new entry. */
-  function addProvider() {
-    const group = document.querySelector('section[aria-label="Key providers"]');
-    group?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    const add = [...(group?.querySelectorAll('button') ?? [])].find((b) => /^add/i.test(b.textContent?.trim() ?? ''));
-    add?.click();
-  }
-
   function advice(p: DrmProviderInfo): string | null {
     if (p.state === 'invalid') return 'This provider cannot be set up, so every output that uses it is held back. Fix the setting named below.';
     if (p.state === 'error') return 'The key server did not give a key. Outputs go on with the previous key until the stale limit, then they stop publishing.';
@@ -107,11 +100,7 @@
     <div class="muted">Loading the key providers.</div>
   {:else if failure && providers.length === 0}
     <p class="muted" role="status">{failure}</p>
-  {:else if providers.length === 0}
-    <EmptyState art="drm" title="No key providers yet." text="A key provider gives the content keys for encrypted HLS and DASH outputs: fixed keys, or a DRM service.">
-      <button type="button" class="btn primary" onclick={addProvider}>Add key provider</button>
-    </EmptyState>
-  {:else}
+  {:else if providers.length > 0}
     <h3>Live state</h3>
     <div class="scroll">
       <table class="tbl narrow" aria-label="Key providers, live">

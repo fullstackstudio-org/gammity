@@ -4,7 +4,7 @@
   import type { Scte35CueInfo } from '../api-types';
   import type { StreamEventInfo } from '../api-types';
   import { dateTime, int } from '../format';
-  import { Scte35State, clockSpan, runningBreak, seconds } from '../scte35.svelte';
+  import { Scte35State, clockSpan, runningBreak, seconds, sourceWord } from '../scte35.svelte';
 
   let { streamId, events }: { streamId: string; events: StreamEventInfo[] } = $props();
 
@@ -63,6 +63,7 @@
         <colgroup>
           <col class="c-time" />
           <col class="c-type" />
+          <col class="c-src" />
           <col class="c-dur" />
           <col class="c-event" />
           <col />
@@ -71,6 +72,7 @@
           <tr>
             <th>Time</th>
             <th>Type</th>
+            <th>Source</th>
             <th class="r">Duration</th>
             <th class="r">Event</th>
             <th>Details</th>
@@ -87,6 +89,7 @@
                   <span class="warn run"> Running · {running.durationMs != null ? `${clockSpan(running.startMs + running.durationMs - now)} left` : `${clockSpan(now - running.startMs)} so far`}</span>
                 {/if}
               </td>
+              <td class="nowrap" class:muted={c.source !== 'manual'} data-cue-source={c.source} title={c.source === 'manual' ? 'Inserted by hand on this server' : 'Arrived with the input'}>{sourceWord(c)}</td>
               <td class="r num nowrap">{c.duration_ms != null ? seconds(c.duration_ms) : '-'}</td>
               <td class="r num nowrap">{c.event_id ?? '-'}</td>
               <td class="det">
@@ -140,6 +143,9 @@
   }
   .c-type {
     width: 16rem;
+  }
+  .c-src {
+    width: 5.5rem;
   }
   .c-dur {
     width: 6.5rem;

@@ -209,7 +209,7 @@
             {@render qn('silence', 'threshold_db', 'Below', 'Silence: level', '1', 'dB', !soundOn)}
             {@render qn('silence', 'min_duration_s', 'Report after', 'Silence: report after', '0.5', 's', !soundOn)}
           </SettingRow>
-          <SettingRow dataSetting="{path}.loudness" title="Loudness" help="Reported when the loudness is outside the target range." checked={loudnessOn} disabledReason={reason} onchange={setLoudness} changed={edited('loudness', ['target_lufs', 'tolerance_lu', 'min_duration_s'])} undo={() => reset('loudness', ['target_lufs', 'tolerance_lu', 'min_duration_s'])} {stream} {readonly} errors={['target_lufs', 'tolerance_lu', 'min_duration_s'].flatMap((k) => messages(`loudness.${k}`))}>
+          <SettingRow dataSetting="{path}.loudness" defaultOn={false} title="Loudness" help="Reported when the loudness is outside the target range." checked={loudnessOn} disabledReason={reason} onchange={setLoudness} changed={edited('loudness', ['target_lufs', 'tolerance_lu', 'min_duration_s'])} undo={() => reset('loudness', ['target_lufs', 'tolerance_lu', 'min_duration_s'])} {stream} {readonly} errors={['target_lufs', 'tolerance_lu', 'min_duration_s'].flatMap((k) => messages(`loudness.${k}`))}>
             {@render qn('loudness', 'target_lufs', 'Target', 'Loudness: target', '1', 'LUFS', !loudnessOn)}
             {@render qn('loudness', 'tolerance_lu', 'Allowed distance', 'Loudness: allowed distance', '0.5', 'LU', !loudnessOn)}
             {@render qn('loudness', 'min_duration_s', 'Report after', 'Loudness: report after', '1', 's', !loudnessOn)}

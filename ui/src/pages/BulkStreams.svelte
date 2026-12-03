@@ -1,10 +1,11 @@
 <script lang="ts">
   // The bulk editor of streams, on a page of its own (`#/streams/+bulk?ids=a,b`): the selected
   // streams on the left (take one out, add more), and on the right "Common changes" for the
-  // everyday jobs above the full editor. Both end in the same mandatory review (BulkChange): the
-  // plan of the server, one collapsed diff per stream, the streams that are left out and why.
-  // After saving the page says what changed and links back to the Streams list, with the same
-  // streams still ticked.
+  // everyday jobs above the full editor, both as form sections. Both end in the same BulkChange:
+  // with review on (`ui.review_changes`) the plan of the server, one collapsed diff per stream, the
+  // streams that are left out and why; with it off the change is saved at once (Undo and Details in
+  // the message), and only a change that restarts channels asks first. After saving the page says
+  // what changed and links back to the Streams list, with the same streams still ticked.
   import { untrack } from 'svelte';
   import type { BulkWrite } from '../lib/api-types';
   import { auth } from '../lib/auth.svelte';
@@ -19,6 +20,7 @@
   import BulkEditor from '../lib/components/BulkEditor.svelte';
   import BulkRecipes from '../lib/components/BulkRecipes.svelte';
   import BulkSelection from '../lib/components/BulkSelection.svelte';
+  import FormSection from '../lib/form/FormSection.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
   import ReadOnlyNote from '../lib/components/ReadOnlyNote.svelte';
 
@@ -109,25 +111,19 @@
       </div>
     {/if}
 
-    <div class="cols">
-      <aside>
+    <div class="fs-list">
+      <FormSection title="Streams" intro="The streams the change is for. Take one out, or add more.">
         <BulkSelection {ids} {left} onchange={() => (result = null)} />
-      </aside>
-      <div class="main">
         {#if ids.length === 0}
-          <p class="t-small empty" role="note">Add the streams you want to change together, with <em>Add streams</em> on the left.</p>
+          <p class="t-small empty" role="note">Add the streams you want to change together, with <em>Add streams</em>.</p>
         {:else if editable.length === 0}
           <p class="t-small empty" role="note">None of the selected streams can be edited here.</p>
         {/if}
-        <BulkRecipes ids={editable} disabled={editable.length === 0} onreview={reviewRecipe} />
-        <section class="full" aria-label="All settings">
-          <h2 class="t-label">All settings</h2>
-          <p class="t-small lead">Every setting shows what the streams hold now and stays <em>Leave unchanged</em> until you touch it.</p>
-          {#key round}
-            <BulkEditor ids={editable} disabled={editable.length === 0} onreview={reviewEdit} />
-          {/key}
-        </section>
-      </div>
+      </FormSection>
+      <BulkRecipes ids={editable} disabled={editable.length === 0} onreview={reviewRecipe} />
+      {#key round}
+        <BulkEditor ids={editable} disabled={editable.length === 0} onreview={reviewEdit} />
+      {/key}
     </div>
   {/if}
 </div>
@@ -145,34 +141,6 @@
     margin: 0;
     color: var(--ink-3);
   }
-  .cols {
-    display: grid;
-    grid-template-columns: 300px minmax(0, 1fr);
-    gap: var(--s-4);
-    align-items: start;
-  }
-  aside {
-    position: sticky;
-    top: var(--s-3);
-  }
-  .main {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-4);
-    min-width: 0;
-  }
-  .full {
-    padding: var(--s-3) var(--s-4);
-    border: 1px solid var(--line);
-    border-radius: var(--r-panel);
-    background: var(--surface);
-  }
-  .full h2 {
-    margin: 0;
-  }
-  .full .lead {
-    margin: 2px 0 var(--s-3);
-  }
   .empty {
     margin: 0;
     color: var(--ink-2);
@@ -184,13 +152,5 @@
     gap: var(--s-3);
     padding: var(--s-2) var(--s-3);
     border-color: color-mix(in srgb, var(--onair) 45%, var(--line));
-  }
-  @media (max-width: 900px) {
-    .cols {
-      grid-template-columns: minmax(0, 1fr);
-    }
-    aside {
-      position: static;
-    }
   }
 </style>

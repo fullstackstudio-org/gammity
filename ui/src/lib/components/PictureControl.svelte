@@ -6,7 +6,7 @@
   import { auth } from '../auth.svelte';
   import { live } from '../live.svelte';
   import { toasts } from '../toast.svelte';
-  import { forgetPicture } from './StreamPicture.svelte';
+  import StreamPicture, { forgetPicture } from './StreamPicture.svelte';
 
   let { row }: { row: StreamRow } = $props();
 
@@ -67,24 +67,51 @@
   }
 </script>
 
-{#if usable}
-  <div class="pic">
-    <span class="t-small">Picture</span>
-    <input bind:this={input} type="file" accept="image/png,image/jpeg" hidden onchange={picked} />
-    <button type="button" class="btn small" disabled={busy} onclick={() => input?.click()}>
-      {row.image ? 'Replace picture' : 'Set picture'}
-    </button>
-    {#if row.image}
-      <button type="button" class="btn small" disabled={busy} onclick={() => void remove()}>Remove picture</button>
-    {/if}
+<div class="pic">
+  <div class="thumb">
+    {#if row.image}<StreamPicture {row} />{:else}<span class="t-meta none">No picture</span>{/if}
   </div>
-{/if}
+  {#if usable}
+    <div class="acts">
+      <input bind:this={input} type="file" accept="image/png,image/jpeg" hidden onchange={picked} />
+      <button type="button" class="btn small" disabled={busy} onclick={() => input?.click()}>
+        {row.image ? 'Replace picture' : 'Choose picture'}
+      </button>
+      {#if row.image}
+        <button type="button" class="btn small ghost" disabled={busy} onclick={() => void remove()}>Remove</button>
+      {/if}
+      <span class="t-meta hint">PNG or JPEG, up to 1 MiB. It is saved as soon as you choose it.</span>
+    </div>
+  {/if}
+</div>
 
 <style>
   .pic {
     display: flex;
     align-items: center;
-    gap: 8px;
-    margin-top: 8px;
+    gap: var(--s-4);
+    flex-wrap: wrap;
+  }
+  .thumb {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 128px;
+    height: 72px;
+    flex: none;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: var(--r-control);
+    background: var(--sunk);
+  }
+  .acts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-2);
+    min-width: 0;
+  }
+  .hint {
+    flex-basis: 100%;
   }
 </style>

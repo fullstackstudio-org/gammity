@@ -99,7 +99,7 @@ test('the DRM block of a DASH and an HLS output offers the systems of the provid
   await login(page, 'admin');
   await page.goto('/#/streams/demo/outputs');
   await page.getByRole('button', { name: 'Add output' }).click();
-  await page.getByRole('dialog', { name: 'Add output' }).getByRole('button', { name: /^DASH/ }).click();
+  await page.getByRole('dialog', { name: 'Add output' }).getByRole('radio', { name: /^DASH/ }).click();
   const drawer = page.getByRole('dialog').last();
   await expect(drawer).toContainText('DASH output');
 
@@ -141,7 +141,7 @@ test('the DRM block of a DASH and an HLS output offers the systems of the provid
 
   // HLS: DRM needs fMP4 segments.
   await page.getByRole('button', { name: 'Add output' }).click();
-  await page.getByRole('dialog', { name: 'Add output' }).getByRole('button', { name: /^HLS/ }).click();
+  await page.getByRole('dialog', { name: 'Add output' }).getByRole('radio', { name: /^HLS/ }).click();
   const hls = page.getByRole('dialog').last();
   await expect(hls).toContainText('HLS output');
   const hlsBlock = hls.locator('[data-block="output-drm"]');

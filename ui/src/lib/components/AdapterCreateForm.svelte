@@ -212,7 +212,7 @@
     <section class="section" aria-label="Delivery system and tuning">
       <h2>Delivery system and tuning</h2>
       <p class="intro">What the tuner receives, as on the transponder list of the provider. The fields follow the system.</p>
-      <TuneFields bind:tune={s.draft.tune} systems={kind === 'linux' ? picked?.systems : undefined} disabled={s.saving} issues={tuneIssues} long />
+      <TuneFields stack bind:tune={s.draft.tune} systems={kind === 'linux' ? picked?.systems : undefined} disabled={s.saving} issues={tuneIssues} long />
       {#if satellite && kind === 'linux'}
         <p class="t-small">The LNB counts as universal (9750 / 10600 MHz) without DiSEqC. Change that on the Tuning tab of the adapter after creating it.</p>
       {/if}
@@ -414,8 +414,9 @@
   }
   .fgrid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-    gap: var(--s-4) var(--s-5);
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 640px;
+    gap: var(--s-4);
     align-items: start;
   }
   @media (max-width: 560px) {

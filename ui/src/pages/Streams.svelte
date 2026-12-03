@@ -227,7 +227,7 @@
 
   async function restartSelected() {
     const results = await runner.run('Restarting', ids, async (id) => {
-      if (!live.rows[id]?.enabled) return 'it is off';
+      if (!live.rows[id]?.enabled) return 'it is disabled';
       await api.post(`/streams/${encodeURIComponent(id)}/restart`);
     });
     sel.ids = new Set(results.filter((r) => !r.ok).map((r) => r.id));
@@ -290,7 +290,7 @@
     const pick = inputPick;
     inputOpen = false;
     const results = await runner.run(automatic ? 'Back to automatic' : 'Switching input', ids, async (id) => {
-      if (!live.rows[id]?.enabled) return 'it is off';
+      if (!live.rows[id]?.enabled) return 'it is disabled';
       let target: string | null = null;
       if (!automatic && pick) {
         const inputs = live.streamConfig[id]?.inputs ?? [];
@@ -468,11 +468,17 @@
           ? `No stream is ${STATUS_WORD[filter].toLowerCase()}.`
           : 'No stream matches.',
   );
+  /** Long targets lose their middle, not their end: the file name or port is what tells rows apart. */
+  function midCut(text: string, max = 34): string {
+    if (text.length <= max) return text;
+    const tail = 14;
+    return `${text.slice(0, max - tail - 1)}…${text.slice(-tail)}`;
+  }
 </script>
 
 <svelte:window onpointerdown={away} onkeydown={onkey} />
 
-<PageHeader title="Streams" />
+<PageHeader title="Streams" context="The channels gammity receives, processes and sends. Open one for its inputs, outputs and settings." />
 
 <div class="pg" class:stale={live.stale} bind:this={root}>
   <div class="summary">
@@ -763,7 +769,7 @@
                       {#if outsOpen.has(s.id)}
                         <ul class="outlist">
                           {#each outs as o (o.id)}
-                            <li class:disabled={!o.enabled}><span class="ok">{o.label}</span> <span class="oa" title={o.target}>{o.target || o.id}</span>{#if !o.enabled}<span class="k"> · off</span>{/if}</li>
+                            <li class:disabled={!o.enabled}><span class="ok">{o.label}</span> <span class="oa" title={o.target}>{o.target || o.id}</span>{#if !o.enabled}<span class="k"> · disabled</span>{/if}</li>
                           {/each}
                         </ul>
                       {/if}
@@ -875,12 +881,14 @@
               </td>
               <td class="c-input">
                 {#if where}
-                  <span class="inp narrow" title={where.title}>{where.text}</span>
-                  {#if inputDots.length > 0}
-                    <span class="dots" role="img" aria-label={inputDots.map((d) => `${d.id} ${d.text}`).join(', ')}>
-                      {#each inputDots as d (d.id)}<i class="dot {d.state}" title="{d.id}: {d.text}"></i>{/each}
-                    </span>
-                  {/if}
+                  <span class="inl">
+                    <span class="inp narrow" title={where.title}>{midCut(where.text)}</span>
+                    {#if inputDots.length > 0}
+                      <span class="dots" role="img" aria-label={inputDots.map((d) => `${d.id} ${d.text}`).join(', ')}>
+                        {#each inputDots as d (d.id)}<i class="dot {d.state}" title="{d.id}: {d.text}"></i>{/each}
+                      </span>
+                    {/if}
+                  </span>
                 {:else}
                   <span class="t-meta">No input</span>
                   {#if auth.canOperate && !s.origin && (live.streamConfig[s.id]?.inputs ?? []).length === 0}
@@ -1196,7 +1204,7 @@
     width: 216px;
   }
   .c-input {
-    width: 190px;
+    width: 220px;
   }
   .c-rate {
     width: 164px;
@@ -1286,6 +1294,21 @@
   }
   .tcb.bad .tdot {
     background: var(--alarm);
+  }
+  /* The kind and target of the input and the lamps of its backups stay on one line. */
+  .inl {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+  .inl .inp {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .inl .dots {
+    flex: none;
   }
   .inp {
     color: var(--ink);

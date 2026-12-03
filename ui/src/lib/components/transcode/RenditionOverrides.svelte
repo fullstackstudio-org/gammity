@@ -60,62 +60,51 @@
   }
 </script>
 
-<div class="scroll">
-  <table class="tbl calm" aria-label="Renditions from the profile">
-    <thead>
-      <tr>
-        <th>Track</th>
-        {#each COLUMNS as c (c.part + c.field)}<th>{c.label}</th>{/each}
-        <th><span class="sr-only">Overrides</span></th>
-      </tr>
-    </thead>
-    <tbody>
-      {#each ladder as r (r.id)}
-        {@const rid = String(r.id)}
-        {@const copied = r.video === 'copy'}
-        <tr data-rendition={rid}>
-          <td>
-            <div class="name">{rid}</div>
-            <div class="t-meta">{renditionSummary(effective.find((e) => e.id === rid) ?? r)}</div>
-          </td>
-          {#each COLUMNS as c (c.part + c.field)}
-            {@const value = overrideValue(entry, rid, c.part, c.field)}
-            {@const inherited = fromProfile(r, c.part, c.field, c.unit)}
-            <td>
-              {#if c.part === 'video' && copied}
-                <span class="t-meta">copied</span>
-              {:else}
-                <span class="cell">
-                  <input
-                    class="field num"
-                    type="number"
-                    min="0"
-                    aria-label="{c.label} of {rid}"
-                    placeholder={inherited ? `From profile: ${inherited}` : 'Not set'}
-                    value={typeof value === 'number' ? value : ''}
-                    {disabled}
-                    onchange={(e) => set(rid, c.part, c.field, e.currentTarget.value)}
-                  />
-                  {#if value !== undefined}<OverrideMark {disabled} onreset={() => setOverride(entry, rid, c.part, c.field, undefined)} />{/if}
-                </span>
-              {/if}
-            </td>
-          {/each}
-          <td class="r">
-            {#if overrideOf(entry, rid) && !disabled}
-              <button type="button" class="btn small" onclick={() => resetRendition(entry, rid)}>Reset track</button>
-            {/if}
-          </td>
-        </tr>
-        {#each problems(rid) as m (m)}
-          <tr class="prob"><td colspan={COLUMNS.length + 2} class="bad t-small"><span role="alert">{m}</span></td></tr>
+<ul class="tracks" aria-label="Renditions from the profile">
+  {#each ladder as r (r.id)}
+    {@const rid = String(r.id)}
+    {@const copied = r.video === 'copy'}
+    <li class="track" data-rendition={rid}>
+      <div class="head">
+        <div>
+          <span class="name">{rid}</span>
+          <span class="t-meta">{renditionSummary(effective.find((e) => e.id === rid) ?? r)}</span>
+        </div>
+        {#if overrideOf(entry, rid) && !disabled}
+          <button type="button" class="btn small" onclick={() => resetRendition(entry, rid)}>Reset track</button>
+        {/if}
+      </div>
+      <div class="fields">
+        {#each COLUMNS as c (c.part + c.field)}
+          {@const value = overrideValue(entry, rid, c.part, c.field)}
+          {@const inherited = fromProfile(r, c.part, c.field, c.unit)}
+          {#if !(c.part === 'video' && copied)}
+            <div class="cell">
+              <label class="t-label" for="ro-{rid}-{c.part}-{c.field}">{c.label}</label>
+              <input
+                id="ro-{rid}-{c.part}-{c.field}"
+                class="field num"
+                type="number"
+                min="0"
+                placeholder={inherited ? `From profile: ${inherited}` : 'Not set'}
+                value={typeof value === 'number' ? value : ''}
+                {disabled}
+                onchange={(e) => set(rid, c.part, c.field, e.currentTarget.value)}
+              />
+              {#if value !== undefined}<OverrideMark {disabled} onreset={() => setOverride(entry, rid, c.part, c.field, undefined)} />{/if}
+            </div>
+          {/if}
         {/each}
-      {:else}
-        <tr><td colspan={COLUMNS.length + 2} class="t-meta">The profile has no renditions yet: add them in the profile.</td></tr>
+        {#if copied}<span class="t-meta">Video is copied; only the audio can be changed.</span>{/if}
+      </div>
+      {#each problems(rid) as m (m)}
+        <p class="bad t-small"><span role="alert">{m}</span></p>
       {/each}
-    </tbody>
-  </table>
-</div>
+    </li>
+  {:else}
+    <li class="t-meta">The profile has no renditions yet: add them in the profile.</li>
+  {/each}
+</ul>
 <div class="foot">
   <p class="t-meta">Other settings of a track (codec, preset, encoder options) are changed in the profile, or here after "Own tracks instead".</p>
   {#if !disabled && ladder.length > 0}
@@ -130,24 +119,50 @@
 </div>
 
 <style>
-  .scroll {
-    overflow-x: auto;
+  .tracks {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-3);
+  }
+  .track {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: var(--s-3);
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+  }
+  .head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 12px;
   }
   .name {
     font-weight: 600;
+    margin-right: 8px;
+  }
+  .fields {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-2) var(--s-3);
   }
   .cell {
     display: flex;
     flex-direction: column;
     gap: 2px;
+    min-width: 0;
   }
   .num {
-    width: 172px;
-  }
-  .r {
-    text-align: right;
+    width: 156px;
+    max-width: 100%;
   }
   .bad {
+    margin: 0;
     color: var(--bad);
   }
   .foot {

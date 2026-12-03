@@ -43,7 +43,7 @@ export const STATE_META: Record<AdapterRunState, StateMeta> = {
   no_lock: { label: 'No lock', color: 'var(--alarm)', tint: 'var(--alarm-tint)', shape: 'square', bad: true },
   error: { label: 'Error', color: 'var(--alarm)', tint: 'var(--alarm-tint)', shape: 'square', bad: true },
   no_device: { label: 'No device', color: 'var(--alarm)', tint: 'var(--alarm-tint)', shape: 'square', bad: true },
-  disabled: { label: 'Off', color: 'var(--off)', tint: 'var(--off-tint)', shape: 'dash', bad: false },
+  disabled: { label: 'Disabled', color: 'var(--off)', tint: 'var(--off-tint)', shape: 'dash', bad: false },
 };
 
 /** What to do about a state that needs attention; null when there is nothing to fix. */
@@ -357,6 +357,14 @@ export function causeOf(status: AdapterStatusInfo, system: string): string | nul
 /** The adapter had lock at some time since gammity started: only then are charts worth drawing. */
 export function everLocked(samples: { snr_db?: number | null; snr_pct?: number | null }[], events: { kind: string }[]): boolean {
   return events.some((e) => e.kind === 'lock') || samples.some((s) => (s.snr_db ?? 0) > 0 || (s.snr_pct ?? 0) > 0);
+}
+
+/** Colour of the C/N bar by its margin: comfortable, thin or poor for the delivery system. */
+export function snrTone(s: AdapterSignal | null | undefined, system?: string): 'ok' | 'warn' | 'bad' {
+  if (!s || !s.lock) return 'bad';
+  const f = snrFraction(s, system);
+  if (f === null) return 'ok';
+  return f >= 0.5 ? 'ok' : f >= 0.3 ? 'warn' : 'bad';
 }
 
 /** Colour band of the signal meter: red without lock, amber with uncorrected blocks or a high BER. */

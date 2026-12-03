@@ -1,16 +1,19 @@
 <script lang="ts">
+  // The full editor of the bulk editor page: a list of form sections, one per kind of setting
+  // (outputs, inputs, processing, ...), each with its settings behind its own disclosure. Every
+  // setting shows what the streams hold now (one common value, or "mixed") and stays "Leave" until
+  // you touch it: a segmented choice Leave / Set to / Reset. Only the touched settings become
+  // operations (the `edit` action of POST /bulk/streams); the footer's button then shows the diff
+  // per stream and the server's plan ("Review"), or, with review off (`ui.review_changes`, the
+  // default), saves at once under the rule of BulkChange ("Save"). "Find a setting" narrows the
+  // settings by what they are called.
   import Toggle from './Toggle.svelte';
-  // The full editor of the bulk editor page: every setting shows what the streams hold now (one
-  // common value, or "mixed") and stays "Leave unchanged" until you touch it. Only the touched
-  // fields become operations (the `edit` action of POST /bulk/streams); "Review" then shows the
-  // diff per stream and the server's plan, and nothing is written before that is confirmed. With
-  // review off (`ui.review_changes`) the button is "Save" and follows the rule of BulkChange.
-  // "Find a setting" narrows the fields by what they are called.
   import { countOf } from '../bulk.svelte';
   import { typeBase } from '../ids';
   import {
     describeObserved,
     FIELDS,
+    groupMissing,
     observe,
     opOf,
     SECTIONS,
@@ -19,6 +22,7 @@
     type FieldState,
     type SectionKey,
   } from '../bulkedit';
+  import FormSection from '../form/FormSection.svelte';
   import { refOptions } from '../form/refs';
   import TagList from '../form/TagList.svelte';
   import { newItem } from '../form/layout';
@@ -43,6 +47,10 @@
     onreview: (ops: BulkOp[], onMissing: 'skip' | 'error') => void;
   } = $props();
 
+  const yesNo = [
+    { value: 'true', label: 'On' },
+    { value: 'false', label: 'Off' },
+  ];
   const fresh = (): FieldState => ({ mode: 'keep', value: '' });
   const blank = (): Record<string, FieldState> => Object.fromEntries(FIELDS.map((f) => [f.key, fresh()]));
   let states = $state<Record<string, FieldState>>(blank());
@@ -185,46 +193,72 @@
     (section === 'processing' ? Number(showTot) : 0);
   const anyMatch = $derived(SECTIONS.some((s) => matching(s.key) > 0));
 
+  /** The disclosure of a section: Outputs and Inputs start open, the rest when searched or touched. */
+  let opened = $state<Record<string, boolean>>(Object.fromEntries(SECTIONS.map((s) => [s.key, s.key === 'outputs' || s.key === 'inputs'])));
+  const sectionsOn = $derived(SECTIONS.filter((s) => matching(s.key) > 0));
+  const totalChanged = $derived(built.ops.length);
+
+  /** What a group of fields of one kind of item would not reach: said once for the group, not per row. */
+  function missing(f: FieldDef): string {
+    if (!f.target) return '';
+    return groupMissing(observe(config, ids, f.target, f.match, 'id'), noun(f));
+  }
+  /** Whether the streams hold any item the group's settings would change (no, then the rows are hidden). */
+  const reachable = (f: FieldDef) => !f.target || observe(config, ids, f.target, f.match, 'id').values.length > 0;
+
   const groups = (section: SectionKey) => {
-    const out: { name?: string; fields: FieldDef[] }[] = [];
+    const out: { name?: string; fields: FieldDef[]; note: string; reach: boolean }[] = [];
     for (const f of FIELDS.filter((x) => x.section === section && fieldShows(x))) {
       const last = out[out.length - 1];
       if (last && last.name === f.group) last.fields.push(f);
-      else out.push({ name: f.group, fields: [f] });
+      else out.push({ name: f.group, fields: [f], note: missing(f), reach: reachable(f) });
     }
     return out;
   };
 </script>
 
+{#snippet seg(label: string, value: string, options: { value: string; label: string }[], pick: (v: string) => void)}
+  <div class="seg" role="group" aria-label={label}>
+    {#each options as o (o.value)}
+      <button type="button" aria-pressed={value === o.value} onclick={() => pick(o.value)}>{o.label}</button>
+    {/each}
+  </div>
+{/snippet}
+
 {#snippet row(f: FieldDef)}
   {@const st = stateOf(f.key)}
-  {@const seen = describeObserved(observe(config, ids, f.target, f.match, f.path), noun(f))}
+  {@const seen = describeObserved(observe(config, ids, f.target, f.match, f.path), noun(f), false)}
   <div class="row" class:on={st.mode !== 'keep'}>
     <div class="what">
-      <label class="t-label" for="be-{f.key}">{f.label}{f.unit ? ` (${f.unit})` : ''}</label>
-      <span class="now t-small">{seen}</span>
-      {#if f.hint}<span class="t-small hint">{f.hint}</span>{/if}
+      <span class="lab" id="be-{f.key}">{f.label}</span>
+      {#if seen}<span class="now">Now: {seen}</span>{/if}
+      {#if f.hint}<span class="hint">{f.hint}</span>{/if}
     </div>
     <div class="how">
-      <select id="be-{f.key}" class="field compact" bind:value={st.mode}>
-        <option value="keep">Leave unchanged</option>
-        <option value="set">Set to…</option>
-        {#if f.reset}<option value="unset">{f.reset}</option>{/if}
-      </select>
+      {@render seg(f.label, st.mode, [{ value: 'keep', label: 'Leave' }, { value: 'set', label: 'Set to' }, ...(f.reset ? [{ value: 'unset', label: 'Reset' }] : [])], (v) => (st.mode = v as FieldState['mode']))}
+      {#if st.mode === 'unset' && f.reset}<span class="hint">Goes back to: {f.reset}</span>{/if}
       {#if st.mode === 'set'}
         {#if f.kind === 'bool'}
-          <select class="field compact" aria-label="{f.label} value" bind:value={st.value}>
-            <option value="">Pick…</option>
-            <option value="true">On</option>
-            <option value="false">Off</option>
-          </select>
+          {@render seg(`${f.label} value`, st.value, yesNo, (v) => (st.value = v))}
+        {:else if f.kind === 'select' && (f.options?.length ?? 0) <= 3}
+          {@render seg(`${f.label} value`, st.value, f.options ?? [], (v) => (st.value = v))}
         {:else if f.kind === 'select'}
           <select class="field compact" aria-label="{f.label} value" bind:value={st.value}>
             <option value="">Pick…</option>
             {#each f.options ?? [] as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
           </select>
         {:else}
-          <input class="field compact" aria-label="{f.label} value" inputmode={f.kind === 'number' ? 'numeric' : undefined} placeholder={f.kind === 'number' ? 'a number' : 'a value'} bind:value={st.value} />
+          <div class="unit-box">
+            <input
+              class="field compact"
+              class:with-unit={!!f.unit}
+              aria-label="{f.label} value"
+              inputmode={f.kind === 'number' ? 'numeric' : undefined}
+              placeholder={f.kind === 'number' ? 'A number' : 'A value'}
+              bind:value={st.value}
+            />
+            {#if f.unit}<span class="unit" aria-hidden="true">{f.unit}</span>{/if}
+          </div>
         {/if}
       {/if}
     </div>
@@ -232,212 +266,244 @@
 {/snippet}
 
 <div class="editor">
-  <div class="find">
-    <label class="t-label" for="be-find">Find a setting</label>
-    <input id="be-find" class="field" type="search" placeholder="bit rate, TOT, retention, softcam" bind:value={find} />
+  <div class="fs-list">
+    <FormSection title="All settings" intro="Every setting shows what the streams hold now and stays on Leave until you change it.">
+      <div class="fs-grid">
+        <div>
+          <label class="flab" for="be-find">Find a setting</label>
+          <input id="be-find" class="field" type="search" placeholder="Bit rate, TOT, retention, softcam" bind:value={find} />
+        </div>
+      </div>
+    </FormSection>
+
+    {#each sectionsOn as s (s.key)}
+      <FormSection
+        title={s.label}
+        intro={s.hint}
+        moreLabel={`${matching(s.key)} ${matching(s.key) === 1 ? 'setting' : 'settings'}`}
+        moreChanged={touched(s.key)}
+        moreProblems={words.length > 0 ? 1 : 0}
+        bind:moreOpen={opened[s.key]}
+      >
+        {#snippet children()}{/snippet}
+        {#snippet more()}
+          <div class="rows">
+            {#each groups(s.key) as g (g.name ?? s.key)}
+              <div class="grp">
+                {#if g.name}<h4 class="gt">{g.name}</h4>{/if}
+                {#if g.note}<p class="hint">{g.note}</p>{/if}
+                {#if g.reach}{#each g.fields as f (f.key)}{@render row(f)}{/each}{/if}
+              </div>
+            {/each}
+
+            {#if s.key === 'outputs'}
+              {#if showFilter}
+                <div class="grp">
+                  <h4 class="gt">Component filter</h4>
+                  <div class="row" class:on={filter.mode !== 'keep'}>
+                    <div class="what">
+                      <label class="lab" for="be-filter">Components an output carries</label>
+                      <span class="hint">Video, audio, audio:fra, subtitle, teletext, scte35, data, eit, ca.</span>
+                    </div>
+                    <div class="how">
+                      <select id="be-filter" class="field compact" bind:value={filter.mode}>
+                        <option value="keep">Leave unchanged</option>
+                        <option value="drop">Drop these components</option>
+                        <option value="only">Keep only these components</option>
+                        <option value="none">Remove the filter</option>
+                      </select>
+                      {#if filter.mode !== 'keep'}
+                        <select class="field compact" aria-label="Filter outputs of" bind:value={filter.scope}>
+                          <option value="all">All outputs</option>
+                          {#each outputTypes as t (t)}<option value={t}>{typeLabel(t)} outputs</option>{/each}
+                        </select>
+                      {/if}
+                      {#if filter.mode === 'drop' || filter.mode === 'only'}
+                        <input class="field compact" aria-label="Components" placeholder="teletext, audio:fra" bind:value={filter.components} />
+                      {/if}
+                    </div>
+                  </div>
+                </div>
+              {/if}
+
+              {#if showAdd || showRemove}
+                <div class="grp">
+                  <h4 class="gt">Add or remove outputs</h4>
+                  {#if showAdd}
+                    <div class="row" class:on={add.on}>
+                      <div class="what">
+                        <span class="lab" id="be-add">Add an output to every stream</span>
+                        <span class="hint">Streams that already have an output with this id are skipped.</span>
+                      </div>
+                      <div class="how">
+                        {@render seg('Add an output to every stream', add.on ? 'add' : 'keep', [{ value: 'keep', label: 'Leave' }, { value: 'add', label: 'Add' }], (v) => (add.on = v === 'add'))}
+                      </div>
+                      {#if add.on}
+                        <div class="sub">
+                          <div class="f">
+                            <span class="flab" id="be-add-type-l">Kind</span>
+                            <div class="seg" role="group" aria-labelledby="be-add-type-l">
+                              {#each [{ value: 'udp', label: 'UDP' }, { value: 'hls', label: 'HLS' }, { value: 'http_ts', label: 'HTTP-TS' }] as o (o.value)}
+                                <button type="button" aria-pressed={add.type === o.value} onclick={() => (add.type = o.value)}>{o.label}</button>
+                              {/each}
+                            </div>
+                          </div>
+                          <div class="f">
+                            <label class="flab" for="be-add-id">Output id</label>
+                            <input id="be-add-id" class="field compact" placeholder="{'{stream.id}'}-hls" bind:value={add.id} oninput={() => (addIdTyped = true)} />
+                          </div>
+                          {#if add.type === 'udp'}
+                            <div class="fs-pair">
+                              <div class="f">
+                                <label class="flab" for="be-add-addr">Address</label>
+                                <input id="be-add-addr" class="field compact" placeholder="239.1.1.1" bind:value={add.address} />
+                              </div>
+                              <div class="f">
+                                <label class="flab" for="be-add-port">Port</label>
+                                <input id="be-add-port" class="field compact" inputmode="numeric" placeholder="5000" bind:value={add.port} />
+                              </div>
+                            </div>
+                            <Toggle checked={add.own} onchange={(v) => (add.own = v)} label="Each stream gets its own port" help="This port, then +1 for every next stream." />
+                          {:else}
+                            <div class="f">
+                              <label class="flab" for="be-add-path">URL path (optional)</label>
+                              <input id="be-add-path" class="field compact" placeholder="/live/{'{stream.id}'}" bind:value={add.path} />
+                            </div>
+                          {/if}
+                        </div>
+                      {/if}
+                    </div>
+                  {/if}
+                  {#if showRemove}
+                    <div class="row" class:on={remove.on}>
+                      <div class="what">
+                        <label class="lab" for="be-remove">Remove outputs</label>
+                        <span class="hint">Every output of the kind, on every stream{outputTypes.length ? ` (present: ${outputTypes.map(typeLabel).join(', ')})` : ''}.</span>
+                      </div>
+                      <div class="how">
+                        <select id="be-remove" class="field compact" onchange={pickRemove}>
+                          <option value="">Leave unchanged</option>
+                          {#each outputTypes as t (t)}<option value={t}>Remove all {typeLabel(t)} outputs</option>{/each}
+                        </select>
+                      </div>
+                    </div>
+                  {/if}
+                </div>
+              {/if}
+            {/if}
+
+            {#if s.key === 'inputs' && showDescr}
+              <div class="grp">
+                <div class="row" class:on={dChoice !== 'keep'}>
+                  <div class="what">
+                    <label class="lab" for="be-descr">Descrambling</label>
+                    <span class="hint">An input without a setting of its own follows its adapter, then the global setting.</span>
+                  </div>
+                  <div class="how">
+                    <select id="be-descr" class="field compact" bind:value={dChoice}>
+                      <option value="keep">Leave unchanged</option>
+                      <option value="follow">Follow the global setting</option>
+                      <option value="none">No descrambling</option>
+                      <option value="cam">Softcam…</option>
+                      <option value="ci">CI module</option>
+                    </select>
+                    {#if dChoice !== 'keep'}
+                      <select class="field compact" aria-label="Descramble inputs of" bind:value={dScope}>
+                        <option value="all">All inputs</option>
+                        {#each inputTypes as t (t)}<option value={t}>{typeLabel(t)} inputs</option>{/each}
+                      </select>
+                    {/if}
+                  </div>
+                  {#if dChoice === 'cam'}
+                    <div class="sub">
+                      <div class="f">
+                        <label class="flab" for="be-cams">Softcams, in order</label>
+                        <TagList bind:items={dCams} id="be-cams" label="Softcams" options={refOptions('softcam-ids', config)} placeholder="Pick a softcam" free={false} />
+                      </div>
+                    </div>
+                  {/if}
+                </div>
+              </div>
+            {/if}
+
+            {#if s.key === 'processing' && showTot}
+              <div class="grp">
+                <div class="row" class:on={tot.mode !== 'keep'}>
+                  <div class="what">
+                    <span class="lab" id="be-tot">Time offset table (TOT)</span>
+                    <span class="hint">Tells receivers the local time zone. Generating one also sets the TDT to generate.</span>
+                  </div>
+                  <div class="how">
+                    {@render seg('Time offset table (TOT)', tot.mode, [{ value: 'keep', label: 'Leave' }, { value: 'set', label: 'Generate' }, { value: 'unset', label: 'Remove' }], (v) => (tot.mode = v as typeof tot.mode))}
+                  </div>
+                  {#if tot.mode === 'set'}
+                    <div class="sub">
+                      <div class="fs-pair">
+                        <div class="f">
+                          <label class="flab" for="be-tot-country">Country (three letters)</label>
+                          <input id="be-tot-country" class="field compact" bind:value={tot.country} />
+                        </div>
+                        <div class="f">
+                          <label class="flab" for="be-tot-zone">Time zone</label>
+                          <input id="be-tot-zone" class="field compact" placeholder="Europe/Amsterdam" bind:value={tot.timezone} />
+                        </div>
+                      </div>
+                    </div>
+                  {/if}
+                </div>
+              </div>
+            {/if}
+          </div>
+        {/snippet}
+      </FormSection>
+    {/each}
+
+    {#if words.length > 0 && !anyMatch}
+      <p class="none" role="status">No setting matches "{find.trim()}". Try another word, or clear the search.</p>
+    {/if}
+
+    <FormSection title="Streams with nothing to change" intro="A stream that has no matching output or setting for a change is skipped, and the review says so.">
+      <Toggle checked={strict} onchange={(v) => (strict = v)} label="Refuse the whole change instead" help="Nothing is saved when one stream has nothing to change." />
+    </FormSection>
   </div>
 
-  {#each SECTIONS as s (s.key)}
-    {#if matching(s.key) > 0}
-    <details class="sect" open={words.length > 0 || s.key === 'outputs' || s.key === 'inputs'}>
-      <summary>
-        <span class="name">{s.label}</span>
-        {#if touched(s.key) > 0}<span class="cnt num" aria-label="{touched(s.key)} changes">{touched(s.key)}</span>{/if}
-      </summary>
-      <p class="t-small lead">{s.hint}</p>
-
-      {#each groups(s.key) as g (g.name ?? s.key)}
-        {#if g.name}<h3 class="t-label grp">{g.name}</h3>{/if}
-        {#each g.fields as f (f.key)}{@render row(f)}{/each}
-      {/each}
-
-      {#if s.key === 'outputs'}
-        {#if showFilter}
-        <h3 class="t-label grp">Component filter</h3>
-        <div class="row" class:on={filter.mode !== 'keep'}>
-          <div class="what">
-            <label class="t-label" for="be-filter">Components an output carries</label>
-            <span class="t-small hint">Components: video, audio, audio:fra, subtitle, teletext, scte35, data, eit, ca</span>
-          </div>
-          <div class="how">
-            <select id="be-filter" class="field compact" bind:value={filter.mode}>
-              <option value="keep">Leave unchanged</option>
-              <option value="drop">Drop these components</option>
-              <option value="only">Keep only these components</option>
-              <option value="none">Remove the filter</option>
-            </select>
-            {#if filter.mode !== 'keep'}
-              <select class="field compact" aria-label="Filter outputs of" bind:value={filter.scope}>
-                <option value="all">All outputs</option>
-                {#each outputTypes as t (t)}<option value={t}>{typeLabel(t)} outputs</option>{/each}
-              </select>
-            {/if}
-            {#if filter.mode === 'drop' || filter.mode === 'only'}
-              <input class="field compact" aria-label="Components" placeholder="teletext, audio:fra" bind:value={filter.components} />
-            {/if}
-          </div>
-        </div>
-        {/if}
-
-        {#if showAdd || showRemove}<h3 class="t-label grp">Add or remove outputs</h3>{/if}
-        {#if showAdd}
-        <div class="row" class:on={add.on}>
-          <div class="what">
-            <label class="t-label" for="be-add">Add an output to every stream</label>
-            <span class="t-small hint">Streams that already have an output with this id are skipped.</span>
-          </div>
-          <div class="how">
-            <select id="be-add" class="field compact" onchange={(e) => (add.on = (e.currentTarget as HTMLSelectElement).value === 'add')}>
-              <option value="">Leave unchanged</option>
-              <option value="add">Add an output…</option>
-            </select>
-          </div>
-          {#if add.on}
-            <div class="sub">
-              <label class="t-label" for="be-add-type">Kind</label>
-              <select id="be-add-type" class="field compact" bind:value={add.type}>
-                <option value="udp">UDP</option>
-                <option value="hls">HLS</option>
-                <option value="http_ts">HTTP-TS</option>
-              </select>
-              <label class="t-label" for="be-add-id">Output id</label>
-              <input id="be-add-id" class="field compact" placeholder="{'{stream.id}'}-hls" bind:value={add.id} oninput={() => (addIdTyped = true)} />
-              {#if add.type === 'udp'}
-                <label class="t-label" for="be-add-addr">Address</label>
-                <input id="be-add-addr" class="field compact" placeholder="239.1.1.1" bind:value={add.address} />
-                <label class="t-label" for="be-add-port">Port</label>
-                <input id="be-add-port" class="field compact" inputmode="numeric" placeholder="5000" bind:value={add.port} />
-                <Toggle checked={add.own} onchange={(v) => (add.own = v)} label="Each stream gets its own port" help="This port, then +1 for every next stream." />
-              {:else}
-                <label class="t-label" for="be-add-path">URL path (optional)</label>
-                <input id="be-add-path" class="field compact" placeholder="/live/{'{stream.id}'}" bind:value={add.path} />
-              {/if}
-            </div>
-          {/if}
-        </div>
-        {/if}
-        {#if showRemove}
-        <div class="row" class:on={remove.on}>
-          <div class="what">
-            <label class="t-label" for="be-remove">Remove outputs</label>
-            <span class="t-small hint">Every output of the kind, on every stream{outputTypes.length ? ` (present: ${outputTypes.map(typeLabel).join(', ')})` : ''}.</span>
-          </div>
-          <div class="how">
-            <select id="be-remove" class="field compact" onchange={pickRemove}>
-              <option value="">Leave unchanged</option>
-              {#each outputTypes as t (t)}<option value={t}>Remove all {typeLabel(t)} outputs</option>{/each}
-            </select>
-          </div>
-        </div>
-        {/if}
-      {/if}
-
-      {#if s.key === 'inputs' && showDescr}
-        <div class="row" class:on={dChoice !== 'keep'}>
-          <div class="what">
-            <label class="t-label" for="be-descr">Descrambling</label>
-            <span class="t-small hint">Without a setting of its own an input follows its adapter, then the global setting.</span>
-          </div>
-          <div class="how">
-            <select id="be-descr" class="field compact" bind:value={dChoice}>
-              <option value="keep">Leave unchanged</option>
-              <option value="follow">Follow global setting</option>
-              <option value="none">No descrambling</option>
-              <option value="cam">Softcam…</option>
-              <option value="ci">CI module</option>
-            </select>
-            {#if dChoice !== 'keep'}
-              <select class="field compact" aria-label="Descramble inputs of" bind:value={dScope}>
-                <option value="all">All inputs</option>
-                {#each inputTypes as t (t)}<option value={t}>{typeLabel(t)} inputs</option>{/each}
-              </select>
-            {/if}
-          </div>
-          {#if dChoice === 'cam'}
-            <div class="sub">
-              <label class="t-label" for="be-cams">Softcams, in order</label>
-              <TagList bind:items={dCams} id="be-cams" label="Softcams" options={refOptions('softcam-ids', config)} placeholder="Pick a softcam" free={false} />
-            </div>
-          {/if}
-        </div>
-      {/if}
-
-      {#if s.key === 'processing' && showTot}
-        <div class="row" class:on={tot.mode !== 'keep'}>
-          <div class="what">
-            <label class="t-label" for="be-tot">TOT (time offset table)</label>
-            <span class="t-small hint">Setting a TOT also sets the TDT to generate.</span>
-          </div>
-          <div class="how">
-            <select id="be-tot" class="field compact" bind:value={tot.mode}>
-              <option value="keep">Leave unchanged</option>
-              <option value="set">Generate a TOT…</option>
-              <option value="unset">Remove the TOT</option>
-            </select>
-          </div>
-          {#if tot.mode === 'set'}
-            <div class="sub">
-              <label class="t-label" for="be-tot-country">Country (three letters)</label>
-              <input id="be-tot-country" class="field compact" bind:value={tot.country} />
-              <label class="t-label" for="be-tot-zone">Time zone</label>
-              <input id="be-tot-zone" class="field compact" placeholder="Europe/Amsterdam" bind:value={tot.timezone} />
-            </div>
-          {/if}
-        </div>
-      {/if}
-    </details>
-    {/if}
-  {/each}
-  {#if words.length > 0 && !anyMatch}
-    <p class="t-small none" role="status">No setting matches "{find.trim()}". Try another word, or clear the search.</p>
-  {/if}
-
-  <Toggle checked={strict} onchange={(v) => (strict = v)} label="Refuse the whole change when a stream has nothing to change for an operation" help="Default: skip it and say so." />
-
-  <div class="bar">
-    {#if built.errors.length > 0}<p class="err t-small" role="alert">{built.errors[0]}</p>{/if}
-    <button type="button" class="btn" onclick={reset}>Reset</button>
+  <div class="bar" role="region" aria-label="The change">
+    <span class="count" aria-live="polite">
+      {#if built.errors.length > 0}<span class="err" role="alert">{built.errors[0]}</span>{:else if totalChanged > 0}<strong class="num">{totalChanged}</strong> {totalChanged === 1 ? 'change' : 'changes'} to make{:else}<span class="quiet">Nothing changed yet</span>{/if}
+    </span>
+    <span class="sp"></span>
+    {#if totalChanged > 0}<button type="button" class="btn" onclick={reset}>Clear</button>{/if}
     <button type="button" class="btn primary" disabled={disabled || built.ops.length === 0 || built.errors.length > 0} onclick={review}>
-      {reviewChangesOn() ? 'Review' : 'Save'} {built.ops.length === 0 ? '' : countOf(built.ops.length, 'operation')}
+      {reviewChangesOn() ? 'Review and save' : 'Save'}
     </button>
   </div>
 </div>
 
 <style>
-  .sect {
-    border-bottom: 1px solid var(--line);
-    padding: var(--s-2) 0 var(--s-3);
-  }
-  summary {
+  .rows {
     display: flex;
-    align-items: center;
-    gap: var(--s-2);
-    cursor: pointer;
-    padding: var(--s-2) 0;
-    font-weight: 600;
-  }
-  .cnt {
-    min-width: 20px;
-    padding: 0 6px;
-    border-radius: 10px;
-    background: var(--navy);
-    color: var(--paper);
-    font-size: 12px;
-    text-align: center;
-  }
-  .lead {
-    margin: 0 0 var(--s-2);
-    color: var(--ink-3);
+    flex-direction: column;
+    gap: var(--s-6);
   }
   .grp {
-    margin: var(--s-3) 0 var(--s-1);
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-3);
+  }
+  .gt {
+    margin: 0;
+    font-size: var(--t-body);
+    line-height: 22px;
+    font-weight: 600;
+    color: var(--ink);
   }
   .row {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: var(--s-2) var(--s-3);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 260px);
+    gap: var(--s-2) var(--s-4);
     align-items: start;
-    padding: var(--s-2) var(--s-2);
+    padding: var(--s-2) var(--s-3);
+    margin: 0 calc(var(--s-3) * -1);
     border-radius: var(--r-control);
   }
   .row.on {
@@ -449,50 +515,104 @@
     gap: 2px;
     min-width: 0;
   }
+  .flab {
+    display: block;
+    margin-bottom: 6px;
+  }
+  .lab,
+  .flab {
+    font-size: var(--t-body);
+    font-weight: 500;
+    color: var(--ink);
+  }
   .now {
+    font-size: var(--t-meta);
+    line-height: 18px;
     color: var(--ink-2);
   }
   .hint {
+    margin: 0;
+    font-size: var(--t-meta);
+    line-height: 18px;
     color: var(--ink-3);
   }
   .how {
     display: flex;
-    flex-wrap: wrap;
+    flex-direction: column;
+    align-items: flex-start;
     gap: var(--s-2);
-    justify-content: flex-end;
-    max-width: 360px;
+  }
+  .how :global(select),
+  .how .unit-box {
+    width: 100%;
   }
   .sub {
     grid-column: 1 / -1;
-    display: grid;
-    grid-template-columns: 150px minmax(0, 1fr);
-    gap: var(--s-2) var(--s-3);
-    align-items: center;
-  }
-  .find {
     display: flex;
     flex-direction: column;
-    gap: var(--s-1);
-    max-width: 420px;
-    margin-bottom: var(--s-3);
+    gap: var(--s-4);
+    max-width: 520px;
+  }
+  .f {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .unit-box {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  .unit-box input {
+    width: 100%;
+  }
+  .unit-box input.with-unit {
+    padding-right: 64px;
+  }
+  .unit {
+    position: absolute;
+    right: 12px;
+    font-size: var(--t-meta);
+    color: var(--ink-3);
+    pointer-events: none;
   }
   .none {
+    margin: var(--s-4) 0;
     color: var(--ink-3);
+    font-size: var(--t-body);
   }
+  /* The save bar belongs to the page: a band at the bottom with one hairline, never floating over fields. */
   .bar {
     position: sticky;
     bottom: 0;
+    z-index: 5;
     display: flex;
-    gap: var(--s-2);
     align-items: center;
-    justify-content: flex-end;
-    margin-top: var(--s-3);
-    padding: var(--s-3) 0;
-    background: var(--paper);
+    flex-wrap: wrap;
+    gap: var(--s-2);
+    margin: var(--s-2) calc(var(--page-pad-x) * -1) -32px;
+    padding: var(--s-3) var(--page-pad-x);
     border-top: 1px solid var(--line);
+    background: var(--paper);
+    font-size: var(--t-body);
+  }
+  .sp {
+    flex: 1;
+  }
+  .quiet {
+    color: var(--ink-3);
   }
   .err {
-    margin: 0 auto 0 0;
     color: var(--alarm);
+  }
+  @media (max-width: 640px) {
+    .row {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .bar {
+      margin-inline: calc(var(--s-4) * -1);
+      padding-inline: var(--s-4);
+    }
   }
 </style>

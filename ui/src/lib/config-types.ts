@@ -9,10 +9,14 @@ export interface Adapter {
   /** The common interface: a CAM in the CI slot of this card (`linux`), or the CI card of
    * a `ci` adapter. Without it the CA device is never opened. CI Plus is not supported. */
   ci?: AdapterCi | null;
-  /** Default descrambling for the `dvb` inputs of this adapter that have no `descramble` of
-   * their own: `biss`, `biss_e`, `ci` or `cam` (a `cam` input without a `pnr` descrambles the program
-   * the stream takes). `{ "type": "none" }` switches the global default off for them. Descrambling is only lawful for content you
-   * hold the rights to or have the provider's permission for; see docs/cas.md. */
+  /** Which key source unlocks the channels of this adapter that set none of their own.
+   * Choose None to switch the global default off for them.
+   * 
+   * The default for the `dvb` inputs of this adapter that have no `descramble` of their own:
+   * `biss`, `biss_e`, `ci` or `cam` (a `cam` input without a `pnr` descrambles the program
+   * the stream takes). `{ "type": "none" }` switches the global default off for them.
+   * Descrambling is only lawful for content you hold the rights to or have the provider's
+   * permission for; see docs/cas.md. */
   descramble?: Descramble | null;
   /** Which adapter of the card at `device_path` this is, counted from 0 in the order of the
    * adapter numbers (an eight-tuner card has 0 to 7). Without it, the `adapter` number must
@@ -69,8 +73,10 @@ export interface Adapter {
 
 /** The common interface of an adapter (DVB-CI, EN 50221). */
 export interface AdapterCi {
-  /** Seconds to wait after the module was detected before the first `ca_pmt` (some modules
-   * ignore an early one). Default: 0. */
+  /** How long to wait after the module was detected before the first request to it, because
+   * some modules ignore an early one. Default: 0.
+   * 
+   * The first request is the `ca_pmt`. */
   ca_delay_s?: number;
   /** Number M of the CA device `/dev/dvb/adapterN/caM` (and of the TS device of a `ci`
    * adapter). Default: 0. */
@@ -80,9 +86,10 @@ export interface AdapterCi {
   /** Most programs the module descrambles at once; programs beyond it get the status
    * `ci_limit`. Default: no limit. */
   max_services?: number | null;
-  /** `ci` adapters: the device node the transport stream is written to and read back from,
-   * `/dev/dvb/adapterN/<ts_node>M`. The name depends on the driver and has to be confirmed
-   * on the card (see docs/cas.md). Default: `ci`. */
+  /** Which device the transport stream goes through on a CI card. The name depends on the
+   * driver and has to be confirmed on the card (see docs/cas.md). Default: `ci`.
+   * 
+   * The device node is `/dev/dvb/adapterN/<ts_node>M`. */
   ts_node?: CiTsNode | null;
 }
 
@@ -203,9 +210,10 @@ export interface Auth {
    * (and without the second factor it gave at the login). `0` turns the option off and
    * ends every remembered login at its next use. */
   remember_days?: number;
-  /** Which dashboard users must use two-factor authentication (TOTP): `false` (nobody is
-   * forced; everyone may set it up), `"admins"` or `"all"`. A user who must but has not
-   * set it up yet can only set it up after logging in. */
+  /** Who has to sign in with a second step from an authenticator app. Optional lets every
+   * user set it up; a user who has to but has not set it up yet can only do so after signing in.
+   * 
+   * Written as `false` (optional), `"admins"` or `"all"`. */
   require_2fa?: Require2fa;
   /** Lifetime of a dashboard session in seconds. */
   session_ttl_s?: number;
@@ -959,10 +967,11 @@ export interface DvrSettings {
    * disk of its own: a full archive disk must not take anything else down. It must not lie
    * inside `sessions/`, `audit/` or `config-history/`. */
   dir?: string | null;
-  /** Directory for the temporary files of progressive MP4 exports
-   * (`archive-{from}-{duration}.mp4?faststart=1`). A relative path is resolved against the
-   * directory of the config file. Default: `tmp` inside `settings.data_dir`. Leftover files
-   * are removed when gammity starts. Takes effect at once (no restart). */
+  /** Folder where clips are put together before they are sent as MP4 downloads. A relative
+   * path is resolved against the folder of the config file. Default: `tmp` inside the data
+   * folder. Leftover files are removed when gammity starts. Takes effect at once.
+   * 
+   * These are the exports of `archive-{from}-{duration}.mp4?faststart=1`. */
   export_tmp_dir?: string | null;
   /** Also answer the catch-up URLs in the Flussonic layout, `/{stream}/<file>` next to
    * `/dvr/{stream}/<file>`. Only the exact DVR file names match there, so no other path is
@@ -973,9 +982,11 @@ export interface DvrSettings {
    * at least 2 and at most 8. Sealing an extent hashes it with SHA-256, which limits two
    * threads to roughly 165 MB/s on a CPU without SHA extensions. */
   io_threads?: number | null;
-  /** Most clip exports (`archive-{from}-{duration}.ts`) that run at the same time, over all
-   * streams; one more is answered with 429. Timeshift streams (`timeshift_*.ts`) are not
-   * counted: they are paced at real time. Takes effect at once (no restart). */
+  /** How many clips can be exported at the same time, over all streams. One more is refused
+   * until a running export finishes. Takes effect at once (no restart).
+   * 
+   * Clip exports are `archive-{from}-{duration}.ts`; a refusal is a 429. Timeshift streams
+   * (`timeshift_*.ts`) are not counted: they are paced at real time. */
   max_exports?: number;
   /** All archives together stay below this many GB (the oldest extents go first). Default:
    * no limit besides `min_free_gb`. */
@@ -1186,11 +1197,12 @@ export type EpgTables = "actual" | "other" | "both";
 
 /** One exporter. The `type` key selects the variant. */
 export type Exporter = {
-  /** Write API. Default: `v2`. */
+  /** Which InfluxDB version the server runs: 2.x takes an organisation, a bucket and a token;
+   * 1.x takes a database and optionally a user name and password. Default: 2.x. */
   api?: InfluxApi;
-  /** Bucket (`v2`). */
+  /** The bucket to write to (InfluxDB 2.x). */
   bucket?: string | null;
-  /** Database (`v1`). */
+  /** The database to write to (InfluxDB 1.x). */
   database?: string | null;
   /** Disabled exporters do not run. */
   enabled?: boolean;
@@ -1198,20 +1210,20 @@ export type Exporter = {
   id: string;
   /** Seconds between two pushes. Default: 10. */
   interval_s?: number;
-  /** Organization (`v2`). */
+  /** The organisation to write to (InfluxDB 2.x). */
   org?: string | null;
-  /** Password (`v1` with authentication). */
+  /** The password, when the server asks for one (InfluxDB 1.x). */
   password?: Secret | null;
   /** Tags added to every point (for example `{"site": "headend-1"}`). */
   tags?: Record<string, string>;
   /** Timeout of one request, in seconds. Default: 5. */
   timeout_s?: number;
-  /** API token (`v2`), sent as `Authorization: Token ...`. */
+  /** An access token that may write to the bucket (InfluxDB 2.x). */
   token?: Secret | null;
   type: "influxdb";
   /** Base URL of the server, for example `http://influx.example.net:8086`. */
   url: string;
-  /** User name (`v1` with authentication). */
+  /** The user name, when the server asks for one (InfluxDB 1.x). */
   username?: string | null;
 } | {
   /** `Content-Type` of the request body. Default: `application/json`. */
@@ -1221,8 +1233,10 @@ export type Exporter = {
   cooldown_s?: number;
   /** Disabled exporters do not run. */
   enabled?: boolean;
-  /** Send `errors_high` when a stream's continuity errors over the last minute reach this
-   * number. Without it `errors_high` is never sent. */
+  /** Send an alert when a stream's continuity errors over the last minute reach this number.
+   * Without it that alert is never sent.
+   * 
+   * The alert event is `errors_high`. */
   errors_threshold?: number | null;
   /** Events to send. Default: all of them, except `session_start`, `session_end`,
    * `rtmp_publish_start`, `rtmp_publish_end`, `dvr_disk_full` and `dvr_recording`, which are
@@ -1254,8 +1268,10 @@ export type Exporter = {
   cooldown_s?: number;
   /** Disabled exporters do not run. */
   enabled?: boolean;
-  /** Send `errors_high` when a stream's continuity errors over the last minute reach this
-   * number. Without it `errors_high` is never sent. */
+  /** Send an alert when a stream's continuity errors over the last minute reach this number.
+   * Without it that alert is never sent.
+   * 
+   * The alert event is `errors_high`. */
   errors_threshold?: number | null;
   /** Events to send; same rules as the webhook exporter. */
   events?: WebhookEvent[];
@@ -1288,8 +1304,10 @@ export type Exporter = {
   cooldown_s?: number;
   /** Disabled exporters do not run. */
   enabled?: boolean;
-  /** Send `errors_high` when a stream's continuity errors over the last minute reach this
-   * number. Without it `errors_high` is never sent. */
+  /** Send an alert when a stream's continuity errors over the last minute reach this number.
+   * Without it that alert is never sent.
+   * 
+   * The alert event is `errors_high`. */
   errors_threshold?: number | null;
   /** Events to send; same rules as the webhook exporter. */
   events?: WebhookEvent[];
@@ -1313,8 +1331,10 @@ export type Exporter = {
   cooldown_s?: number;
   /** Disabled exporters do not run. */
   enabled?: boolean;
-  /** Send `errors_high` when a stream's continuity errors over the last minute reach this
-   * number. Without it `errors_high` is never sent. */
+  /** Send an alert when a stream's continuity errors over the last minute reach this number.
+   * Without it that alert is never sent.
+   * 
+   * The alert event is `errors_high`. */
   errors_threshold?: number | null;
   /** Events to send; same rules as the webhook exporter. */
   events?: WebhookEvent[];
@@ -2597,8 +2617,10 @@ export interface Monitoring {
   dashboard_url?: string | null;
   /** Exporters; each one runs independently and never blocks the stream datapath. */
   exporters?: Exporter[];
-  /** Raise `tls_cert_expiring` when the certificate of an HTTP listener expires within this
-   * many days (and once more when it expired). 0 turns the alert off. Applies live. */
+  /** Send an alert when the certificate of a web listener expires within this many days, and
+   * once more when it has expired. 0 turns the alert off. Applies live.
+   * 
+   * The alert event is `tls_cert_expiring`. */
   tls_expiry_days?: number;
 }
 
@@ -2636,7 +2658,7 @@ export interface Multiplex {
   network_name?: string | null;
   /** The network information table. */
   nit?: MuxNit;
-  /** `original_network_id` of the multiplex. */
+  /** The number of the network this multiplex originally comes from (its original network ID). */
   onid: number;
   /** Outputs: only `udp`, `http_ts` and `srt` (the multiplexer sets the pace, so `cbr_kbps`
    * is not allowed). */
@@ -2659,8 +2681,9 @@ export interface Multiplex {
   tags?: string[];
   /** Time tables. */
   time?: MuxTime;
-  /** `transport_stream_id` of the multiplex (no default: a wrong value clashes with other
-   * networks). */
+  /** The number that identifies this multiplex (its transport stream ID). Receivers tell
+   * multiplexes apart by it, so a value another network already uses causes clashes: there is
+   * no default. */
   tsid: number;
 }
 
@@ -2737,7 +2760,9 @@ export interface MuxService {
   stream: string;
   /** DVB service type (same values as `processing.service.type` of a stream). */
   type?: number | null;
-  /** `visible_service_flag` of the logical channel number. Default: true. */
+  /** Whether receivers list the channel in their channel list. Default: yes.
+   * 
+   * This is the `visible_service_flag` of the logical channel number. */
   visible?: boolean;
 }
 
@@ -2765,7 +2790,7 @@ export interface MuxTime {
 export interface MuxTot {
   /** ISO 3166-1 alpha-3 country code, for example `NLD`. */
   country: string;
-  /** `country_region_id` (0..=63). Default: 0. */
+  /** The region within the country, 0 to 63. Default: 0. */
   region_id?: number;
   /** IANA time zone, for example `Europe/Amsterdam`. */
   timezone: string;
@@ -2775,15 +2800,19 @@ export interface MuxTot {
  * off by default; with them off the datapath behaves exactly as without this section. See
  * `docs/operations.md` ("UDP offload"). */
 export interface NetSettings {
-  /** `SO_BUSY_POLL` in microseconds on UDP input sockets: the kernel polls the NIC for this
-   * long before sleeping, which lowers receive latency and interrupt load on hosts dedicated
-   * to ingest at the cost of CPU. Needs `CAP_NET_ADMIN`. 0 (default) leaves it off. */
+  /** How long the kernel keeps polling the network card for UDP input before it sleeps. That
+   * lowers latency and interrupt load on a host that only receives streams, at the cost of CPU.
+   * 0 (the default) leaves it off.
+   * 
+   * This is `SO_BUSY_POLL`, in microseconds; it needs `CAP_NET_ADMIN`. */
   busy_poll_us?: number;
-  /** Let the kernel pace CBR UDP outputs (`cbr_kbps`): the pacer hands datagrams to the
-   * kernel up to 8 ms ahead with a transmit time each (`SO_TXTIME`), and the `fq` (or
-   * `etf`) qdisc of the outgoing interface sends them on time. An output whose interface has
-   * no such qdisc falls back to the user-space pacer and logs why. Multiplex outputs stay on
-   * the user-space pacer. */
+  /** Let the kernel time the packets of UDP outputs with a constant bit rate, which is more
+   * even than gammity can do itself. It needs a suitable queue on the network interface; an
+   * output whose interface has none falls back to gammity's own timing and logs why.
+   * 
+   * The pacer hands datagrams to the kernel up to 8 ms ahead with a transmit time each
+   * (`SO_TXTIME`), and the `fq` (or `etf`) qdisc of the outgoing interface sends them on
+   * time. Multiplex outputs stay on the user-space pacer. */
   txtime?: boolean;
 }
 
@@ -2838,8 +2867,10 @@ export type OnMissingKey = "drop" | "pass";
 export type Output = {
   /** Destination address (unicast or multicast). */
   address: string;
-  /** With `cbr_kbps`: how long packets may wait when the stream is above the target
-   * bitrate before they are dropped, in milliseconds. Default: 200. */
+  /** With a constant bit rate: how long packets may wait when the stream runs above the
+   * target before they are dropped. Default: 200 ms.
+   * 
+   * Only used together with `cbr_kbps`. */
   cbr_buffer_ms?: number | null;
   /** Constant bitrate in kbit/s of the transport stream (188-byte packets): the output is
    * paced, padded with null packets and its PCRs are restamped. Off by default. */
@@ -3496,10 +3527,12 @@ export interface PlayPolicy {
   /** Addresses that may connect: single addresses, networks (`10.0.0.0/24`) and ranges
    * (`10.0.0.5-10.0.0.20`), IPv4 and IPv6. Empty means everyone. */
   allow?: IpRule[];
-  /** Id of an entry in `auth.backends` that must also admit the client. It is asked after
-   * the allow list and `require` admitted the client. */
+  /** A second check: this access backend must also let the client in. It is asked after the
+   * allow list and the sign-in requirement.
+   * 
+   * The id of an entry in `auth.backends`. */
   backend?: string | null;
-  /** What the client must present. */
+  /** Whether the client must be signed in, or anyone may connect. */
   require?: PlayRequire;
 }
 
@@ -4031,9 +4064,10 @@ export interface Settings {
   threads?: number | null;
   /** Transcoding on this node: the process limit, the nice value and the GPU limits. */
   transcoding?: TranscodingSettings;
-  /** UDP outputs without `cbr_kbps` send at most one batch of datagrams per this many
-   * milliseconds (one `sendmmsg` call on Linux); chunks arriving in between wait for the
-   * end of the window. `0` sends every chunk at once. Applies live. */
+  /** How often UDP outputs without a constant bit rate send a batch of packets. Data that
+   * arrives in between waits for the end of the window; 0 sends every chunk at once.
+   * 
+   * One batch is one `sendmmsg` call on Linux. Applies live. */
   udp_flush_ms?: number;
   /** UDP inputs read their socket at most once per this many milliseconds while data keeps
    * coming; what arrives in between waits in the socket buffer and is read in one go (one
@@ -4306,8 +4340,9 @@ export interface StreamDvr {
   epg_padding_s?: number;
   /** Longest range in hours of a catch-up (VOD) playlist and of a clip export. */
   max_clip_h?: number;
-  /** How far back in hours a growing (EVENT) playlist may start (`index-{from}-now.m3u8`,
-   * `timeshift_abs-{from}.m3u8`). */
+  /** How far back a viewer may start a growing playlist: watching from a past moment up to now.
+   * 
+   * The playlists are `index-{from}-now.m3u8` and `timeshift_abs-{from}.m3u8`. */
   max_event_h?: number;
   /** Keep the archive of this stream below this many GB (the oldest extents go first). */
   max_size_gb?: number | null;

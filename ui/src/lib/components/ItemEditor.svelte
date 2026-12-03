@@ -308,16 +308,19 @@
   }
   .two {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 640px;
     gap: var(--s-4);
     align-items: start;
   }
   .keys.compact {
     padding: 0;
   }
+  /* One field per row, like the form sections. */
   .grid {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 640px;
     gap: var(--s-4);
     align-items: start;
   }
@@ -339,11 +342,5 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-  }
-  @media (max-width: 560px) {
-    .two,
-    .grid {
-      grid-template-columns: minmax(0, 1fr);
-    }
   }
 </style>

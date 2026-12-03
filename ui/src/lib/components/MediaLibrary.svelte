@@ -224,13 +224,6 @@
       <option value="size">Largest first</option>
     </select>
   {/snippet}
-  {#snippet primary()}
-    {#if canWrite && manage}
-      <button type="button" class="btn primary" disabled={media.busy} onclick={() => chooser?.click()}>
-        <Icon name="plus" size={14} /> {media.busy ? 'Uploading' : 'Upload'}
-      </button>
-    {/if}
-  {/snippet}
 </Toolbar>
 
 {#if canWrite}
@@ -251,9 +244,7 @@
     <span class="drop-title">
       {#if media.busy}Uploading, please wait.{:else}Drag {kind === 'picture' ? 'pictures' : kind === 'video' ? 'videos' : 'pictures or videos'} here{/if}
     </span>
-    {#if !manage}
-      <button type="button" class="btn small primary" disabled={media.busy} onclick={() => chooser?.click()}>Choose files</button>
-    {/if}
+    <button type="button" class="btn small primary" disabled={media.busy} onclick={() => chooser?.click()}>{media.busy ? 'Uploading' : 'Choose files'}</button>
     <span class="t-meta drop-limits">
       {kind === 'picture' ? 'PNG or JPEG' : kind === 'video' ? 'TS or MP4' : 'PNG, JPEG, TS or MP4'} · pictures up to {bytes(media.limits.picture)} · videos up to {bytes(media.limits.video)}
       {#if !media.ffmpeg && kind !== 'picture'} · An MP4 needs ffmpeg on the server; TS files do not.{/if}

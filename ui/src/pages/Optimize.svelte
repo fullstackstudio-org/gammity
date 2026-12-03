@@ -58,8 +58,16 @@
     }
   }
 
-  const checks = $derived(report?.checks ?? []);
-  const worst = $derived(report ? overall(report.summary) : 'ok');
+  /**
+   * Most checks read /proc and /sys of Linux. Elsewhere they cannot run, and 20 rows that all say
+   * "not checked" tell nothing: they are left out and one line says so.
+   */
+  const elsewhere = $derived(!!report && report.platform !== 'linux');
+  const allChecks = $derived(report?.checks ?? []);
+  const checks = $derived(elsewhere ? allChecks.filter((c) => c.status !== 'unknown') : allChecks);
+  const skipped = $derived(allChecks.length - checks.length);
+  const summary = $derived(report ? (elsewhere ? { ...report.summary, unknown: 0 } : report.summary) : null);
+  const worst = $derived(summary ? overall(summary) : 'ok');
   const worstMark = $derived<MarkState>(worst === 'fail' ? 'error' : worst === 'warn' ? 'degraded' : 'onair');
 
   /** `unknown` rows have no value to compare: their text is the reason. */
@@ -75,7 +83,7 @@
     <div class="line" aria-live="polite">
       {#if report}
         <StatusMark status={worstMark} word={false} size={12} label={worst === 'fail' ? 'Problems found' : worst === 'warn' ? 'Warnings found' : 'No warnings'} />
-        <span class="sum" data-testid="optimize-summary">{summaryLine(report.summary)}</span>
+        <span class="sum" data-testid="optimize-summary">{summaryLine(summary ?? report.summary)}</span>
         <span class="when muted">Checked {dateTime(report.generated_at_ms)}</span>
       {:else if failure}
         <span class="bad" role="alert">Could not read the checks: {failure}</span>
@@ -168,8 +176,8 @@
         </section>
       {/if}
     {/each}
-    {#if report.platform !== 'linux'}
-      <p class="muted">Most checks need Linux. This server runs on another platform, so they are listed as not checked.</p>
+    {#if elsewhere}
+      <p class="muted" data-testid="optimize-elsewhere">{skipped > 0 ? `${skipped} ${skipped === 1 ? 'check is' : 'checks are'} not available on this platform: they read the host through Linux.` : 'Most checks need Linux and are not available on this platform.'}</p>
     {/if}
   {/if}
 </section>

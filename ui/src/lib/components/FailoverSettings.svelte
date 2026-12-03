@@ -233,6 +233,7 @@
         {@const last = on && failOn.length === 1}
         <SettingRow
           dataSetting="{path}.cond.{c}"
+          defaultOn={inheritedFailOn.includes(c)}
           title={COND_TITLE[c]}
           help={COND_HELP[c]}
           checked={on}
@@ -263,17 +264,17 @@
       <div class="sub">How long to wait, and how a switch is made without a break in the picture.</div>
     </div>
     <div class="rows">
-      <SettingRow dataSetting="{path}.down_after_s" title="Switch to a backup" help="The input on air must have failed for this long without a break. A blip that is shorter does not cause a switch." changed={keysEdited(['down_after_s'])} undo={() => reset(['down_after_s'])} {stream} {readonly} errors={messages('down_after_s')}>
-        {@render nf('down_after_s', 'Failed for', 'Switch to a backup: seconds the input must have failed', '1', 's', 1)}
+      <SettingRow dataSetting="{path}.down_after_s" title="Switch to a backup after" help="The input on air must have failed for this long without a break. A blip that is shorter does not cause a switch." changed={keysEdited(['down_after_s'])} undo={() => reset(['down_after_s'])} {stream} {readonly} errors={messages('down_after_s')}>
+        {@render nf('down_after_s', '', 'Switch to a backup: seconds the input must have failed', '1', 's', 1)}
       </SettingRow>
-      <SettingRow dataSetting="{path}.return_after_s" title="Go back to a higher input" help={`A higher input must be healthy for this long first. 0 goes back at once.${returnDim ? ' Only used by "Automatic, with return".' : ''}`} dim={returnDim} changed={keysEdited(['return_after_s'])} undo={() => reset(['return_after_s'])} {stream} {readonly} errors={messages('return_after_s')}>
-        {@render nf('return_after_s', 'Healthy for', 'Go back to a higher input: seconds it must be healthy', '1', 's', 0)}
+      <SettingRow dataSetting="{path}.return_after_s" title="Go back to a higher input after it is healthy for" help={`A higher input must be healthy for this long first. 0 goes back at once.${returnDim ? ' Only used by "Automatic, with return".' : ''}`} dim={returnDim} changed={keysEdited(['return_after_s'])} undo={() => reset(['return_after_s'])} {stream} {readonly} errors={messages('return_after_s')}>
+        {@render nf('return_after_s', '', 'Go back to a higher input: seconds it must be healthy', '1', 's', 0)}
       </SettingRow>
-      <SettingRow dataSetting="{path}.switch_settle_ms" title="Check the new input first" help="The new input must deliver data for this long before it goes on air, so one that stutters right after it starts is not switched to." changed={keysEdited(['switch_settle_ms'])} undo={() => reset(['switch_settle_ms'])} {stream} {readonly} errors={messages('switch_settle_ms')}>
-        {@render nf('switch_settle_ms', 'Delivers data for', 'Check the new input: milliseconds of data before it goes on air', '50', 'ms', 0, 10000)}
+      <SettingRow dataSetting="{path}.switch_settle_ms" title="New input must deliver data for" help="The new input must deliver data for this long before it goes on air, so one that stutters right after it starts is not switched to." changed={keysEdited(['switch_settle_ms'])} undo={() => reset(['switch_settle_ms'])} {stream} {readonly} errors={messages('switch_settle_ms')}>
+        {@render nf('switch_settle_ms', '', 'Check the new input: milliseconds of data before it goes on air', '50', 'ms', 0, 10000)}
       </SettingRow>
-      <SettingRow dataSetting="{path}.switch_max_wait_s" title="Wait for a keyframe" help="A switch happens on a keyframe so the picture stays clean. After this time it switches anyway." changed={keysEdited(['switch_max_wait_s'])} undo={() => reset(['switch_max_wait_s'])} {stream} {readonly} errors={messages('switch_max_wait_s')}>
-        {@render nf('switch_max_wait_s', 'At most', 'Wait for a keyframe: seconds', '1', 's', 1, 60)}
+      <SettingRow dataSetting="{path}.switch_max_wait_s" title="Wait for a keyframe at most" help="A switch happens on a keyframe so the picture stays clean. After this time it switches anyway." changed={keysEdited(['switch_max_wait_s'])} undo={() => reset(['switch_max_wait_s'])} {stream} {readonly} errors={messages('switch_max_wait_s')}>
+        {@render nf('switch_max_wait_s', '', 'Wait for a keyframe: seconds', '1', 's', 1, 60)}
       </SettingRow>
     </div>
   </section>
@@ -299,7 +300,7 @@
       {@render errors(['mode'])}
     {/if}
     <div class="rows">
-      <SettingRow dataSetting="{path}.warm_standby" title="Keep every backup running (warm standby)" help="A switch is instant, but every backup receives its full stream all the time: its bandwidth and a little CPU. Off, a backup only starts when it is needed." checked={warmStandby} disabledReason={reason} onchange={(next) => setBool('warm_standby', next)} changed={keysEdited(['warm_standby'])} undo={() => reset(['warm_standby'])} {stream} {readonly} errors={messages('warm_standby')} />
+      <SettingRow dataSetting="{path}.warm_standby" defaultOn={inhBool('warm_standby')} title="Keep every backup running (warm standby)" help="A switch is instant, but every backup receives its full stream all the time: its bandwidth and a little CPU. Off, a backup only starts when it is needed." checked={warmStandby} disabledReason={reason} onchange={(next) => setBool('warm_standby', next)} changed={keysEdited(['warm_standby'])} undo={() => reset(['warm_standby'])} {stream} {readonly} errors={messages('warm_standby')} />
     </div>
   </section>
 
@@ -310,11 +311,11 @@
       <div class="sub">An input that has only just started is given time before it can count as failed.</div>
     </div>
     <div class="rows">
-      <SettingRow dataSetting="{path}.initial_delay_s" title="Grace time for a new input" help="Default by input type: UDP, SRT and files 5 s · HTTP and HLS 10 s · DVB 120 s." changed={keysEdited(['initial_delay_s'])} undo={() => reset(['initial_delay_s'])} {stream} {readonly} errors={messages('initial_delay_s')}>
-        {@render nf('initial_delay_s', 'Grace time', 'Grace time after an input starts: seconds', '1', 's', 0)}
+      <SettingRow dataSetting="{path}.initial_delay_s" title="Grace time after an input starts" help="Default by input type: UDP, SRT and files 5 s · HTTP and HLS 10 s · DVB 120 s." changed={keysEdited(['initial_delay_s'])} undo={() => reset(['initial_delay_s'])} {stream} {readonly} errors={messages('initial_delay_s')}>
+        {@render nf('initial_delay_s', '', 'Grace time after an input starts: seconds', '1', 's', 0)}
       </SettingRow>
-      <SettingRow dataSetting="{path}.start_delay_s" title="Start the backups" help={warmStandby ? 'Not used while every backup keeps running.' : 'A backup opens its source only after the input on air has failed this long, so a source that is paid for or rate limited stays untouched until it is needed.'} dim={warmStandby} changed={keysEdited(['start_delay_s'])} undo={() => reset(['start_delay_s'])} {stream} {readonly} errors={messages('start_delay_s')}>
-        {@render nf('start_delay_s', 'Input on air failed for', 'Start the backups: seconds the input on air must have failed', '1', 's', 0)}
+      <SettingRow dataSetting="{path}.start_delay_s" title="Start the backups after the input on air failed for" help={warmStandby ? 'Not used while every backup keeps running.' : 'A backup opens its source only after the input on air has failed this long, so a source that is paid for or rate limited stays untouched until it is needed.'} dim={warmStandby} changed={keysEdited(['start_delay_s'])} undo={() => reset(['start_delay_s'])} {stream} {readonly} errors={messages('start_delay_s')}>
+        {@render nf('start_delay_s', '', 'Start the backups: seconds the input on air must have failed', '1', 's', 0)}
       </SettingRow>
     </div>
   </section>
@@ -357,7 +358,7 @@
       </div>
     {/if}
     <div class="rows">
-      <SettingRow dataSetting="{path}.warm_on_degraded" title="Start a backup when the input on air degrades" help="Continuity errors or a low bit rate start the backup without switching, so a failure that follows is switched seamlessly. It costs one more input while it runs." checked={warmDegraded} disabledReason={reason} onchange={(next) => setBool('warm_on_degraded', next)} changed={keysEdited(['warm_on_degraded', 'warm_grace_s'])} undo={() => reset(['warm_on_degraded', 'warm_grace_s'])} {stream} {readonly} errors={[...messages('warm_on_degraded'), ...messages('warm_grace_s')]}>
+      <SettingRow dataSetting="{path}.warm_on_degraded" defaultOn={inhBool('warm_on_degraded')} title="Start a backup when the input on air degrades" help="Continuity errors or a low bit rate start the backup without switching, so a failure that follows is switched seamlessly. It costs one more input while it runs." checked={warmDegraded} disabledReason={reason} onchange={(next) => setBool('warm_on_degraded', next)} changed={keysEdited(['warm_on_degraded', 'warm_grace_s'])} undo={() => reset(['warm_on_degraded', 'warm_grace_s'])} {stream} {readonly} errors={[...messages('warm_on_degraded'), ...messages('warm_grace_s')]}>
         {@render nf('warm_grace_s', 'Keep it running for', 'Seconds a backup keeps running after the input on air recovered', '1', 's', 0)}
       </SettingRow>
     </div>

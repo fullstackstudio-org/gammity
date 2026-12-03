@@ -61,7 +61,7 @@
       {:else}
         <div class="fs-kv">
           <dt>Use</dt>
-          <dd class="muted">Off</dd>
+          <dd class="muted">Disabled</dd>
         </div>
       {/if}
       {#if input.enabled && input.adapter}
@@ -89,6 +89,12 @@
         <div class="fs-kv">
           <dt>Signal</dt>
           <dd class="bad">No signal</dd>
+        </div>
+      {/if}
+      {#if input.listening?.length}
+        <div class="fs-kv wide" data-listening>
+          <dt>Listening on</dt>
+          <dd class="mono">{input.listening.join(', ')}</dd>
         </div>
       {/if}
     </dl>

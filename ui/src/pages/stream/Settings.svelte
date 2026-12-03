@@ -17,6 +17,7 @@
   import EpgChannelField from '../../lib/components/EpgChannelField.svelte';
   import EpgSourceDialog from '../../lib/components/EpgSourceDialog.svelte';
   import Modal from '../../lib/components/Modal.svelte';
+  import Toggle from '../../lib/components/Toggle.svelte';
   import PictureControl from '../../lib/components/PictureControl.svelte';
   import QualityPanel from '../../lib/components/QualityPanel.svelte';
   import QualitySettings from '../../lib/components/QualitySettings.svelte';
@@ -174,10 +175,12 @@
       >
         <div class="fs-grid" data-setting="epg">
           <div class="fs-wide f-toggle" data-setting="epg_more">
-            <label class="toggle">
-              <input type="checkbox" checked={guideOn} disabled={!s.editable} onchange={(e) => setGuide(e.currentTarget.checked)} />
-              <span>Add a programme guide (EPG) to this stream</span>
-            </label>
+            <Toggle
+              checked={guideOn}
+              disabled={!s.editable}
+              label="Add a programme guide to this stream"
+              onchange={setGuide}
+            />
             {#if !anySource}
               <p class="help">
                 No guide sources yet — create one here.
@@ -248,11 +251,21 @@
     {/if}
 
     {#if s.props.image}
-      <FormSection title="Picture" intro="A picture of the stream for the dashboard, shown where there is no preview (radio, or a stream without a preview output).">
+      <FormSection
+        title="Picture"
+        intro="A picture of the stream for the dashboard, shown where there is no preview (radio, or a stream without a preview output)."
+        moreChanged={hasValue(s.draft?.image) ? 1 : 0}
+        moreProblems={problems('image')}
+        moreKey="stream-picture"
+      >
         <div class="fs-grid" data-setting="image">
-          <div class="fs-wide"><Field node={s.props.image} bind:value={s.draft.image} path="image" /></div>
-          {#if row}<div class="fs-wide"><PictureControl {row} /></div>{/if}
+          {#if row}<div class="fs-wide"><PictureControl {row} /></div>{:else}<p class="help">The picture can be set once the stream is saved.</p>{/if}
         </div>
+        {#snippet more()}
+          <div class="fs-grid">
+            <div class="fs-wide" data-setting="image_path"><Field node={s.props.image} bind:value={s.draft.image} path="image" label="Picture file or address" /></div>
+          </div>
+        {/snippet}
       </FormSection>
     {/if}
 
@@ -330,18 +343,6 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
-  }
-  .toggle {
-    display: inline-flex;
-    align-items: flex-start;
-    gap: 10px;
-    font-weight: 500;
-    line-height: 20px;
-    cursor: pointer;
-    width: fit-content;
-  }
-  .toggle input {
-    margin: 3px 0 0;
   }
   .help {
     margin: 0;

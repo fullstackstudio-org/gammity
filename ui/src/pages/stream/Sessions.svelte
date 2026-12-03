@@ -127,7 +127,7 @@
       value: out.value,
       unit: out.unit,
       spark: { values: delivered, color: 'var(--series-2)', label: 'Bit rate to the viewers, since this tab was opened' },
-      sub: peak(delivered) > 0 ? `Peak ${bitrate(peak(delivered))} so far` : 'To the viewers of this stream',
+      sub: peak(delivered) > 0 ? `Peak ${bitrate(peak(delivered))} so far` : 'To the viewers',
     },
     {
       key: 'sessions',
@@ -140,7 +140,7 @@
       label: 'Average watch time',
       value: ready && sessions24 > 0 ? avg.value : dash,
       unit: ready && sessions24 > 0 ? avg.unit : undefined,
-      sub: ready ? (sessions24 > 0 ? `${duration((totals?.watch_seconds ?? 0) + openWatch)} watched in total` : 'No sessions in the last 24 h') : failed ? 'Statistics unavailable' : 'Loading',
+      sub: ready ? (sessions24 > 0 ? `${duration((totals?.watch_seconds ?? 0) + openWatch)} watched in total` : 'No sessions in 24 h') : failed ? 'Statistics unavailable' : 'Loading',
     },
     {
       key: 'protocol',
@@ -155,7 +155,7 @@
               .join(', ')
           : protocols.length === 1
             ? 'The only protocol in use'
-            : ready ? 'No sessions in the last 24 h' : failed ? 'Statistics unavailable' : 'Loading',
+            : ready ? 'No sessions in 24 h' : failed ? 'Statistics unavailable' : 'Loading',
     },
     {
       key: 'client',
@@ -163,8 +163,8 @@
       value: clients.length > 0 ? clients[0].key : dash,
       sub:
         clients.length > 0
-          ? `${int(clients[0].n)} ${clients[0].n === 1 ? 'session' : 'sessions'} in the last 24 h`
-          : ready ? 'No known client in the last 24 h' : failed ? 'Statistics unavailable' : 'Loading',
+          ? `${int(clients[0].n)} ${clients[0].n === 1 ? 'session' : 'sessions'} in 24 h`
+          : ready ? 'No known client in 24 h' : failed ? 'Statistics unavailable' : 'Loading',
     },
   ]);
 

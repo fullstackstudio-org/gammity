@@ -20,6 +20,7 @@
     children,
     aside,
     invalid = false,
+    nest = true,
   }: {
     checked: boolean;
     label: string;
@@ -37,6 +38,8 @@
     /** Extra content in the help area (a link, a status). */
     aside?: Snippet;
     invalid?: boolean;
+    /** Draw the group under the switch; false when `children` has nothing in it (no empty rail). */
+    nest?: boolean;
   } = $props();
 
   const uid = $props.id();
@@ -97,7 +100,7 @@
       {/if}
     </div>
   </div>
-  {#if children && checked}
+  {#if children && checked && nest}
     <div class="tg-nest">{@render children()}</div>
   {/if}
 </div>

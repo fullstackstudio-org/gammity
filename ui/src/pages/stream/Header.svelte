@@ -61,7 +61,8 @@
   const adWord = $derived.by(() => {
     if (!adBreak) return '';
     const ran = live.now - adBreak.startMs;
-    return adBreak.durationMs != null ? `Ad break · ${clockSpan(adBreak.durationMs - ran)} left` : `Ad break · ${clockSpan(ran)}`;
+    const what = adBreak.source === 'manual' ? 'Manual ad break' : 'Ad break';
+    return adBreak.durationMs != null ? `${what} · ${clockSpan(adBreak.durationMs - ran)} left` : `${what} · ${clockSpan(ran)}`;
   });
 
   const canEdit = $derived(auth.canAdmin && live.canEditConfig);
@@ -108,7 +109,8 @@
         class="adbreak"
         role="status"
         data-ad-break
-        title="An ad break is running: SCTE-35 out cue{adBreak.eventId != null ? ` (event ${adBreak.eventId})` : ''} in the stream, from the input or inserted manually. It ends at the return cue or after the planned duration."
+        data-ad-source={adBreak.source}
+        title="An ad break is running: SCTE-35 out cue{adBreak.eventId != null ? ` (event ${adBreak.eventId})` : ''} in the stream, {adBreak.source === 'manual' ? 'inserted manually' : 'from the input'}. It ends at the return cue or after the planned duration."
       >
         {adWord}
       </span>

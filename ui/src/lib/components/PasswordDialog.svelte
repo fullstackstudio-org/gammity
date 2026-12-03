@@ -1,15 +1,14 @@
 <script lang="ts">
   // "Change my password": for every logged-in user. The server checks the current password and
   // hashes the new one. The same form is the "Set a new password" page of an account that must
-  // replace its initial password (`forced`), and the dialog also turns two-factor
-  // authentication on or off for the own account.
-  import type { ChangePasswordRequest, MeInfo } from '../api-types';
+  // replace its initial password (`forced`). Two-factor authentication has its own dialog
+  // (TwoFactorDialog).
+  import type { ChangePasswordRequest } from '../api-types';
   import { api, ApiFailure, errorText } from '../api';
   import { auth } from '../auth.svelte';
   import { toasts } from '../toast.svelte';
   import AuthFrame from './AuthFrame.svelte';
   import Modal from './Modal.svelte';
-  import TwoFactorSetup from './TwoFactorSetup.svelte';
 
   let {
     open = $bindable(false),
@@ -26,30 +25,10 @@
   let busy = $state(false);
   let error = $state<string | null>(null);
 
-  // Two-factor authentication of the own account.
-  let twoFactor = $state<boolean | null>(null);
-  let enrolling = $state(false);
-  let disablePassword = $state('');
-  let disableCode = $state('');
-  let tfaError = $state<string | null>(null);
-
-  async function loadTwoFactor() {
-    try {
-      twoFactor = (await api.get<MeInfo>('/auth/me')).two_factor_enabled ?? false;
-    } catch {
-      twoFactor = null;
-    }
-  }
-
   $effect(() => {
     if (open || forced) {
       current = next = again = '';
       error = null;
-      enrolling = false;
-      disablePassword = '';
-      disableCode = '';
-      tfaError = null;
-      if (!forced) void loadTwoFactor();
     }
   });
 
@@ -96,29 +75,6 @@
       busy = false;
     }
   }
-
-  async function disableTwoFactor() {
-    tfaError = null;
-    busy = true;
-    try {
-      await api.post('/auth/2fa/disable', { password: disablePassword, code: disableCode.trim() });
-      await auth.check();
-      toasts.show('ok', 'Two-factor authentication is off.');
-      disablePassword = '';
-      disableCode = '';
-      await loadTwoFactor();
-    } catch (e) {
-      if (e instanceof ApiFailure && e.code === 'wrong_password') tfaError = 'The password is not correct.';
-      else if (e instanceof ApiFailure && e.code === 'invalid_code')
-        tfaError = 'The code is not correct or was used already.';
-      else if (e instanceof ApiFailure && e.status === 429) tfaError = 'Too many attempts. Wait a minute and try again.';
-      else if (e instanceof ApiFailure && e.code === 'two_factor_required')
-        tfaError = 'This server requires two-factor authentication for your account.';
-      else tfaError = errorText(e);
-    } finally {
-      busy = false;
-    }
-  }
 </script>
 
 {#snippet fields()}
@@ -161,46 +117,8 @@
 {:else}
   <Modal title="Change my password" bind:open>
     {@render fields()}
-    <section class="tfa" aria-labelledby="tfa-title">
-      <h2 id="tfa-title">Two-factor authentication</h2>
-      {#if twoFactor === null}
-        <p class="hint">The status could not be read.</p>
-      {:else if enrolling}
-        <TwoFactorSetup
-          ondone={() => {
-            enrolling = false;
-            void loadTwoFactor();
-          }}
-          oncancel={() => (enrolling = false)}
-        />
-      {:else if twoFactor}
-        <p>On: sign-in asks for a code from your authenticator app.</p>
-        <div class="row">
-          <label class="lbl">
-            <span>Password, to turn it off</span>
-            <input class="field" type="password" autocomplete="current-password" bind:value={disablePassword} />
-          </label>
-          <label class="lbl">
-            <span>Code from the app (or a recovery code)</span>
-            <input class="field" inputmode="numeric" autocomplete="one-time-code" bind:value={disableCode} />
-          </label>
-          <button
-            type="button"
-            class="btn"
-            disabled={busy || disablePassword === '' || disableCode.trim() === ''}
-            onclick={() => void disableTwoFactor()}
-          >
-            Turn off
-          </button>
-        </div>
-      {:else}
-        <p>Off. With it on, sign-in also asks for a code from an authenticator app on your phone.</p>
-        <button type="button" class="btn" onclick={() => (enrolling = true)}>Set up</button>
-      {/if}
-      {#if tfaError}<p class="error" role="alert">{tfaError}</p>{/if}
-    </section>
     {#snippet footer()}
-      <button type="button" class="btn" onclick={() => (open = false)}>Close</button>
+      <button type="button" class="btn" onclick={() => (open = false)}>Cancel</button>
       <button type="submit" form="pw-form" class="btn primary" disabled={busy || current === '' || next === ''}>
         {busy ? 'Changing' : 'Change password'}
       </button>
@@ -241,23 +159,5 @@
     flex-wrap: wrap;
     align-items: flex-end;
     gap: var(--s-2);
-  }
-  .tfa {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 10px;
-    margin-top: 18px;
-    padding-top: 14px;
-    border-top: 1px solid var(--line);
-    font-size: 14px;
-  }
-  .tfa h2 {
-    margin: 0;
-    font-size: 14px;
-    font-weight: 600;
-  }
-  .tfa p {
-    margin: 0;
   }
 </style>

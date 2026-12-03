@@ -96,7 +96,9 @@ test('every settings key has exactly one home in the Settings menu', async () =>
     const keys = Object.keys(resolveNode(schema, schema.properties[name]).properties);
     const hidden = HIDDEN_KEYS[name] ?? [];
     for (const key of keys) {
-      const homes = groups.filter(({ g }) => g.path === name && keysFor(g, keys).includes(key)).map((h) => h.section);
+      // A group on a deeper path (`settings.dvr`, `settings.geoip`) draws that child key itself, in as many sections as it has groups: one home per section.
+      const deeper = groups.filter(({ g }) => g.path === `${name}.${key}`).map((h) => h.section);
+      const homes = deeper.length > 0 ? [...new Set(deeper)] : groups.filter(({ g }) => g.path === name && keysFor(g, keys).includes(key)).map((h) => h.section);
       if (hidden.includes(key)) {
         expect(homes, `${name}.${key} is hidden but drawn in ${homes.join(', ')}`).toHaveLength(0);
         continue;
@@ -104,7 +106,8 @@ test('every settings key has exactly one home in the Settings menu', async () =>
       expect(homes, `${name}.${key} is drawn ${homes.length} times (${homes.join(', ')})`).toHaveLength(1);
     }
     // The `only` lists name every key themselves: the fallback for a new key is not hiding a gap.
-    const named = [...groups.filter(({ g }) => g.path === name).flatMap(({ g }) => g.only ?? keys), ...hidden];
+    const childKeys = [...new Set(groups.filter(({ g }) => g.path.startsWith(`${name}.`)).map(({ g }) => g.path.slice(name.length + 1).split('.')[0]))];
+    const named = [...groups.filter(({ g }) => g.path === name).flatMap(({ g }) => g.only ?? keys), ...childKeys, ...hidden];
     expect([...named].sort(), `named keys of ${name}`).toEqual([...keys].sort());
   }
 

@@ -1,16 +1,16 @@
 <script lang="ts">
   // Settings, Transcoding profiles: the global place for `transcode_profiles`, reachable whether
-  // the Transcoded streams feature is shown or not. Laid out like the other lists (Users, API
-  // tokens): a title with one New profile action, compact rows, an empty state with the action in
-  // it. A profile opens the profile editor (TranscoderForm, the same editor as the Profiles view of
-  // Transcoded streams), which saves directly when review is off (lib/directsave.ts) and through
-  // the review dialog when it is on. `#/settings/transcoding/<id>` opens one profile.
+  // the Transcoded streams feature is shown or not. A form section like the other Settings screens:
+  // title and sentence on the left, on the right the one New profile action and compact rows (an
+  // empty state with the action in it when there are none). A profile opens the profile editor
+  // (TranscoderForm, the same editor as the Profiles view of Transcoded streams), which saves
+  // directly when review is off (lib/directsave.ts) and through the review dialog when it is on.
+  // `#/settings/transcoding/<id>` opens one profile.
   import { onMount, untrack } from 'svelte';
   import { describePath } from '../lib/pathlabel';
-  import { impactConfirm, reviewChangesOn, type QuickConfirm } from '../lib/directsave';
+  import { reviewChangesOn, type QuickConfirm } from '../lib/directsave';
   import { numberedId, uniqueId } from '../lib/ids';
   import { live } from '../lib/live.svelte';
-  import { fetchPlan } from '../lib/plan';
   import { router, settingsHref, streamHref, transcoderHref } from '../lib/router.svelte';
   import { clone } from '../lib/streamedit';
   import { toasts } from '../lib/toast.svelte';
@@ -21,10 +21,10 @@
   import EmptyState from '../lib/components/EmptyState.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import Modal from '../lib/components/Modal.svelte';
-  import PageHeader from '../lib/components/PageHeader.svelte';
   import QuickSaveDialogs from '../lib/components/QuickSaveDialogs.svelte';
   import ReviewDialog from '../lib/components/ReviewDialog.svelte';
   import TranscoderForm from '../lib/components/transcode/TranscoderForm.svelte';
+  import FormSection from '../lib/form/FormSection.svelte';
 
   type Obj = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -103,33 +103,19 @@
     editing = null;
   }
 
+  /** Back to the list once a save went through (not while it is waiting for a confirmation or the review). */
+  function leaveWhenSaved() {
+    if (!s.general && s.serverIssues.length === 0 && !s.conflict && !s.dirty && !s.reviewing) editing = null;
+  }
   /** Saves the draft: the review dialog when review is on, else at once (asking first when it restarts channels). */
   async function save() {
-    s.attempted = true;
-    if (s.clientIssues.length > 0) {
-      toasts.show('warn', 'Some settings need attention before this can be saved.');
-      return;
-    }
-    if (reviewChangesOn()) {
-      s.review();
-      return;
-    }
-    const plan = await fetchPlan('/config/plan', s.planBody());
-    if (plan?.validation?.valid === false) {
-      s.reviewing = true;
-      return;
-    }
-    const high = impactConfirm(plan);
-    if (high) {
-      confirming = high;
-      return;
-    }
-    await commit();
+    confirming = await s.saveOrReview();
+    if (!confirming) leaveWhenSaved();
   }
   async function commit() {
     confirming = null;
     await s.save();
-    if (!s.general && s.serverIssues.length === 0 && !s.conflict && !s.dirty) editing = null;
+    leaveWhenSaved();
   }
 
   /** Deletes a profile nothing uses: removed from the draft and saved like any change. */
@@ -151,7 +137,7 @@
   <div class="crumb">
     <button type="button" class="btn small" onclick={close}><Icon name="back" size={14} /> Transcoding profiles</button>
   </div>
-  <PageHeader title={editing} context={storedIds.has(editing) ? (profiles[index]?.description ?? 'Transcoding profile') : 'New profile, not saved yet'} />
+  {#if !storedIds.has(editing)}<p class="t-small note">This profile is new and not saved yet.</p>{/if}
   {#if editingUsers.length > 0}
     <p class="t-small note" role="note" data-profile-users>
       {usedWords(editingUsers.length)}: a change here applies to every one of them, except the settings they override themselves.
@@ -161,25 +147,23 @@
   {@render problems()}
   <TranscoderForm {s} list="transcode_profiles" {index} {caps} locked={storedIds.has(editing)} />
   {#if canEdit}
-    <div class="acts">
+    <footer class="bar">
+      <span class="t-small">{#if s.saving}Saving.{:else if s.dirty}You have unsaved changes.{:else}No changes.{/if}</span>
+      <span class="sp"></span>
       <button type="button" class="btn" disabled={s.saving} onclick={close}>Cancel</button>
       <button type="button" class="btn primary" disabled={s.saving || !s.dirty} onclick={save}>{s.saving ? 'Saving' : reviewChangesOn() ? 'Review and save' : 'Save'}</button>
-    </div>
+    </footer>
   {/if}
 {:else}
-  <PageHeader title="Transcoding profiles" context="Saved transcoding settings that streams share; each stream can override single settings.">
-    {#snippet actions()}
-      {#if profiles.length > 0 && canEdit}
-        <button type="button" class="btn primary" onclick={() => create()}><Icon name="plus" size={15} /> New profile</button>
-      {/if}
-    {/snippet}
-  </PageHeader>
   {@render problems()}
+  <div class="fs-list">
+  <FormSection title="Transcoding profiles" intro="Saved transcoding settings that streams share; each stream can override single settings.">
   {#if profiles.length === 0}
     <EmptyState art="profiles" title="No profiles yet." text="A profile holds a ladder and settings that several streams share.">
       {#if canEdit}<button type="button" class="btn primary" onclick={() => create()}><Icon name="plus" size={15} /> New profile</button>{/if}
     </EmptyState>
   {:else}
+    {#if canEdit}<div><button type="button" class="btn primary" onclick={() => create()}><Icon name="plus" size={15} /> New profile</button></div>{/if}
     <div class="list">
       <table class="rl" aria-label="Transcoding profiles">
         <thead>
@@ -241,6 +225,8 @@
       </table>
     </div>
   {/if}
+  </FormSection>
+  </div>
 {/if}
 
 {#snippet problems()}
@@ -300,10 +286,27 @@
     border-radius: 8px;
     color: var(--ink);
   }
-  .acts {
+  /* The save bar belongs to the page: a band at the bottom with one hairline (like the Settings forms). */
+  .bar {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
     display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-    margin-top: 16px;
+    align-items: center;
+    gap: var(--s-2);
+    margin: var(--s-2) calc(var(--page-pad-x) * -1) 0;
+    padding: var(--s-3) var(--page-pad-x);
+    border-top: 1px solid var(--line);
+    background: var(--paper);
+  }
+  .sp {
+    flex: 1;
+  }
+  @media (max-width: 900px) {
+    .bar {
+      margin-inline: calc(var(--s-4) * -1);
+      padding-inline: var(--s-4);
+      flex-wrap: wrap;
+    }
   }
 </style>

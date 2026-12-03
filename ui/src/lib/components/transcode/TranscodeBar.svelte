@@ -1,15 +1,30 @@
 <script lang="ts">
   // The sticky footer of the Transcoders pages: how many entries have unsaved changes, Discard and
-  // Review. Nothing is written without the review dialog (the diff and the plan of what saving
-  // restarts). Conflicts, server problems and a changed config are shown above the page content.
+  // Save. With review on (`ui.review_changes`) Save opens the review dialog (the diff and the plan
+  // of what saving restarts); off (the default) it saves at once and only asks first when the
+  // change restarts channels (lib/directsave.ts). Conflicts, server problems and a changed config
+  // are shown above the page content.
   import { onMount } from 'svelte';
   import { describePath } from '../../pathlabel';
+  import { reviewChangesOn, type QuickConfirm } from '../../directsave';
   import { live } from '../../live.svelte';
   import type { TranscodeEdit } from '../../transcode/edit.svelte';
   import ConfirmButton from '../ConfirmButton.svelte';
+  import QuickSaveDialogs from '../QuickSaveDialogs.svelte';
   import ReviewDialog from '../ReviewDialog.svelte';
 
   let { s }: { s: TranscodeEdit } = $props();
+
+  /** Review off: the short confirmation of a change that restarts channels. */
+  let confirming = $state<QuickConfirm | null>(null);
+  let showLast = $state(false);
+  async function save() {
+    confirming = await s.saveOrReview();
+  }
+  async function commit() {
+    confirming = null;
+    await s.save();
+  }
 
   const visible = $derived(s.loaded && s.editable);
 
@@ -63,8 +78,8 @@
     {#if s.dirty}
       <ConfirmButton label="Discard" confirmText="Discard all unsaved changes?" disabled={s.saving} onconfirm={() => s.discard()} />
     {/if}
-    <button type="button" class="btn primary" disabled={s.saving || !s.dirty} onclick={() => s.review()}>
-      {s.saving ? 'Saving' : 'Review and save'}
+    <button type="button" class="btn primary" disabled={s.saving || !s.dirty} onclick={save}>
+      {s.saving ? 'Saving' : reviewChangesOn() ? 'Review and save' : 'Save'}
     </button>
   </div>
 {/if}
@@ -78,6 +93,7 @@
   saving={s.saving}
   onconfirm={() => s.save()}
 />
+<QuickSaveDialogs bind:confirm={confirming} saving={s.saving} onsave={() => void commit()} ondetails={() => ((confirming = null), (s.reviewing = true))} bind:showLast />
 
 <style>
   .bar {
@@ -88,14 +104,20 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 8px 10px;
-    margin: auto -28px -32px;
-    padding: 10px 28px;
+    margin: auto calc(var(--page-pad-x) * -1) -32px;
+    padding: 12px var(--page-pad-x);
     border-top: 1px solid var(--line);
     background: var(--surface);
     font-size: 13.5px;
   }
   .bar.dirty {
     box-shadow: 0 -2px 0 color-mix(in srgb, var(--caution) 55%, var(--line));
+  }
+  @media (max-width: 640px) {
+    .bar {
+      margin-inline: calc(var(--s-4) * -1);
+      padding-inline: var(--s-4);
+    }
   }
   .quiet {
     color: var(--muted);

@@ -20,6 +20,7 @@
     errors = [],
     dataSetting,
     dim = false,
+    defaultOn,
     children,
   }: {
     title: string;
@@ -38,10 +39,18 @@
     dataSetting?: string;
     /** The row does not apply right now (muted). */
     dim?: boolean;
+    /** For a row with a switch: whether the default is on, so the marker reads "Default: on". */
+    defaultOn?: boolean;
     children?: Snippet;
   } = $props();
   const hasSwitch = $derived(checked !== undefined && onchange !== undefined);
-  const marker = $derived(changed ? (stream ? 'Set for this stream' : 'Changed') : stream ? 'Server default' : 'Default');
+  const marker = $derived(
+    changed
+      ? stream ? 'Set for this stream' : 'Changed'
+      : `${stream ? 'Server default' : 'Default'}${defaultOn === undefined ? '' : `: ${defaultOn ? 'on' : 'off'}`}`,
+  );
+  /** Whether anything sits under the switch: the numbers of the row or a problem message. */
+  const nested = $derived(children !== undefined || errors.length > 0);
 </script>
 
 {#snippet fieldsAndErrors()}
@@ -56,7 +65,7 @@
 <div class="row" class:dim data-setting={dataSetting} title={disabledReason}>
   {#if hasSwitch}
     <!-- The numbers sit under the switch while it is on, behind the nested line of the toggle: nothing is drawn under an off row. -->
-    <Toggle checked={checked as boolean} label={title} {help} disabled={readonly || disabledReason !== undefined} note={marker} onchange={(n) => onchange?.(n)} aside={undoLink}>
+    <Toggle checked={checked as boolean} label={title} {help} disabled={readonly || disabledReason !== undefined} note={marker} nest={nested} onchange={(n) => onchange?.(n)} aside={undoLink}>
       {@render fieldsAndErrors()}
     </Toggle>
     {#if !checked}{#each errors as m (m)}<p class="err" role="alert">{m}</p>{/each}{/if}

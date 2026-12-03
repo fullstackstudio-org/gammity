@@ -10,8 +10,10 @@
   import { bitrate, int } from '../../lib/format';
   import { OFFERED, TYPE_LABEL, newItem, nextOutputId } from '../../lib/form/layout';
   import { describeItem, outputState, typeWord } from '../../lib/streamkeys';
+  import { art } from '../../lib/illustrations/art';
   import Field from '../../lib/form/Field.svelte';
   import FormSection from '../../lib/form/FormSection.svelte';
+  import ChoiceCards, { type Card } from '../../lib/components/ChoiceCards.svelte';
   import ConfirmButton from '../../lib/components/ConfirmButton.svelte';
   import Drawer from '../../lib/components/Drawer.svelte';
   import EmptyState from '../../lib/components/EmptyState.svelte';
@@ -68,7 +70,27 @@
 
   // Add: a protocol picker.
   let adding = $state(false);
-  const protocols = OFFERED.Output;
+  /** The kinds of output as illustrated choices: a name and one line each, never the same word twice. */
+  const OUTPUT_TEXT: Record<string, { title: string; text: string; art: string }> = {
+    udp: { title: 'UDP or RTP', text: 'Send the stream to a multicast or unicast address on the network.', art: art.udp },
+    http_ts: { title: 'HTTP-TS', text: 'Players and receivers pull the transport stream over HTTP.', art: art.http },
+    hls: { title: 'HLS', text: 'A playlist with segments, for browsers, phones and set-top boxes.', art: art.http },
+    dash: { title: 'DASH', text: 'Segmented streaming for players that speak MPEG-DASH.', art: art.http },
+    icecast: { title: 'Internet radio', text: 'The audio of the stream for Icecast and SHOUTcast players.', art: art.stream },
+    srt: { title: 'SRT', text: 'A reliable feed over the internet, as caller or listener.', art: art.srt },
+    rtmp: { title: 'RTMP push', text: 'Publish the stream to a server such as YouTube or Twitch.', art: art.rtsp },
+    rtsp: { title: 'RTSP', text: 'Let players pull the stream from the RTSP server of gammity.', art: art.rtsp },
+    http_push: { title: 'HTTP push', text: 'Send the transport stream to a server with one long POST or PUT.', art: art.file },
+    preview: { title: 'Preview pictures', text: 'JPEG pictures of the stream, for thumbnails and the mosaic.', art: art.picture },
+    link: { title: 'Gammity link', text: 'Offer the stream to the other gammity servers you linked.', art: art.gammity },
+    modulator: { title: 'DVB modulator', text: 'Play the stream out of a modulator card. Experimental.', art: art.dvb },
+  };
+  const OUTPUT_CARDS: Card[] = OFFERED.Output.map((type) => ({
+    value: type,
+    title: OUTPUT_TEXT[type]?.title ?? typeWord(type),
+    text: OUTPUT_TEXT[type]?.text ?? TYPE_LABEL[type] ?? type,
+    art: OUTPUT_TEXT[type]?.art,
+  }));
   function add(type: string) {
     if (!s.ctx) return;
     const node = s.ctx.model.shape(s.props.outputs).item as Node;
@@ -185,16 +207,10 @@
     {/snippet}
   </Drawer>
 
-  <Modal title="Add output" bind:open={adding}>
-    <p class="t-meta">Choose the protocol; its key fields open next.</p>
-    <div class="protos">
-      {#each protocols as type (type)}
-        <button type="button" class="proto" onclick={() => add(type)}>
-          <b>{typeWord(type)}</b>
-          <span class="t-meta">{TYPE_LABEL[type] ?? type}</span>
-        </button>
-      {/each}
-    </div>
+  <Modal title="Add output" bind:open={adding} wide>
+    <p class="lead">Where should the stream go?</p>
+    <ChoiceCards label="Kind of output" cards={OUTPUT_CARDS} onpick={add} />
+    <p class="t-meta after-cards">Its address and other options open next. Nothing is saved until you press Save.</p>
     {#snippet footer()}
       <button type="button" class="btn ghost" onclick={() => (adding = false)}>Cancel</button>
     {/snippet}
@@ -327,29 +343,12 @@
   .after {
     margin-top: var(--s-6);
   }
-  .protos {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--s-2);
-    margin-top: var(--s-3);
+  .lead {
+    margin: 0 0 var(--s-4);
+    font-weight: 500;
   }
-  .proto {
-    all: unset;
-    box-sizing: border-box;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: var(--s-3);
-    border: 1px solid var(--line);
-    border-radius: var(--r-control);
-    cursor: pointer;
-  }
-  .proto:hover {
-    border-color: var(--navy-edge);
-    background: var(--navy-tint);
-  }
-  .proto:focus-visible {
-    outline: 2px solid var(--navy);
+  .after-cards {
+    margin: var(--s-4) 0 0;
   }
   .left {
     margin-right: auto;
@@ -363,9 +362,6 @@
     .main .rate {
       grid-column: 2 / -1;
       text-align: left;
-    }
-    .protos {
-      grid-template-columns: minmax(0, 1fr);
     }
   }
 </style>

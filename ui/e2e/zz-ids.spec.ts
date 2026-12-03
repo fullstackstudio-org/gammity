@@ -90,7 +90,8 @@ test('a new softcam starts on a valid type, gets a numbered id that follows its 
   await page.getByRole('button', { name: 'Add softcam' }).click();
   const card = page.getByRole('region', { name: `softcam ${before + 1}` });
 
-  // The select shows "newcamd" and that is also the value: no "required" problem on it.
+  // The id and the protocol sit under "More options"; the select shows "newcamd", which is also the value: no "required" problem on it.
+  await card.getByText('More options').first().click();
   await expect(card.getByLabel(/^Type/)).toContainText('newcamd');
   await expect(card.getByLabel(/^ID/)).toHaveValue('newcamd-1');
   await card.getByLabel(/^Name/).fill('Home Oscam');
@@ -162,7 +163,7 @@ test('new outputs of a stream are numbered 1, 2 and their id is not shown', asyn
   await page.goto('/#/streams/demo/outputs');
   const add = async (kind: RegExp) => {
     await page.getByRole('button', { name: 'Add output' }).first().click();
-    await page.getByRole('dialog', { name: 'Add output' }).getByRole('button', { name: kind }).click();
+    await page.getByRole('dialog', { name: 'Add output' }).getByRole('radio', { name: kind }).click();
   };
   await add(/^HLS/);
   const drawer = page.getByRole('dialog').last();

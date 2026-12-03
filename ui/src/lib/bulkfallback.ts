@@ -7,7 +7,8 @@
 // `file` input with another input in front of it. It is replaced (id, priority, timeout and
 // enabled flag stay) or appended with the lowest priority. A stream that is a rendition of a
 // transcoder (an enabled `transcode` input) is left out: a fallback there bypasses the
-// transcoder. A stream that is transcoded inline needs nothing special.
+// transcoder. A stream that is transcoded inline needs nothing special, and a stream without
+// inputs gets the fallback as its only input.
 //
 // No Svelte imports: the unit tests load this file too (`npm run test:unit`).
 
@@ -45,7 +46,7 @@ export function fallbackSkip(stream: Obj, spec: FallbackSpec): string | undefine
     if (inputs.length === 1) return 'its only input is the picture, it cannot be removed';
     return undefined;
   }
-  if (inputs.length === 0) return 'has no inputs';
+  // A stream without inputs gets the fallback as its only input.
   return undefined;
 }
 

@@ -94,7 +94,8 @@ export const PRIMARY: Record<string, string[]> = {
   'DrmProvider:cpix': ['id', 'preset', 'url', 'token', 'content_id', 'tls'],
   'DrmProvider:widevine': ['id', 'url', 'signer', 'signing_key', 'signing_iv', 'content_id'],
   'DrmProvider:playready': ['id', 'key_seed', 'la_url', 'content_id'],
-  Softcam: ['id', 'name', 'type', 'host', 'port', 'user', 'password', 'des_key', 'caid', 'enabled'],
+  // A softcam: what you type to connect first (its id follows the name); the id, the protocol, the CAID and the switch under "More options".
+  Softcam: ['name', 'host', 'port', 'user', 'password', 'des_key'],
   Cas: ['id', 'name', 'super_cas_id', 'ecmg', 'emmg', 'fail', 'enabled'],
   UiServer: ['name', 'url', 'token'],
   KnownClient: ['name', 'match', 'user_agents', 'combine', 'description'],
@@ -171,7 +172,7 @@ export const TYPE_LABEL: Record<string, string> = {
 const REF_LABEL: Record<string, Record<string, string>> = {
   DrmProvider: {
     static: 'Static keys (fixed content keys)',
-    cpix: 'Key server (CPIX or SPEKE: BuyDRM, Axinom, EZDRM, ...)',
+    cpix: 'Key server (CPIX or SPEKE)',
     widevine: 'Widevine key API (signed requests)',
     playready: 'PlayReady key seed (keys derived locally)',
   },

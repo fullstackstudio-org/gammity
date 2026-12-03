@@ -128,7 +128,18 @@ test('renditions, lone slates and streams without a fallback are left out', () =
   assert.match(fallbackSkip(lone, { kind: 'none' }) ?? '', /only input/);
   assert.equal(fallbackSkip(lone, pic), undefined);
   assert.match(fallbackSkip({ id: 'n', inputs: [udp('a')] }, { kind: 'none' }) ?? '', /no fallback/);
-  assert.match(fallbackSkip({ id: 'e', inputs: [] }, pic) ?? '', /no inputs/);
+});
+
+test('a stream without inputs gets the fallback as its only input', () => {
+  for (const empty of [{ id: 'e', inputs: [] }, { id: 'e2' }]) {
+    assert.equal(fallbackSkip(empty, pic), undefined);
+    const out = applyFallback(empty, pic) as { inputs: Record<string, unknown>[] };
+    assert.deepEqual(out.inputs, [{ id: 'fallback', type: 'image', path: '/m/p.png' }]);
+    const video = applyFallback(empty, vid) as { inputs: Record<string, unknown>[] };
+    assert.deepEqual(video.inputs, [{ id: 'fallback', type: 'file', path: '/m/v.ts' }]);
+  }
+  // Nothing to remove there.
+  assert.match(fallbackSkip({ id: 'e', inputs: [] }, { kind: 'none' }) ?? '', /no fallback/);
 });
 
 test('the review shows each stream before and after', () => {

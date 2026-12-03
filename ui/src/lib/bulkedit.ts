@@ -63,18 +63,18 @@ const udp = { type: 'udp' };
 
 export const FIELDS: FieldDef[] = [
   // Outputs
-  { key: 'udp-cbr', section: 'outputs', group: 'UDP outputs', label: 'Constant bit rate', unit: 'kbit/s', target: 'outputs', match: udp, path: 'cbr_kbps', kind: 'number', reset: 'Off (no padding)' },
-  { key: 'udp-cbr-buffer', section: 'outputs', group: 'UDP outputs', label: 'CBR buffer', unit: 'ms', target: 'outputs', match: udp, path: 'cbr_buffer_ms', kind: 'number', reset: 'Default' },
-  { key: 'udp-ttl', section: 'outputs', group: 'UDP outputs', label: 'Multicast TTL', target: 'outputs', match: udp, path: 'ttl', kind: 'number', reset: 'Default' },
-  { key: 'udp-ppd', section: 'outputs', group: 'UDP outputs', label: 'TS packets per datagram', target: 'outputs', match: udp, path: 'packets_per_datagram', kind: 'number', reset: 'Default' },
-  { key: 'udp-rtp', section: 'outputs', group: 'UDP outputs', label: 'RTP', target: 'outputs', match: udp, path: 'rtp', kind: 'bool', reset: 'Default (off)' },
-  { key: 'udp-interface', section: 'outputs', group: 'UDP outputs', label: 'Network interface', target: 'outputs', match: udp, path: 'interface', kind: 'text', reset: 'Default' },
-  { key: 'udp-enabled', section: 'outputs', group: 'UDP outputs', label: 'Output on', target: 'outputs', match: udp, path: 'enabled', kind: 'bool' },
-  { key: 'http-max', section: 'outputs', group: 'HTTP-TS outputs', label: 'Max clients', target: 'outputs', match: { type: 'http_ts' }, path: 'max_clients', kind: 'number', reset: 'No limit' },
-  { key: 'http-enabled', section: 'outputs', group: 'HTTP-TS outputs', label: 'Output on', target: 'outputs', match: { type: 'http_ts' }, path: 'enabled', kind: 'bool' },
+  { key: 'udp-cbr', section: 'outputs', group: 'UDP outputs', label: 'Constant bit rate', hint: 'Pads the output with filler packets up to this rate.', unit: 'kbit/s', target: 'outputs', match: udp, path: 'cbr_kbps', kind: 'number', reset: 'Off (no padding)' },
+  { key: 'udp-cbr-buffer', section: 'outputs', group: 'UDP outputs', label: 'Smoothing delay', hint: 'How long the output buffers data to hold the constant rate.', unit: 'ms', target: 'outputs', match: udp, path: 'cbr_buffer_ms', kind: 'number', reset: 'Default' },
+  { key: 'udp-ttl', section: 'outputs', group: 'UDP outputs', label: 'Multicast TTL', hint: 'How many routers a multicast packet may cross.', target: 'outputs', match: udp, path: 'ttl', kind: 'number', reset: 'Default' },
+  { key: 'udp-ppd', section: 'outputs', group: 'UDP outputs', label: 'Packets per datagram', hint: 'Transport stream packets in one network packet; seven fill a standard one.', target: 'outputs', match: udp, path: 'packets_per_datagram', kind: 'number', reset: 'Default' },
+  { key: 'udp-rtp', section: 'outputs', group: 'UDP outputs', label: 'Send as RTP', hint: 'Wraps the packets in RTP, for receivers that expect it.', target: 'outputs', match: udp, path: 'rtp', kind: 'bool', reset: 'Default (off)' },
+  { key: 'udp-interface', section: 'outputs', group: 'UDP outputs', label: 'Network interface', hint: 'The network card the output leaves from.', target: 'outputs', match: udp, path: 'interface', kind: 'text', reset: 'Default' },
+  { key: 'udp-enabled', section: 'outputs', group: 'UDP outputs', label: 'Outputs switched on', hint: 'Turns every UDP output of the streams on or off.', target: 'outputs', match: udp, path: 'enabled', kind: 'bool' },
+  { key: 'http-max', section: 'outputs', group: 'HTTP-TS outputs', label: 'Most viewers at once', hint: 'Further viewers are refused.', target: 'outputs', match: { type: 'http_ts' }, path: 'max_clients', kind: 'number', reset: 'No limit' },
+  { key: 'http-enabled', section: 'outputs', group: 'HTTP-TS outputs', label: 'Outputs switched on', hint: 'Turns every HTTP-TS output of the streams on or off.', target: 'outputs', match: { type: 'http_ts' }, path: 'enabled', kind: 'bool' },
   { key: 'hls-seg', section: 'outputs', group: 'HLS outputs', label: 'Segment length', unit: 's', target: 'outputs', match: { type: 'hls' }, path: 'segment_s', kind: 'number', reset: 'Default' },
   { key: 'hls-window', section: 'outputs', group: 'HLS outputs', label: 'Segments in the playlist', target: 'outputs', match: { type: 'hls' }, path: 'window', kind: 'number', reset: 'Default' },
-  { key: 'hls-enabled', section: 'outputs', group: 'HLS outputs', label: 'Output on', target: 'outputs', match: { type: 'hls' }, path: 'enabled', kind: 'bool' },
+  { key: 'hls-enabled', section: 'outputs', group: 'HLS outputs', label: 'Outputs switched on', hint: 'Turns every HLS output of the streams on or off.', target: 'outputs', match: { type: 'hls' }, path: 'enabled', kind: 'bool' },
   // Processing
   { key: 'psi-mode', section: 'processing', group: 'PSI', label: 'PSI tables', target: undefined, path: 'processing.psi.mode', kind: 'select', options: [{ value: 'regenerate', label: 'Regenerate' }, { value: 'passthrough', label: 'Pass through' }], reset: 'Default' },
   { key: 'psi-nit', section: 'processing', group: 'PSI', label: 'NIT', path: 'processing.psi.nit', kind: 'select', options: [{ value: 'pass', label: 'Pass' }, { value: 'drop', label: 'Drop' }], reset: 'Default' },
@@ -170,12 +170,22 @@ export function showValue(text: string): string {
   }
 }
 
-/** The line under a field: the common value, or "mixed (n values)". */
-export function describeObserved(o: Observed, noun: string): string {
-  const miss = o.without > 0 ? `; ${o.without} of ${o.streams} streams have no ${noun}` : '';
-  if (o.values.length === 0) return o.without > 0 ? `none of the ${o.streams} streams has a ${noun}` : '';
+/**
+ * The line under a field: the common value, or "mixed (n values)". The streams without the thing
+ * (no UDP output) are named too, unless the page says it once for the whole group (`missing` off).
+ */
+export function describeObserved(o: Observed, noun: string, missing = true): string {
+  const miss = missing && o.without > 0 ? `; ${o.without} of ${o.streams} streams have no ${noun}` : '';
+  if (o.values.length === 0) return missing && o.without > 0 ? `none of the ${o.streams} streams has a ${noun}` : '';
   if (o.values.length === 1) return `all ${showValue(o.values[0].text)}${miss}`;
   return `mixed (${o.values.length} values: ${o.values.map((v) => showValue(v.text)).join(', ')})${miss}`;
+}
+
+/** The sentence for a whole group of fields: which streams have nothing the group would change. */
+export function groupMissing(o: Observed, noun: string): string {
+  if (o.without === 0) return '';
+  if (o.without >= o.streams) return o.streams === 1 ? `The stream has no ${noun}.` : `None of the ${o.streams} streams has a ${noun}.`;
+  return `${o.without} of ${o.streams} streams have no ${noun}; they are skipped.`;
 }
 
 // ---- the operations ------------------------------------------------------------------------

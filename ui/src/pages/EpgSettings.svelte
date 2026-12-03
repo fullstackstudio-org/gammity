@@ -57,7 +57,7 @@
   <p class="warn" role="alert">Could not read the live status of the guide sources: {failure}. The settings below still work.</p>
 {/if}
 
-<SettingsForm {section} pin={false} onsaved={saved}>
+<SettingsForm {section} onsaved={saved}>
   {#snippet body(form)}
     {#if routeId === null}
       <EpgOverview api={form} {statuses} />

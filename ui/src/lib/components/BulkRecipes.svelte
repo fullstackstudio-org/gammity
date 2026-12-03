@@ -1,8 +1,9 @@
 <script lang="ts">
-  // "Common changes" at the top of the bulk editor page: one button per everyday change (turn
-  // previews on, add an HLS output, record, descramble...). A click opens a small form with just
-  // what that change needs; "Review" hands the result to the page, which shows the same review as
-  // every other change. A recipe is only a preset of the operations the full editor builds.
+  // "Common changes" at the top of the bulk editor page: a form section with one row per everyday
+  // change (turn previews on, add an HLS output, record, descramble...), grouped by topic. A row
+  // opens a small form with just what that change needs; its button hands the result to the page,
+  // which saves it or shows the review (BulkChange), like every other change. A recipe is only a
+  // preset of the operations the full editor builds.
   import { countOf } from '../bulk.svelte';
   import {
     initialValues,
@@ -15,12 +16,15 @@
     type RecipeResult,
     type RecipeValues,
   } from '../bulkrecipes';
+  import FormSection from '../form/FormSection.svelte';
   import { refOptions } from '../form/refs';
   import SearchableSelect from '../form/SearchableSelect.svelte';
   import TagList from '../form/TagList.svelte';
   import { live } from '../live.svelte';
   import { displayName } from '../media';
   import { media } from '../media.svelte';
+  import { reviewChangesOn } from '../directsave';
+  import Icon from './Icon.svelte';
   import MediaLibrary from './MediaLibrary.svelte';
   import MediaVariantSelect from './MediaVariantSelect.svelte';
   import Modal from './Modal.svelte';
@@ -80,22 +84,28 @@
   const items = (key: string) => (Array.isArray(values[key]) ? (values[key] as string[]) : []);
 </script>
 
-<section class="recipes" aria-label="Common changes">
-  <h2 class="t-label">Common changes</h2>
-  <p class="t-small lead">One click for the everyday jobs. You review the result before anything is saved.</p>
-  <div class="groups">
-    {#each RECIPE_GROUPS as g (g)}
-      <div class="group">
-        <h3 class="t-small gname">{g}</h3>
-        <div class="buttons">
-          {#each RECIPES.filter((r) => r.group === g) as r (r.key)}
-            <button type="button" class="btn small" {disabled} onclick={() => pick(r)}>{r.label}</button>
-          {/each}
+<div class="fs-list">
+  <FormSection title="Common changes" intro="The everyday jobs, one step each. {reviewChangesOn() ? 'You review the result before anything is saved.' : 'Only what you choose is changed.'}">
+    <div class="groups">
+      {#each RECIPE_GROUPS as g (g)}
+        <div class="group" role="group" aria-label={g}>
+          <h4 class="gt">{g}</h4>
+          <ul>
+            {#each RECIPES.filter((r) => r.group === g) as r (r.key)}
+              <li>
+                <button type="button" class="rrow" title={r.hint} {disabled} onclick={() => pick(r)}>
+                  <span class="rt">{r.label}</span>
+                  <span class="rh">{r.hint}</span>
+                  <Icon name="chevron" size={16} />
+                </button>
+              </li>
+            {/each}
+          </ul>
         </div>
-      </div>
-    {/each}
-  </div>
-</section>
+      {/each}
+    </div>
+  </FormSection>
+</div>
 
 <Modal title={def?.title ?? 'Common change'} bind:open wide={def?.key === 'fallback'}>
   {#if def}
@@ -175,38 +185,86 @@
   {#snippet footer()}
     {#if problem}<p class="err t-small" role="alert">{problem}</p>{/if}
     <button type="button" class="btn" onclick={() => (open = false)}>Cancel</button>
-    <button type="button" class="btn primary" disabled={problem !== ''} onclick={go}>Review</button>
+    <button type="button" class="btn primary" disabled={problem !== ''} onclick={go}>{reviewChangesOn() ? 'Review and save' : 'Save'}</button>
   {/snippet}
 </Modal>
 
 <style>
-  .recipes {
-    padding: var(--s-3) var(--s-4);
-    border: 1px solid var(--line);
-    border-radius: var(--r-panel);
-    background: var(--surface);
+  .groups {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-6);
   }
-  h2 {
+  .group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+  }
+  .gt {
     margin: 0;
+    font-size: var(--t-body);
+    line-height: 22px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border-top: 1px solid var(--line);
+  }
+  li {
+    border-bottom: 1px solid var(--line);
+  }
+  /* An option row: what it does, in a line, and a chevron; the whole row is the button. */
+  .rrow {
+    all: unset;
+    box-sizing: border-box;
+    display: grid;
+    grid-template-columns: minmax(0, 220px) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--s-3);
+    width: 100%;
+    min-height: 44px;
+    padding: var(--s-2) var(--s-1);
+    cursor: pointer;
+    color: var(--ink-3);
+  }
+  .rrow:hover:not(:disabled) {
+    background: var(--navy-tint);
+  }
+  .rrow:focus-visible {
+    outline: 2px solid var(--navy);
+    outline-offset: -2px;
+  }
+  .rrow:disabled {
+    cursor: default;
+    opacity: 0.5;
+  }
+  .rt {
+    font-size: var(--t-body);
+    font-weight: 500;
+    color: var(--ink);
+  }
+  .rh {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--t-meta);
+    color: var(--ink-3);
+  }
+  @media (max-width: 640px) {
+    .rrow {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .rh {
+      display: none;
+    }
   }
   .lead {
     margin: 2px 0 var(--s-3);
     color: var(--ink-3);
-  }
-  .groups {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-    gap: var(--s-3) var(--s-4);
-  }
-  .gname {
-    margin: 0 0 var(--s-1);
-    color: var(--ink-3);
-    font-weight: 600;
-  }
-  .buttons {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--s-2);
   }
   .form {
     display: flex;

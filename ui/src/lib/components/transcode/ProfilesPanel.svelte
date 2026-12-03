@@ -14,6 +14,7 @@
   import { profileUsers, userWords, type ProfileUser } from '../../transcode/profile';
   import ConfirmButton from '../ConfirmButton.svelte';
   import EmptyState from '../EmptyState.svelte';
+  import FormSection from '../../form/FormSection.svelte';
   import Icon from '../Icon.svelte';
   import TranscoderForm from './TranscoderForm.svelte';
 
@@ -92,30 +93,31 @@
     </p>
   {/if}
   <TranscoderForm {s} list="transcode_profiles" {index} {caps} locked={storedIds.has(editing)} />
-  <section class="panel use" aria-label="Use this profile">
-    <div class="panel-head">Used by</div>
-    <div class="body">
-      {#if editingUsers.length > 0}
-        <ul class="users">
-          {#each editingUsers as u (`${u.kind}/${u.id}/${u.input ?? ''}`)}
-            <li><a href={userHref(u)}>{userWords(u)}</a>{#if u.overrides > 0}<span class="t-meta"> · {u.overrides} {u.overrides === 1 ? 'override' : 'overrides'}</span>{/if}</li>
+  <div class="fs-list">
+    <FormSection title="Used by" intro="The streams and transcoders that follow this profile, and the transcoders you can point at it.">
+      <div class="body">
+        {#if editingUsers.length > 0}
+          <ul class="users">
+            {#each editingUsers as u (`${u.kind}/${u.id}/${u.input ?? ''}`)}
+              <li><a href={userHref(u)}>{userWords(u)}</a>{#if u.overrides > 0}<span class="t-meta"> · {u.overrides} {u.overrides === 1 ? 'override' : 'overrides'}</span>{/if}</li>
+            {/each}
+          </ul>
+        {:else}
+          <p class="t-small">Nothing uses this profile yet. Pick it on a stream's Transcoding tab under Profile.</p>
+        {/if}
+        {#if onladder}<button type="button" class="btn" disabled={!s.editable} onclick={() => onladder?.(editing as string)}>Apply to streams</button>{/if}
+        {#if transcoders.length > 0}<fieldset>
+          <legend>Transcoders that use it</legend>
+          {#each transcoders as t (t.id)}
+            <label class="inl">
+              <input type="checkbox" disabled={!s.editable} checked={t.profile === editing} onchange={(e) => assign(editing as string, String(t.id), e.currentTarget.checked)} />
+              <span class="mono">{t.id}</span> <span class="t-small">reads {t.source}{t.profile && t.profile !== editing ? `, now uses ${t.profile}` : ''}</span>
+            </label>
           {/each}
-        </ul>
-      {:else}
-        <p class="t-small">Nothing uses this profile yet. Pick it on a stream's Transcoding tab under Profile.</p>
-      {/if}
-      {#if onladder}<button type="button" class="btn" disabled={!s.editable} onclick={() => onladder?.(editing as string)}>Apply to streams</button>{/if}
-      {#if transcoders.length > 0}<fieldset>
-        <legend>Transcoders that use it</legend>
-        {#each transcoders as t (t.id)}
-          <label class="inl">
-            <input type="checkbox" disabled={!s.editable} checked={t.profile === editing} onchange={(e) => assign(editing as string, String(t.id), e.currentTarget.checked)} />
-            <span class="mono">{t.id}</span> <span class="t-small">reads {t.source}{t.profile && t.profile !== editing ? `, now uses ${t.profile}` : ''}</span>
-          </label>
-        {/each}
-      </fieldset>{/if}
-    </div>
-  </section>
+        </fieldset>{/if}
+      </div>
+    </FormSection>
+  </div>
 {:else}
   <div class="list">
     <table class="rl" aria-label="Profiles">
@@ -214,30 +216,25 @@
   .add {
     margin-top: 12px;
   }
-  .use {
-    margin-top: 14px;
-  }
   .body {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 12px;
-    padding: 14px 16px 16px;
+    gap: var(--s-4);
   }
   fieldset {
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    padding: 8px 12px 12px;
+    border: 0;
+    padding: 0;
     margin: 0;
-    min-width: 260px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--s-2);
   }
   legend {
-    padding: 0 6px;
-    font-size: 13.5px;
-    font-weight: 600;
+    padding: 0;
+    margin-bottom: var(--s-2);
+    font-size: var(--t-body);
+    font-weight: 500;
   }
   .users {
     margin: 0;

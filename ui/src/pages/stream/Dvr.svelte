@@ -63,9 +63,6 @@
       <FormSection
         title="Recording"
         intro="Whether this stream is recorded into an archive on disk. Turning it off stops the recorder; what is already recorded stays until its depth runs out."
-        moreChanged={setCount(['segment_s'])}
-        moreProblems={problems('dvr.segment_s')}
-        moreKey="dvr-recording"
       >
         <div class="fs-grid" data-setting="dvr">
           <div class="fs-wide">
@@ -78,21 +75,15 @@
             />
           </div>
         </div>
-        {#snippet more()}
-          {#if dvr && dvrProps.segment_s}
-            <div class="fs-grid">
-              <div><Field node={dvrProps.segment_s} bind:value={s.draft.dvr.segment_s} path="dvr.segment_s" /></div>
-            </div>
-          {:else}
-            <p class="help">Turn recording on to see these options.</p>
-          {/if}
-        {/snippet}
       </FormSection>
 
       {#if dvr}
         <FormSection
           title="Archive depth"
           intro="How long recordings are kept and how big this stream's archive may grow. The oldest recordings are deleted first, in pieces of ten minutes."
+          moreChanged={setCount(['segment_s'])}
+          moreProblems={problems('dvr.segment_s')}
+          moreKey="dvr-depth"
         >
           <div class="fs-grid">
             <div><Field node={dvrProps.retention_h} bind:value={s.draft.dvr.retention_h} path="dvr.retention_h" /></div>
@@ -101,19 +92,13 @@
           {#if unbounded}
             <p class="help warn" role="note">Set the depth or a size limit: without one (and without a total size limit in the server settings) the config is refused.</p>
           {/if}
-        </FormSection>
-
-        <FormSection
-          title="Storage"
-          intro="Where the archives are written and how much disk they may use together. These belong to the whole server, so every stream with a recording shares them."
-        >
-          <dl class="inherited" data-setting="dvr_storage">
-            <div><dt>Folder</dt><dd class="mono">{globalDir}</dd></div>
-            <div><dt>Free space kept</dt><dd>{globalMinFree} GB</dd></div>
-            <div><dt>All archives together</dt><dd>{globalMaxSize === null ? 'No limit' : `At most ${globalMaxSize} GB`}</dd></div>
-            <div><dt>When the disk is full</dt><dd>{globalOnFull[0].toUpperCase() + globalOnFull.slice(1)}</dd></div>
-          </dl>
-          <p class="help">This stream uses the server's values. Change them in <a href={settingsHref('storage')}>Settings › Storage &amp; DVR</a>; a new folder applies after a restart.</p>
+          {#snippet more()}
+            {#if dvrProps.segment_s}
+              <div class="fs-grid">
+                <div><Field node={dvrProps.segment_s} bind:value={s.draft.dvr.segment_s} path="dvr.segment_s" /></div>
+              </div>
+            {/if}
+          {/snippet}
         </FormSection>
 
         <FormSection
@@ -153,6 +138,19 @@
               <div class="fs-wide"><Field node={dvrProps.allow_clear} bind:value={s.draft.dvr.allow_clear} path="dvr.allow_clear" /></div>
             </div>
           {/snippet}
+        </FormSection>
+
+        <FormSection
+          title="Storage"
+          intro="Where the archives are written and how much disk they may use together. These belong to the whole server, so every stream with a recording shares them."
+        >
+          <dl class="inherited" data-setting="dvr_storage">
+            <div><dt>Folder</dt><dd class="mono">{globalDir}</dd></div>
+            <div><dt>Free space kept</dt><dd>{globalMinFree} GB</dd></div>
+            <div><dt>All archives together</dt><dd>{globalMaxSize === null ? 'No limit' : `At most ${globalMaxSize} GB`}</dd></div>
+            <div><dt>When the disk is full</dt><dd>{globalOnFull[0].toUpperCase() + globalOnFull.slice(1)}</dd></div>
+          </dl>
+          <p class="help">This stream uses the server's values. Change them in <a href={settingsHref('storage')}>Settings › Storage &amp; DVR</a>; a new folder applies after a restart.</p>
         </FormSection>
 
         <FormSection

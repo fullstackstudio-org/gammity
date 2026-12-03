@@ -2,7 +2,8 @@
   // The softcams of `softcam[]`, live: one line per softcam with its state, ECM answers and the
   // inputs that use it; a row opens to the connection, the card and the response times. Pushed
   // over the WebSocket topic `cas`. It sits above the settings of the softcams in Settings >
-  // DVB & CAS, so the state is next to the thing that fixes it.
+  // DVB & CAS, so the state is next to the thing that fixes it. With no softcam it draws nothing:
+  // the empty state and its Add button belong to the list of the form below (SettingsForm).
   import { onDestroy, onMount } from 'svelte';
   import type { SoftcamInfo, SoftcamState } from '../lib/api-types';
   import { api, errorText } from '../lib/api';
@@ -11,7 +12,6 @@
   import { live } from '../lib/live.svelte';
   import { streamHref } from '../lib/router.svelte';
   import { toasts } from '../lib/toast.svelte';
-  import EmptyState from '../lib/components/EmptyState.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import Sparkline from '../lib/components/Sparkline.svelte';
   import StatusMark, { type MarkState } from '../lib/components/StatusMark.svelte';
@@ -49,14 +49,6 @@
     return null;
   }
 
-  /** Scrolls to the softcam list of the form below and opens a new entry. */
-  function addSoftcam() {
-    const group = document.querySelector('section[aria-label="Softcams"]');
-    group?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    const add = [...(group?.querySelectorAll('button') ?? [])].find((b) => /^add/i.test(b.textContent?.trim() ?? ''));
-    add?.click();
-  }
-
   const ms = (v: number | null | undefined) => (v == null ? '-' : `${v} ms`);
   const softcams = $derived(live.softcams);
 </script>
@@ -64,12 +56,8 @@
 <div class="pg" class:stale={live.stale}>
   {#if !live.softcamsLoaded}
     <div class="muted">Loading the softcams.</div>
-  {:else if softcams.length === 0}
-    <EmptyState art="softcams" title="No softcams yet." text="A softcam is a card server that delivers control words. Add one below, then pick it in the descrambling of an input.">
-      <button type="button" class="btn primary" onclick={addSoftcam}>Add softcam</button>
-    </EmptyState>
-  {:else}
-    <h3>Softcams</h3>
+  {:else if softcams.length > 0}
+    <h3>Live state</h3>
     <div class="scroll">
     <table class="tbl narrow" aria-label="Softcams, live">
       <thead>

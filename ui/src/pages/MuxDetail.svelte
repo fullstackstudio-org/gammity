@@ -425,12 +425,29 @@
 
       {#snippet general()}
         <div class="fs-list">
-        <SettingsPanel title="General" intro="The name of this multiplex, how it is described and the tags that group it.">
+        {#snippet muxMore()}
+          <div class="fgrid">
+            {#each moreKeys as key (key)}
+              <div data-setting={key}><Field node={s.props[key]} bind:value={s.draft[key]} path={key} /></div>
+            {/each}
+          </div>
+        {/snippet}
+        <FormSection
+          title="General"
+          more={moreKeys.length > 0 && (moreSet || !plain) ? muxMore : undefined}
+          intro="The name of this multiplex, how it is described and the tags that group it."
+          moreChanged={moreKeys.filter((k) => s.draft?.[k] !== undefined && s.draft?.[k] !== null && s.draft?.[k] !== '').length}
+          moreProblems={moreKeys.reduce((n, k) => n + (s.ctx?.under(k) ?? 0), 0)}
+          moreKey="mux-general"
+        >
           <div class="fgrid">
             <Field node={s.props.id} bind:value={s.draft.id} path="id" required />
             <Field node={s.props.name} bind:value={s.draft.name} path="name" />
             <Field node={s.props.description} bind:value={s.draft.description} path="description" />
             <Field node={s.props.tags} bind:value={s.draft.tags} path="tags" />
+            {#if creating}
+              <Field node={s.props.enabled} bind:value={s.draft.enabled} path="enabled" />
+            {/if}
           </div>
           {#if s.renamed}
             <p class="note">
@@ -438,14 +455,11 @@
               URLs change; external CI adapters that take its output are updated in the same change.
             </p>
           {/if}
-          {#if creating}
-            <Field node={s.props.enabled} bind:value={s.draft.enabled} path="enabled" label="Enabled (the multiplex runs)" />
-          {/if}
-        </SettingsPanel>
+        </FormSection>
         <SettingsPanel title="Transport stream" intro="The numbers that identify this transport stream to receivers, and the provider name its services carry.">
           <div class="fgrid">
-            <Field node={s.props.tsid} bind:value={s.draft.tsid} path="tsid" label="TSID (transport_stream_id)" required />
-            <Field node={s.props.onid} bind:value={s.draft.onid} path="onid" label="ONID (original_network_id)" required />
+            <Field node={s.props.tsid} bind:value={s.draft.tsid} path="tsid" label="Transport stream ID" help="Tells receivers this stream apart from the other streams of your network. Use a number no other multiplex of yours uses." required />
+            <Field node={s.props.onid} bind:value={s.draft.onid} path="onid" label="Original network ID" help="The network this signal comes from. Most operators use one number for all their multiplexes." required />
             <Field node={s.props.provider} bind:value={s.draft.provider} path="provider" label="Service provider name" />
           </div>
         </SettingsPanel>
@@ -454,28 +468,13 @@
           intro="The multiplex always sends exactly this bit rate and fills the rest with null packets. The services must fit inside it; nothing is transcoded."
         >
           <div class="fgrid">
-            <Field node={s.props.bitrate_kbps} bind:value={s.draft.bitrate_kbps} path="bitrate_kbps" label="Constant bit rate (kbit/s)" required />
-            <Field node={s.props.delay_ms} bind:value={s.draft.delay_ms} path="delay_ms" label="Smoothing delay (ms)" />
+            <Field node={s.props.bitrate_kbps} bind:value={s.draft.bitrate_kbps} path="bitrate_kbps" label="Constant bit rate" required />
+            <Field node={s.props.delay_ms} bind:value={s.draft.delay_ms} path="delay_ms" label="Smoothing delay" />
           </div>
         </SettingsPanel>
         <SettingsPanel title="Output PIDs" intro="Which PID numbers the services and tables get in the outgoing stream.">
           <Field node={s.props.pids} bind:value={s.draft.pids} path="pids" bare />
         </SettingsPanel>
-        {#if moreKeys.length > 0 && (moreSet || !plain)}
-          <FormSection
-            title="Other settings"
-            intro="Settings of this multiplex that most people never change."
-          >
-            {@render muxMore()}
-          </FormSection>
-          {#snippet muxMore()}
-            <div class="fs-grid">
-              {#each moreKeys as key (key)}
-                <div data-setting={key}><Field node={s.props[key]} bind:value={s.draft[key]} path={key} /></div>
-              {/each}
-            </div>
-          {/snippet}
-        {/if}
         </div>
       {/snippet}
       {@render settingsOnly(general)}
@@ -910,8 +909,9 @@
   }
   .fgrid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-    gap: 14px 18px;
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 640px;
+    gap: var(--s-4);
     align-items: start;
   }
   .f {

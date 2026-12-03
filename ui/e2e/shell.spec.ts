@@ -98,6 +98,11 @@ test('the user menu holds the password, Two-factor authentication and Sign out',
   await expect(page.getByRole('menuitem', { name: 'Signed-in devices' })).toBeVisible();
   // This server supports two-factor authentication: /auth/me reports it.
   await expect(page.getByRole('menuitem', { name: 'Two-factor authentication' })).toBeVisible();
+  // Two-factor authentication has its own dialog, not the password one.
+  await page.getByRole('menuitem', { name: 'Two-factor authentication' }).click();
+  await expect(page.getByRole('dialog', { name: 'Two-factor authentication' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Change my password' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
 
   // A server whose /auth/me has no two-factor field (an older gammity) shows no entry.
   await page.route('**/api/v1/auth/me', async (route) => {

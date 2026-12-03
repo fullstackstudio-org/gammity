@@ -2743,6 +2743,9 @@ export interface InputInfo {
   id: string;
   /** Input type. */
   kind: string;
+  /** The local addresses an SRT listener input is bound to right now (`ip:port`; every
+   * address of the interface with `interface`); absent when it does not listen. */
+  listening?: string[];
   /** Failover priority, 1 = highest (configured, or the position in the list). */
   priority: number;
   /** The input runs: it is subscribed and analyzed (active, standby or higher priority kept
@@ -4372,6 +4375,9 @@ export interface OutputInfo {
   id: string;
   /** Output type. */
   kind: string;
+  /** The local addresses an SRT listener output is bound to right now (`ip:port`); absent
+   * when it does not listen (outputs on the shared SRT port: see `GET /srt`). */
+  listening?: string[];
   /** Low-latency HLS figures of a running HLS output with `low_latency`. */
   low_latency?: OutputLowLatency | null;
   /** The state of the HTTP push of an `http_push` output or of an HLS or DASH output with
@@ -5251,9 +5257,15 @@ export interface Scte35CueInfo {
   segmentations: Scte35Segmentation[];
   /** Increases with every cue of the stream's analyzer. */
   seq: number;
+  /** From the input, or inserted by hand (recognised by command, event id and splice time
+   * among the last cues this server inserted). */
+  source?: Scte35CueSource;
   /** One line for people. */
   summary: string;
 }
+
+/** Where a cue of the outgoing stream came from. */
+export type Scte35CueSource = "input" | "manual";
 
 /** Out of an ad break or back in. */
 export type Scte35CueType = "out" | "in";

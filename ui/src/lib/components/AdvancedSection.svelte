@@ -7,7 +7,7 @@
   import Icon from './Icon.svelte';
 
   let {
-    title = 'Advanced',
+    title = 'More options',
     changed = 0,
     filterable = false,
     storageKey,

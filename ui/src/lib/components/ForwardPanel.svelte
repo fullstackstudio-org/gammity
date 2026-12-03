@@ -37,6 +37,8 @@
     ),
   );
   const linkOutput = $derived(outputs.find((o) => o.type === 'link' && o.enabled !== false));
+  /** Whether the server is linked to any other at all; without links the peer line is noise. */
+  const linkedAnywhere = $derived((((config as { link?: { peers?: unknown[] } } | null)?.link?.peers ?? []) as unknown[]).length > 0);
   const hasEpg = $derived(!!s.draft?.epg);
 
   interface Peer {
@@ -74,8 +76,27 @@
     { title: 'Tables and data', rows: tables },
     { title: 'Tracks', rows: tracks },
   ].filter((g) => g.rows.length > 0));
-  /** Columns: component, in the stream, outputs, cluster, peers. */
-  const span = $derived(3 + outputs.length + peers.length);
+  /** The cluster column only means something with a cluster, or once this stream replicates over one. */
+  const showCluster = $derived(!!(config as { cluster?: unknown } | null)?.cluster || s.draft?.cluster != null);
+  /** Columns: component, in the stream, outputs, cluster (when there is one), peers. */
+  const span = $derived(2 + outputs.length + peers.length + (showCluster ? 1 : 0));
+
+  /** Plain names with one line each: the config's own names (EIT p/f, CA, NIT, TDT/TOT) mean nothing to most operators. */
+  const WORDS: Record<string, [string, string]> = {
+    eit_pf: ['Programme now and next', 'What is on now and what follows (EIT).'],
+    eit_schedule: ['Programme schedule', 'The guide for the coming days (EIT).'],
+    scte35: ['Ad markers', 'Cue points where an ad break may start (SCTE-35).'],
+    teletext: ['Teletext', 'Teletext pages and teletext subtitles.'],
+    subtitle: ['Subtitles', 'All subtitle tracks.'],
+    ca: ['Access control data', 'What a receiver needs to unscramble a channel (CA).'],
+    time: ['Clock and time zone', 'The time receivers set their clock by (TDT and TOT).'],
+    nit: ['Network information', 'The list of the multiplexes of the network (NIT).'],
+  };
+  const wordsOf = (row: ForwardRow): [string, string | undefined] => {
+    const w = WORDS[row.key];
+    if (w) return w;
+    return row.key.startsWith('audio:') ? [row.label, 'The audio track in this language.'] : [row.label, undefined];
+  };
 
   const clusterFilter = $derived((s.draft?.cluster as Obj | undefined)?.filter);
   const readonly = $derived(!s.editable);
@@ -107,18 +128,20 @@
 
 <SettingsPanel
   title="Forward downstream"
-  intro="Untick to stop a part of the stream from going out through an output, to the cluster or to a linked server. A part the stream already removes cannot be forwarded."
+  intro="Switch a part off to stop it going out through an output{showCluster ? ', to the cluster' : ''} or to a linked server. A part the stream already removes cannot be forwarded."
 >
   <div class="wrap">
     <table class="fwd">
       <thead>
         <tr>
-          <th scope="col" class="first">Component</th>
+          <th scope="col" class="first">Part of the stream</th>
           <th scope="col" class="c" title="What the stream's processing lets through">In the stream</th>
           {#each outputs as o, i (i)}
             <th scope="col" class="c" title="Output {String(o.id)}">{typeWord(String(o.type))}<span class="sub">{String(o.id)}</span></th>
           {/each}
-          <th scope="col" class="c" title="Intra-cluster replication (streams[].cluster.filter; without it the link output's filter)">Cluster</th>
+          {#if showCluster}
+            <th scope="col" class="c" title="Replication over the cluster">Cluster</th>
+          {/if}
           {#each peers as p (p.id)}
             <th scope="col" class="c" title="What link peer {p.id} gets">Peer<span class="sub">{p.id}</span></th>
           {/each}
@@ -129,9 +152,13 @@
           <tr class="grp"><th scope="colgroup" colspan={span}>{g.title}</th></tr>
           {#each g.rows as row (row.key)}
             {@const base = stream(row)}
+            {@const words = wordsOf(row)}
             <tr>
-              <th scope="row" class="first">{row.label}</th>
-              <td class="c"><span class:muted={!base}>{base ? 'Kept' : 'Removed by the stream'}</span></td>
+              <th scope="row" class="first">
+                {words[0]}
+                {#if words[1]}<span class="what">{words[1]}</span>{/if}
+              </th>
+              <td class="c"><span class:muted={!base}>{base ? 'Kept' : 'Removed'}</span></td>
               {#each outputs as o, i (i)}
                 <td class="c">
                   {#if !base}
@@ -139,31 +166,37 @@
                   {:else if isKeep(o.filter)}
                     <span class="t-small" title="This output has a keep filter; edit it in the output's settings">{passes(o.filter, row) ? 'Kept' : 'Not kept'}</span>
                   {:else}
-                    <input
-                      type="checkbox"
-                      aria-label="{row.label} on output {String(o.id)}"
-                      checked={passes(o.filter, row)}
+                    <button
+                      type="button"
+                      role="switch"
+                      class="switch"
+                      aria-checked={passes(o.filter, row)}
+                      aria-label="{words[0]} on output {String(o.id)}"
                       disabled={readonly}
-                      onchange={(e) => setOutput(o, row, e.currentTarget.checked)}
-                    />
+                      onclick={() => setOutput(o, row, !passes(o.filter, row))}
+                    ></button>
                   {/if}
                 </td>
               {/each}
-              <td class="c">
-                {#if !base}
-                  <span class="muted" title="Removed by the stream">&mdash;</span>
-                {:else if isKeep(clusterFilter)}
-                  <span class="t-small">{passes(clusterFilter, row) ? 'Kept' : 'Not kept'}</span>
-                {:else}
-                  <input
-                    type="checkbox"
-                    aria-label="{row.label} in cluster replication"
-                    checked={passes(clusterFilter ?? linkOutput?.filter, row)}
-                    disabled={readonly}
-                    onchange={(e) => setCluster(row, e.currentTarget.checked)}
-                  />
-                {/if}
-              </td>
+              {#if showCluster}
+                <td class="c">
+                  {#if !base}
+                    <span class="muted" title="Removed by the stream">&mdash;</span>
+                  {:else if isKeep(clusterFilter)}
+                    <span class="t-small">{passes(clusterFilter, row) ? 'Kept' : 'Not kept'}</span>
+                  {:else}
+                    <button
+                      type="button"
+                      role="switch"
+                      class="switch"
+                      aria-checked={passes(clusterFilter ?? linkOutput?.filter, row)}
+                      aria-label="{words[0]} in cluster replication"
+                      disabled={readonly}
+                      onclick={() => setCluster(row, !passes(clusterFilter ?? linkOutput?.filter, row))}
+                    ></button>
+                  {/if}
+                </td>
+              {/if}
               {#each peers as p (p.id)}
                 <td class="c"><span class:muted={!peerGets(p, row)}>{peerGets(p, row) ? 'Kept' : 'Removed'}</span></td>
               {/each}
@@ -173,8 +206,8 @@
       {/each}
     </table>
   </div>
-  {#if peers.length === 0}
-    <p class="t-small muted">No link peer sees this stream.</p>
+  {#if peers.length === 0 && linkedAnywhere}
+    <p class="t-small muted">No linked server sees this stream.</p>
   {/if}
 </SettingsPanel>
 
@@ -189,9 +222,18 @@
   }
   .fwd th,
   .fwd td {
-    padding: 9px var(--s-3);
+    padding: 10px var(--s-3);
     border-bottom: 1px solid var(--line);
     vertical-align: middle;
+  }
+  .what {
+    display: block;
+    margin-top: 1px;
+    font-size: var(--t-meta);
+    font-weight: 400;
+    line-height: 18px;
+    color: var(--ink-3);
+    white-space: normal;
   }
   .fwd thead th {
     border-bottom: 1px solid var(--line-strong);
@@ -203,7 +245,12 @@
   }
   .fwd th.first {
     text-align: left;
+  }
+  .fwd thead th.first {
     white-space: nowrap;
+  }
+  .fwd td .switch {
+    vertical-align: middle;
   }
   .fwd tbody th.first {
     font-weight: 500;
@@ -238,7 +285,6 @@
     font-size: var(--t-meta);
     font-weight: 600;
     color: var(--ink-2);
-    background: var(--sunk);
     border-bottom: 1px solid var(--line);
   }
 </style>

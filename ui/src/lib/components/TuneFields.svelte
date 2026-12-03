@@ -16,10 +16,13 @@
     issues = [],
     showPlp = true,
     long = false,
+    stack = false,
   }: {
     tune: Obj;
     /** Full names on the system switch (`DVB-C`), for a form with room; short ones (`C`) on cards. */
     long?: boolean;
+    /** One field per row (a page); cards keep the fields side by side. */
+    stack?: boolean;
     /** Delivery systems the device supports (device keys such as `dvbc_annex_a` are fine); all when unknown. */
     systems?: string[];
     disabled?: boolean;
@@ -70,7 +73,7 @@
     {/if}
   </div>
 
-  <div class="fields">
+  <div class="fields" class:stack>
     <div class="f">
       <label for="{uid}-freq">Frequency (MHz)</label>
       <input
@@ -170,6 +173,11 @@
     flex-wrap: wrap;
     gap: var(--s-4);
     align-items: flex-start;
+  }
+  /* One field per row on a page: the baselines of an input and a segmented control never line up in a row. */
+  .fields.stack {
+    flex-direction: column;
+    flex-wrap: nowrap;
   }
   .f {
     display: flex;

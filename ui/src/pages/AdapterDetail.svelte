@@ -67,19 +67,31 @@
 
   // svelte-ignore state_referenced_locally
   const watched = id;
+  // `/adapters/devices` is the list of tuners, not an adapter: an id typed or kept in a bookmark
+  // that equals a route word has no adapter behind it.
+  const RESERVED_IDS = ['devices'];
+  const reserved = RESERVED_IDS.includes(watched);
   onMount(() => {
     if (creating) return;
+    if (reserved) {
+      missing = true;
+      return;
+    }
     live.watchAdapter(watched);
     void api
       .get<AdapterDetail>(`/adapters/${encodeURIComponent(watched)}`)
-      .then((d) => live.seedAdapterDetail(d))
+      .then((d) => {
+        // Anything that is not an adapter (a list, an empty answer) is a missing adapter, not a crash.
+        if (!d || Array.isArray(d) || typeof d !== 'object' || !('status' in d)) missing = true;
+        else live.seedAdapterDetail(d);
+      })
       .catch((e) => {
         if (e instanceof ApiFailure && e.code === 'adapter_not_found') missing = true;
         else failure = errorText(e);
       });
   });
   onDestroy(() => {
-    if (!creating) live.unwatchAdapter(watched);
+    if (!creating && !reserved) live.unwatchAdapter(watched);
   });
 
   const detail = $derived(live.adapterDetails[id]);
@@ -397,10 +409,10 @@
   plain
   crumbs={[{ label: 'DVB', href: '#/adapters' }, { label: creating ? 'New adapter' : (detail?.name ?? id) }]}
   {lead}
-  tabs={creating ? undefined : pageTabs}
+  tabs={creating || missing ? undefined : pageTabs}
 >
   {#snippet actions()}
-    {#if !creating}
+    {#if !creating && !missing}
       <div class="acts">
         {#if auth.canAdmin}
           <a class="btn primary" href={adapterScanHref(id)} class:disabled={!detail}><Icon name="search" size={15} /> Scan for services</a>
@@ -424,8 +436,8 @@
 
 <div class="pg" class:stale={live.stale}>
   {#if missing || s.missing}
-    <EmptyState art="not-found" title="This adapter is not in the config." text="It may have been removed.">
-      <a class="btn" href="#/adapters">Go to the adapters</a>
+    <EmptyState art="not-found" title="This adapter does not exist." text="It may have been removed from the config, or the address is wrong.">
+      <a class="btn" href="#/adapters">Back to the adapters</a>
     </EmptyState>
   {:else if !creating && failure && !detail}
     <p class="fail">Could not read the adapter: {failure}</p>
@@ -586,7 +598,7 @@
                   {/each}
                 </div>
               </div>
-              <div data-setting="enabled"><Field node={s.props.enabled} bind:value={s.draft.enabled} path="enabled" label="Enabled (the adapter stays tuned)" /></div>
+              <div data-setting="enabled"><Field node={s.props.enabled} bind:value={s.draft.enabled} path="enabled" /></div>
             </div>
             {#if s.renamed}
               <p class="note">
@@ -653,7 +665,7 @@
                 moreKey="adapter-tune"
                 more={tuneMore}
               >
-                <TuneFields bind:tune={s.draft.tune} systems={tuneSystems} disabled={s.saving || !s.editable} issues={tuneIssues} showPlp={false} />
+                <TuneFields stack bind:tune={s.draft.tune} systems={tuneSystems} disabled={s.saving || !s.editable} issues={tuneIssues} showPlp={false} />
                 {#if satellite && !isSatip}
                   <div class="fs-grid">
                     <div class="f">
@@ -758,8 +770,14 @@
             <FormSection
               title="Reception"
               intro="How the card filters PIDs, and when gammity retunes after the signal is lost. The defaults suit almost every card."
+              moreChanged={countSet(RECEPTION_KEYS.filter((k) => k !== 'pid_filter'))}
+              moreProblems={problems(...RECEPTION_KEYS.filter((k) => k !== 'pid_filter'))}
+              moreKey="adapter-reception"
+              more={receptionMore}
             >
-              {@render receptionMore()}
+              <div class="fs-grid">
+                <div data-setting="pid_filter"><Field node={s.props.pid_filter} bind:value={s.draft.pid_filter} path="pid_filter" label="PID filtering" /></div>
+              </div>
             </FormSection>
 
             <FormSection title="T2-MI" intro="For a transponder that carries a T2-MI feed: take the inner stream of one PLP out of it. Not verified on real hardware.">
@@ -783,7 +801,6 @@
         </div>
         {#snippet receptionMore()}
           <div class="fs-grid">
-            <div data-setting="pid_filter"><Field node={s.props.pid_filter} bind:value={s.draft.pid_filter} path="pid_filter" label="PID filtering" /></div>
             <div data-setting="max_filters"><Field node={s.props.max_filters} bind:value={s.draft.max_filters} path="max_filters" /></div>
             <div data-setting="lock_timeout_s"><Field node={s.props.lock_timeout_s} bind:value={s.draft.lock_timeout_s} path="lock_timeout_s" /></div>
             <div data-setting="relock_grace_s"><Field node={s.props.relock_grace_s} bind:value={s.draft.relock_grace_s} path="relock_grace_s" /></div>

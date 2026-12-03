@@ -27,7 +27,7 @@
     degraded: { label: 'Degraded', color: 'var(--warn)' },
     starting: { label: 'Waiting', color: 'var(--wait)' },
     error: { label: 'Error', color: 'var(--alarm)' },
-    off: { label: 'Off', color: 'var(--off)' },
+    off: { label: 'Disabled', color: 'var(--off)' },
     idle: { label: 'Idle (on demand)', color: 'var(--wait)' },
     no_input: { label: 'No input', color: 'var(--ink-3)' },
   };

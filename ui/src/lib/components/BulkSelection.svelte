@@ -103,7 +103,7 @@
 
 <section class="sel" aria-label="Selected streams">
   <header>
-    <h2 class="t-label">{countOf(ids.length, 'stream')}</h2>
+    <h2>{countOf(ids.length, 'stream')}</h2>
     <button type="button" class="btn small" onclick={openAdd}><Icon name="plus" size={14} /> Add streams</button>
   </header>
   {#if ids.length > 8}
@@ -184,10 +184,6 @@
     flex-direction: column;
     gap: var(--s-2);
     min-width: 0;
-    padding: var(--s-3);
-    border: 1px solid var(--line);
-    border-radius: var(--r-panel);
-    background: var(--surface);
   }
   header {
     display: flex;
@@ -197,6 +193,10 @@
   }
   h2 {
     margin: 0;
+    font-size: var(--t-section);
+    line-height: 22px;
+    font-weight: 600;
+    color: var(--ink);
   }
   ul {
     margin: 0;
@@ -204,6 +204,7 @@
     list-style: none;
     max-height: 62vh;
     overflow: auto;
+    border-top: 1px solid var(--line);
   }
   li {
     display: flex;

@@ -81,7 +81,8 @@
         type={reveal ? 'text' : 'password'}
         autocomplete="off"
         spellcheck="false"
-        placeholder={'Value or ${env:NAME}'}
+        placeholder="Type the value"
+        title={'To keep it out of the config file, point to an environment variable instead: ${env:NAME}'}
         aria-describedby={describedby}
         aria-invalid={invalid}
         {disabled}

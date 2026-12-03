@@ -31,7 +31,7 @@
   import { IdFollower, numberedId, slugId, uniqueId } from '../ids';
   import { followLabel } from '../descramble';
   import { FORM_SECTION } from './section';
-  import { docLinkOf, enumLabel, fieldHelp, fieldLabel, helpOf, itemNoun, listWords, placeholderOf, splitHelp, unitOf } from './labels';
+  import { ROLE_HELP, docLinkOf, enumWord, fieldHelp, fieldLabel, helpOf, humanise, itemNoun, listWords, placeholderOf, splitHelp, unitOf } from './labels';
 
   let {
     node,
@@ -133,15 +133,17 @@
   const keyName = $derived(path.replace(/\[\d+\]/g, '').split('.').pop() ?? '');
   const numeric = $derived(shape.kind === 'integer' || shape.kind === 'number');
   /** The unit of a number in a form section, shown as a suffix in the field ("s", "ms", "%"). */
-  const unit = $derived(sectioned && numeric ? unitOf(keyName) : undefined);
+  const unit = $derived(numeric ? unitOf(keyName) : undefined);
   /** An option of an enum in words (form/labels.ts), or its stored value. */
-  const optionText = (v: string) => (sectioned ? (enumLabel(path, v) ?? v) : v);
+  const optionText = (v: string) => enumWord(path, v) ?? humanise(v);
+  /** The words of a type tag of a tagged union ("HLS", "Softcam (newcamd)"), never the raw tag. */
+  const tagWord = (ref: string | undefined, tag: string) => typeLabel(ref, tag) ?? enumWord('', tag) ?? humanise(tag);
   const isEmptyValue = $derived(value === undefined || value === null || value === '');
   /** "Default: 7 days" while the setting is empty or holds something else than its default (task 18.7). */
   const dflt = $derived.by(() => {
     if (inherit && isEmptyValue) return `Inherited: ${inherit}`;
     const d = defaultHint(shape, keyName, value);
-    if (d && sectioned && shape.kind === 'enum' && typeof def === 'string' && enumLabel(path, def)) return `Default: ${enumLabel(path, def)}`;
+    if (d && shape.kind === 'enum' && typeof def === 'string') return `Default: ${optionText(def)}`;
     return d;
   });
   // A label of the schema key names its unit in brackets ("Return after (s)"); in a form section
@@ -172,6 +174,8 @@
     const hidden = new Set([...(shape.kind === 'union' ? [shape.tagKey ?? 'type', 'enabled'] : []), ...skip]);
     // Known clients and players: "Any of these / All of these" only means something with both lists.
     if ((layout === 'KnownClient' || layout === 'KnownPlayer') && !bothListed(value, layout)) hidden.add('combine');
+    // InfluxDB: a 2.x server takes an organisation, a bucket and a token; a 1.x server a database and optionally a user name and password. Only the fields of the chosen version show.
+    if (layout === 'Exporter:influxdb') for (const k of value?.api === 'v1' ? ['org', 'bucket', 'token'] : ['database', 'username', 'password']) hidden.add(k);
     const all = Object.keys(props).filter((k) => !hidden.has(k));
     const first = (PRIMARY[layout] ?? []).filter((k) => all.includes(k));
     const main = PRIMARY[layout] ? first : all;
@@ -211,6 +215,12 @@
   const optionChars = $derived((shape.options ?? []).reduce((n, o) => n + optionText(o.value).length, 0));
   const segEnum = $derived(fewOptions && optionChars <= 28);
   const rowEnum = $derived(fewOptions && !segEnum);
+  /** The line under an option of a list of choices: what a listener role serves, else the schema's own sentence when it reads as words. */
+  function enumLine(o: { value: string; description?: string }): string {
+    if (/(^|\.)listeners(\[\d+\])?\.roles$/.test(path)) return ROLE_HELP[o.value] ?? '';
+    const d = o.description ? wordsOf(helpOf(o.description)) : '';
+    return d.length >= 12 && d.length <= 110 && !/[`{}=?&]|\/api\//.test(d) ? d : '';
+  }
   /** The sentence under an option row: only when it says more than the option itself. */
   function optHelp(o: { value: string; description?: string }): string {
     const d = o.description ? wordsOf(o.description) : '';
@@ -321,7 +331,8 @@
   const enumChoices = $derived<Choice[]>(
     (shape.options ?? []).map((o) => ({
       value: o.value,
-      detail: o.value === def ? 'default' : wordsOf(o.description?.split(/(?<=\.)\s/)[0]?.slice(0, 90) ?? '') || undefined,
+      title: optionText(o.value),
+      detail: o.value === def ? 'default' : undefined,
     })),
   );
 
@@ -967,11 +978,13 @@
     {@render message()}
   </div>
 {:else if shape.kind === 'array' && itemShape?.kind === 'enum'}
-  <fieldset class="f wide group">
+  <fieldset class="f wide group" aria-describedby={describedby}>
     <legend>{text}</legend>
+    {#if hint && !invalid}<p class="hint" id="{uid}-m">{hint}</p>{/if}
     <div class="checks">
       {#each itemShape.options ?? [] as opt (opt.value)}
-        <label class="inl" title={opt.description ? wordsOf(opt.description) : undefined}>
+        {@const line = enumLine(opt)}
+        <label class="chk">
           <input
             type="checkbox"
             disabled={off}
@@ -983,11 +996,12 @@
               value = [...set];
             }}
           />
-          {opt.value}
+          <span class="chk-t">{enumWord(path, opt.value) ?? humanise(opt.value)}</span>
+          {#if line}<span class="chk-x">{line}</span>{/if}
         </label>
       {/each}
     </div>
-    {@render message()}
+    {#if invalid}<p class="err" id="{uid}-m">{messages.join(' ')}</p>{/if}
   </fieldset>
 {:else if plain && shape.kind === 'array' && (!value || value.length === 0)}
   <!-- Nothing to show: an empty list of entries. -->
@@ -1006,43 +1020,33 @@
       {@const count = ctx.under(itemPath)}
       <section class="card" class:bad={count > 0} aria-label="{singular} {i + 1}">
         <header>
-          <span class="idx num" aria-hidden="true">{i + 1}</span>
-          {#if plain}
-            <strong class="ctitle">{typeLabel(itemShape?.ref, item?.type) ?? item?.type}{item?.id ? ` ${item.id}` : ''}</strong>
-            {#if item?.enabled === false}<span class="tag">Off</span>{/if}
-          {:else}
-          <div class="typesel">
-            <SearchableSelect
-              id="{uid}-t{i}"
-              label="Type of {singular} {i + 1}"
-              options={(itemShape.variants ?? []).filter((v) => offered.includes(v.tag) || v.tag === item?.type).map((v) => ({ value: v.tag, detail: typeLabel(itemShape?.ref, v.tag) }))}
-              value={item?.type}
-              onchange={(v) => v && retype(i, v)}
-              disabled={off}
-              mono
-            />
-          </div>
-          {/if}
-          {#if !plain && hasEnabled(item)}
-            <label class="inl">
-              <input
-                type="checkbox"
-                disabled={off}
-                checked={item?.enabled ?? true}
-                onchange={(e) => (value[i].enabled = e.currentTarget.checked ? undefined : false)}
-              />
-              Enabled
-            </label>
-          {/if}
+          {#if (value ?? []).length > 1}<span class="idx num" aria-hidden="true">{i + 1}</span>{/if}
+          <!-- The type of an existing entry is a heading (to change it, remove the entry and add another); the select is only for new entries. -->
+          <strong class="ctitle">{tagWord(itemShape?.ref, item?.type)}{item?.id ? ` ${item.id}` : ''}</strong>
+          {#if plain && item?.enabled === false}<span class="tag">Off</span>{/if}
           {#if count > 0}<span class="badge" role="status">{count} {count === 1 ? 'problem' : 'problems'}</span>{/if}
           <span class="sp"></span>
+          {#if !plain && hasEnabled(item)}
+            <span class="ctoggle">
+              <Toggle
+                id="{uid}-e{i}"
+                label="Enabled"
+                checked={item?.enabled ?? true}
+                disabled={off}
+                onchange={(next) => (value[i].enabled = next ? undefined : false)}
+              />
+            </span>
+          {/if}
           {#if !plain}
-            <button type="button" class="ib" disabled={off || i === 0} aria-label="Move {singular} {i + 1} up" onclick={() => move(i, -1)}>
-              <Icon name="up" size={16} />
-            </button>
-            <button type="button" class="ib" disabled={off || i === value.length - 1} aria-label="Move {singular} {i + 1} down" onclick={() => move(i, 1)}>
-              <Icon name="down" size={16} />
-            </button>
+            <!-- Moving only means something with more than one entry. -->
+            {#if value.length > 1}
+              <button type="button" class="ib" disabled={off || i === 0} aria-label="Move {singular} {i + 1} up" onclick={() => move(i, -1)}>
+                <Icon name="up" size={16} />
+              </button>
+              <button type="button" class="ib" disabled={off || i === value.length - 1} aria-label="Move {singular} {i + 1} down" onclick={() => move(i, 1)}>
+                <Icon name="down" size={16} />
+              </button>
+            {/if}
             <button type="button" class="ib danger" disabled={off} aria-label="Remove {singular} {i + 1}" onclick={() => removeAt(i)}>
               <Icon name="close" size={16} />
             </button>
@@ -1062,10 +1066,9 @@
           <SearchableSelect
             id="{uid}-add"
             label="Type of the new {singular}"
-            options={offered.map((tag) => ({ value: tag, detail: typeLabel(itemShape?.ref, tag) }))}
+            options={offered.map((tag) => ({ value: tag, title: tagWord(itemShape?.ref, tag) }))}
             bind:value={adding}
             disabled={off}
-            mono
           />
         </div>
       {/if}
@@ -1124,17 +1127,19 @@
         {@const count = ctx.under(itemPath)}
         <section class="card" class:bad={count > 0} aria-label="{singular} {i + 1}">
           <header>
-            <span class="idx num" aria-hidden="true">{i + 1}</span>
+            {#if (value ?? []).length > 1}<span class="idx num" aria-hidden="true">{i + 1}</span>{/if}
             <strong class="ctitle">{summaryOf(item, i)}</strong>
             {#if count > 0}<span class="badge" role="status">{count} {count === 1 ? 'problem' : 'problems'}</span>{/if}
             <span class="sp"></span>
             {#if !plain}
-              <button type="button" class="ib" disabled={off || i === 0} aria-label="Move {singular} {i + 1} up" onclick={() => move(i, -1)}>
-                <Icon name="up" size={16} />
-              </button>
-              <button type="button" class="ib" disabled={off || i === value.length - 1} aria-label="Move {singular} {i + 1} down" onclick={() => move(i, 1)}>
-                <Icon name="down" size={16} />
-              </button>
+              {#if value.length > 1}
+                <button type="button" class="ib" disabled={off || i === 0} aria-label="Move {singular} {i + 1} up" onclick={() => move(i, -1)}>
+                  <Icon name="up" size={16} />
+                </button>
+                <button type="button" class="ib" disabled={off || i === value.length - 1} aria-label="Move {singular} {i + 1} down" onclick={() => move(i, 1)}>
+                  <Icon name="down" size={16} />
+                </button>
+              {/if}
               <button type="button" class="ib danger" disabled={off} aria-label="Remove {singular} {i + 1}" onclick={() => removeAt(i)}>
                 <Icon name="close" size={16} />
               </button>
@@ -1242,7 +1247,7 @@
       <SearchableSelect
         id="{uid}-t"
         label={text}
-        options={(shape.variants ?? []).filter((v) => !exclude.includes(v.tag)).map((v) => ({ value: v.tag, detail: typeLabel(shape.ref, v.tag) }))}
+        options={(shape.variants ?? []).filter((v) => !exclude.includes(v.tag)).map((v) => ({ value: v.tag, title: tagWord(shape.ref, v.tag) }))}
         value={value?.[shape.tagKey ?? 'type']}
         onchange={(tag) => (value = tag === undefined || tag === '' ? undefined : retag(ctx.model, shape.node, shape.tagKey ?? 'type', tag, value))}
         clearable={shape.nullable}
@@ -1250,7 +1255,6 @@
         placeholder={follow ?? 'Choose a type'}
         disabled={off}
         {describedby}
-        mono
       />
     </div>
     {#if invalid}<p class="err" id="{uid}-m">{messages.join(' ')}</p>{:else if hint}<p class="hint" id="{uid}-m">{hint} {@render docMore()}</p>{/if}
@@ -1264,10 +1268,12 @@
 {/if}
 
 <style>
+  /* One field per row, like the form sections; a short true pair goes in a .fs-pair. */
   .fgrid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-    gap: var(--s-4) var(--s-5);
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 640px;
+    gap: var(--s-4);
     align-items: start;
   }
   .fstack {
@@ -1463,8 +1469,31 @@
   }
   .checks {
     display: flex;
-    flex-wrap: wrap;
-    gap: 6px var(--s-4);
+    flex-direction: column;
+    gap: var(--s-2);
+    max-width: 640px;
+  }
+  /* A choice of a list: the word, and under it one line that says what it does. */
+  .chk {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr);
+    column-gap: 10px;
+    align-items: start;
+    cursor: pointer;
+  }
+  .chk > input {
+    margin: 2px 0 0;
+    grid-row: 1 / span 2;
+  }
+  .chk-t {
+    color: var(--ink);
+    line-height: 22px;
+  }
+  .chk-x {
+    grid-column: 2;
+    font-size: var(--t-meta);
+    line-height: 18px;
+    color: var(--ink-3);
   }
   /* A group of fields inside a form: a sub-heading and space, never a box in a box. */
   .fset {
@@ -1596,6 +1625,14 @@
     color: var(--ink-2);
     font-size: var(--t-meta);
     font-weight: 600;
+  }
+  .ctoggle {
+    display: inline-flex;
+    align-items: center;
+  }
+  .ctoggle :global(.tg) {
+    padding-block: 0;
+    min-height: 0;
   }
   .typesel {
     min-width: 200px;

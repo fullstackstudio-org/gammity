@@ -6,9 +6,11 @@
 
 import { api, ApiFailure, errorText } from '../api';
 import type { ConfigView, WriteResult } from '../api-types';
+import { impactConfirm, reviewChangesOn, type QuickConfirm } from '../directsave';
 import { FormContext } from '../form/context.svelte';
 import { shortRevision } from '../format';
 import { live } from '../live.svelte';
+import { fetchPlan } from '../plan';
 import { loadSchema, prune, validate, type Issue, type Node, type SchemaModel } from '../schema';
 import { clone, mergeDeep, stableJson } from '../streamedit';
 import { toasts } from '../toast.svelte';
@@ -252,6 +254,34 @@ export class TranscodeEdit {
       return;
     }
     this.reviewing = true;
+  }
+
+  /**
+   * The Save button. With review on it opens the review dialog (like `review()`); with review off
+   * (`ui.review_changes`, the default) the plan decides: problems open the review, a change that
+   * restarts channels returns the confirmation to ask first, and anything else is saved at once.
+   * Returns that confirmation, or null when the change was saved or the review was opened.
+   */
+  async saveOrReview(): Promise<QuickConfirm | null> {
+    if (reviewChangesOn()) {
+      this.review();
+      return null;
+    }
+    this.attempted = true;
+    this.general = null;
+    if (this.clientIssues.length > 0) {
+      toasts.show('warn', 'Some settings need attention before this can be saved.');
+      return null;
+    }
+    const plan = await fetchPlan('/config/plan', this.planBody());
+    if (plan?.validation?.valid === false) {
+      this.reviewing = true;
+      return null;
+    }
+    const high = impactConfirm(plan);
+    if (high) return high;
+    await this.save();
+    return null;
   }
 
   async save() {

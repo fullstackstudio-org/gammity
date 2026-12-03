@@ -404,7 +404,7 @@ test('inputs and outputs are added and removed in their tabs, and every write go
   // Add output: a protocol picker, then the drawer of the new output.
   await sectionTab(page, 'Outputs').click();
   await page.getByRole('button', { name: 'Add output' }).click();
-  await page.getByRole('dialog', { name: 'Add output' }).getByRole('button', { name: /^DASH/ }).click();
+  await page.getByRole('dialog', { name: 'Add output' }).getByRole('radio', { name: /^DASH/ }).click();
   await expect(drawer(page)).toContainText('DASH output');
   await drawer(page).getByRole('button', { name: 'Done' }).click();
   await expect(page.getByRole('button', { name: /^Edit output/ })).toHaveCount(3);

@@ -16,7 +16,7 @@
   } from '../lib/api-types';
   import { api, ApiFailure, errorText } from '../lib/api';
   import { auth } from '../lib/auth.svelte';
-  import { dateTime, int, shortRevision } from '../lib/format';
+  import { int, shortRevision } from '../lib/format';
   import { toasts } from '../lib/toast.svelte';
   import DiffView from '../lib/components/DiffView.svelte';
   import EmptyState from '../lib/components/EmptyState.svelte';
@@ -56,7 +56,17 @@
 
   const key = (v: ConfigVersion) => `${v.time}-${v.revision}`;
   const pretty = (value: unknown) => JSON.stringify(value, null, 2);
-  const when = (v: ConfigVersion) => dateTime(Date.parse(v.time));
+  // "3 Dec, 15:58": the month in words (day/month numbers read both ways), the year only when it is not this one.
+  const thisYear = new Date().getFullYear();
+  const dayFormat = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
+  const yearFormat = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  const clockFormat = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
+  const when = (v: ConfigVersion) => {
+    const at = new Date(Date.parse(v.time));
+    return `${(at.getFullYear() === thisYear ? dayFormat : yearFormat).format(at)}, ${clockFormat.format(at)}`;
+  };
+  /** The column "Changed" only shows when at least one version says what it changed (a version from a start or a file edit may not). */
+  const anyChange = $derived(list.some((v) => summary(v.summary) !== ''));
   const openVersion = $derived(list.find((v) => key(v) === openKey) ?? null);
   const openIndex = $derived(openVersion ? list.indexOf(openVersion) : -1);
 
@@ -225,8 +235,7 @@
             <th>Time</th>
             <th>Who</th>
             <th>Source</th>
-            <th>Changed</th>
-            <th>Revision</th>
+            {#if anyChange}<th>Changed</th>{/if}
           </tr>
         </thead>
         <tbody>
@@ -250,13 +259,13 @@
                 >
                 {#if v.current}<span class="tag now">Running</span>{/if}
               </td>
-              <td class="muted">{summary(v.summary)}</td>
-              <td class="mono">{v.revision}</td>
+              {#if anyChange}<td class="muted">{summary(v.summary)}</td>{/if}
             </tr>
             {#if openKey === key(v)}
               <tr class="detail" id={`version-${key(v)}`}>
                 <td></td>
-                <td colspan="5">
+                <td colspan={anyChange ? 4 : 3}>
+                  <p class="t-small muted rev">Revision <span class="mono">{v.revision}</span></p>
                   <div class="tools">
                     <label class="pick">
                       <span class="t-label">Compare with</span>
@@ -300,7 +309,7 @@
             {/if}
           {:else}
             <tr>
-              <td colspan="6" class="empty">
+              <td colspan={anyChange ? 5 : 4} class="empty">
                 {#if loading}
                   <span class="muted">Loading…</span>
                 {:else}
@@ -404,6 +413,9 @@
   }
   .sp {
     flex: 1;
+  }
+  .rev {
+    margin: 0 0 8px;
   }
   .empty {
     padding: 0 !important;

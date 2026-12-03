@@ -13,7 +13,7 @@
   import { live } from '../live.svelte';
   import { toasts } from '../toast.svelte';
   import { expiryWords, ITEM_WORDS, looksLikePkcs12, splitDomains, toBase64 } from '../tlsview';
-  import AdvancedSection from './AdvancedSection.svelte';
+  import FormSection from '../form/FormSection.svelte';
   import CopyField from './CopyField.svelte';
   import Icon from './Icon.svelte';
   import '../../pages/link/drawer.css';
@@ -162,6 +162,8 @@
     if (!target && allListeners.length > 0) target = allListeners[0];
   });
   const wantsPassword = $derived(files.some((f) => looksLikePkcs12(f.name)));
+  /** The files were checked and the server found them usable: the next step is to install. */
+  const usable = $derived(!!analysis && analysis.errors.length === 0);
 
   function pick(list: FileList | null | undefined) {
     if (!list || list.length === 0) return;
@@ -374,9 +376,8 @@
 </script>
 
 {#if auth.canAdmin}
-  <div class="tls" data-block="tls">
-    <section aria-labelledby="{uid}-certs">
-      <h3 id="{uid}-certs">Certificates</h3>
+  <div class="fs-list tls" data-block="tls">
+    <FormSection title="Certificates" intro="The certificate each HTTPS listener serves, who issued it and when it expires.">
       {#if failure}
         <p class="bad" role="alert">{failure}</p>
       {:else if overview === null}
@@ -422,139 +423,141 @@
           </p>
         {/if}
         <p class="t-meta muted">
-          An alert (<span class="mono">tls_cert_expiring</span>) goes out {overview.expiry_days > 0 ? `${overview.expiry_days} days before a certificate expires` : 'never: the expiry alert is off'}.
+          {overview.expiry_days > 0 ? `An alert goes out ${overview.expiry_days} days before a certificate expires.` : 'The alert before a certificate expires is off.'}
           Change it in <a href="#/settings/alerts">Settings, Alerts</a>.
         </p>
       {/if}
-    </section>
+    </FormSection>
 
-    <section aria-labelledby="{uid}-up" class="panel">
-      <header>
-        <h3 id="{uid}-up">Upload a certificate</h3>
-        <p class="t-meta">Drop all the files you got, in any form: certificate, intermediates or a full chain, the private key, or one PKCS#12/PFX file. gammity sorts them, checks that the key belongs to the certificate and stores them privately.</p>
-      </header>
-      <div class="ld-form">
-        <div class="ld-field">
-          <label class="ld-label" for="{uid}-target">Listener</label>
-          <select id="{uid}-target" class="field mono" bind:value={target}>
-            {#each allListeners as b (b)}<option value={b}>{b}</option>{/each}
-          </select>
-        </div>
-        <div
-          class="drop"
-          class:on={dragging}
-          role="button"
-          tabindex="0"
-          aria-label="Choose certificate files"
-          onclick={() => input?.click()}
-          onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), input?.click())}
-          ondragover={(e) => (e.preventDefault(), (dragging = true))}
-          ondragleave={() => (dragging = false)}
-          ondrop={(e) => (e.preventDefault(), (dragging = false), pick(e.dataTransfer?.files))}
-        >
-          <Icon name="download" size={18} />
-          <span>Drop files here or <u>choose files</u></span>
-          <span class="t-meta muted">.pem .crt .cer .key .der .p12 .pfx</span>
-        </div>
-        <input
-          bind:this={input}
-          class="sr-only"
-          type="file"
-          multiple
-          accept=".pem,.crt,.cer,.key,.der,.p12,.pfx,.txt"
-          aria-label="Certificate files"
-          data-testid="tls-files"
-          onchange={(e) => pick((e.currentTarget as HTMLInputElement).files)}
-        />
-        {#if files.length > 0}
-          <ul class="files" aria-label="Chosen files">
-            {#each files as f, i (f.name + i)}
-              <li><span class="mono">{f.name}</span> <button type="button" class="btn ghost small" aria-label="Remove {f.name}" onclick={() => removeFile(i)}><Icon name="close" size={12} /></button></li>
-            {/each}
-          </ul>
-        {/if}
-        {#if wantsPassword}
+    <FormSection
+        title="Upload a certificate"
+        intro="Drop the files you got, in any form. gammity sorts them, checks that the key belongs to the certificate and stores them privately."
+      >
+        <div class="fs-grid">
           <div class="ld-field">
-            <label class="ld-label" for="{uid}-pw">Password of the PKCS#12/PFX file</label>
-            <input id="{uid}-pw" class="field" type="password" autocomplete="off" bind:value={password} />
+            <label class="ld-label" for="{uid}-target">Listener</label>
+            <select id="{uid}-target" class="field mono" bind:value={target}>
+              {#each allListeners as b (b)}<option value={b}>{b}</option>{/each}
+            </select>
+            <p class="ld-hint">The listener that serves the certificate over HTTPS.</p>
           </div>
-        {/if}
-        {#if analysis}
-          <div class="result" aria-label="What the files hold" data-usable={analysis.errors.length === 0}>
-            <ul class="items">
-              {#each analysis.items as it, i (i)}
-                <li><span class="kind">{ITEM_WORDS[it.kind] ?? it.kind}</span> <span class="t-small">{it.detail}</span> <span class="t-meta muted mono">{it.file}</span></li>
+          <div
+            class="drop"
+            class:on={dragging}
+            role="button"
+            tabindex="0"
+            aria-label="Choose certificate files"
+            onclick={() => input?.click()}
+            onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), input?.click())}
+            ondragover={(e) => (e.preventDefault(), (dragging = true))}
+            ondragleave={() => (dragging = false)}
+            ondrop={(e) => (e.preventDefault(), (dragging = false), pick(e.dataTransfer?.files))}
+          >
+            <Icon name="download" size={18} />
+            <span>Drop files here or <u>choose files</u></span>
+            <span class="t-meta muted">A certificate with its chain and key, or one .p12 or .pfx file.</span>
+          </div>
+          <input
+            bind:this={input}
+            class="sr-only"
+            type="file"
+            multiple
+            accept=".pem,.crt,.cer,.key,.der,.p12,.pfx,.txt"
+            aria-label="Certificate files"
+            data-testid="tls-files"
+            onchange={(e) => pick((e.currentTarget as HTMLInputElement).files)}
+          />
+          {#if files.length > 0}
+            <ul class="files" aria-label="Chosen files">
+              {#each files as f, i (f.name + i)}
+                <li><span class="mono">{f.name}</span> <button type="button" class="btn ghost small" aria-label="Remove {f.name}" onclick={() => removeFile(i)}><Icon name="close" size={12} /></button></li>
               {/each}
             </ul>
-            {#if analysis.chain[0]}
-              {@const leaf = analysis.chain[0]}
-              <p class="t-small">For <strong>{leaf.names.join(', ')}</strong>, issued by {leaf.self_signed ? 'itself (self-signed)' : leaf.issuer}, valid until {leaf.not_after.slice(0, 10)}.</p>
-            {/if}
-            {#if analysis.errors.length + analysis.warnings.length > 0}
-              <ul class="findings">
-                {#each analysis.errors as f (f.message)}<li class="bad"><Icon name="warn" size={14} /> {f.message}</li>{/each}
-                {#each analysis.warnings as f (f.message)}<li class="warn"><Icon name="info" size={14} /> {f.message}</li>{/each}
+          {/if}
+          {#if wantsPassword}
+            <div class="ld-field">
+              <label class="ld-label" for="{uid}-pw">Password of the PKCS#12/PFX file</label>
+              <input id="{uid}-pw" class="field" type="password" autocomplete="off" bind:value={password} />
+            </div>
+          {/if}
+          {#if analysis}
+            <div class="result" aria-label="What the files hold" data-usable={analysis.errors.length === 0}>
+              <ul class="items">
+                {#each analysis.items as it, i (i)}
+                  <li><span class="kind">{ITEM_WORDS[it.kind] ?? it.kind}</span> <span class="t-small">{it.detail}</span> <span class="t-meta muted mono">{it.file}</span></li>
+                {/each}
               </ul>
-            {:else}
-              <p class="ok"><Icon name="check" size={14} /> The key belongs to the certificate and the chain is complete.</p>
-            {/if}
-          </div>
-        {/if}
-        {#if uploadError}<p class="ld-err" role="alert">{uploadError}</p>{/if}
-        <div class="row">
-          <button type="button" class="btn" disabled={checking || files.length === 0} onclick={check}>{checking ? 'Checking' : 'Check files'}</button>
-          <button type="button" class="btn primary" disabled={installing || !analysis || analysis.errors.length > 0 || !target} onclick={install}>
-            {installing ? 'Installing' : `Install on ${target || 'listener'}`}
-          </button>
-        </div>
-      </div>
-    </section>
-
-    <section aria-labelledby="{uid}-acme" class="panel" data-block="acme">
-      <header>
-        <h3 id="{uid}-acme">Let's Encrypt</h3>
-        <p class="t-meta">A free certificate that gammity gets and renews by itself, 30 days before it expires.</p>
-      </header>
-      {#each acmeStatus?.certificates ?? [] as c (c.cert)}
-        {@const st = STATE_WORDS[c.state]}
-        {@const step = stepOf(c)}
-        <div class="acme-cert" data-acme-cert={c.domains[0]} aria-label="Let's Encrypt certificate for {c.domains.join(', ')}">
-          <div class="acme-head">
-            <span class="mono bind">{c.domains.join(', ')}</span>
-            <span class="pill {st.tone}" data-acme-state={c.state}>{st.text}</span>
-            {#if c.staging}<span class="t-meta muted">Test certificate</span>{/if}
-          </div>
-          {#if c.phase || (watching && c.state === 'pending')}
-            <ol class="steps" aria-label="Progress">
-              {#each STEPS as s, i (s.label)}
-                <li class:done={i < step} class:now={i === step}>
-                  {#if i < step}<Icon name="check" size={14} />{:else}<span class="dot" aria-hidden="true"></span>{/if}
-                  {s.label}
-                </li>
-              {/each}
-            </ol>
+              {#if analysis.chain[0]}
+                {@const leaf = analysis.chain[0]}
+                <p class="t-small">For <strong>{leaf.names.join(', ')}</strong>, issued by {leaf.self_signed ? 'itself (self-signed)' : leaf.issuer}, valid until {leaf.not_after.slice(0, 10)}.</p>
+              {/if}
+              {#if analysis.errors.length + analysis.warnings.length > 0}
+                <ul class="findings">
+                  {#each analysis.errors as f (f.message)}<li class="bad"><Icon name="warn" size={14} /> {f.message}</li>{/each}
+                  {#each analysis.warnings as f (f.message)}<li class="warn"><Icon name="info" size={14} /> {f.message}</li>{/each}
+                </ul>
+              {:else}
+                <p class="ok"><Icon name="check" size={14} /> The key belongs to the certificate and the chain is complete.</p>
+              {/if}
+            </div>
           {/if}
-          <dl class="facts">
-            <div><dt>Listener</dt><dd class="mono">{c.listeners.join(', ')}</dd></div>
-            {#if c.not_after_ms}
-              <div><dt>Valid until</dt><dd class="num">{when(c.not_after_ms).slice(0, 10)}{c.days_left !== undefined ? ` (${c.days_left} days)` : ''}</dd></div>
-            {/if}
-            <div><dt>Auto-renew</dt><dd>On</dd></div>
-            <div><dt>{c.state === 'valid' ? 'Next renewal' : 'Next attempt'}</dt><dd class="num">{c.phase ? 'Now' : when(c.next_attempt_ms)}</dd></div>
-            {#if c.issuer}<div><dt>Issuer</dt><dd>{c.issuer}</dd></div>{/if}
-          </dl>
-          {#if c.last_error && c.state !== 'valid'}
-            <p class="bad t-small" role="status"><Icon name="warn" size={14} /> {c.last_error}</p>
-          {/if}
+          {#if uploadError}<p class="ld-err" role="alert">{uploadError}</p>{/if}
+          <!-- One primary step at a time: check the files first, then install what was checked. -->
           <div class="row">
-            <button type="button" class="btn small" disabled={!!c.phase || renewing === c.cert} onclick={() => renewNow(c)}>
-              {c.phase ? 'Working' : 'Renew now'}
+            <button type="button" class="btn" class:primary={!usable} disabled={checking || files.length === 0} onclick={check}>{checking ? 'Checking' : 'Check files'}</button>
+            <button type="button" class="btn" class:primary={usable} disabled={installing || !usable || !target} onclick={install}>
+              {installing ? 'Installing' : `Install on ${target || 'listener'}`}
             </button>
           </div>
         </div>
-      {/each}
-      <form class="ld-form" onsubmit={(e) => (e.preventDefault(), void getCertificate())}>
-        <div class="two">
+    </FormSection>
+
+    <div data-block="acme">
+      <FormSection
+        title="Let's Encrypt"
+        intro="A free certificate that gammity gets and renews by itself, 30 days before it expires."
+        more={acmeMore}
+        moreKey="tls-acme"
+      >
+        {#each acmeStatus?.certificates ?? [] as c (c.cert)}
+          {@const st = STATE_WORDS[c.state]}
+          {@const step = stepOf(c)}
+          <div class="acme-cert" data-acme-cert={c.domains[0]} aria-label="Let's Encrypt certificate for {c.domains.join(', ')}">
+            <div class="acme-head">
+              <span class="mono bind">{c.domains.join(', ')}</span>
+              <span class="pill {st.tone}" data-acme-state={c.state}>{st.text}</span>
+              {#if c.staging}<span class="t-meta muted">Test certificate</span>{/if}
+            </div>
+            {#if c.phase || (watching && c.state === 'pending')}
+              <ol class="steps" aria-label="Progress">
+                {#each STEPS as s, i (s.label)}
+                  <li class:done={i < step} class:now={i === step}>
+                    {#if i < step}<Icon name="check" size={14} />{:else}<span class="dot" aria-hidden="true"></span>{/if}
+                    {s.label}
+                  </li>
+                {/each}
+              </ol>
+            {/if}
+            <dl class="facts">
+              <div><dt>Listener</dt><dd class="mono">{c.listeners.join(', ')}</dd></div>
+              {#if c.not_after_ms}
+                <div><dt>Valid until</dt><dd class="num">{when(c.not_after_ms).slice(0, 10)}{c.days_left !== undefined ? ` (${c.days_left} days)` : ''}</dd></div>
+              {/if}
+              <div><dt>Auto-renew</dt><dd>On</dd></div>
+              <div><dt>{c.state === 'valid' ? 'Next renewal' : 'Next attempt'}</dt><dd class="num">{c.phase ? 'Now' : when(c.next_attempt_ms)}</dd></div>
+              {#if c.issuer}<div><dt>Issuer</dt><dd>{c.issuer}</dd></div>{/if}
+            </dl>
+            {#if c.last_error && c.state !== 'valid'}
+              <p class="bad t-small" role="status"><Icon name="warn" size={14} /> {c.last_error}</p>
+            {/if}
+            <div class="row">
+              <button type="button" class="btn small" disabled={!!c.phase || renewing === c.cert} onclick={() => renewNow(c)}>
+                {c.phase ? 'Working' : 'Renew now'}
+              </button>
+            </div>
+          </div>
+        {/each}
+        <form class="fs-grid" onsubmit={(e) => (e.preventDefault(), void getCertificate())}>
           <div class="ld-field">
             <label class="ld-label" for="{uid}-adom">Domain names</label>
             <input id="{uid}-adom" class="field mono" autocomplete="off" spellcheck="false" placeholder="tv.example.com" bind:value={acmeDomains} />
@@ -565,159 +568,135 @@
             <input id="{uid}-amail" class="field" type="email" autocomplete="email" placeholder="ops@example.com" bind:value={acmeEmail} />
             <p class="ld-hint">Let's Encrypt writes here when a certificate is about to expire.</p>
           </div>
-        </div>
-        <div class="ld-field">
-          <label class="ld-label" for="{uid}-alis">Listener</label>
-          <select id="{uid}-alis" class="field mono" bind:value={acmeListener}>
-            {#each httpsTargets as b (b)}<option value={b}>{b}{allListeners.includes(b) ? '' : ' (new)'}</option>{/each}
-          </select>
-        </div>
-        <div class="ld-checks">
-          {#if challengeListener}
-            <p class="t-small">Listener <span class="mono">{challengeListener}</span> answers the challenge.</p>
-          {:else}
-            <Toggle
-              checked={acmeCreateHttp}
-              onchange={(v) => (acmeCreateHttp = v)}
-              label="Add a listener on port 80 for the challenge"
-              help="Let's Encrypt checks the domain over plain HTTP on port 80. This listener serves nothing but that check."
-            />
-          {/if}
-        </div>
-        {#if acmeError}<p class="ld-err" role="alert">{acmeError}</p>{/if}
-        <div class="row"><button type="submit" class="btn primary" disabled={ordering}>{ordering ? 'Requesting' : 'Get certificate'}</button></div>
-        <AdvancedSection title="More options" storageKey="tls-acme">
-          {#snippet children()}
-            <div class="ld-checks">
-              <Toggle
-                checked={acmeStaging}
-                onchange={(v) => (acmeStaging = v)}
-                label="Test certificate"
-                help="From the Let's Encrypt staging service: browsers do not trust it, but its limits are high. Good for a first try."
-              />
-              <Toggle
-                checked={behindNat}
-                onchange={(v) => (behindNat = v)}
-                label="Request even when DNS points elsewhere"
-                help="For a server behind a NAT or proxy that forwards port 80 here, where the DNS check cannot see the way."
-              />
-              <Toggle
-                checked={useCertbot}
-                onchange={(v) => (useCertbot = v)}
-                label="Use certbot instead"
-                help="Certificates from certbot on this server, renewed by certbot's timer. certbot needs root: gammity prepares everything and gives you one command to run."
-              />
-            </div>
-          {/snippet}
-        </AdvancedSection>
-      </form>
-    </section>
-
-    {#if useCertbot}
-    <section aria-labelledby="{uid}-le" class="panel" data-block="certbot">
-      <header>
-        <h3 id="{uid}-le">Let's Encrypt with certbot</h3>
-        <p class="t-meta">A free certificate that renews by itself, through certbot on this server. certbot needs root, so gammity prepares and checks everything here and gives you one command to run.</p>
-      </header>
-      <form class="ld-form" onsubmit={(e) => (e.preventDefault(), void prepare())}>
-        <div class="two">
           <div class="ld-field">
-            <label class="ld-label" for="{uid}-dom">Domain names</label>
-            <input id="{uid}-dom" class="field mono" autocomplete="off" spellcheck="false" placeholder="tv.example.com" bind:value={domains} />
-            <p class="ld-hint">Their DNS must point at this server. Several: separate with commas.</p>
+            <label class="ld-label" for="{uid}-alis">Listener</label>
+            <select id="{uid}-alis" class="field mono" bind:value={acmeListener}>
+              {#each httpsTargets as b (b)}<option value={b}>{b}{allListeners.includes(b) ? '' : ' (new)'}</option>{/each}
+            </select>
+            <p class="ld-hint">The listener that serves the certificate. A new one on port 443 is added when none exists.</p>
           </div>
-          <div class="ld-field">
-            <label class="ld-label" for="{uid}-mail">E-mail for the account</label>
-            <input id="{uid}-mail" class="field" type="email" autocomplete="email" placeholder="ops@example.com" bind:value={email} />
-            <p class="ld-hint">Let's Encrypt writes here when a certificate is about to expire.</p>
+          <div class="ld-checks">
+            {#if challengeListener}
+              <p class="t-small">Listener <span class="mono">{challengeListener}</span> answers the challenge.</p>
+            {:else}
+              <Toggle
+                checked={acmeCreateHttp}
+                onchange={(v) => (acmeCreateHttp = v)}
+                label="Add a listener on port 80 for the challenge"
+                help="Let's Encrypt checks the domain over plain HTTP on port 80. This listener serves nothing but that check."
+              />
+            {/if}
           </div>
-        </div>
-        <div class="ld-field">
-          <label class="ld-label" for="{uid}-lel">Listener</label>
-          <select id="{uid}-lel" class="field mono" bind:value={leListener}>
-            <option value="">The listener with HTTPS, or the one on port 443</option>
-            {#each allListeners as b (b)}<option value={b}>{b}</option>{/each}
-          </select>
-        </div>
-        <div class="ld-checks">
-          {#if overview && !overview.challenge_listener}
-            <Toggle
-              checked={createHttp}
-              onchange={(v) => (createHttp = v)}
-              label="Add a listener on port 80 for the challenge"
-              help="Let's Encrypt checks the domain over plain HTTP on port 80. This listener serves nothing but that check. Without it, certbot answers itself, which needs port 80 free."
-            />
-          {:else if overview?.challenge_listener}
-            <p class="t-small">Listener <span class="mono">{overview.challenge_listener}</span> answers the challenge.</p>
-          {/if}
+          {#if acmeError}<p class="ld-err" role="alert">{acmeError}</p>{/if}
+          <div class="row"><button type="submit" class="btn primary" disabled={ordering}>{ordering ? 'Requesting' : 'Get certificate'}</button></div>
+        </form>
+      </FormSection>
+      {#snippet acmeMore()}
+        <div class="fs-grid">
           <Toggle
-            checked={staging}
-            onchange={(v) => (staging = v)}
+            checked={acmeStaging}
+            onchange={(v) => (acmeStaging = v)}
             label="Test certificate"
             help="From the Let's Encrypt staging service: browsers do not trust it, but its limits are high. Good for a first try."
           />
+          <Toggle
+            checked={behindNat}
+            onchange={(v) => (behindNat = v)}
+            label="Request even when DNS points elsewhere"
+            help="For a server behind a NAT or proxy that forwards port 80 here, where the DNS check cannot see the way."
+          />
+          <Toggle
+            checked={useCertbot}
+            onchange={(v) => (useCertbot = v)}
+            label="Use certbot instead"
+            help="Certificates from certbot on this server, renewed by certbot's timer. certbot needs root: gammity prepares everything and gives you one command to run."
+          />
         </div>
-        {#if leError}<p class="ld-err" role="alert">{leError}</p>{/if}
-        <div class="row"><button type="submit" class="btn primary" disabled={preparing}>{preparing ? 'Checking' : 'Check and prepare'}</button></div>
-      </form>
-      {#if plan}
-        <div class="result" aria-label="Let's Encrypt preparation">
-          <ul class="findings">
-            {#each plan.dns as d (d.domain)}
-              <li class={d.ok ? 'ok' : 'bad'}><Icon name={d.ok ? 'check' : 'warn'} size={14} /> <span class="mono">{d.domain}</span> {d.verdict}</li>
-            {/each}
-            {#if plan.certbot}
-              <li class="ok"><Icon name="check" size={14} /> certbot found: <span class="mono">{plan.certbot}</span></li>
-            {:else}
-              <li class="bad"><Icon name="warn" size={14} /> {plan.install_hint}</li>
-            {/if}
-            <li class="ok">
-              <Icon name="check" size={14} />
-              {plan.challenge.method === 'webroot' ? 'gammity answers the challenge on port 80' : 'certbot answers the challenge on port 80 itself (it must be free)'}{plan.created_listener ? '; the challenge listener was added' : ''}.
-            </li>
-          </ul>
-          <p class="t-small">Run this on the server as root:</p>
-          <CopyField value={plan.command} label="Command for Let's Encrypt" what="Command copied." />
-          <p class="t-meta muted">{plan.why_root} Renewals run from certbot's timer; gammity alerts when one is late.</p>
-        </div>
-      {/if}
-    </section>
+      {/snippet}
+    </div>
+
+    {#if useCertbot}
+      <div data-block="certbot">
+        <FormSection
+          title="Let's Encrypt with certbot"
+          intro="A free certificate that renews by itself, through certbot on this server. certbot needs root, so gammity prepares and checks everything here and gives you one command to run."
+        >
+          <form class="fs-grid" onsubmit={(e) => (e.preventDefault(), void prepare())}>
+            <div class="ld-field">
+              <label class="ld-label" for="{uid}-dom">Domain names</label>
+              <input id="{uid}-dom" class="field mono" autocomplete="off" spellcheck="false" placeholder="tv.example.com" bind:value={domains} />
+              <p class="ld-hint">Their DNS must point at this server. Several: separate with commas.</p>
+            </div>
+            <div class="ld-field">
+              <label class="ld-label" for="{uid}-mail">E-mail for the account</label>
+              <input id="{uid}-mail" class="field" type="email" autocomplete="email" placeholder="ops@example.com" bind:value={email} />
+              <p class="ld-hint">Let's Encrypt writes here when a certificate is about to expire.</p>
+            </div>
+            <div class="ld-field">
+              <label class="ld-label" for="{uid}-lel">Listener</label>
+              <select id="{uid}-lel" class="field mono" bind:value={leListener}>
+                <option value="">The listener with HTTPS, or the one on port 443</option>
+                {#each allListeners as b (b)}<option value={b}>{b}</option>{/each}
+              </select>
+            </div>
+            <div class="ld-checks">
+              {#if overview && !overview.challenge_listener}
+                <Toggle
+                  checked={createHttp}
+                  onchange={(v) => (createHttp = v)}
+                  label="Add a listener on port 80 for the challenge"
+                  help="Let's Encrypt checks the domain over plain HTTP on port 80. This listener serves nothing but that check. Without it, certbot answers itself, which needs port 80 free."
+                />
+              {:else if overview?.challenge_listener}
+                <p class="t-small">Listener <span class="mono">{overview.challenge_listener}</span> answers the challenge.</p>
+              {/if}
+              <Toggle
+                checked={staging}
+                onchange={(v) => (staging = v)}
+                label="Test certificate"
+                help="From the Let's Encrypt staging service: browsers do not trust it, but its limits are high. Good for a first try."
+              />
+            </div>
+            {#if leError}<p class="ld-err" role="alert">{leError}</p>{/if}
+            <div class="row"><button type="submit" class="btn primary" disabled={preparing}>{preparing ? 'Checking' : 'Check and prepare'}</button></div>
+          </form>
+          {#if plan}
+            <div class="result" aria-label="Let's Encrypt preparation">
+              <ul class="findings">
+                {#each plan.dns as d (d.domain)}
+                  <li class={d.ok ? 'ok' : 'bad'}><Icon name={d.ok ? 'check' : 'warn'} size={14} /> <span class="mono">{d.domain}</span> {d.verdict}</li>
+                {/each}
+                {#if plan.certbot}
+                  <li class="ok"><Icon name="check" size={14} /> certbot found: <span class="mono">{plan.certbot}</span></li>
+                {:else}
+                  <li class="bad"><Icon name="warn" size={14} /> {plan.install_hint}</li>
+                {/if}
+                <li class="ok">
+                  <Icon name="check" size={14} />
+                  {plan.challenge.method === 'webroot' ? 'gammity answers the challenge on port 80' : 'certbot answers the challenge on port 80 itself (it must be free)'}{plan.created_listener ? '; the challenge listener was added' : ''}.
+                </li>
+              </ul>
+              <p class="t-small">Run this on the server as root:</p>
+              <CopyField value={plan.command} label="Command for Let's Encrypt" what="Command copied." />
+              <p class="t-meta muted">{plan.why_root} Renewals run from certbot's timer; gammity alerts when one is late.</p>
+            </div>
+          {/if}
+        </FormSection>
+      </div>
     {/if}
   </div>
 {/if}
 
 <style>
-  .tls {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-5);
-  }
-  h3 {
-    margin: 0 0 var(--s-2);
-    font-size: var(--t-section);
-    line-height: 22px;
-    font-weight: 600;
-  }
-  .panel {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-3);
-    max-width: 760px;
-    padding: var(--s-4);
-    border: 1px solid var(--line);
-    border-radius: var(--r-panel);
-    background: var(--paper);
-  }
-  .panel header p {
-    margin: 2px 0 0;
-  }
+  /* An entry of the certificate list: no box, a hairline above it, like the entries of other lists. */
   .cert {
-    border: 1px solid var(--line);
-    border-radius: var(--r-panel);
-    background: var(--paper);
-    padding: var(--s-3) var(--s-4);
-    margin-bottom: var(--s-3);
-    max-width: 760px;
+    padding: var(--s-3) 0;
+    border-top: 1px solid var(--line);
+    max-width: 640px;
+  }
+  .cert:first-of-type {
+    border-top: 0;
+    padding-top: 0;
   }
   .acme-cert {
     display: flex;
@@ -899,11 +878,6 @@
     display: flex;
     gap: var(--s-2);
     flex-wrap: wrap;
-  }
-  .two {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-    gap: var(--s-4);
   }
   .muted {
     color: var(--ink-2);

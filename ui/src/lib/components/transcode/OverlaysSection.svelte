@@ -1,6 +1,7 @@
 <script lang="ts">
   // The overlays of a transcoder or profile: the logo (with upload and a position preview) and
-  // the burned-in texts, clocks and subtitles. Used inside a FormScope.
+  // the burned-in texts, clocks and subtitles. Used inside a FormScope: the fields alone (put them
+  // in a FormSection), or with `bare` under a small heading inside another group.
   import Field from '../../form/Field.svelte';
   import LogoEditor from './LogoEditor.svelte';
 
@@ -18,7 +19,7 @@
     base: string;
     entry: Obj;
     nodes: Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
-    /** Without the panel around it (the fields sit in another group already). */
+    /** With its own small heading, for a place inside another group (the fields sit in it already). */
     bare?: boolean;
   } = $props();
 
@@ -36,20 +37,10 @@
     <div class="stack">{@render fields()}</div>
   </section>
 {:else}
-  <section class="panel" aria-label="Overlays">
-    <div class="panel-head">Overlays</div>
-    <div class="grid">{@render fields()}</div>
-  </section>
+  <div class="stack">{@render fields()}</div>
 {/if}
 
 <style>
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-    gap: 14px 18px;
-    align-items: start;
-    padding: 14px 16px 16px;
-  }
   /* The same subgroup look as the groups of the Encoder section: heading, then fields --s-5 apart. */
   .grp {
     display: flex;

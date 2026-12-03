@@ -129,7 +129,7 @@
   const titleOf = (v: string | undefined) => options.find((o) => o.value === v)?.title;
   const shown = $derived(open ? query : multiple || free ? (value ?? '') : (titleOf(value) ?? value ?? ''));
   const currentDetail = $derived(multiple || free ? undefined : detailOf(value));
-  const hint = $derived(open && !multiple && value ? value : placeholder);
+  const hint = $derived(open && !multiple && value ? (titleOf(value) ?? value) : placeholder);
 
   function place() {
     if (!wrap) return;

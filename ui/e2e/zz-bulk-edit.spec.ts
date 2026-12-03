@@ -3,7 +3,7 @@
 // The bulk editor page of the streams (#/streams/+bulk): "mixed" values, only touched fields are
 // written, the review shows one collapsed diff per stream, and saving is one request.
 
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -70,6 +70,8 @@ test.afterAll(async ({ playwright }) => {
 const tick = (page: Page, name: string) => page.getByRole('checkbox', { name: `Select ${name}` });
 const bar = (page: Page) => page.getByRole('region', { name: 'Actions for the selection' });
 const editor = (page: Page) => page.locator('.editor');
+/** Picks Leave / Set to / Reset (or Add, On, Off) in the segmented control of a setting. */
+const pick = (drawer: Locator, setting: string, choice: string) => drawer.getByRole('group', { name: setting, exact: true }).getByRole('button', { name: choice, exact: true }).click();
 
 /** Ticks the two streams on the list and opens the bulk editor page from the selection bar. */
 async function openEditor(page: Page) {
@@ -88,12 +90,12 @@ test('bulk edit: mixed values, an output setting and descrambling on two streams
   const drawer = editor(page);
   await expect(drawer).toBeVisible();
   // The fields show what the streams hold: the two rates differ, so "mixed".
-  const cbrRow = drawer.locator('.row', { has: page.getByLabel('Constant bit rate (kbit/s)', { exact: true }) });
+  const cbrRow = drawer.locator('.row', { hasText: 'Constant bit rate' }).first();
   await expect(cbrRow).toContainText('mixed (2 values');
   // Nothing is an operation yet.
-  await expect(drawer.getByRole('button', { name: 'Review', exact: true })).toBeDisabled();
+  await expect(drawer.getByRole('button', { name: 'Review and save', exact: true })).toBeDisabled();
 
-  await drawer.getByLabel('Constant bit rate (kbit/s)', { exact: true }).selectOption('set');
+  await pick(drawer, 'Constant bit rate', 'Set to');
   await drawer.getByLabel('Constant bit rate value').fill('6000');
   await drawer.getByLabel('Descrambling', { exact: true }).selectOption('follow');
 
@@ -136,8 +138,8 @@ test('bulk edit: "no descrambling" and a metadata text with a per-stream placeho
   const drawer = editor(page);
 
   await drawer.getByLabel('Descrambling', { exact: true }).selectOption('none');
-  await drawer.locator('summary', { hasText: 'Metadata' }).click();
-  await drawer.getByLabel('Description', { exact: true }).selectOption('set');
+  await drawer.getByLabel('Find a setting').fill('Description');
+  await pick(drawer, 'Description', 'Set to');
   await drawer.getByLabel('Description value').fill('Channel {stream.id}, number {n}');
   await drawer.getByRole('button', { name: /^Review/ }).click();
 
@@ -158,7 +160,7 @@ test('bulk edit: an output that would clash is refused in the review', async ({ 
   await openEditor(page);
   const drawer = editor(page);
 
-  await drawer.getByLabel('Add an output to every stream').selectOption('add');
+  await pick(drawer, 'Add an output to every stream', 'Add');
   await drawer.getByLabel('Output id', { exact: true }).fill('mc');
   await drawer.getByLabel('Address', { exact: true }).fill('239.9.9.9');
   await drawer.getByLabel('Port', { exact: true }).fill('5000');
@@ -179,8 +181,8 @@ test('bulk edit: "Find a setting" narrows the fields, and a stream can be taken 
   const drawer = editor(page);
 
   await drawer.getByLabel('Find a setting').fill('retention');
-  await expect(drawer.getByLabel('Keep recordings (hours)', { exact: true })).toBeVisible();
-  await expect(drawer.getByLabel('Constant bit rate (kbit/s)', { exact: true })).toHaveCount(0);
+  await expect(drawer.getByRole('group', { name: 'Keep recordings', exact: true })).toBeVisible();
+  await expect(drawer.getByRole('group', { name: 'Constant bit rate', exact: true })).toHaveCount(0);
   await drawer.getByLabel('Find a setting').fill('zzzz');
   await expect(drawer.getByText('No setting matches')).toBeVisible();
   await drawer.getByLabel('Find a setting').fill('');

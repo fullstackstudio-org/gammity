@@ -15,10 +15,12 @@
   import DevicesDialog from './DevicesDialog.svelte';
   import Icon from './Icon.svelte';
   import PasswordDialog from './PasswordDialog.svelte';
+  import TwoFactorDialog from './TwoFactorDialog.svelte';
 
   const HELP = 'https://github.com/fullstackstudio-org/gammity/tree/main/docs';
 
   let passwordOpen = $state(false);
+  let twoFactorOpen = $state(false);
   let devicesOpen = $state(false);
   let userOpen = $state(false);
   /** Whether the server reports two-factor support in `GET /auth/me`; null until asked. */
@@ -136,7 +138,7 @@
             <div class="who">Signed in as <strong>{auth.user}</strong>{#if roleWord(auth.role) && roleWord(auth.role).toLowerCase() !== String(auth.user).toLowerCase()}<span class="role"> · {roleWord(auth.role)}</span>{/if}</div>
             <button type="button" role="menuitem" onclick={() => { userOpen = false; passwordOpen = true; }}>Change password</button>
             {#if twoFactor}
-              <button type="button" role="menuitem" onclick={() => { userOpen = false; passwordOpen = true; }}>Two-factor authentication</button>
+              <button type="button" role="menuitem" onclick={() => { userOpen = false; twoFactorOpen = true; }}>Two-factor authentication</button>
             {/if}
             <button type="button" role="menuitem" onclick={() => { userOpen = false; devicesOpen = true; }}>Signed-in devices</button>
             <button type="button" role="menuitem" onclick={() => { userOpen = false; void auth.logout(); }}>
@@ -151,6 +153,7 @@
 </aside>
 
 <PasswordDialog bind:open={passwordOpen} />
+<TwoFactorDialog bind:open={twoFactorOpen} />
 <DevicesDialog bind:open={devicesOpen} />
 
 <style>

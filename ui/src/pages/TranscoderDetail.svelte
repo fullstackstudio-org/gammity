@@ -4,6 +4,7 @@
   import { auth } from '../lib/auth.svelte';
   import { errorText } from '../lib/api';
   import { bytes, clock, duration, int } from '../lib/format';
+  import { reviewChangesOn } from '../lib/directsave';
   import { live } from '../lib/live.svelte';
   import { streamHref, transcoderHref, transcoderTabs, transcodersHref, type TranscoderTab } from '../lib/router.svelte';
   import { toasts } from '../lib/toast.svelte';
@@ -13,6 +14,7 @@
   import { SEPARATE_CREATES } from '../lib/transcode/overview';
   import { consumersOf, fpsText, idleHint, pipelineText, speedText } from '../lib/transcode/types';
   import FormScope from '../lib/form/FormScope.svelte';
+  import FormSection from '../lib/form/FormSection.svelte';
   import AdvancedSection from '../lib/components/AdvancedSection.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import Icon from '../lib/components/Icon.svelte';
@@ -108,7 +110,7 @@
     {#if tab === 'overview'}
       {#if !status}
         <div class="panel pad">
-          {stored ? 'This server has not started the transcoded stream (no status yet).' : 'This transcoded stream is not saved yet. Review and save the changes to start it.'}
+          {stored ? 'This server has not started the transcoded stream (no status yet).' : `This transcoded stream is not saved yet. ${reviewChangesOn() ? 'Review and save' : 'Save'} the changes to start it.`}
           {#if !stored}<p class="t-small">{SEPARATE_CREATES}</p>{/if}
         </div>
       {:else}
@@ -194,7 +196,11 @@
         <BurnLive {id} {running} />
         {#if entry && s.ctx}
           <FormScope ctx={s.ctx}>
-            <OverlaysSection {s} base="transcoders[{index}]" {entry} {nodes} />
+            <div class="fs-list">
+              <FormSection title="Logo and texts" intro="A logo and burned-in text, clocks and subtitles on the picture.">
+                <OverlaysSection {s} base="transcoders[{index}]" {entry} {nodes} />
+              </FormSection>
+            </div>
           </FormScope>
         {:else}
           <div class="panel pad">This transcoded stream is not in the config, so its logo and texts cannot be edited.</div>

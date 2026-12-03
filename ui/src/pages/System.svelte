@@ -42,6 +42,11 @@
   const disk = $derived(info?.data_dir_disk ?? null);
   const diskUsed = $derived(disk && disk.total_bytes > 0 ? Math.min(1, Math.max(0, 1 - disk.free_bytes / disk.total_bytes)) : 0);
   const measurable = $derived(sys?.cpu_percent != null || sys?.rss_bytes != null);
+  // A cell without a figure is left out, not drawn with a dash: on a platform that measures nothing the note says why.
+  const hasCpu = $derived(sys?.host_cpu_percent != null);
+  const hasMemory = $derived(memUsed != null && !!sys?.mem_total_bytes);
+  const nets = $derived(sys?.net ?? []);
+  const version = $derived(info?.version ?? (live.serverVersion || null));
 
   function load(v: number | null | undefined): string {
     return v == null ? '-' : v.toFixed(2);
@@ -54,27 +59,32 @@
       <p class="note bad" role="alert">Could not load system details: {failure}</p>
     {/if}
     {#if sys && !measurable}
-      <p class="note">CPU and memory are only measured on Linux. This platform shows no figures for them.</p>
+      <p class="note">CPU, memory and network figures are only measured on Linux. This platform shows none.</p>
     {/if}
 
+    {#if hasCpu || hasMemory || disk}
     <div class="res" aria-label="Resources">
+      {#if hasCpu && sys}
       <ResourceCell
         label={info ? `CPU · ${info.cpu_cores} cores` : 'CPU'}
         value={percent(sys?.host_cpu_percent)}
         fraction={sys?.host_cpu_percent != null ? Math.min(1, sys.host_cpu_percent / 100) : null}
         meterLabel="CPU in use"
-        detail={sys ? `gammity ${percent(sys.cpu_percent)} · load ${load(sys.load_1)} / ${load(sys.load_5)} / ${load(sys.load_15)}` : ''}
+        detail={`gammity ${percent(sys.cpu_percent)} · load ${load(sys.load_1)} / ${load(sys.load_5)} / ${load(sys.load_15)}`}
         title={info?.cpu_model ?? undefined}
       >
         {#snippet side()}<Sparkline values={live.cpuHistory} width={64} height={24} max={100} label="CPU use in the last minute" />{/snippet}
       </ResourceCell>
+      {/if}
+      {#if hasMemory && sys && memUsed != null && sys.mem_total_bytes}
       <ResourceCell
         label="Memory"
-        value={memUsed != null && sys?.mem_total_bytes ? percent((memUsed / sys.mem_total_bytes) * 100) : '-'}
-        fraction={memUsed != null && sys?.mem_total_bytes ? Math.min(1, memUsed / sys.mem_total_bytes) : null}
+        value={percent((memUsed / sys.mem_total_bytes) * 100)}
+        fraction={Math.min(1, memUsed / sys.mem_total_bytes)}
         meterLabel="Memory in use"
-        detail={memUsed != null && sys?.mem_total_bytes ? `${ofTotal(memUsed, sys.mem_total_bytes)} · gammity ${sys.rss_bytes != null ? bytes(sys.rss_bytes) : '-'}${sys.threads != null ? `, ${sys.threads} threads` : ''}` : ''}
+        detail={`${ofTotal(memUsed, sys.mem_total_bytes)}${sys.rss_bytes != null ? ` · gammity ${bytes(sys.rss_bytes)}` : ''}${sys.threads != null ? `, ${sys.threads} threads` : ''}`}
       />
+      {/if}
       {#if disk}
         <ResourceCell
           label="Disk of the data directory"
@@ -86,49 +96,58 @@
         />
       {/if}
     </div>
+    {/if}
 
     <dl class="facts">
-      <div>
-        <dt>Host name</dt>
-        <dd class="mono">{info?.hostname ?? '-'}</dd>
-      </div>
-      <div>
-        <dt>Operating system</dt>
-        <dd>{info ? `${info.os} (${info.arch})` : '-'}</dd>
-      </div>
-      <div>
-        <dt>gammity version</dt>
-        <dd class="num">{info?.version ?? (live.serverVersion || '-')}</dd>
-      </div>
-      <div>
-        <dt>Uptime</dt>
-        <dd class="num">{sys ? duration(sys.uptime_s) : '-'}</dd>
-        {#if info}<dd class="sub">Since {dateTime(info.started_at_ms)}</dd>{/if}
-      </div>
-      <div>
-        <dt>Streams</dt>
-        <dd class="num">{sys ? `${sys.streams_onair} online` : '-'}</dd>
-        {#if sys}<dd class="sub num">{sys.streams_error} with errors, {sys.streams_total} in total</dd>{/if}
-      </div>
-      <div>
-        <dt>Viewer sessions</dt>
-        <dd class="num">{sys ? int(sys.sessions) : '-'}</dd>
-      </div>
+      {#if info?.hostname}
+        <div>
+          <dt>Host name</dt>
+          <dd class="mono">{info.hostname}</dd>
+        </div>
+      {/if}
+      {#if info}
+        <div>
+          <dt>Operating system</dt>
+          <dd>{info.os} ({info.arch})</dd>
+        </div>
+      {/if}
+      {#if version}
+        <div>
+          <dt>gammity version</dt>
+          <dd class="num">{version}</dd>
+        </div>
+      {/if}
+      {#if sys}
+        <div>
+          <dt>Uptime</dt>
+          <dd class="num">{duration(sys.uptime_s)}</dd>
+          {#if info}<dd class="sub">Since {dateTime(info.started_at_ms)}</dd>{/if}
+        </div>
+        <div>
+          <dt>Streams</dt>
+          <dd class="num">{sys.streams_onair} online</dd>
+          <dd class="sub num">{sys.streams_error} with errors, {sys.streams_total} in total</dd>
+        </div>
+        <div>
+          <dt>Viewer sessions</dt>
+          <dd class="num">{int(sys.sessions)}</dd>
+        </div>
+      {/if}
     </dl>
 
-    <div class="net">
-      <h4>Network</h4>
-      {#each sys?.net ?? [] as n (n.name)}
-        <div class="nrow">
-          <span class="mono">{n.name}</span>
-          <span class="num">In {byteRate(n.rx_bps)}</span>
-          <span class="num">Out {byteRate(n.tx_bps)}</span>
-          <span class="num muted">{bytes(n.rx_bytes)} received, {bytes(n.tx_bytes)} sent in total</span>
-        </div>
-      {:else}
-        <p class="muted">No network figures are available on this platform.</p>
-      {/each}
-    </div>
+    {#if nets.length > 0}
+      <div class="net">
+        <h4>Network</h4>
+        {#each nets as n (n.name)}
+          <div class="nrow">
+            <span class="mono">{n.name}</span>
+            <span class="num">In {byteRate(n.rx_bps)}</span>
+            <span class="num">Out {byteRate(n.tx_bps)}</span>
+            <span class="num muted">{bytes(n.rx_bytes)} received, {bytes(n.tx_bytes)} sent in total</span>
+          </div>
+        {/each}
+      </div>
+    {/if}
   </FormSection>
 </div>
 

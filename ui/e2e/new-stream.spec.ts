@@ -31,10 +31,10 @@ test('the wizard creates a file stream with HTTP-TS and HLS, and the review dial
   await wizard(page).getByRole('button', { name: 'Next' }).click();
 
   // 2. Outputs: HTTP-TS and HLS are on by default, the others are off.
-  await expect(step(page).getByRole('checkbox', { name: /^HTTP-TS/ })).toBeChecked();
-  await expect(step(page).getByRole('checkbox', { name: /^HLS/ })).toBeChecked();
-  await expect(step(page).getByRole('checkbox', { name: /^DASH/ })).not.toBeChecked();
-  await expect(step(page).getByRole('checkbox', { name: /^UDP multicast/ })).not.toBeChecked();
+  await expect(step(page).getByRole('switch', { name: /^HTTP-TS/ })).toBeChecked();
+  await expect(step(page).getByRole('switch', { name: /^HLS/ })).toBeChecked();
+  await expect(step(page).getByRole('switch', { name: /^DASH/ })).not.toBeChecked();
+  await expect(step(page).getByRole('switch', { name: /^UDP multicast/ })).not.toBeChecked();
   await wizard(page).getByRole('button', { name: 'Next' }).click();
 
   // 3. Name & guide: the id follows the name.
@@ -140,16 +140,16 @@ test('an id that is in use is refused on the Name step, and Back keeps what was 
   await step(page).getByLabel('Port').fill('15100');
   await wizard(page).getByRole('button', { name: 'Next' }).click();
   // Turn DASH on, HLS off.
-  await step(page).getByRole('checkbox', { name: /^DASH/ }).check();
-  await step(page).getByRole('checkbox', { name: /^HLS/ }).uncheck();
+  await step(page).getByRole('switch', { name: /^DASH/ }).click();
+  await step(page).getByRole('switch', { name: /^HLS/ }).click();
   await wizard(page).getByRole('button', { name: 'Next' }).click();
   await step(page).getByLabel(/^ID/).fill('demo');
   await expect(step(page).getByText(/already exists/)).toBeVisible();
   await expect(wizard(page).getByRole('button', { name: 'Next' })).toBeDisabled();
   await step(page).getByLabel(/^ID/).fill('wizard-udp');
   await wizard(page).getByRole('button', { name: 'Back' }).click();
-  await expect(step(page).getByRole('checkbox', { name: /^DASH/ })).toBeChecked();
-  await expect(step(page).getByRole('checkbox', { name: /^HLS/ })).not.toBeChecked();
+  await expect(step(page).getByRole('switch', { name: /^DASH/ })).toBeChecked();
+  await expect(step(page).getByRole('switch', { name: /^HLS/ })).not.toBeChecked();
   await wizard(page).getByRole('button', { name: 'Back' }).click();
   // The picker is still as it was left.
   await expect(step(page).getByLabel('Address')).toHaveValue('127.0.0.1');
@@ -172,7 +172,7 @@ test('a UDP multicast output starts with an address and port that no other strea
   await kind(page, /^File/).click();
   await step(page).getByLabel('File path').fill(fixture());
   await wizard(page).getByRole('button', { name: 'Next' }).click();
-  await step(page).getByRole('checkbox', { name: /^UDP multicast/ }).check();
+  await step(page).getByRole('switch', { name: /^UDP multicast/ }).click();
   await expect(step(page).getByLabel(/^Address/)).toHaveValue(/^239\.255\.0\.\d+$/);
   await expect(step(page).getByLabel(/^Port/)).toHaveValue('1234');
 });

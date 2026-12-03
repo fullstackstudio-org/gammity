@@ -35,7 +35,6 @@
   import { capacityPlaceholder } from '../lib/cluster';
   import { toasts } from '../lib/toast.svelte';
   import { shortRevision } from '../lib/format';
-  import { pinDefaults } from '../lib/defaults';
   import { knownClientIssues, knownPlayerIssues } from '../lib/clients';
   import { fetchPlan, type Plan } from '../lib/plan';
   import { impactConfirm, impactWords, removalConfirm, removedEntries, reviewChangesOn, savedToast, type QuickConfirm } from '../lib/directsave';
@@ -56,6 +55,7 @@
   import GeoIpBlock from '../lib/components/GeoIpBlock.svelte';
   import CapabilitiesPanel from '../lib/components/transcode/CapabilitiesPanel.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
+  import EmptyState from '../lib/components/EmptyState.svelte';
   import FeatureList from '../lib/components/FeatureList.svelte';
   import QualitySettings from '../lib/components/QualitySettings.svelte';
   import FailoverSettings from '../lib/components/FailoverSettings.svelte';
@@ -72,15 +72,12 @@
     section,
     body,
     onsaved,
-    pin = false,
   }: {
     section: Section;
     /** A section that draws its own body instead of its groups. */
     body?: Snippet<[BodyApi]>;
     /** Called after a save went through and the config was loaded again. */
     onsaved?: (config: Obj) => void;
-    /** Show "Pin defaults" in the bar. */
-    pin?: boolean;
   } = $props();
 
   const api_ = {
@@ -173,9 +170,6 @@
   /** The last change saved without review, for its Details. */
   let lastChange = $state.raw<{ before: string; after: string } | null>(null);
   let showLast = $state(false);
-  /** "Pin defaults" filled the form: that bulk write is always reviewed before it is saved. */
-  let pinned = $state(false);
-
   const editable = $derived(live.canEditConfig);
 
   /** The test endpoints this server has for the entries of this section (none: plain Save). */
@@ -268,7 +262,6 @@
       general = null;
       conflict = null;
       confirming = null;
-      pinned = false;
       const context = new FormContext(m);
       if (section.key === 'cluster') {
         // An empty capacity shows the link speed the node detected: the value that counts.
@@ -343,6 +336,12 @@
 
   const join = (group: Group, key: string) => (group.path === '' ? key : `${group.path}.${key}`);
 
+  /** Whether the list at `path` has no entry yet (also while the setting is absent). */
+  const listEmpty = (path: string) => {
+    const v = getAt(path);
+    return !Array.isArray(v) || v.length === 0;
+  };
+
   /** The advanced groups that sit under this group's "More options" (`parent` names its title). */
   function moreOf(group: Group): Group[] {
     if (!group.title) return [];
@@ -415,12 +414,12 @@
         return;
       }
     }
-    if (reviewChangesOn() || pinned) reviewing = true;
+    if (reviewChangesOn()) reviewing = true;
     else await quickSave();
   }
 
-  /** Whether a save goes without the review dialog: review is off and no "Pin defaults" is pending. */
-  const direct = () => !reviewChangesOn() && !pinned;
+  /** Whether a save goes without the review dialog: review is off (`ui.review_changes`). */
+  const direct = () => !reviewChangesOn();
 
   /**
    * Save without the review dialog: ask the server what the change does first. Problems open the
@@ -452,19 +451,6 @@
       return;
     }
     await save();
-  }
-
-  /**
-   * "Pin defaults": the default of every empty setting of this section is written into the form, so
-   * an update that changes a default cannot change what runs. It is an unsaved change: Save shows
-   * it in the review dialog like any other edit.
-   */
-  function pinHere() {
-    if (!model) return;
-    const filled = pinDefaults(model, model.root, draft, keys);
-    if (filled.length > 0) pinned = true;
-    if (filled.length === 0) toasts.show('info', 'Nothing to pin: every setting of this section that has a default is set.');
-    else toasts.show('ok', `${filled.length} ${filled.length === 1 ? 'setting' : 'settings'} filled with ${filled.length === 1 ? 'its' : 'their'} default. Review the change and save to keep it.`, 7000);
   }
 
   /** Where renamed ids were followed, for the review dialog. */
@@ -594,13 +580,6 @@
 <div class="form">
   <ReadOnlyNote />
 
-  {#if section.key === 'network'}
-    <div class="note" role="note">
-      <Icon name="warn" size={16} />
-      <span>Changing the network settings can cut you off: if you move or remove the listener this dashboard is served from, you lose access until the config file is fixed on the host.</span>
-    </div>
-  {/if}
-
   {#if restart.length > 0}
     <div class="note" role="status">
       <Icon name="warn" size={16} />
@@ -674,7 +653,12 @@
           {@const bare = single && one?.kind === 'object' && !one.nullable}
           {@const entries = single && one?.kind === 'array' && !!one.item && ['object', 'union'].includes(model.shape(one.item).kind)}
           {@const scalar = single && !bare && !entries}
-          <div class={bare || entries ? 'one' : 'fs-grid'}>
+          <!-- A list with nothing in it: the empty state is the only list UI, and the list's own Add button is its action. -->
+          {@const emptied = !!group.empty && entries && listEmpty(join(group, ks[0]))}
+          {#if emptied && group.empty}
+            <EmptyState art={group.empty.art} title={group.empty.title} text={group.empty.text} />
+          {/if}
+          <div class={emptied ? 'one emptied' : bare || entries ? 'one' : 'fs-grid'}>
             {#each ks as key (key)}
               {@const p = join(group, key)}
               {@const k = model.shape(propsOf(group)[key]).kind}
@@ -712,7 +696,6 @@
                   label={scalar && group.title && !group.intro ? group.title : undefined}
                   placeholder={derivedPlaceholder(p)}
                   help={fieldHelp(p)}
-                  captionless={scalar && !!group.title && !!group.intro}
                   headless={entries && !!group.title}
                   bare={bare}
                 />
@@ -731,8 +714,21 @@
       {#snippet sectionView(group: Group)}
         {@const ks = drawn(group)}
         {@const extra = moreOf(group)}
-        {#if ks.length > 0 && model}
-          <!-- A group never shows only a "More options" toggle: an advanced group with no group above it shows its settings directly. -->
+        {#if ks.length > 0 && model && group.collapsed && extra.length === 0}
+          <!-- Expert settings in a section of their own: the title and sentence, the settings under its "More options". -->
+          <FormSection
+            title={group.title ?? section.title}
+            intro={group.intro}
+            moreChanged={changedIn(group)}
+            moreProblems={problemsIn(group)}
+            moreKey={`settings:${section.key}:${group.title ?? ''}`}
+            more={collapsedView}
+          >
+            {#snippet children()}{/snippet}
+          </FormSection>
+          {#snippet collapsedView()}{@render fieldsView(group, ks)}{/snippet}
+        {:else if ks.length > 0 && model}
+          <!-- A group never shows only a "More options" toggle: an advanced group with no group above it shows its settings directly (unless it is `collapsed`). -->
             <FormSection
               title={group.title ?? section.title}
               intro={group.intro}
@@ -942,6 +938,27 @@
     display: flex;
     flex-direction: column;
     gap: var(--s-4);
+  }
+  /* A list with nothing in it: the empty state's own sentence replaces the list's "No entries yet." line, its Add button is the action. */
+  .emptied :global(.none) {
+    display: none;
+  }
+  .emptied :global(.addrow) {
+    justify-content: center;
+    margin-top: 0;
+  }
+  .emptied :global(.addrow .btn) {
+    background: var(--navy);
+    border-color: var(--navy);
+    color: var(--on-navy);
+  }
+  .emptied :global(.addrow .btn:hover:not(:disabled)) {
+    background: var(--navy-hover);
+    border-color: var(--navy-hover);
+  }
+  /* The empty state sits close above its own Add button. */
+  .body :global(.empty:has(+ .emptied)) {
+    padding-bottom: var(--s-2);
   }
   .results {
     display: flex;

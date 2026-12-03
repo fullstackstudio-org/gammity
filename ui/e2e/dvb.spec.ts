@@ -61,7 +61,7 @@ test.beforeAll(async ({ playwright }) => {
   await api.dispose();
 });
 
-test('the adapter cards show lock, C/N and the tuning, and a lost lock appears within seconds', async ({ page }) => {
+test('the adapter rows show lock, C/N and the tuning, and a lost lock appears within seconds', async ({ page }) => {
   await login(page, 'admin');
   await page.getByRole('navigation', { name: 'Main menu' }).getByRole('link', { name: 'DVB', exact: true }).click();
   const t1 = page.locator('[data-adapter="t1"]');
@@ -69,15 +69,20 @@ test('the adapter cards show lock, C/N and the tuning, and a lost lock appears w
   await expect(t1.getByText('Locked', { exact: true })).toBeVisible();
   await expect(t1.getByText('14.2 dB')).toBeVisible();
   await expect(t1.getByText('DVB-T2', { exact: true })).toBeVisible();
-  await expect(t1.getByText('498 MHz')).toBeVisible();
+  await expect(t1.getByText('498 MHz', { exact: true })).toBeVisible();
+  // The C/N figure is named C/N here and nowhere SNR; a row of an adapter with a name shows it, not the frequency.
+  await expect(t1.getByText('C/N', { exact: true })).toBeVisible();
+  await expect(t1.getByRole('link', { name: 'Terrestrial demo', exact: true })).toBeVisible();
   // The satellite adapter locks, then the scenario loses lock for good after six seconds. It
   // says so once, with the cause and what to do (no sentence repeated under every row).
   const s1 = page.locator('[data-adapter="s1"]');
   await expect(s1.getByText('No lock', { exact: true })).toBeVisible({ timeout: 20_000 });
   await expect(s1.locator('.cause')).toHaveCount(1);
   await expect(s1.locator('.cause')).toContainText('No lock since');
-  await expect(s1.getByText('11778 MHz V')).toBeVisible();
+  await expect(s1.getByText('11778 MHz V', { exact: true })).toBeVisible();
   await expect(s1.getByText('27500 kS/s')).toBeVisible();
+  // A lost lock is no uncorrected-block alarm and a bare counter never shows.
+  await expect(s1.getByText('uncorrected')).toHaveCount(0);
 });
 
 test('adapter detail: signal, services, events and the devices view', async ({ page }) => {
@@ -99,7 +104,7 @@ test('adapter detail: signal, services, events and the devices view', async ({ p
   const dev = page.locator('tr[data-device="2/0"]');
   await expect(dev.getByText('Not accessible')).toBeVisible();
   await expect(dev.getByText(/video group/).first()).toBeVisible();
-  await expect(page.locator('tr[data-device="0/0"]').getByRole('link', { name: 't1' })).toBeVisible();
+  await expect(page.locator('tr[data-device="0/0"]').getByRole('link', { name: 'Terrestrial demo', exact: true })).toBeVisible();
 });
 
 test('an untouched new-adapter form has no unsaved changes; an edit does', async ({ page }) => {
@@ -178,7 +183,7 @@ test('an adapter and a DVB stream are made through the editors', async ({ page }
   await page.locator('table[data-table="services"] tr', { hasText: 'Demo Radio' }).getByRole('button', { name: 'Create stream' }).click();
   const wizard = page.getByRole('region', { name: 'New stream', exact: true });
   const step = page.locator('.step:not([hidden])');
-  await expect(step.getByRole('checkbox', { name: /^HTTP-TS/ })).toBeChecked();
+  await expect(step.getByRole('switch', { name: /^HTTP-TS/ })).toBeChecked();
   await wizard.getByRole('button', { name: 'Next' }).click();
   await expect(step.getByLabel(/^ID/)).toHaveValue('demo-radio');
   await wizard.getByRole('button', { name: 'Next' }).click();
@@ -222,15 +227,18 @@ test('edit an adapter in place: tuning on Overview, reception next to the live s
   await expect(page.getByText('Demux filters now')).toBeVisible();
 });
 
-test('inline tune on the card: frequency, symbol rate and modulation go through the review dialog', async ({ page }) => {
+test('inline tune under the row: frequency, symbol rate and modulation go through the review dialog', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/adapters');
-  const card = page.locator('[data-adapter="c1"]');
-  await expect(card.getByText('346 MHz')).toBeVisible();
-  await expect(card.getByText('6875 kS/s')).toBeVisible();
-  await expect(card.getByText('64-QAM')).toBeVisible();
+  const row = page.locator('[data-adapter="c1"]');
+  // The name is the title of the row; the frequency is not.
+  await expect(row.getByRole('link', { name: 'Cable demo', exact: true })).toBeVisible();
+  await expect(row.getByText('346 MHz', { exact: true })).toBeVisible();
+  await expect(row.getByText(/6875 kS\/s/)).toBeVisible();
+  await expect(row.getByText(/64-QAM/)).toBeVisible();
 
-  await card.getByRole('button', { name: /^Edit tuning/ }).click();
+  await row.getByRole('button', { name: /^Edit tuning/ }).click();
+  const card = page.locator('[data-adapter-edit="c1"]');
   await card.getByLabel('Frequency (MHz)').fill('354');
   await card.getByLabel('Symbol rate (kS/s)').fill('6900');
   await card.getByRole('group', { name: 'Modulation' }).getByRole('button', { name: '256-QAM' }).click();
@@ -244,11 +252,11 @@ test('inline tune on the card: frequency, symbol rate and modulation go through 
   await expect(page.getByText('Adapter c1 saved.')).toBeVisible();
   const saved = fileConfig().adapters?.find((a) => a.id === 'c1');
   expect(saved?.tune).toMatchObject({ system: 'dvbc', frequency_mhz: 354, symbol_rate: 6900, modulation: 'qam256' });
-  await expect(card.getByText('354 MHz')).toBeVisible();
-  await expect(card.getByText('256-QAM')).toBeVisible();
+  await expect(row.getByText('354 MHz', { exact: true })).toBeVisible();
+  await expect(row.getByText(/256-QAM/)).toBeVisible();
 
   // Save & scan stores the change and goes on to the scan wizard of the adapter.
-  await card.getByRole('button', { name: /^Edit tuning/ }).click();
+  await row.getByRole('button', { name: /^Edit tuning/ }).click();
   await card.getByLabel('Frequency (MHz)').fill('362');
   await card.getByRole('button', { name: 'Save & scan' }).click();
   await page.getByRole('dialog').getByRole('button', { name: /^Save and scan/ }).click();
@@ -365,12 +373,13 @@ test('an observer sees the adapters but no controls to change them', async ({ br
   await context.close();
 });
 
-test('an adapter is deleted from its card; one that streams read from says which and offers them', async ({ page }) => {
+test('an adapter is deleted from its row menu; one that streams read from says which and offers them', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/adapters');
   // t1 feeds the streams made from its services: the delete is refused before any review, with
   // a link to each stream.
-  await page.locator('[data-adapter="t1"]').getByRole('button', { name: 'Delete Terrestrial demo' }).click();
+  await page.locator('[data-adapter="t1"]').getByRole('button', { name: 'More for Terrestrial demo' }).click();
+  await page.getByRole('menuitem', { name: 'Delete adapter' }).click();
   const blocked = page.getByRole('dialog', { name: 'Adapter Terrestrial demo is in use' });
   await expect(blocked).toContainText('cannot be deleted yet');
   const users = blocked.getByRole('list', { name: 'Streams that read from Terrestrial demo' });
@@ -381,7 +390,8 @@ test('an adapter is deleted from its card; one that streams read from says which
 
   // c1 has no streams: the review shows what goes, and confirming removes it from the file.
   await page.goto('/#/adapters');
-  await page.locator('[data-adapter="c1"]').getByRole('button', { name: 'Delete Cable demo' }).click();
+  await page.locator('[data-adapter="c1"]').getByRole('button', { name: /^More for / }).click();
+  await page.getByRole('menuitem', { name: 'Delete adapter' }).click();
   const review = page.getByRole('dialog', { name: 'Delete adapter c1' });
   await expect(review).toContainText('No stream reads from it');
   await review.getByRole('button', { name: /^Delete adapter/ }).click();

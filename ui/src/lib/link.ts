@@ -74,7 +74,7 @@ export function upstreamMark(state: string): { mark: MarkState; label: string } 
 
 /** A peer's state: off, an unusable key, pulling or waiting for the other server. */
 export function peerMark(peer: Pick<LinkPeerView, 'enabled' | 'usable' | 'sessions'>): { mark: MarkState; label: string } {
-  if (!peer.enabled) return { mark: 'off', label: 'Off' };
+  if (!peer.enabled) return { mark: 'off', label: 'Disabled' };
   if (!peer.usable) return { mark: 'error', label: 'Key unusable' };
   if (peer.sessions > 0) return { mark: 'onair', label: peer.sessions === 1 ? 'Pulling 1 stream' : `Pulling ${peer.sessions} streams` };
   return { mark: 'idle', label: 'Not pulling' };

@@ -30,7 +30,7 @@
     plain = false,
   }: {
     title?: string;
-    /** One quiet line next to the title that says what the page is for. */
+    /** One quiet line under the title that says what the page is for. */
     context?: string;
     /** Breadcrumb for a detail page: every item but the last is a link. */
     crumbs?: { label: string; href?: string }[];
@@ -145,9 +145,9 @@
     flex: 1;
     min-width: 0;
     display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 2px var(--s-4);
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
   }
   .right {
     display: flex;
@@ -278,9 +278,9 @@
     flex: 1;
     min-width: 0;
     display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 2px var(--s-3);
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
   }
   h2 {
     font-size: var(--t-section);

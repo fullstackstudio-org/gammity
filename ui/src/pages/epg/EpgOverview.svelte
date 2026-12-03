@@ -32,6 +32,7 @@
   import EmptyState from '../../lib/components/EmptyState.svelte';
   import Icon from '../../lib/components/Icon.svelte';
   import StatusMark from '../../lib/components/StatusMark.svelte';
+  import Toggle from '../../lib/components/Toggle.svelte';
   import Toolbar from '../../lib/components/Toolbar.svelte';
   import type { BodyApi } from '../SettingsForm.svelte';
   import '../../lib/stack-table.css';
@@ -85,6 +86,19 @@
   const defaults = $derived(api.draft.epg?.defaults);
   /** The defaults most people never change; they sit under "More options". */
   const DEFAULT_MORE = ['charset', 'schedule_days', 'max_bitrate_kbps'];
+
+  /**
+   * A switch of the defaults that is empty while it follows the built-in value (on): the switch
+   * shows that value, and turning it to the built-in value again empties the setting.
+   */
+  const builtIn = (key: string): boolean => (defaultProps[key]?.default as boolean | undefined) ?? true;
+  const switchOf = (key: string): boolean => (defaults?.[key] as boolean | null | undefined) ?? builtIn(key);
+  function setSwitch(key: string, next: boolean) {
+    if (!defaults) return;
+    defaults[key] = next === builtIn(key) ? undefined : next;
+  }
+  /** Channel ids only matter once there is a guide source (or the renames already exist). */
+  const showIdMap = $derived(rows.length > 0 || exports.length > 0 || Object.keys(api.draft.epg?.id_map ?? {}).length > 0);
 
   const mark = (r: SourceRow) => {
     const k = statusKind(r.status);
@@ -223,12 +237,26 @@
         {/if}
         {#if defaultProps.present_following}
           <div data-setting="epg.defaults.present_following">
-            <Field node={defaultProps.present_following} bind:value={defaults.present_following} path="epg.defaults.present_following" label="Send now and next" help="Sends what is on now and what follows." />
+            <Toggle
+              checked={switchOf('present_following')}
+              onchange={(v) => setSwitch('present_following', v)}
+              label="Send now and next"
+              help="Sends what is on now and what follows."
+              note={`Default: ${builtIn('present_following') ? 'on' : 'off'}`}
+              disabled={!api.editable || api.saving}
+            />
           </div>
         {/if}
         {#if defaultProps.schedule}
           <div data-setting="epg.defaults.schedule">
-            <Field node={defaultProps.schedule} bind:value={defaults.schedule} path="epg.defaults.schedule" label="Send the schedule" help="Sends the programmes of the coming days as well." />
+            <Toggle
+              checked={switchOf('schedule')}
+              onchange={(v) => setSwitch('schedule', v)}
+              label="Send the schedule"
+              help="Sends the programmes of the coming days as well."
+              note={`Default: ${builtIn('schedule') ? 'on' : 'off'}`}
+              disabled={!api.editable || api.saving}
+            />
           </div>
         {/if}
       </div>
@@ -257,7 +285,7 @@
     {/snippet}
   </FormSection>
 
-  {#if api.nodeAt('epg.id_map') && api.draft.epg}
+  {#if api.nodeAt('epg.id_map') && api.draft.epg && showIdMap}
     <FormSection
       title="Channel ids"
       intro="Replaces a channel id in every guide source and every published file, old id on the left, new id on the right. Applied before the renames of a source or of a published file."

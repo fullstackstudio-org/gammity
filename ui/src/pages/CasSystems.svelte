@@ -46,7 +46,7 @@
             <Icon name="key" size={15} />
             <strong>{c.name ?? c.id}</strong>
             {#if c.name}<span class="mono t-small">{c.id}</span>{/if}
-            {#if !c.enabled}<span class="t-small muted">Off</span>{/if}
+            {#if !c.enabled}<span class="t-small muted">Disabled</span>{/if}
           </span>
           <EcmgMark state={e.state} />
         </div>

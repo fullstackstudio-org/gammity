@@ -25,7 +25,7 @@ test('a new output starts with the defaults of the settings it shows', async ({ 
   await page.goto('/#/streams/demo');
   await sectionTab(page, 'Outputs').click();
   await page.getByRole('button', { name: 'Add output' }).click();
-  await page.getByRole('dialog', { name: 'Add output' }).getByRole('button', { name: /^HLS/ }).click();
+  await page.getByRole('dialog', { name: 'Add output' }).getByRole('radio', { name: /^HLS/ }).click();
   const drawer = page.getByRole('dialog').last();
   await expect(drawer).toContainText('HLS output');
   // Segment length and window are filled with their defaults, so there is nothing to hint at.

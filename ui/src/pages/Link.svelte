@@ -629,7 +629,7 @@
             <tbody>
               {#each upstreamRows as r (r.id)}
                 {@const v = r.view}
-                {@const m = r.entry.enabled === false ? { mark: 'off' as const, label: 'Off' } : v ? upstreamMark(v.state) : { mark: 'starting' as const, label: 'Starting' }}
+                {@const m = r.entry.enabled === false ? { mark: 'off' as const, label: 'Disabled' } : v ? upstreamMark(v.state) : { mark: 'starting' as const, label: 'Starting' }}
                 <tr data-upstream={r.id}>
                   <td class="first">
                     <div class="c">

@@ -16,6 +16,7 @@
     dataSetting,
     oninput,
   }: {
+    /** Empty: the row's own title is the label (no second label above the field). */
     label: string;
     /** The accessible name when the visible label alone is ambiguous ("Black picture: report after"). */
     aria?: string;
@@ -33,7 +34,7 @@
 </script>
 
 <div class="nf" data-setting={dataSetting}>
-  <span class="t-label" aria-hidden="true">{label}</span>
+  {#if label}<span class="t-label" aria-hidden="true">{label}</span>{/if}
   <span class="box">
     <input
       class="field"

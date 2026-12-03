@@ -291,9 +291,9 @@
         {#if kind === 'eit'}
           <div class="f" data-setting={spath(origin)}>
             <span class="lbl">Read the signal of</span>
-            <div class="choice" role="radiogroup" aria-label="Read the signal of">
-              <label class="inl"><input type="radio" name="{uid}-o" checked={origin === 'stream'} disabled={!api.editable} onchange={() => setOrigin('stream')} /> A stream</label>
-              <label class="inl"><input type="radio" name="{uid}-o" checked={origin === 'adapter'} disabled={!api.editable} onchange={() => setOrigin('adapter')} /> A DVB adapter</label>
+            <div class="seg" role="group" aria-label="Read the signal of">
+              <button type="button" disabled={!api.editable} aria-pressed={origin === 'stream'} onclick={() => setOrigin('stream')}>A stream</button>
+              <button type="button" disabled={!api.editable} aria-pressed={origin === 'adapter'} onclick={() => setOrigin('adapter')}>A DVB adapter</button>
             </div>
           </div>
           {#if origin === 'stream'}
@@ -323,9 +323,9 @@
           {/if}
           <div class="f fs-wide" data-setting={spath('services')}>
             <span class="lbl">Services</span>
-            <div class="choice" role="radiogroup" aria-label="Services">
-              <label class="inl"><input type="radio" name="{uid}-s" checked={allServices} disabled={!api.editable} onchange={() => delete src.services} /> All services</label>
-              <label class="inl"><input type="radio" name="{uid}-s" checked={!allServices} disabled={!api.editable} onchange={() => (src.services = [])} /> Only these service ids</label>
+            <div class="seg" role="group" aria-label="Services">
+              <button type="button" disabled={!api.editable} aria-pressed={allServices} onclick={() => delete src.services}>All services</button>
+              <button type="button" disabled={!api.editable} aria-pressed={!allServices} onclick={() => (src.services = [])}>Only these service ids</button>
             </div>
             {#if !allServices}
               <TagList bind:items={src.services} id="{uid}-svc" label="Service ids" numeric placeholder="Add a service id" disabled={!api.editable} />
@@ -335,9 +335,9 @@
         {:else}
           <div class="f fs-wide" data-setting={spath(location)}>
             <span class="lbl">Read it from</span>
-            <div class="choice" role="radiogroup" aria-label="Read it from">
-              <label class="inl"><input type="radio" name="{uid}-l" checked={location === 'url'} disabled={!api.editable} onchange={() => setLocation('url')} /> A URL</label>
-              <label class="inl"><input type="radio" name="{uid}-l" checked={location === 'file'} disabled={!api.editable} onchange={() => setLocation('file')} /> A file on this server</label>
+            <div class="seg" role="group" aria-label="Read it from">
+              <button type="button" disabled={!api.editable} aria-pressed={location === 'url'} onclick={() => setLocation('url')}>A URL</button>
+              <button type="button" disabled={!api.editable} aria-pressed={location === 'file'} onclick={() => setLocation('file')}>A file on this server</button>
             </div>
           </div>
           <div class="fs-wide" data-setting={spath(location === 'url' ? 'url' : 'path')}>
@@ -530,22 +530,13 @@
     font-weight: 500;
     color: var(--ink);
   }
-  .inl {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    cursor: pointer;
-  }
   .hint {
     margin: 4px 0 0;
     color: var(--ink-3);
     font-size: var(--t-meta);
   }
-  .choice {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--s-2) var(--s-4);
-    margin: var(--s-1) 0 var(--s-2);
+  .f .seg {
+    align-self: flex-start;
   }
   .none {
     margin: 0;

@@ -72,8 +72,8 @@ export const FIELD_LABELS: Record<string, string> = {
   'settings.subtitles.ocr': 'Offer DVB subtitles as text (OCR)',
   'settings.update.api': 'Let admins start an update',
   'settings.update.pre': 'Include pre-releases',
-  'settings.transcoding.nice': 'Priority of ffmpeg (nice value)',
-  'settings.dvr.dir': 'Archive directory',
+  'settings.transcoding.nice': 'ffmpeg priority',
+  'settings.dvr.dir': 'Folder for the archive',
   'settings.dvr.export_tmp_dir': 'Folder for clip export files',
   'settings.dvr.flussonic_urls': 'Flussonic-style catch-up URLs',
   'settings.dvr.io_threads': 'Writer threads',
@@ -82,6 +82,12 @@ export const FIELD_LABELS: Record<string, string> = {
   'settings.dvr.min_free_gb': 'Keep this much disk free',
   'settings.dvr.on_full': 'When the disk is full',
   'settings.dvr.sync_mbps': 'Bandwidth cap for mirroring',
+  // Viewer sessions and the audit log (Settings, Storage & DVR).
+  'settings.sessions.enabled': 'Record viewer sessions',
+  'settings.sessions.record_ip': 'Store the full IP address',
+  'settings.sessions.retention_days': 'Keep records for',
+  'settings.audit.enabled': 'Keep an audit log',
+  'settings.audit.retention_days': 'Keep audit files for',
   'settings.media.max_video_mb': 'Largest video accepted',
   'settings.transcoding.max_processes': 'Most ffmpeg processes at once',
   'settings.transcoding.max_concurrent_starts': 'Most workers starting at once per GPU',
@@ -114,7 +120,7 @@ export const FIELD_LABELS: Record<string, string> = {
       [`${q}.enabled`, 'Check picture and sound'],
       [`${q}.video`, 'How the picture is checked'],
       [`${q}.audio`, 'How the sound is checked'],
-      [`${q}.keyframe_interval_s`, 'Look at the picture every (seconds)'],
+      [`${q}.keyframe_interval_s`, 'Look at the picture every'],
       [`${q}.video_pid`, 'Video PID to check'],
       [`${q}.audio_pids`, 'Only check these audio PIDs'],
       [`${q}.audio_languages`, 'Only check audio in these languages'],
@@ -124,11 +130,11 @@ export const FIELD_LABELS: Record<string, string> = {
       [`${q}.freeze`, 'Frozen picture'],
       [`${q}.freeze.min_duration_s`, 'Seconds of a frozen picture before it is reported'],
       [`${q}.silence`, 'Silence'],
-      [`${q}.silence.threshold_db`, 'Silence level (dB)'],
+      [`${q}.silence.threshold_db`, 'Silence level'],
       [`${q}.silence.min_duration_s`, 'Seconds of silence before it is reported'],
       [`${q}.loudness`, 'Loudness'],
-      [`${q}.loudness.target_lufs`, 'Target loudness (LUFS)'],
-      [`${q}.loudness.tolerance_lu`, 'Allowed distance from the target (LU)'],
+      [`${q}.loudness.target_lufs`, 'Target loudness'],
+      [`${q}.loudness.tolerance_lu`, 'Allowed distance from the target'],
       [`${q}.loudness.min_duration_s`, 'Seconds out of range before it is reported'],
     ]),
   ),
@@ -186,7 +192,7 @@ export const FIELD_LABELS: Record<string, string> = {
       [`${p}.dvr.group`, 'Recording group'],
       [`${p}.dvr.replicas`, 'Number of recordings'],
       [`${p}.priority`, 'Priority'],
-      [`${p}.bitrate_mbps`, 'Assumed bit rate (Mbit/s)'],
+      [`${p}.bitrate_mbps`, 'Assumed bit rate'],
       [`${p}.cpu`, 'CPU cores to reserve'],
       [`${p}.adapters`, 'Adapters the node must have'],
       [`${p}.zone`, 'Zone'],
@@ -217,9 +223,185 @@ export const FIELD_LABELS: Record<string, string> = {
   'inputs.stable': 'Stable mode',
   'inputs.timeout_s': 'No data timeout',
   'inputs.adapter': 'Adapter',
+  // The InfluxDB exporter (Settings, Alerts): the fields of the chosen version only.
+  'monitoring.exporters.api': 'InfluxDB version',
+  'monitoring.exporters.org': 'Organisation',
+  'monitoring.exporters.bucket': 'Bucket',
+  'monitoring.exporters.database': 'Database',
+  'monitoring.exporters.token': 'Access token',
+  'monitoring.exporters.username': 'User name',
+  'monitoring.exporters.password': 'Password',
+  // The multiplex page.
+  'multiplexes.tsid': 'Transport stream ID',
+  'multiplexes.onid': 'Original network ID',
+  'multiplexes.cbr_kbps': 'Constant bit rate',
+  'multiplexes.cbr_buffer_ms': 'Smoothing delay',
   // Failover of a stream; the global failover (Settings, Stream defaults) shares the words.
   ...failover('backup'),
   ...failover('settings.failover'),
+};
+
+/** What each role of a web listener serves: a word and one line (Settings, Network). */
+export const ROLE_HELP: Record<string, string> = {
+  ui: 'The dashboard you are looking at.',
+  api: 'The management API, for scripts and other tools.',
+  play: 'Playback: HLS, DASH and HTTP-TS addresses that viewers open.',
+  cluster: 'Traffic between the nodes of a cluster.',
+  link: 'Traffic with other gammity servers over the link.',
+  acme: 'Answers the certificate checks of Let\'s Encrypt; needs port 80.',
+};
+
+/**
+ * Plain words by the last key of a setting, for the settings that have no label under their full
+ * path above (the same key means the same thing wherever it appears). A label never carries its
+ * unit: a number shows the unit as a suffix (`unitOf`). test/labels.test.ts fails for a setting
+ * whose key is neither here, nor in FIELD_LABELS, nor made of everyday words.
+ */
+export const KEY_LABELS: Record<string, string> = {
+  // Adapters, descrambling and CAS
+  max_services: 'Most channels to descramble',
+  ts_node: 'Transport stream device',
+  dvr_buffer_kb: 'Hardware buffer',
+  lof1: 'Local oscillator (low band)',
+  lof2: 'Local oscillator (high band)',
+  slof: 'Band switch frequency',
+  no_data_restart_s: 'Restart the adapter after no data for',
+  fe: 'Frontend number',
+  plp: 'Physical layer pipe',
+  plp_id: 'Physical layer pipe (PLP)',
+  rolloff: 'Roll-off',
+  roll_off: 'Roll-off',
+  tone_burst: 'Tone burst',
+  checksum: 'Check digit',
+  on_missing_key: 'When the key is missing',
+  esw: 'Encrypted session word',
+  caid: 'CA system ID (CAID)',
+  cams: 'Softcams to use',
+  ecm_pid: 'ECM PID',
+  failover_after: 'Switch to the next softcam after',
+  shift_ms: 'Key delay (crypto period shift)',
+  skip_ecm: 'ECMs to skip',
+  des_key: 'Encryption key (14 bytes)',
+  ecm_timeout_ms: 'Wait for an answer for',
+  max_ecm_per_s: 'Most key requests per second',
+  reconnect_delay_s: 'Reconnect after',
+  split_cam: 'Spread channels over the softcams',
+  super_cas_id: 'Super CAS ID',
+  cp_s: 'Crypto period',
+  first_stream_id: 'First stream ID',
+  protocol_version: 'Protocol version',
+  private_data: 'Private data',
+  access_criteria: 'Access criteria',
+  ecm_private_data: 'ECM private data',
+  algorithm: 'Scrambling algorithm',
+  // Access, users and the dashboard
+  token_hash: 'Token (stored as a hash)',
+  max_concurrency: 'Most requests at once',
+  on_error: 'When the backend cannot be reached',
+  recheck_s: 'Ask again after',
+  login_rate_limit: 'Sign-in attempts allowed per minute',
+  remember_days: 'Keep me signed in for',
+  require_2fa: 'Two-factor sign-in',
+  must_change_password: 'Must choose a new password at the next sign-in',
+  password_hash: 'Password (stored as a hash)',
+  recovery_codes: 'Recovery codes',
+  review_changes: 'Review changes before saving',
+  mosaic: 'Mosaic page',
+  config_writable: 'Dashboard may change the config',
+  data_dir: 'Folder for gammity\'s files',
+  // Cluster and link
+  allow_plaintext: 'Allow traffic without encryption',
+  max_load: 'Most load before a node is skipped',
+  dead_after_ms: 'A node counts as down after',
+  dvr_fallback: 'Recording fallback',
+  dvr_gb: 'Recording space',
+  mbps_in: 'Incoming capacity',
+  mbps_out: 'Outgoing capacity',
+  srt_passphrase: 'SRT passphrase',
+  // DRM and EPG
+  max_stale_s: 'Keep an old key for',
+  signing_iv: 'Signing IV',
+  key_seed: 'Key seed',
+  la_url: 'Licence server address',
+  charset: 'Text encoding',
+  present_following: 'Send now and next',
+  schedule: 'Send the schedule',
+  schedule_days: 'Days of schedule to send',
+  gzip: 'Compress the file',
+  write_interval_s: 'Write the file every',
+  refresh_s: 'Fetch again every',
+  tables: 'Which tables to read',
+  // Web, mirrors and outputs
+  skip_dns_check: 'Skip the DNS check',
+  include_disabled: 'Include switched-off streams',
+  cbr_buffer_ms: 'Smoothing delay',
+  cbr_kbps: 'Constant bit rate',
+  packets_per_datagram: 'Packets per datagram',
+  socket_buffer_kb: 'Socket buffer',
+  ts_size: 'Packet size',
+  ad_markers: 'Ad markers',
+  scheme: 'Encryption scheme',
+  systems: 'DRM systems',
+  part_ms: 'Part length',
+  access_key: 'Access key',
+  delete_old: 'Delete old files',
+  split_at_cues: 'Start a segment at every ad marker',
+  connect_timeout_s: 'Give up connecting after',
+  inputbw_kbps: 'Input bandwidth',
+  maxbw_kbps: 'Bandwidth limit',
+  oheadbw: 'Overhead allowed',
+  packetfilter: 'Packet filter',
+  passphrase: 'Passphrase',
+  pbkeylen: 'Key length',
+  statsout_s: 'Write statistics every',
+  streamid: 'Stream ID',
+  reconnect_s: 'Reconnect after',
+  attenuation_db: 'Attenuation',
+  // Logging, monitoring
+  max_age_days: 'Keep files for',
+  ring_size: 'Lines kept in the dashboard',
+  app_name: 'Application name',
+  facility: 'Facility',
+  dashboard_url: 'Address of this dashboard',
+  errors_threshold: 'Errors per second that count as many',
+  bot_token: 'Bot token',
+  chat_id: 'Chat ID',
+  tls_expiry_days: 'Warn before a certificate expires',
+  // Multiplex
+  fec_inner: 'Inner error correction',
+  constellation: 'Modulation',
+  descriptors: 'Extra descriptors',
+  pid_base: 'First PID',
+  max_connections_per_ip: 'Most connections per address',
+  // Settings
+  ffmpeg_path: 'Path to ffmpeg',
+  manual_ad_breaks: 'Insert ad breaks by hand',
+  preview_concurrency: 'Previews made at once',
+  source_bus_chunks: 'Buffer between an input and its stream',
+  stream_bus_chunks: 'Buffer between a stream and its outputs',
+  ocr_threads: 'Worker threads for subtitle text',
+  separate_streams: 'Run each stream in its own process',
+  update_check: 'Check for new versions',
+  xmltv_id: 'Channel ID in the guide',
+  igmp_renew_s: 'Renew the multicast membership every',
+  tls_verify: 'Check the server certificate',
+  abr: 'Adaptive bit rate',
+  cache_buster: 'Add a changing value to the address',
+  live_edge_segments: 'Segments from the live edge',
+  // Transcoding
+  extra_args: 'Extra ffmpeg options',
+  true_peak_db: 'True peak limit',
+  sample_rate: 'Sample rate',
+  split_channels: 'Split the channels',
+  b_frames: 'B-frames',
+  dar: 'Display aspect ratio',
+  interlace: 'Interlacing',
+  pix_fmt: 'Pixel format',
+  refs: 'Reference frames',
+  sar: 'Sample aspect ratio',
+  transcoder: 'Transcoded stream',
+  out_language: 'Language of the output',
+  out_pid: 'PID of the output',
 };
 
 /** What one entry of a list of objects is called on its add button ("Add a rule"), by path. */
@@ -249,12 +431,104 @@ export const ENUM_LABELS: Record<string, Record<string, string>> = {
   'transcode.subtitles': { copy: 'Copy', drop: 'Drop' },
   'transcode.data': { copy: 'Copy', drop: 'Drop' },
   'transcode.renditions.video.rc': { vbr: 'Variable (VBR)', cbr: 'Constant (CBR)', crf: 'Constant quality (CRF)' },
+  'auth.play.require': { none: 'Anyone', user: 'Signed-in users' },
+  'auth.publish.require': { none: 'Anyone', user: 'Signed-in users' },
+  'dvr.play.require': { none: 'Anyone', user: 'Signed-in users' },
+  'multiplexes.nit.scope': { network: 'Every multiplex of the network', self: 'This multiplex only' },
+  'monitoring.exporters.api': { v2: '2.x', v1: '1.x' },
   'settings.known_clients.combine': { any: 'Any of these', all: 'All of these' },
   'settings.known_players.combine': { any: 'Any of these', all: 'All of these' },
   'backup.mode': { active: 'Automatic, with return', passive: 'Automatic, in turn', disabled: 'Manual only' },
   'backup.on_all_failed': { keep_last: 'Keep sending the last input', stop: 'Stop the outputs' },
   'settings.failover.on_all_failed': { keep_last: 'Keep sending the last input', stop: 'Stop the outputs' },
 };
+
+/**
+ * A word for every enum value of the schema, whatever setting it sits in: the stored value stays,
+ * people read the word. A setting where the same value means something else has its own entry in
+ * ENUM_LABELS above (`auth.play.require`). test/labels.test.ts fails for a value of the schema that
+ * has no word here, so a new enum option cannot reach the dashboard raw.
+ */
+export const ENUM_WORDS: Record<string, string> = {
+  // General
+  on: 'On', off: 'Off', auto: 'Automatic', none: 'None', any: 'Any', all: 'All', both: 'Both', other: 'Other',
+  enabled: 'On', disabled: 'Off', manual: 'Manual', always: 'Always', single: 'Single', false: 'Nobody',
+  input: 'Input', output: 'Output', source: 'Source', stream: 'Stream', user: 'Signed-in users', root: 'Root',
+  allow: 'Allow', deny: 'Deny', stop: 'Stop', fail: 'Fail', pause: 'Pause', copy: 'Copy', drop: 'Remove',
+  pass: 'Pass on', strip: 'Remove', generate: 'Generate', preserve: 'Keep the PIDs of the input', normalize: 'Fixed numbering',
+  regenerate: 'Rebuild for this stream', passthrough: 'Pass through', continuous: 'Continuous',
+  // Input and output types
+  udp: 'UDP', tcp: 'TCP', tls: 'TLS', starttls: 'STARTTLS', http: 'HTTP', http_ts: 'HTTP-TS', hls: 'HLS', dash: 'DASH', srt: 'SRT',
+  rtsp: 'RTSP', rtmp: 'RTMP', file: 'File', dvb: 'DVB', capture: 'Capture device', image: 'Still picture', gammity: 'Gammity link',
+  satip: 'SAT>IP', linux: 'Linux DVB', icecast: 'Internet radio (Icecast)', modulator: 'DVB modulator', http_push: 'HTTP push (TS)',
+  preview: 'Preview', meta: 'Metadata', epg: 'Programme guide', link: 'Link', static: 'Static',
+  // Tuning
+  dvb_c: 'DVB-C (cable)', dvb_s: 'DVB-S (satellite)', dvb_s2: 'DVB-S2 (satellite)', dvb_t: 'DVB-T (terrestrial)',
+  dvbs: 'DVB-S', dvbs2: 'DVB-S2', dvbt: 'DVB-T', dvbt2: 'DVB-T2', dvbc: 'DVB-C',
+  qpsk: 'QPSK', '8psk': '8PSK', '16apsk': '16APSK', '32apsk': '32APSK', '16qam': '16-QAM', '64qam': '64-QAM',
+  qam16: '16-QAM', qam32: '32-QAM', qam64: '64-QAM', qam128: '128-QAM', qam256: '256-QAM',
+  h: 'Horizontal', v: 'Vertical', l: 'Left circular', r: 'Right circular', horizontal: 'Horizontal', vertical: 'Vertical',
+  universal: 'Universal LNB', c_band: 'C-band LNB', a: 'A', b: 'B', c: 'C', committed: 'Committed', uncommitted: 'Uncommitted',
+  uncommitted_first: 'Uncommitted first', committed_first: 'Committed first', closed: 'Closed', open: 'Open',
+  tff: 'Top field first', bff: 'Bottom field first', mbaff: 'Frame and field mixed', yuyv: 'YUYV (raw)', mjpeg: 'Motion JPEG',
+  nv12: 'NV12 (raw)', '13': '13 V', '18': '18 V', west: 'West', east: 'East', sec: 'SEC',
+  // Video and audio
+  h264: 'H.264', hevc: 'HEVC (H.265)', mpeg2: 'MPEG-2', av1: 'AV1', aac: 'AAC', mp2: 'MP2', opus: 'Opus', ac3: 'AC-3', eac3: 'E-AC-3',
+  alaw: 'A-law', mulaw: 'mu-law', mono: 'Mono', stereo: 'Stereo', '5.1': '5.1 surround', '7.1': '7.1 surround',
+  yuv420p: '8-bit 4:2:0', yuv420p10le: '10-bit 4:2:0', p010le: '10-bit (P010)', hw: 'GPU', sw: 'Software', cpu: 'CPU', decode: 'Decode only',
+  nvenc: 'NVIDIA (NVENC)', qsv: 'Intel (Quick Sync)', vaapi: 'VA-API', amf: 'AMD (AMF)',
+  cbr: 'Constant (CBR)', vbr: 'Variable (VBR)', crf: 'Constant quality (CRF)', adaptive: 'Only flagged frames', frame: 'Frame', field: 'Field',
+  split: 'Split over GPUs', scale: 'Scale', fit: 'Fit', crop: 'Crop', video: 'Picture', audio: 'Sound', av: 'Picture and sound',
+  text: 'Text', time: 'Clock', subtitles: 'Subtitles', webvtt: 'WebVTT', ttml: 'TTML', teletext: 'Teletext', cea608: 'CEA-608',
+  highest: 'Highest quality', lowest: 'Lowest quality', keyframes: 'Keyframes only', pcr: 'PCR',
+  // Forward error correction, guard intervals and the like (written as they are in the standards)
+  '1/2': '1/2', '2/3': '2/3', '3/4': '3/4', '5/6': '5/6', '7/8': '7/8', '1/3': '1/3', '1/4': '1/4', '2/5': '2/5', '3/5': '3/5',
+  '4/5': '4/5', '8/9': '8/9', '9/10': '9/10', '1/32': '1/32', '1/16': '1/16', '1/8': '1/8', '1/128': '1/128', '19/128': '19/128',
+  '19/256': '19/256', '1': '1', '2': '2', '4': '4', '0.35': '0.35', '0.25': '0.25', '0.20': '0.20', '35': '35%', '25': '25%', '20': '20%',
+  '1k': '1k', '2k': '2k', '4k': '4k', '8k': '8k', '16k': '16k', '32k': '32k',
+  // Streaming and protection
+  ts: 'MPEG-TS', fmp4: 'Fragmented MP4', 'aes-128': 'AES-128', daterange: 'Date range tags', cue: 'Cue tags', cue_point: 'Cue points',
+  speke: 'SPEKE key server', buydrm: 'BuyDRM', cpix: 'Key server (CPIX or SPEKE)', event_stream: 'Event stream',
+  cenc: 'CENC (AES-CTR)', cbcs: 'CBCS (AES-CBC)', clearkey: 'ClearKey', widevine: 'Widevine', playready: 'PlayReady', fairplay: 'FairPlay',
+  biss: 'BISS', biss_e: 'BISS-E', cam: 'Softcam', ci: 'CI module', newcamd: 'newcamd', csa: 'CSA',
+  // Storage, clients and the cluster
+  redirect: 'Send to the node', proxy: 'Relay through this node', delete_oldest: 'Delete the oldest recordings', mirror: 'Mirror', repair: 'Repair',
+  utf8: 'UTF-8', iso8859_1: 'ISO 8859-1', iso6937: 'ISO 6937', xmltv: 'XMLTV', eit: 'From the EIT in a stream', actual: 'This transport stream', 
+  controller: 'Controller', ingest: 'Ingest', transcode: 'Transcode', dvr: 'DVR', origin: 'Origin', deliver: 'Delivery', balancer: 'Balancer',
+  parallel: 'In parallel', failover: 'Failover', dvr_mirror: 'DVR mirror', outputs: 'SRT output', linked: 'Linked',
+  basic: 'Username and password', bearer: 'Token', sigv4: 'AWS signature (SigV4)', GET: 'GET', POST: 'POST', PUT: 'PUT', form: 'Form', json: 'JSON',
+  // Roles of a listener and of a user
+  api: 'API', ui: 'Dashboard', play: 'Playback', cluster: 'Cluster', acme: 'Certificate checks (Let\'s Encrypt)',
+  admin: 'Administrator', admins: 'Administrators', operator: 'Operator', observer: 'Observer',
+  // Alert exporters, events and logging
+  influxdb: 'InfluxDB', webhook: 'Webhook', slack: 'Slack (or Mattermost, Discord)', telegram: 'Telegram', email: 'E-mail (SMTP)', zabbix: 'Zabbix',
+  v1: 'Version 1', v2: 'Version 2', no_data: 'No data', no_psi: 'No program tables', scrambled: 'Scrambled', cc_errors: 'Continuity errors', low_bitrate: 'Low bit rate',
+  silence: 'Silence', loudness: 'Loudness', error: 'Error', warn: 'Warning', info: 'Information', debug: 'Debug', trace: 'Trace',
+  daily: 'Every day', size: 'By size', before_resize: 'Before it grows', after_resize: 'After it grows',
+  stream_onair: 'A stream goes on air', stream_offair: 'A stream goes off air', input_switch: 'An input is switched', input_down: 'An input fails',
+  input_up: 'An input recovers', all_failed: 'Every input has failed', errors_high: 'Many errors', session_start: 'A viewer connects', session_end: 'A viewer disconnects',
+  black_start: 'Black picture starts', black_end: 'Black picture ends', freeze_start: 'Frozen picture starts', freeze_end: 'Frozen picture ends',
+  silence_start: 'Silence starts', silence_end: 'Silence ends', loudness_out_of_range: 'Loudness out of range', loudness_in_range: 'Loudness back in range',
+  rtmp_publish_start: 'A publisher connects over RTMP', rtmp_publish_end: 'A publisher disconnects over RTMP', dvr_disk_full: 'The recording disk is full',
+  dvr_recording: 'Recording starts or stops', transcoder_down: 'A transcoder stops', transcoder_up: 'A transcoder starts', transcoder_slow: 'A transcoder is too slow',
+  gpu_degraded: 'A GPU is degraded', link_peer_refused: 'A link peer is refused', cluster_controller_changed: 'The cluster controller changes',
+  cluster_config_out_of_sync: 'A node has an old configuration', cluster_job_unplaced: 'A job finds no node', cluster_job_moved: 'A job moves to another node',
+  cluster_node_down: 'A node goes down', standby_active: 'The standby takes over', standby_passive: 'The standby steps back', input_stalled: 'An input stalls',
+  mirror_down: 'A mirror stops', buffer_underrun: 'A buffer runs empty', softcam_failover: 'A softcam fails over', softcam_recovered: 'A softcam recovers',
+  dvr_sync_lag: 'Recording mirror falls behind', tls_cert_expiring: 'A certificate is about to expire', listener_failed: 'A listener fails to start',
+  // Syslog facilities
+  kern: 'Kernel', mail: 'Mail', daemon: 'Daemon', auth: 'Authorization', syslog: 'Syslog', lpr: 'Printer', news: 'News', uucp: 'UUCP', cron: 'Cron',
+  authpriv: 'Private authorization', ftp: 'FTP', local0: 'Local 0', local1: 'Local 1', local2: 'Local 2', local3: 'Local 3', local4: 'Local 4',
+  local5: 'Local 5', local6: 'Local 6', local7: 'Local 7',
+  // Position and standards
+  left: 'Left', right: 'Right', top: 'Top', bottom: 'Bottom', center: 'Centre', top_left: 'Top left', top_right: 'Top right',
+  bottom_left: 'Bottom left', bottom_right: 'Bottom right', eacem: 'EACEM', nordig_v1: 'NorDig 1', nordig_v2: 'NorDig 2',
+  digital_devices: 'Digital Devices', tbs: 'TBS', hides: 'HiDes', network: 'Network', self: 'This server', keep_last: 'Keep sending the last input',
+  active: 'Automatic, with return', passive: 'Automatic, in turn', active_only: 'Only while active', on_demand: 'On demand',
+  caller: 'Caller', listener: 'Listener', push: 'Push', gold: 'Gold', half: 'Half', full: 'Full',
+};
+/** The word of an enum option: the setting's own, else the general one; undefined when there is none. */
+export const enumWord = (path: string, value: string): string | undefined => ENUM_LABELS[plainPath(path)]?.[value] ?? ENUM_WORDS[value];
 
 /** Lists with words of their own: the add button ("Add text, clock or subtitles") and the empty line. */
 const BURN_WORDS = { add: 'text, clock or subtitles', empty: 'Nothing burned in.' };
@@ -293,6 +567,10 @@ export const FIELD_HELP: Record<string, string> = {
   'srt.interface': 'A name listens on every IPv4 address of it, an IP address on that one; empty: all IPv4 addresses.',
   'srt.default_stream': 'Empty: a caller that names no stream is refused.',
   'link.srt': 'Automatic: one port serves every stream; SRT output: a stream goes over SRT only through its own SRT output in listener mode, else over HTTP; Off: HTTP only.',
+  'descramble': 'The key source for channels that set none of their own: a softcam, a BISS key or a CI module. An input or adapter can follow it, pick another, or choose None.',
+  'settings.sessions.enabled': 'When off, no record is written and the statistics stay empty.',
+  'settings.sessions.record_ip': 'When off, only the network is kept (the first three parts of an IPv4 address).',
+  'settings.audit.enabled': 'Who changed what, when and from where. When off, nothing is recorded.',
   'link.srt_passphrase': 'Optional, 10 to 79 characters; applies to every node of the cluster, and other servers that pull from this one need it too.',
 };
 export const fieldHelp = (path: string): string | undefined => FIELD_HELP[plainPath(path)];
@@ -319,8 +597,17 @@ export const DOC_LINKS: Record<string, string> = {
 export const plainPath = (path: string) => path.replace(/\[\d+\]/g, '');
 export const docLinkOf = (path: string): string | undefined => DOC_LINKS[plainPath(path)];
 
-export const fieldLabel = (path: string): string | undefined => FIELD_LABELS[plainPath(path)];
-export const enumLabel = (path: string, value: string): string | undefined => ENUM_LABELS[plainPath(path)]?.[value];
+export const fieldLabel = (path: string): string | undefined => {
+  const plain = plainPath(path);
+  return FIELD_LABELS[plain] ?? KEY_LABELS[plain.split('.').pop() ?? ''];
+};
+
+/** A stored value as words when nothing names it: `top_left` becomes "Top left". */
+export const humanise = (value: string): string => {
+  const text = value.replace(/[_-]+/g, ' ').trim();
+  return text.charAt(0).toUpperCase() + text.slice(1);
+};
+export const enumLabel = (path: string, value: string): string | undefined => enumWord(path, value);
 export const placeholderOf = (path: string): string | undefined => PLACEHOLDERS[plainPath(path)];
 
 /**
@@ -341,6 +628,11 @@ export function unitOf(key: string): string | undefined {
     [/_mbps$/, 'Mbit/s'],
     [/_mb$/, 'MiB'],
     [/_h$/, 'h'],
+    [/_khz$/, 'kHz'],
+    [/_kbd$/, 'kbaud'],
+    [/_days$/, 'days'],
+    [/_lufs$/, 'LUFS'],
+    [/_lu$/, 'LU'],
   ];
   return units.find(([re]) => re.test(key))?.[1];
 }

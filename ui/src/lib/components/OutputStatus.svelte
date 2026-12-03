@@ -46,6 +46,9 @@
       <span class="k">Viewers</span>
       {#if sessionsHref && output.sessions > 0}<a href={sessionsHref}>{int(output.sessions)}</a>{:else}{int(output.sessions)}{/if}
     </span>
+    {#if output.listening?.length}
+      <span class="fact" data-listening><span class="k">Listening on</span> <span class="mono">{output.listening.join(', ')}</span></span>
+    {/if}
     {#if output.gate_open === false}
       <span class="fact" title="A push output of a placed stream: it sends only while this node runs the job and hears from the cluster controller">
         <span class="k">Cluster</span> held, sends nothing

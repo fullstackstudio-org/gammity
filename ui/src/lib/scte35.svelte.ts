@@ -82,6 +82,13 @@ export interface RunningBreak {
   /** Planned duration in milliseconds, when the cue carried one. */
   durationMs: number | null;
   eventId: number | null;
+  /** Whether the out cue came with the input or was inserted by hand. */
+  source: 'input' | 'manual';
+}
+
+/** "Input" or "Manual": where a cue of the outgoing stream came from. */
+export function sourceWord(c: Pick<Scte35CueInfo, 'source'>): string {
+  return c.source === 'manual' ? 'Manual' : 'Input';
 }
 
 /** Without a planned duration and without an in cue, a break is not shown longer than this. */
@@ -100,7 +107,7 @@ export function runningBreak(cues: Scte35CueInfo[], now: number): RunningBreak |
   const durationMs = latest.duration_ms && latest.duration_ms > 0 ? latest.duration_ms : null;
   const age = now - latest.at_ms;
   if (age < 0 ? false : age > (durationMs ?? OPEN_BREAK_LIMIT_MS)) return null;
-  return { startMs: latest.at_ms, durationMs, eventId: latest.event_id ?? null };
+  return { startMs: latest.at_ms, durationMs, eventId: latest.event_id ?? null, source: latest.source === 'manual' ? 'manual' : 'input' };
 }
 
 /** "0:42" or "1:10:05" for a number of milliseconds. */

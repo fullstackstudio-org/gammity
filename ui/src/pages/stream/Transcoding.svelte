@@ -518,7 +518,7 @@
           <div class="groups">
             <section class="grp" aria-labelledby="{gid}-picture">
               <h4 class="gt" id="{gid}-picture">Picture</h4>
-              <div class="fs-grid two">
+              <div class="fs-grid">
                 <FpsInput id="tc-fps" label="Frame rate (all tracks)" bind:value={section.fps} note="Default: same as the source" help="A number or a fraction such as 30000/1001." error={s.shown.find((i) => i.path === 'transcode.fps')?.message} />
                 <Field node={nodes.deinterlace_rate} bind:value={section.deinterlace_rate} path="transcode.deinterlace_rate" help="Field doubles the frame rate: one picture per field." inherit={fromProfile('deinterlace_rate')} />{@render mark('deinterlace_rate')}
                 <Field node={nodes.crop} bind:value={section.crop} path="transcode.crop" help="Cut away a border before the picture is scaled." inherit={fromProfile('crop')} />{@render mark('crop')}
@@ -527,7 +527,7 @@
 
             <section class="grp" aria-labelledby="{gid}-keyframes">
               <h4 class="gt" id="{gid}-keyframes">Keyframes</h4>
-              <div class="fs-grid two">
+              <div class="fs-grid">
                 <Field node={nodes.gop_frames} bind:value={section.gop_frames} path="transcode.gop_frames" help="Instead of seconds; set one of the two." inherit={fromProfile('gop_frames')} />{@render mark('gop_frames')}
                 <div class="f-switch">
                   <Toggle
@@ -544,7 +544,7 @@
 
             <section class="grp" aria-labelledby="{gid}-decode">
               <h4 class="gt" id="{gid}-decode">Decoding and placement</h4>
-              <div class="fs-grid two">
+              <div class="fs-grid">
                 <Field node={nodes.decode} bind:value={section.decode} path="transcode.decode" help="Where the source is decoded." inherit={fromProfile('decode')} />{@render mark('decode')}
                 <Field node={nodes.on_full} bind:value={section.on_full} path="transcode.on_full" help="What happens to tracks that do not fit on the GPUs." inherit={fromProfile('on_full')} />{@render mark('on_full')}
               </div>
@@ -553,7 +553,7 @@
             {#if nodes.record}
               <section class="grp" aria-labelledby="{gid}-archive">
                 <h4 class="gt" id="{gid}-archive">Archive</h4>
-                <div class="fs-grid two">
+                <div class="fs-grid">
                   <Field node={nodes.record} bind:value={section.record} path="transcode.record" help="What the stream's archive keeps." />
                 </div>
               </section>
@@ -562,7 +562,7 @@
             {#if nodes.fallback}
               <section class="grp" aria-labelledby="{gid}-fallback">
                 <h4 class="gt" id="{gid}-fallback">While the transcoder starts or stops</h4>
-                <div class="fs-grid two">
+                <div class="fs-grid">
                   <div data-setting="transcode.fallback" class="f-more">
                     <Field node={nodes.fallback} bind:value={section.fallback} path="transcode.fallback" help="Viewers get the stream's fallback picture instead of nothing." />
                     <button type="button" class="more-link" aria-expanded={fallbackMore} onclick={() => (fallbackMore = !fallbackMore)}>{fallbackMore ? 'Less' : 'More'}</button>
@@ -578,7 +578,7 @@
 
             <section class="grp" aria-labelledby="{gid}-data">
               <h4 class="gt" id="{gid}-data">Subtitles and data</h4>
-              <div class="fs-grid two">
+              <div class="fs-grid">
                 <Field node={nodes.subtitles} bind:value={section.subtitles} path="transcode.subtitles" help="Whether these tracks are passed on to the viewers." inherit={fromProfile('subtitles')} />{@render mark('subtitles')}
                 <Field node={nodes.data} bind:value={section.data} path="transcode.data" help="Whether these tracks are passed on to the viewers." inherit={fromProfile('data')} />{@render mark('data')}
               </div>
@@ -872,7 +872,7 @@
   .burn {
     padding: var(--fs-space) 0 0;
   }
-  /* The groups of More options: a small heading per topic, two columns of fields. */
+  /* The groups of More options: a small heading per topic, one column of fields. */
   .groups {
     display: flex;
     flex-direction: column;
@@ -889,14 +889,6 @@
     line-height: 22px;
     font-weight: 600;
     color: var(--ink);
-  }
-  .fs-grid.two {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  @media (max-width: 640px) {
-    .fs-grid.two {
-      grid-template-columns: minmax(0, 1fr);
-    }
   }
   .f-more {
     display: flex;

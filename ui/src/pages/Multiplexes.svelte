@@ -44,7 +44,7 @@
     { key: 'onair', word: 'online', mark: 'onair' },
     { key: 'starting', word: 'waiting', mark: 'starting' },
     { key: 'error', word: 'error', mark: 'error', alarm: true },
-    { key: 'off', word: 'off', mark: 'off' },
+    { key: 'off', word: 'disabled', mark: 'off' },
   ];
   const stripItems = $derived(live.muxes.map((m) => ({ id: m.id, group: m.status, name: m.name, href: muxHref(m.id) })));
 
@@ -76,7 +76,7 @@
   $effect(() => sel.prune(live.muxOrder));
 
   async function restartOne(id: string): Promise<string | void> {
-    if (!live.muxRows[id]?.enabled) return 'it is off';
+    if (!live.muxRows[id]?.enabled) return 'it is disabled';
     await api.post(`/multiplexes/${encodeURIComponent(id)}/restart`);
   }
 

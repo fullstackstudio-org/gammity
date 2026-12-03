@@ -42,6 +42,23 @@ export interface Group {
   parent?: string;
   /** A live block drawn inside the group's section, above its fields (the state that belongs to the settings). */
   lead?: LeadKey;
+  /**
+   * An advanced group of its own (no `parent`) whose settings are all expert ones: the section shows
+   * its title and sentence, and the settings wait under the section's own "More options".
+   */
+  collapsed?: boolean;
+  /**
+   * A group that is one list of entries: while the list is empty the section shows this empty state
+   * (and nothing else but the list's own Add button) instead of "No entries yet".
+   */
+  empty?: EmptyList;
+}
+
+/** The empty state of a list of entries in a form section (see Group.empty). */
+export interface EmptyList {
+  art: 'softcams' | 'drm';
+  title: string;
+  text: string;
 }
 
 /** Live blocks a group can lead with (see Group.lead). */
@@ -98,7 +115,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
         context: 'Where the dashboard, API, playback and publishers connect, and who may call them from another origin.',
         kind: 'form',
         groups: [
-          { path: 'http', title: 'Listeners', intro: 'The addresses and ports where the dashboard, the API and HTTP playback answer, and what each one serves.', only: ['listeners'] },
+          { path: 'http', title: 'Listeners', intro: 'The addresses and ports where the dashboard, the API and HTTP playback answer, and what each one serves. Moving or removing the listener this dashboard is served from cuts you off until the config file is fixed on the host.', only: ['listeners'] },
           {
             path: 'rtmp',
             title: 'RTMP server',
@@ -117,7 +134,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
           { path: 'http', title: 'Cross-origin and proxies', intro: 'Reverse proxies in front of gammity, and which other websites may call the API or embed the player.', only: ['trusted_proxies', 'cors_origins', 'embed_origins', 'metrics_public'], advanced: true, parent: 'Listeners' },
           { path: 'rtmp', title: 'RTMP publishing', only: ['app', 'max_connections', 'max_connections_per_ip'], advanced: true, parent: 'RTMP server' },
           { path: 'rtsp', title: 'RTSP playback', only: ['max_connections', 'max_connections_per_ip', 'session_timeout_s', 'udp_port_min', 'udp_port_max'], advanced: true, parent: 'RTSP server' },
-          { path: 'settings', title: 'Network tuning', intro: 'How gammity reads and sends packets on the network. The defaults suit almost every host; change them only when Optimize advises it.', only: ['net', 'udp_flush_ms', 'udp_read_ms', 'http_flush_ms', 'flush_ms'], advanced: true },
+          { path: 'settings', title: 'Network tuning', intro: 'How gammity reads and sends packets on the network. The defaults suit almost every host; change them only when Optimize advises it.', only: ['net', 'udp_flush_ms', 'udp_read_ms', 'http_flush_ms', 'flush_ms'], advanced: true, collapsed: true },
         ],
       },
       {
@@ -162,7 +179,13 @@ export const MENU: { title: string; sections: Section[] }[] = [
             intro: 'Used by every input that sets none of its own (and, for a DVB input, whose adapter sets none). Pick the type here; an input or adapter can follow it, pick another, or choose None.',
             only: ['descramble'],
           },
-          { path: '', title: 'Softcams', intro: 'The card servers (newcamd) that supply the keys to descramble channels.', only: ['softcam'] },
+          {
+            path: '',
+            title: 'Softcams',
+            intro: 'The card servers (newcamd) that supply the keys to descramble channels.',
+            only: ['softcam'],
+            empty: { art: 'softcams', title: 'No softcams yet.', text: 'A softcam is a card server that delivers control words. Add one, then pick it in the descrambling of an input.' },
+          },
           { path: '', title: 'CA systems (Simulcrypt)', intro: 'Connections to a conditional access system, for scrambling the streams gammity sends out.', only: ['cas'], advanced: true },
         ],
       },
@@ -191,7 +214,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
         owns: ['users', 'api_tokens'],
         groups: [
           { path: 'auth', title: 'Two-factor sign-in', intro: 'Ask for a code from an authenticator app at sign-in. Everyone may turn it on for their own account; this decides who has to.', only: ['require_2fa'] },
-          { path: 'auth', title: 'Keep me signed in', intro: 'How many days a browser where someone ticked Keep me signed in comes back without the password, counted from its last visit; also after a restart. 0 turns the option off. A new password, another role or a removed user ends it at once.', only: ['remember_days'] },
+          { path: 'auth', title: 'Remembered browsers', intro: 'How many days a browser where someone ticked Keep me signed in comes back without the password, counted from its last visit; also after a restart. 0 turns the option off. A new password, another role or a removed user ends it at once.', only: ['remember_days'] },
           { path: 'auth', title: 'Playback access', intro: 'The default for every stream. A stream can override it on its own Access tab.', only: ['play'] },
           { path: 'auth', title: 'Publishing access', intro: 'Who may send a stream to an SRT listener input. An input can override it.', only: ['publish'] },
           {
@@ -223,6 +246,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
             title: 'Key providers',
             intro: 'An output picks one provider by its id, in the DRM block of its settings. Secrets show as *** and stay as they are unless you type over them.',
             only: ['providers'],
+            empty: { art: 'drm', title: 'No key providers yet.', text: 'A key provider gives the content keys for encrypted HLS and DASH outputs: fixed keys, or a DRM service.' },
           },
         ],
       },
@@ -251,7 +275,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
           {
             path: 'monitoring',
             title: 'Certificate expiry',
-            intro: 'How many days before the HTTPS certificate of a listener expires the tls_cert_expiring alert goes out (once more when it expired). 0 turns it off.',
+            intro: 'How many days before the HTTPS certificate of a listener expires an alert goes out (once more when it has expired). 0 turns it off.',
             only: ['tls_expiry_days'],
           },
           { path: 'monitoring', title: 'Dashboard link', intro: 'The address of this dashboard, put in alerts so a click opens the stream.', only: ['dashboard_url'], advanced: true, parent: 'Exporters' },
@@ -264,7 +288,11 @@ export const MENU: { title: string; sections: Section[] }[] = [
         context: 'What gammity records and how long it keeps it.',
         kind: 'form',
         groups: [
-          { path: 'settings', title: 'DVR', intro: 'Where recordings are written and how much disk they may use. Each stream turns recording on and sets its own archive length.', only: ['dvr'] },
+          // Recording is one object of the config (`settings.dvr`) drawn as three sections, one column each.
+          { path: 'settings.dvr', title: 'Where recordings are kept', intro: 'The folder the archives are written to, and where clip exports are built. Each stream turns recording on and sets its own archive length.', only: ['dir', 'export_tmp_dir'] },
+          { path: 'settings.dvr', title: 'How much disk recordings may use', intro: 'All archives together stay below the size limit and leave some disk free; the oldest recordings go first.', only: ['max_size_gb', 'min_free_gb', 'on_full'] },
+          { path: 'settings.dvr', title: 'Catch-up and clip export', intro: 'The catch-up addresses players use, and how many clip exports may be built at once.', only: ['flussonic_urls', 'max_exports'] },
+          { path: 'settings.dvr', title: 'Writing and mirroring', intro: 'How the archives are written to disk, and how fast a server may copy archives from another one.', only: ['io_threads', 'sync_mbps'], advanced: true, collapsed: true },
           { path: 'settings', title: 'Session records', intro: 'One record per finished viewer session, for the Sessions page and the statistics.', only: ['sessions'] },
           { path: 'settings.geoip', title: 'Viewer countries', intro: 'Shows the country of each viewer on the Sessions page and counts viewers per country. gammity downloads a free country database (DB-IP) and renews it every month; it never decides who may watch.', only: ['enabled'], lead: 'geoip' },
           { path: 'settings.geoip', title: 'Country database', intro: 'Use a database file of your own (.mmdb, MaxMind format), or download from another address, for example a MaxMind link with your key. Leave both empty for the free DB-IP database.', only: ['path', 'url'], advanced: true, parent: 'Viewer countries' },
@@ -286,7 +314,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
           { path: 'settings', title: 'Transcoding hardware', intro: 'The ffmpeg gammity runs, the GPUs it can encode on, and how many processes and GPU sessions transcoding may use.', only: ['ffmpeg_path', 'transcoding'], lead: 'hardware' },
           { path: 'logging', title: 'Logging', intro: 'How much gammity logs, in which format and where it goes. The level and format apply at once, without a restart.' },
           { path: 'ui', title: 'Other dashboards', intro: 'Other gammity servers this dashboard can show. They are listed on the All servers page.', only: ['servers'] },
-          { path: 'settings', title: 'Performance', intro: 'Worker threads and buffer sizes. Change them only when Optimize advises it; they apply after a restart.', only: ['threads', 'source_bus_chunks', 'stream_bus_chunks'], advanced: true },
+          { path: 'settings', title: 'Performance', intro: 'Worker threads and buffer sizes. Change them only when Optimize advises it; they apply after a restart.', only: ['threads', 'source_bus_chunks', 'stream_bus_chunks'], advanced: true, collapsed: true },
           { path: 'settings', title: 'ClearKey test licences', intro: 'Hands out content keys of outputs that signal ClearKey, for testing players. Keep it limited to trusted addresses.', only: ['clearkey_licence'], advanced: true },
         ],
       },
