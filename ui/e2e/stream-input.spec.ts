@@ -17,7 +17,7 @@ test('Add input offers the other streams of this server and adds a stream input'
   // On this server: the other streams, never the stream itself.
   const local = add.getByRole('group', { name: 'Streams of this server' });
   await expect(local.getByRole('button', { name: /lazy/ })).toBeVisible();
-  await expect(local.getByRole('button', { name: /Demo channel/ })).toBeVisible();
+  await expect(local.getByRole('button', { name: /(^|\s)demo(\s|$)/ })).toBeVisible();
   await expect(local.getByRole('button', { name: /second/ })).toHaveCount(0);
   await add.getByRole('searchbox', { name: 'Search streams' }).fill('lazy');
   await expect(local.getByRole('button')).toHaveCount(1);
