@@ -156,6 +156,11 @@
   .item:last-child {
     padding-right: 0;
   }
+  /* The version opens the bar; its label and value sit right, against the first hairline. */
+  .item.state {
+    align-items: flex-end;
+    text-align: right;
+  }
   .k {
     color: var(--ink-3);
     font-size: var(--t-small);
