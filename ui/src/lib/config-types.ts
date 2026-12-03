@@ -3886,6 +3886,16 @@ export type SatipTransport = "udp" | "tcp";
 
 /** The scheduler of the controller (`cluster.scheduler`). */
 export interface SchedulerSettings {
+  /** Move a transcode ladder that asks for a GPU but runs on the CPU (no GPU node had room
+   * when it was placed, or the GPU node joined late) to a node where the whole ladder fits
+   * on GPUs, once that node has had the room for `gpu_upgrade_after_s`. The move is
+   * make-before-break: the old node keeps the ladder until the new one delivers. At most
+   * once per ladder in 10 minutes; a ladder moved by hand, an exclusive one and one with
+   * `placement.gpu_upgrade: false` stay where they are. Default: true. */
+  gpu_upgrade?: boolean;
+  /** How long a GPU node must have room for a ladder that runs on the CPU before the ladder
+   * moves there, seconds (5 to 3600). Default: 120. */
+  gpu_upgrade_after_s?: number;
   /** When jobs move to even out the load of a group. `manual` (default): only on
    * `POST /api/v1/cluster/rebalance`. `auto`: also by itself, at most one job per 30 s and
    * only while a node of a group is above 85% of a resource and another member below 50%.
@@ -4801,6 +4811,10 @@ export interface TranscoderPlacement {
   /** CPU cores the scheduler counts for the transcoder. Default: an estimate per rendition
    * from its resolution. */
   cpu?: number | null;
+  /** Whether the scheduler may move the ladder to a GPU node once one has room, when it was
+   * placed on the CPU (`cluster.scheduler.gpu_upgrade`). `false` keeps it where it is.
+   * Default: true. */
+  gpu_upgrade?: boolean;
   /** The group whose nodes may run the transcoder; it must share the role `transcode`. */
   group: string;
   /** Higher is placed first when capacity is short (0 to 1000). Default: 0. */

@@ -188,7 +188,24 @@ export const MOVE_CAUSE_TEXT: Record<string, string> = {
   drain: 'Drain',
   rebalance: 'Rebalance',
   manual: 'Moved by hand',
+  gpu_degraded: 'GPU degraded',
+  gpu_upgrade: 'Moved to GPU',
 };
+
+/** Where a transcode ladder that wants a GPU encodes, in words (empty: not a GPU ladder, or not
+ *  reported). A ladder the scheduler moved off the CPU says so. */
+export function encodingText(job: ClusterJobView): string {
+  switch (job.encoding) {
+    case 'gpu':
+      return job.cause === 'gpu_upgrade' ? `Moved to GPU on ${job.node ?? '?'}` : 'On a GPU';
+    case 'partial':
+      return 'Partly on the CPU: no GPU had room for all of it';
+    case 'cpu':
+      return 'On the CPU: no GPU had room';
+    default:
+      return job.state === 'moving' && job.cause === 'gpu_upgrade' ? `Moving to GPU on ${job.node ?? '?'}` : '';
+  }
+}
 
 // ---- groups and the placement form -----------------------------------------------------------
 
