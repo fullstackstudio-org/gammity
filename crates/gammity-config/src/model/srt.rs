@@ -45,6 +45,7 @@ pub struct SrtPath {
     /// main path. Default 0 (the order of the list breaks ties).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(max = 32767))]
+    #[schemars(extend("default" = 0))]
     pub weight: Option<u16>,
 }
 

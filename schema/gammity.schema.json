@@ -12499,6 +12499,7 @@
           "type": "integer"
         },
         "weight": {
+          "default": 0,
           "description": "`backup` bonding, caller side: the priority of the path; the highest weight is the\nmain path. Default 0 (the order of the list breaks ties).",
           "format": "uint16",
           "maximum": 32767,
