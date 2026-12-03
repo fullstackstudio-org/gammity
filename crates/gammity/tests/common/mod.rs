@@ -124,6 +124,7 @@ impl Server {
             LogBuffer::new(100),
             cancel.child_token(),
         );
+        engine.resolve_gate().set(api.input_resolver());
         let mut api = api
             .with_cas(engine.cas().clone())
             .with_rtmp(engine.rtmp().clone())

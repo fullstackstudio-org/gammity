@@ -23,6 +23,7 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Url};
 
 use crate::fetch::{Mirrors, POOL_IDLE, RotatingResolver, TCP_KEEPALIVE};
+use crate::resolve::{Binding, GuardSlot, HttpResolving, Target, key_suffix, redirect_policy};
 use crate::{AlignStats, AlignerSync, InputError};
 
 /// Largest wait between two connection attempts.
@@ -63,6 +64,8 @@ pub struct HttpFactory {
     stats: Arc<HttpStats>,
     report: Arc<FetchReport>,
     t2mi: Option<(gammity_config::model::T2mi, Arc<gammity_core::T2miSlot>)>,
+    /// The hook the address comes from (`resolve`).
+    resolve: Option<Arc<Binding>>,
 }
 
 impl HttpFactory {
@@ -97,7 +100,18 @@ impl HttpFactory {
             stats: Arc::new(HttpStats::default()),
             report: FetchReport::new(),
             t2mi: input.t2mi.map(|t| (t, gammity_core::T2miSlot::new())),
+            resolve: None,
         })
+    }
+
+    /// Binds the factory to the `resolve` hook of its input: every connection attempt asks
+    /// `binding` for the address first.
+    pub(crate) fn bind(mut self, binding: Arc<Binding>) -> Self {
+        if let Some(r) = &self.input.resolve {
+            self.key = SourceKey::new(format!("{}{}", self.key.as_str(), key_suffix(r)));
+            self.resolve = Some(binding);
+        }
+        self
     }
 
     /// Counters shared by every source this factory creates.
@@ -167,6 +181,29 @@ impl SourceFactory for HttpFactory {
             .user_agent
             .clone()
             .unwrap_or_else(|| gammity_core::USER_AGENT.to_owned());
+        // A bound input sends its configured headers only to addresses that may have them, so
+        // they go per request; the DNS resolver and the redirects follow the target's guard.
+        let (headers, resolve, dns, redirect) = match &self.resolve {
+            None => (
+                headers,
+                None,
+                RotatingResolver::new(),
+                reqwest::redirect::Policy::limited(MAX_REDIRECTS),
+            ),
+            Some(binding) => {
+                let guard = Arc::new(GuardSlot::default());
+                (
+                    HeaderMap::new(),
+                    Some(HttpResolving::new(
+                        Arc::clone(binding),
+                        Arc::clone(&guard),
+                        headers,
+                    )),
+                    RotatingResolver::guarded(Arc::clone(&guard)),
+                    redirect_policy(MAX_REDIRECTS, guard),
+                )
+            }
+        };
         let client = Client::builder()
             .user_agent(user_agent)
             .default_headers(headers)
@@ -179,8 +216,8 @@ impl SourceFactory for HttpFactory {
             .danger_accept_invalid_certs(!self.input.tls_verify)
             .pool_idle_timeout(POOL_IDLE)
             .tcp_keepalive(TCP_KEEPALIVE)
-            .dns_resolver(RotatingResolver::new())
-            .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
+            .dns_resolver(dns)
+            .redirect(redirect)
             .build()
             .map_err(|e| SourceError::Other(format!("cannot build HTTP client: {e}")))?;
         let stable = self.input.stable.is_some();
@@ -208,6 +245,8 @@ impl SourceFactory for HttpFactory {
                     .as_ref()
                     .map(|(t, slot)| gammity_core::T2miStage::new(t.pid, t.plp, Arc::clone(slot))),
             ),
+            configured: (self.url.clone(), self.mirrors.clone()),
+            resolve,
         }))
     }
 
@@ -217,6 +256,10 @@ impl SourceFactory for HttpFactory {
 
     fn fetch_report(&self) -> Option<Arc<FetchReport>> {
         Some(Arc::clone(&self.report))
+    }
+
+    fn resolve_report(&self) -> Option<Arc<gammity_core::ResolveReport>> {
+        self.resolve.as_ref().map(|b| b.report())
     }
 }
 
@@ -228,15 +271,20 @@ struct HttpSource {
     stats: Arc<HttpStats>,
     report: Arc<FetchReport>,
     reader: TsBodyReader,
+    /// The configured URL and mirrors.
+    configured: (Url, Vec<Url>),
+    resolve: Option<HttpResolving>,
 }
 
 /// How one connection ended.
 enum Ended {
     Cancelled,
-    /// `got_data` tells whether the connection delivered anything (resets the backoff).
+    /// `got_data` tells whether the connection delivered anything (resets the backoff);
+    /// `status` is the HTTP status that refused the request.
     Lost {
         reason: String,
         got_data: bool,
+        status: Option<u16>,
     },
 }
 
@@ -248,17 +296,48 @@ impl Source for HttpSource {
         loop {
             ctx.set_status(SourceStatus::Connecting);
             self.stats.attempts.inc();
-            let mirror = self.mirrors.best(tokio::time::Instant::now());
-            match self.connection(&ctx, mirror).await {
-                Ended::Cancelled => return Ok(()),
-                Ended::Lost { reason, got_data } => {
+            let ended = match self.target(&ctx).await {
+                Target::Cancelled => return Ok(()),
+                Target::Unavailable(reason) => (
+                    None,
+                    Ended::Lost {
+                        reason,
+                        got_data: false,
+                        status: None,
+                    },
+                ),
+                Target::Ready(_) => {
+                    let mirror = self.mirrors.best(tokio::time::Instant::now());
+                    (Some(mirror), self.connection(&ctx, mirror).await)
+                }
+            };
+            match ended {
+                (_, Ended::Cancelled) => return Ok(()),
+                (
+                    mirror,
+                    Ended::Lost {
+                        reason,
+                        got_data,
+                        status,
+                    },
+                ) => {
                     self.stats.disconnects.inc();
                     self.report.reconnects.inc();
-                    if got_data {
-                        self.mirrors.success(mirror);
-                    } else {
-                        self.mirrors.failure(mirror, tokio::time::Instant::now());
-                        self.report.retries.inc();
+                    if let Some(r) = &mut self.resolve {
+                        r.rejected = status.filter(|s| crate::resolve::http_rejects(*s));
+                        r.failures = if got_data {
+                            0
+                        } else {
+                            r.failures.saturating_add(1)
+                        };
+                    }
+                    match mirror {
+                        Some(mirror) if got_data => self.mirrors.success(mirror),
+                        Some(mirror) => {
+                            self.mirrors.failure(mirror, tokio::time::Instant::now());
+                            self.report.retries.inc();
+                        }
+                        None => self.report.retries.inc(),
                     }
                     if got_data {
                         delay = self.base_delay;
@@ -289,9 +368,25 @@ impl Source for HttpSource {
 }
 
 impl HttpSource {
+    /// Asks the hook for the address of the next attempt (bound inputs only) and points the
+    /// mirrors, the headers and the address guard at it.
+    async fn target(&mut self, ctx: &SourceCtx) -> Target {
+        match &mut self.resolve {
+            None => Target::Ready(None),
+            Some(r) => {
+                r.next(&ctx.cancel, &mut self.mirrors, &self.configured)
+                    .await
+            }
+        }
+    }
+
     /// One connection: request, stream the body, until it ends, fails or is cancelled.
     async fn connection(&mut self, ctx: &SourceCtx, mirror: usize) -> Ended {
-        let request = self.client.get(self.mirrors.url(mirror).clone()).send();
+        let mut request = self.client.get(self.mirrors.url(mirror).clone());
+        if let Some(r) = &self.resolve {
+            request = request.headers(r.request_headers.clone());
+        }
+        let request = request.send();
         let mut response = tokio::select! {
             biased;
             () = ctx.cancel.cancelled() => return Ended::Cancelled,
@@ -301,7 +396,11 @@ impl HttpSource {
             },
         };
         if !response.status().is_success() {
-            return lost(format!("HTTP status {}", response.status()), false);
+            return Ended::Lost {
+                reason: format!("HTTP status {}", response.status()),
+                got_data: false,
+                status: Some(response.status().as_u16()),
+            };
         }
 
         self.stats.connections.inc();
@@ -439,7 +538,11 @@ pub(crate) fn resolve_headers(
 }
 
 fn lost(reason: String, got_data: bool) -> Ended {
-    Ended::Lost { reason, got_data }
+    Ended::Lost {
+        reason,
+        got_data,
+        status: None,
+    }
 }
 
 #[cfg(test)]

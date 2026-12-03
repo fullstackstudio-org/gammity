@@ -93,7 +93,7 @@ use gammity_core::{
 };
 use gammity_ts::aligner::TsAligner;
 use gammity_ts::packet::TS_PACKET_SIZE;
-use reqwest::header::{CACHE_CONTROL, HeaderValue, PRAGMA};
+use reqwest::header::{CACHE_CONTROL, HeaderMap, HeaderValue, PRAGMA};
 use reqwest::{Client, Url};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -104,7 +104,9 @@ use crate::hls_playlist::{
     self, Choice, MasterPlaylist, MediaPlaylist, MediaSegment, Playlist, Variant,
 };
 use crate::http_ts::{install_crypto_provider, resolve_headers};
+use crate::resolve::{Binding, GuardSlot, HttpResolving, Target, key_suffix, redirect_policy};
 use crate::{AlignStats, AlignerSync, InputError};
+use gammity_core::{ResolveOutcome, ResolveReason, ResolvedTarget};
 
 /// Largest playlist accepted.
 pub const MAX_PLAYLIST_BYTES: usize = 1024 * 1024;
@@ -196,6 +198,8 @@ pub struct HlsFactory {
     key: SourceKey,
     stats: Arc<HlsStats>,
     report: Arc<FetchReport>,
+    /// The hook the address comes from (`resolve`).
+    resolve: Option<Arc<Binding>>,
 }
 
 fn parse_url(raw: &str) -> Result<Url, InputError> {
@@ -241,7 +245,18 @@ impl HlsFactory {
             input: input.clone(),
             stats: Arc::new(HlsStats::default()),
             report: FetchReport::new(),
+            resolve: None,
         })
+    }
+
+    /// Binds the factory to the `resolve` hook of its input: every session asks `binding`
+    /// for the address first, and an answer with a TTL is refreshed shortly before it ends.
+    pub(crate) fn bind(mut self, binding: Arc<Binding>) -> Self {
+        if let Some(r) = &self.input.resolve {
+            self.key = SourceKey::new(format!("{}{}", self.key.as_str(), key_suffix(r)));
+            self.resolve = Some(binding);
+        }
+        self
     }
 
     /// Counters shared by every source this factory creates.
@@ -293,6 +308,29 @@ impl SourceFactory for HlsFactory {
             .clone()
             .unwrap_or_else(|| gammity_core::USER_AGENT.to_owned());
         let timeout = Duration::from_secs(u64::from(self.input.segment_timeout_s));
+        // A bound input sends its configured headers only to addresses that may have them, so
+        // they go per request; the DNS resolver and the redirects follow the target's guard.
+        let (headers, resolve, dns, redirect) = match &self.resolve {
+            None => (
+                headers,
+                None,
+                RotatingResolver::new(),
+                reqwest::redirect::Policy::limited(MAX_REDIRECTS),
+            ),
+            Some(binding) => {
+                let guard = Arc::new(GuardSlot::default());
+                (
+                    HeaderMap::new(),
+                    Some(HlsResolving {
+                        http: HttpResolving::new(Arc::clone(binding), Arc::clone(&guard), headers),
+                        refresh: None,
+                        current: None,
+                    }),
+                    RotatingResolver::guarded(Arc::clone(&guard)),
+                    redirect_policy(MAX_REDIRECTS, guard),
+                )
+            }
+        };
         let client = Client::builder()
             .user_agent(user_agent)
             .default_headers(headers)
@@ -300,8 +338,8 @@ impl SourceFactory for HlsFactory {
             .read_timeout(timeout)
             .pool_idle_timeout(POOL_IDLE)
             .tcp_keepalive(TCP_KEEPALIVE)
-            .dns_resolver(RotatingResolver::new())
-            .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
+            .dns_resolver(dns)
+            .redirect(redirect)
             .build()
             .map_err(|e| SourceError::Other(format!("cannot build HTTP client: {e}")))?;
         let stable = self.stable_delay();
@@ -335,6 +373,8 @@ impl SourceFactory for HlsFactory {
                 position: None,
                 started: false,
                 pending_discontinuity: false,
+                configured: (self.url.clone(), self.mirrors.clone()),
+                resolve,
             },
             player: Player {
                 rx,
@@ -350,6 +390,37 @@ impl SourceFactory for HlsFactory {
     fn fetch_report(&self) -> Option<Arc<FetchReport>> {
         Some(Arc::clone(&self.report))
     }
+
+    fn resolve_report(&self) -> Option<Arc<gammity_core::ResolveReport>> {
+        self.resolve.as_ref().map(|b| b.report())
+    }
+}
+
+/// The resolve state of an HLS source bound to a hook.
+struct HlsResolving {
+    http: HttpResolving,
+    /// The `expiring` refresh of the target in use, running next to the fetch loop.
+    refresh: Option<Refresh>,
+    /// The target in use (`None`: the configured address).
+    current: Option<Arc<ResolvedTarget>>,
+}
+
+/// A refresh of the target before it expires.
+struct Refresh {
+    task: tokio::task::JoinHandle<()>,
+    rx: tokio::sync::oneshot::Receiver<ResolveOutcome>,
+}
+
+impl Drop for Refresh {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// How long before the end of an answer its refresh starts: 10 % of its TTL, at least 5 s,
+/// at most 60 s.
+fn refresh_lead(ttl: Duration) -> Duration {
+    (ttl / 10).clamp(Duration::from_secs(5), Duration::from_secs(60))
 }
 
 struct HlsSource {
@@ -397,6 +468,8 @@ enum Ended {
         reason: String,
         healthy: bool,
     },
+    /// The hook gave a new target (`expiring` refresh): load the playlists from it at once.
+    Retarget(Arc<ResolvedTarget>),
     /// The server refused a URL (expired token): load the master playlist again at once.
     Denied(String),
     /// The playlist uses something this input cannot play.
@@ -475,6 +548,9 @@ struct Fetcher {
     started: bool,
     /// The next queued segment must be flagged as a discontinuity.
     pending_discontinuity: bool,
+    /// The configured URL and mirrors.
+    configured: (Url, Vec<Url>),
+    resolve: Option<HlsResolving>,
 }
 
 /// The variants of a master playlist from the highest to the lowest bandwidth.
@@ -493,9 +569,35 @@ impl Fetcher {
         let mut delay = MIN_BACKOFF;
         let mut retry_log = RetryLog::new();
         let mut last_denied: Option<tokio::time::Instant> = None;
+        let mut retarget: Option<Arc<ResolvedTarget>> = None;
         loop {
             ctx.set_status(SourceStatus::Connecting);
-            let wait = match self.session(ctx).await {
+            let ended = match self.target(ctx, retarget.take()).await {
+                Target::Cancelled => return,
+                Target::Unavailable(reason) => Ended::Lost {
+                    reason,
+                    healthy: false,
+                },
+                Target::Ready(_) => self.session(ctx).await,
+            };
+            if let Some(r) = &mut self.resolve {
+                r.http.rejected = match &ended {
+                    Ended::Denied(reason) => Some(denied_status(reason)),
+                    _ => None,
+                };
+                match &ended {
+                    Ended::Lost { healthy: false, .. } | Ended::Denied(_) => {
+                        r.http.failures = r.http.failures.saturating_add(1);
+                    }
+                    _ => r.http.failures = 0,
+                }
+            }
+            let wait = match ended {
+                Ended::Retarget(target) => {
+                    tracing::debug!(source = %ctx.key, "HLS input: the hook gave a new address, loading the playlist from it");
+                    retarget = Some(target);
+                    Duration::ZERO
+                }
                 Ended::Cancelled => return,
                 Ended::Finished => {
                     // Tell the player, then idle until cancelled (see the module docs).
@@ -561,6 +663,75 @@ impl Fetcher {
                 () = ctx.cancel.cancelled() => return,
                 () = tokio::time::sleep(wait) => {}
             }
+        }
+    }
+
+    /// Points the fetcher at the address of the next session (bound inputs only): the target
+    /// of an `expiring` refresh, else what the hook says now. Schedules the refresh of a
+    /// target with a TTL.
+    async fn target(&mut self, ctx: &SourceCtx, refreshed: Option<Arc<ResolvedTarget>>) -> Target {
+        let Some(r) = &mut self.resolve else {
+            return Target::Ready(None);
+        };
+        let target = match refreshed {
+            Some(t) => r.http.apply(
+                ResolveOutcome::Resolved(t),
+                &mut self.mirrors,
+                &self.configured,
+            ),
+            None => {
+                r.http
+                    .next(&ctx.cancel, &mut self.mirrors, &self.configured)
+                    .await
+            }
+        };
+        if let Target::Ready(current) = &target {
+            r.refresh = None;
+            r.current.clone_from(current);
+            if let Some(t) = current
+                && let Some(until) = t.valid_until
+            {
+                let now = Instant::now();
+                let ttl = until.saturating_duration_since(now);
+                let at = until.checked_sub(refresh_lead(ttl)).unwrap_or(now).max(now);
+                let binding = Arc::clone(&r.http.binding);
+                let cancel = ctx.cancel.clone();
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let task = tokio::spawn(async move {
+                    tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
+                    if let Some(outcome) =
+                        binding.ask(&cancel, ResolveReason::Expiring, 0, None).await
+                    {
+                        let _ = tx.send(outcome);
+                    }
+                });
+                r.refresh = Some(Refresh { task, rx });
+            }
+        }
+        target
+    }
+
+    /// A new target from the `expiring` refresh, when it brought one. A failed refresh keeps
+    /// the current target until it is refused.
+    fn refreshed(&mut self) -> Option<Arc<ResolvedTarget>> {
+        let r = self.resolve.as_mut()?;
+        let refresh = r.refresh.as_mut()?;
+        let outcome = refresh.rx.try_recv().ok()?;
+        r.refresh = None;
+        match outcome {
+            ResolveOutcome::Resolved(t)
+                if r.current
+                    .as_ref()
+                    .is_none_or(|c| c.url != t.url || c.mirrors != t.mirrors) =>
+            {
+                Some(t)
+            }
+            // The same address: keep it, extended.
+            ResolveOutcome::Resolved(t) => {
+                r.current = Some(t);
+                None
+            }
+            _ => None,
         }
     }
 
@@ -676,6 +847,9 @@ impl Fetcher {
                     biased;
                     () = cancel.cancelled() => return Ended::Cancelled,
                     () = tokio::time::sleep(wait) => {}
+                }
+                if let Some(target) = self.refreshed() {
+                    return Ended::Retarget(target);
                 }
                 let no_cache = stuck_checks > 0;
                 let reload = if no_cache {
@@ -1232,6 +1406,9 @@ impl Fetcher {
     ) -> Result<(Url, Vec<u8>), FetchError> {
         let work = async {
             let mut request = self.client.get(url.clone());
+            if let Some(r) = &self.resolve {
+                request = request.headers(r.http.request_headers.clone());
+            }
             if no_cache {
                 request = request
                     .header(CACHE_CONTROL, HeaderValue::from_static("no-cache"))
@@ -1270,6 +1447,15 @@ impl Fetcher {
             },
         }
     }
+}
+
+/// The HTTP status of a refusal (`HTTP status 403 Forbidden`); 403 when the text has none.
+fn denied_status(reason: &str) -> u16 {
+    reason
+        .strip_prefix("HTTP status ")
+        .and_then(|r| r.get(..3))
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(403)
 }
 
 fn log_variant(variant: &Variant) {
@@ -1510,6 +1696,8 @@ mod tests {
             position: None,
             started: false,
             pending_discontinuity: false,
+            configured: (factory.url, Vec::new()),
+            resolve: None,
         };
         assert_eq!(f.variant_index(&master), Some(2));
         let slow = || (Duration::from_secs(4), Duration::from_secs(4));

@@ -152,6 +152,8 @@ struct ApiInner {
     letsencrypt: letsencrypt::Manager,
     /// The hook callers of the running config (`hooks.endpoints`).
     hooks: Arc<hooks::HookSet>,
+    /// `input.resolve` over those hooks, for the engine's inputs and the probe route.
+    resolver: Arc<hooks::resolve::HookResolver>,
 }
 
 /// Everything the API handlers read and control. Cheap to clone; clones share state.
@@ -191,6 +193,10 @@ impl ApiState {
         let scte35 = scte35::Scte35Hub::new(runtime.clone());
         let link = link::LinkPublisher::new(config.clone(), runtime.clone());
         let hooks = Arc::new(hooks::HookSet::new(&config.boot_settings().hook_scripts));
+        let resolver = Arc::new(hooks::resolve::HookResolver::new(
+            config.clone(),
+            Arc::clone(&hooks),
+        ));
         let state = Self {
             inner: Arc::new(ApiInner {
                 runtime,
@@ -225,6 +231,7 @@ impl ApiState {
                 listener_guard: listener_guard::ListenerGuard::default(),
                 letsencrypt: letsencrypt::Manager::default(),
                 hooks,
+                resolver,
             }),
         };
         (state, rx)
@@ -268,6 +275,7 @@ impl ApiState {
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
                 hooks: Arc::clone(&inner.hooks),
+                resolver: Arc::clone(&inner.resolver),
             }),
         }
     }
@@ -311,6 +319,7 @@ impl ApiState {
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
                 hooks: Arc::clone(&inner.hooks),
+                resolver: Arc::clone(&inner.resolver),
             }),
         }
     }
@@ -371,6 +380,7 @@ impl ApiState {
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
                 hooks: Arc::clone(&inner.hooks),
+                resolver: Arc::clone(&inner.resolver),
             }),
         }
     }
@@ -415,6 +425,7 @@ impl ApiState {
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
                 hooks: Arc::clone(&inner.hooks),
+                resolver: Arc::clone(&inner.resolver),
             }),
         }
     }
@@ -457,6 +468,7 @@ impl ApiState {
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
                 hooks: Arc::clone(&inner.hooks),
+                resolver: Arc::clone(&inner.resolver),
             }),
         }
     }
@@ -500,6 +512,7 @@ impl ApiState {
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
                 hooks: Arc::clone(&inner.hooks),
+                resolver: Arc::clone(&inner.resolver),
             }),
         }
     }
@@ -570,6 +583,7 @@ impl ApiState {
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
                 hooks: Arc::clone(&inner.hooks),
+                resolver: Arc::clone(&inner.resolver),
             }),
         }
     }
@@ -665,6 +679,7 @@ impl ApiState {
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
                 hooks: Arc::clone(&inner.hooks),
+                resolver: Arc::clone(&inner.resolver),
             }),
         }
     }
@@ -779,6 +794,13 @@ impl ApiState {
     #[must_use]
     pub fn hooks(&self) -> &hooks::HookSet {
         &self.inner.hooks
+    }
+
+    /// The `input.resolve` resolver over the hooks: install it on the engine's
+    /// [`gammity_core::ResolveGate`].
+    #[must_use]
+    pub fn input_resolver(&self) -> Arc<dyn gammity_core::InputResolver> {
+        Arc::clone(&self.inner.resolver) as Arc<dyn gammity_core::InputResolver>
     }
 
     /// The caller of hook `id` of the running config.

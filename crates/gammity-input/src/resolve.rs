@@ -1,0 +1,328 @@
+//! What every driver with `resolve` (`input.resolve`, docs/hooks.md) shares: the binding of
+//! an input to its hook, the [`SourceKey`](gammity_core::SourceKey) suffix, asking the gate
+//! raced against cancellation, the report, and the address guard of the HTTP fetchers.
+//!
+//! A resolved address is a secret: it never enters a key, a log line or a status. The key
+//! only gets the hook id and a keyed hash of the params, so inputs share a source only when
+//! address, hook and params are equal.
+
+use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use gammity_config::model::InputResolve;
+use gammity_core::{
+    AddressGuard, ResolveGate, ResolveKind, ResolveOutcome, ResolveReason, ResolveReport,
+    ResolveRequest, ResolvedTarget,
+};
+use reqwest::Url;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use tokio_util::sync::CancellationToken;
+
+use crate::fetch::Mirrors;
+
+/// An input bound to an `input_resolve` hook.
+#[derive(Debug)]
+pub(crate) struct Binding {
+    gate: ResolveGate,
+    hook: String,
+    stream: String,
+    input: String,
+    kind: ResolveKind,
+    /// The configured address (secret; only sent redacted).
+    url: String,
+    params: BTreeMap<String, String>,
+    /// Every request is a probe (`POST /inputs/probe`).
+    probe: bool,
+    report: Arc<ResolveReport>,
+}
+
+impl Binding {
+    pub(crate) fn new(
+        gate: &ResolveGate,
+        stream: &str,
+        input: &str,
+        resolve: &InputResolve,
+        kind: ResolveKind,
+        url: &str,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            gate: gate.clone(),
+            hook: resolve.hook.clone(),
+            stream: stream.to_owned(),
+            input: input.to_owned(),
+            kind,
+            url: url.to_owned(),
+            params: resolve.params.clone(),
+            probe: false,
+            report: ResolveReport::new(&resolve.hook),
+        })
+    }
+
+    /// The same binding for a probe: every request has the reason `probe`.
+    pub(crate) fn for_probe(self: &Arc<Self>) -> Arc<Self> {
+        Arc::new(Self {
+            gate: self.gate.clone(),
+            hook: self.hook.clone(),
+            stream: self.stream.clone(),
+            input: self.input.clone(),
+            kind: self.kind,
+            url: self.url.clone(),
+            params: self.params.clone(),
+            probe: true,
+            report: Arc::clone(&self.report),
+        })
+    }
+
+    /// What the status shows.
+    pub(crate) fn report(&self) -> Arc<ResolveReport> {
+        Arc::clone(&self.report)
+    }
+
+    /// Asks the gate; `None` when `cancel` fired first.
+    pub(crate) async fn ask(
+        &self,
+        cancel: &CancellationToken,
+        reason: ResolveReason,
+        attempt: u32,
+        status: Option<u16>,
+    ) -> Option<ResolveOutcome> {
+        let request = ResolveRequest {
+            hook: self.hook.clone(),
+            stream: self.stream.clone(),
+            input: self.input.clone(),
+            kind: self.kind,
+            url: self.url.clone(),
+            params: self.params.clone(),
+            reason: if self.probe {
+                ResolveReason::Probe
+            } else {
+                reason
+            },
+            attempt,
+            status,
+        };
+        self.report.resolving();
+        let outcome = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return None,
+            o = self.gate.resolve(request) => o,
+        };
+        self.report.outcome(&outcome);
+        Some(outcome)
+    }
+}
+
+/// The [`SourceKey`](gammity_core::SourceKey) suffix of a bound input: the hook id and a
+/// keyed hash of the params (after a space, so the display form keeps it).
+pub(crate) fn key_suffix(resolve: &InputResolve) -> String {
+    let mut hasher = crate::secret_hasher();
+    resolve.params.hash(&mut hasher);
+    format!(" resolve={}#{:016x}", resolve.hook, hasher.finish())
+}
+
+/// The address guard the HTTP fetchers of a bound input apply to every address they connect
+/// to: set per target, [`AddressGuard::any`] for the configured address.
+#[derive(Debug)]
+pub(crate) struct GuardSlot(Mutex<AddressGuard>);
+
+impl Default for GuardSlot {
+    fn default() -> Self {
+        Self(Mutex::new(AddressGuard::any()))
+    }
+}
+
+impl GuardSlot {
+    pub(crate) fn set(&self, guard: AddressGuard) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = guard;
+    }
+
+    pub(crate) fn allows(&self, ip: IpAddr) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .allows(ip)
+    }
+}
+
+/// The reason of the next request of a driver that resolves before every connection attempt.
+pub(crate) fn next_reason(first: bool, rejected: Option<u16>) -> (ResolveReason, Option<u16>) {
+    match (first, rejected) {
+        (_, Some(status)) => (ResolveReason::Rejected, Some(status)),
+        (true, None) => (ResolveReason::Start, None),
+        (false, None) => (ResolveReason::Reconnect, None),
+    }
+}
+
+/// Statuses that mean "this address is refused" for HTTP (`401`, `403`, `404`, `410`).
+pub(crate) fn http_rejects(status: u16) -> bool {
+    matches!(status, 401 | 403 | 404 | 410)
+}
+
+/// A redirect policy for the HTTP fetchers of a bound input: at most `max` redirects, and none
+/// to an address literal the guard refuses (names are checked by the DNS resolver).
+pub(crate) fn redirect_policy(max: usize, guard: Arc<GuardSlot>) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= max {
+            return attempt.error("too many redirects");
+        }
+        let literal = attempt
+            .url()
+            .host_str()
+            .map(|h| h.trim_start_matches('[').trim_end_matches(']'))
+            .and_then(|h| h.parse::<IpAddr>().ok());
+        match literal {
+            Some(ip) if !guard.allows(ip) => attempt.error("address not allowed"),
+            _ => attempt.follow(),
+        }
+    })
+}
+
+/// The resolve state of an HTTP-TS or HLS source bound to a hook.
+pub(crate) struct HttpResolving {
+    pub(crate) binding: Arc<Binding>,
+    guard: Arc<GuardSlot>,
+    /// The input's configured headers, for addresses that may have them.
+    configured_headers: HeaderMap,
+    /// The headers of the next requests (configured and/or the target's).
+    pub(crate) request_headers: HeaderMap,
+    /// The next request is the first of this run.
+    pub(crate) first: bool,
+    /// The status that refused the last address.
+    pub(crate) rejected: Option<u16>,
+    /// Consecutive failed attempts.
+    pub(crate) failures: u32,
+}
+
+/// What the hook said for the next attempt.
+pub(crate) enum Target {
+    /// Go; with the target when it came from the hook.
+    Ready(Option<Arc<ResolvedTarget>>),
+    Cancelled,
+    Unavailable(String),
+}
+
+impl HttpResolving {
+    pub(crate) fn new(
+        binding: Arc<Binding>,
+        guard: Arc<GuardSlot>,
+        configured_headers: HeaderMap,
+    ) -> Self {
+        Self {
+            binding,
+            guard,
+            request_headers: configured_headers.clone(),
+            configured_headers,
+            first: true,
+            rejected: None,
+            failures: 0,
+        }
+    }
+
+    /// Asks the hook for the next attempt and applies the answer.
+    pub(crate) async fn next(
+        &mut self,
+        cancel: &CancellationToken,
+        mirrors: &mut Mirrors,
+        configured: &(Url, Vec<Url>),
+    ) -> Target {
+        let (reason, status) = next_reason(self.first, self.rejected.take());
+        self.first = false;
+        match self
+            .binding
+            .ask(cancel, reason, self.failures, status)
+            .await
+        {
+            None => Target::Cancelled,
+            Some(outcome) => self.apply(outcome, mirrors, configured),
+        }
+    }
+
+    /// Points the mirrors, the headers and the address guard at what the hook said.
+    pub(crate) fn apply(
+        &mut self,
+        outcome: ResolveOutcome,
+        mirrors: &mut Mirrors,
+        configured: &(Url, Vec<Url>),
+    ) -> Target {
+        match outcome {
+            ResolveOutcome::Resolved(t) => {
+                let (Ok(main), Ok(list)) = (
+                    Url::parse(&t.url),
+                    t.mirrors
+                        .iter()
+                        .map(|m| Url::parse(m))
+                        .collect::<Result<Vec<_>, _>>(),
+                ) else {
+                    return Target::Unavailable("the hook gave an invalid address".into());
+                };
+                let mut headers = if t.use_configured_credentials {
+                    self.configured_headers.clone()
+                } else {
+                    HeaderMap::new()
+                };
+                for (name, value) in &t.headers {
+                    if let (Ok(name), Ok(mut value)) = (
+                        HeaderName::from_bytes(name.as_bytes()),
+                        HeaderValue::from_str(value),
+                    ) {
+                        value.set_sensitive(true);
+                        headers.insert(name, value);
+                    }
+                }
+                self.request_headers = headers;
+                self.guard.set(t.guard);
+                if !mirrors.is_target(&main, &list) {
+                    mirrors.retarget(main, list);
+                }
+                Target::Ready(Some(t))
+            }
+            ResolveOutcome::Configured => {
+                self.request_headers = self.configured_headers.clone();
+                self.guard.set(AddressGuard::any());
+                let (main, list) = configured;
+                if !mirrors.is_target(main, list) {
+                    mirrors.retarget(main.clone(), list.clone());
+                }
+                Target::Ready(None)
+            }
+            ResolveOutcome::Unavailable { reason } => Target::Unavailable(reason),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resolve(hook: &str, params: &[(&str, &str)]) -> InputResolve {
+        InputResolve {
+            hook: hook.into(),
+            params: params
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn the_key_suffix_tells_hooks_and_params_apart_without_showing_params() {
+        let a = key_suffix(&resolve("p", &[("channel", "news")]));
+        assert_eq!(a, key_suffix(&resolve("p", &[("channel", "news")])));
+        assert_ne!(a, key_suffix(&resolve("p", &[("channel", "sport")])));
+        assert_ne!(a, key_suffix(&resolve("q", &[("channel", "news")])));
+        assert!(a.starts_with(" resolve=p#"));
+        assert!(!a.contains("news"));
+    }
+
+    #[test]
+    fn reasons_follow_the_attempts() {
+        assert_eq!(next_reason(true, None), (ResolveReason::Start, None));
+        assert_eq!(next_reason(false, None), (ResolveReason::Reconnect, None));
+        assert_eq!(
+            next_reason(false, Some(403)),
+            (ResolveReason::Rejected, Some(403))
+        );
+    }
+}

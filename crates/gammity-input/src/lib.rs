@@ -43,6 +43,7 @@ mod http_ts;
 mod image;
 #[allow(unsafe_code)] // Interface lookups and `recvmmsg` need libc; see `net`.
 mod net;
+mod resolve;
 pub mod rtmp;
 mod rtp;
 mod rtsp;
@@ -102,12 +103,17 @@ pub enum InputError {
 }
 
 /// Builds the source factory for input `input` of stream `stream`, like [`factory_for`];
-/// SRT listener inputs get `gate` to decide about publishers ([`PublishAccess`]).
+/// SRT listener inputs get `gate` to decide about publishers ([`PublishAccess`]), and inputs
+/// with `resolve` ask `resolve` for their address before they connect (`input.resolve`).
 pub fn factory_for_stream(
     stream: &str,
     input: &Input,
     gate: &gammity_core::AccessGate,
+    resolve: &gammity_core::ResolveGate,
 ) -> Result<Arc<dyn SourceFactory>, InputError> {
+    if input.resolve().is_some() {
+        return bound_factory(stream, input, resolve, false);
+    }
     match input {
         Input::Srt(i) if i.mode == gammity_config::model::SrtMode::Listener => Ok(Arc::new(
             SrtFactory::new(i)?.with_publish_access(PublishAccess {
@@ -128,6 +134,7 @@ pub fn stable_member_factory(
     stream: &str,
     input: &Input,
     gate: &gammity_core::AccessGate,
+    resolve: &gammity_core::ResolveGate,
 ) -> Result<Arc<dyn SourceFactory>, InputError> {
     let mut input = input.clone();
     match &mut input {
@@ -151,7 +158,49 @@ pub fn stable_member_factory(
             )));
         }
     }
-    factory_for_stream(stream, &input, gate)
+    factory_for_stream(stream, &input, gate, resolve)
+}
+
+/// The factory of `POST /inputs/probe`: like [`factory_for`], and an input with `resolve`
+/// asks `resolve` for its address with the reason `probe` (skipping the cache).
+pub fn probe_factory(
+    stream: &str,
+    input: &Input,
+    resolve: &gammity_core::ResolveGate,
+) -> Result<Arc<dyn SourceFactory>, InputError> {
+    if input.resolve().is_some() {
+        return bound_factory(stream, input, resolve, true);
+    }
+    factory_for(input)
+}
+
+/// The factory of an input with `resolve` (`input.resolve`, docs/hooks.md).
+fn bound_factory(
+    stream: &str,
+    input: &Input,
+    gate: &gammity_core::ResolveGate,
+    probe: bool,
+) -> Result<Arc<dyn SourceFactory>, InputError> {
+    use gammity_core::ResolveKind;
+    let Some(r) = input.resolve() else {
+        return factory_for(input);
+    };
+    let bind = |kind: ResolveKind, url: &str| {
+        let binding = resolve::Binding::new(gate, stream, input.id(), r, kind, url);
+        if probe { binding.for_probe() } else { binding }
+    };
+    match input {
+        Input::Http(i) => Ok(Arc::new(
+            HttpFactory::new(i)?.bind(bind(ResolveKind::Http, &i.url)),
+        )),
+        Input::Hls(i) => Ok(Arc::new(
+            HlsFactory::new(i)?.bind(bind(ResolveKind::Hls, &i.url)),
+        )),
+        other => Err(InputError::Invalid(format!(
+            "`resolve` is not supported on a {} input",
+            other.kind()
+        ))),
+    }
 }
 
 /// Builds the source factory for a configured input.
