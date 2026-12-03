@@ -241,7 +241,16 @@ pub async fn connect_bonded(
     let retry = Duration::from_secs(1);
     let conn = rt::connect_group(group, targets, limit, retry)
         .await
-        .map_err(connect_error)?;
+        .map_err(|e| match connect_error(e) {
+            // A peer without bonding answers, but not as a group: libsrt gives up without a
+            // reason (it logs "the listener did not respond with group ID").
+            SrtError::Rejected(crate::RejectKind::Other(_)) => {
+                SrtError::Rejected(crate::RejectKind::Other(
+                    "handshake failed on every path (does the peer support SRT bonding?)".into(),
+                ))
+            }
+            other => other,
+        })?;
     let bond = BondInfo {
         mode,
         paths: PathMap::Caller(paths.len()),

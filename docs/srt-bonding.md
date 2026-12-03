@@ -14,7 +14,9 @@ There are two modes:
 
 Both ends must support bonding. gammity does on both sides. Other software needs libsrt 1.5 built with bonding
 (`ENABLE_BONDING`); a listener must also allow groups (`groupconnect=1` in libsrt terms). A peer without bonding
-refuses a bonded caller during the handshake.
+refuses a bonded caller during the handshake: the input or output then fails with *handshake failed on every path
+(does the peer support SRT bonding?)*. The `srt-live-transmit` of Debian and Ubuntu (libsrt 1.5.4) is built without
+bonding, for example.
 
 ## Setting it up
 
@@ -107,7 +109,8 @@ the stream itself still runs.
 
 ## Trying it with other software
 
-`srt-live-transmit` as a bonded listener (libsrt built with bonding), receiving from a gammity caller:
+`srt-live-transmit` as a bonded listener (only when its libsrt is built with bonding, which the Debian and Ubuntu
+packages are not), receiving from a gammity caller:
 
 ```
 srt-live-transmit "srt://:9000?groupconnect=1" udp://127.0.0.1:5000
@@ -116,3 +119,6 @@ srt-live-transmit "srt://:9000?groupconnect=1" udp://127.0.0.1:5000
 The callers' paths then both go to port 9000 (over two different routes or source addresses). `srt-live-transmit`
 itself cannot be a bonded caller; `srt-test-live` from the libsrt sources can
 (`srt://*?type=broadcast&nodes=host1:9000,host2:9000`).
+
+A plain `srt-live-transmit` caller (any build) can send to one path of a bonded gammity listener; it runs over that path
+only.
