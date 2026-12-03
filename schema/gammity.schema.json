@@ -5812,6 +5812,17 @@
           "additionalProperties": false,
           "description": "SRT, as caller or listener.",
           "properties": {
+            "bonding": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SrtBonding"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Bond several network paths into one connection (SRT socket groups): `broadcast`\nsends every packet over every path, `backup` uses one path and switches when it\nfails. Needs `paths`; the peer must support bonding. See docs/srt-bonding.md."
+            },
             "connect_timeout_s": {
               "default": 5,
               "description": "Connection timeout in seconds.",
@@ -5882,6 +5893,13 @@
               ],
               "description": "Encryption passphrase (10 to 79 characters)."
             },
+            "paths": {
+              "description": "With `bonding`: the network paths (2 to 8), each with its own `host`, `port` and\noptional `interface` and `weight`. They take the place of `host`, `port` and\n`interface`.",
+              "items": {
+                "$ref": "#/$defs/SrtPath"
+              },
+              "type": "array"
+            },
             "pbkeylen": {
               "description": "Key length in bytes: 16, 24 or 32. Only valid together with `passphrase`.",
               "format": "uint8",
@@ -5903,7 +5921,7 @@
               ]
             },
             "port": {
-              "description": "Remote port (caller) or local port (listener).",
+              "description": "Remote port (caller) or local port (listener). Not set for a bonded input (`paths`).",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 0,
@@ -5989,8 +6007,7 @@
           "required": [
             "type",
             "id",
-            "mode",
-            "port"
+            "mode"
           ],
           "type": "object"
         },
@@ -9506,6 +9523,17 @@
           "additionalProperties": false,
           "description": "SRT, as caller or listener.",
           "properties": {
+            "bonding": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SrtBonding"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Bond several network paths into one connection (SRT socket groups): `broadcast`\nsends every packet over every path, `backup` uses one path and switches when it\nfails. Needs `paths`; the peer must support bonding. See docs/srt-bonding.md."
+            },
             "connect_timeout_s": {
               "default": 5,
               "description": "Connection timeout in seconds.",
@@ -9605,6 +9633,13 @@
                 }
               ],
               "description": "Encryption passphrase (10 to 79 characters)."
+            },
+            "paths": {
+              "description": "With `bonding`: the network paths (2 to 8), each with its own `host`, `port` and\noptional `interface` and `weight`. They take the place of `host`, `port` and\n`interface`.",
+              "items": {
+                "$ref": "#/$defs/SrtPath"
+              },
+              "type": "array"
             },
             "pbkeylen": {
               "description": "Key length in bytes: 16, 24 or 32. Only valid together with `passphrase`.",
@@ -12408,6 +12443,21 @@
         }
       ]
     },
+    "SrtBonding": {
+      "description": "How an SRT connection uses several network paths at once (libsrt socket groups, \"SRT\nbonding\"). Both ends must support bonding. See docs/srt-bonding.md.",
+      "oneOf": [
+        {
+          "const": "broadcast",
+          "description": "Every packet goes over every path; the receiver keeps the first copy. A path can fail\nwithout a single lost packet, at the price of the bandwidth times the number of paths.",
+          "type": "string"
+        },
+        {
+          "const": "backup",
+          "description": "Main/backup: one path carries the stream, the others stand by and take over when it\nbecomes unstable. The path with the highest `weight` is the main path.",
+          "type": "string"
+        }
+      ]
+    },
     "SrtMode": {
       "description": "SRT connection mode.",
       "oneOf": [
@@ -12422,6 +12472,47 @@
           "type": "string"
         }
       ]
+    },
+    "SrtPath": {
+      "additionalProperties": false,
+      "description": "One network path of a bonded SRT input or output.",
+      "properties": {
+        "host": {
+          "description": "Remote host (caller) or local address to bind (listener).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "interface": {
+          "description": "Local network interface (name or IP address) this path leaves from (caller) or\nlistens on (listener).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Remote port (caller) or local port (listener).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "weight": {
+          "description": "`backup` bonding, caller side: the priority of the path; the highest weight is the\nmain path. Default 0 (the order of the list breaks ties).",
+          "format": "uint16",
+          "maximum": 32767,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "port"
+      ],
+      "type": "object"
     },
     "SrtSharedConfig": {
       "additionalProperties": false,

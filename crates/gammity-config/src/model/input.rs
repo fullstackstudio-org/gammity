@@ -633,11 +633,22 @@ pub struct SrtInput {
     /// Remote host (caller) or local address to bind (listener).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
-    /// Remote port (caller) or local port (listener).
+    /// Remote port (caller) or local port (listener). Not set for a bonded input (`paths`).
+    #[serde(default, skip_serializing_if = "d::is_zero_u16")]
     pub port: u16,
     /// Local network interface (name or IP address).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface: Option<String>,
+    /// Bond several network paths into one connection (SRT socket groups): `broadcast`
+    /// sends every packet over every path, `backup` uses one path and switches when it
+    /// fails. Needs `paths`; the peer must support bonding. See docs/srt-bonding.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bonding: Option<super::SrtBonding>,
+    /// With `bonding`: the network paths (2 to 8), each with its own `host`, `port` and
+    /// optional `interface` and `weight`. They take the place of `host`, `port` and
+    /// `interface`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<super::SrtPath>,
     /// Receive latency in milliseconds.
     #[serde(
         default = "d::srt_latency_ms::get",

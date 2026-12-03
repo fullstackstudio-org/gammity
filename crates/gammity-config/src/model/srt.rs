@@ -8,6 +8,62 @@ use serde::{Deserialize, Serialize};
 use super::SrtOutput;
 use super::defaults as d;
 
+/// How an SRT connection uses several network paths at once (libsrt socket groups, "SRT
+/// bonding"). Both ends must support bonding. See docs/srt-bonding.md.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SrtBonding {
+    /// Every packet goes over every path; the receiver keeps the first copy. A path can fail
+    /// without a single lost packet, at the price of the bandwidth times the number of paths.
+    Broadcast,
+    /// Main/backup: one path carries the stream, the others stand by and take over when it
+    /// becomes unstable. The path with the highest `weight` is the main path.
+    Backup,
+}
+
+/// Most paths of one bonded SRT connection.
+pub const MAX_SRT_PATHS: usize = 8;
+
+/// Largest `weight` of an SRT path (libsrt's limit).
+pub const MAX_SRT_PATH_WEIGHT: u16 = 32767;
+
+/// One network path of a bonded SRT input or output.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SrtPath {
+    /// Remote host (caller) or local address to bind (listener).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// Remote port (caller) or local port (listener).
+    #[schemars(range(min = 1))]
+    pub port: u16,
+    /// Local network interface (name or IP address) this path leaves from (caller) or
+    /// listens on (listener).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    /// `backup` bonding, caller side: the priority of the path; the highest weight is the
+    /// main path. Default 0 (the order of the list breaks ties).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 32767))]
+    pub weight: Option<u16>,
+}
+
+impl SrtPath {
+    /// `host:port` of the path (brackets around an IPv6 address), `*:port` without a host.
+    #[must_use]
+    pub fn address(&self) -> String {
+        let host = self
+            .host
+            .as_deref()
+            .map(|h| h.trim_start_matches('[').trim_end_matches(']'));
+        match host {
+            Some(h) if h.contains(':') => format!("[{h}]:{}", self.port),
+            Some(h) => format!("{h}:{}", self.port),
+            None => format!("*:{}", self.port),
+        }
+    }
+}
+
 /// The shared SRT listener. It runs while at least one enabled `srt` output has `shared: true`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

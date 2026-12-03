@@ -2226,3 +2226,116 @@ fn fixed_channel_id_is_fine_for_a_single_service_export() {
     c["epg"] = fixed(json!("all"));
     assert_warning(&c, "epg.exports[0].channel_id", "no placeholder");
 }
+
+fn bonded(mode: &str, bonding: &str, paths: Value) -> Value {
+    json!({ "id": "b", "type": "srt", "mode": mode, "bonding": bonding, "paths": paths })
+}
+
+#[test]
+fn srt_bonding_with_two_paths_is_valid() {
+    let mut c = base();
+    c["streams"][0]["inputs"] = json!([bonded(
+        "caller",
+        "broadcast",
+        json!([
+            { "host": "a.example", "port": 9000, "interface": "eth0" },
+            { "host": "b.example", "port": 9000, "interface": "eth1" }
+        ])
+    )]);
+    c["streams"][0]["outputs"] = json!([bonded(
+        "listener",
+        "backup",
+        json!([{ "port": 9100 }, { "host": "10.0.0.1", "port": 9101 }])
+    )]);
+    assert_valid(&c);
+}
+
+#[test]
+fn srt_bonding_needs_two_paths_and_paths_need_bonding() {
+    let mut c = base();
+    c["streams"][0]["inputs"] = json!([bonded(
+        "caller",
+        "backup",
+        json!([{ "host": "a.example", "port": 9000 }])
+    )]);
+    assert_error(&c, "streams[0].inputs[0].paths", "at least two paths");
+
+    let mut input = srt_input(json!({}));
+    input["paths"] = json!([{ "host": "a.example", "port": 9000 }]);
+    c["streams"][0]["inputs"] = json!([input]);
+    assert_error(&c, "streams[0].inputs[0].paths", "needs `bonding`");
+}
+
+#[test]
+fn srt_bonding_paths_replace_host_and_port() {
+    let mut c = base();
+    let mut input = bonded(
+        "caller",
+        "broadcast",
+        json!([{ "host": "a.example", "port": 9000 }, { "host": "b.example", "port": 9000 }]),
+    );
+    input["host"] = json!("x.example");
+    input["port"] = json!(9000);
+    c["streams"][0]["inputs"] = json!([input]);
+    assert_error(&c, "streams[0].inputs[0].host", "move it into `paths`");
+    assert_error(&c, "streams[0].inputs[0].port", "move it into `paths`");
+}
+
+#[test]
+fn srt_bonding_checks_every_path() {
+    let mut c = base();
+    c["streams"][0]["inputs"] = json!([bonded(
+        "caller",
+        "backup",
+        json!([{ "port": 9000 }, { "host": "b.example", "port": 0, "weight": 40000 }])
+    )]);
+    assert_error(&c, "streams[0].inputs[0].paths[0].host", "required");
+    assert_error(&c, "streams[0].inputs[0].paths[1].port", "port 0");
+    assert_error(&c, "streams[0].inputs[0].paths[1].weight", "at most 32767");
+
+    c["streams"][0]["inputs"] = json!([bonded(
+        "listener",
+        "broadcast",
+        json!([{ "host": "not-an-ip", "port": 9000 }, { "port": 9000 }])
+    )]);
+    assert_error(&c, "streams[0].inputs[0].paths[0].host", "local IP address");
+    assert_error(&c, "streams[0].inputs[0].paths[1].port", "already used");
+
+    c["streams"][0]["inputs"] = json!([bonded(
+        "caller",
+        "broadcast",
+        json!([
+            { "host": "a.example", "port": 9000 },
+            { "host": "a.example", "port": 9000, "interface": "eth1" }
+        ])
+    )]);
+    assert_error(&c, "streams[0].inputs[0].paths[1]", "same path");
+}
+
+#[test]
+fn srt_bonding_weight_only_counts_for_backup_callers() {
+    let mut c = base();
+    c["streams"][0]["inputs"] = json!([bonded(
+        "caller",
+        "broadcast",
+        json!([{ "host": "a.example", "port": 9000, "weight": 10 }, { "host": "b.example", "port": 9000 }])
+    )]);
+    assert_warning(
+        &c,
+        "streams[0].inputs[0].paths[0].weight",
+        "only \"backup\"",
+    );
+}
+
+#[test]
+fn srt_bonding_is_not_possible_on_the_shared_port() {
+    let mut c = base();
+    let mut out = bonded(
+        "listener",
+        "broadcast",
+        json!([{ "port": 9100 }, { "port": 9101 }]),
+    );
+    out["shared"] = json!(true);
+    c["streams"][0]["outputs"] = json!([out]);
+    assert_error(&c, "streams[0].outputs[0].bonding", "shared SRT port");
+}

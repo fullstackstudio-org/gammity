@@ -13,11 +13,12 @@ use crate::{
     model::{
         AuthBackend, Config, EpgChannels, EpgDefaults, EpgExport, EpgServices, EpgSource,
         EpgSourceType, FileInput, HlsContainer, HlsInput, HlsLowLatency, HlsOutput,
-        HttpAuthBackend, HttpInput, Input, ListenerRole, Output, PidLayout, PlayPolicy,
-        PlayRequire, PreviewMode, PreviewSource, Processing, PsiMode, RtmpOutputMode, RtspInput,
-        RtspTransport, SCHEMA_VERSION, ServiceInfo, SrtInput, SrtMode, SrtOutput, StableMode,
-        StaticAuthBackend, Stream, StreamEpg, SubtitleFormat, SubtitleInsert, SubtitleTrack,
-        SubtitleTracks, Subtitles, UdpInput, UdpOutput,
+        HttpAuthBackend, HttpInput, Input, ListenerRole, MAX_SRT_PATH_WEIGHT, MAX_SRT_PATHS,
+        Output, PidLayout, PlayPolicy, PlayRequire, PreviewMode, PreviewSource, Processing,
+        PsiMode, RtmpOutputMode, RtspInput, RtspTransport, SCHEMA_VERSION, ServiceInfo, SrtBonding,
+        SrtInput, SrtMode, SrtOutput, SrtPath, StableMode, StaticAuthBackend, Stream, StreamEpg,
+        SubtitleFormat, SubtitleInsert, SubtitleTrack, SubtitleTracks, Subtitles, UdpInput,
+        UdpOutput,
     },
     secret::{Secret, SecretKind},
 };
@@ -1628,6 +1629,19 @@ impl Validator {
                 pbkeylen: i.pbkeylen,
                 connect_timeout_s: i.connect_timeout_s,
                 shared: false,
+                bonded: !i.paths.is_empty(),
+            },
+        );
+        self.srt_bonding(
+            base,
+            &SrtBondingConfig {
+                mode: i.mode,
+                bonding: i.bonding,
+                paths: &i.paths,
+                host: i.host.as_deref(),
+                port: i.port,
+                interface: i.interface.as_deref(),
+                shared: false,
             },
         );
         self.srt_packetfilter(base, i.packetfilter.as_deref());
@@ -1637,10 +1651,11 @@ impl Validator {
     }
 
     fn srt_common(&mut self, base: &str, c: SrtCommon<'_>) {
-        if c.port == 0 && !c.shared {
+        if c.port == 0 && !c.shared && !c.bonded {
             self.error(&format!("{base}.port"), "port 0 is not allowed");
         }
         match (c.mode, c.host) {
+            (SrtMode::Caller, None) if c.bonded => {}
             (SrtMode::Caller, None) => {
                 self.error(
                     &format!("{base}.host"),
@@ -1678,6 +1693,117 @@ impl Validator {
             }
         }
         self.min(&format!("{base}.connect_timeout_s"), c.connect_timeout_s, 1);
+    }
+
+    /// The `bonding` and `paths` of an SRT input or output.
+    fn srt_bonding(&mut self, base: &str, c: &SrtBondingConfig<'_>) {
+        let Some(mode) = c.bonding else {
+            if !c.paths.is_empty() {
+                self.error(
+                    &format!("{base}.paths"),
+                    "needs `bonding` (\"broadcast\" or \"backup\")",
+                );
+            }
+            return;
+        };
+        if c.shared {
+            self.error(
+                &format!("{base}.bonding"),
+                "is not possible on the shared SRT port: give the output a port of its own (shared: false)",
+            );
+            return;
+        }
+        if c.paths.len() < 2 {
+            self.error(&format!("{base}.paths"), "bonding needs at least two paths");
+        }
+        if c.paths.len() > MAX_SRT_PATHS {
+            self.error(
+                &format!("{base}.paths"),
+                format!("at most {MAX_SRT_PATHS} paths are allowed"),
+            );
+        }
+        for (name, set) in [
+            ("host", c.host.is_some()),
+            ("port", c.port != 0),
+            ("interface", c.interface.is_some()),
+        ] {
+            if set {
+                self.error(
+                    &format!("{base}.{name}"),
+                    "is set per path with bonding: move it into `paths`",
+                );
+            }
+        }
+        for (k, path) in c.paths.iter().enumerate() {
+            let at = format!("{base}.paths[{k}]");
+            if path.port == 0 {
+                self.error(&format!("{at}.port"), "port 0 is not allowed");
+            }
+            match (c.mode, path.host.as_deref()) {
+                (SrtMode::Caller, None) => {
+                    self.error(&format!("{at}.host"), "is required when mode = \"caller\"");
+                }
+                (_, Some(host)) if host.is_empty() || host.chars().any(char::is_whitespace) => {
+                    self.error(&format!("{at}.host"), "not a valid hostname or IP address");
+                }
+                (SrtMode::Listener, Some(host))
+                    if host
+                        .trim_start_matches('[')
+                        .trim_end_matches(']')
+                        .parse::<std::net::IpAddr>()
+                        .is_err() =>
+                {
+                    self.error(
+                        &format!("{at}.host"),
+                        "must be a local IP address in listener mode",
+                    );
+                }
+                _ => {}
+            }
+            if let Some(iface) = &path.interface
+                && (iface.is_empty() || iface.chars().any(char::is_whitespace))
+            {
+                self.error(
+                    &format!("{at}.interface"),
+                    "not a valid interface name or IP address",
+                );
+            }
+            if let Some(w) = path.weight {
+                if w > MAX_SRT_PATH_WEIGHT {
+                    self.error(
+                        &format!("{at}.weight"),
+                        format!("must be at most {MAX_SRT_PATH_WEIGHT}"),
+                    );
+                }
+                if mode != SrtBonding::Backup {
+                    self.warn(
+                        &format!("{at}.weight"),
+                        "is ignored: only \"backup\" bonding uses weights",
+                    );
+                } else if c.mode == SrtMode::Listener {
+                    self.warn(
+                        &format!("{at}.weight"),
+                        "is ignored on a listener: the caller decides the weights",
+                    );
+                }
+            }
+            if c.paths[..k].contains(path)
+                || c.paths[..k]
+                    .iter()
+                    .any(|p| p.host == path.host && p.port == path.port)
+            {
+                self.error(&at, "is the same path as an earlier one");
+            } else if c.mode == SrtMode::Listener
+                && c.paths[..k]
+                    .iter()
+                    .any(|p| p.port == path.port && (p.host.is_none() || path.host.is_none()))
+            {
+                self.error(
+                    &format!("{at}.port"),
+                    "is already used by an earlier path that listens on all addresses",
+                );
+            }
+        }
     }
 
     /// Checks the `subtitles` setting of an HLS (`dash == false`) or DASH output.
@@ -2072,6 +2198,19 @@ impl Validator {
                 pbkeylen: o.pbkeylen,
                 connect_timeout_s: o.connect_timeout_s,
                 shared: o.shared,
+                bonded: !o.paths.is_empty(),
+            },
+        );
+        self.srt_bonding(
+            base,
+            &SrtBondingConfig {
+                mode: o.mode,
+                bonding: o.bonding,
+                paths: &o.paths,
+                host: o.host.as_deref(),
+                port: o.port,
+                interface: o.interface.as_deref(),
+                shared: o.shared,
             },
         );
         if o.shared {
@@ -2234,13 +2373,14 @@ impl Validator {
                     if let Input::Srt(srt) = input
                         && srt.mode == SrtMode::Listener
                         && input.enabled()
-                        && srt.port == c.srt.port
+                        && (srt.port == c.srt.port
+                            || srt.paths.iter().any(|p| p.port == c.srt.port))
                     {
                         self.error(
                             &format!("streams[{i}].inputs[{j}].port"),
                             format!(
                                 "SRT port {} is already used by srt.port (the shared SRT port)",
-                                srt.port
+                                c.srt.port
                             ),
                         );
                     }
@@ -2291,11 +2431,25 @@ impl Validator {
                         }
                     }
                     Output::Srt(srt) if srt.mode == SrtMode::Listener && !srt.shared => {
-                        if let Some(first) = srt_ports.insert(srt.port, here.clone()) {
-                            self.error(
-                                &format!("{here}.port"),
-                                format!("SRT port {} is already used by {first}", srt.port),
-                            );
+                        // A bonded listener listens on the port of every path.
+                        let ports: Vec<(String, u16)> = if srt.paths.is_empty() {
+                            vec![(format!("{here}.port"), srt.port)]
+                        } else {
+                            srt.paths
+                                .iter()
+                                .enumerate()
+                                .map(|(k, p)| (format!("{here}.paths[{k}].port"), p.port))
+                                .collect()
+                        };
+                        for (at, port) in ports {
+                            if let Some(first) = srt_ports.insert(port, here.clone())
+                                && first != here
+                            {
+                                self.error(
+                                    &at,
+                                    format!("SRT port {port} is already used by {first}"),
+                                );
+                            }
                         }
                     }
                     _ => {}
@@ -2475,6 +2629,17 @@ impl Validator {
 }
 
 #[derive(Clone, Copy)]
+struct SrtBondingConfig<'a> {
+    mode: SrtMode,
+    bonding: Option<SrtBonding>,
+    paths: &'a [SrtPath],
+    host: Option<&'a str>,
+    port: u16,
+    interface: Option<&'a str>,
+    shared: bool,
+}
+
+#[derive(Clone, Copy)]
 struct SrtCommon<'a> {
     mode: SrtMode,
     host: Option<&'a str>,
@@ -2484,6 +2649,8 @@ struct SrtCommon<'a> {
     connect_timeout_s: u32,
     /// An output on the shared SRT port: it has no port of its own.
     shared: bool,
+    /// Bonded (`paths`): host and port are per path.
+    bonded: bool,
 }
 
 /// A name callers of the shared SRT port ask for (`streamid` of a shared output): what fits in
