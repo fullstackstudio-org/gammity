@@ -2,7 +2,7 @@
 // two file streams. Playwright runs this as its web server; it stays in the foreground until it
 // is stopped, then removes the temporary files.
 //
-// The directory of the temporary files is ui/e2e/.run (ignored by git): `config.json` is the file
+// The directory of the temporary files is ui/e2e/.run by default (ignored by git): `config.json` is the file
 // gammity reads and writes, so the tests can read it back to check what the dashboard saved.
 
 import { spawn, spawnSync } from 'node:child_process';
@@ -13,7 +13,8 @@ import { buildDemo } from './dvb/make-ts.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..', '..');
-const run = join(here, '.run');
+// GAMMITY_E2E_RUN_DIR lets parallel runs use separate data directories (specs read it via helpers.ts RUN_DIR).
+const run = process.env.GAMMITY_E2E_RUN_DIR ? resolve(process.env.GAMMITY_E2E_RUN_DIR) : join(here, '.run');
 const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
 export const PASSWORD = 'e2e-password-1';
 

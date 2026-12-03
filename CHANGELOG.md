@@ -17,6 +17,37 @@ All notable changes to gammity are documented in this file. The format is based 
 - **`GET /hooks` and `POST /hooks/test`**: the state, counters, bindings and last error of every endpoint and a one-call test of a candidate definition, plus the metric families `gammity_hook_calls_total`, `gammity_hook_call_duration_seconds`, `gammity_hook_cache_total`, `gammity_hook_breaker_open` and `gammity_hook_in_flight`.
 - **Alert events `hook_failing` and `hook_recovered`** (on by default, once per episode) and **`config_changed`** (opt-in; the new revision, the origin and the actor, no config content; edits of the file itself are not announced).
 - **Signing for the webhook exporter and the HTTP access backend**: an optional `secret` adds `X-Gammity-Signature` to every request; both now also send `X-Gammity-Hook`, `X-Gammity-Hook-Version` and a delivery id that stays the same on every retry. See [hooks.md](hooks.md#signing-requests) for verification code in PHP and Python.
+
+### Changed
+
+- **Config files with `hooks`, `resolve` or `secret` do not load in an older gammity** (unknown keys are refused, as for any new key); remove them before you downgrade. Request and body formats of the webhook exporter and the access backend are unchanged apart from the added headers.
+
+### Security
+
+- Hook answers are untrusted: `input.resolve` refuses answers that point at loopback, link-local, unspecified or multicast addresses (also through DNS) unless the host is in `allowed_hosts`, sends the headers and credentials of an input only to its own host or to `allowed_hosts`, and the API, the logs and the status never show a resolved address. Requests to hooks carry the config and addresses in redacted form only, so a hook cannot read what the API hides.
+- `settings.hook_scripts` cannot be changed through the dashboard, the API, an import, a restore or the cluster: a stolen token can not switch on code execution.
+
+## [0.8.0] - 2026-12-03
+
+A large release: the dashboard is redesigned page by page, and Let's Encrypt, the shared SRT port, global
+transcoding profiles, media variants, cluster maintenance, viewer countries and saved DVB scans are new.
+
+### Upgrade notes
+
+- **Cluster key rotation starts by itself.** An existing cluster rotates its key for the first time about one day
+  after the upgrade, then every 30 days, unless the secret comes from `${env:NAME}`. Nodes that are offline for longer
+  than the 7-day grace need a re-join code. See [docs/cluster.md](docs/cluster.md#rotating-the-cluster-key).
+- **The link opens an SRT port by default.** A server with peers or a cluster now listens for link SRT on UDP 8890 (or a
+  free port when 8890 is taken). Open it in the firewall, set a fixed `link.srt_port`, or use `"link": {"srt": "off"}`.
+- **The shared SRT port** (UDP 8891) only listens while an output uses it.
+- **GeoIP is on by default** for session statistics: the server downloads the free DB-IP country database once a month
+  (`settings.geoip.enabled: false` turns it off). It never decides who may watch.
+- **Configs are written more carefully**: a config file changed on disk while a change is being saved from the
+  dashboard or API is no longer overwritten; the save is refused as a conflict and the file is loaded.
+
+
+### Added
+
 - **Saved DVB scans on the server**: every scan that ends with services is written to `<data_dir>/scans/<adapter>-<UTC time>.json`
   (atomically, readable by the server's user only) with its metadata (adapter, device, delivery system, frequency range,
   times, transponder and service counts) and the whole result; the newest 50 are kept. New API: `GET /scans` (newest first,
@@ -221,7 +252,6 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Changed
 
-- **Config files with `hooks`, `resolve` or `secret` do not load in an older gammity** (unknown keys are refused, as for any new key); remove them before you downgrade. Request and body formats of the webhook exporter and the access backend are unchanged apart from the added headers.
 - **The cluster key rotates by itself.** The controller replaces the key the nodes sign with every 30 days (and one
   day after a cluster first runs on its configured secret): it offers a new random key to every live node, sealed
   with the current key, and once all of them hold it every node switches; the old key stays accepted for a 7-day grace
@@ -264,6 +294,12 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Fixed
 
+- **Astra import: `epg_export` channel ids.** Without `xmltv_id` the XMLTV channel id is now the Astra stream id, as
+  Astra writes it, instead of gammity's `{service_id}.{tsid}.{onid}` default; the "no placeholder" warning no longer
+  fires for an export that selects a single service.
+- **Astra import: SRT on an interface.** `srt://eth0@:port` listeners bind all IPv4 addresses of the interface, like
+  Astra, instead of only the first one.
+- The built dashboard's Content-Security-Policy now allows `blob:` media and workers, so the live player (mpegts.js and hls.js) plays outside the development server too.
 - DVB adapters on multi-tuner cards: `device_path` names the card, and every adapter of an octa DVB-C/T2 card
   shares it, so an adapter with `device_path` opened the card's first adapter, which another adapter already had
   ("Resource busy" in a retry loop). The new `device_index` says which adapter of the card is meant; without it
@@ -292,11 +328,6 @@ All notable changes to gammity are documented in this file. The format is based 
   buttons stay in view and a long list of problems folds away behind its count.
 - Closing a session on the Sessions page no longer turns the button into an inline confirmation that ran off the
   right edge of the table: closing one session, or all that are ticked, asks in a dialog that is always in view.
-
-### Security
-
-- Hook answers are untrusted: `input.resolve` refuses answers that point at loopback, link-local, unspecified or multicast addresses (also through DNS) unless the host is in `allowed_hosts`, sends the headers and credentials of an input only to its own host or to `allowed_hosts`, and the API, the logs and the status never show a resolved address. Requests to hooks carry the config and addresses in redacted form only, so a hook cannot read what the API hides.
-- `settings.hook_scripts` cannot be changed through the dashboard, the API, an import, a restore or the cluster: a stolen token can not switch on code execution.
 
 ## [0.7.0] - 2026-12-02
 
