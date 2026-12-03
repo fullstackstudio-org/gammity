@@ -151,6 +151,12 @@ filter; a caller of an unknown stream is refused with SRT reject code 1404. New 
 the shared port; outputs with a `port` work exactly as before. Adding, changing or removing an output never restarts
 the shared listener or touches the callers of other outputs. See [srt-shared-port.md](srt-shared-port.md).
 
+## SRT bonding
+
+An `srt` output can push over (caller) or serve on (listener) two or more network paths at once: `broadcast` sends
+every packet over every path, `backup` keeps standby paths for when the main path fails. Not on the shared SRT port.
+See [srt-bonding.md](srt-bonding.md).
+
 ## SRT listener addresses
 
 An `srt` output in `listener` mode with `"interface": "eth0"` (a name, no `host`) listens on **all IPv4 addresses

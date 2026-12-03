@@ -9,6 +9,15 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- **SRT bonding**: an `srt` input or output can run one connection over 2 to 8 network paths (libsrt socket groups),
+  as caller or listener: `"bonding": "broadcast"` sends every packet over every path (a path can fail without a lost
+  packet, at twice the bandwidth), `"backup"` keeps standby paths that take over when the main path fails. Each path in
+  `paths` has its `host`, `port`, optional `interface` and (backup) `weight`; passphrase, latency and stream id apply to
+  every path. A caller connects lost paths again by itself. The stream page, the API (`inputs[].bonding`,
+  `outputs[].bonding`) and Prometheus (`gammity_input_srt_path_*`, `gammity_output_srt_path_*`) show every path with
+  its state, round-trip time, rate, loss and retransmissions; the dashboard's SRT form has a *Bonding* section under
+  More options. Not on the shared SRT port. libsrt is now built with bonding (`ENABLE_BONDING`). See
+  [docs/srt-bonding.md](docs/srt-bonding.md).
 - **Saved DVB scans on the server**: every scan that ends with services is written to `<data_dir>/scans/<adapter>-<UTC time>.json`
   (atomically, readable by the server's user only) with its metadata (adapter, device, delivery system, frequency range,
   times, transponder and service counts) and the whole result; the newest 50 are kept. New API: `GET /scans` (newest first,

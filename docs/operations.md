@@ -549,6 +549,9 @@ Labels are bounded by the config: `stream`, `input`, `output`, `mux` and `servic
 | `gammity_input_fetch_refetches_total` | counter | `stream`, `input` | playlists fetched again out of turn (stuck playlist, expired token) |
 | `gammity_input_mirror_up` | gauge | `stream`, `input`, `host` | 1 while a URL (the main URL or a mirror) is usable; only for inputs with `mirrors` |
 | `gammity_input_mirror_score` | gauge | `stream`, `input`, `host` | health score (0 to 100) of a URL; only for inputs with `mirrors` |
+| `gammity_input_srt_path_state`, `gammity_output_srt_path_state` | gauge | `stream`, `input`/`output`, `path`, `state` | bonded SRT only ([srt-bonding.md](srt-bonding.md)): one series per state of each path (`active`, `standby`, `connecting`, `broken`, `down`), 1 for the current one; `path` is 1, 2, ... in config order |
+| `gammity_input_srt_path_rtt_seconds`, `_rate_bps` (and `gammity_output_...`) | gauge | `stream`, `input`/`output`, `path` | round-trip time and current rate of a path |
+| `gammity_input_srt_path_packets_total`, `_lost_packets_total`, `_retransmitted_packets_total`, `_dropped_packets_total`, `_bytes_total` (and `gammity_output_...`) | counter | `stream`, `input`/`output`, `path` | counters of a path's current link (they start again when the link reconnects) |
 | `gammity_output_status` | gauge | `stream`, `output`, `state` | one series per state, 1 for the current one |
 | `gammity_output_bytes_total`, `gammity_output_dropped_chunks_total`, `gammity_output_failures_total` | counter | `stream`, `output` | delivered bytes, chunks dropped for a slow receiver, restarts |
 | `gammity_mux_onair` | gauge | `mux` | 1 when at least one service is on air |

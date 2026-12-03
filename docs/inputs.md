@@ -228,3 +228,9 @@ does. The addresses are resolved when the input (re)starts; the input's status s
 `GET /api/v1/streams/{id}`) and the "SRT listening on" log line lists them. IPv6 addresses of the interface are not
 bound; for IPv6 set `host` to the address. To listen on a single address, set `host` to that address or put the IP address in `interface`. In `caller` mode the
 connection leaves from the first IPv4 address of the interface.
+
+## SRT bonding
+
+An `srt` input can run over two or more network paths at once (`bonding`: `broadcast` sends every packet over every
+path, `backup` keeps standby paths for when the main path fails), as caller or listener; the sender must support SRT
+bonding too. See [srt-bonding.md](srt-bonding.md).
