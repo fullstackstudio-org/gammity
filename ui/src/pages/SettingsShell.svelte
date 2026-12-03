@@ -181,27 +181,48 @@
     flex-direction: column;
     gap: 2px;
   }
+  /* The section list: plain links; the open section has a navy bar on its left and navy text. */
   .sub a {
+    position: relative;
     display: block;
-    padding: 7px 10px;
-    border-radius: var(--r-control);
+    padding: 7px 12px;
+    border-radius: 0;
     color: var(--ink-2);
     font-size: var(--t-body);
     font-weight: 500;
     text-decoration: none;
     white-space: nowrap;
-    transition:
-      background-color 120ms ease,
-      color 120ms ease;
+    outline: none;
+    transition: color 120ms ease;
+  }
+  .sub a::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 6px;
+    bottom: 6px;
+    width: 2px;
+    border-radius: 2px;
+    background: transparent;
+    transition: background-color 120ms ease;
   }
   .sub a:hover {
-    background: var(--frame-bg);
     color: var(--ink);
   }
+  .sub a:hover::before {
+    background: var(--line);
+  }
   .sub a.active {
-    background: var(--navy-tint);
     color: var(--navy);
     font-weight: 600;
+  }
+  .sub a.active::before {
+    background: var(--navy);
+  }
+  /* Keyboard focus only: a quiet ring, not the outline a mouse click leaves behind. */
+  .sub a:focus-visible {
+    box-shadow: 0 0 0 2px var(--navy-tint);
+    border-radius: var(--r-control);
   }
   .view {
     min-width: 0;
@@ -257,8 +278,11 @@
     .sub a {
       border-radius: var(--r-control) var(--r-control) 0 0;
     }
+    /* In a row the bar of the open section sits under it, like the other tabs. */
+    .sub a::before {
+      display: none;
+    }
     .sub a.active {
-      background: transparent;
       box-shadow: inset 0 -2px 0 var(--navy);
     }
   }
