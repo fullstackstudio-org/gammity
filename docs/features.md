@@ -25,14 +25,14 @@ is `false`.
   ones.
 - `#/multiplexes` still opens when you visit it directly, and its tab is listed while you are on it.
 
-## Transcoders tab
+## Transcoded streams tab
 
-`ui.features.transcoders` (default `false`) shows the **Transcoders** tab under Streams. That tab lists shared
-transcoders: a transcoder is defined once and several streams use it, with its profiles and what this machine's ffmpeg
+`ui.features.transcoders` (default `false`) shows the **Transcoded streams** tab under Streams. That tab makes new streams from a source in other qualities
+or codecs: a transcoder is defined once and its renditions become streams of their own, with its profiles and what this machine's ffmpeg
 and GPUs can do (see [transcoding.md](transcoding.md) and the [dashboard](dashboard.md)).
 
 Most setups do not need it. Transcoding inside a stream (the Transcoding tab of the stream itself) works without the
-tab, so leave the switch off unless you manage shared transcoders.
+tab, so leave the switch off unless you make separate transcoded streams.
 
 - The tab is also shown while the config already has at least one shared transcoder (`transcoders`), so an existing
   setup does not lose access to it. The switch matters for setups without one, where it is how you start using them.

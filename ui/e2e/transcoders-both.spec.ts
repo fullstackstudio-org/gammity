@@ -100,8 +100,8 @@ test('both kinds are listed with a Kind column and the filters narrow the list',
 
   const news = table.locator('tr[data-id="news~transcode"]');
   const old = table.locator('tr[data-id="old"]');
-  await expect(news).toContainText('Stream');
-  await expect(news.locator('[data-model="stream"]')).toHaveText('Stream');
+  await expect(news).toContainText('In the stream itself');
+  await expect(news.locator('[data-model="stream"]')).toHaveText('In the stream itself');
   await expect(old.locator('[data-model="separate"]')).toHaveText('Separate streams');
   // A stream's transcoder is named after the stream and opens its Transcoding tab.
   await expect(news.getByRole('link', { name: 'news', exact: true })).toHaveAttribute('href', '#/streams/news/transcoding');
@@ -110,7 +110,7 @@ test('both kinds are listed with a Kind column and the filters narrow the list',
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/transcoders-list.png` });
 
   const kind = page.getByRole('group', { name: 'Kind' });
-  await kind.getByRole('button', { name: 'Stream', exact: true }).click();
+  await kind.getByRole('button', { name: 'In the stream itself', exact: true }).click();
   await expect(table.locator('tbody tr[data-id]')).toHaveCount(2);
   await expect(old).toHaveCount(0);
   await kind.getByRole('button', { name: 'Separate streams' }).click();
@@ -130,50 +130,27 @@ test('both kinds are listed with a Kind column and the filters narrow the list',
   await expect(table.locator('tbody tr[data-id]')).toHaveCount(3);
 });
 
-test('Transcode streams writes the stream itself by default and hides the separate model while it is off', async ({ page }) => {
+test('New transcoded stream makes separate rendition streams only and points to the Transcoding tab for the rest', async ({ page }) => {
   await mockApi(page, { offered: false, setting: false });
   await login(page);
   await page.goto('/#/transcoders');
   await expect(page.getByRole('table', { name: 'Transcoded streams' })).toBeVisible();
-  await expect(page.getByRole('button', { name: "New rendition streams" })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'New rendition streams' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Transcoding tab' })).toHaveAttribute('href', '#/streams');
 
   await page.getByRole('button', { name: 'New transcoded stream', exact: true }).click();
   const dialog = page.getByRole('dialog');
-  // No choice to make: the way that is on offer is the stream itself.
-  await expect(dialog.getByRole('radio', { name: /separate rendition streams/ })).toHaveCount(0);
-  await expect(dialog.getByText('This creates new streams')).toHaveCount(0);
+  // No choice to make, even where the setting is off: this page only makes new streams.
+  await expect(dialog.getByRole('radio')).toHaveCount(0);
+  await expect(dialog.getByRole('note')).toContainText('This creates new streams (one per rendition), separate from the source stream.');
   await dialog.getByRole('checkbox', { name: /^demo\s/ }).check();
-  await dialog.getByRole('checkbox', { name: /480p/ }).uncheck();
-  await expect(dialog.getByText('Stream demo is transcoded: 3 renditions (1080p, 720p, 360p). Its id and play URLs stay the same.')).toBeVisible();
   await dialog.getByRole('button', { name: 'Add to changes and review' }).click();
 
   const diff = page.getByRole('dialog').getByRole('group', { name: 'Changes' });
-  await expect(diff).toContainText('"transcode"');
-  await expect(diff).toContainText('"1080p"');
-  await expect(diff).toContainText('"360p"');
-  await expect(diff).not.toContainText('"480p"');
-  // No transcoder entry and no rendition stream: the stream is the only thing that changes.
-  await expect(diff).not.toContainText('"transcoders"');
-  await expect(diff).not.toContainText('"type": "transcode"');
+  await expect(diff).toContainText('"transcoders"');
+  await expect(diff).toContainText('"type": "transcode"');
   await page.getByRole('dialog').getByRole('button', { name: 'Back to editing' }).click();
   await expect(page.getByText(/unsaved change/)).toBeVisible();
-});
-
-test('where the separate model is offered it sits next to the default and says what it creates', async ({ page }) => {
-  await mockApi(page, { offered: true, setting: false, note: 'This config already has separate rendition streams, so they stay available.' });
-  await login(page);
-  await page.goto('/#/transcoders');
-  await expect(page.getByRole('note').filter({ hasText: 'already has separate rendition streams' })).toBeVisible();
-  const create = page.getByRole('button', { name: 'New rendition streams' });
-  await expect(create).toHaveAttribute('title', 'This creates new streams (one per rendition), separate from the source stream.');
-
-  await page.getByRole('button', { name: 'New transcoded stream', exact: true }).click();
-  const dialog = page.getByRole('dialog');
-  const own = dialog.getByRole('radio', { name: /Transcode the stream itself/ });
-  await expect(own).toBeChecked();
-  await expect(dialog.getByRole('link', { name: 'How the two ways differ' })).toBeVisible();
-  await dialog.getByRole('radio', { name: /Create separate rendition streams/ }).check();
-  await expect(dialog.getByRole('note')).toContainText('This creates new streams (one per rendition), separate from the source stream.');
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/transcoders-helper.png` });
 });
 

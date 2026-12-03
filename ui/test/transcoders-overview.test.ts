@@ -41,7 +41,7 @@ test('a worker belongs to the first model only when it is the transcoder of a st
   assert.equal(modelOf(rows[0]), 'stream');
   assert.equal(modelOf(rows[2]), 'separate');
   assert.equal(modelOf(rows[4]), 'separate', 'an older server sends no kind');
-  assert.equal(modelLabel('stream'), 'Stream');
+  assert.equal(modelLabel('stream'), 'In the stream itself');
   assert.equal(modelLabel('separate'), 'Separate streams');
 });
 

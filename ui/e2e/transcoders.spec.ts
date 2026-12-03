@@ -71,8 +71,7 @@ test('the helper for separate rendition streams shows its change plan in the rev
   await expect(page.getByRole('table', { name: 'Transcoded streams' })).toBeVisible();
   await page.getByRole('button', { name: 'New transcoded stream', exact: true }).click();
   const dialog = page.getByRole('dialog');
-  // The second way is chosen on purpose and says what it creates.
-  await dialog.getByRole('radio', { name: /Create separate rendition streams/ }).check();
+  // The page only makes new streams, and says what it creates.
   await expect(dialog.getByRole('note')).toContainText('This creates new streams (one per rendition), separate from the source stream.');
   await dialog.getByRole('checkbox', { name: /^demo\s/ }).check();
   await dialog.getByRole('checkbox', { name: /1080p/ }).uncheck();

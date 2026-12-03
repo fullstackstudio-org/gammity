@@ -31,12 +31,15 @@
     s,
     caps,
     initial,
+    only,
   }: {
     open: boolean;
     s: TranscodeEdit;
     caps: Caps;
     /** Start from this profile and/or these sources (the profiles page "Apply to streams"). */
     initial?: { profile?: string | null; sources?: string[] };
+    /** Offer one way only: the Transcoded streams page makes new streams, so it passes `separate`. */
+    only?: Model;
   } = $props();
 
   const uid = $props.id();
@@ -59,7 +62,7 @@
   // Every time the dialog opens it starts from the initial values.
   $effect(() => {
     if (!open) return;
-    model = 'stream';
+    model = only ?? 'stream';
     shape = 'ladder';
     sources = [...(initial?.sources ?? [])];
     profile = initial?.profile ?? '';
@@ -139,7 +142,9 @@
 
 <Modal title="New transcoded stream" bind:open wide>
   <div class="dlg">
-    {#if offered}
+    {#if only === 'separate'}
+      <!-- one way only: nothing to choose -->
+    {:else if offered}
       <fieldset class="how">
         <legend>How</legend>
         {#each ['stream', 'separate'] as const as m (m)}

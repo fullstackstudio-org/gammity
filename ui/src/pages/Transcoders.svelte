@@ -4,15 +4,14 @@
   // renditions, the profiles, and what this node's ffmpeg and GPUs can do. One edit session (the
   // `transcoders` and `transcode_profiles` of the config, plus the streams the helper changes) is
   // shared by the list, the profiles and the transcoder pages, and every write goes through the
-  // review dialog. "Transcode streams" transcodes the stream itself; the separate-streams model is
-  // offered only where the server says so (decision of 2026-12-01).
+  // review dialog. "New transcoded stream" makes separate rendition streams only; transcoding a stream itself
+  // is its own Transcoding tab (decision of 2026-12-03).
   import { onMount } from 'svelte';
   import { auth } from '../lib/auth.svelte';
   import { live } from '../lib/live.svelte';
   import { router, streamHref, transcoderHref, transcodersHref } from '../lib/router.svelte';
   import { multiplexesTabShown, streamsTabs } from '../lib/nav';
   import { TranscodeEdit } from '../lib/transcode/edit.svelte';
-  import { numberedId } from '../lib/ids';
   import { transcodeLive } from '../lib/transcode/live.svelte';
   import { summary } from '../lib/transcode/caps';
   import Icon from '../lib/components/Icon.svelte';
@@ -21,7 +20,7 @@
   import CapabilitiesPanel from '../lib/components/transcode/CapabilitiesPanel.svelte';
   import ConvertDialog from '../lib/components/transcode/ConvertDialog.svelte';
   import TranscodeStreamsDialog from '../lib/components/transcode/TranscodeStreamsDialog.svelte';
-  import { SEPARATE_CREATES, afterConvert, separateOffered } from '../lib/transcode/overview';
+  import { afterConvert } from '../lib/transcode/overview';
   import type { Conversion } from '../lib/transcode/types';
   import ProfilesPanel from '../lib/components/transcode/ProfilesPanel.svelte';
   import TranscodeBar from '../lib/components/transcode/TranscodeBar.svelte';
@@ -56,7 +55,6 @@
   const caps = $derived(transcodeLive.caps);
 
   const sectionTabs = $derived(streamsTabs('/transcoders', true, multiplexesTabShown(live.configRaw)));
-  const separate = $derived(separateOffered(caps));
   const separateNote = $derived(caps?.separate_streams?.note ?? null);
   const gpuIds = $derived((caps?.gpus ?? []).map((g) => g.id));
 
@@ -78,18 +76,6 @@
       (t) => !((s.baseObj.transcoders as { id: string }[] | undefined) ?? []).some((b) => b.id === t.id),
     ),
   );
-
-  function addTranscoder() {
-    const ids = ((s.draft.transcoders as { id: string }[]) ?? []).map((t) => t.id);
-    const id = numberedId('transcoder', ids);
-    const firstStream = (s.streams as { id: string; inputs?: { type: string }[] }[]).find((st) => !(st.inputs ?? []).some((i) => i.type === 'transcode'));
-    s.add('transcoders', {
-      id,
-      source: firstStream?.id ?? '',
-      renditions: [{ id: '720p', video: { codec: 'h264', width: 1280, height: 720, bitrate_kbps: 2800 } }],
-    });
-    window.location.hash = transcoderHref(id, 'settings');
-  }
 
   function openLadder(initial?: { profile?: string | null; sources?: string[] }) {
     ladderInitial = initial;
@@ -125,9 +111,6 @@
       </div>
       {#if s.editable && auth.canAdmin}
         <button type="button" class="btn primary" onclick={() => openLadder()}><Icon name="plus" size={15} /> New transcoded stream</button>
-        {#if separate}
-          <button type="button" class="btn" title={SEPARATE_CREATES} onclick={addTranscoder}>New rendition streams</button>
-        {/if}
       {:else if !live.canEditConfig && auth.canAdmin}
         <span class="t-small" role="note">The configuration is read-only on this server, so transcoded streams cannot be added or edited here.</span>
       {/if}
@@ -136,6 +119,7 @@
 
   <div class="pg" class:stale={live.stale}>
     <p class="intro">Make new streams from a source in other qualities or codecs; to change a stream itself, use its Transcoding tab.</p>
+    <p class="t-small intro muted">To transcode a stream itself, open its <a href="#/streams">Transcoding tab</a> from the stream list.</p>
     {#if view === 'profiles'}
       <ProfilesPanel {s} {caps} onladder={(profile) => openLadder({ profile })} />
     {:else if view === 'capabilities'}
@@ -148,7 +132,7 @@
   </div>
 {/if}
 
-<TranscodeStreamsDialog bind:open={ladderOpen} {s} {caps} initial={ladderInitial} />
+<TranscodeStreamsDialog bind:open={ladderOpen} {s} {caps} initial={ladderInitial} only="separate" />
 <ConvertDialog bind:open={convertOpen} target="inline" id={convertId} onsaved={converted} />
 
 <style>

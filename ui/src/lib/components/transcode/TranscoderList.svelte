@@ -58,7 +58,7 @@
   const stateText = (k: string) => (k === 'unsaved' ? 'Not saved yet' : (STATE_META[k as TranscoderState]?.label ?? k));
   const kindOptions = [
     { key: 'all', label: 'All' },
-    { key: 'stream', label: 'Stream' },
+    { key: 'stream', label: 'In the stream itself' },
     { key: 'separate', label: 'Separate streams' },
   ] as const;
 

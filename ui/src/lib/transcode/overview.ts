@@ -30,7 +30,7 @@ export interface WorkerRow {
 export const modelOf = (t: { kind?: string }): Model => (t.kind === 'inline' ? 'stream' : 'separate');
 
 /** The word in the Kind column. */
-export const modelLabel = (m: Model): string => (m === 'stream' ? 'Stream' : 'Separate streams');
+export const modelLabel = (m: Model): string => (m === 'stream' ? 'In the stream itself' : 'Separate streams');
 
 /** What the page shows a row as: the stream's id for the first model, the transcoder's for the second. */
 export function rowName(t: WorkerRow): string {
