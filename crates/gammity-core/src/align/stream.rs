@@ -183,6 +183,16 @@ impl AlignHandle {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
+    /// Drops the buffer a stopped run left (an on-demand stream that stopped for lack of
+    /// viewers): its next run starts empty instead of playing content from before the stop.
+    pub fn discard_buffer(&self) {
+        *self
+            .0
+            .playout
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     /// The state of one run of the stream task: takes over the buffer of the previous run.
     pub(crate) fn run(&self, now: Instant) -> AlignRun {
         let mut config_rx = self.0.config.subscribe();
@@ -439,6 +449,14 @@ mod tests {
         let h = handle();
         drop(h.run(Instant::now()));
         assert!(carried(&h));
+    }
+
+    #[test]
+    fn a_discarded_buffer_is_not_taken_over() {
+        let h = handle();
+        drop(h.run(Instant::now()));
+        h.discard_buffer();
+        assert!(!carried(&h));
     }
 
     #[test]

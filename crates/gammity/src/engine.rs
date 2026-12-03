@@ -308,6 +308,10 @@ impl Engine {
             self.ladder_holds.remove(&id);
             if self.supervisor.stop_stream(&id).await {
                 tracing::info!(stream = %id, "on-demand stream stopped: no viewers");
+                // Its alignment buffer would be stale by the next viewer.
+                if let Some(align) = self.align(&id) {
+                    align.discard_buffer();
+                }
                 // The stopped task cannot publish that its inputs stopped.
                 if let Some(extras) = self.extras.get(&id) {
                     extras.analyzers.backup.reset_status();
