@@ -47,7 +47,16 @@ test('sessions: groups per client, details, and a confirmation that stays in vie
     const rows = page.locator('tbody tr.row');
     await expect(rows).toHaveCount(4, { timeout: 20_000 });
 
-    // Summary bar: totals and a chip per named client, with its streams.
+    // Key figures of the whole server, then a chip per named client, with its streams.
+    const strip = page.getByRole('region', { name: 'Summary' });
+    await expect(strip).toContainText('Viewers now');
+    await expect(strip).toContainText('Going out');
+    await expect(strip).toContainText('Sessions, 24 h');
+    await expect(strip).toContainText('Average watch time');
+    await expect(strip).toContainText('Top protocol');
+    await expect(strip).toContainText('Top client');
+    await expect(strip.locator('.fig').first().locator('strong')).toHaveText('4');
+    await expect(page.locator('p.status')).toContainText('4 viewers on 2 streams');
     const chip = page.getByRole('button', { name: /^transcoder99/ });
     await expect(chip).toContainText('2 streams');
     await expect(page.getByRole('button', { name: /^transcoder80/ })).toContainText('1 stream');

@@ -3,6 +3,7 @@
   // statistics of the sessions that ended (read from the session records).
   import { router } from '../lib/router.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
+  import SessionsOverview from '../lib/components/SessionsOverview.svelte';
   import SessionsTable from '../lib/components/SessionsTable.svelte';
 </script>
 
@@ -21,6 +22,7 @@
       <page.default />
     {/await}
   {:else}
+    <SessionsOverview />
     <SessionsTable />
   {/if}
 </div>

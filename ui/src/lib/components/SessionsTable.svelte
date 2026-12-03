@@ -1,8 +1,8 @@
 <script lang="ts">
   // The live list of client sessions. It reads `live.sessions`, which the server pushes over the
   // WebSocket (a snapshot, then changes once a second), so nothing here polls. With `streamId`
-  // the list shows only that stream's sessions (the stream page). A summary bar on top counts
-  // what is going out and which clients pull it (a chip filters on its client); the rows are
+  // the list shows only that stream's sessions (the stream page). A row of client chips on top
+  // shows which clients pull what (a chip filters on its client); the rows are
   // grouped by client by default, or by stream, or listed flat. Closing sessions always asks first,
   // in a dialog, for one session or for all that are ticked.
   import type { BulkSessionsResult, SessionInfo } from '../api-types';
@@ -15,7 +15,7 @@
   import SelectCheck from './SelectCheck.svelte';
   import { api, errorText } from '../api';
   import { auth } from '../auth.svelte';
-  import { bitrate, bytes, dateTime, duration, int } from '../format';
+  import { bitrate, bytes, dateTime, duration } from '../format';
   import { live } from '../live.svelte';
   import { streamHref } from '../router.svelte';
   import { toasts } from '../toast.svelte';
@@ -24,7 +24,7 @@
   import Modal from './Modal.svelte';
   import Toolbar from './Toolbar.svelte';
 
-  let { streamId = null, tiles = true }: { streamId?: string | null; /** Whether the summary bar shows its three totals (a page that has its own figures leaves them out). */ tiles?: boolean } = $props();
+  let { streamId = null }: { streamId?: string | null } = $props();
 
   let search = $state('');
   let streamFilter = $state('');
@@ -92,8 +92,6 @@
   const order = $derived(listed.map((s) => String(s.id)));
   $effect(() => sel.prune(live.sessions.map((s) => String(s.id))));
 
-  const totalBytes = $derived(visible.reduce((sum, s) => sum + s.bytes_sent, 0));
-  const totalRate = $derived(visible.reduce((sum, s) => sum + s.bitrate_bps, 0));
   const chips = $derived(clientChips(scoped));
   const filtering = $derived(search.trim() !== '' || streamFilter !== '' || protocolFilter !== '' || !!userFilter || !!clientFilter);
   const activeFilters = $derived((streamFilter !== '' ? 1 : 0) + (protocolFilter !== '' ? 1 : 0) + (userFilter ? 1 : 0) + (clientFilter ? 1 : 0));
@@ -208,31 +206,21 @@
     parts.push(bitrate(g.rate));
     return parts.join(' · ');
   }
-  const sessionWord = (n: number) => (n === 1 ? 'session' : 'sessions');
 </script>
 
 <div class="sessions" class:stale={live.stale}>
-  {#if tiles || chips.length > 0}
-  <section class="sum" aria-label={tiles ? 'Summary' : 'Clients'}>
-    {#if tiles}
-    <dl class="tiles">
-      <div><dd class="num">{int(visible.length)}</dd><dt>{sessionWord(visible.length)}</dt></div>
-      <div><dd class="num">{bitrate(totalRate)}</dd><dt>going out</dt></div>
-      <div><dd class="num">{bytes(totalBytes)}</dd><dt>sent</dt></div>
-    </dl>
-    {/if}
-    {#if chips.length > 0}
-      <ul class="chips" aria-label="Clients">
-        {#each chips as c (c.name)}
-          <li>
-            <button type="button" class="cchip" aria-pressed={clientFilter === c.name} onclick={() => (clientFilter = clientFilter === c.name ? undefined : c.name)} title="Show only {c.name}">
-              <span class="cn">{c.name}</span>{#if c.kind === 'claimed'}<span class="cm">claimed</span>{/if}
-              <span class="cs num">{countOf(c.streams, 'stream')} · {bitrate(c.rate)}</span>
-            </button>
-          </li>
-        {/each}
-      </ul>
-    {/if}
+  {#if chips.length > 0}
+  <section class="sum" aria-label="Clients">
+    <ul class="chips" aria-label="Clients">
+      {#each chips as c (c.name)}
+        <li>
+          <button type="button" class="cchip" aria-pressed={clientFilter === c.name} onclick={() => (clientFilter = clientFilter === c.name ? undefined : c.name)} title="Show only {c.name}">
+            <span class="cn">{c.name}</span>{#if c.kind === 'claimed'}<span class="cm">claimed</span>{/if}
+            <span class="cs num">{countOf(c.streams, 'stream')} · {bitrate(c.rate)}</span>
+          </button>
+        </li>
+      {/each}
+    </ul>
   </section>
   {/if}
 
@@ -448,44 +436,14 @@
     gap: var(--s-1);
   }
 
-  /* Summary bar */
-  .sum {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--s-3) var(--s-5);
-    padding: var(--s-3) var(--s-4);
-    border: 1px solid var(--line);
-    border-radius: var(--r-panel);
-    background: var(--paper);
-  }
-  .tiles {
-    display: flex;
-    gap: var(--s-5);
-    margin: 0;
-  }
-  .tiles div {
-    display: flex;
-    flex-direction: column-reverse;
-  }
-  .tiles dd {
-    margin: 0;
-    font-size: var(--t-figure);
-    font-weight: 600;
-    color: var(--ink);
-  }
-  .tiles dt {
-    font-size: var(--t-small);
-    color: var(--ink-3);
-  }
+  /* Client chips: a plain row, no card around it */
   .chips {
     display: flex;
     flex-wrap: wrap;
     gap: var(--s-2);
     list-style: none;
     margin: 0;
-    padding: 0 0 0 var(--s-5);
-    border-left: 1px solid var(--line);
+    padding: 0;
   }
   .cchip {
     display: inline-flex;

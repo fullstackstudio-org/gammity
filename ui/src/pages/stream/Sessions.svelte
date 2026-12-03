@@ -193,7 +193,7 @@
       <h3 id="live-sessions-h">Live sessions</h3>
       <p>Everyone connected to this stream right now. Open a row for the address, the player and the request.</p>
     </div>
-    <SessionsTable streamId={st.id} tiles={false} />
+    <SessionsTable streamId={st.id} />
   </section>
 </div>
 
