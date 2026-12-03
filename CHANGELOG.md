@@ -9,6 +9,66 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- **Session statistics count days in the server's time zone**: `GET /api/v1/stats/summary` groups `day` by calendar day of the
+  server's zone (`TZ`, else `/etc/localtime`) instead of UTC, a date in `from` and `to` means a day of that zone (23 or 25 hours
+  on a daylight-saving change) and the answer says which zone in `time_zone`. `?tz=Europe/Amsterdam` picks another zone. The
+  CSV export names its file after the same days; the timestamps in the records and the CSV stay UTC. The dashboard shows
+  "Days in Europe/Amsterdam (server time)" and its chart and tables use that zone.
+- **Variants that convert between pictures and videos**: a picture can be made into a looping video
+  (`picture_to_video`: 1 to 3600 s, H.264 or H.265, size, frame rate, silent AAC audio or none, a keyframe every 2 s)
+  and a video into a still frame (`video_to_picture`: position, PNG or JPEG, size). The result is a library file of
+  the other kind with the original as `parent`, so a picture can serve as a video fallback or `file` input; it goes
+  through the usual queue, progress, de-duplication and delete rules. In the dashboard, New variant starts with
+  "Make: Picture / Video", the suggestions include "Video loop 10 s (H.264 1080p)" and "Still frame (JPEG)", every
+  one-click suggestion now asks for a confirmation first, and video pickers also list the videos made of pictures.
+  See [docs/media-library.md](docs/media-library.md#variants).
+- **Many SRT streams on one port**, with its own docs page [docs/srt-shared-port.md](docs/srt-shared-port.md): an
+  `srt` output in listener mode can serve its callers on the shared SRT port of the server (default UDP 8891, next to
+  the link's 8890) instead of a port of its own, as Flussonic does. The caller picks the stream with its SRT stream id
+  (`#!::r=npo1` or just `npo1`; `u`, `a`, `tracks` and `alang` work as before). Every output keeps its own passphrase
+  (set on the caller's connection during the handshake), latency, `max_clients`, `play` policy, filter and sessions;
+  an unknown stream is refused with reject code 1404 and a rate-limited log line, and `srt.default_stream` serves
+  callers without a stream id. The listener is bound once: adding, changing or removing outputs updates its table of
+  names live and never touches the callers of other outputs. New SRT outputs made in the dashboard use the shared
+  port (Port: Shared / Own port, with the caller address to copy); Settings, Network has an SRT group for the port.
+  In the config: `srt` (`port`, `interface`, `default_stream`) and `shared` on `srt` outputs; validation refuses the
+  shared port on another SRT listener, an `srt` input in listener mode or the link's port. Existing configs with a
+  `port` are unchanged. New API: `GET /api/v1/srt`.
+- **Let's Encrypt without certbot**: a built-in ACME client, with its own docs page
+  [docs/letsencrypt.md](docs/letsencrypt.md). Settings, HTTPS & certificates, Let's Encrypt: enter the domains and an
+  e-mail address and choose **Get certificate**; the dashboard follows the order (checking DNS, validating, issued) and
+  then shows the certificate (valid until, auto-renew on, next renewal, Renew now). gammity answers the HTTP-01
+  challenge from memory on port 80 (adding a listener there that serves only the challenge, one checkbox, on by
+  default), checks the issued pair like an upload and writes it atomically over the listener's files, which the
+  listener loads without a restart (open connections keep the old certificate). It renews from 30 days before expiry
+  (a look twice a day with jitter), backs off after failures (10 minutes doubling up to a day, at least 3 hours after a
+  rate limit) and raises `listener_failed` when an attempt fails. Domains whose DNS does not point here are refused,
+  with an override for a NAT or proxy; wildcards are refused (HTTP-01). The account and certificates live in
+  `<data_dir>/acme/` (keys 0600); every cluster node looks after its own listeners. In the config:
+  `http.listeners[].tls.acme` (`domains`, `email`, `staging`, `directory`, `skip_dns_check`); existing configs are
+  unchanged. New API: `GET /api/v1/tls/acme`, `POST /api/v1/tls/acme` (set up and order) and `POST
+  /api/v1/tls/acme/renew`, admin only, audited as `tls.acme`. certbot stays available under More options, *Use
+  certbot instead*, and `gammity tls letsencrypt`.
+- **Transcoding profiles work everywhere**, with their own docs page
+  [docs/transcoding-profiles.md](docs/transcoding-profiles.md). Profiles are edited in Settings, Transcoding profiles,
+  which is always there (also with the Transcoded streams feature hidden), and in the Profiles view of Transcoded
+  streams; both use the same editor. A stream's Transcoding tab and a transcoded stream's page have a Profile choice
+  (None, a profile, or New profile, which can start from the settings the stream has now). With a profile, every
+  setting left empty follows it ("From profile: 4 s") and a setting changed here is an override, marked "Overridden ·
+  Reset"; a line says "Uses profile hd · 2 overrides" and links to the profile. The renditions of the profile can be
+  changed one by one with the new `rendition_overrides` (matched by rendition id: video bit rate, size, audio and any
+  other field), so a later change of the profile still reaches every field a stream did not override. Validation
+  reports a problem of the profile on the profile and one an override causes at the override, naming it. A profile in
+  use cannot be deleted; the list shows its users. New read-only API: `GET /api/v1/transcoding/profiles` (profiles
+  with their users) and `GET /api/v1/streams/{id}/transcode/effective` / `GET /api/v1/transcoders/{id}/effective` (the
+  settings in force and the overrides). Only workers whose effective settings change restart.
+- Known clients and known players can match on **user agent as well as address**, in any combination. A known client
+  gets `user_agents` next to `match`, a known player gets `addresses` next to `user_agent`, and `combine` (`any` by
+  default, or `all`) says whether one list or both must match when both are filled. User agent texts are the same
+  case-insensitive substrings known players always used. SRT, RTMP and UDP callers have no user agent, so only
+  addresses can match them (an `all` entry with user agents never does). Settings, Access, Known clients and Known
+  players have Addresses and User agents lists and a Match choice (Any of these, All of these) that shows when both are
+  filled. Existing configs are unchanged. See [docs/known-clients.md](docs/known-clients.md).
 - Maintenance of a cluster node, with its own docs page [docs/maintenance.md](docs/maintenance.md): the Nodes tab of
   the Cluster page has a **Maintenance** action per node (the drain flag, one concept) whose confirmation says how many
   streams on other nodes take their input from it, how many will switch to their next input and how many cannot. Its
@@ -144,6 +204,25 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Changed
 
+- **The cluster key rotates by itself.** The controller replaces the key the nodes sign with every 30 days (and one
+  day after a cluster first runs on its configured secret): it offers a new random key to every live node, sealed
+  with the current key, and once all of them hold it every node switches; the old key stays accepted for a 7-day grace
+  period and is then dropped by every node on its own. Orders carry the controller term and every step is idempotent,
+  so a controller change in the middle finishes the rotation. The rotated keys live in `<data_dir>/cluster/keyring.json`
+  (0600), never in the config file: `cluster.secret` stays the bootstrap value, and changing it is an override that
+  starts a fresh key epoch. A node that was down catches up by itself during the grace period (it fetches the current
+  key, sealed with the old one); after it, the dashboard says it needs to join again and offers a one-step **re-join
+  code** (`"rejoin": true` on `POST /api/v1/cluster/join-codes` and `/cluster/join`, no restart). A secret from
+  `${env:NAME}` is not rotated (managed in the variable). The dashboard shows one line, "Cluster key: rotated
+  automatically · last rotation · next", with **Rotate now** (optionally dropping a leaked old key at once);
+  `previous_secret` and `next_secret` are hidden from the settings form and deprecated (still valid for a rotation by
+  hand). The rotation API keeps `GET /api/v1/cluster/secret/rotation` (new view) and `POST .../rotate`
+  (`revoke_previous`, works on any node); `.../rotation/force`, `.../rotation/reset` and `DELETE .../rotation` are
+  gone. See [docs/cluster.md](docs/cluster.md#rotating-the-cluster-key).
+
+- **Chosen media in pickers**: the file chosen for a fallback or an input is one row with a larger thumbnail, the full
+  name, a muted "JPEG · 1280×720 · 36 kB" line, a readable version choice and a "Change" button. The "Text on the
+  picture" field is gone from the dashboard (the `text` setting of an `image` input still works in the config).
 - Settings, EPG is a table of guide sources instead of two long lists. Each row says where the guide comes from
   (the broadcast of a stream, an XMLTV URL or an XMLTV file, with the stream name and a link to it), how it is doing
   (updated 2 minutes ago, programmes, or the error) and what it is published as (the file name and channel id). A row

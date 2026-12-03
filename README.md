@@ -83,7 +83,8 @@ gammity ships no keys, card data or server addresses, and you are responsible fo
 
 - [docs/quick-start](docs/quick-start/README.md): install, the dashboard, a first stream, media addresses, updating, the service, backup, hardware requirements and the host tuning script (`packaging/tune.sh`).
 - [docs/api.md](docs/api.md): the REST and WebSocket API.
-- [docs/tls.md](docs/tls.md): TLS certificates for the listeners: upload, Let's Encrypt with certbot, renewal, the expiry alert and lock-out protection of listener changes.
+- [docs/tls.md](docs/tls.md): TLS certificates for the listeners: upload, Let's Encrypt (built in, or with certbot), renewal, the expiry alert and lock-out protection of listener changes.
+- [docs/letsencrypt.md](docs/letsencrypt.md): the built-in Let's Encrypt (ACME) client: one button, automatic renewal, the HTTP-01 challenge, backoff and rate limits.
 - [docs/dashboard.md](docs/dashboard.md): the dashboard: navigation and names, the overview, the streams list, the new stream wizard, the stream page, DVB, settings.
 - [docs/dvb.md](docs/dvb.md): receiving from DVB tuners (satellite, terrestrial, cable): configuration, scanning, running without root, troubleshooting.
 - [docs/capture.md](docs/capture.md): webcams, HDMI capture sticks and sound cards (V4L2 and ALSA) as inputs: configuration, the device picker, hot-plug, status, permissions (`scripts/capture-loopback-e2e.sh` is an opt-in loopback test). `scripts/capture-loopback-e2e.sh` is an opt-in loopback test (`v4l2loopback`, `snd-aloop`).
@@ -94,6 +95,7 @@ gammity ships no keys, card data or server addresses, and you are responsible fo
 - [docs/epg.md](docs/epg.md): the program guide.
 - [docs/pid-selectors.md](docs/pid-selectors.md): PID selectors (`audio:aac:nld`, `video#0`) for `drop_pids`, `keep_pids` and `pid_map`, and the global SDT provider.
 - [docs/track-selection.md](docs/track-selection.md): per-viewer track selection (`tracks`, `alang`) on HTTP-TS, HLS, DVR, the player page and SRT.
+- [docs/srt-shared-port.md](docs/srt-shared-port.md): many SRT outputs on one UDP port (default 8891); callers pick the stream by stream id.
 - [docs/subtitles.md](docs/subtitles.md): teletext, CEA-608 and (with OCR) DVB subtitles as WebVTT, TTML and SRT in HLS and DASH outputs; teletext or DVB subtitle PIDs inserted into TS outputs.
 - [docs/scte35.md](docs/scte35.md): SCTE-35 ad cues: pass-through, HLS and DASH markers, manual insertion.
 - [docs/multiplex.md](docs/multiplex.md): multiplexes.

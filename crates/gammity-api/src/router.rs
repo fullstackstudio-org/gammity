@@ -150,6 +150,11 @@ pub fn router_with_api(
                 .route("/tls/inspect", post(routes::tls::inspect))
                 .route("/tls/upload", post(routes::tls::upload))
                 .route("/tls/letsencrypt", post(routes::tls::letsencrypt))
+                .route(
+                    "/tls/acme",
+                    get(routes::tls::acme_status).post(routes::tls::acme_setup),
+                )
+                .route("/tls/acme/renew", post(routes::tls::acme_renew))
                 .route("/config/history", get(routes::history::list))
                 .route("/config/history/{rev}", get(routes::history::get))
                 .route("/config/history/{rev}/diff", get(routes::history::diff))
@@ -272,18 +277,7 @@ pub fn router_with_api(
                     "/cluster/secret/rotate",
                     post(routes::secrets::rotate_cluster),
                 )
-                .route(
-                    "/cluster/secret/rotation",
-                    get(routes::secrets::rotation).delete(routes::secrets::abort_rotation),
-                )
-                .route(
-                    "/cluster/secret/rotation/force",
-                    post(routes::secrets::force_rotation),
-                )
-                .route(
-                    "/cluster/secret/rotation/reset",
-                    post(routes::secrets::reset_rotation),
-                )
+                .route("/cluster/secret/rotation", get(routes::secrets::rotation))
                 .route("/link/join-codes", post(crate::pairing::link::create_code))
                 .route("/link/join", post(crate::pairing::link::join))
                 .route(
@@ -361,6 +355,15 @@ pub fn router_with_api(
                 )
                 .route("/transcoders", get(routes::transcoders::list))
                 .route("/transcoders/{id}", get(routes::transcoders::get))
+                .route("/transcoding/profiles", get(routes::transcoders::profiles))
+                .route(
+                    "/transcoders/{id}/effective",
+                    get(routes::transcoders::effective),
+                )
+                .route(
+                    "/streams/{id}/transcode/effective",
+                    get(routes::transcoders::stream_effective),
+                )
                 .route(
                     "/transcoders/{id}/convert/inline",
                     post(routes::transcoders::convert_inline),
@@ -432,6 +435,7 @@ pub fn router_with_api(
                 )
                 .route("/rtmp", get(routes::rtmp::get))
                 .route("/rtmp/publishers/{id}", delete(routes::rtmp::disconnect))
+                .route("/srt", get(routes::srt::get))
                 .route(
                     "/adapters/{id}/scan",
                     get(routes::adapters::scan_get)

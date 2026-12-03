@@ -21,6 +21,7 @@ mod monitoring;
 mod mux;
 mod rtmp;
 mod scte35;
+mod srt;
 mod stats;
 mod testing;
 mod transcode;
@@ -37,6 +38,7 @@ pub use monitoring::*;
 pub use mux::*;
 pub use rtmp::*;
 pub use scte35::*;
+pub use srt::*;
 pub use stats::*;
 pub use testing::*;
 pub use transcode::*;
@@ -3985,6 +3987,7 @@ struct ApiTypes {
     scte35_insert_result: Scte35InsertResult,
     scte35: Scte35Response,
     rtmp: RtmpOverview,
+    srt_shared: SrtSharedOverview,
     dvr_overview: DvrOverview,
     stream_dvr: StreamDvrInfo,
     dvr_deleted: DvrDeleted,
@@ -4002,6 +4005,8 @@ struct ApiTypes {
     multicast_suggestion: MulticastSuggestion,
     net_interfaces: NetInterfaces,
     transcoding_capabilities: TranscodingCapabilities,
+    transcode_profiles: TranscodeProfilesView,
+    effective_transcode: EffectiveTranscode,
     capture_devices: gammity_transcode::capture::discovery::CaptureDevices,
     cluster: ClusterOverview,
     cluster_live: ClusterLive,

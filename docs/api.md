@@ -1060,6 +1060,25 @@ through `nvidia-smi`, DRM render nodes), `tests` (one short test encode per devi
 and filter tests per device and hardware API) and `av1_ts`, plus `gpus` and `separate_streams` (see below). The first call probes and caches the result; `refresh`
 probes again.
 
+`GET /api/v1/transcoding/profiles`
+
+Any dashboard role. Every `transcode_profiles[]` entry: `id`, `description`, `renditions` (ids) and `users`, each with
+`kind` (`stream`, `transcoder` or `capture`), `id`, `input` (a capture input) and `overrides` (how many settings it
+sets on top of the profile). A profile in use cannot be removed: the config would not validate. See
+[transcoding-profiles.md](transcoding-profiles.md).
+
+```endpoint
+GET /api/v1/streams/{id}/transcode/effective
+GET /api/v1/transcoders/{id}/effective
+```
+
+Any dashboard role. The transcoding settings in force of a stream's `transcode` or of an entry of `transcoders[]`,
+read-only: `profile`, `overrides` (the settings it sets itself, as paths: `gop_s`, `audio.bitrate_kbps`,
+`renditions[720p].video.bitrate_kbps`), `settings` (the fields of a transcoder with the profile applied and the
+`rendition_overrides` merged in; built-in defaults are not filled in) and `error` (an unknown profile or an override
+that does not apply; `settings` is then `null`). `404 stream_not_found`, `404 not_transcoded` (the stream has no
+`transcode`) or `404 transcoder_not_found`.
+
 `GET /api/v1/transcoders`
 
 Any dashboard role. The two ways to transcode are explained in [transcoding.md](transcoding.md#two-ways-to-transcode).
@@ -1256,7 +1275,8 @@ POST /api/v1/media/{id}/variants
 ```
 
 Operator. Makes a [variant](media-library.md#variants) of the file with ffmpeg in the background:
-`{ "recipe": { "kind": "picture", "format": "jpeg", "width": 1280, "height": 720 }, "name": "Slate 720p" }` (`name` is
+`{ "recipe": { "kind": "picture", "format": "jpeg", "width": 1280, "height": 720 }, "name": "Slate 720p" }`
+(kinds: `picture`, `video`, `picture_to_video` and `video_to_picture`, see the docs; `name` is
 optional; the recipe may also be sent flat, with `kind` at the top level). `202` with the new item (`status:
 processing`); poll `GET /api/v1/media/{id}` of the variant until it is `ready` or `failed`. The same recipe on the same
 source again is `200` with the existing variant, or `202` with a failed one started again (the way to retry). Errors:
@@ -1302,8 +1322,8 @@ Admin only, reads included (they name key files and the confirmation token). See
 
 `GET /api/v1/tls`
 
-The TLS of the listeners: `listeners` (each with `bind`, `roles`, `cert`, `key`, `source` (`uploaded`, `letsencrypt`,
-`file`), `chain` (leaf first: `subject`, `common_name`, `issuer`, `names`, `not_before`, `not_after`,
+The TLS of the listeners: `listeners` (each with `bind`, `roles`, `cert`, `key`, `source` (`uploaded`, `letsencrypt`
+(certbot), `acme` (the built-in client), `file`), `chain` (leaf first: `subject`, `common_name`, `issuer`, `names`, `not_before`, `not_after`,
 `not_after_unix`, `days_left`, `fingerprint_sha256`, `is_ca`, `self_signed`), `key_type`, `errors` and `warnings`
 (`{ kind, message }`)), `plain` (listeners without TLS: `bind`, `roles`), `expiry_days`, `tls_dir`, `acme_webroot`,
 `challenge_listener` and `certbot` (where certbot is, as far as the service can see).
@@ -1331,9 +1351,48 @@ of a config change (`data` is `{ analysis, cert, key, listener }`, with `revisio
 request, `listener_change`). `422 unusable_certificate` with the analysis in `data` when the files cannot be used, `404
 listener_not_found`, `400 cluster_tls` for a cluster listener under `cluster.tls`. Audited as `tls.upload`.
 
+`GET /api/v1/tls/acme`
+
+The certificates of the built-in ACME client ([letsencrypt.md](letsencrypt.md)): `certificates` (one per certificate
+file; listeners that share the files share the entry) with `cert`, `key`, `listeners`, `domains`, `email`, `staging`,
+`directory`, `skip_dns_check`, `state` (`pending`: no certificate from the CA yet; `valid`; `renewing`; `failed`: the
+last attempt failed), `phase` while an order runs (`checking_dns`, `ordering`, `validating`, `issuing`, `installing`),
+`issuer`, `names`, `not_after_ms`, `days_left`, `auto_renew`, `next_attempt_ms` (the next renewal or retry),
+`last_attempt_ms`, `last_success_ms`, `last_error`, `failures` (in a row) and `dns` (the DNS check of the running or
+last order); and `challenge_listener`.
+
+`POST /api/v1/tls/acme`
+
+Sets up the built-in client on a listener and orders the certificate as soon as the change is written. Checks the
+domains and, unless `skip_dns_check`, their DNS (`422 dns_mismatch` with `data.dns` when a domain does not point here;
+nothing changes then), writes a self-signed placeholder to `<data_dir>/acme/<first domain>/`, and sets the listener's
+`tls` to those files with the `acme` section (a listener that does not exist yet is added with the default roles); with
+`create_http_listener` (default `true`) and no listener on port 80, it adds `{ "bind": "0.0.0.0:80", "roles":
+["acme"] }`. The answer is that of a config change (`data`: `listener`, `domains`, `cert`, `key`, `created_listener`,
+`challenge_listener`, `dns`; `listener_change` for the listener of this request). Errors: `400 bad_domain` (wildcards,
+IP addresses, non-ASCII: use punycode), `bad_email`, `bad_listener`, `port_80` (the HTTPS listener cannot be on port
+80), `cluster_tls`. Audited as `tls.acme`.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `listener` | string | yes | The `bind` of the listener that gets the certificate, for example `0.0.0.0:443`. |
+| `domains` | array | yes | The domains (a list, or comma separated). |
+| `email` | string | yes | The account address. |
+| `staging` | boolean | no | The Let's Encrypt staging CA. |
+| `directory` | string | no | The ACME directory of another CA. |
+| `skip_dns_check` | boolean | no | Order even when DNS does not point here (NAT, proxy); also kept for renewals. |
+| `create_http_listener` | boolean | no | Add the challenge listener on port 80 when there is none. Default `true`. |
+| `revision` | string | no | Or `If-Match`; default the running revision. |
+
+`POST /api/v1/tls/acme/renew`
+
+`{ "listener": "0.0.0.0:443" }`: orders the certificate of that listener now, whatever the schedule and the backoff
+say. `data`: `{ requested: true, domains }`; follow it with `GET /tls/acme`. `404 not_acme` when the listener does not
+use the built-in client, `409 running` while an order for it runs. Audited as `tls.acme`.
+
 `POST /api/v1/tls/letsencrypt`
 
-Prepares a Let's Encrypt certificate (certbot needs root, so the service does not run it): checks DNS against this host's
+The certbot way. Prepares a Let's Encrypt certificate (certbot needs root, so the service does not run it): checks DNS against this host's
 addresses, looks for certbot, creates the webroot and, with `create_http_listener` and no listener on port 80, adds
 `{ "bind": "0.0.0.0:80", "roles": ["acme"] }` (then the answer is that of a config change). `data`: `domains`, `dns`
 (`domain`, `addresses`, `local`, `verdict`, `ok`), `certbot`, `install_hint`, `challenge` (`{ method: "webroot",
@@ -1375,6 +1434,14 @@ names of the running listener inputs: `name`, `stream`, `input`, `key_required`,
 `DELETE /api/v1/rtmp/publishers/{id}`
 
 Operator. Disconnects an RTMP publisher (writes nothing; it may reconnect); `404 publisher_not_found`.
+
+`GET /api/v1/srt`
+
+Any dashboard role. The shared SRT port (see [srt-shared-port.md](srt-shared-port.md)): `enabled` (an `srt` output has
+`shared: true`), `running`, `port`, `interface`, `addresses` (bound), `error` (why it is not bound; retried every
+10 s), `default_stream`, `routes` (the running outputs on the port: `name` callers ask for, `stream`, `output`,
+`passphrase` as a yes/no, `peers`) and `not_found` (callers refused because their stream id named no output).
+Passphrases never appear.
 
 `GET /api/v1/link`
 
@@ -1465,9 +1532,10 @@ revoked), `insecure`; kept 24 hours after they closed. `DELETE` revokes a pendin
 
 `POST /api/v1/cluster/join`
 
-Admin, on a server without a `cluster` section that has a listener with the `cluster` role. Body `{ "code", "url"
-(this node's cluster address), "play_url"?, "api_url"?, "allow_insecure"? }`. Answer `{ "node_id", "nodes",
-"restart_required": true }`. Errors: `409 already_member`, `400 no_cluster_listener`, `bad_url`, `bad_code`,
+Admin, on a server without a `cluster` section that has a listener with the `cluster` role (or, with `"rejoin":
+true`, on a member that joins again). Body `{ "code", "url" (this node's cluster address), "play_url"?, "api_url"?,
+"allow_insecure"?, "rejoin"? }`. Answer `{ "node_id", "nodes", "restart_required" }`. Errors: `409 already_member`,
+`not_member`, `400 no_cluster_listener`, `bad_url`, `bad_code`,
 `wrong_kind`, `expired`, `insecure_refused`, `502 fingerprint_mismatch`, `unreachable`, `403 invalid_code` (refused by
 the other server), `422 join_not_written`.
 
@@ -1476,16 +1544,27 @@ the other server), `422 join_not_written`.
 Admin. Body `{ "code", "upstream_id"?, "allow_insecure"? }`. Answer `{ "upstream_id", "peer_id", "publisher",
 "pinned" }`; errors as for the cluster join.
 
-`GET /api/v1/cluster/secret/rotation`, `POST /api/v1/cluster/secret/rotate`, `POST /api/v1/cluster/secret/rotation/force`, `DELETE /api/v1/cluster/secret/rotation`
+`GET /api/v1/cluster/secret/rotation`, `POST /api/v1/cluster/secret/rotate`
 
-Admin. The rotation of the cluster secret run by this node ([cluster.md](cluster.md#rotating-the-secret)). The view:
-`rotation` (`null`, or `id`, `hash`, `phase` = `accept` / `sign` / `retire` / `abort` / `done` / `aborted`,
-`started_ms`, `phase_started_ms`, `finished_ms`, `started_by`, `nodes` = per node `{ state, error, at_ms, attempts }`,
-`skipped`), `can_start`, `blocked`, `can_force`, `can_abort`, `local` (`single`, `accepting`, `retiring`). Every
-route answers the view; refusals are `409 rotation_refused` with the reason. The view also has `can_reset` and
-`controller`: a rotation starts only on the controller, and `POST /api/v1/cluster/secret/rotation/reset` drops a leftover
-`next_secret`/`previous_secret` of this node (a lost rotation). A rotation is hygiene, not leak recovery
-([cluster.md](cluster.md#rotating-the-secret)).
+Admin. The automatic rotation of the cluster key ([cluster.md](cluster.md#rotating-the-cluster-key)). The view:
+`automatic`, `paused` (why the key is not rotated, or why a rotation waits), `env` (the secret comes from an
+environment variable here), `epoch` (of the key this node signs with; 0 is the configured `cluster.secret`),
+`last_rotation_ms`, `next_rotation_ms`, `previous_until_ms` (the end of the grace period of the old key here),
+`rotating`, `rotation` (`null`, or the last rotation this node ran as rotator: `phase` = `offer` / `switch` / `done` /
+`abandoned`, `reason` = `scheduled` / `manual` / `resumed`, `by`, `revoke`, `started_ms`, `finished_ms`, `waiting` = live
+nodes the current step waits for with their last error, `catching_up` = nodes that were away), `rotator`,
+`is_rotator`, `interval_days`, `grace_days`, `needs_rejoin` (nodes that do not accept this node's key or the other way
+round), `locked_out` (every other node refuses this node), `can_rotate`, `own_url`. No key is ever in it.
+
+`POST /api/v1/cluster/secret/rotate` with `{ "revoke_previous"? }` rotates now, on any node (forwarded to the
+rotator, the controller); `revoke_previous: true` drops the old key at the switch instead of after the grace period.
+It answers the view; refusals are `409 rotation_refused` with the reason (a rotation under way, a secret from an
+environment variable, no controller elected).
+
+A **re-join** brings back a node that was away longer than the grace period: `POST /api/v1/cluster/join-codes`
+with `{ "node_id": "<the node>", "rejoin": true }` on a member makes a code for that existing node (its roles and zone
+stay), and `POST /api/v1/cluster/join` with `"rejoin": true` on that node (which keeps its `cluster` section) takes
+it: `restart_required` is `false`.
 
 `POST /api/v1/link/peers/{id}/rotate`, `POST /api/v1/link/upstreams/{id}/rotate`
 
@@ -1657,7 +1736,8 @@ records take `limit`, `cursor` and `order`.
 | `from` | string (query) | no | RFC 3339 time or a date, inclusive. Default: 7 days before `to`. |
 | `to` | string (query) | no | RFC 3339 time or a date (a date includes that day), exclusive. Default: now. |
 | `stream`, `user`, `protocol` | string (query) | no | Comma separated filters. |
-| `group_by` | string (query) | no | `/stats/summary` only: comma separated, from `day`, `stream`, `user`, `protocol`, `client`, `country`. |
+| `group_by` | string (query) | no | `/stats/summary` only: comma separated, from `day`, `hour`, `stream`, `user`, `protocol`, `client`, `country`. Days and hours are those of the server's time zone, named in `time_zone` of the answer. |
+| `tz` | string (query) | no | An IANA time zone (`Europe/Amsterdam`) to count days, hours and a date in `from` and `to` in, instead of the server's. |
 | `limit` | integer (query) | no | `/stats/sessions` only: 1 to 1000, default 100. |
 | `cursor` | string (query) | no | `/stats/sessions` only: the `next_cursor` of the previous page. |
 | `order` | string (query) | no | `/stats/sessions` only: `asc` for oldest first (default newest first). |
@@ -1889,10 +1969,10 @@ node id on a listener with only the `link` role). Routes: `hello`, `streams/{id}
 [dvr.md](dvr.md#catch-up-over-hls) including the DASH, HLS-fMP4 and MP4 ones, never encrypted), `catalogue`, `watch`,
 `epg.xml.gz`, `rotate` (key rotation). See [link.md](link.md).
 
-`/.well-known/acme-challenge/{token}` serves the HTTP-01 challenge files of Let's Encrypt from
-`<data_dir>/acme-webroot` (certbot's webroot plugin writes them) on every listener on port 80 and on listeners with the
-`acme` role, which serve nothing else. Unauthenticated, `text/plain`, 404 for an unknown or malformed token. See
-[tls.md](tls.md#lets-encrypt).
+`/.well-known/acme-challenge/{token}` serves the HTTP-01 challenge answers of Let's Encrypt: those of the built-in
+client from memory while its order runs, else certbot's files from `<data_dir>/acme-webroot`. It is served on every
+listener on port 80 and on listeners with the `acme` role, which serve nothing else. Unauthenticated, `text/plain`, 404 for an unknown or malformed token. See
+[letsencrypt.md](letsencrypt.md#the-challenge).
 
 `/pair/v1/...` is pairing with a join code, without a signature (the code is the credential): `POST /pair/v1/cluster`
 on listeners with the `cluster` role, `POST /pair/v1/link` on listeners with the `link` role, `GET /pair/v1/hello`.

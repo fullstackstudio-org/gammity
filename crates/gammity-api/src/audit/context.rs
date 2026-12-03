@@ -114,6 +114,8 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("PUT", "/config", "config.put"),
     ("POST", "/tls/upload", "tls.upload"),
     ("POST", "/tls/letsencrypt", "tls.letsencrypt"),
+    ("POST", "/tls/acme", "tls.acme"),
+    ("POST", "/tls/acme/renew", "tls.acme"),
     (
         "POST",
         "/config/listeners/confirm",
@@ -177,16 +179,6 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("POST", "/cluster/join", "cluster.join"),
     ("POST", "/link/join", "link.join"),
     ("POST", "/cluster/secret/rotate", "cluster.secret_rotate"),
-    (
-        "POST",
-        "/cluster/secret/rotation/force",
-        "cluster.secret_rotate_force",
-    ),
-    (
-        "DELETE",
-        "/cluster/secret/rotation",
-        "cluster.secret_rotate_abort",
-    ),
     ("POST", "/link/peers/{id}/rotate", "link.peer_rotate"),
     (
         "POST",

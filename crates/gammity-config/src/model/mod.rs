@@ -24,6 +24,7 @@ mod quality;
 mod rtmp;
 mod rtsp;
 mod settings;
+mod srt;
 mod stream;
 mod t2mi;
 mod transcode;
@@ -53,7 +54,8 @@ pub use cas::{
 };
 pub use clients::{
     KnownClient, KnownPlayer, MAX_CLIENT_DESCRIPTION, MAX_CLIENT_MATCHES, MAX_CLIENT_NAME,
-    MAX_KNOWN_CLIENTS, MAX_KNOWN_PLAYERS, MAX_PLAYER_PATTERN, MAX_PLAYER_PATTERNS,
+    MAX_CLIENT_PATTERN, MAX_CLIENT_PATTERNS, MAX_KNOWN_CLIENTS, MAX_KNOWN_PLAYERS,
+    MAX_PLAYER_PATTERN, MAX_PLAYER_PATTERNS, MatchCombine,
 };
 pub use cluster::{
     BalancerSettings, BalancerZone, Cluster, ClusterGroup, ClusterNode, ClusterRole,
@@ -126,8 +128,9 @@ pub use settings::{
     AuditSettings, ConfigHistorySettings, GeoIpSettings, HttpConfig, Listener, ListenerRole,
     LogFile, LogFormat, LogLevel, LogRotate, Logging, MediaSettings, NetSettings, Playlist,
     PlaylistOutput, ServiceDefaults, SessionStats, Settings, SubtitleSettings, Syslog,
-    SyslogFacility, SyslogTarget, Tls, UpdateSettings,
+    SyslogFacility, SyslogTarget, Tls, TlsAcme, UpdateSettings,
 };
+pub use srt::{SrtSharedConfig, srt_route_key};
 pub use stream::{
     Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,
     PassDrop, PidLayout, PidMapEntry, Processing, Psi, PsiMode, Scte35, ServiceInfo, Stream,
@@ -139,9 +142,10 @@ pub use t2mi::{T2MI_PID_MAX, T2MI_PID_MIN, T2mi};
 pub use transcode::{
     AudioCodec, AudioLoudness, AudioProfile, AudioTrack, Burn, BurnBox, BurnKind, ChannelLayout,
     CopyMarker, Crop, DecodeMode, Deinterlace, DeinterlaceRate, Fps, GpuLimit, HwKind, Interlace,
-    Logo, LogoWhen, Offset, OnFull, PassThrough, PixFmt, Position, RateControl, Rendition, Resize,
-    StreamTranscode, TranscodeFallback, TranscodeProfile, TranscodeRecord, Transcoder,
-    TranscodingSettings, Video, VideoCodec, VideoEncode,
+    Logo, LogoWhen, Offset, OnFull, PassThrough, PixFmt, Position, RateControl, Rendition,
+    RenditionOverride, Resize, StreamTranscode, TranscodeFallback, TranscodeProfile,
+    TranscodeRecord, Transcoder, TranscodingSettings, Video, VideoCodec, VideoEncode,
+    VideoOverride,
 };
 pub use ui::{UiConfig, UiFeatures, UiServer};
 
@@ -223,6 +227,11 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "defaults::is_default")]
     #[schemars(transform = defaults::default_schema::<RtspConfig>)]
     pub rtsp: RtspConfig,
+    /// The shared SRT port: one UDP port for every `srt` output with `shared: true`; callers
+    /// pick the stream with their SRT stream id. See docs/srt-shared-port.md.
+    #[serde(default, skip_serializing_if = "defaults::is_default")]
+    #[schemars(transform = defaults::default_schema::<SrtSharedConfig>)]
+    pub srt: SrtSharedConfig,
     /// Transcoders: one ffmpeg process each that turns a stream into a ladder of renditions
     /// (inputs of type `transcode` make a rendition a stream).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -266,6 +275,7 @@ impl Default for Config {
             ui: UiConfig::default(),
             rtmp: RtmpConfig::default(),
             rtsp: RtspConfig::default(),
+            srt: SrtSharedConfig::default(),
             transcoders: Vec::new(),
             transcode_profiles: Vec::new(),
             cluster: None,

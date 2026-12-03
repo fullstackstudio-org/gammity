@@ -20,6 +20,7 @@ export type SectionKey =
   | 'alerts'
   | 'storage'
   | 'system'
+  | 'transcoding'
   | 'features'
   | 'optimize'
   | 'backup';
@@ -110,6 +111,8 @@ export const MENU: { title: string; sections: Section[] }[] = [
             intro: 'Without a listener the RTSP server is off. Players open rtsp://host:port/<name> of an RTSP output; add TLS for RTSPS.',
             only: ['listeners'],
           },
+          { path: 'srt', title: 'SRT', intro: 'One port for all SRT outputs; callers pick the stream by stream id.', only: ['port'] },
+          { path: 'srt', title: 'Shared SRT port', only: ['interface', 'default_stream'], advanced: true, parent: 'SRT' },
           { path: 'http', title: 'Playlist', intro: 'An M3U playlist of the streams that players and middleware can load.', only: ['playlist'] },
           { path: 'http', title: 'Cross-origin and proxies', intro: 'Reverse proxies in front of gammity, and which other websites may call the API or embed the player.', only: ['trusted_proxies', 'cors_origins', 'embed_origins', 'metrics_public'], advanced: true, parent: 'Listeners' },
           { path: 'rtmp', title: 'RTMP publishing', only: ['app', 'max_connections', 'max_connections_per_ip'], advanced: true, parent: 'RTMP server' },
@@ -194,13 +197,13 @@ export const MENU: { title: string; sections: Section[] }[] = [
           {
             path: 'settings',
             title: 'Known clients',
-            intro: 'Name the machines that pull streams, by IP address or network, so the sessions show who fetches what (a transcoder, a DVR server). Nothing changes on those machines. The first entry that matches names the client. Changes apply at once, to sessions that are already open too.',
+            intro: 'Name the machines that pull streams, by IP address or network and/or by the user agent they send, so the sessions show who fetches what (a transcoder, a DVR server). Nothing changes on those machines. The first entry that matches names the client. Changes apply at once, to sessions that are already open too.',
             only: ['known_clients'],
           },
           {
             path: 'settings',
             title: 'Known players',
-            intro: 'Name players by their user agent, so the sessions show which app or box plays a stream (for example VLC, ExoPlayer, a set-top box). A session matches when its user agent contains one of the texts, ignoring case. A player parameter on the play URL (?player=Living room) names the player directly and wins. For information only.',
+            intro: 'Name players by their user agent and/or IP address, so the sessions show which app or box plays a stream (for example VLC, ExoPlayer, a set-top box). A user agent matches when it contains one of the texts, ignoring case. A player parameter on the play URL (?player=Living room) names the player directly and wins. For information only.',
             only: ['known_players'],
           },
           { path: 'auth', title: 'Access backends', intro: 'External services that decide per viewer or sender whether access is allowed. A playback or publishing policy names one.', only: ['backends'], advanced: true, parent: 'Playback access' },
@@ -288,6 +291,14 @@ export const MENU: { title: string; sections: Section[] }[] = [
         ],
       },
       {
+        key: 'transcoding',
+        label: 'Transcoding profiles',
+        title: 'Transcoding profiles',
+        context: 'Saved transcoding settings that streams share.',
+        kind: 'page',
+        owns: ['transcode_profiles'],
+      },
+      {
         key: 'features',
         label: 'Features',
         title: 'Features',
@@ -355,8 +366,9 @@ export function keysFor(group: Group, allKeys: string[]): string[] {
   for (const g of SECTIONS.flatMap((s) => s.groups ?? [])) {
     if (g.path.startsWith(prefix)) named.add(g.path.slice(prefix.length).split('.')[0]);
   }
+  const hidden = HIDDEN_KEYS[group.path] ?? [];
   const keys = group.only.filter((k) => allKeys.includes(k));
-  if (group.path !== '' && same[same.length - 1] === group) keys.push(...allKeys.filter((k) => !named.has(k)));
+  if (group.path !== '' && same[same.length - 1] === group) keys.push(...allKeys.filter((k) => !named.has(k) && !hidden.includes(k)));
   return keys;
 }
 
@@ -380,15 +392,23 @@ export const CLUSTER_SECTION: Section = {
     {
       path: 'cluster',
       title: 'Security, timing and transport',
-      intro: 'The shared secret between the nodes, how fast a node counts as gone, and how streams travel between nodes.',
+      intro: 'The secret the cluster starts with (gammity rotates the key by itself afterwards), how fast a node counts as gone, and how streams travel between nodes.',
       advanced: true,
-      only: ['secret', 'previous_secret', 'next_secret', 'tls', 'allow_plaintext', 'dead_after_ms', 'lease_ms', 'transport', 'transport_rules', 'srt_latency_ms', 'sync'],
+      only: ['secret', 'tls', 'allow_plaintext', 'dead_after_ms', 'lease_ms', 'transport', 'transport_rules', 'srt_latency_ms', 'sync'],
     },
   ],
 };
 
+/**
+ * Keys the forms never draw: still valid in the config file, but managed by gammity itself. The
+ * cluster key is rotated automatically, so the secrets of a rotation by hand stay out of sight.
+ */
+export const HIDDEN_KEYS: Record<string, string[]> = {
+  cluster: ['previous_secret', 'next_secret'],
+};
+
 /** The objects of the config the forms are responsible for; every key of them must be in a group. */
-export const COVERED_OBJECTS = ['settings', 'http', 'auth', 'logging', 'epg', 'monitoring', 'ui', 'rtmp', 'rtsp', 'link', 'cluster', 'drm'];
+export const COVERED_OBJECTS = ['settings', 'http', 'auth', 'logging', 'epg', 'monitoring', 'ui', 'rtmp', 'rtsp', 'srt', 'link', 'cluster', 'drm'];
 
 /** Top-level keys that have a home in a section on their own (a list, or a block with its own page). */
 export const COVERED_TOP_LEVEL = ['users', 'api_tokens', 'cas', 'softcam', 'descramble'];

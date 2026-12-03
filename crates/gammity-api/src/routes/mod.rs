@@ -33,6 +33,7 @@ pub(crate) mod rtmp;
 pub(crate) mod secrets;
 pub(crate) mod servers;
 pub(crate) mod sources;
+pub(crate) mod srt;
 pub(crate) mod stats;
 pub(crate) mod streams;
 pub(crate) mod testing;

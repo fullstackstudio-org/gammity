@@ -532,9 +532,10 @@ pub enum ListenerRole {
     /// The gammity link (`/link/v1/`): only requests signed with the key of a
     /// `link.peers` entry. Never part of the default roles; serves nothing without peers.
     Link,
-    /// Only the ACME HTTP-01 challenge of Let's Encrypt (`/.well-known/acme-challenge/`,
-    /// served from `<data_dir>/acme-webroot`). Never part of the default roles. Every listener
-    /// on port 80 serves the challenge as well, whatever its roles.
+    /// Only the ACME HTTP-01 challenge of Let's Encrypt (`/.well-known/acme-challenge/`: the
+    /// built-in client's answers, and certbot's files in `<data_dir>/acme-webroot`). Never part
+    /// of the default roles. Every listener on port 80 serves the challenge as well, whatever
+    /// its roles.
     Acme,
 }
 
@@ -565,6 +566,95 @@ pub struct Tls {
     pub cert: String,
     /// Path of the private key (PEM).
     pub key: String,
+    /// Get and renew the certificate from Let's Encrypt (or another ACME CA) with the
+    /// built-in client: gammity writes `cert` and `key` itself and renews them from 30 days
+    /// before they expire. Without it the files come from elsewhere (an upload, certbot).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acme: Option<TlsAcme>,
+}
+
+/// The built-in ACME client of a listener (`http.listeners[].tls.acme`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TlsAcme {
+    /// The domains of the certificate; the first one names it. HTTP-01 only: no wildcards.
+    /// Internationalised names in their punycode form (`xn--...`).
+    #[schemars(length(min = 1))]
+    pub domains: Vec<String>,
+    /// The e-mail address of the ACME account (expiry notices of the CA go there).
+    pub email: String,
+    /// Use the Let's Encrypt staging CA: test certificates browsers do not trust, with high
+    /// rate limits.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub staging: bool,
+    /// The ACME directory URL of another CA. Default: Let's Encrypt (or its staging CA).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<String>,
+    /// Do not refuse to request a certificate when the DNS records of a domain do not point
+    /// at this host (a NAT or proxy gammity cannot see through).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub skip_dns_check: bool,
+}
+
+impl TlsAcme {
+    /// The Let's Encrypt production directory.
+    pub const LETS_ENCRYPT: &'static str = "https://acme-v02.api.letsencrypt.org/directory";
+    /// The Let's Encrypt staging directory.
+    pub const LETS_ENCRYPT_STAGING: &'static str =
+        "https://acme-staging-v02.api.letsencrypt.org/directory";
+
+    /// The directory URL this client talks to.
+    #[must_use]
+    pub fn directory_url(&self) -> &str {
+        match &self.directory {
+            Some(d) if !d.trim().is_empty() => d.trim(),
+            _ if self.staging => Self::LETS_ENCRYPT_STAGING,
+            _ => Self::LETS_ENCRYPT,
+        }
+    }
+
+    /// Why `name` cannot be in a certificate requested with the HTTP-01 challenge, or `None`
+    /// when it can: a lowercase ASCII DNS name with at least two labels, no wildcard (that
+    /// needs the DNS challenge), no IP address. Internationalised names must be given in
+    /// punycode (`xn--...`).
+    #[must_use]
+    pub fn domain_problem(name: &str) -> Option<&'static str> {
+        if name.starts_with("*.") || name.contains('*') {
+            return Some("wildcard names need the DNS challenge, which gammity does not do");
+        }
+        if !name.is_ascii() {
+            return Some("write internationalised names in their punycode form (xn--...)");
+        }
+        if name.parse::<std::net::IpAddr>().is_ok() {
+            return Some("an IP address, not a domain name");
+        }
+        if name.is_empty() || name.len() > 253 || !name.contains('.') {
+            return Some("not a fully qualified domain name");
+        }
+        if name.bytes().any(|b| b.is_ascii_uppercase()) {
+            return Some("write it in lowercase");
+        }
+        let labels_ok = name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
+        if !labels_ok {
+            return Some("not a valid domain name");
+        }
+        if name
+            .rsplit('.')
+            .next()
+            .is_some_and(|tld| tld.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Some("not a valid domain name");
+        }
+        None
+    }
 }
 
 /// Log verbosity.

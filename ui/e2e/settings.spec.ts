@@ -88,18 +88,23 @@ function resolveNode(schema: any, node: any): any {
 
 test('every settings key has exactly one home in the Settings menu', async () => {
   const schema = JSON.parse(readFileSync(SCHEMA, 'utf8'));
-  const { COVERED_OBJECTS, COVERED_TOP_LEVEL, SECTIONS, keysFor, managedKeys, homesOfTopLevel } = await import('../src/lib/settings');
+  const { COVERED_OBJECTS, COVERED_TOP_LEVEL, HIDDEN_KEYS, SECTIONS, keysFor, managedKeys, homesOfTopLevel } = await import('../src/lib/settings');
   const groups = SECTIONS.flatMap((s) => (s.groups ?? []).map((g) => ({ section: s.key, g })));
 
   // Every key of the config objects the forms cover is drawn by one group of one section.
   for (const name of COVERED_OBJECTS) {
     const keys = Object.keys(resolveNode(schema, schema.properties[name]).properties);
+    const hidden = HIDDEN_KEYS[name] ?? [];
     for (const key of keys) {
       const homes = groups.filter(({ g }) => g.path === name && keysFor(g, keys).includes(key)).map((h) => h.section);
+      if (hidden.includes(key)) {
+        expect(homes, `${name}.${key} is hidden but drawn in ${homes.join(', ')}`).toHaveLength(0);
+        continue;
+      }
       expect(homes, `${name}.${key} is drawn ${homes.length} times (${homes.join(', ')})`).toHaveLength(1);
     }
     // The `only` lists name every key themselves: the fallback for a new key is not hiding a gap.
-    const named = groups.filter(({ g }) => g.path === name).flatMap(({ g }) => g.only ?? keys);
+    const named = [...groups.filter(({ g }) => g.path === name).flatMap(({ g }) => g.only ?? keys), ...hidden];
     expect([...named].sort(), `named keys of ${name}`).toEqual([...keys].sort());
   }
 

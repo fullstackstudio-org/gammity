@@ -187,6 +187,7 @@ const MATRIX: &[(On, &str, Level)] = &[
     // (reads included: paths of key files, the confirmation token).
     (On::Get, "/tls", Level::Admin),
     (On::Any, "/tls/*", Level::Admin),
+    (On::Any, "/tls/acme/*", Level::Admin),
     (On::Get, "/config/listeners/pending", Level::Admin),
     (On::Post, "/config/listeners/confirm", Level::Admin),
     (On::Post, "/config/validate", Level::Admin),
@@ -470,6 +471,10 @@ mod tests {
             Level::Admin
         );
         assert_eq!(required(&Method::GET, "/whatever"), Level::Read);
+        // The built-in ACME client: its status holds key paths, ordering changes the config.
+        assert_eq!(required(&Method::GET, "/tls/acme"), Level::Admin);
+        assert_eq!(required(&Method::POST, "/tls/acme"), Level::Admin);
+        assert_eq!(required(&Method::POST, "/tls/acme/renew"), Level::Admin);
         // `*` never matches an empty segment.
         assert_eq!(required(&Method::POST, "/streams//restart"), Level::Admin);
     }

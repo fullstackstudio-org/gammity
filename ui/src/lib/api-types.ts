@@ -2000,6 +2000,22 @@ export interface EcmgInfo {
 /** Connection state of an ECMG channel. */
 export type EcmgStateInfo = "connecting" | "open" | "down" | "stopped" | "standby";
 
+/** `GET /transcoders/{id}/effective` and `GET /streams/{id}/transcode/effective`: the transcode
+ * settings in force (read-only), with the profile applied and the rendition overrides merged
+ * in. Built-in defaults are not filled in: a setting nobody sets stays out. */
+export interface EffectiveTranscode {
+  /** Why the settings cannot be made: an unknown profile or an override that does not apply. */
+  error?: string | null;
+  /** The settings it sets itself on top of the profile, as paths (`hw`, `audio.bitrate_kbps`,
+   * `renditions[720p].video.bitrate_kbps`); empty without a profile. */
+  overrides: string[];
+  /** The profile it uses. */
+  profile?: string | null;
+  /** The effective settings: the fields of a transcoder (`hw`, `gop_s`, `audio`,
+   * `renditions`, ...); `null` when they cannot be made (see `error`). */
+  settings?: Record<string, unknown> | null;
+}
+
 /** One EIT event. */
 export interface EitEventInfo {
   /** Event descriptors. */
@@ -3561,6 +3577,40 @@ export type MediaRecipe = {
   video_bitrate_kbps?: number | null;
   /** Width in pixels (16 to 7680, even). */
   width?: number | null;
+} | {
+  /** Silent AAC (default) or no audio. */
+  audio?: PictureVideoAudio;
+  /** Length of the clip in seconds (1 to 3600). Default 10. */
+  duration_s?: number;
+  /** How the picture fits when both `width` and `height` are given. */
+  fit?: MediaFit;
+  /** Frame rate (1 to 120). Default 25. */
+  fps?: number | null;
+  /** Height in pixels (16 to 7680, even). */
+  height?: number | null;
+  kind: "picture_to_video";
+  /** H.264 or H.265. */
+  video: PictureVideoCodec;
+  /** Video bit rate in kbit/s (100 to 50000). Without it a constant quality is used. */
+  video_bitrate_kbps?: number | null;
+  /** Width in pixels (16 to 7680, even). Without both sizes the picture's size is used
+   * (rounded down to even); one size keeps the aspect ratio. */
+  width?: number | null;
+} | {
+  /** The position of the frame in seconds (0 to 86400). Default 0 (the first frame). */
+  at_s?: number;
+  /** How the frame fits when both `width` and `height` are given. */
+  fit?: MediaFit;
+  /** PNG or JPEG. */
+  format: PictureFormat;
+  /** Height in pixels (16 to 7680). */
+  height?: number | null;
+  kind: "video_to_picture";
+  /** JPEG quality, 1 (smallest) to 100 (best); `jpeg` only. */
+  quality?: number | null;
+  /** Width in pixels (16 to 7680). Without it the width follows from the height and the
+   * aspect ratio; without both the size stays. */
+  width?: number | null;
 };
 
 /** A file an upload did not accept. */
@@ -4152,6 +4202,13 @@ export interface NodeStatus {
   groups?: string[];
   /** The jobs the node runs, with their generation. */
   jobs?: JobReport[];
+  /** The node takes its cluster secret from an environment variable, so the cluster key
+   * is not rotated automatically. */
+  key_env?: boolean;
+  /** The epoch of the cluster key the node signs with: 0 for the configured
+   * `cluster.secret`, else the Unix ms at which the automatic rotation made it. A node that
+   * sees a higher epoch at another node fetches the newer key from it. Never the key. */
+  key_epoch?: number;
   /** Current load. */
   load?: NodeLoad;
   /** Node id. */
@@ -4412,6 +4469,12 @@ export interface PcrInfo {
 
 /** The output format of a picture variant. */
 export type PictureFormat = "png" | "jpeg";
+
+/** The audio of a video made of a picture. */
+export type PictureVideoAudio = "silence" | "none";
+
+/** The video codec of a video made of a picture. */
+export type PictureVideoCodec = "h264" | "hevc";
 
 /** Broad role of a PID, for the PID table. */
 export type PidKind = "video" | "audio" | "subtitle" | "teletext" | "data" | "psi" | "null" | "unknown";
@@ -5579,6 +5642,9 @@ export interface SessionSummary {
   group_by: string[];
   /** One row per group, ordered by the group keys. */
   rows: SummaryRow[];
+  /** The time zone the `day` groups (and a date in `from` or `to`) are counted in: the zone
+   * of the server (IANA name such as `Europe/Amsterdam`), or the one asked for with `tz`. */
+  time_zone: string;
   /** End of the range (exclusive), RFC 3339. */
   to: string;
   /** The numbers over everything selected . */
@@ -5777,6 +5843,42 @@ export interface SourceProvider {
   state: string;
   /** Streams it offers this server. */
   streams: number;
+}
+
+/** Answer of `GET /srt`. */
+export interface SrtSharedOverview {
+  /** The bound addresses. */
+  addresses: string[];
+  /** The name callers without a stream id get (`srt.default_stream`). */
+  default_stream?: string | null;
+  /** Whether the config wants the listener (an `srt` output has `shared: true`). */
+  enabled: boolean;
+  /** Why it is not bound (retried every 10 s). */
+  error?: string | null;
+  /** The interface it listens on (`srt.interface`); none: all IPv4 addresses. */
+  interface?: string | null;
+  /** Callers refused since start because their stream id named no output. */
+  not_found: number;
+  /** The port (`srt.port`, default 8891). */
+  port: number;
+  /** The running outputs on the port. */
+  routes: SrtSharedRouteInfo[];
+  /** Whether the listener is bound. */
+  running: boolean;
+}
+
+/** One output on the shared SRT port. */
+export interface SrtSharedRouteInfo {
+  /** The name callers put in their stream id (`#!::r=<name>`). */
+  name: string;
+  /** Output. */
+  output: string;
+  /** Whether callers need a passphrase. */
+  passphrase: boolean;
+  /** Connected callers. */
+  peers: number;
+  /** Stream. */
+  stream: string;
 }
 
 /** The stable mode of an input: its delay buffer and, with redundant sources, the merge. */
@@ -6315,8 +6417,13 @@ export interface SummaryRow {
   /** Country (ISO 3166-1 alpha-2; empty for sessions without one); present when grouped by
    * `country`. */
   country?: string | null;
-  /** UTC day (`YYYY-MM-DD`) the sessions ended on; present when grouped by `day`. */
+  /** Calendar day (`YYYY-MM-DD`, in the `time_zone` of the summary) the sessions ended on;
+   * present when grouped by `day`. */
   day?: string | null;
+  /** Clock hour the sessions ended in, as the start of that hour with its UTC offset
+   * (`2026-10-25T02:00+01:00`; the repeated hour of a daylight-saving change has two keys);
+   * present when grouped by `hour`. */
+  hour?: string | null;
   /** The most sessions that were open at the same moment, from the records. */
   peak_concurrent: number;
   /** Protocol; present when grouped by `protocol`. */
@@ -6537,6 +6644,36 @@ export interface TestResponse {
 export interface TotInfo {
   /** Descriptors (local time offsets). */
   descriptors: DescriptorInfo[];
+}
+
+/** One profile of `GET /transcoding/profiles`. */
+export interface TranscodeProfileUsage {
+  /** Its description. */
+  description?: string | null;
+  /** Profile id. */
+  id: string;
+  /** Ids of its renditions. */
+  renditions: string[];
+  /** What uses it. A profile in use cannot be removed (the config would not validate). */
+  users: TranscodeProfileUser[];
+}
+
+/** A user of a profile. */
+export interface TranscodeProfileUser {
+  /** The stream or transcoder id. */
+  id: string;
+  /** The input id of a capture input. */
+  input?: string | null;
+  /** `stream` (its `transcode`), `transcoder` or `capture` (a capture input of a stream). */
+  kind: string;
+  /** How many settings it overrides (see `EffectiveTranscode.overrides`). */
+  overrides: number;
+}
+
+/** `GET /transcoding/profiles`: every transcode profile with what uses it. */
+export interface TranscodeProfilesView {
+  /** The profiles in config order. */
+  profiles: TranscodeProfileUsage[];
 }
 
 /** The transcoding part of a node's status: the capability set of the

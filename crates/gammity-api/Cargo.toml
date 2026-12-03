@@ -35,6 +35,10 @@ gammity-transcode.workspace = true
 gammity-ts.workspace = true
 gammity-update.workspace = true
 getrandom.workspace = true
+jiff = { workspace = true, features = ["tz-system"] }
+instant-acme.workspace = true
+rcgen.workspace = true
+http-body-util.workspace = true
 rustix = { workspace = true, features = ["time"] }
 lettre.workspace = true
 maxminddb.workspace = true
@@ -65,9 +69,8 @@ gammity-core = { workspace = true, features = ["test-util"] }
 gammity-dvr = { workspace = true, features = ["test-util"] }
 gammity-output = { workspace = true, features = ["test-util"] }
 gammity-segment = { workspace = true, features = ["test-util"] }
-http-body-util.workspace = true
 proptest.workspace = true
-rcgen.workspace = true
+rcgen = { workspace = true, features = ["x509-parser"] }
 tower.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "io-util", "net", "time", "test-util"] }
 

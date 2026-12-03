@@ -12,6 +12,8 @@
   import GammityStreamField from './GammityStreamField.svelte';
   import CaptureDeviceField from './CaptureDeviceField.svelte';
   import DrmOutputField from './DrmOutputField.svelte';
+  import SrtPortField from './SrtPortField.svelte';
+  import { onSharedPort } from '../srtshared';
   import FallbackField from './FallbackField.svelte';
   import { refOptions, refSpec } from './refs';
   import { live } from '../live.svelte';
@@ -22,14 +24,14 @@
   import Icon from '../components/Icon.svelte';
   import Toggle from '../components/Toggle.svelte';
   import { FORM, type FormContext } from './context.svelte';
-  import { OFFERED, PRIMARY, SINGULAR, newItem, refusedTypes, retag, typeLabel } from './layout';
+  import { OFFERED, PRIMARY, SINGULAR, bothListed, newItem, refusedTypes, retag, typeLabel } from './layout';
   import { hintOf, labelOf, type Node } from '../schema';
   import { plain as wordsOf } from '../plainhint';
   import { defaultHint, prefillDefaults } from '../defaults';
   import { IdFollower, numberedId, slugId, uniqueId } from '../ids';
   import { followLabel } from '../descramble';
   import { FORM_SECTION } from './section';
-  import { docLinkOf, enumLabel, fieldLabel, helpOf, itemNoun, listWords, placeholderOf, splitHelp, unitOf } from './labels';
+  import { docLinkOf, enumLabel, fieldHelp, fieldLabel, helpOf, itemNoun, listWords, placeholderOf, splitHelp, unitOf } from './labels';
 
   let {
     node,
@@ -125,7 +127,7 @@
   const def = $derived(shape.node.default);
   const messages = $derived(ctx.at(path));
   const invalid = $derived(messages.length > 0);
-  const hint = $derived(help ?? (sectioned ? wordsOf(helpOf(shape.node.description)) : hintOf(shape.node.description)));
+  const hint = $derived(help ?? fieldHelp(path) ?? (sectioned ? wordsOf(helpOf(shape.node.description)) : hintOf(shape.node.description)));
   /** A page of the documentation on gammity.com about this setting, linked after its help line. */
   const docHref = $derived(path ? docLinkOf(path) : undefined);
   const keyName = $derived(path.replace(/\[\d+\]/g, '').split('.').pop() ?? '');
@@ -168,6 +170,8 @@
     } else return null;
     if (!props) return null;
     const hidden = new Set([...(shape.kind === 'union' ? [shape.tagKey ?? 'type', 'enabled'] : []), ...skip]);
+    // Known clients and players: "Any of these / All of these" only means something with both lists.
+    if ((layout === 'KnownClient' || layout === 'KnownPlayer') && !bothListed(value, layout)) hidden.add('combine');
     const all = Object.keys(props).filter((k) => !hidden.has(k));
     const first = (PRIMARY[layout] ?? []).filter((k) => all.includes(k));
     const main = PRIMARY[layout] ? first : all;
@@ -303,7 +307,15 @@
         ? refSpec(path, true)
         : null,
   );
-  const refChoices = $derived<Choice[]>(ref ? (ctx.options[ref.list] ?? refOptions(ref.list, live.configRaw)) : []);
+  const refChoices = $derived<Choice[]>(ref ? (ctx.options[ref.list] ?? refOptions(ref.list, ctx.draftConfig?.() ?? live.configRaw)) : []);
+  /** A zone that placement or the balancer looks for must be a zone some node has: say so when none is, or when this one is not. */
+  const zoneNote = $derived.by((): string | null => {
+    if (!ref?.known || off) return null;
+    const v = typeof value === 'string' ? value.trim() : '';
+    if (refChoices.length === 0) return 'No zones yet: give nodes a zone first.';
+    if (v !== '' && !refChoices.some((o) => o.value === v)) return `No node has the zone "${v}", so nothing matches it yet.`;
+    return null;
+  });
   const noun = (n: string) => `Pick ${/^[aeiou]/i.test(n) ? 'an' : 'a'} ${n}`;
   /** An enum with many options is a searchable select; a short one stays a native select. */
   const enumChoices = $derived<Choice[]>(
@@ -488,6 +500,12 @@
     if (named !== undefined && named !== null && named !== '') return String(named);
     const word = (v: unknown) => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');
     if (word(item.from) && word(item.to)) return `${word(item.from)} → ${word(item.to)}`;
+    // A transport rule: "zone ams ↔ zone fra: SRT, 300 ms".
+    if (Array.isArray(item.a) && Array.isArray(item.b) && item.transport) {
+      const side = (l: unknown[]) => l.map((x) => String(x).replace(/^zone:/, 'zone ')).join(', ') || 'any';
+      const t = String(item.transport) === 'srt' ? 'SRT' : String(item.transport).toUpperCase();
+      return `${side(item.a)} ↔ ${side(item.b)}: ${t}${item.transport === 'srt' && item.latency_ms ? `, ${item.latency_ms} ms` : ''}`;
+    }
     const first = Object.values(item).map(word).filter(Boolean).slice(0, 2);
     return first.length > 0 ? first.join(' · ') : `${singular} ${i + 1}`;
   }
@@ -539,7 +557,12 @@
 {/snippet}
 
 {#snippet child(key: string)}
-  {#if body}
+  {#if body && body.layout === 'Output:srt' && !plain && value?.mode === 'listener' && key === 'port'}
+    <!-- A listener's port: the shared SRT port of the server or one of its own. -->
+    <SrtPortField bind:output={value} path={path} id="{uid}-{key}" disabled={off} />
+  {:else if body && body.layout === 'Output:srt' && !plain && (key === 'shared' || (onSharedPort(value) && (key === 'host' || key === 'interface')))}
+    <!-- Drawn by the port field, or not possible on the shared port. -->
+  {:else if body}
     <Field
       node={body.props[key]}
       bind:value={value[key]}
@@ -674,7 +697,7 @@
         }
         placeholder={noun(ref.noun)}
         clearable={ref.clearable || !required}
-        noneLabel="None"
+        noneLabel={ref.noneLabel ?? 'None'}
         free={ref.free}
         mono
         disabled={off}
@@ -682,6 +705,7 @@
         {describedby}
         onopen={() => ctx.onWant?.(ref.list, String(value ?? ''))}
       />
+      {#if zoneNote}<p class="znote">{zoneNote}</p>{/if}
     {:else if shape.kind === 'string'}
       <input
         id={uid}
@@ -775,9 +799,10 @@
     {@render caption()}
     <select id={uid} class="field" disabled={off} aria-invalid={invalid} aria-describedby={describedby} onchange={enumChange}>
       <!-- No value and no default: an empty option is selected, never the first real option as if it were chosen. -->
-      {#if def === undefined}<option value="" selected={value === undefined || value === null}>{required ? 'Choose…' : inherit ? `Inherit (currently: ${inherit})` : 'Not set'}</option>{/if}
+      <!-- An inherited setting (a profile, a server-wide value) offers "Inherit" even when it has a default. -->
+      {#if def === undefined || inherit}<option value="" selected={value === undefined || value === null}>{required ? 'Choose…' : inherit ? `Inherit (currently: ${inherit})` : 'Not set'}</option>{/if}
       {#each shape.options ?? [] as opt (opt.value)}
-        <option value={opt.value} title={opt.description ? wordsOf(opt.description) : undefined} selected={(value ?? def) === opt.value}>
+        <option value={opt.value} title={opt.description ? wordsOf(opt.description) : undefined} selected={(value ?? (inherit ? undefined : def)) === opt.value}>
           {optionText(opt.value)}{def === opt.value && !sectioned ? ' (default)' : ''}
         </option>
       {/each}
@@ -1414,6 +1439,12 @@
   }
   .f:not(.wide):focus-within > .hint {
     display: block;
+  }
+  .znote {
+    margin: 4px 0 0;
+    font-size: var(--t-meta);
+    line-height: 18px;
+    color: var(--warn);
   }
   .err {
     color: var(--alarm);

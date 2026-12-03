@@ -220,6 +220,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         .with_epg(epg.clone())
         .with_previews(engine.play().previews().clone())
         .with_hls(engine.play().hls().clone())
+        .with_srt_shared(engine.play().srt_shared().clone())
         .with_quality(engine.quality().clone())
         .with_adapters(engine.adapters().clone())
         .with_cas(engine.cas().clone())
@@ -265,6 +266,8 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         gammity_api::monitoring::MonitoringManager::new(api.clone(), cancel.child_token());
     // The certificates of the TLS listeners: `tls_cert_expiring` before they run out.
     gammity_api::tls_status::spawn_expiry_watch(api.clone(), cancel.child_token());
+    // The built-in ACME client: certificates of listeners with `tls.acme`, and their renewals.
+    api.letsencrypt().spawn(api.clone(), cancel.child_token());
 
     // Subscribe before the first apply so no change can slip in between.
     let mut events = store.subscribe();

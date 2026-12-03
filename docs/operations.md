@@ -451,7 +451,8 @@ To take the possibility away again, set `settings.update.api: false` or run
   `X-Forwarded-Proto: https`).
 - Changing a listener's `tls` section rebinds that listener. Replacing the files does not need that.
 - **Getting a certificate, renewal and lock-out protection**: uploading certificate files in the dashboard
-  (Settings, TLS; any mix of PEM, DER and PKCS#12), Let's Encrypt with certbot (`gammity tls letsencrypt`), the
+  (Settings, TLS; any mix of PEM, DER and PKCS#12), Let's Encrypt with the built-in client (one button, renewed by
+  gammity, see [letsencrypt.md](letsencrypt.md)) or with certbot (`gammity tls letsencrypt`), the
   expiry alert, and how gammity keeps the dashboard reachable when a listener change fails or moves the
   dashboard's own listener (a 60 s confirm-or-rollback window) are on their own page: [tls.md](tls.md).
 - HLS outputs with `encryption` hand out their AES-128 keys on the play listeners: give those listeners `tls`
@@ -1004,13 +1005,17 @@ gammity makes its shared secrets itself (CSPRNG, 256 bits) and moves them betwee
   The new server checks the existing one's certificate against the fingerprint in the code before it sends anything.
   Give the cluster and link listeners TLS: over plain HTTP pairing is refused unless both sides allow it, and then the
   code and the secret cross the network readable.
-- The cluster secret and link keys are rotated from the dashboard (**Rotate secret**, **Rotate key**); every node
-  takes each step through its own config write path, with a config version and an audit record, and an interrupted
-  rotation goes on after a restart.
+- The cluster key rotates by itself (every 30 days, 7 days of grace for the old key; **Rotate now** when it may have
+  leaked, see [cluster.md](cluster.md#rotating-the-cluster-key)); link keys are rotated from the dashboard
+  (**Rotate key**), each step through the node's own config write path, with a config version and an audit record.
+  An interrupted rotation goes on after a restart.
 
 Codes, secrets and keys never appear in logs, in `GET` answers (`***`) or in the audit log. The join codes are kept
-hashed in `<data_dir>/pairing/codes.json`, the state of a running cluster rotation (no secret) in
-`<data_dir>/cluster/rotation.json`.
+hashed in `<data_dir>/pairing/codes.json`, the rotated cluster keys in `<data_dir>/cluster/keyring.json` (mode 0600,
+never in the config file), and the progress of a cluster key rotation (no key) in
+`<data_dir>/cluster/key-rotation.json`. Back up the data directory with the config: a node restored without its key
+ring starts from `cluster.secret` again, which the others no longer accept after the first rotation's grace period;
+it then joins again with a re-join code.
 
 ## Audit log
 

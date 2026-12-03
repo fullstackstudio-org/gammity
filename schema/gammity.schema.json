@@ -1616,7 +1616,8 @@
               "type": "null"
             }
           ],
-          "description": "The secret of a coming rotation: requests signed with it are already accepted (and are\nanswered with it), while this node still signs with `secret`. Step 1 of a rotation, on\nevery node before any node signs with the new secret. A change applies at once.\n`POST /api/v1/cluster/secret/rotate` runs all three steps on every node by itself."
+          "deprecated": true,
+          "description": "Deprecated (advanced): a secret already accepted for a rotation by hand. gammity\nrotates the cluster key by itself; this stays valid for clusters that rotate by hand."
         },
         "nodes": {
           "description": "Every node of the cluster, this one included (at most 64).",
@@ -1634,7 +1635,8 @@
               "type": "null"
             }
           ],
-          "description": "The secret before a rotation: requests signed with it are still accepted (and are\nanswered with it), so nodes can be switched one by one. Step 2 of a rotation: the new\nsecret becomes `secret`, the old one moves here. A change applies at once."
+          "deprecated": true,
+          "description": "Deprecated (advanced): a secret still accepted from a rotation by hand. gammity\nrotates the cluster key by itself; this stays valid for clusters that rotate by hand."
         },
         "scheduler": {
           "$ref": "#/$defs/SchedulerSettings",
@@ -1642,7 +1644,7 @@
         },
         "secret": {
           "$ref": "#/$defs/Secret",
-          "description": "The shared cluster secret (`${env:NAME}` recommended). Every node-to-node request is\nsigned with keys derived from it; it never travels over the network. Whoever holds it\nhas full access to the cluster, so treat it like a root credential. At least 32\ncharacters. A change applies at once (the keys are derived again)."
+          "description": "The cluster secret the cluster starts with (a join code fills it in). Every\nnode-to-node request is signed with keys derived from the cluster key; it never travels\nover the network in the clear. gammity rotates the key by itself (every 30 days, the\nold key stays accepted for 7 days) and keeps the rotated keys in its own state\n(`<data_dir>/cluster/keyring.json`), not in this file: this value stays as written.\nChanging it here replaces the rotated key on this node (do it on every node, as after\na leak). With `${env:NAME}` the secret is managed in the variable and gammity does not\nrotate it. Whoever holds the key has full access to the cluster. At least 32\ncharacters."
         },
         "srt_latency_ms": {
           "description": "SRT latency in milliseconds for hops over SRT that have none of their own; the pull\nuses the larger of this and what the providing node offers. Default: what the\nproviding node offers (200 ms unless its link output says otherwise).",
@@ -6935,8 +6937,12 @@
     },
     "KnownClient": {
       "additionalProperties": false,
-      "description": "A machine (or group of machines) that pulls streams from this server, named by its IP\naddresses. Sessions whose client address falls inside one of the `match` entries show the\nname next to (and in the lists, instead of) the bare address, so \"who fetches what\" is\nreadable without any change on the consumer side. The client address is the one every\nsession already carries: the TCP peer, or the `X-Forwarded-For` address when the peer is in\n`http.trusted_proxies`.\n\nEntries are tried in the order of the list and the first one that matches names the client,\nso a narrow entry can sit above a wider network. Changing the list relabels open sessions\nat once and restarts nothing. See `docs/known-clients.md`.",
+      "description": "A machine (or group of machines) that pulls streams from this server, named by its IP\naddresses and/or the `User-Agent` it sends. Sessions whose client address falls inside one of\nthe `match` entries (or whose user agent contains one of the `user_agents` texts, see\n`combine`) show the name next to (and in the lists, instead of) the bare address, so \"who fetches what\" is\nreadable without any change on the consumer side. The client address is the one every\nsession already carries: the TCP peer, or the `X-Forwarded-For` address when the peer is in\n`http.trusted_proxies`.\n\nEntries are tried in the order of the list and the first one that matches names the client,\nso a narrow entry can sit above a wider network. Changing the list relabels open sessions\nat once and restarts nothing. See `docs/known-clients.md`.",
       "properties": {
+        "combine": {
+          "$ref": "#/$defs/MatchCombine",
+          "description": "How `match` and `user_agents` combine when both are listed: `any` (the default) or `all`."
+        },
         "description": {
           "description": "Free text for the operators, shown in the settings only.",
           "type": [
@@ -6954,18 +6960,35 @@
         "name": {
           "description": "Display name, unique within `settings.known_clients` (for example `transcoder80` or\n`DVR server`). At most 64 characters of single-line text.",
           "type": "string"
+        },
+        "user_agents": {
+          "description": "Texts to look for in the `User-Agent` header (HTTP-TS, HLS, DASH, Icecast), for example\n`Flussonic` or `VLC/`. A session matches when its user agent contains any of them,\nignoring case (the same rule as `known_players`). Protocols without a user agent never\nmatch on this list.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
-        "name",
-        "match"
+        "name"
       ],
       "type": "object"
     },
     "KnownPlayer": {
       "additionalProperties": false,
-      "description": "A player (an app, a set-top box, a DVR) named by the `User-Agent` it sends. A session whose\nuser agent contains one of the `user_agent` texts (case does not matter) shows this name as\nits player in the dashboard, the API (field `player`) and the session records. Purely\ninformational: it plays no part in access. A `player` query parameter on the play URL names\nthe player directly and wins over this list. Entries are tried in order; the first match\nwins. Changes apply to sessions that start afterwards.",
+      "description": "A player (an app, a set-top box, a DVR) named by the `User-Agent` it sends and/or its IP\naddress. A session whose user agent contains one of the `user_agent` texts (case does not\nmatter), or whose address is in `addresses` (see `combine`), shows this name as its player in the dashboard, the API (field `player`) and the session records. Purely\ninformational: it plays no part in access. A `player` query parameter on the play URL names\nthe player directly and wins over this list. Entries are tried in order; the first match\nwins. Changes apply to sessions that start afterwards.",
       "properties": {
+        "addresses": {
+          "description": "IPv4 or IPv6 addresses and networks in CIDR notation that belong to this player.",
+          "items": {
+            "$ref": "#/$defs/Cidr"
+          },
+          "type": "array"
+        },
+        "combine": {
+          "$ref": "#/$defs/MatchCombine",
+          "description": "How `user_agent` and `addresses` combine when both are listed: `any` (the default) or\n`all`. With `all`, protocols without a user agent never match."
+        },
         "name": {
           "description": "Display name, unique within `settings.known_players` (for example `VLC` or\n`Living room box`). At most 64 characters of single-line text.",
           "type": "string"
@@ -6979,8 +7002,7 @@
         }
       },
       "required": [
-        "name",
-        "user_agent"
+        "name"
       ],
       "type": "object"
     },
@@ -7582,7 +7604,7 @@
         },
         {
           "const": "acme",
-          "description": "Only the ACME HTTP-01 challenge of Let's Encrypt (`/.well-known/acme-challenge/`,\nserved from `<data_dir>/acme-webroot`). Never part of the default roles. Every listener\non port 80 serves the challenge as well, whatever its roles.",
+          "description": "Only the ACME HTTP-01 challenge of Let's Encrypt (`/.well-known/acme-challenge/`: the\nbuilt-in client's answers, and certbot's files in `<data_dir>/acme-webroot`). Never part\nof the default roles. Every listener on port 80 serves the challenge as well, whatever\nits roles.",
           "type": "string"
         }
       ]
@@ -7982,6 +8004,21 @@
         }
       },
       "type": "object"
+    },
+    "MatchCombine": {
+      "description": "How the address list and the user agent list of an entry combine when both are filled in.",
+      "oneOf": [
+        {
+          "const": "any",
+          "description": "A session matches when its address is in the address list **or** its user agent contains\none of the user agent texts (the default).",
+          "type": "string"
+        },
+        {
+          "const": "all",
+          "description": "A session matches only when its address is in the address list **and** its user agent\ncontains one of the texts. Protocols without a `User-Agent` (SRT, RTMP, UDP) never match\nan entry that lists user agents here.",
+          "type": "string"
+        }
+      ]
     },
     "MediaSettings": {
       "additionalProperties": false,
@@ -9581,7 +9618,7 @@
               "description": "Access policy for callers of this listener; replaces the stream's `play` and\n`auth.play`. `allow`, `deny` and `backend` apply to SRT; `require` does not."
             },
             "port": {
-              "description": "Remote port (caller) or local port (listener).",
+              "description": "Remote port (caller) or local port (listener). Not set for an output on the shared SRT\nport (`shared`).",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 0,
@@ -9604,6 +9641,10 @@
                 }
               ],
               "description": "Scramble the output with BISS. Not supported yet by the runtime: validation rejects it."
+            },
+            "shared": {
+              "description": "Listener only: serve the callers on the shared SRT port of the server (`srt.port`)\ninstead of a port of its own. Callers pick this output with their stream id\n(`#!::r=<stream>` or just `<stream>`).",
+              "type": "boolean"
             },
             "stage": {
               "anyOf": [
@@ -9637,7 +9678,7 @@
               ]
             },
             "streamid": {
-              "description": "SRT stream id (access control string).",
+              "description": "SRT stream id (access control string) that a caller sends. On the shared SRT port: the\nname callers ask for in their stream id instead of the stream id.",
               "type": [
                 "string",
                 "null"
@@ -9655,8 +9696,7 @@
           "required": [
             "type",
             "id",
-            "mode",
-            "port"
+            "mode"
           ],
           "type": "object"
         },
@@ -11275,6 +11315,43 @@
       ],
       "type": "object"
     },
+    "RenditionOverride": {
+      "additionalProperties": false,
+      "description": "A change to one rendition of the profile a transcoder (or a stream's `transcode`) uses\n(`rendition_overrides[]`): the rendition with the same `id` in the profile, with the fields\nset here on top. Every field left out keeps following the profile, so a later change of the\nprofile still reaches it. See \"Profiles\" in docs/transcoding-profiles.md.",
+      "properties": {
+        "audio": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AudioProfile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Audio settings that replace the profile's rendition audio, field by field.",
+          "x-inherits": true
+        },
+        "id": {
+          "description": "Id of the rendition of the profile this changes.",
+          "type": "string"
+        },
+        "video": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VideoOverride"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Video settings that replace the profile's, field by field (`bitrate_kbps`, `width`,\n`preset`, ...): the fields of a rendition's `video`. `null` removes a field the profile\nsets; `\"copy\"` passes the source video through instead. An override that changes the\n`codec` drops the profile's `profile`, `level`, `preset`, `encoder_options` and\n`extra_args` (they belong to the other encoder) unless it sets them itself."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "Require2fa": {
       "anyOf": [
         {
@@ -12336,6 +12413,35 @@
         }
       ]
     },
+    "SrtSharedConfig": {
+      "additionalProperties": false,
+      "description": "The shared SRT listener. It runs while at least one enabled `srt` output has `shared: true`.",
+      "properties": {
+        "default_stream": {
+          "description": "The stream a caller gets when its stream id names none (no stream id, or one with only\noptions such as `tracks`). Default: such callers are refused.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "interface": {
+          "description": "Network interface to listen on: a name (every IPv4 address of it) or one IP address.\nDefault: all IPv4 addresses.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "default": 8891,
+          "description": "UDP port of the shared listener (default 8891, next to the link's 8890).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "StableMode": {
       "additionalProperties": false,
       "description": "Stable mode of a network input (`stable`): the output runs `delay_s` behind the source,\npaced by the source's own PCR, so stalls, slow segments and short outages are absorbed.",
@@ -13282,6 +13388,13 @@
           "default": "output",
           "description": "What the stream's archive (`dvr`) records: `output` (the primary rendition) or\n`source` (the stream before transcoding). The archive keeps the stream's name\neither way. Default: `output`."
         },
+        "rendition_overrides": {
+          "description": "Changes to single renditions of the profile, matched by rendition id. Only with\n`profile` and without `renditions` of its own (those replace the profile's ladder).",
+          "items": {
+            "$ref": "#/$defs/RenditionOverride"
+          },
+          "type": "array"
+        },
         "renditions": {
           "description": "The ladder. When set it replaces the renditions of the profile.",
           "items": {
@@ -13836,6 +13949,17 @@
       "additionalProperties": false,
       "description": "TLS material for a listener (PEM files).",
       "properties": {
+        "acme": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TlsAcme"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Get and renew the certificate from Let's Encrypt (or another ACME CA) with the\nbuilt-in client: gammity writes `cert` and `key` itself and renews them from 30 days\nbefore they expire. Without it the files come from elsewhere (an upload, certbot)."
+        },
         "cert": {
           "description": "Path of the certificate chain (PEM).",
           "type": "string"
@@ -13848,6 +13972,44 @@
       "required": [
         "cert",
         "key"
+      ],
+      "type": "object"
+    },
+    "TlsAcme": {
+      "additionalProperties": false,
+      "description": "The built-in ACME client of a listener (`http.listeners[].tls.acme`).",
+      "properties": {
+        "directory": {
+          "description": "The ACME directory URL of another CA. Default: Let's Encrypt (or its staging CA).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "domains": {
+          "description": "The domains of the certificate; the first one names it. HTTP-01 only: no wildcards.\nInternationalised names in their punycode form (`xn--...`).",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "email": {
+          "description": "The e-mail address of the ACME account (expiry notices of the CA go there).",
+          "type": "string"
+        },
+        "skip_dns_check": {
+          "description": "Do not refuse to request a certificate when the DNS records of a domain do not point\nat this host (a NAT or proxy gammity cannot see through).",
+          "type": "boolean"
+        },
+        "staging": {
+          "description": "Use the Let's Encrypt staging CA: test certificates browsers do not trust, with high\nrate limits.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "domains",
+        "email"
       ],
       "type": "object"
     },
@@ -13883,7 +14045,7 @@
     },
     "TranscodeProfile": {
       "additionalProperties": false,
-      "description": "A reusable set of transcoder settings that `transcoders[].profile` points at.",
+      "description": "A reusable set of transcoder settings that `transcoders[].profile` and\n`streams[].transcode.profile` point at.",
       "properties": {
         "audio": {
           "anyOf": [
@@ -14300,6 +14462,13 @@
             "string",
             "null"
           ]
+        },
+        "rendition_overrides": {
+          "description": "Changes to single renditions of the profile, matched by rendition id. Only with\n`profile` and without `renditions` of its own (those replace the profile's ladder).",
+          "items": {
+            "$ref": "#/$defs/RenditionOverride"
+          },
+          "type": "array"
         },
         "renditions": {
           "description": "The ladder. When set it replaces the renditions of the profile.",
@@ -15339,6 +15508,20 @@
       ],
       "type": "object"
     },
+    "VideoOverride": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CopyMarker",
+          "description": "`\"copy\"`: pass the source video through."
+        },
+        {
+          "additionalProperties": true,
+          "description": "Video fields that replace the profile's (`null` removes one).",
+          "type": "object"
+        }
+      ],
+      "description": "The `video` of a rendition override: `\"copy\"` or the video fields that change."
+    },
     "WebhookEvent": {
       "description": "An event a webhook can be told about.",
       "oneOf": [
@@ -15680,6 +15863,11 @@
         "$ref": "#/$defs/Softcam"
       },
       "type": "array"
+    },
+    "srt": {
+      "$ref": "#/$defs/SrtSharedConfig",
+      "default": {},
+      "description": "The shared SRT port: one UDP port for every `srt` output with `shared: true`; callers\npick the stream with their SRT stream id. See docs/srt-shared-port.md."
     },
     "streams": {
       "description": "The streams.",

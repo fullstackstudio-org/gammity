@@ -477,24 +477,26 @@ export interface Cluster {
   id: string;
   /** Length of a controller lease (used by the controller election). Default: 3000. */
   lease_ms?: number;
-  /** The secret of a coming rotation: requests signed with it are already accepted (and are
-   * answered with it), while this node still signs with `secret`. Step 1 of a rotation, on
-   * every node before any node signs with the new secret. A change applies at once.
-   * `POST /api/v1/cluster/secret/rotate` runs all three steps on every node by itself. */
+  /** Deprecated (advanced): a secret already accepted for a rotation by hand. gammity
+   * rotates the cluster key by itself; this stays valid for clusters that rotate by hand. */
   next_secret?: Secret | null;
   /** Every node of the cluster, this one included (at most 64). */
   nodes: ClusterNode[];
-  /** The secret before a rotation: requests signed with it are still accepted (and are
-   * answered with it), so nodes can be switched one by one. Step 2 of a rotation: the new
-   * secret becomes `secret`, the old one moves here. A change applies at once. */
+  /** Deprecated (advanced): a secret still accepted from a rotation by hand. gammity
+   * rotates the cluster key by itself; this stays valid for clusters that rotate by hand. */
   previous_secret?: Secret | null;
   /** The scheduler of the controller: how jobs of placed streams and
    * transcoders are moved between nodes. */
   scheduler?: SchedulerSettings;
-  /** The shared cluster secret (`${env:NAME}` recommended). Every node-to-node request is
-   * signed with keys derived from it; it never travels over the network. Whoever holds it
-   * has full access to the cluster, so treat it like a root credential. At least 32
-   * characters. A change applies at once (the keys are derived again). */
+  /** The cluster secret the cluster starts with (a join code fills it in). Every
+   * node-to-node request is signed with keys derived from the cluster key; it never travels
+   * over the network in the clear. gammity rotates the key by itself (every 30 days, the
+   * old key stays accepted for 7 days) and keeps the rotated keys in its own state
+   * (`<data_dir>/cluster/keyring.json`), not in this file: this value stays as written.
+   * Changing it here replaces the rotated key on this node (do it on every node, as after
+   * a leak). With `${env:NAME}` the secret is managed in the variable and gammity does not
+   * rotate it. Whoever holds the key has full access to the cluster. At least 32
+   * characters. */
   secret: Secret;
   /** SRT latency in milliseconds for hops over SRT that have none of their own; the pull
    * uses the larger of this and what the providing node offers. Default: what the
@@ -2146,8 +2148,9 @@ export type Interlace = "tff" | "bff" | "mbaff";
 export type IpRule = string;
 
 /** A machine (or group of machines) that pulls streams from this server, named by its IP
- * addresses. Sessions whose client address falls inside one of the `match` entries show the
- * name next to (and in the lists, instead of) the bare address, so "who fetches what" is
+ * addresses and/or the `User-Agent` it sends. Sessions whose client address falls inside one of
+ * the `match` entries (or whose user agent contains one of the `user_agents` texts, see
+ * `combine`) show the name next to (and in the lists, instead of) the bare address, so "who fetches what" is
  * readable without any change on the consumer side. The client address is the one every
  * session already carries: the TCP peer, or the `X-Forwarded-For` address when the peer is in
  * `http.trusted_proxies`.
@@ -2156,31 +2159,43 @@ export type IpRule = string;
  * so a narrow entry can sit above a wider network. Changing the list relabels open sessions
  * at once and restarts nothing. See `docs/known-clients.md`. */
 export interface KnownClient {
+  /** How `match` and `user_agents` combine when both are listed: `any` (the default) or `all`. */
+  combine?: MatchCombine;
   /** Free text for the operators, shown in the settings only. */
   description?: string | null;
   /** IPv4 or IPv6 addresses and networks in CIDR notation (`172.30.8.20`,
    * `192.168.30.0/28`, `2001:db8::/48`) that belong to this client. A bare address means a
    * single host. An IPv4-mapped IPv6 client address (`::ffff:192.0.2.7`) is matched as
    * the IPv4 address it carries. */
-  match: Cidr[];
+  match?: Cidr[];
   /** Display name, unique within `settings.known_clients` (for example `transcoder80` or
    * `DVR server`). At most 64 characters of single-line text. */
   name: string;
+  /** Texts to look for in the `User-Agent` header (HTTP-TS, HLS, DASH, Icecast), for example
+   * `Flussonic` or `VLC/`. A session matches when its user agent contains any of them,
+   * ignoring case (the same rule as `known_players`). Protocols without a user agent never
+   * match on this list. */
+  user_agents?: string[];
 }
 
-/** A player (an app, a set-top box, a DVR) named by the `User-Agent` it sends. A session whose
- * user agent contains one of the `user_agent` texts (case does not matter) shows this name as
- * its player in the dashboard, the API (field `player`) and the session records. Purely
+/** A player (an app, a set-top box, a DVR) named by the `User-Agent` it sends and/or its IP
+ * address. A session whose user agent contains one of the `user_agent` texts (case does not
+ * matter), or whose address is in `addresses` (see `combine`), shows this name as its player in the dashboard, the API (field `player`) and the session records. Purely
  * informational: it plays no part in access. A `player` query parameter on the play URL names
  * the player directly and wins over this list. Entries are tried in order; the first match
  * wins. Changes apply to sessions that start afterwards. */
 export interface KnownPlayer {
+  /** IPv4 or IPv6 addresses and networks in CIDR notation that belong to this player. */
+  addresses?: Cidr[];
+  /** How `user_agent` and `addresses` combine when both are listed: `any` (the default) or
+   * `all`. With `all`, protocols without a user agent never match. */
+  combine?: MatchCombine;
   /** Display name, unique within `settings.known_players` (for example `VLC` or
    * `Living room box`). At most 64 characters of single-line text. */
   name: string;
   /** Texts to look for in the `User-Agent` header, for example `VLC/` or `ExoPlayer`. A
    * session matches when its user agent contains any of them, ignoring case. */
-  user_agent: string[];
+  user_agent?: string[];
 }
 
 /** Which languages to keep, most preferred first. */
@@ -2545,6 +2560,9 @@ export interface LoudnessCheck {
    * `min_duration_s` is reported as `loud` or `quiet`. Default: 5. */
   tolerance_lu?: number | null;
 }
+
+/** How the address list and the user agent list of an entry combine when both are filled in. */
+export type MatchCombine = "any" | "all";
 
 /** `settings.media`: the media library (`POST /api/v1/media`), the uploaded pictures and
  * videos that stream fallbacks use. */
@@ -3125,14 +3143,19 @@ export type Output = {
   /** Access policy for callers of this listener; replaces the stream's `play` and
    * `auth.play`. `allow`, `deny` and `backend` apply to SRT; `require` does not. */
   play?: PlayPolicy | null;
-  /** Remote port (caller) or local port (listener). */
-  port: number;
+  /** Remote port (caller) or local port (listener). Not set for an output on the shared SRT
+   * port (`shared`). */
+  port?: number;
   /** Only for a stream with `transcode`: which part of the stream this output carries, a
    * rendition id or `source` (the stream before transcoding). Default: the whole ABR
    * ladder for `hls` and `dash`, the primary (first) rendition for the other types. */
   rendition?: string | null;
   /** Scramble the output with BISS. Not supported yet by the runtime: validation rejects it. */
   scramble?: OutputScramble | null;
+  /** Listener only: serve the callers on the shared SRT port of the server (`srt.port`)
+   * instead of a port of its own. Callers pick this output with their stream id
+   * (`#!::r=<stream>` or just `<stream>`). */
+  shared?: boolean;
   /** The stage of a placed stream this output runs with: `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
@@ -3147,7 +3170,8 @@ export type Output = {
   /** Log the libsrt statistics of every connection every this many seconds as one JSON
    * line (log target `gammity::srt::stats`). */
   statsout_s?: number | null;
-  /** SRT stream id (access control string). */
+  /** SRT stream id (access control string) that a caller sends. On the shared SRT port: the
+   * name callers ask for in their stream id instead of the stream id. */
   streamid?: string | null;
   /** Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track). */
   subtitles?: TsSubtitles;
@@ -3692,6 +3716,23 @@ export interface Rendition {
   video: Video;
 }
 
+/** A change to one rendition of the profile a transcoder (or a stream's `transcode`) uses
+ * (`rendition_overrides[]`): the rendition with the same `id` in the profile, with the fields
+ * set here on top. Every field left out keeps following the profile, so a later change of the
+ * profile still reaches it. See "Profiles" in docs/transcoding-profiles.md. */
+export interface RenditionOverride {
+  /** Audio settings that replace the profile's rendition audio, field by field. */
+  audio?: AudioProfile | null;
+  /** Id of the rendition of the profile this changes. */
+  id: string;
+  /** Video settings that replace the profile's, field by field (`bitrate_kbps`, `width`,
+   * `preset`, ...): the fields of a rendition's `video`. `null` removes a field the profile
+   * sets; `"copy"` passes the source video through instead. An override that changes the
+   * `codec` drops the profile's `profile`, `level`, `preset`, `encoder_options` and
+   * `extra_args` (they belong to the other encoder) unless it sets them itself. */
+  video?: VideoOverride | null;
+}
+
 /** Who must use two-factor authentication: `false` (nobody is forced), `"admins"` or `"all"`. */
 export type Require2fa = false | ("admins" | "all");
 
@@ -4081,6 +4122,18 @@ export type SoftcamType = "newcamd";
 /** SRT connection mode. */
 export type SrtMode = "caller" | "listener";
 
+/** The shared SRT listener. It runs while at least one enabled `srt` output has `shared: true`. */
+export interface SrtSharedConfig {
+  /** The stream a caller gets when its stream id names none (no stream id, or one with only
+   * options such as `tracks`). Default: such callers are refused. */
+  default_stream?: string | null;
+  /** Network interface to listen on: a name (every IPv4 address of it) or one IP address.
+   * Default: all IPv4 addresses. */
+  interface?: string | null;
+  /** UDP port of the shared listener (default 8891, next to the link's 8890). */
+  port?: number;
+}
+
 /** Stable mode of a network input (`stable`): the output runs `delay_s` behind the source,
  * paced by the source's own PCR, so stalls, slow segments and short outages are absorbed. */
 export interface StableMode {
@@ -4417,6 +4470,9 @@ export interface StreamTranscode {
    * `source` (the stream before transcoding). The archive keeps the stream's name
    * either way. Default: `output`. */
   record?: TranscodeRecord;
+  /** Changes to single renditions of the profile, matched by rendition id. Only with
+   * `profile` and without `renditions` of its own (those replace the profile's ladder). */
+  rendition_overrides?: RenditionOverride[];
   /** The ladder. When set it replaces the renditions of the profile. */
   renditions?: Rendition[];
   /** Teletext and DVB subtitle tracks. Default: `copy`. */
@@ -4554,10 +4610,31 @@ export type Timestamps = "continuous" | "passthrough";
 
 /** TLS material for a listener (PEM files). */
 export interface Tls {
+  /** Get and renew the certificate from Let's Encrypt (or another ACME CA) with the
+   * built-in client: gammity writes `cert` and `key` itself and renews them from 30 days
+   * before they expire. Without it the files come from elsewhere (an upload, certbot). */
+  acme?: TlsAcme | null;
   /** Path of the certificate chain (PEM). */
   cert: string;
   /** Path of the private key (PEM). */
   key: string;
+}
+
+/** The built-in ACME client of a listener (`http.listeners[].tls.acme`). */
+export interface TlsAcme {
+  /** The ACME directory URL of another CA. Default: Let's Encrypt (or its staging CA). */
+  directory?: string | null;
+  /** The domains of the certificate; the first one names it. HTTP-01 only: no wildcards.
+   * Internationalised names in their punycode form (`xn--...`). */
+  domains: string[];
+  /** The e-mail address of the ACME account (expiry notices of the CA go there). */
+  email: string;
+  /** Do not refuse to request a certificate when the DNS records of a domain do not point
+   * at this host (a NAT or proxy gammity cannot see through). */
+  skip_dns_check?: boolean;
+  /** Use the Let's Encrypt staging CA: test certificates browsers do not trust, with high
+   * rate limits. */
+  staging?: boolean;
 }
 
 /** Tone burst position. */
@@ -4567,7 +4644,8 @@ export type ToneBurst = "a" | "b";
  * (`streams[].transcode.fallback`). */
 export type TranscodeFallback = "auto" | "off";
 
-/** A reusable set of transcoder settings that `transcoders[].profile` points at. */
+/** A reusable set of transcoder settings that `transcoders[].profile` and
+ * `streams[].transcode.profile` point at. */
 export interface TranscodeProfile {
   /** Default audio encoding. Default: AAC 128 kbit/s at 48 kHz. */
   audio?: AudioProfile | null;
@@ -4664,6 +4742,9 @@ export interface Transcoder {
   /** Id of a `transcode_profiles[]` entry that supplies every field this transcoder
    * does not set itself. */
   profile?: string | null;
+  /** Changes to single renditions of the profile, matched by rendition id. Only with
+   * `profile` and without `renditions` of its own (those replace the profile's ladder). */
+  rendition_overrides?: RenditionOverride[];
   /** The ladder. When set it replaces the renditions of the profile. */
   renditions?: Rendition[];
   /** Id of the stream whose output is transcoded. */
@@ -5008,6 +5089,9 @@ export interface VideoEncode {
    * omit both to keep the source size. */
   width?: number | null;
 }
+
+/** The `video` of a rendition override: `"copy"` or the video fields that change. */
+export type VideoOverride = CopyMarker | Record<string, unknown>;
 
 /** An event a webhook can be told about. */
 export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag" | "tls_cert_expiring" | "listener_failed";

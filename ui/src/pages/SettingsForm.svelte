@@ -36,7 +36,7 @@
   import { toasts } from '../lib/toast.svelte';
   import { shortRevision } from '../lib/format';
   import { pinDefaults } from '../lib/defaults';
-  import { knownClientIssues } from '../lib/clients';
+  import { knownClientIssues, knownPlayerIssues } from '../lib/clients';
   import { fetchPlan, type Plan } from '../lib/plan';
   import { impactConfirm, impactWords, removalConfirm, removedEntries, reviewChangesOn, savedToast, type QuickConfirm } from '../lib/directsave';
   import QuickSaveDialogs from '../lib/components/QuickSaveDialogs.svelte';
@@ -218,7 +218,12 @@
   // The known clients are checked while typing (an address that is not one, a name used twice),
   // not only after a first attempt to save.
   const clientListIssues = $derived<Issue[]>(
-    keys.includes('settings') ? knownClientIssues((mine.settings as Obj | undefined)?.known_clients) : [],
+    keys.includes('settings')
+      ? [
+          ...knownClientIssues((mine.settings as Obj | undefined)?.known_clients),
+          ...knownPlayerIssues((mine.settings as Obj | undefined)?.known_players),
+        ]
+      : [],
   );
   const shown = $derived<Issue[]>(attempted ? [...clientIssues, ...serverIssues] : [...clientListIssues, ...serverIssues]);
 
@@ -268,6 +273,8 @@
       if (section.key === 'cluster') {
         // An empty capacity shows the link speed the node detected: the value that counts.
         context.placeholderFor = (path) => capacityPlaceholder(path, draft.cluster?.nodes, live.cluster?.overview?.nodes);
+        // Zones and node ids offered by the zone, node and transport selectors follow the unsaved edit.
+        context.draftConfig = () => draft;
       }
       ctx = context;
     } catch (e) {
@@ -709,6 +716,11 @@
                   headless={entries && !!group.title}
                   bare={bare}
                 />
+                {#if p === 'cluster.id' && getAt(p) && getAt(p) !== (baseObj as any)?.cluster?.id}
+                  <p class="id-note">Changing the node name needs a restart.</p>
+                {:else if p === 'link.id' && getAt('cluster.id')}
+                  <p class="id-note ok">Other servers see this node as {getAt('link.id') || live.link?.default_id || 'its node name'}; each node of the cluster has its own link name.</p>
+                {/if}
                 {/if}
               </div>
             {/each}
@@ -833,6 +845,15 @@
 </div>
 
 <style>
+  .id-note {
+    margin: 6px 0 0;
+    font-size: var(--t-meta);
+    line-height: 18px;
+    color: var(--warn);
+  }
+  .id-note.ok {
+    color: var(--ink-2);
+  }
   .rename-note {
     margin: 0 0 8px;
     font-size: 14px;

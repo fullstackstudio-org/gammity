@@ -21,6 +21,7 @@ pub mod load;
 pub mod model;
 #[doc(hidden)]
 pub mod pin;
+pub mod profile;
 pub mod redact;
 pub mod removed;
 pub mod rename;

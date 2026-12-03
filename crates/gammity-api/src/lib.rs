@@ -25,6 +25,7 @@ mod epg_http;
 pub mod geoip;
 pub mod history;
 mod inline_facade;
+pub mod letsencrypt;
 pub mod link;
 pub mod listener_check;
 pub mod listener_guard;
@@ -145,6 +146,8 @@ struct ApiInner {
     media_variants: Arc<media_library::variant::Jobs>,
     /// The listener change waiting for confirmation (lock-out protection).
     listener_guard: listener_guard::ListenerGuard,
+    /// The built-in ACME client (Let's Encrypt certificates of the listeners).
+    letsencrypt: letsencrypt::Manager,
 }
 
 /// Everything the API handlers read and control. Cheap to clone; clones share state.
@@ -215,6 +218,7 @@ impl ApiState {
                 media: Arc::default(),
                 media_variants: Arc::default(),
                 listener_guard: listener_guard::ListenerGuard::default(),
+                letsencrypt: letsencrypt::Manager::default(),
             }),
         };
         (state, rx)
@@ -256,6 +260,7 @@ impl ApiState {
                 media: Arc::clone(&inner.media),
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
+                letsencrypt: inner.letsencrypt.clone(),
             }),
         }
     }
@@ -297,6 +302,7 @@ impl ApiState {
                 media: Arc::clone(&inner.media),
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
+                letsencrypt: inner.letsencrypt.clone(),
             }),
         }
     }
@@ -355,6 +361,7 @@ impl ApiState {
                 media: Arc::clone(&inner.media),
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
+                letsencrypt: inner.letsencrypt.clone(),
             }),
         }
     }
@@ -397,6 +404,7 @@ impl ApiState {
                 media: Arc::clone(&inner.media),
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
+                letsencrypt: inner.letsencrypt.clone(),
             }),
         }
     }
@@ -437,6 +445,7 @@ impl ApiState {
                 media: Arc::clone(&inner.media),
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
+                letsencrypt: inner.letsencrypt.clone(),
             }),
         }
     }
@@ -478,6 +487,7 @@ impl ApiState {
                 media: Arc::clone(&inner.media),
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
+                letsencrypt: inner.letsencrypt.clone(),
             }),
         }
     }
@@ -546,6 +556,7 @@ impl ApiState {
                 media: Arc::clone(&inner.media),
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
+                letsencrypt: inner.letsencrypt.clone(),
             }),
         }
     }
@@ -566,6 +577,13 @@ impl ApiState {
     #[must_use]
     pub fn rtmp(&self) -> Option<&gammity_input::rtmp::RtmpRegistry> {
         self.inner.rtmp.as_ref()
+    }
+
+    /// The same state with `GET /srt` served from the shared SRT port of the engine.
+    #[must_use]
+    pub fn with_srt_shared(&self, port: gammity_output::SrtSharedPort) -> Self {
+        self.inner.hub.set_srt_shared(port);
+        self.clone()
     }
 
     /// The same state with the low-latency figures of the running HLS outputs of `registry`
@@ -632,6 +650,7 @@ impl ApiState {
                 media: Arc::clone(&inner.media),
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
+                letsencrypt: inner.letsencrypt.clone(),
             }),
         }
     }
@@ -740,6 +759,12 @@ impl ApiState {
     #[must_use]
     pub fn listener_guard(&self) -> &listener_guard::ListenerGuard {
         &self.inner.listener_guard
+    }
+
+    /// The built-in ACME client.
+    #[must_use]
+    pub fn letsencrypt(&self) -> &letsencrypt::Manager {
+        &self.inner.letsencrypt
     }
 
     /// The jobs that make variants of media library files.

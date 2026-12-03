@@ -42,6 +42,7 @@ cmake = "0.1.58"
 crc32fast = "1.5.6"
 futures-core = "0.3.34"
 getrandom = "0.4.3"
+instant-acme = { version = "0.8.5", default-features = false, features = ["ring"] }
 arc-swap = "1.9.5"
 maxminddb = "0.33.0"                 # MaxMind DB reader for GeoIP (no mmap: the file is read into memory)
 async-trait = "0.1.92"

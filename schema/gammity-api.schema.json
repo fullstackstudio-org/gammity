@@ -6187,6 +6187,44 @@
         }
       ]
     },
+    "EffectiveTranscode": {
+      "description": "`GET /transcoders/{id}/effective` and `GET /streams/{id}/transcode/effective`: the transcode\nsettings in force (read-only), with the profile applied and the rendition overrides merged\nin. Built-in defaults are not filled in: a setting nobody sets stays out.",
+      "properties": {
+        "error": {
+          "description": "Why the settings cannot be made: an unknown profile or an override that does not apply.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "overrides": {
+          "description": "The settings it sets itself on top of the profile, as paths (`hw`, `audio.bitrate_kbps`,\n`renditions[720p].video.bitrate_kbps`); empty without a profile.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "description": "The profile it uses.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settings": {
+          "additionalProperties": true,
+          "description": "The effective settings: the fields of a transcoder (`hw`, `gop_s`, `audio`,\n`renditions`, ...); `null` when they cannot be made (see `error`).",
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "overrides"
+      ],
+      "type": "object"
+    },
     "EitEventInfo": {
       "description": "One EIT event.",
       "properties": {
@@ -11069,6 +11107,135 @@
             "video"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A video made of a picture: the picture held for a while, as a looping clip. The result\nis a video.",
+          "properties": {
+            "audio": {
+              "$ref": "#/$defs/PictureVideoAudio",
+              "default": "silence",
+              "description": "Silent AAC (default) or no audio."
+            },
+            "duration_s": {
+              "default": 10,
+              "description": "Length of the clip in seconds (1 to 3600). Default 10.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "fit": {
+              "$ref": "#/$defs/MediaFit",
+              "default": "contain",
+              "description": "How the picture fits when both `width` and `height` are given."
+            },
+            "fps": {
+              "description": "Frame rate (1 to 120). Default 25.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "height": {
+              "description": "Height in pixels (16 to 7680, even).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "picture_to_video",
+              "type": "string"
+            },
+            "video": {
+              "$ref": "#/$defs/PictureVideoCodec",
+              "description": "H.264 or H.265."
+            },
+            "video_bitrate_kbps": {
+              "description": "Video bit rate in kbit/s (100 to 50000). Without it a constant quality is used.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "width": {
+              "description": "Width in pixels (16 to 7680, even). Without both sizes the picture's size is used\n(rounded down to even); one size keeps the aspect ratio.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "video"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A picture made of a video: one frame. The result is a picture.",
+          "properties": {
+            "at_s": {
+              "default": 0.0,
+              "description": "The position of the frame in seconds (0 to 86400). Default 0 (the first frame).",
+              "format": "double",
+              "type": "number"
+            },
+            "fit": {
+              "$ref": "#/$defs/MediaFit",
+              "default": "contain",
+              "description": "How the frame fits when both `width` and `height` are given."
+            },
+            "format": {
+              "$ref": "#/$defs/PictureFormat",
+              "description": "PNG or JPEG."
+            },
+            "height": {
+              "description": "Height in pixels (16 to 7680).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "video_to_picture",
+              "type": "string"
+            },
+            "quality": {
+              "description": "JPEG quality, 1 (smallest) to 100 (best); `jpeg` only.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "width": {
+              "description": "Width in pixels (16 to 7680). Without it the width follows from the height and the\naspect ratio; without both the size stays.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "format"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -12938,6 +13105,16 @@
           },
           "type": "array"
         },
+        "key_env": {
+          "description": "The node takes its cluster secret from an environment variable, so the cluster key\nis not rotated automatically.",
+          "type": "boolean"
+        },
+        "key_epoch": {
+          "description": "The epoch of the cluster key the node signs with: 0 for the configured\n`cluster.secret`, else the Unix ms at which the automatic rotation made it. A node that\nsees a higher epoch at another node fetches the newer key from it. Never the key.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "load": {
           "$ref": "#/$defs/NodeLoad",
           "default": {
@@ -13778,6 +13955,36 @@
         {
           "const": "jpeg",
           "description": "JPEG; `quality` sets the compression.",
+          "type": "string"
+        }
+      ]
+    },
+    "PictureVideoAudio": {
+      "description": "The audio of a video made of a picture.",
+      "oneOf": [
+        {
+          "const": "silence",
+          "description": "A silent AAC track (stereo, 48 kHz), so players and outputs that expect audio work.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No audio track.",
+          "type": "string"
+        }
+      ]
+    },
+    "PictureVideoCodec": {
+      "description": "The video codec of a video made of a picture.",
+      "oneOf": [
+        {
+          "const": "h264",
+          "description": "H.264 (libx264).",
+          "type": "string"
+        },
+        {
+          "const": "hevc",
+          "description": "H.265 (libx265).",
           "type": "string"
         }
       ]
@@ -17810,6 +18017,10 @@
           },
           "type": "array"
         },
+        "time_zone": {
+          "description": "The time zone the `day` groups (and a date in `from` or `to`) are counted in: the zone\nof the server (IANA name such as `Europe/Amsterdam`), or the one asked for with `tz`.",
+          "type": "string"
+        },
         "to": {
           "description": "End of the range (exclusive), RFC 3339.",
           "type": "string"
@@ -17826,6 +18037,7 @@
       "required": [
         "from",
         "to",
+        "time_zone",
         "group_by",
         "rows",
         "totals",
@@ -18414,6 +18626,111 @@
         "kind",
         "state",
         "streams"
+      ],
+      "type": "object"
+    },
+    "SrtSharedOverview": {
+      "description": "Answer of `GET /srt`.",
+      "properties": {
+        "addresses": {
+          "description": "The bound addresses.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "default_stream": {
+          "description": "The name callers without a stream id get (`srt.default_stream`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "Whether the config wants the listener (an `srt` output has `shared: true`).",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why it is not bound (retried every 10 s).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "interface": {
+          "description": "The interface it listens on (`srt.interface`); none: all IPv4 addresses.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "not_found": {
+          "description": "Callers refused since start because their stream id named no output.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "port": {
+          "description": "The port (`srt.port`, default 8891).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "routes": {
+          "description": "The running outputs on the port.",
+          "items": {
+            "$ref": "#/$defs/SrtSharedRouteInfo"
+          },
+          "type": "array"
+        },
+        "running": {
+          "description": "Whether the listener is bound.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled",
+        "running",
+        "port",
+        "addresses",
+        "routes",
+        "not_found"
+      ],
+      "type": "object"
+    },
+    "SrtSharedRouteInfo": {
+      "description": "One output on the shared SRT port.",
+      "properties": {
+        "name": {
+          "description": "The name callers put in their stream id (`#!::r=<name>`).",
+          "type": "string"
+        },
+        "output": {
+          "description": "Output.",
+          "type": "string"
+        },
+        "passphrase": {
+          "description": "Whether callers need a passphrase.",
+          "type": "boolean"
+        },
+        "peers": {
+          "description": "Connected callers.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stream": {
+          "description": "Stream.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "stream",
+        "output",
+        "passphrase",
+        "peers"
       ],
       "type": "object"
     },
@@ -20074,7 +20391,14 @@
           ]
         },
         "day": {
-          "description": "UTC day (`YYYY-MM-DD`) the sessions ended on; present when grouped by `day`.",
+          "description": "Calendar day (`YYYY-MM-DD`, in the `time_zone` of the summary) the sessions ended on;\npresent when grouped by `day`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hour": {
+          "description": "Clock hour the sessions ended in, as the start of that hour with its UTC offset\n(`2026-10-25T02:00+01:00`; the repeated hour of a daylight-saving change has two keys);\npresent when grouped by `hour`.",
           "type": [
             "string",
             "null"
@@ -20769,6 +21093,90 @@
       },
       "required": [
         "descriptors"
+      ],
+      "type": "object"
+    },
+    "TranscodeProfileUsage": {
+      "description": "One profile of `GET /transcoding/profiles`.",
+      "properties": {
+        "description": {
+          "description": "Its description.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Profile id.",
+          "type": "string"
+        },
+        "renditions": {
+          "description": "Ids of its renditions.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "users": {
+          "description": "What uses it. A profile in use cannot be removed (the config would not validate).",
+          "items": {
+            "$ref": "#/$defs/TranscodeProfileUser"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "renditions",
+        "users"
+      ],
+      "type": "object"
+    },
+    "TranscodeProfileUser": {
+      "description": "A user of a profile.",
+      "properties": {
+        "id": {
+          "description": "The stream or transcoder id.",
+          "type": "string"
+        },
+        "input": {
+          "description": "The input id of a capture input.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "`stream` (its `transcode`), `transcoder` or `capture` (a capture input of a stream).",
+          "type": "string"
+        },
+        "overrides": {
+          "description": "How many settings it overrides (see `EffectiveTranscode.overrides`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "overrides"
+      ],
+      "type": "object"
+    },
+    "TranscodeProfilesView": {
+      "description": "`GET /transcoding/profiles`: every transcode profile with what uses it.",
+      "properties": {
+        "profiles": {
+          "description": "The profiles in config order.",
+          "items": {
+            "$ref": "#/$defs/TranscodeProfileUsage"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "profiles"
       ],
       "type": "object"
     },
@@ -22083,6 +22491,9 @@
     "dvr_urls_request": {
       "$ref": "#/$defs/DvrUrlsRequest"
     },
+    "effective_transcode": {
+      "$ref": "#/$defs/EffectiveTranscode"
+    },
     "epg_channel": {
       "$ref": "#/$defs/EpgChannelInfo"
     },
@@ -22251,6 +22662,9 @@
     "source_catalogue": {
       "$ref": "#/$defs/SourceCatalogue"
     },
+    "srt_shared": {
+      "$ref": "#/$defs/SrtSharedOverview"
+    },
     "stream_dvr": {
       "$ref": "#/$defs/StreamDvrInfo"
     },
@@ -22283,6 +22697,9 @@
     },
     "test_response": {
       "$ref": "#/$defs/TestResponse"
+    },
+    "transcode_profiles": {
+      "$ref": "#/$defs/TranscodeProfilesView"
     },
     "transcoding_capabilities": {
       "$ref": "#/$defs/TranscodingCapabilities"
@@ -22413,6 +22830,7 @@
     "scte35_insert_result",
     "scte35",
     "rtmp",
+    "srt_shared",
     "dvr_overview",
     "stream_dvr",
     "dvr_deleted",
@@ -22430,6 +22848,8 @@
     "multicast_suggestion",
     "net_interfaces",
     "transcoding_capabilities",
+    "transcode_profiles",
+    "effective_transcode",
     "capture_devices",
     "cluster",
     "cluster_live",

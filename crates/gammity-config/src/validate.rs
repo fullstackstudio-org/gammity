@@ -411,6 +411,7 @@ impl Validator {
         self.known_players(c);
         self.geoip(c);
         self.outputs_across_streams(c);
+        self.srt_shared(c);
         self.cas_systems(c);
         self.scrambles(c);
         self.rtmp(c);
@@ -505,6 +506,15 @@ impl Validator {
                 if tls.key.is_empty() {
                     self.error(&format!("{base}.tls.key"), "must not be empty");
                 }
+                if let Some(acme) = &tls.acme {
+                    self.tls_acme(&format!("{base}.tls.acme"), acme);
+                    if !tls.cert.is_empty() && tls.cert == tls.key {
+                        self.error(
+                            &format!("{base}.tls.key"),
+                            "cert and key must be different files",
+                        );
+                    }
+                }
             }
             if let Some(j) = listeners[..i]
                 .iter()
@@ -527,6 +537,58 @@ impl Validator {
                 "http.listeners",
                 "no listener with the api role: the API and the dashboard are unreachable",
             );
+        }
+    }
+
+    fn tls_acme(&mut self, base: &str, acme: &crate::model::TlsAcme) {
+        if acme.domains.is_empty() {
+            self.error(
+                &format!("{base}.domains"),
+                "at least one domain is required",
+            );
+        }
+        for (k, d) in acme.domains.iter().enumerate() {
+            if let Some(problem) = crate::model::TlsAcme::domain_problem(d) {
+                self.error(&format!("{base}.domains[{k}]"), format!("{d}: {problem}"));
+            } else if acme.domains[..k].contains(d) {
+                self.error(&format!("{base}.domains[{k}]"), "duplicate domain");
+            }
+        }
+        if acme.domains.len() > 100 {
+            self.error(
+                &format!("{base}.domains"),
+                "at most 100 domains per certificate",
+            );
+        }
+        let email = acme.email.trim();
+        let plausible = email
+            .split_once('@')
+            .is_some_and(|(user, host)| !user.is_empty() && host.contains('.'))
+            && !email.contains(char::is_whitespace);
+        if !plausible {
+            self.error(
+                &format!("{base}.email"),
+                "an e-mail address is required for the ACME account",
+            );
+        }
+        if let Some(dir) = &acme.directory {
+            if !(dir.starts_with("https://") || dir.starts_with("http://")) {
+                self.error(
+                    &format!("{base}.directory"),
+                    "must be an http(s):// URL of an ACME directory",
+                );
+            } else if dir.starts_with("http://") {
+                self.warn(
+                    &format!("{base}.directory"),
+                    "plain http:// to the ACME server: only for a local test CA",
+                );
+            }
+            if acme.staging {
+                self.warn(
+                    &format!("{base}.staging"),
+                    "ignored: directory names the CA",
+                );
+            }
         }
     }
 
@@ -1565,6 +1627,7 @@ impl Validator {
                 passphrase: i.passphrase.as_ref(),
                 pbkeylen: i.pbkeylen,
                 connect_timeout_s: i.connect_timeout_s,
+                shared: false,
             },
         );
         self.srt_packetfilter(base, i.packetfilter.as_deref());
@@ -1574,7 +1637,7 @@ impl Validator {
     }
 
     fn srt_common(&mut self, base: &str, c: SrtCommon<'_>) {
-        if c.port == 0 {
+        if c.port == 0 && !c.shared {
             self.error(&format!("{base}.port"), "port 0 is not allowed");
         }
         match (c.mode, c.host) {
@@ -2008,8 +2071,12 @@ impl Validator {
                 passphrase: o.passphrase.as_ref(),
                 pbkeylen: o.pbkeylen,
                 connect_timeout_s: o.connect_timeout_s,
+                shared: o.shared,
             },
         );
+        if o.shared {
+            self.srt_shared_output(base, o);
+        }
         if let Some(n) = o.max_clients {
             if o.mode == SrtMode::Caller {
                 self.error(
@@ -2048,6 +2115,98 @@ impl Validator {
         }
     }
 
+    /// An `srt` output with `shared: true`: a listener without a port, address or packet
+    /// filter of its own, whose `streamid` (when set) is a plain name.
+    fn srt_shared_output(&mut self, base: &str, o: &SrtOutput) {
+        if o.mode != SrtMode::Listener {
+            self.error(
+                &format!("{base}.shared"),
+                "is only possible when mode = \"listener\"",
+            );
+            return;
+        }
+        if o.port != 0 {
+            self.error(
+                &format!("{base}.port"),
+                "is not used on the shared SRT port: remove it, or set shared to false for a port of its own",
+            );
+        }
+        for (name, set) in [
+            ("host", o.host.is_some()),
+            ("interface", o.interface.is_some()),
+            ("packetfilter", o.packetfilter.is_some()),
+        ] {
+            if set {
+                self.error(
+                    &format!("{base}.{name}"),
+                    "is not possible on the shared SRT port (the address is set once in `srt`): use a port of its own for it",
+                );
+            }
+        }
+        if let Some(name) = o.streamid.as_deref()
+            && let Err(e) = check_srt_route_name(name)
+        {
+            self.error(&format!("{base}.streamid"), e);
+        }
+    }
+
+    /// The shared SRT port (`srt`) and the names its outputs answer to.
+    fn srt_shared(&mut self, c: &Config) {
+        let cfg = &c.srt;
+        if cfg.port == 0 {
+            self.error("srt.port", "port 0 is not allowed");
+        }
+        if let Some(iface) = &cfg.interface
+            && (iface.is_empty() || iface.chars().any(char::is_whitespace))
+        {
+            self.error("srt.interface", "not a valid interface name or IP address");
+        }
+        let mut routes: HashMap<String, String> = HashMap::new();
+        let streams = c
+            .streams
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.enabled)
+            .map(|(i, s)| (format!("streams[{i}]"), s.id.as_str(), &s.outputs));
+        let multiplexes = c
+            .multiplexes
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.enabled)
+            .map(|(i, m)| (format!("multiplexes[{i}]"), m.id.as_str(), &m.outputs));
+        for (owner, id, outputs) in streams.chain(multiplexes) {
+            for (j, o) in outputs.iter().enumerate() {
+                let Output::Srt(srt) = o else { continue };
+                if !srt.enabled || !srt.on_shared_port() {
+                    continue;
+                }
+                let here = format!("{owner}.outputs[{j}]");
+                // A rendition output of a stream transcoded inline is the stream `<id>~<part>`.
+                let stream = match &srt.rendition {
+                    Some(part) => format!("{id}{}{part}", crate::inline::SEPARATOR),
+                    None => id.to_owned(),
+                };
+                let key = crate::model::srt_route_key(&stream, srt);
+                if let Some(first) = routes.insert(key.clone(), here.clone()) {
+                    self.error(
+                        &format!("{here}.streamid"),
+                        format!(
+                            "the name {key:?} on the shared SRT port is already used by {first}: give one of them another streamid"
+                        ),
+                    );
+                }
+            }
+        }
+        if let Some(default) = &cfg.default_stream
+            && !routes.contains_key(default)
+        {
+            self.warn(
+                "srt.default_stream",
+                format!("no srt output on the shared port answers to {default:?}: callers without a stream id are refused"),
+            );
+        }
+    }
+
     /// Checks that compare outputs of different streams and multiplexes: URL paths and network
     /// destinations.
     fn outputs_across_streams(&mut self, c: &Config) {
@@ -2060,6 +2219,33 @@ impl Validator {
                 && (c.link.publishes() || c.cluster.is_some())
         }) {
             srt_ports.insert(port, "link.srt_port".to_owned());
+        }
+        let shared_srt = c.shared_srt_in_use();
+        if shared_srt {
+            if let Some(first) = srt_ports.insert(c.srt.port, "srt.port".to_owned()) {
+                self.error(
+                    "srt.port",
+                    format!("SRT port {} is already used by {first}", c.srt.port),
+                );
+            }
+            // An `srt` input in listener mode cannot share the port either.
+            for (i, s) in c.streams.iter().enumerate().filter(|(_, s)| s.enabled) {
+                for (j, input) in s.inputs.iter().enumerate() {
+                    if let Input::Srt(srt) = input
+                        && srt.mode == SrtMode::Listener
+                        && input.enabled()
+                        && srt.port == c.srt.port
+                    {
+                        self.error(
+                            &format!("streams[{i}].inputs[{j}].port"),
+                            format!(
+                                "SRT port {} is already used by srt.port (the shared SRT port)",
+                                srt.port
+                            ),
+                        );
+                    }
+                }
+            }
         }
 
         let streams = c
@@ -2104,7 +2290,7 @@ impl Validator {
                             );
                         }
                     }
-                    Output::Srt(srt) if srt.mode == SrtMode::Listener => {
+                    Output::Srt(srt) if srt.mode == SrtMode::Listener && !srt.shared => {
                         if let Some(first) = srt_ports.insert(srt.port, here.clone()) {
                             self.error(
                                 &format!("{here}.port"),
@@ -2296,6 +2482,30 @@ struct SrtCommon<'a> {
     passphrase: Option<&'a Secret>,
     pbkeylen: Option<u8>,
     connect_timeout_s: u32,
+    /// An output on the shared SRT port: it has no port of its own.
+    shared: bool,
+}
+
+/// A name callers of the shared SRT port ask for (`streamid` of a shared output): what fits in
+/// the `r` field of an access-control stream id.
+fn check_srt_route_name(name: &str) -> Result<(), String> {
+    if name.trim().is_empty() {
+        return Err("must not be empty: remove it to use the stream id".into());
+    }
+    if name.len() > 256 {
+        return Err("must be at most 256 bytes long".into());
+    }
+    if name.starts_with("#!")
+        || name
+            .chars()
+            .any(|c| matches!(c, ',' | '=' | '?' | '&') || c.is_whitespace() || c.is_control())
+    {
+        return Err(
+            "is a name callers send in their stream id: no spaces, `,`, `=`, `?`, `&` or `#!`"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 /// A frequency for messages: `11778`, `10744.5`.

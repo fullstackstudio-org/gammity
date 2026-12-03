@@ -46,7 +46,22 @@ export const FIELD_LABELS: Record<string, string> = {
       [`${a}.allow`, 'Allowed addresses'],
     ]),
   ),
-  'cluster.id': 'ID of this node',
+  // Known clients and players: addresses and user agents, either or both.
+  'settings.known_clients.match': 'Addresses',
+  'settings.known_clients.user_agents': 'User agents',
+  'settings.known_clients.combine': 'Match',
+  'settings.known_players.addresses': 'Addresses',
+  'settings.known_players.user_agent': 'User agents',
+  'settings.known_players.combine': 'Match',
+  'cluster.id': 'Node name (in this cluster)',
+  'cluster.nodes.zone': 'Zone (location)',
+  'cluster.balancer.zones': 'Zones of viewer networks',
+  'cluster.balancer.zones.cidr': 'Viewers from (network)',
+  'cluster.balancer.zones.zone': 'Send to zone',
+  'cluster.transport_rules': 'Transport between places',
+  'cluster.transport_rules.a': 'One side',
+  'cluster.transport_rules.b': 'Other side',
+  'cluster.transport_rules.latency_ms': 'SRT latency',
   'cluster.lease_ms': 'Controller lease',
   'cluster.secret': 'Shared cluster secret',
   'cluster.transport': 'How nodes pull streams from each other',
@@ -84,11 +99,15 @@ export const FIELD_LABELS: Record<string, string> = {
   // The certificate of a web listener (Settings, Network).
   'http.listeners.tls': 'HTTPS certificate',
   // The link of this server (Settings, Link & cluster).
-  'link.id': 'Link ID',
+  'link.id': 'Name for other servers',
   'link.advertise': 'Reachable at',
   'link.srt_port': 'SRT port (automatic when empty)',
   'link.srt': 'Streams over SRT',
   'link.srt_passphrase': 'SRT passphrase',
+  'srt.port': 'Shared SRT port',
+  'srt.interface': 'Interface',
+  'srt.default_stream': 'Stream for callers without a stream id',
+  'outputs.shared': 'Shared SRT port',
   // Quality monitoring, of a stream and of every stream (the Quality settings screen words the rest in its own sentences).
   ...Object.fromEntries(
     ['quality', 'settings.quality'].flatMap((q) => [
@@ -230,6 +249,8 @@ export const ENUM_LABELS: Record<string, Record<string, string>> = {
   'transcode.subtitles': { copy: 'Copy', drop: 'Drop' },
   'transcode.data': { copy: 'Copy', drop: 'Drop' },
   'transcode.renditions.video.rc': { vbr: 'Variable (VBR)', cbr: 'Constant (CBR)', crf: 'Constant quality (CRF)' },
+  'settings.known_clients.combine': { any: 'Any of these', all: 'All of these' },
+  'settings.known_players.combine': { any: 'Any of these', all: 'All of these' },
   'backup.mode': { active: 'Automatic, with return', passive: 'Automatic, in turn', disabled: 'Manual only' },
   'backup.on_all_failed': { keep_last: 'Keep sending the last input', stop: 'Stop the outputs' },
   'settings.failover.on_all_failed': { keep_last: 'Keep sending the last input', stop: 'Stop the outputs' },
@@ -249,10 +270,28 @@ export const listWords = (path: string) => LIST_WORDS[plainPath(path)];
  * sentence each), by path.
  */
 export const FIELD_HELP: Record<string, string> = {
+  'settings.known_clients.match': 'IP addresses or networks, for example 192.0.2.20 or 192.0.2.0/24.',
+  'settings.known_clients.user_agents': 'Texts in the User-Agent the client sends, ignoring case, for example Flussonic. SRT, RTMP and UDP callers send none.',
+  'settings.known_clients.combine': 'Any: one address or one user agent is enough. All: both must match, so SRT, RTMP and UDP callers (no user agent) never match.',
+  'settings.known_players.addresses': 'IP addresses or networks, for example 192.0.2.20 or 192.0.2.0/24.',
+  'settings.known_players.user_agent': 'Texts in the User-Agent the player sends, ignoring case, for example VLC/.',
+  'settings.known_players.combine': 'Any: one address or one user agent is enough. All: both must match, so callers without a user agent never match.',
+  'cluster.id': 'How this server is known inside the cluster. Each node has its own.',
+  'cluster.nodes.zone': 'A site or data centre name, e.g. ams. Used to keep streams, transport and viewers local.',
+  'cluster.balancer.zones': 'Viewers on a network are sent to a node in the zone you pick while one has room. The first matching network wins.',
+  'cluster.transport_rules': 'Which transport two places use towards each other, e.g. SRT with extra latency between zone ams and zone fra. The most specific rule wins.',
+  'cluster.transport_rules.a': 'Nodes, groups or whole zones.',
+  'cluster.transport_rules.b': 'Nodes, groups or whole zones.',
+  'placement.zone': 'Only nodes in this zone may run it. Empty: any zone.',
+  'transcode.placement.zone': 'Only nodes in this zone may run it. Empty: any zone.',
+  'transcoders.placement.zone': 'Only nodes in this zone may run it. Empty: any zone.',
+  'multiplexes.placement.zone': 'Only nodes in this zone may run it. Empty: any zone.',
   'http.listeners.tls': 'The certificate and key (PEM files) that make this listener serve HTTPS (TLS, formerly SSL). Without them the listener speaks plain HTTP.',
-  'link.id': 'Other servers sign their requests to this name; empty uses the host name (in a cluster, the cluster id, the same on every node).',
+  'link.id': 'The name other gammity servers see and sign their requests to. Empty uses the host name, or in a cluster the node name of this server.',
   'link.advertise': 'Put in every join code you make; empty uses the address of the first link listener on this machine.',
   'link.srt_port': 'Set a port only to keep it fixed, for a firewall rule.',
+  'srt.interface': 'A name listens on every IPv4 address of it, an IP address on that one; empty: all IPv4 addresses.',
+  'srt.default_stream': 'Empty: a caller that names no stream is refused.',
   'link.srt': 'Automatic: one port serves every stream; SRT output: a stream goes over SRT only through its own SRT output in listener mode, else over HTTP; Off: HTTP only.',
   'link.srt_passphrase': 'Optional, 10 to 79 characters; applies to every node of the cluster, and other servers that pull from this one need it too.',
 };
@@ -260,6 +299,10 @@ export const fieldHelp = (path: string): string | undefined => FIELD_HELP[plainP
 
 /** Placeholders of list fields by path. */
 export const PLACEHOLDERS: Record<string, string> = {
+  'settings.known_clients.match': 'Add an address or network',
+  'settings.known_clients.user_agents': 'Add a user agent text',
+  'settings.known_players.addresses': 'Add an address or network',
+  'settings.known_players.user_agent': 'Add a user agent text',
   'processing.languages.audio': 'Add a language, for example eng',
   'processing.languages.subtitle': 'Add a language, for example eng',
 };
@@ -268,6 +311,9 @@ export const PLACEHOLDERS: Record<string, string> = {
 /** Settings whose help line ends with a link to their page of the documentation on gammity.com. */
 export const DOC_LINKS: Record<string, string> = {
   'inputs.stable': 'https://gammity.com/docs/inputs#stable-mode',
+  'cluster.nodes.zone': 'https://gammity.com/docs/cluster#zones',
+  'cluster.balancer.zones': 'https://gammity.com/docs/cluster#zones',
+  'cluster.transport_rules': 'https://gammity.com/docs/cluster#zones',
 };
 
 export const plainPath = (path: string) => path.replace(/\[\d+\]/g, '');
