@@ -95,6 +95,7 @@
     empty = 'No data points yet.',
     label,
     xStep,
+    xAnchor = 0,
     xLabel = clockShort,
   }: {
     times: number[];
@@ -107,6 +108,8 @@
     label: string;
     /** Distance between x ticks in milliseconds; by default it follows the span (minutes). */
     xStep?: number;
+    /** A moment the x ticks are counted from (a tick every `xStep` after it); by default the epoch. */
+    xAnchor?: number;
     /** How a moment reads on the x axis and in the read-out (default: the time of day). */
     xLabel?: (ms: number) => string;
   } = $props();
@@ -143,7 +146,7 @@
   const xTicks = $derived.by(() => {
     const span = domain[1] - domain[0];
     const step = xStep ?? (span > 30 * 60_000 ? 10 * 60_000 : span > 10 * 60_000 ? 5 * 60_000 : 60_000);
-    const first = Math.ceil(domain[0] / step) * step;
+    const first = xAnchor + Math.ceil((domain[0] - xAnchor) / step) * step;
     const out: number[] = [];
     for (let t = first; t <= domain[1]; t += step) out.push(t);
     return out;

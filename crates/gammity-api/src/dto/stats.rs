@@ -77,9 +77,15 @@ pub struct SessionRecords {
 /// One row of `GET /stats/summary`: the numbers of one group.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SummaryRow {
-    /// UTC day (`YYYY-MM-DD`) the sessions ended on; present when grouped by `day`.
+    /// Calendar day (`YYYY-MM-DD`, in the `time_zone` of the summary) the sessions ended on;
+    /// present when grouped by `day`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub day: Option<String>,
+    /// Clock hour the sessions ended in, as the start of that hour with its UTC offset
+    /// (`2026-10-25T02:00+01:00`; the repeated hour of a daylight-saving change has two keys);
+    /// present when grouped by `hour`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub hour: Option<String>,
     /// Stream id; present when grouped by `stream`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub stream: Option<String>,
@@ -143,6 +149,9 @@ pub struct SessionSummary {
     pub from: String,
     /// End of the range (exclusive), RFC 3339.
     pub to: String,
+    /// The time zone the `day` groups (and a date in `from` or `to`) are counted in: the zone
+    /// of the server (IANA name such as `Europe/Amsterdam`), or the one asked for with `tz`.
+    pub time_zone: String,
     /// The dimensions the rows are grouped by, in order.
     pub group_by: Vec<String>,
     /// One row per group, ordered by the group keys.

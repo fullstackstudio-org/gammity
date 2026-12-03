@@ -65,14 +65,14 @@ not written again.
 
 ## API
 
-Dates are UTC. `from` and `to` are RFC 3339 times or dates; `from` is inclusive, `to` exclusive, and a
+Days follow the **server's time zone** (`TZ`, else `/etc/localtime`; UTC when neither tells): a date in `from` or `to` is a day of that zone, `group_by=day` buckets by calendar day of it (a day with a daylight-saving change is 23 or 25 hours long and still one row) and `group_by=hour` by clock hour (`2026-10-25T02:00+01:00`: start of the hour with its UTC offset, so the repeated hour of a fall-back change is two rows), and the summary names it in `time_zone` (`Europe/Amsterdam`). `?tz=<IANA name>` picks another zone for one request (an unknown name is refused). Timestamps (`started_at`, `ended_at`, the CSV) stay UTC, and so do the day *files* on disk. `from` and `to` are RFC 3339 times or dates; `from` is inclusive, `to` exclusive, and a
 date `to` includes that whole day. Without them: the last 7 days. A session belongs to a range by the
 moment it **ended**. Filters `stream`, `user` and `protocol` take comma separated lists.
 
 | Request | Who | Answer |
 |---|---|---|
 | `GET /api/v1/stats/sessions?from&to&stream&user&protocol&client&limit&cursor&order` | admin, operator | Records, `limit` 1-1000 (default 100), newest first (`order=asc` for oldest first). `next_cursor` is passed back as `cursor`. |
-| `GET /api/v1/stats/summary?from&to&…&group_by=day,stream,user,protocol,client,country` | every dashboard role | Rows per group (a `country` row is empty for sessions without a country, see [geoip.md](geoip.md)) plus totals: `sessions`, `unique_users` (sessions without a user are not counted), `streams` (different streams watched), `watch_seconds`, `avg_watch_seconds`, `bytes`, `avg_bitrate_bps`, `peak_concurrent` (the most sessions open at once, from the records). |
+| `GET /api/v1/stats/summary?from&to&…&group_by=day,hour,stream,user,protocol,client,country` | every dashboard role | Rows per group (a `country` row is empty for sessions without a country, see [geoip.md](geoip.md)) plus totals: `sessions`, `unique_users` (sessions without a user are not counted), `streams` (different streams watched), `watch_seconds`, `avg_watch_seconds`, `bytes`, `avg_bitrate_bps`, `peak_concurrent` (the most sessions open at once, from the records). |
 | `GET /api/v1/stats/export.csv?…` | admin, operator | The records as CSV, streamed, oldest first. |
 
 Observers get the summary only: it holds no address and no `User-Agent`. The records and the CSV

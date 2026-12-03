@@ -433,6 +433,31 @@ async fn csv_guards_formulas_and_old_days_are_read_from_disk() {
     assert_eq!(summary["data"]["totals"]["sessions"], 1);
     assert_eq!(summary["data"]["rows"][0]["user"], "ann");
     assert_eq!(summary["data"]["totals"]["watch_seconds"], 60);
+
+    // The summary names the zone its days are counted in; `tz` picks another one and a
+    // wrong name is refused.
+    let named = |tz: &str| {
+        format!(
+            "/api/v1/stats/summary?from={}&to={}&group_by=day&tz={tz}",
+            day_name(old - 1),
+            day_name(old + 1)
+        )
+    };
+    let zoned = as_token(&s, &tokens.observer, &named("Europe/Amsterdam")).await;
+    assert_eq!(zoned.status, StatusCode::OK, "{}", zoned.text);
+    assert_eq!(zoned.json()["data"]["time_zone"], "Europe/Amsterdam");
+    let utc = as_token(&s, &tokens.observer, &named("UTC")).await.json();
+    assert_eq!(utc["data"]["time_zone"], "UTC");
+    let nowhere = as_token(&s, &tokens.observer, &named("Nowhere/Land")).await;
+    assert_eq!(nowhere.status, StatusCode::BAD_REQUEST);
+    let default = as_token(
+        &s,
+        &tokens.observer,
+        &format!("/api/v1/stats/summary?{}", range()),
+    )
+    .await
+    .json();
+    assert!(!default["data"]["time_zone"].as_str().unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

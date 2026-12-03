@@ -20,6 +20,7 @@ pub mod csv;
 pub mod query;
 pub mod record;
 pub mod store;
+pub mod zone;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

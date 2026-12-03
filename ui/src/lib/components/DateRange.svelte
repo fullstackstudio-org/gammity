@@ -12,13 +12,35 @@
     { key: '30d', label: 'Last 30 days', days: 29 },
   ] as const;
 
-  /** The from and to dates of a preset, counted back from `now`. */
-  export function presetRange(key: (typeof PRESETS)[number]['key'], now = new Date()): { from: string; to: string } {
-    const day = (back: number) => {
-      const d = new Date(now);
-      d.setDate(d.getDate() - back);
-      return isoDay(d);
-    };
+  /** The calendar date of a moment in an IANA time zone (the browser's own zone without one). */
+  export function zonedDay(d: Date, timeZone?: string): string {
+    if (timeZone) {
+      try {
+        return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+      } catch {
+        // An unknown zone name: fall back to the browser's zone.
+      }
+    }
+    return isoDay(d);
+  }
+
+  /** The date `back` days before an ISO date (calendar arithmetic, no zone involved). */
+  function shiftDay(iso: string, back: number): string {
+    const [y, m, d] = iso.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d - back)).toISOString().slice(0, 10);
+  }
+
+  /**
+   * The from and to dates of a preset, counted back from `now`. With a `timeZone` "today" is the
+   * day it is in that zone (the server's), not in the browser's.
+   */
+  export function presetRange(
+    key: (typeof PRESETS)[number]['key'],
+    now = new Date(),
+    timeZone?: string,
+  ): { from: string; to: string } {
+    const today = zonedDay(now, timeZone);
+    const day = (back: number) => shiftDay(today, back);
     if (key === 'yesterday') return { from: day(1), to: day(1) };
     const p = PRESETS.find((x) => x.key === key)!;
     return { from: day(p.days), to: day(0) };
@@ -39,9 +61,12 @@
     from = $bindable(),
     to = $bindable(),
     onchange,
+    timeZone,
   }: {
     from: string;
     to: string;
+    /** The zone "today" is counted in (an IANA name); the browser's own when left out. */
+    timeZone?: string;
     onchange?: (range: { from: string; to: string }) => void;
   } = $props();
 
@@ -51,7 +76,7 @@
   let draftTo = $state('');
 
   const active = $derived(PRESETS.find((p) => {
-    const r = presetRange(p.key);
+    const r = presetRange(p.key, new Date(), timeZone);
     return r.from === from && r.to === to;
   })?.key);
   const showCustom = $derived(custom || active === undefined);
@@ -60,7 +85,7 @@
   const order = $derived(validDay(draftFrom) && validDay(draftTo) && draftFrom > draftTo);
 
   function pick(key: (typeof PRESETS)[number]['key']) {
-    const r = presetRange(key);
+    const r = presetRange(key, new Date(), timeZone);
     custom = false;
     from = r.from;
     to = r.to;

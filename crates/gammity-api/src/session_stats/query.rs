@@ -5,8 +5,8 @@ use std::io;
 use std::ops::ControlFlow;
 use std::path::Path;
 
-use super::record::{day_name, day_of};
 use super::store::{Order, Select, scan};
+use super::zone::StatsZone;
 use crate::dto::{SessionRecord, SessionSummary, SummaryRow, SummaryTotals};
 
 /// Most groups a summary returns.
@@ -48,8 +48,10 @@ impl Filter {
 /// What a summary groups by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Dim {
-    /// The UTC day the session ended on.
+    /// The calendar day the session ended on, in the zone of the summary.
     Day,
+    /// The clock hour the session ended in, in the zone of the summary.
+    Hour,
     /// The stream.
     Stream,
     /// The user or token.
@@ -69,6 +71,7 @@ impl Dim {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Day => "day",
+            Self::Hour => "hour",
             Self::Stream => "stream",
             Self::User => "user",
             Self::Protocol => "protocol",
@@ -82,6 +85,7 @@ impl Dim {
     pub fn parse(name: &str) -> Option<Self> {
         Some(match name.trim() {
             "day" => Self::Day,
+            "hour" => Self::Hour,
             "stream" => Self::Stream,
             "user" => Self::User,
             "protocol" => Self::Protocol,
@@ -93,11 +97,12 @@ impl Dim {
 }
 
 /// The values of one session along each dimension.
-fn keys(r: &SessionRecord, end_ms: i64, dims: &[Dim]) -> Vec<Vec<String>> {
+fn keys(r: &SessionRecord, end_ms: i64, dims: &[Dim], zone: &StatsZone) -> Vec<Vec<String>> {
     let mut out: Vec<Vec<String>> = vec![Vec::with_capacity(dims.len())];
     for dim in dims {
         let values: Vec<String> = match dim {
-            Dim::Day => vec![day_name(day_of(end_ms))],
+            Dim::Day => vec![zone.day_name(end_ms)],
+            Dim::Hour => vec![zone.hour_name(end_ms)],
             Dim::Stream => vec![r.stream.clone()],
             Dim::User => vec![r.user.clone().unwrap_or_default()],
             Dim::Protocol => vec![r.protocol.clone()],
@@ -189,15 +194,21 @@ pub fn peak_concurrent(edges: &mut [(i64, i8)]) -> u64 {
     u64::try_from(peak).unwrap_or(0)
 }
 
-/// Streams the selected records and sums them per group.
-pub fn summarize(dir: &Path, select: &Select, dims: &[Dim]) -> io::Result<(SessionSummary, u64)> {
+/// Streams the selected records and sums them per group; `Dim::Day` buckets by calendar day
+/// of `zone`.
+pub fn summarize(
+    dir: &Path,
+    select: &Select,
+    dims: &[Dim],
+    zone: &StatsZone,
+) -> io::Result<(SessionSummary, u64)> {
     let mut groups: BTreeMap<Vec<String>, Acc> = BTreeMap::new();
     let mut total = Acc::default();
     let mut truncated = false;
     let report = scan(dir, select, Order::Asc, None, &mut |l| {
         total.add(&l.record, l.start_ms, l.end_ms);
         if !dims.is_empty() {
-            for key in keys(&l.record, l.end_ms, dims) {
+            for key in keys(&l.record, l.end_ms, dims, zone) {
                 if let Some(acc) = groups.get_mut(&key) {
                     acc.add(&l.record, l.start_ms, l.end_ms);
                 } else if groups.len() < MAX_GROUPS {
@@ -217,6 +228,7 @@ pub fn summarize(dir: &Path, select: &Select, dims: &[Dim]) -> io::Result<(Sessi
         .map(|(key, acc)| {
             let mut row = SummaryRow {
                 day: None,
+                hour: None,
                 stream: None,
                 user: None,
                 protocol: None,
@@ -234,6 +246,7 @@ pub fn summarize(dir: &Path, select: &Select, dims: &[Dim]) -> io::Result<(Sessi
             for (dim, value) in dims.iter().zip(key) {
                 match dim {
                     Dim::Day => row.day = Some(value),
+                    Dim::Hour => row.hour = Some(value),
                     Dim::Stream => row.stream = Some(value),
                     Dim::User => row.user = Some(value),
                     Dim::Protocol => row.protocol = Some(value),
@@ -258,6 +271,7 @@ pub fn summarize(dir: &Path, select: &Select, dims: &[Dim]) -> io::Result<(Sessi
         SessionSummary {
             from: super::record::rfc3339_ms(select.from_ms),
             to: super::record::rfc3339_ms(select.to_ms),
+            time_zone: zone.name().to_owned(),
             group_by: dims.iter().map(|d| d.as_str().to_owned()).collect(),
             rows,
             totals,
@@ -271,6 +285,7 @@ pub fn summarize(dir: &Path, select: &Select, dims: &[Dim]) -> io::Result<(Sessi
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::session_stats::record::{day_name, day_of};
     use crate::session_stats::store::Appender;
     use crate::session_stats::testutil::{DAY, line, record, temp_dir};
 
@@ -340,7 +355,7 @@ mod tests {
             to_ms: base + DAY,
             filter: Filter::default(),
         };
-        let (by_client, _) = summarize(&dir, &sel, &[Dim::Client]).unwrap();
+        let (by_client, _) = summarize(&dir, &sel, &[Dim::Client], &StatsZone::utc()).unwrap();
         let row = |name: &str| {
             by_client
                 .rows
@@ -375,7 +390,7 @@ mod tests {
             to_ms: base + DAY,
             filter: Filter::default(),
         };
-        let (by_country, _) = summarize(&dir, &sel, &[Dim::Country]).unwrap();
+        let (by_country, _) = summarize(&dir, &sel, &[Dim::Country], &StatsZone::utc()).unwrap();
         assert_eq!(by_country.group_by, ["country"]);
         let row = |code: &str| {
             by_country
@@ -424,7 +439,7 @@ mod tests {
             filter: Filter::default(),
         };
 
-        let (all, corrupt) = summarize(&dir, &sel, &[]).unwrap();
+        let (all, corrupt) = summarize(&dir, &sel, &[], &StatsZone::utc()).unwrap();
         assert_eq!(corrupt, 0);
         assert!(all.rows.is_empty());
         assert_eq!(all.totals.sessions, 5);
@@ -434,7 +449,7 @@ mod tests {
         // ann news (100-200), ann sport (110-160) and bob (120-150) overlap at 120-150.
         assert_eq!(all.totals.peak_concurrent, 3);
 
-        let (by_day, _) = summarize(&dir, &sel, &[Dim::Day]).unwrap();
+        let (by_day, _) = summarize(&dir, &sel, &[Dim::Day], &StatsZone::utc()).unwrap();
         assert_eq!(by_day.rows.len(), 2);
         assert_eq!(by_day.rows[0].day, Some(day_name(day_of(base))));
         assert_eq!(by_day.rows[0].sessions, 3);
@@ -443,7 +458,8 @@ mod tests {
         assert_eq!(by_day.rows[1].sessions, 2);
         assert_eq!(by_day.rows[1].peak_concurrent, 2);
 
-        let (by_stream_user, _) = summarize(&dir, &sel, &[Dim::Stream, Dim::User]).unwrap();
+        let (by_stream_user, _) =
+            summarize(&dir, &sel, &[Dim::Stream, Dim::User], &StatsZone::utc()).unwrap();
         let row = |s: &str, u: &str| {
             by_stream_user
                 .rows
@@ -463,10 +479,10 @@ mod tests {
         blip.started_at = blip.ended_at.clone();
         let dir2 = temp_dir("summary-blip");
         write(&dir2, &[blip]);
-        let (one, _) = summarize(&dir2, &sel, &[]).unwrap();
+        let (one, _) = summarize(&dir2, &sel, &[], &StatsZone::utc()).unwrap();
         assert_eq!(one.totals.peak_concurrent, 1);
 
-        let (by_protocol, _) = summarize(&dir, &sel, &[Dim::Protocol]).unwrap();
+        let (by_protocol, _) = summarize(&dir, &sel, &[Dim::Protocol], &StatsZone::utc()).unwrap();
         assert_eq!(
             by_protocol
                 .rows
@@ -480,8 +496,53 @@ mod tests {
         // A filter narrows both rows and totals.
         let mut narrowed = sel;
         narrowed.filter.users = vec!["ann".into()];
-        let (ann, _) = summarize(&dir, &narrowed, &[Dim::Stream]).unwrap();
+        let (ann, _) = summarize(&dir, &narrowed, &[Dim::Stream], &StatsZone::utc()).unwrap();
         assert_eq!(ann.totals.sessions, 3);
         assert_eq!(ann.rows.len(), 2);
+    }
+
+    #[test]
+    fn days_follow_the_zone_and_a_dst_day_is_one_bucket() {
+        let dir = temp_dir("zone-days");
+        let ams = StatsZone::named("Europe/Amsterdam").unwrap();
+        let ms = |t: &str| crate::session_stats::record::parse_rfc3339(t).unwrap();
+        // Ends: 23:30 UTC on the 24th (already the 25th in Amsterdam, UTC+2), 22:30 UTC on the
+        // 25th (23:30 local, UTC+1: still the 25th) and 23:30 UTC on the 25th (the 26th).
+        let records: Vec<_> = [
+            "2026-10-24T23:30:00Z",
+            "2026-10-25T22:30:00Z",
+            "2026-10-25T23:30:00Z",
+        ]
+        .into_iter()
+        .map(|end| record("a", "u", ms(end), 60))
+        .collect();
+        write(&dir, &records);
+        let sel = Select {
+            from_ms: ms("2026-10-24T00:00:00Z"),
+            to_ms: ms("2026-10-27T00:00:00Z"),
+            filter: Filter::default(),
+        };
+        let (utc, _) = summarize(&dir, &sel, &[Dim::Day], &StatsZone::utc()).unwrap();
+        assert_eq!(utc.time_zone, "UTC");
+        let utc_days: Vec<_> = utc
+            .rows
+            .iter()
+            .map(|r| (r.day.clone().unwrap(), r.sessions))
+            .collect();
+        assert_eq!(
+            utc_days,
+            [("2026-10-24".to_owned(), 1), ("2026-10-25".to_owned(), 2)]
+        );
+        let (local, _) = summarize(&dir, &sel, &[Dim::Day], &ams).unwrap();
+        assert_eq!(local.time_zone, "Europe/Amsterdam");
+        let local_days: Vec<_> = local
+            .rows
+            .iter()
+            .map(|r| (r.day.clone().unwrap(), r.sessions))
+            .collect();
+        assert_eq!(
+            local_days,
+            [("2026-10-25".to_owned(), 2), ("2026-10-26".to_owned(), 1)]
+        );
     }
 }
