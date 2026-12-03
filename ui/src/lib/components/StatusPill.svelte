@@ -5,7 +5,7 @@
   //    as the socket.
   //  - With `state`: a lamp, a word and optionally "since" in one pill, for headers, cards and rows
   //    ("On air for 2 h 14 min"). `size` is "sm" (rows) or "md" (headers).
-  import { bitrateParts, duration, int } from '../format';
+  import { duration, int } from '../format';
   import { live } from '../live.svelte';
   import { target } from '../target.svelte';
   import StatusMark, { type MarkState } from './StatusMark.svelte';
@@ -17,15 +17,42 @@
   }: { state?: MarkState; since?: string; size?: 'sm' | 'md' } = $props();
 
   const sys = $derived(live.system);
-  const link = $derived(
-    live.conn === 'open' && !live.stale
-      ? { text: 'Live', color: 'var(--onair)' }
-      : live.conn === 'connecting'
-        ? { text: 'Connecting', color: 'var(--warn)' }
-        : { text: 'Not live', color: 'var(--alarm)' },
+  // Link state: green while the socket is live, amber while it (re)connects or went quiet, grey
+  // when it is closed.
+  const link = $derived.by((): { text: string; color: string } => {
+    if (live.conn === 'open') {
+      return live.stale ? { text: 'Stalled', color: 'var(--warn)' } : { text: 'Live', color: 'var(--onair)' };
+    }
+    if (live.conn === 'connecting') {
+      return { text: live.lastMessageAt > 0 ? 'Reconnecting' : 'Connecting', color: 'var(--warn)' };
+    }
+    return { text: 'Offline', color: 'var(--ink-3)' };
+  });
+
+  /** A bit rate as 3 significant digits and a unit, so the figure keeps a similar width. */
+  function rate(bps: number): { value: string; unit: string } {
+    const units = ['bit/s', 'kbit/s', 'Mbit/s', 'Gbit/s', 'Tbit/s'];
+    let v = Math.max(0, bps);
+    let i = 0;
+    while (v >= 999.5 && i < units.length - 1) {
+      v /= 1000;
+      i += 1;
+    }
+    const digits = i === 0 || v >= 99.95 ? 0 : v >= 9.995 ? 1 : 2;
+    return { value: v.toFixed(digits), unit: units[i] };
+  }
+
+  // `system.stats.in_bps` is the sum of the active inputs of all streams, DVB included. The DVB
+  // part is the same sum over the streams whose active input is a `dvb` input, so the network
+  // figure is the rest.
+  const dvbBps = $derived(
+    live.streams.reduce((n, r) => (r.active_input?.kind === 'dvb' ? n + r.input_bitrate_bps : n), 0),
   );
-  const inRate = $derived(bitrateParts(sys?.in_bps ?? 0));
-  const outRate = $derived(bitrateParts(sys?.out_bps ?? 0));
+  const netBps = $derived(Math.max(0, (sys?.in_bps ?? 0) - dvbBps));
+  const net = $derived(rate(netBps));
+  const dvb = $derived(rate(dvbBps));
+  const out = $derived(rate(sys?.out_bps ?? 0));
+  const offAir = $derived(sys?.streams_error ?? 0);
 
   const tints: Record<MarkState, string> = {
     onair: 'var(--onair-tint)',
@@ -43,31 +70,37 @@
     {#if since}<span class="since num">{since}</span>{/if}
   </span>
 {:else}
-  <div class="pill" role="status" aria-label="Live numbers" title={target.remote ? `Live data of ${target.name}` : undefined}>
-    <span class="cell link" style:color={link.color}>
-      <svg width="9" height="9" viewBox="0 0 10 10" aria-hidden="true">
-        {#if link.text === 'Live'}
-          <circle cx="5" cy="5" r="4.5" fill="currentColor" />
-        {:else if link.text === 'Connecting'}
-          <circle cx="5" cy="5" r="3.6" fill="none" stroke="currentColor" stroke-width="1.8" />
-        {:else}
-          <rect x="0.75" y="0.75" width="8.5" height="8.5" fill="currentColor" />
-        {/if}
-      </svg>
-      {link.text}
-    </span>
-    {#if live.serverVersion}
-      <span class="cell"><span class="k">Version</span> <span class="num">v{live.serverVersion}</span></span>
-    {/if}
-    <span class="cell">
+  <div class="bar" role="status" aria-label="Live numbers" title={target.remote ? `Live data of ${target.name}` : undefined}>
+    <div class="item state" style:--c={link.color} title={live.serverVersion ? `gammity v${live.serverVersion}` : undefined}>
+      <span class="k">Status</span>
+      <span class="v"><i class="dot" class:ring={link.text !== 'Live' && link.text !== 'Offline'} aria-hidden="true"></i>{link.text}</span>
+    </div>
+    <div class="item streams" title={offAir > 0 ? `${int(offAir)} streams off air` : 'Streams on air / configured'}>
       <span class="k">Streams</span>
-      <span class="num"><strong>{sys ? int(sys.streams_onair) : '-'}</strong>{sys ? ` / ${int(sys.streams_total)}` : ''}</span>
-      {#if sys && sys.streams_error > 0}<span class="num bad" title="Streams off air">{int(sys.streams_error)} off air</span>{/if}
-    </span>
-    <span class="cell"><span class="k">Clients</span> <span class="num"><strong>{sys ? int(sys.sessions) : '-'}</strong></span></span>
-    <span class="cell"><span class="k">In</span> <span class="num"><strong>{sys ? inRate.value : '-'}</strong> {sys ? inRate.unit : ''}</span></span>
-    <span class="cell"><span class="k">Out</span> <span class="num"><strong>{sys ? outRate.value : '-'}</strong> {sys ? outRate.unit : ''}</span></span>
-    <span class="cell"><span class="k">Uptime</span> <span class="num">{sys ? duration(sys.uptime_s) : '-'}</span></span>
+      <span class="v num" class:bad={offAir > 0}>{sys ? `${int(sys.streams_onair)} / ${int(sys.streams_total)}` : '-'}</span>
+    </div>
+    <div class="item clients">
+      <span class="k">Clients</span>
+      <span class="v num">{sys ? int(sys.sessions) : '-'}</span>
+    </div>
+    <div class="item rate" title={dvbBps > 0 ? 'Network input, without the DVB adapters' : 'Network input'}>
+      <span class="k">In</span>
+      <span class="v num"><span class="n">{sys ? net.value : '-'}</span> <span class="u">{sys ? net.unit : ''}</span></span>
+    </div>
+    {#if dvbBps > 0}
+      <div class="item rate" title="Input from DVB adapters, counted apart from the network input">
+        <span class="k">DVB</span>
+        <span class="v num"><span class="n">{dvb.value}</span> <span class="u">{dvb.unit}</span></span>
+      </div>
+    {/if}
+    <div class="item rate out">
+      <span class="k">Out</span>
+      <span class="v num"><span class="n">{sys ? out.value : '-'}</span> <span class="u">{sys ? out.unit : ''}</span></span>
+    </div>
+    <div class="item uptime">
+      <span class="k">Uptime</span>
+      <span class="v num">{sys ? duration(sys.uptime_s) : '-'}</span>
+    </div>
   </div>
 {/if}
 
@@ -92,58 +125,112 @@
     font-size: var(--t-meta);
   }
 
-  .pill {
+  .bar {
     display: inline-flex;
-    align-items: center;
-    gap: 14px;
+    align-items: stretch;
     max-width: 100%;
-    padding: 4px 14px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-pill);
-    background: var(--paper);
     font-size: var(--t-meta);
     font-variant-numeric: tabular-nums;
-    line-height: 18px;
+    line-height: 16px;
     white-space: nowrap;
     overflow: hidden;
   }
-  .cell {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
+  .item {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 0 14px;
+    border-left: 1px solid var(--line);
   }
-  .link {
-    font-weight: 600;
-    gap: 6px;
+  .item:first-child {
+    padding-left: 0;
+    border-left: 0;
+  }
+  .item:last-child {
+    padding-right: 0;
   }
   .k {
     color: var(--ink-3);
+    font-size: var(--t-small);
   }
-  strong {
-    font-weight: 600;
+  .v {
     color: var(--ink);
+    font-size: var(--t-body);
+    font-weight: 500;
+  }
+  /* Fixed slots: the width of a figure does not depend on its value. */
+  .state .v {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 98px;
+    color: var(--c);
+  }
+  .dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--c);
+  }
+  .dot.ring {
+    background: transparent;
+    box-shadow: inset 0 0 0 2px var(--c);
+  }
+  .streams .v {
+    min-width: 7.5ch;
+  }
+  .clients .v {
+    min-width: 4ch;
+  }
+  .rate .v {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 4px;
+    min-width: 12ch;
+  }
+  .rate .n {
+    display: inline-block;
+    min-width: 4.2ch;
+    text-align: right;
+  }
+  .rate .u {
+    color: var(--ink-3);
+    font-size: var(--t-meta);
+    font-weight: 400;
+  }
+  .uptime .v {
+    min-width: 12ch;
   }
   .bad {
     color: var(--alarm);
-    font-weight: 600;
   }
-  @media (max-width: 1250px) {
-    .k {
+  /* Narrow: the less important items go first. */
+  @media (max-width: 1280px) {
+    .uptime {
       display: none;
     }
-    .pill {
-      gap: 10px;
+  }
+  @media (max-width: 1100px) {
+    .clients {
+      display: none;
     }
   }
   @media (max-width: 900px) {
-    .cell:nth-child(2),
-    .cell:nth-child(6),
-    .cell:nth-child(7) {
+    .out {
       display: none;
     }
   }
-  @media (max-width: 560px) {
-    .pill {
+  @media (max-width: 700px) {
+    .item {
+      padding: 0 10px;
+    }
+    .rate:not(.out) {
+      display: none;
+    }
+  }
+  @media (max-width: 480px) {
+    .item:not(.state) {
       display: none;
     }
   }
