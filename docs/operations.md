@@ -551,6 +551,10 @@ Labels are bounded by the config: `stream`, `input`, `output`, `mux` and `servic
 | `gammity_input_mirror_score` | gauge | `stream`, `input`, `host` | health score (0 to 100) of a URL; only for inputs with `mirrors` |
 | `gammity_output_status` | gauge | `stream`, `output`, `state` | one series per state, 1 for the current one |
 | `gammity_output_bytes_total`, `gammity_output_dropped_chunks_total`, `gammity_output_failures_total` | counter | `stream`, `output` | delivered bytes, chunks dropped for a slow receiver, restarts |
+| `gammity_input_link_peers`, `gammity_input_link_rtt_seconds`, `gammity_input_link_bitrate_bps` | gauge | `stream`, `input` | RIST input: connected peers, round-trip time, bitrate on the wire ([rist.md](rist.md)) |
+| `gammity_input_link_packets_total`, `gammity_input_link_missing_total`, `gammity_input_link_recovered_total`, `gammity_input_link_lost_total`, `gammity_input_link_retransmit_requests_total` | counter | `stream`, `input` | RIST input: packets received, detected missing, recovered, lost for good, retransmissions requested |
+| `gammity_output_link_peers`, `gammity_output_link_rtt_seconds`, `gammity_output_link_bitrate_bps` | gauge | `stream`, `output` | RIST output: connected peers, round-trip time, bitrate sent |
+| `gammity_output_link_packets_total`, `gammity_output_link_retransmitted_total` | counter | `stream`, `output` | RIST output: packets sent, packets resent |
 | `gammity_mux_onair` | gauge | `mux` | 1 when at least one service is on air |
 | `gammity_mux_target_bitrate_bps`, `gammity_mux_output_bitrate_bps`, `gammity_mux_payload_bitrate_bps` | gauge | `mux` | configured constant bitrate, measured bitrate, service packets |
 | `gammity_mux_null_fill_percent` | gauge | `mux` | share of the slots that carried null packets |

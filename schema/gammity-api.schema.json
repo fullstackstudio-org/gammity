@@ -8735,6 +8735,17 @@
             "string",
             "null"
           ]
+        },
+        "transport": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TransportInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Link figures of a transport with retransmission (a `rist` input); absent for others."
         }
       },
       "required": [
@@ -13626,7 +13637,7 @@
           "type": "string"
         },
         "listening": {
-          "description": "The local addresses an SRT listener output is bound to right now (`ip:port`); absent\nwhen it does not listen (outputs on the shared SRT port: see `GET /srt`).",
+          "description": "The local addresses an SRT or RIST listener output is bound to right now\n(`ip:port`); absent when it does not listen (outputs on the shared SRT port: see\n`GET /srt`).",
           "items": {
             "type": "string"
           },
@@ -13684,6 +13695,17 @@
             "string",
             "null"
           ]
+        },
+        "transport": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TransportInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Link figures of a transport with retransmission (a `rist` output); absent for others."
         }
       },
       "required": [
@@ -21565,6 +21587,89 @@
           "type": "string"
         }
       ]
+    },
+    "TransportInfo": {
+      "description": "Link figures of a transport with retransmission (RIST): how the link below the transport\nstream is doing. Counters run since the input or output was created; the others describe\nthe link right now.",
+      "properties": {
+        "bitrate_bps": {
+          "description": "Bitrate on the wire in bit/s, retransmissions included.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "buffer_ms": {
+          "description": "Input: average time packets spent in the recovery buffer, milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lost": {
+          "description": "Input: packets lost for good (not recovered within the buffer).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "missing": {
+          "description": "Input: packets detected missing (each later recovered or lost).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "packets": {
+          "description": "Data packets received (input) or sent (output).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "peers": {
+          "description": "Peers connected right now.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "protocol": {
+          "description": "The protocol: `rist`.",
+          "type": "string"
+        },
+        "quality_hundredths": {
+          "description": "Link quality of the last second in hundredths of a percent (10000 = nothing missing\nor resent).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "recovered": {
+          "description": "Input: missing packets recovered by a retransmission.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retransmitted": {
+          "description": "Output: packets retransmitted. Input: retransmissions requested.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rtt_us": {
+          "description": "Round-trip time in microseconds (0 = unknown or no peer).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "protocol",
+        "peers",
+        "rtt_us",
+        "bitrate_bps",
+        "packets",
+        "missing",
+        "recovered",
+        "lost",
+        "retransmitted",
+        "buffer_ms",
+        "quality_hundredths"
+      ],
+      "type": "object"
     },
     "Tune": {
       "description": "What an adapter tunes to. The `system` key selects the variant.",

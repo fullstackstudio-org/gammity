@@ -20,6 +20,7 @@ cbc.workspace = true
 gammity-config.workspace = true
 gammity-core.workspace = true
 gammity-dvb.workspace = true
+gammity-rist.workspace = true
 gammity-rtmp.workspace = true
 gammity-rtsp.workspace = true
 gammity-segment.workspace = true

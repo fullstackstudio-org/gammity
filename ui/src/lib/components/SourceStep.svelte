@@ -1,6 +1,6 @@
 <script lang="ts" module>
   /** The kinds of source a stream can take, one card each. */
-  export type Kind = 'dvb' | 'srt' | 'udp' | 'http' | 'rtsp' | 'file' | 'media' | 'gammity' | 'stream' | 'capture';
+  export type Kind = 'dvb' | 'srt' | 'rist' | 'udp' | 'http' | 'rtsp' | 'file' | 'media' | 'gammity' | 'stream' | 'capture';
 </script>
 
 <script lang="ts">
@@ -52,6 +52,7 @@
   const CARDS: Card[] = [
     { value: 'dvb', title: 'DVB', text: 'A service from a satellite, cable or terrestrial tuner on this server.', art: art.dvb },
     { value: 'srt', title: 'SRT', text: 'A contribution feed over the internet, as caller or listener.', art: art.srt },
+    { value: 'rist', title: 'RIST', text: 'A reliable contribution feed over the internet (VSF TR-06), as caller or listener.', art: art.srt },
     { value: 'udp', title: 'UDP / multicast', text: 'A multicast or unicast transport stream on the network.', art: art.udp },
     { value: 'http', title: 'HTTP / HLS', text: 'A stream or a playlist from a web address.', art: art.http },
     { value: 'file', title: 'File', text: 'A transport stream file on this server, played in a loop.', art: art.file },
@@ -61,8 +62,8 @@
     { value: 'capture', title: 'Capture device', text: 'A webcam or capture card on this server.', art: art.capture },
     { value: 'rtsp', title: 'RTSP / RTMP', text: 'An IP camera or encoder that speaks RTSP or RTMP.', art: art.rtsp },
   ];
-  const TAB: Record<Kind, Tab | null> = { dvb: 'dvb', srt: 'network', udp: 'network', http: 'network', rtsp: 'network', file: 'file', media: null, stream: null, gammity: 'gammity', capture: 'capture' };
-  const PROTOCOLS: Partial<Record<Kind, string[]>> = { srt: ['srt'], udp: ['udp'], http: ['hls', 'http'], rtsp: ['rtsp', 'rtmp'] };
+  const TAB: Record<Kind, Tab | null> = { dvb: 'dvb', srt: 'network', rist: 'network', udp: 'network', http: 'network', rtsp: 'network', file: 'file', media: null, stream: null, gammity: 'gammity', capture: 'capture' };
+  const PROTOCOLS: Partial<Record<Kind, string[]>> = { srt: ['srt'], rist: ['rist'], udp: ['udp'], http: ['hls', 'http'], rtsp: ['rtsp', 'rtmp'] };
 
   let tab = $state<Tab>('dvb');
   // Media: a picture (an `image` input) or a video (a looping `file` input) of the media library,

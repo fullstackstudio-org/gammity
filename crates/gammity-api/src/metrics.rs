@@ -1294,6 +1294,7 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
         "gammity_output_failures_total",
         "Times the output failed and was restarted.",
     );
+    let mut t = TransportFamilies::new();
 
     for s in &snap.streams {
         let id = s.id.as_str();
@@ -1380,6 +1381,9 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
                     );
                 }
             }
+            if let Some(tr) = &i.transport {
+                t.add_input(&il, tr);
+            }
             if let Some(f) = &i.fetch {
                 fetch_segments.add(&il, f.segments);
                 fetch_failures.add(&il, f.segment_failures);
@@ -1410,6 +1414,9 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
                 output_bytes.add(&ol, bytes);
                 output_drops.add(&ol, dropped);
                 output_failures.add(&ol, failed);
+            }
+            if let Some(tr) = &o.transport {
+                t.add_output(&ol, tr);
             }
         }
     }
@@ -1530,6 +1537,9 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
     ] {
         family.render(&mut out);
     }
+    for family in t.all() {
+        family.render(&mut out);
+    }
     for family in m.all() {
         family.render(&mut out);
     }
@@ -1537,6 +1547,120 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
         family.render(&mut out);
     }
     out
+}
+
+/// The link figures of RIST inputs and outputs. Labels: `stream` and `input` or `output`
+/// (bounded by the config).
+struct TransportFamilies {
+    in_peers: Family,
+    in_rtt: Family,
+    in_bitrate: Family,
+    in_packets: Family,
+    in_missing: Family,
+    in_recovered: Family,
+    in_lost: Family,
+    in_retransmit_requests: Family,
+    out_peers: Family,
+    out_rtt: Family,
+    out_bitrate: Family,
+    out_packets: Family,
+    out_retransmitted: Family,
+}
+
+impl TransportFamilies {
+    fn new() -> Self {
+        Self {
+            in_peers: gauge(
+                "gammity_input_link_peers",
+                "RIST input: peers connected right now.",
+            ),
+            in_rtt: gauge(
+                "gammity_input_link_rtt_seconds",
+                "RIST input: round-trip time to the sender.",
+            ),
+            in_bitrate: gauge(
+                "gammity_input_link_bitrate_bps",
+                "RIST input: bitrate on the wire, retransmissions included.",
+            ),
+            in_packets: counter(
+                "gammity_input_link_packets_total",
+                "RIST input: data packets received.",
+            ),
+            in_missing: counter(
+                "gammity_input_link_missing_total",
+                "RIST input: packets detected missing (each later recovered or lost).",
+            ),
+            in_recovered: counter(
+                "gammity_input_link_recovered_total",
+                "RIST input: missing packets recovered by a retransmission.",
+            ),
+            in_lost: counter(
+                "gammity_input_link_lost_total",
+                "RIST input: packets lost for good (not recovered within the buffer).",
+            ),
+            in_retransmit_requests: counter(
+                "gammity_input_link_retransmit_requests_total",
+                "RIST input: retransmissions requested from the sender.",
+            ),
+            out_peers: gauge(
+                "gammity_output_link_peers",
+                "RIST output: peers connected right now.",
+            ),
+            out_rtt: gauge(
+                "gammity_output_link_rtt_seconds",
+                "RIST output: round-trip time to the receivers (average).",
+            ),
+            out_bitrate: gauge(
+                "gammity_output_link_bitrate_bps",
+                "RIST output: bitrate sent to all peers, retransmissions included.",
+            ),
+            out_packets: counter(
+                "gammity_output_link_packets_total",
+                "RIST output: data packets sent.",
+            ),
+            out_retransmitted: counter(
+                "gammity_output_link_retransmitted_total",
+                "RIST output: packets retransmitted.",
+            ),
+        }
+    }
+
+    fn add_input(&mut self, labels: &[(&str, &str)], t: &crate::dto::TransportInfo) {
+        self.in_peers.add(labels, t.peers);
+        self.in_rtt.add(labels, t.rtt_us as f64 / 1e6);
+        self.in_bitrate.add(labels, t.bitrate_bps);
+        self.in_packets.add(labels, t.packets);
+        self.in_missing.add(labels, t.missing);
+        self.in_recovered.add(labels, t.recovered);
+        self.in_lost.add(labels, t.lost);
+        self.in_retransmit_requests.add(labels, t.retransmitted);
+    }
+
+    fn add_output(&mut self, labels: &[(&str, &str)], t: &crate::dto::TransportInfo) {
+        self.out_peers.add(labels, t.peers);
+        self.out_rtt.add(labels, t.rtt_us as f64 / 1e6);
+        self.out_bitrate.add(labels, t.bitrate_bps);
+        self.out_packets.add(labels, t.packets);
+        self.out_retransmitted.add(labels, t.retransmitted);
+    }
+
+    fn all(&self) -> [&Family; 13] {
+        [
+            &self.in_peers,
+            &self.in_rtt,
+            &self.in_bitrate,
+            &self.in_packets,
+            &self.in_missing,
+            &self.in_recovered,
+            &self.in_lost,
+            &self.in_retransmit_requests,
+            &self.out_peers,
+            &self.out_rtt,
+            &self.out_bitrate,
+            &self.out_packets,
+            &self.out_retransmitted,
+        ]
+    }
 }
 
 /// The metric families of the multiplexes. Labels: `mux`, plus `service` (the `service_id`),

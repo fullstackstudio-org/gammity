@@ -9,6 +9,16 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- **RIST inputs and outputs** (`type: "rist"`, librist 0.2.20 built into the binary): caller or listener, the simple,
+  main (default) and advanced profile, PSK encryption (`secret`, AES-128 or AES-256), a recovery buffer (`buffer_ms`),
+  a bandwidth ceiling and further paths in `peers` for bonding (by `weight`) or redundancy (the receiver merges the
+  paths). RIST outputs also work in multiplexes. The input and output status show the link (`transport`: peers, RTT,
+  bitrate, packets missing, recovered and lost, retransmissions, quality) and `/metrics` has `gammity_input_link_*` and
+  `gammity_output_link_*`. Dashboard: a **RIST** card when adding an input or output, the key settings on the form, the
+  rest under *More options*. Tested against ristsender/ristreceiver and TSDuck. SRP authentication is not available.
+  See [docs/rist.md](docs/rist.md). Build: librist is vendored and compiled with the `cc` crate (an amendment of AD-4,
+  [docs/decisions/rist.md](docs/decisions/rist.md)); the vendored mbedTLS moved into a crate of its own,
+  `gammity-mbedtls-sys`, shared by libsrt and librist.
 - **Saved DVB scans on the server**: every scan that ends with services is written to `<data_dir>/scans/<adapter>-<UTC time>.json`
   (atomically, readable by the server's user only) with its metadata (adapter, device, delivery system, frequency range,
   times, transponder and service counts) and the whole result; the newest 50 are kept. New API: `GET /scans` (newest first,

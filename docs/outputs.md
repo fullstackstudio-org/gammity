@@ -1,7 +1,8 @@
 # Outputs
 
 Every stream sends its processed transport stream to its `outputs`. The output types and their fields are in the
-schema (`schema/gammity.schema.json`) and in the dashboard; this page covers what applies to all of them.
+schema (`schema/gammity.schema.json`) and in the dashboard; this page covers what applies to all of them. RIST outputs
+(and inputs) have their own page: [rist.md](rist.md).
 
 ## Component filters
 

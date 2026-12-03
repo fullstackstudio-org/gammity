@@ -43,6 +43,7 @@ mod http_ts;
 mod image;
 #[allow(unsafe_code)] // Interface lookups and `recvmmsg` need libc; see `net`.
 mod net;
+mod rist;
 pub mod rtmp;
 mod rtp;
 mod rtsp;
@@ -64,6 +65,7 @@ pub use image::{
     fetch_picture_bytes, find_ffmpeg, is_png_or_jpeg,
 };
 pub use net::{NetInterface, list_interfaces};
+pub use rist::{RistFactory, RistInputStats};
 pub use rtmp::{
     RtmpCallerFactory, RtmpCallerStats, RtmpFactory, RtmpRegistry, RtmpServer, RtmpServerConfig,
     RtmpServerListener,
@@ -156,7 +158,7 @@ pub fn stable_member_factory(
 
 /// Builds the source factory for a configured input.
 ///
-/// Supports `udp` (including RTP), `http`, `hls`, `srt`, `rtsp`, `rtmp` in caller mode and `file`; other input types return
+/// Supports `udp` (including RTP), `http`, `hls`, `srt`, `rist`, `rtsp`, `rtmp` in caller mode and `file`; other input types return
 /// [`InputError::Unsupported`].
 pub fn factory_for(input: &Input) -> Result<Arc<dyn SourceFactory>, InputError> {
     match input {
@@ -164,6 +166,7 @@ pub fn factory_for(input: &Input) -> Result<Arc<dyn SourceFactory>, InputError> 
         Input::Http(i) => Ok(Arc::new(HttpFactory::new(i)?)),
         Input::Hls(i) => Ok(Arc::new(HlsFactory::new(i)?)),
         Input::Srt(i) => Ok(Arc::new(SrtFactory::new(i)?)),
+        Input::Rist(i) => Ok(Arc::new(RistFactory::new(i)?)),
         Input::Rtsp(i) => Ok(Arc::new(RtspFactory::new(i)?)),
         Input::Rtmp(i) if i.mode == gammity_config::model::RtmpMode::Caller => {
             Ok(Arc::new(RtmpCallerFactory::new(i)?))

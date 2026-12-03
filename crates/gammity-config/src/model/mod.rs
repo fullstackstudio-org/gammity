@@ -21,6 +21,7 @@ mod output;
 mod pid;
 mod push;
 mod quality;
+mod rist;
 mod rtmp;
 mod rtsp;
 mod settings;
@@ -121,6 +122,10 @@ pub use push::{HttpPush, HttpPushOutput, PushAuth, PushMethod};
 pub use quality::{
     AudioCheck, BlackCheck, EffectiveQuality, FreezeCheck, LoudnessCheck, QualityDefaults,
     SilenceCheck, StreamQuality, VideoCheck, defaults as quality_defaults,
+};
+pub use rist::{
+    RIST_BUFFER_RANGE_MS, RIST_MAX_PEERS, RIST_MAX_SECRET_LEN, RistAes, RistInput, RistLink,
+    RistMode, RistOutput, RistPath, RistPeer, RistProfile,
 };
 pub use rtmp::{RtmpConfig, RtmpListener};
 pub use rtsp::{RtspConfig, RtspListener, RtspOutput};

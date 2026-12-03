@@ -1,11 +1,10 @@
 [package]
 name = "gammity-srt-sys"
-description = "Minimal FFI bindings to libsrt, built statically from vendored libsrt and mbedTLS sources."
+description = "Minimal FFI bindings to libsrt, built statically from vendored libsrt sources (crypto from gammity-mbedtls-sys)."
 version.workspace = true
 edition.workspace = true
-# Our own code is Apache-2.0 OR MIT; the vendored libsrt is MPL-2.0 and mbedTLS Apache-2.0
-# (their LICENSE files are in vendor/).
-license = "(Apache-2.0 OR MIT) AND MPL-2.0 AND Apache-2.0"
+# Our own code is Apache-2.0 OR MIT; the vendored libsrt is MPL-2.0 (vendor/srt/LICENSE).
+license = "(Apache-2.0 OR MIT) AND MPL-2.0"
 repository.workspace = true
 authors.workspace = true
 links = "srt"
@@ -17,6 +16,7 @@ build = "build.rs"
 srt-system = []
 
 [dependencies]
+gammity-mbedtls-sys.workspace = true
 libc.workspace = true
 
 [build-dependencies]

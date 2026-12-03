@@ -325,6 +325,7 @@ fn descramble_mut(input: &mut Input) -> Option<&mut Descramble> {
         Input::Http(i) => i.descramble.as_mut(),
         Input::Hls(i) => i.descramble.as_mut(),
         Input::Srt(i) => i.descramble.as_mut(),
+        Input::Rist(i) => i.descramble.as_mut(),
         Input::Rtsp(i) => i.descramble.as_mut(),
         Input::File(i) => i.descramble.as_mut(),
         Input::Dvb(i) => i.descramble.as_mut(),

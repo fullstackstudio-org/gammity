@@ -5,6 +5,7 @@
   import type { OutputInfo } from '../api-types';
   import { FAIL_CLOSED, failedClosed } from '../drm';
   import { bitrate, bytes, int } from '../format';
+  import { transportFacts } from '../transport';
 
   let {
     output,
@@ -48,6 +49,11 @@
     </span>
     {#if output.listening?.length}
       <span class="fact" data-listening><span class="k">Listening on</span> <span class="mono">{output.listening.join(', ')}</span></span>
+    {/if}
+    {#if output.transport}
+      {#each transportFacts(output.transport, 'output') as f (f.label)}
+        <span class="fact num" data-transport={f.label} title={f.title}><span class="k">{f.label}</span> <span class:bad={f.bad}>{f.value}</span></span>
+      {/each}
     {/if}
     {#if output.gate_open === false}
       <span class="fact" title="A push output of a placed stream: it sends only while this node runs the job and hears from the cluster controller">

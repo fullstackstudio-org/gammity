@@ -1888,6 +1888,49 @@ export type Input = {
   /** Address shorthand with Astra-style options after `#`, for example `udp://eth0@239.1.1.1:1234#src=10.0.0.1` or `srt://host:9000#latency=200`. Fields set explicitly win over the URL. See docs/config-urls.md. */
   url?: string;
 } | {
+  /** AES key length with `secret`: `128` (default) or `256`. */
+  aes?: RistAes;
+  /** Ceiling of the return traffic (retransmission requests) in kbit/s. Default: librist's. */
+  bandwidth_kbps?: number | null;
+  /** Recovery buffer in milliseconds: how long a lost packet may take to be resent. Use
+   * about 4 to 8 times the round-trip time, and the same value on the sender. */
+  buffer_ms?: number;
+  /** Name this side gives in its RTCP reports (CNAME). Default: librist's. */
+  cname?: string | null;
+  /** Descramble this input. Descrambling is only lawful for content you hold the rights to
+   * or have the provider's permission for; see docs/cas.md. */
+  descramble?: Descramble | null;
+  /** Use this input. Off: the input is kept in the list but never started or switched to. */
+  enabled?: boolean;
+  /** Remote host (caller), or local address or multicast group to bind (listener;
+   * default all IPv4 addresses). */
+  host?: string | null;
+  /** A short name for this input, unique within the stream. Logs, alerts and the failover
+   * history use it. */
+  id: string;
+  /** Network interface (name or IP address). */
+  interface?: string | null;
+  /** `listener` waits for the sender on `port`, `caller` connects to a sender that
+   * listens on `host:port`. */
+  mode: RistMode;
+  /** Further paths (bonding or redundancy): what arrives on any of them is merged. */
+  peers?: RistPeer[];
+  /** The program (service) to take from a source that carries several. Empty: the source
+   * is taken as it is. */
+  pnr?: number | null;
+  /** Remote port (caller) or local port (listener). Even for the simple profile. */
+  port: number;
+  /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+   * in the list. */
+  priority?: number | null;
+  /** RIST profile: `simple`, `main` (default) or `advanced`. Both sides must use the same. */
+  profile?: RistProfile;
+  /** Pre-shared passphrase for AES encryption (main and advanced profile). */
+  secret?: Secret | null;
+  /** How long the input may deliver no data before it counts as failed. Default: 5 s. */
+  timeout_s?: number | null;
+  type: "rist";
+} | {
   /** Connection timeout in seconds. */
   connect_timeout_s?: number;
   /** Descramble this input (MPEG-TS payloads only). Descrambling is only lawful for content
@@ -3213,6 +3256,59 @@ export type Output = {
   subtitles?: TsSubtitles;
   type: "srt";
 } | {
+  /** AES key length with `secret`: `128` (default) or `256`. */
+  aes?: RistAes;
+  /** Ceiling of payload plus retransmissions per path in kbit/s. Default: librist's
+   * (100000). Set it above the stream's bitrate with room for retransmissions. */
+  bandwidth_kbps?: number | null;
+  /** Recovery buffer in milliseconds: how long sent packets are kept for retransmission.
+   * Use the same value as the receiver. */
+  buffer_ms?: number;
+  /** Name this side gives in its RTCP reports (CNAME). Default: librist's. */
+  cname?: string | null;
+  /** Disabled outputs are not started. */
+  enabled?: boolean;
+  /** Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+   * `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+   * docs/outputs.md. */
+  filter?: ComponentFilter;
+  /** Remote host or multicast group (caller), or local address to bind (listener). */
+  host?: string | null;
+  /** Output id, unique within the stream. */
+  id: string;
+  /** Network interface (name or IP address). */
+  interface?: string | null;
+  /** `caller` sends to a receiver that listens on `host:port`; `listener` waits on `port`
+   * for a receiver to connect. */
+  mode: RistMode;
+  /** Further paths (bonding or redundancy, see `weight`). */
+  peers?: RistPeer[];
+  /** Remote port (caller) or local port (listener). Even for the simple profile. */
+  port: number;
+  /** RIST profile: `simple`, `main` (default) or `advanced`. Both sides must use the same. */
+  profile?: RistProfile;
+  /** Only for a stream with `transcode`: which part of the stream this output carries, a
+   * rendition id or `source` (the stream before transcoding). Default: the primary (first)
+   * rendition. */
+  rendition?: string | null;
+  /** Pre-shared passphrase for AES encryption (main and advanced profile). */
+  secret?: Secret | null;
+  /** The stage of a placed stream this output runs with: `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` or `rist` caller,
+   * `rtmp` push, `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the
+   * others. Only for streams with `placement`. */
+  stage?: OutputStage | null;
+  /** In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
+   * active node, `always` on both. Default: `active_only` for push outputs (a `rist`
+   * caller among them), `always` for the others. Without `cluster.standby` it has no
+   * effect. */
+  standby?: OutputStandby | null;
+  type: "rist";
+  /** With `peers`: 0 sends every packet over the main path (redundancy, the default); above
+   * 0 takes part in bonding with this weight. */
+  weight?: number;
+} | {
   /** Seconds a generated image stays valid (mode `on_demand` only). */
   cache_s?: number;
   /** Disabled outputs are not started. */
@@ -3776,6 +3872,32 @@ export type Require2fa = false | ("admins" | "all");
 
 /** How the picture is fitted to `width` x `height`. */
 export type Resize = "scale" | "fit" | "crop";
+
+/** AES key length of RIST PSK encryption. */
+export type RistAes = "128" | "256";
+
+/** Who opens the RIST connection. */
+export type RistMode = "caller" | "listener";
+
+/** A further path of a RIST input or output: a second line, another network or another
+ * site. An input merges what arrives on all its paths (bonding, redundancy); an output
+ * sends to all of them (see `weight`). */
+export interface RistPeer {
+  /** Remote host (caller) or local address or multicast group to bind (listener). */
+  host?: string | null;
+  /** Network interface (name or IP address) of this path. */
+  interface?: string | null;
+  /** `caller` or `listener`. Default: the mode of the input or output. */
+  mode?: RistMode | null;
+  /** Remote port (caller) or local port (listener). */
+  port: number;
+  /** Output only: 0 sends every packet over this path (redundancy, the default); above 0
+   * spreads the packets over the paths with a weight in that ratio (bonding). */
+  weight?: number;
+}
+
+/** RIST profile (VSF TR-06). */
+export type RistProfile = "simple" | "main" | "advanced";
 
 /** Role of a user or API token. */
 export type Role = "admin" | "operator" | "observer" | "stream";

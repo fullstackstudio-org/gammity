@@ -2759,6 +2759,8 @@ export interface InputInfo {
   t2mi?: T2miInfo | null;
   /** Address, URL (without credentials) or path. */
   target?: string | null;
+  /** Link figures of a transport with retransmission (a `rist` input); absent for others. */
+  transport?: TransportInfo | null;
 }
 
 /** What the active input delivers, before processing. */
@@ -4375,8 +4377,9 @@ export interface OutputInfo {
   id: string;
   /** Output type. */
   kind: string;
-  /** The local addresses an SRT listener output is bound to right now (`ip:port`); absent
-   * when it does not listen (outputs on the shared SRT port: see `GET /srt`). */
+  /** The local addresses an SRT or RIST listener output is bound to right now
+   * (`ip:port`); absent when it does not listen (outputs on the shared SRT port: see
+   * `GET /srt`). */
   listening?: string[];
   /** Low-latency HLS figures of a running HLS output with `low_latency`. */
   low_latency?: OutputLowLatency | null;
@@ -4394,6 +4397,8 @@ export interface OutputInfo {
   state: OutputState;
   /** Destination address or path. */
   target?: string | null;
+  /** Link figures of a transport with retransmission (a `rist` output); absent for others. */
+  transport?: TransportInfo | null;
 }
 
 /** The low-latency HLS state of a running output, in the stream detail. */
@@ -6800,6 +6805,35 @@ export interface TranscodingCapabilities {
 
 /** OFDM transmission mode. */
 export type TransmissionMode = "auto" | "1k" | "2k" | "4k" | "8k" | "16k" | "32k";
+
+/** Link figures of a transport with retransmission (RIST): how the link below the transport
+ * stream is doing. Counters run since the input or output was created; the others describe
+ * the link right now. */
+export interface TransportInfo {
+  /** Bitrate on the wire in bit/s, retransmissions included. */
+  bitrate_bps: number;
+  /** Input: average time packets spent in the recovery buffer, milliseconds. */
+  buffer_ms: number;
+  /** Input: packets lost for good (not recovered within the buffer). */
+  lost: number;
+  /** Input: packets detected missing (each later recovered or lost). */
+  missing: number;
+  /** Data packets received (input) or sent (output). */
+  packets: number;
+  /** Peers connected right now. */
+  peers: number;
+  /** The protocol: `rist`. */
+  protocol: string;
+  /** Link quality of the last second in hundredths of a percent (10000 = nothing missing
+   * or resent). */
+  quality_hundredths: number;
+  /** Input: missing packets recovered by a retransmission. */
+  recovered: number;
+  /** Output: packets retransmitted. Input: retransmissions requested. */
+  retransmitted: number;
+  /** Round-trip time in microseconds (0 = unknown or no peer). */
+  rtt_us: number;
+}
 
 /** What an adapter tunes to. The `system` key selects the variant. */
 export type Tune = {

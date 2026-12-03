@@ -521,6 +521,9 @@ impl StatsHub {
                                 .collect()
                         })
                         .unwrap_or_default(),
+                    transport: running
+                        .and_then(|o| o.stats.transport.get())
+                        .map(|t| convert::transport_info(t)),
                 }
             })
             .collect();

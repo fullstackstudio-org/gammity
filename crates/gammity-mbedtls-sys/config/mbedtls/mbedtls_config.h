@@ -1,12 +1,15 @@
 /*
- * Minimal mbedTLS configuration for the libsrt encryption layer (haicrypt) in gammity.
+ * Minimal mbedTLS configuration for the libsrt encryption layer (haicrypt) and the librist
+ * PSK encryption in gammity.
  *
- * haicrypt needs: AES (ECB for key wrapping, CTR for payload encryption), PBKDF2-HMAC-SHA1
+ * haicrypt needs AES (ECB for key wrapping, CTR for payload encryption), PBKDF2-HMAC-SHA1
  * (passphrase to key-encrypting key) and a CTR-DRBG seeded from the platform entropy source
- * (session keys and salt). No TLS, X.509, bignum or PSA code is built.
+ * (session keys and salt). librist's PSK mode needs AES-CTR, PBKDF2-HMAC-SHA256 and the
+ * same CTR-DRBG. No TLS, X.509, bignum or PSA code is built (so no SRP in librist).
  *
- * It shadows the upstream mbedtls/mbedtls_config.h: build.rs puts this directory first on
- * the include path of both the mbedTLS sources and libsrt, so the structure layouts agree.
+ * It shadows the upstream mbedtls/mbedtls_config.h: the build scripts put this directory
+ * first on the include path of the mbedTLS sources, libsrt and librist, so the structure
+ * layouts agree.
  */
 #ifndef GAMMITY_MBEDTLS_CONFIG_H
 #define GAMMITY_MBEDTLS_CONFIG_H

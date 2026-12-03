@@ -1196,6 +1196,7 @@ dependencies = [
  "bytes",
  "gammity-config",
  "gammity-core",
+ "gammity-rist",
  "gammity-rtmp",
  "gammity-rtsp",
  "gammity-srt",
@@ -1215,6 +1216,13 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "tracing",
+]
+
+[[package]]
+name = "gammity-mbedtls-sys"
+version = "0.7.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -1246,6 +1254,7 @@ dependencies = [
  "gammity-dvb",
  "gammity-ocr",
  "gammity-output",
+ "gammity-rist",
  "gammity-rtmp",
  "gammity-rtsp",
  "gammity-segment",
@@ -1272,6 +1281,29 @@ dependencies = [
  "tokio-util",
  "tracing",
  "zeroize",
+]
+
+[[package]]
+name = "gammity-rist"
+version = "0.7.0"
+dependencies = [
+ "bytes",
+ "gammity-config",
+ "gammity-rist-sys",
+ "libc",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "gammity-rist-sys"
+version = "0.7.0"
+dependencies = [
+ "cc",
+ "gammity-mbedtls-sys",
+ "libc",
 ]
 
 [[package]]
@@ -1336,6 +1368,7 @@ version = "0.7.0"
 dependencies = [
  "cc",
  "cmake",
+ "gammity-mbedtls-sys",
  "libc",
  "pkg-config",
 ]
