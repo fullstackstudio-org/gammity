@@ -412,7 +412,7 @@
       confirming = removalConfirm(removed);
       return;
     }
-    const high = impactConfirm(plan, { free: 1 });
+    const high = impactConfirm(plan);
     if (high) {
       confirming = high;
       return;

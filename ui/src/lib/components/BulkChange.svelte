@@ -171,7 +171,7 @@
     const removes = (body.operations ?? []).filter((o) => o.op === 'remove');
     const high = removes.length > 0
       ? removalConfirm(removes.map((o) => `${String(o.match?.type ?? '').replace('_', '-').toUpperCase()} outputs of ${countOf(body.ids.length, noun)}`))
-      : impactConfirm(plan, { free: 1 });
+      : impactConfirm(plan);
     if (high) {
       confirming = high;
       return;

@@ -406,7 +406,7 @@ export class EditSession {
       };
     }
     const own = [this.id, this.mine.id].filter((x): x is string => typeof x === 'string');
-    return impactConfirm(plan, { own });
+    return impactConfirm(plan);
   }
 
   async save() {

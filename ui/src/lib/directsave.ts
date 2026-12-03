@@ -24,31 +24,35 @@ export function reviewChangesOn(): boolean {
  * (the stream being edited): restarting those is expected. Of the other channels, `free` may
  * restart without asking (a settings form: one channel).
  */
-export function impactConfirm(plan: Plan | null, opts: { own?: string[]; free?: number } = {}): QuickConfirm | null {
+export function impactConfirm(plan: Plan | null): QuickConfirm | null {
   if (!plan) return null;
   if (plan.severity === 'process_restart') {
     return { title: 'Restart gammity?', text: 'This change only takes effect after gammity restarts: every channel stops for a moment.', label: 'Save and restart gammity' };
   }
-  const own = opts.own ?? [];
+  // Any change that interrupts a channel asks first, also when it is the stream being edited:
+  // a restart is never a side effect people find out about afterwards.
   const all = interruptedStreams(plan);
-  const others = all.filter((id) => !own.includes(id));
-  if (plan.severity === 'global' || others.length > (opts.free ?? 0)) {
+  if (plan.severity === 'global' || all.length > 0) {
     const n = all.length;
-    const names = all.slice(0, 5).join(', ');
+    const name = (id: string) => live.rows[id]?.name || id;
+    const names = all.slice(0, 5).map(name).join(', ');
     return {
-      title: `Restart ${n} ${n === 1 ? 'channel' : 'channels'}?`,
-      text: n > 0 ? `Saving restarts ${names}${n > 5 ? ` and ${n - 5} more` : ''}. Viewers of those channels get a short interruption.` : 'This change affects every channel.',
-      label: n > 0 ? `Save and restart ${n}` : 'Save',
+      title: n === 1 ? `Restart ${name(all[0])}?` : `Restart ${n} ${n === 1 ? 'channel' : 'channels'}?`,
+      text:
+        n > 0
+          ? `Saving restarts ${names}${n > 5 ? ` and ${n - 5} more` : ''}. Viewers get a short interruption while ${n === 1 ? 'it starts' : 'they start'} again.`
+          : 'This change affects every channel.',
+      label: n === 1 ? 'Save and restart' : n > 0 ? `Save and restart ${n}` : 'Save',
     };
   }
   return null;
 }
 
-/** The words of a saved change for its message: ", MTV restarts", ", nothing restarts". */
+/** The words of a saved change for its message: ", MTV restarts"; nothing when no channel restarts. */
 export function impactWords(plan: Plan | null): string {
   if (!plan || !Array.isArray(plan.items)) return '';
   const ids = interruptedStreams(plan);
-  if (ids.length === 0) return ', nothing restarts';
+  if (ids.length === 0) return '';
   const name = (id: string) => live.rows[id]?.name || id;
   return ids.length === 1 ? `, ${name(ids[0])} restarts` : `, ${ids.length} channels restart`;
 }
