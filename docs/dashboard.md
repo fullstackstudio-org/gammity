@@ -291,7 +291,7 @@ narrow screen the columns stack.
 **Settings** holds what no other tab has, as form sections: *Name and description* (with the id and its Rename action;
 the playlist id and logo under More options), *Grouping* (category and tags), *Guide* (the programme guide of the
 channel; the EIT options under More options), *Starting* (always on or on demand, the idle timeout), *Picture*,
-*Quality monitoring*, *Placement* and the raw JSON of the stream.
+*Quality monitoring* and *Placement*.
 
 **DVR** holds the recording of the stream (see [dvr.md](dvr.md)): the settings as form sections and, below them, the archive.
 
@@ -362,7 +362,7 @@ one line. The **Devices** tab lists the tuners found on the machine.
 ![The DVB adapters](images/dashboard/adapters.png)
 
 An adapter has the tabs Overview (state, the signal history once the card has had lock, the streams using it), Tuning,
-Services (the scanned services, with **Create stream**), Filters, CI & descrambling, Events and Advanced. Softcams and
+Services (the scanned services, with **Create stream**), Filters, CI & descrambling and Events. Softcams and
 the descrambling default are in Settings > DVB & CAS, with their live state next to them.
 
 ## Media
@@ -377,7 +377,7 @@ where you can also upload a new file and use it at once.
 
 The **Multiplexes** tab lists one line per multiplex: network, how the constant bit rate is filled (service packets,
 tables, null packets), the services on air and the outputs. A multiplex has the tabs Overview, Services, Delivery & SI,
-Outputs, Access, Sessions, Analysis and Advanced; see [multiplex.md](multiplex.md).
+Outputs, Access, Sessions and Analysis; see [multiplex.md](multiplex.md).
 
 ![The multiplexes](images/dashboard/multiplexes.png)
 

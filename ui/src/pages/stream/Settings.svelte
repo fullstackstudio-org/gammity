@@ -2,7 +2,7 @@
   // Settings of one stream that belong to no other tab, as form sections (form/FormSection.svelte):
   // the name and description, the grouping (category and tags), the programme guide, how the
   // stream starts, the picture shown without a signal, quality monitoring and, in a cluster, the
-  // placement. The id (rename) is here too, and the raw JSON of the stream at the end. Inputs,
+  // placement. The id (rename) is here too. Inputs,
   // processing, transcoding, DVR and outputs have their own tabs.
   import type { Node } from '../../lib/schema';
   import { live } from '../../lib/live.svelte';

@@ -21,7 +21,6 @@
   import { networkLcns, newDelivery, nextLcn, nextServiceId, type CfgMux } from '../lib/muxcfg';
   import { muxHref, muxTabs, newMuxHref, router, streamHref, type MuxTab } from '../lib/router.svelte';
   import type { Node } from '../lib/schema';
-  import AdvancedJson from '../lib/components/AdvancedJson.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import DeleteReview from '../lib/components/DeleteReview.svelte';
   import EditBar from '../lib/components/EditBar.svelte';
@@ -740,12 +739,6 @@
           {/if}
         </div>
       </div>
-    {:else if tab === 'advanced'}
-      {#snippet advancedBody()}
-        <AdvancedJson {s} />
-        <p class="t-small">Changes here join the unsaved changes of the other tabs. To change the whole config, use Settings, Raw JSON.</p>
-      {/snippet}
-      {@render settingsOnly(advancedBody)}
     {/if}
 
     {#if settingsTab}<EditBar {s} />{/if}

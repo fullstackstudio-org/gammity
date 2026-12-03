@@ -31,7 +31,6 @@
   import { adapterHref, adapterScanHref, adapterTabs, newAdapterHref, newStreamHref, router, streamHref, type AdapterTab } from '../lib/router.svelte';
   import { toasts } from '../lib/toast.svelte';
   import AdapterStateMark from '../lib/components/AdapterStateMark.svelte';
-  import AdvancedJson from '../lib/components/AdvancedJson.svelte';
   import FormSection from '../lib/form/FormSection.svelte';
   import Chart, { type ChartSeries } from '../lib/components/Chart.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
@@ -306,7 +305,6 @@
     s.draft.diseqc = { ...(s.draft.diseqc ?? {}), order: (e.currentTarget as HTMLSelectElement).value };
   }
 
-  let advOverview = $state(false);
   const RECEPTION_KEYS = ['pid_filter', 'max_filters', 'lock_timeout_s', 'relock_grace_s', 'no_data_restart_s', 'dvr_buffer_kb'];
   /** How many of these settings hold a value (shown on a closed "More options"). */
   const countSet = (keys: string[]) => keys.filter((k) => hasValue(s.draft?.[k])).length;
@@ -578,17 +576,6 @@
               {/if}
             </FormSection>
           {/if}
-
-          <FormSection
-            title="Raw JSON"
-            intro="The settings of this adapter as JSON. Changes here join the unsaved changes of the other tabs; for the whole config use Settings, Raw config."
-            moreKey="adapter-json"
-            moreLabel="Show the JSON"
-            bind:moreOpen={advOverview}
-            more={rawJson}
-          >
-            {#snippet children()}{/snippet}
-          </FormSection>
         </div>
         {#snippet deviceNumbers()}
           <p class="t-small">They match <code class="mono">/dev/dvb/adapterN/frontendM</code>.</p>
@@ -597,9 +584,6 @@
             <div data-setting="frontend"><Field node={s.props.frontend} bind:value={s.draft.frontend} path="frontend" /></div>
             <div data-setting="device_path"><Field node={s.props.device_path} bind:value={s.draft.device_path} path="device_path" /></div>
           </div>
-        {/snippet}
-        {#snippet rawJson()}
-          {#if advOverview}<AdvancedJson {s} />{/if}
         {/snippet}
       {/snippet}
       {@render settingsOnly(overviewSettings)}

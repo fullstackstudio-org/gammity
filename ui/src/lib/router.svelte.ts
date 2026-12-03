@@ -58,8 +58,8 @@ export const streamTabs: { key: StreamTab; label: string; settings?: boolean }[]
 ];
 
 /**
- * The tabs of the stream page before the redesign and where their content lives now: the guide,
- * the raw JSON and the other stream-level settings are in Settings, "who may watch" in Outputs,
+ * The tabs of the stream page before the redesign and where their content lives now: the guide
+ * and the other stream-level settings are in Settings, "who may watch" in Outputs,
  * scrambling in Processing, the archive (and the recording settings) in DVR and the log in
  * Analysis (its Log view).
  */
@@ -73,7 +73,7 @@ export const MOVED_STREAM_TABS: Record<string, { tab: StreamTab; view?: string }
   config: { tab: 'settings' },
 };
 
-export type MuxTab = 'overview' | 'services' | 'delivery' | 'outputs' | 'access' | 'sessions' | 'analysis' | 'advanced';
+export type MuxTab = 'overview' | 'services' | 'delivery' | 'outputs' | 'access' | 'sessions' | 'analysis';
 
 export const muxTabs: { key: MuxTab; label: string; settings?: boolean }[] = [
   { key: 'overview', label: 'Overview', settings: true },
@@ -83,7 +83,6 @@ export const muxTabs: { key: MuxTab; label: string; settings?: boolean }[] = [
   { key: 'access', label: 'Access', settings: true },
   { key: 'sessions', label: 'Sessions' },
   { key: 'analysis', label: 'Analysis' },
-  { key: 'advanced', label: 'Advanced' },
 ];
 
 /** The tabs of the sessions page: who is watching now, and the viewing statistics. */
