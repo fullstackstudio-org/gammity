@@ -728,6 +728,7 @@ fn lower_stream(config: &Config, s: &Stream, t: &StreamTranscode) -> LoweredStre
             priority: sp.priority,
             cpu: None,
             zone: None,
+            gpu_upgrade: true,
         });
     let placement_defaulted = defaulted.is_some();
     let transcoder = Transcoder {

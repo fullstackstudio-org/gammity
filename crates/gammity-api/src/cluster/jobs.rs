@@ -130,6 +130,14 @@ pub struct TranscodeDemand {
     /// `placement.cpu`: the cores to count, whatever the plan on a node says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_override: Option<f64>,
+    /// `placement.gpu_upgrade`: the scheduler may move the ladder to a GPU node once one has
+    /// room, when it runs on the CPU.
+    #[serde(default = "yes")]
+    pub gpu_upgrade: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl TranscodeDemand {
@@ -319,7 +327,8 @@ pub fn extract(config: &Config) -> Vec<Job> {
             .and_then(|p| p.bitrate_mbps)
             .filter(|b| b.is_finite() && *b > 0.0)
             .unwrap_or(DEFAULT_BITRATE_MBPS);
-        let ladder = ladder_demand(config, tc, p.cpu);
+        let mut ladder = ladder_demand(config, tc, p.cpu);
+        ladder.gpu_upgrade = p.gpu_upgrade;
         let cpu = ladder
             .cpu_override
             .unwrap_or_else(|| BASE_CORES + ladder.renditions.iter().map(|r| r.cores).sum::<f64>());
@@ -521,6 +530,7 @@ fn ladder_demand(config: &Config, tc: &Transcoder, cpu: Option<f64>) -> Transcod
             renditions: Vec::new(),
             filters: Vec::new(),
             cpu_override,
+            gpu_upgrade: true,
         };
     };
     let renditions: Vec<RenditionDemand> = r
@@ -557,6 +567,7 @@ fn ladder_demand(config: &Config, tc: &Transcoder, cpu: Option<f64>) -> Transcod
         filters: filters_of(&r),
         renditions,
         cpu_override,
+        gpu_upgrade: true,
     }
 }
 

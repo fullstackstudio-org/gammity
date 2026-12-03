@@ -106,6 +106,10 @@ pub struct JobUse {
     pub cpu_cores: f64,
     /// A rendition that wants a GPU runs on the CPU (or waits) because a GPU is degraded.
     pub gpu_degraded: bool,
+    /// The ladder asks for a GPU (`hw` other than `none`) but encodes video on the CPU, for
+    /// whatever reason (no GPU had room when the worker started, none is usable, one is
+    /// degraded). The cluster scheduler moves such a ladder to a node where it fits on GPUs.
+    pub software: bool,
 }
 
 /// The transcoding part of a node's status.
@@ -228,6 +232,7 @@ fn job_use(job: &JobInput, any_degraded: bool) -> JobUse {
             gpu_degraded: any_degraded
                 && job.hw != HwKind::None
                 && job.state == TranscoderState::Queued,
+            software: false,
         };
     }
     let mut cores = BASE_CORES;
@@ -250,6 +255,7 @@ fn job_use(job: &JobInput, any_degraded: bool) -> JobUse {
         gpu: job.holds.clone(),
         cpu_cores: cores,
         gpu_degraded: any_degraded && job.hw != HwKind::None && software_video,
+        software: job.hw != HwKind::None && software_video,
     }
 }
 
@@ -320,6 +326,8 @@ mod tests {
         // 0.5 base + 0.25 (hd on the GPU) + 1.0 (sd on the CPU).
         assert!((r.cores - 1.75).abs() < 1e-9, "{}", r.cores);
         assert!(!r.jobs["t"].gpu_degraded);
+        // A rendition of a GPU ladder is encoded on the CPU.
+        assert!(r.jobs["t"].software);
         // With a degraded GPU the CPU rendition is a GPU rendition that fell back.
         let r = build(&caps, &m.snapshot(), true, &[job]);
         assert!(r.jobs["t"].gpu_degraded);
@@ -339,6 +347,32 @@ mod tests {
         assert_eq!(r.cores, 0.0);
         assert!(!r.jobs["t"].running);
         assert!(!r.jobs["t"].gpu_degraded);
+        assert!(!r.jobs["t"].software);
+    }
+
+    #[test]
+    fn a_ladder_entirely_on_the_gpu_or_without_a_gpu_is_not_software() {
+        let caps = testing::nvidia_capabilities(1, 8000);
+        let m = crate::GpuManager::new();
+        m.sync(&caps);
+        let renditions = ladder(&[("hd", 1080)]);
+        let mut job = JobInput {
+            id: "t".into(),
+            state: TranscoderState::Running,
+            hw: HwKind::Auto,
+            renditions: vec![(renditions[0].clone(), Some("h264_nvenc".into()))],
+            holds: Vec::new(),
+        };
+        let r = build(&caps, &m.snapshot(), false, std::slice::from_ref(&job));
+        assert!(!r.jobs["t"].software);
+        // `hw: auto` that fell back to libx264: software.
+        job.renditions[0].1 = Some("libx264".into());
+        let r = build(&caps, &m.snapshot(), false, std::slice::from_ref(&job));
+        assert!(r.jobs["t"].software);
+        // `hw: none` never asked for a GPU.
+        job.hw = HwKind::None;
+        let r = build(&caps, &m.snapshot(), false, &[job]);
+        assert!(!r.jobs["t"].software);
     }
 
     #[test]

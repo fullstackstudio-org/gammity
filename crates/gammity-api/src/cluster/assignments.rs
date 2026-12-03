@@ -163,6 +163,8 @@ struct State {
     adopted: bool,
     /// When `auto` rebalancing last moved a job (cluster clock).
     last_auto_ms: Option<u64>,
+    /// What the GPU upgrade rule of the scheduler remembers between rounds (cluster clock).
+    upgrades: scheduler::GpuUpgrades,
     /// Until when this node may run its exclusive jobs (cluster clock).
     fence_until: Option<u64>,
     /// Jobs `cluster_job_unplaced` was raised for (cleared once placed).
@@ -611,6 +613,7 @@ impl Placement {
                     gpu: Vec::new(),
                     cpu_cores: None,
                     gpu_degraded: false,
+                    software: false,
                 }
             })
             .collect();
@@ -680,6 +683,7 @@ impl Placement {
         if st.term_start.map(|(t, _)| t) != Some(term) {
             st.term_start = Some((term, now));
             st.adopted = false;
+            st.upgrades = scheduler::GpuUpgrades::default();
         }
         let started = st.term_start.map_or(now, |(_, at)| at);
         let term_age = now.saturating_sub(started);
@@ -701,7 +705,11 @@ impl Placement {
         let jobs = jobs::extract(&config);
         let facts = capacity::facts(&cluster, &view, &own, now);
         let settings =
-            Settings::for_lease(u64::from(cluster.lease_ms), cluster.scheduler.rebalance);
+            Settings::for_lease(u64::from(cluster.lease_ms), cluster.scheduler.rebalance)
+                .with_gpu_upgrade(
+                    cluster.scheduler.gpu_upgrade,
+                    cluster.scheduler.gpu_upgrade_after_s,
+                );
         let previous = Arc::clone(&st.table);
         let out = scheduler::schedule(scheduler::Input {
             jobs: &jobs,
@@ -713,6 +721,7 @@ impl Placement {
             settings: &settings,
             requests,
             last_auto_ms: st.last_auto_ms,
+            upgrades: &st.upgrades,
         });
         if !commit {
             return Ok(out);
@@ -720,6 +729,7 @@ impl Placement {
         if out.auto_moved {
             st.last_auto_ms = Some(now);
         }
+        st.upgrades = out.upgrades.clone();
         self.raise(api, &mut st, &previous, &out, &jobs, &facts);
         if out.table != *previous {
             if out.table.version() != previous.version() {
@@ -765,12 +775,7 @@ impl Placement {
                 kind: StreamEventKind::ClusterJobMoved,
                 input: Some(m.to.clone()),
                 from: Some(from.clone()),
-                reason: format!(
-                    "{} moved from {from} to {} ({})",
-                    m.job,
-                    m.to,
-                    m.cause.as_str()
-                ),
+                reason: move_reason(m, &from),
                 at_ms,
                 switch: None,
             });
@@ -955,6 +960,19 @@ pub fn jobs_view(svc: &ClusterService, config: &gammity_config::Config) -> Clust
     let mut ids: BTreeSet<&str> = jobs.iter().map(|j| j.id.as_str()).collect();
     ids.extend(table.entries.keys().map(String::as_str));
     ids.extend(table.pending.keys().map(String::as_str));
+    let encoding = |node: &str, job: &Job| {
+        let t = job.transcode.as_ref().filter(|t| t.wants_gpu())?;
+        let nt = facts.iter().find(|f| f.id == node)?.transcode.as_ref()?;
+        let plan = super::ladder::measured(t, nt, nt.jobs.get(&job.id)?)?;
+        Some(
+            match plan.tier {
+                super::ladder::Tier::Full => "gpu",
+                super::ladder::Tier::Partial => "partial",
+                super::ladder::Tier::Software => "cpu",
+            }
+            .to_owned(),
+        )
+    };
     let reported = |node: &str, job: &str| {
         facts
             .iter()
@@ -1018,6 +1036,11 @@ pub fn jobs_view(svc: &ClusterService, config: &gammity_config::Config) -> Clust
                 handover_from: entry.and_then(|e| e.handover_from.clone()),
                 since_ms: entry.and_then(|e| to_wall(e.since_ms)),
                 reported: entry.and_then(|e| reported(&e.node, id)),
+                cause: entry.and_then(|e| e.cause).map(|c| c.as_str().to_owned()),
+                encoding: entry
+                    .zip(job)
+                    .filter(|(e, _)| reported(&e.node, id).as_deref() == Some("running"))
+                    .and_then(|(e, j)| encoding(&e.node, j)),
                 pending: if entry.is_some() { None } else { pending },
             }
         })
@@ -1214,6 +1237,23 @@ pub fn stream_view(
     }))
 }
 
+/// The text of the `cluster_job_moved` event of `m`, which left `from`.
+#[must_use]
+pub fn move_reason(m: &scheduler::Move, from: &str) -> String {
+    match m.cause {
+        scheduler::MoveCause::GpuUpgrade => format!(
+            "{} moved to GPU on {} (it ran on the CPU of {from})",
+            m.job, m.to
+        ),
+        cause => format!(
+            "{} moved from {from} to {} ({})",
+            m.job,
+            m.to,
+            cause.as_str()
+        ),
+    }
+}
+
 /// The API form of the moves of a round.
 #[must_use]
 pub fn moves_view(out: &Output, preview: bool) -> ClusterMoves {
@@ -1321,6 +1361,7 @@ mod tests {
                     exclusive,
                     since_ms: 0,
                     fenced_since_ms: None,
+                    cause: None,
                 },
             );
         }
@@ -1361,6 +1402,7 @@ mod tests {
             exclusive,
             since_ms: 0,
             fenced_since_ms: None,
+            cause: None,
         }
     }
 

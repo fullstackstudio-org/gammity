@@ -3385,6 +3385,20 @@
     "ClusterJobView": {
       "description": "One job and where it runs.",
       "properties": {
+        "cause": {
+          "description": "Why it got its node: `placed`, `failover`, `invalid`, `drain`, `rebalance`, `manual`,\n`gpu_degraded` or `gpu_upgrade` (absent: adopted by a new controller).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "encoding": {
+          "description": "A transcode ladder that asks for a GPU, as its node reports it: `gpu` (all of it on\nGPUs), `partial` (some renditions on the CPU) or `cpu` (all of it on the CPU).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "exclusive": {
           "description": "Why it is exclusive (empty: it is not).",
           "items": {
@@ -3579,7 +3593,7 @@
       "description": "One job that moves.",
       "properties": {
         "cause": {
-          "description": "`placed`, `failover`, `invalid`, `drain`, `rebalance` or `manual`.",
+          "description": "`placed`, `failover`, `invalid`, `drain`, `rebalance`, `manual`, `gpu_degraded` or\n`gpu_upgrade`.",
           "type": "string"
         },
         "from": {
@@ -8895,6 +8909,10 @@
             "string",
             "null"
           ]
+        },
+        "software": {
+          "description": "A transcode job whose ladder asks for a GPU encodes video on the CPU (no GPU had room\nwhen it started, or none is usable). The scheduler moves it once to a node where it\nfits on GPUs (`cluster.scheduler.gpu_upgrade`).",
+          "type": "boolean"
         },
         "state": {
           "default": "",

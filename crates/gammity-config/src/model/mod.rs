@@ -60,11 +60,12 @@ pub use clients::{
 pub use cluster::{
     BalancerSettings, BalancerZone, Cluster, ClusterGroup, ClusterNode, ClusterRole,
     ClusterStandby, ClusterSync, ClusterTls, ClusterTransport, DvrFallback, DvrPlacement, Hop,
-    HopSource, MAX_BALANCER_ZONES, MAX_CLUSTER_NODES, MAX_DVR_REPLICAS, MAX_LEASE_MS,
-    MAX_PLACEMENT_PRIORITY, MAX_STANDBY_DEAD_AFTER_MS, MAX_STANDBY_PREEMPT_DELAY_MS,
-    MAX_STANDBY_WITNESSES, MAX_TRANSPORT_RULES, MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS,
-    MIN_STANDBY_DEAD_AFTER_MS, MuxPlacement, NodeCapacity, RebalanceMode, SchedulerSettings,
-    StreamPlacement, TranscoderPlacement, TransportRule, WitnessTarget, ZONE_SELECTOR,
+    HopSource, MAX_BALANCER_ZONES, MAX_CLUSTER_NODES, MAX_DVR_REPLICAS, MAX_GPU_UPGRADE_AFTER_S,
+    MAX_LEASE_MS, MAX_PLACEMENT_PRIORITY, MAX_STANDBY_DEAD_AFTER_MS, MAX_STANDBY_PREEMPT_DELAY_MS,
+    MAX_STANDBY_WITNESSES, MAX_TRANSPORT_RULES, MIN_CLUSTER_SECRET_LEN, MIN_GPU_UPGRADE_AFTER_S,
+    MIN_LEASE_MS, MIN_STANDBY_DEAD_AFTER_MS, MuxPlacement, NodeCapacity, RebalanceMode,
+    SchedulerSettings, StreamPlacement, TranscoderPlacement, TransportRule, WitnessTarget,
+    ZONE_SELECTOR,
 };
 pub use drm::{
     ClearKeyLicence, CpixDrmProvider, CpixPreset, DrmConfig, DrmProvider, DrmScheme, DrmSystem,

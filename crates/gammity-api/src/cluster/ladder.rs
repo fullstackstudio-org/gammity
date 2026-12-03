@@ -131,12 +131,21 @@ pub fn measured(t: &TranscodeDemand, nt: &NodeTranscode, usage: &JobUsage) -> Op
             ))
         })
         .collect();
-    Some(Plan {
-        tier: if usage.gpu_degraded {
-            Tier::Partial
+    // A ladder that asks for a GPU but encodes on the CPU: all of it when it holds nothing on
+    // a GPU, else part of it.
+    let tier = if usage.gpu_degraded {
+        Tier::Partial
+    } else if usage.software && t.wants_gpu() {
+        if usage.gpu.is_empty() {
+            Tier::Software
         } else {
-            Tier::Full
-        },
+            Tier::Partial
+        }
+    } else {
+        Tier::Full
+    };
+    Some(Plan {
+        tier,
         gpu,
         cores,
         on_cpu: Vec::new(),
@@ -515,6 +524,7 @@ pub(crate) mod tests {
                 .collect(),
             filters: vec!["scale".to_owned()],
             cpu_override: None,
+            gpu_upgrade: true,
         }
     }
 
@@ -646,6 +656,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_running_ladder_reports_its_tier() {
+        let nt = node(vec![gpu(0, 8)]);
+        let t = ladder(2, HwKind::Auto, OnFull::Cpu);
+        let usage = |gpu: Vec<(String, u32, u64)>, software: bool, degraded: bool| JobUsage {
+            gpu,
+            cpu_cores: Some(2.0),
+            gpu_degraded: degraded,
+            software,
+        };
+        let on_gpu = vec![("nvidia:0".to_owned(), 3, 600)];
+        let tier = |u: &JobUsage| measured(&t, &nt, u).unwrap().tier;
+        assert_eq!(tier(&usage(on_gpu.clone(), false, false)), Tier::Full);
+        assert_eq!(tier(&usage(Vec::new(), true, false)), Tier::Software);
+        assert_eq!(tier(&usage(on_gpu, true, false)), Tier::Partial);
+        assert_eq!(tier(&usage(Vec::new(), true, true)), Tier::Partial);
+        // A node of an older version does not report `software`: as before, a full fit.
+        assert_eq!(tier(&usage(Vec::new(), false, false)), Tier::Full);
+        // A ladder that never asked for a GPU is always a full fit.
+        let none = ladder(2, HwKind::None, OnFull::Cpu);
+        let u = usage(Vec::new(), true, false);
+        assert_eq!(measured(&none, &nt, &u).unwrap().tier, Tier::Full);
+    }
+
+    #[test]
     fn the_baseline_leaves_out_what_the_jobs_report() {
         let mut nt = node(vec![gpu(0, 8)]);
         nt.gpus[0].sessions = 5;
@@ -656,6 +690,7 @@ pub(crate) mod tests {
                 gpu: vec![("nvidia:0".to_owned(), 3, 500)],
                 cpu_cores: Some(1.0),
                 gpu_degraded: false,
+                software: false,
             },
         );
         // Two sessions and 400 MiB belong to something the controller does not place.
