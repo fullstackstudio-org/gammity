@@ -101,7 +101,7 @@ The API is `POST /api/v1/bulk/streams` with `"action": "set_fallback"`, see [api
 
 The files live on the node that received the upload; there is no mechanism that copies them to other nodes. In a
 cluster a stream runs on one node, and a transcoder on another, so **the file must exist at the same path on the node
-that runs the stream or its transcoder** (AD-75a renders the fallback loops there). Until a distribution is built:
+that runs the stream or its transcoder**. Until a distribution is built:
 
 - upload the file on that node (the dashboard of a node shows its own library; use the server switcher), or copy
   `<data_dir>/media/` between nodes with your own tooling, with the same `data_dir` everywhere so the paths agree;

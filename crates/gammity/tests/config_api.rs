@@ -1131,7 +1131,10 @@ async fn stream_plans_for_every_action() {
         .admin(
             Method::POST,
             "/api/v1/streams/a/plan",
-            Some(json!({ "id": "a", "inputs": [] })),
+            Some(json!({ "id": "a", "inputs": [
+                { "id": "i", "type": "file", "path": "/x.ts" },
+                { "id": "i", "type": "file", "path": "/y.ts" }
+            ] })),
         )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);

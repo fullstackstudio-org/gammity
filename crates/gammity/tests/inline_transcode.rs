@@ -793,15 +793,13 @@ fn without_a_fallback_the_stream_goes_down_with_the_alert() {
     );
     wait_until("tv is on air from the worker", LONG, || n.on_air("tv"));
     assert!(fallback_state(&n, 0).is_null(), "fallback off: none");
+    // The status always names the stream's fallback (here its own slate, kept off by the
+    // transcoder); what matters is that the transcoder renders none.
     assert!(
         n.data("/api/v1/streams/tv/status")
             .to_string()
-            .contains("\"transcode\"")
-            && !n
-                .data("/api/v1/streams/tv/status")
-                .to_string()
-                .contains("\"fallback\""),
-        "no fallback input"
+            .contains("\"transcode\""),
+        "the stream is transcoded"
     );
     wait_until("tv goes down", LONG, || !n.on_air("tv"));
     wait_until("the transcoder_down alert", LONG, || {
