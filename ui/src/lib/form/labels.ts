@@ -75,6 +75,7 @@ export const FIELD_LABELS: Record<string, string> = {
   // The settings every input type shares (the input drawer).
   'inputs.pnr': 'Program number',
   'inputs.priority': 'Priority',
+  'inputs.stable': 'Stable mode',
   'inputs.timeout_s': 'No data timeout',
   'inputs.adapter': 'Adapter',
   // Failover of a stream; the global failover (Settings, Stream defaults) shares the words.
@@ -104,7 +105,13 @@ export const PLACEHOLDERS: Record<string, string> = {
 };
 
 /** The path without list indexes: `inputs[2].pnr` is `inputs.pnr`. */
+/** Settings whose help line ends with a link to their page of the documentation on gammity.com. */
+export const DOC_LINKS: Record<string, string> = {
+  'inputs.stable': 'https://gammity.com/docs/inputs#stable-mode',
+};
+
 export const plainPath = (path: string) => path.replace(/\[\d+\]/g, '');
+export const docLinkOf = (path: string): string | undefined => DOC_LINKS[plainPath(path)];
 
 export const fieldLabel = (path: string): string | undefined => FIELD_LABELS[plainPath(path)];
 export const enumLabel = (path: string, value: string): string | undefined => ENUM_LABELS[plainPath(path)]?.[value];

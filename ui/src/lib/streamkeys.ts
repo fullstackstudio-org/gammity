@@ -19,6 +19,7 @@ export const INPUT_KEYS: Record<string, string[]> = {
   dvb: ['adapter', 'pnr'],
   capture: ['video_device', 'audio_device', 'format', 'width', 'height', 'fps'],
   gammity: ['from', 'stream', 'transport'],
+  stream: ['stream'],
   transcode: ['transcoder', 'rendition'],
 };
 
@@ -52,6 +53,7 @@ export const TYPE_WORD: Record<string, string> = {
   dvb: 'DVB',
   capture: 'Capture',
   gammity: 'Gammity link',
+  stream: 'Stream',
   transcode: 'Transcoder',
   http_ts: 'HTTP-TS',
   dash: 'DASH',
@@ -79,7 +81,9 @@ export function splitKeys(
   type: string,
   props: Record<string, Node>,
 ): { key: string[]; advanced: string[]; descramble: boolean } {
-  const wanted = (kind === 'inputs' ? INPUT_KEYS : OUTPUT_KEYS)[type] ?? [];
+  // Priority (the failover order) and stable mode are part of how every input is used, not advanced.
+  const always = kind === 'inputs' ? ['stable', 'priority'] : [];
+  const wanted = [...((kind === 'inputs' ? INPUT_KEYS : OUTPUT_KEYS)[type] ?? []), ...always];
   const key = wanted.filter((k) => k in props);
   const hidden = new Set(['type', 'id', 'enabled', 'descramble', ...key]);
   const advanced = Object.keys(props).filter((k) => !hidden.has(k));
@@ -121,6 +125,9 @@ export function describeItem(item: Obj): string {
       const from = Array.isArray(item.from) ? (item.from as unknown[]).map(String).join(', ') : str('from');
       return `${from || str('url') || '?'} / ${str('stream') ?? '?'}`;
     }
+    case 'stream':
+      // The row and the wizard look the name up (it is live state); this is the id.
+      return str('stream') ?? 'stream not set';
     case 'transcode':
       return `${str('transcoder') ?? '?'} / ${str('rendition') ?? '?'}`;
     case 'http_ts':

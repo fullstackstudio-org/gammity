@@ -134,8 +134,8 @@ test('the key fields of every input and output type exist in the schema and the 
       const split = splitKeys(kind, type, props);
       const placed = new Set([...split.key, ...split.advanced, 'type', 'id', 'enabled', ...(split.descramble ? ['descramble'] : [])]);
       for (const key of Object.keys(props)) expect(placed.has(key), `${def} ${type}.${key}`).toBe(true);
-      // At most six key fields: the drawer shows a few things, not the schema.
-      expect(split.key.length, `${def} ${type} key fields`).toBeLessThanOrEqual(6);
+      // At most six key fields besides priority and stable mode: the drawer shows a few things, not the schema.
+      expect(split.key.filter((k) => k !== 'priority' && k !== 'stable').length, `${def} ${type} key fields`).toBeLessThanOrEqual(6);
     }
   }
 });
@@ -154,8 +154,8 @@ test('the drawer of an input and of an output draws every setting of its type', 
     await openAdvanced(page, d);
     for (const key of props(def, type)) {
       if (key === 'type' || key === 'enabled') continue;
-      // An output has no id field: its id is numbered by the dashboard.
-      if (tab === 'outputs' && key === 'id') continue;
+      // Inputs and outputs have no id field: the dashboard numbers them.
+      if (key === 'id') continue;
       await expect(d.locator(`[data-setting="${key}"]`).first(), `${def} ${type}.${key}`).toBeAttached();
     }
     await d.getByRole('button', { name: 'Done' }).click();
@@ -382,7 +382,7 @@ test('inputs and outputs are added and removed in their tabs, and every write go
   await add.getByLabel('Address').fill('127.0.0.1');
   await add.getByLabel('Port').fill('15001');
   await add.getByRole('button', { name: 'Next' }).click();
-  await expect(add.getByLabel('Name')).toHaveValue('udp-2');
+  await expect(add.getByLabel('Name')).toHaveCount(0);
   await add.getByRole('button', { name: 'Add input' }).click();
   await expect(page.getByRole('button', { name: /^Edit input/ })).toHaveCount(2);
   await expect(unsavedBar(page)).toContainText('1 unsaved change');
@@ -395,7 +395,7 @@ test('inputs and outputs are added and removed in their tabs, and every write go
   expect(streamsInFile().find((s) => s.id === 'e2e-new')?.inputs).toHaveLength(2);
 
   // Remove it again from its drawer.
-  await page.getByRole('button', { name: /^Edit input udp-2/ }).click();
+  await page.getByRole('button', { name: /^Edit input 1$/ }).click();
   await drawer(page).getByRole('button', { name: 'Remove input' }).click();
   await page.locator('[data-confirm-action]').click();
   await reviewAndSave(page);

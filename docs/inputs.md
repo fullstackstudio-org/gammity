@@ -7,9 +7,9 @@ Every stream has one or more inputs; the failover controller puts the best healt
 sound cards), [link.md](link.md) (the `gammity` input), [media-library.md](media-library.md) (the pictures and
 videos of `image` and looping `file` inputs used as a fallback). This page covers what applies to several network inputs.
 
-## Unstable internet sources
+## Stable mode
 
-Streams pulled from the internet (HLS from a CDN, MPEG-TS over HTTP, SRT or UDP over a long path)
+Stable mode makes an unstable internet source usable for a channel that must not stutter. Streams pulled from the internet (HLS from a CDN, MPEG-TS over HTTP, SRT or UDP over a long path)
 stall, lose segments, serve stale playlists and drop connections. Three things make such a source
 usable for a channel that must not stutter:
 
@@ -39,7 +39,7 @@ usable for a channel that must not stutter:
 }
 ```
 
-### Stable mode
+### Stable mode settings
 
 `stable` on an `hls`, `http`, `srt` or `udp` input:
 

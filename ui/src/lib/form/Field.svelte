@@ -27,7 +27,7 @@
   import { IdFollower, numberedId, slugId, uniqueId } from '../ids';
   import { followLabel } from '../descramble';
   import { FORM_SECTION } from './section';
-  import { enumLabel, fieldLabel, helpOf, placeholderOf, unitOf } from './labels';
+  import { docLinkOf, enumLabel, fieldLabel, helpOf, placeholderOf, unitOf } from './labels';
 
   let {
     node,
@@ -124,6 +124,8 @@
   const messages = $derived(ctx.at(path));
   const invalid = $derived(messages.length > 0);
   const hint = $derived(help ?? (sectioned ? wordsOf(helpOf(shape.node.description)) : hintOf(shape.node.description)));
+  /** A page of the documentation on gammity.com about this setting, linked after its help line. */
+  const docHref = $derived(path ? docLinkOf(path) : undefined);
   const keyName = $derived(path.replace(/\[\d+\]/g, '').split('.').pop() ?? '');
   const numeric = $derived(shape.kind === 'integer' || shape.kind === 'number');
   /** The unit of a number in a form section, shown as a suffix in the field ("s", "ms", "%"). */
@@ -461,11 +463,15 @@
   const emptyOf = () => (mapItem?.kind === 'array' ? [] : '');
 </script>
 
+{#snippet docMore()}
+  {#if docHref}<a class="doclink" href={docHref} target="_blank" rel="noopener noreferrer">How it works</a>{/if}
+{/snippet}
+
 {#snippet message()}
   {#if invalid}
     <p class="err" id="{uid}-m">{messages.join(' ')}</p>
   {:else if hint}
-    <p class="hint" id="{uid}-m">{hint}</p>
+    <p class="hint" id="{uid}-m">{hint} {@render docMore()}</p>
   {/if}
 {/snippet}
 
@@ -1002,7 +1008,7 @@
         {text}
       </label>
     </legend>
-    {#if invalid}<p class="err">{messages.join(' ')}</p>{:else if hint && !(value !== undefined && value !== null)}<p class="hint">{hint}</p>{/if}
+    {#if invalid}<p class="err">{messages.join(' ')}</p>{:else if hint && !(value !== undefined && value !== null)}<p class="hint">{hint} {@render docMore()}</p>{/if}
     {#if value !== undefined && value !== null}{@render fields(true)}{/if}
   </fieldset>
 {:else if shape.kind === 'object'}
@@ -1032,7 +1038,7 @@
         mono
       />
     </div>
-    {#if invalid}<p class="err" id="{uid}-m">{messages.join(' ')}</p>{:else if hint}<p class="hint" id="{uid}-m">{hint}</p>{/if}
+    {#if invalid}<p class="err" id="{uid}-m">{messages.join(' ')}</p>{:else if hint}<p class="hint" id="{uid}-m">{hint} {@render docMore()}</p>{/if}
     {#if value?.[shape.tagKey ?? 'type']}{@render fields(true)}{/if}
   </fieldset>
 {:else}
@@ -1401,6 +1407,10 @@
     font-weight: 500;
   }
   /* In a form section every control takes the width of its column, so fields line up. */
+  .doclink {
+    color: var(--navy);
+    white-space: nowrap;
+  }
   .numbox.sized {
     display: flex;
     position: relative;
