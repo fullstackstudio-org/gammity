@@ -62,8 +62,8 @@
   let player = $state<ComponentProps<typeof StreamPlayer>['player']>();
   let phase = $state('idle');
   const mini = $derived(tab !== 'overview');
-  /** The mini player shows only while there is something running to keep (or a pause to resume). */
-  const miniShown = $derived(mini && phase !== 'idle' && phase !== 'error');
+  /** The mini player shows only while the stream plays (or is loading to play), not when paused or stopped. */
+  const miniShown = $derived(mini && (phase === 'playing' || phase === 'loading'));
   $effect(() => {
     if (!host || !dock) return;
     const target = tab === 'overview' && st.playerSlot ? st.playerSlot : dock;
