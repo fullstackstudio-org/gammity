@@ -232,13 +232,13 @@
           </div>
         {/if}
         <div data-setting="backup">
-          <FailoverSettings bind:value={s.draft.backup} path="backup" scope="stream" inherited={globalFailover} readonly={!s.editable} showFallback={false} />
+          <FailoverSettings bind:value={s.draft.backup} path="backup" scope="stream" inherited={globalFailover} readonly={!s.editable} />
         </div>
       </FormSection>
     {/if}
 
     {#if s.draft}
-      <FormSection title="Fallback" intro="What viewers see when every input has failed.">
+      <FormSection title="When every input has failed" intro="What the stream does when no input works.">
         <FallbackPicker {s} streamId={st.id} bare info={detail?.backup.fallback} />
       </FormSection>
     {/if}

@@ -16,6 +16,8 @@
   import MoreOptions from '../form/MoreOptions.svelte';
   import NumberField from './NumberField.svelte';
   import SettingRow from './SettingRow.svelte';
+  import WhenFailedRows from './WhenFailedRows.svelte';
+  import { fallbackMode, withMode } from '../fallback';
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   type F = Record<string, any>;
@@ -26,7 +28,6 @@
     scope,
     inherited,
     readonly = false,
-    showFallback = true,
   }: {
     /** `settings.failover` or `backup` of a stream; undefined while nothing is set. */
     value: F | null | undefined;
@@ -36,8 +37,6 @@
     /** `settings.failover` as configured (on a stream: what an empty value follows). */
     inherited?: F | null;
     readonly?: boolean;
-    /** Whether to draw the global fallback (picture, clip or stream); a stream has its own section for it. */
-    showFallback?: boolean;
   } = $props();
 
   const ctx = getContext<FormContext>(FORM);
@@ -90,10 +89,19 @@
     { v: 'passive', title: 'Automatic, in turn', help: 'Moves on to the next input when the input on air fails, and stays there. It never goes back by itself.' },
     { v: 'disabled', title: 'Manual only', help: 'Never switches by itself: an operator picks the input on the stream page.' },
   ];
+  const KEEP = { v: 'keep_last', title: 'Keep sending the last input', help: 'The outputs stay up and send whatever that input still delivers; the stream recovers by itself.' };
+  const STOP = { v: 'stop', title: 'Stop the outputs', help: 'The outputs stop sending until an input is healthy again, so receivers see a clear loss of signal.' };
+  // One question, one answer: the fallback is appended as the last input, so keep or stop only
+  // matters once that fails too (docs/failover.md).
   const ON_FAILED = [
-    { v: 'keep_last', title: 'Keep sending the last input', help: 'The outputs stay up and send whatever that input still delivers; the stream recovers by itself.' },
-    { v: 'stop', title: 'Stop the outputs', help: 'The outputs stop sending until an input is healthy again, so receivers see a clear loss of signal.' },
+    { ...KEEP, tag: 'Default' },
+    STOP,
+    { v: 'picture', title: 'Show a picture', help: 'A still picture from the media library, sent after the last input of every stream.' },
+    { v: 'video', title: 'Play a video', help: 'A clip from the media library, played in a loop.' },
+    { v: 'stream', title: 'Switch to another stream', help: 'Another stream, sent after the last input of every stream.' },
   ];
+  /** Keep or stop, for when the fallback itself fails as well (under More options). */
+  const FALLBACK_FAILS = [KEEP, STOP];
 
   // ---- reading ----
   const own = (key: string): number | undefined => {
@@ -113,8 +121,11 @@
   const inhBool = (key: string): boolean => (typeof inh(key) === 'boolean' ? (inh(key) as boolean) : false);
   const boolOf = (key: string): boolean => (typeof value?.[key] === 'boolean' ? value[key] : inhBool(key));
   const mode = $derived<string>(value?.mode ?? 'active');
-  const baseOnFailed = $derived<string>(typeof inh('on_all_failed') === 'string' ? (inh('on_all_failed') as string) : 'keep_last');
-  const onFailed = $derived<string>(value?.on_all_failed ?? baseOnFailed);
+  const onFailed = $derived<string>(value?.on_all_failed ?? 'keep_last');
+  const fbMode = $derived(fallbackMode(value?.fallback));
+  const hasFallback = $derived(fbMode === 'picture' || fbMode === 'video' || fbMode === 'stream');
+  /** The picked answer of "When every input has failed": the fallback when there is one, else keep or stop. */
+  const failedChoice = $derived<string>(hasFallback ? fbMode : onFailed);
   const warmStandby = $derived(boolOf('warm_standby'));
   const warmDegraded = $derived(boolOf('warm_on_degraded'));
   const returnDim = $derived(stream && mode !== 'active');
@@ -149,7 +160,16 @@
     if (set.size > 0) putFailOn(set);
   }
   const pickMode = (v: string) => put('mode', v === 'active' ? undefined : v);
-  const pickOnFailed = (v: string) => put('on_all_failed', v === baseOnFailed ? undefined : v);
+  const pickOnFailed = (v: string) => put('on_all_failed', v === 'keep_last' ? undefined : v);
+  /** Keep or stop clear the fallback; the other answers set it (and leave keep or stop for when it fails too). */
+  function pickFailed(v: string) {
+    if (v === 'keep_last' || v === 'stop') {
+      put('fallback', undefined);
+      pickOnFailed(v);
+    } else {
+      put('fallback', withMode(value?.fallback, v as 'picture' | 'video' | 'stream'));
+    }
+  }
 
   // ---- what differs from the default (to offer a reset per row) ----
   const condChanged = (c: Cond) =>
@@ -169,8 +189,10 @@
   const problems = (...keys: string[]) => keys.reduce((n, k) => n + (ctx?.under(`${path}.${k}`) ?? 0), 0);
 
   const MORE = ['warm_on_degraded', 'warm_grace_s'];
-  const moreChanged = $derived(MORE.filter((k) => value?.[k] !== undefined && value?.[k] !== null).length);
-  const moreProblems = $derived(problems(...MORE));
+  const moreChanged = $derived(
+    MORE.filter((k) => value?.[k] !== undefined && value?.[k] !== null).length + (hasFallback && !stream && value?.on_all_failed != null ? 1 : 0),
+  );
+  const moreProblems = $derived(problems(...MORE) + (hasFallback && !stream ? problems('on_all_failed') : 0));
 </script>
 
 {#snippet errors(keys: string[])}
@@ -297,35 +319,43 @@
     </div>
   </section>
 
-  <!-- Fallback -->
-  <section class="group" aria-label={showFallback ? 'Fallback' : 'When every input has failed'}>
+  <!-- When every input has failed (a stream has its own section for it next to its inputs) -->
+  {#if !stream}
+  <section class="group" aria-label="When every input has failed">
     <div>
-      <h4 class="gtitle">{showFallback ? 'Fallback' : 'When every input has failed'}</h4>
-      <div class="sub">{showFallback ? 'What every stream does when every input has failed, unless it has a fallback of its own.' : 'What the outputs do when no input works.'}</div>
+      <h4 class="gtitle">When every input has failed</h4>
+      <div class="sub">What every stream does when no input works, unless it has a fallback of its own.</div>
     </div>
-    <div class="opts" role="radiogroup" aria-label="When every input has failed" data-setting="{path}.on_all_failed">
-      {#each ON_FAILED as m (m.v)}
-        <button type="button" class="opt" class:sel={onFailed === m.v} role="radio" aria-checked={onFailed === m.v} disabled={readonly} onclick={() => pickOnFailed(m.v)}>
-          <span class="dot" aria-hidden="true"></span>
-          <span class="otext">
-            <span class="otitle">{m.title}{#if m.v === baseOnFailed}<span class="tag" data-default>{stream ? 'Server default' : 'Default'}</span>{/if}</span>
-            <span class="help">{m.help}</span>
-          </span>
-        </button>
-      {/each}
-    </div>
-    {@render errors(['on_all_failed'])}
-    {#if showFallback}
-      <div class="fb" data-setting="{path}.fallback">
-        <div class="rtitle">Play something instead</div>
-        <div class="help">A picture, a looping clip or another stream, sent after the last input of every stream. Empty: no fallback.</div>
-        <FallbackField bind:value={() => value?.fallback, (v) => put('fallback', v)} disabled={readonly} unsetLabel="None" modes={['unset', 'picture', 'video', 'stream']} />
-        {@render errors(['fallback'])}
-      </div>
-    {/if}
+    <WhenFailedRows
+      options={ON_FAILED}
+      selected={failedChoice}
+      onpick={pickFailed}
+      label="When every input has failed"
+      disabled={readonly}
+      dataSetting="{path}.fallback"
+    >
+      {#snippet detail(v)}
+        {#if v === 'picture' || v === 'video' || v === 'stream'}
+          <FallbackField detailOnly bind:value={() => value?.fallback, (nv) => put('fallback', nv)} disabled={readonly} unsetLabel="None" modes={['unset', 'picture', 'video', 'stream']} />
+        {/if}
+      {/snippet}
+    </WhenFailedRows>
+    {@render errors(['fallback'])}
+    {#if !hasFallback}{@render errors(['on_all_failed'])}{/if}
   </section>
+  {/if}
 
   <MoreOptions changed={moreChanged} problems={moreProblems} storageKey="failover-{scope}">
+    {#if hasFallback && !stream}
+      <div class="group" data-setting="{path}.on_all_failed">
+        <div>
+          <h4 class="gtitle">If the fallback fails too</h4>
+          <div class="sub">The fallback is the last input; this is what the outputs do when it fails as well.</div>
+        </div>
+        <WhenFailedRows options={FALLBACK_FAILS} selected={onFailed} onpick={pickOnFailed} label="If the fallback fails too" disabled={readonly} />
+        {@render errors(['on_all_failed'])}
+      </div>
+    {/if}
     <div class="rows">
       <SettingRow dataSetting="{path}.warm_on_degraded" title="Start a backup when the input on air degrades" help="Continuity errors or a low bit rate start the backup without switching, so a failure that follows is switched seamlessly. It costs one more input while it runs." checked={warmDegraded} disabledReason={reason} onchange={(next) => setBool('warm_on_degraded', next)} changed={keysEdited(['warm_on_degraded', 'warm_grace_s'])} undo={() => reset(['warm_on_degraded', 'warm_grace_s'])} {stream} {readonly} errors={[...messages('warm_on_degraded'), ...messages('warm_grace_s')]}>
         {@render nf('warm_grace_s', 'Keep it running for', 'Seconds a backup keeps running after the input on air recovered', '1', 's', 0)}
@@ -351,8 +381,7 @@
     flex-direction: column;
     gap: var(--s-3);
   }
-  .gtitle,
-  .rtitle {
+  .gtitle {
     margin: 0;
     font-size: var(--t-body);
     line-height: 22px;
@@ -424,12 +453,6 @@
     font-weight: 400;
     font-size: var(--t-meta);
     color: var(--ink-3);
-  }
-  .fb {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding-top: var(--s-2);
   }
   .err {
     margin: 0;

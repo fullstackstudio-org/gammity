@@ -19,6 +19,7 @@
     unsetLabel = 'None',
     modes = ['unset', 'picture', 'video', 'stream'],
     selfId = '',
+    detailOnly = false,
   }: {
     value?: unknown;
     id?: string;
@@ -29,6 +30,8 @@
     modes?: FallbackMode[];
     /** The stream the fallback is for (not offered as its own fallback); empty for the global one. */
     selfId?: string;
+    /** Draw only the chooser of the current mode (the mode itself is picked elsewhere, as option rows). */
+    detailOnly?: boolean;
   } = $props();
 
   const WORDS: Record<FallbackMode, string> = { unset: '', none: 'None', picture: 'Picture', video: 'Video', stream: 'Stream' };
@@ -62,11 +65,13 @@
 </script>
 
 <div class="fbv" {id}>
-  <div class="seg" role="group" aria-label="Fallback">
-    {#each shown as m (m)}
-      <button type="button" aria-pressed={mode === m} {disabled} onclick={() => choose(m)}>{m === 'unset' ? unsetLabel : WORDS[m]}</button>
-    {/each}
-  </div>
+  {#if !detailOnly}
+    <div class="seg" role="group" aria-label="Fallback">
+      {#each shown as m (m)}
+        <button type="button" aria-pressed={mode === m} {disabled} onclick={() => choose(m)}>{m === 'unset' ? unsetLabel : WORDS[m]}</button>
+      {/each}
+    </div>
+  {/if}
 
   {#if mode === 'picture'}
     <div class="grid">

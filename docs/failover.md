@@ -157,9 +157,18 @@ with a discontinuity flag, as it does for any source discontinuity.
 The last input of a stream can be a fallback that is always available: an `image` input (a "no signal" slate,
 see [operations.md](operations.md#no-signal-slate-the-image-input)) or a `file` input with `loop: true` (a VOD
 clip). By its position it has the lowest priority, so the stream goes to it only when every real input is down and
-returns to a real input once that has been healthy for `return_after_s`. The stream page sets it with "Fallback:
-None / Picture / Video" under the inputs; the picture or video comes from the [media library](media-library.md), where you upload
-it once and pick it for one stream, or for many streams at once with **Set fallback** in the bulk editor.
+returns to a real input once that has been healthy for `return_after_s`. The stream page sets it in the section
+**When every input has failed** under the inputs (one list of answers: use the server default, keep sending the last
+input, stop the outputs, show a picture, play a video, switch to another stream); the picture or video comes from the
+[media library](media-library.md), where you upload it once and pick it for one stream, or for many streams at once with
+**Set fallback** in the bulk editor.
+
+`on_all_failed` (keep sending the last input, or stop the outputs) and the fallback answer the same question, so the
+dashboard shows them as one choice. The fallback is appended as the stream's last input, so "every input failed" then
+includes the fallback: `on_all_failed` is only used when there is no fallback, or when the fallback fails too. In the
+dashboard, picking **Keep sending** or **Stop the outputs** means no fallback (on a stream it writes `backup.fallback:
+"none"`, so the server default fallback does not apply), and with a fallback the same choice sits under More options
+as **If the fallback fails too**.
 
 When the stream is the source of a transcoder, put the fallback here, on the source stream, not on the rendition
 streams: the fallback then goes through the transcoder and every rendition keeps its codec, picture size, PIDs and

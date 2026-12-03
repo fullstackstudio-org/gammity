@@ -370,7 +370,7 @@ the descrambling default are in Settings > DVB & CAS, with their live state next
 The **Media** tab of the Streams section is the [media library](media-library.md): a grid of the pictures and videos
 that streams use as a fallback, with a drop zone to upload (PNG, JPEG, TS, MP4), the size, picture size or length, and
 "Used by n streams" on every card. Operators can rename and delete files; deleting a file that streams use asks first
-and names them. The same library opens as a dialog behind **Fallback: Picture / Video** on the Inputs tab of a stream,
+and names them. The same library opens as a dialog behind **Show a picture / Play a video** (When every input has failed) on the Inputs tab of a stream,
 where you can also upload a new file and use it at once.
 
 ## Multiplexes and transcoded streams

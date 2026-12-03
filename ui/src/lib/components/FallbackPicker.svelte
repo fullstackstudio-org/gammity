@@ -1,8 +1,12 @@
 <script lang="ts">
-  // The fallback of a stream as ONE control: "Server default | None | Picture | Video | Another
-  // stream". Picture and video manage the stream's OWN fallback input (the last input of the list: an
-  // `image`, or a looping `file`); none and another stream write `backup.fallback`; "server default"
-  // leaves both empty so `settings.failover.fallback` applies. Switching modes cleans up the other
+  // "When every input has failed" for a stream, as ONE question with option rows: use the server
+  // default, keep sending the last input, stop the outputs, show a picture, play a video, switch to
+  // another stream. Picture and video manage the stream's OWN fallback input (the last input of the
+  // list: an `image`, or a looping `file`); another stream writes `backup.fallback`; keep and stop
+  // write `backup.fallback: "none"` (no fallback, whatever the server default has) plus
+  // `backup.on_all_failed`; "server default" leaves them all empty so `settings.failover` applies.
+  // With a fallback in force, keep or stop only matters when that fails too: it sits under More
+  // options as "If the fallback fails too". Switching modes cleans up the other
   // side (see applyStreamMode in lib/fallback.ts); everything is an ordinary unsaved change of the
   // page, and the input itself stays editable in the list above like any other.
   //
@@ -11,14 +15,16 @@
   // bypass the transcoder: the control points to the source stream instead.
   import { onMount, untrack } from 'svelte';
   import { api } from '../api';
-  import { applyStreamMode, describeValue, fromInput, streamFallbackMode, toInput, type FallbackInfoLike, type StreamFallbackMode } from '../fallback';
+  import { applyStreamMode, describeValue, fallbackMode, fromInput, streamFallbackMode, toInput, type FallbackInfoLike, type StreamFallbackMode } from '../fallback';
   import { uniqueId } from '../ids';
   import { live } from '../live.svelte';
   import { settingsHref } from '../nav';
   import type { EditSession } from '../editsession.svelte';
   import type { InputConfig } from '../prefill';
   import type { TcStatus } from '../transcode/types';
+  import MoreOptions from '../form/MoreOptions.svelte';
   import MediaPicker from './MediaPicker.svelte';
+  import WhenFailedRows, { type WhenFailedOption } from './WhenFailedRows.svelte';
   import StreamInputPicker from './StreamInputPicker.svelte';
 
   type Obj = Record<string, unknown>;
@@ -97,30 +103,92 @@
     mode === 'stream' && describeValue(fallback) !== 'stream' ? `Now: ${describeValue(fallback, name)}.` : '',
   );
   const skipped = $derived(info?.skipped ? String(info.skipped) : '');
+  // ---- keep or stop ----
+  const globalFailover = $derived(
+    (live.configRaw as { settings?: { failover?: { fallback?: unknown; on_all_failed?: string } } } | null)?.settings?.failover,
+  );
+  const globalOnFailed = $derived(globalFailover?.on_all_failed ?? 'keep_last');
+  const onFailed = $derived<string>(((s.draft?.backup as Obj | null | undefined)?.on_all_failed as string | undefined) ?? globalOnFailed);
+  const globalHasFallback = $derived(['picture', 'video', 'stream'].includes(fallbackMode(serverDefault)));
+  const WORDS: Record<string, string> = { keep_last: 'keep sending the last input', stop: 'stop the outputs' };
+  const KEEP = { v: 'keep_last', title: 'Keep sending the last input', help: 'The outputs stay up and send whatever that input still delivers; the stream recovers by itself.' };
+  const STOP = { v: 'stop', title: 'Stop the outputs', help: 'The outputs stop sending until an input is healthy again, so receivers see a clear loss of signal.' };
+  /** What "use the server default" comes to, in words. */
+  const defaultHelp = $derived(
+    globalHasFallback ? `Now: ${describeValue(serverDefault, name)}.` : `Now: ${WORDS[(s.draft?.backup as Obj | null | undefined)?.on_all_failed as string] ?? WORDS[globalOnFailed] ?? WORDS.keep_last}.`,
+  );
+  const options = $derived<WhenFailedOption[]>([
+    { v: 'default', title: 'Use the server default', help: defaultHelp },
+    { ...KEEP, help: `No fallback for this stream. ${KEEP.help}` },
+    { ...STOP, help: `No fallback for this stream. ${STOP.help}` },
+    { v: 'picture', title: 'Show a picture', help: 'A still picture from the media library, sent as the last input.' },
+    { v: 'video', title: 'Play a video', help: 'A clip from the media library, played in a loop as the last input.' },
+    { v: 'stream', title: 'Switch to another stream', help: 'Another stream, sent as the last input.' },
+  ]);
+  /** The picked row: keep and stop are "no fallback" with that answer; the rest follow the mode. */
+  const choice = $derived<string>(mode === 'none' ? onFailed : mode);
+  const fallbackInForce = $derived(own || mode === 'stream' || (mode === 'default' && globalHasFallback));
+
+  function setBackup(key: string, v: unknown) {
+    const backup = { ...((s.draft.backup as Obj | null | undefined) ?? {}) };
+    if (v === undefined) delete backup[key];
+    else backup[key] = v;
+    s.draft.backup = backup;
+  }
+  function pick(v: string) {
+    if (!s.editable) return;
+    if (v === 'keep_last' || v === 'stop') {
+      choose('none');
+      setBackup('on_all_failed', v === globalOnFailed ? undefined : v);
+    } else {
+      choose(v as StreamFallbackMode);
+      if (v === 'default') setBackup('on_all_failed', undefined);
+    }
+  }
+  const pickFails = (v: string) => setBackup('on_all_failed', v === globalOnFailed ? undefined : v);
+  const failsChanged = $derived(fallbackInForce && (s.draft?.backup as Obj | null | undefined)?.on_all_failed != null ? 1 : 0);
 </script>
 
-<section class="fb" class:sunk={!bare} class:bare aria-label="Fallback">
-  <div class="top">
-    {#if !bare}<h2>Fallback</h2>{/if}
-    <div class="seg" role="group" aria-label="Fallback">
-      <button type="button" aria-pressed={mode === 'default'} disabled={!s.editable} onclick={() => choose('default')}>Server default</button>
-      <button type="button" aria-pressed={mode === 'none'} disabled={!s.editable} onclick={() => choose('none')}>None</button>
-      <button type="button" aria-pressed={mode === 'picture'} disabled={!s.editable} onclick={() => choose('picture')}>Picture</button>
-      <button type="button" aria-pressed={mode === 'video'} disabled={!s.editable} onclick={() => choose('video')}>Video</button>
-      <button type="button" aria-pressed={mode === 'stream'} disabled={!s.editable} onclick={() => choose('stream')}>Another stream</button>
-    </div>
-    {#if !bare}<span class="t-meta">Shown when every other input fails.</span>{/if}
-  </div>
 
-  {#if mode === 'default'}
-    <p class="t-meta">
-      Server default: {describeValue(serverDefault, name)}.
-      <a href={settingsHref('defaults')}>Settings › Stream defaults</a>
-      {#if fallback !== undefined && fallback !== null}
-        <br />This stream still has its own fallback in the config ({describeValue(fallback, name)}); pick a choice above to replace it.
+<section class="fb" class:sunk={!bare} class:bare aria-label="When every input has failed">
+  {#if !bare}<h2>When every input has failed</h2>{/if}
+
+  <WhenFailedRows {options} selected={choice} onpick={pick} label="When every input has failed" disabled={!s.editable} dataSetting="backup.fallback">
+    {#snippet detail(v)}
+      {#if v === 'default'}
+        <p class="t-meta">
+          <a href={settingsHref('defaults')}>Settings › Stream defaults</a>
+          {#if fallback !== undefined && fallback !== null}
+            <br />This stream still has its own fallback in the config ({describeValue(fallback, name)}); pick another answer to replace it.
+          {/if}
+        </p>
+      {:else if v === 'picture' && last}
+        <div class="grid">
+          <div class="f">
+            <span class="t-label">Picture</span>
+            <MediaPicker kind="picture" path={String(last.path ?? '')} disabled={!s.editable} onchange={(p) => set('path', p)} />
+            <span class="t-meta">From the media library: a PNG or JPEG.</span>
+          </div>
+          <label class="f">
+            <span class="t-label">Text on the picture</span>
+            <input class="field" type="text" placeholder="No signal" value={String(last.text ?? '')} disabled={!s.editable} oninput={(e) => set('text', e.currentTarget.value)} />
+            <span class="t-meta">Optional.</span>
+          </label>
+        </div>
+      {:else if v === 'video' && last}
+        <div class="f">
+          <span class="t-label">Video</span>
+          <MediaPicker kind="video" path={String(last.path ?? '')} disabled={!s.editable} onchange={(p) => set('path', p)} />
+          <span class="t-meta">From the media library, played in a loop.</span>
+        </div>
+      {:else if v === 'stream'}
+        <p class="t-meta">
+          {nowLine} A stream that reads this one, directly or through others, does not get it: that would loop.
+        </p>
+        {#if s.editable}<StreamInputPicker bind:value={picked} selfId={streamId} />{/if}
       {/if}
-    </p>
-  {/if}
+    {/snippet}
+  </WhenFailedRows>
 
   {#if rendition && own}
     <p class="warn" role="status">
@@ -140,35 +208,16 @@
     </p>
   {/if}
 
-  {#if mode === 'picture' && last}
-    <div class="grid">
-      <div class="f">
-        <span class="t-label">Picture</span>
-        <MediaPicker kind="picture" path={String(last.path ?? '')} disabled={!s.editable} onchange={(p) => set('path', p)} />
-        <span class="t-meta">From the media library: a PNG or JPEG.</span>
-      </div>
-      <label class="f">
-        <span class="t-label">Text on the picture</span>
-        <input class="field" type="text" placeholder="No signal" value={String(last.text ?? '')} disabled={!s.editable} oninput={(e) => set('text', e.currentTarget.value)} />
-        <span class="t-meta">Optional.</span>
-      </label>
-    </div>
-  {:else if mode === 'video' && last}
-    <div class="grid">
-      <div class="f">
-        <span class="t-label">Video</span>
-        <MediaPicker kind="video" path={String(last.path ?? '')} disabled={!s.editable} onchange={(p) => set('path', p)} />
-        <span class="t-meta">From the media library, played in a loop.</span>
-      </div>
-    </div>
-  {:else if mode === 'stream'}
-    <p class="t-meta">
-      {nowLine} A stream that reads this one, directly or through others, does not get it: that would loop.
-    </p>
-    {#if s.editable}<StreamInputPicker bind:value={picked} selfId={streamId} />{/if}
-  {/if}
-
   {#if skipped}<p class="t-meta" role="status">Not used: {skipped}</p>{/if}
+
+  {#if fallbackInForce}
+    <MoreOptions changed={failsChanged} storageKey="fallback-stream">
+      <div class="fails" data-setting="backup.on_all_failed">
+        <span class="t-label">If the fallback fails too</span>
+        <WhenFailedRows options={[KEEP, STOP]} selected={onFailed} onpick={pickFails} label="If the fallback fails too" disabled={!s.editable} />
+      </div>
+    </MoreOptions>
+  {/if}
 </section>
 
 <style>
@@ -180,12 +229,6 @@
   }
   .fb.bare {
     padding: 0;
-  }
-  .top {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--s-2) var(--s-4);
   }
   h2 {
     margin: 0;
@@ -200,6 +243,11 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+  }
+  .fails {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
   }
   .warn {
     margin: 0;

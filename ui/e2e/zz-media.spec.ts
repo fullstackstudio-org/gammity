@@ -127,7 +127,7 @@ test('the fallback control picks a picture from the library and saves its path',
   await login(page);
   await page.goto('/#/streams/mf-a/inputs');
   const fb = page.locator('section.fb');
-  await fb.getByRole('button', { name: 'Picture', exact: true }).click();
+  await fb.getByRole('radio', { name: /^Show a picture/ }).click();
   await fb.getByRole('button', { name: 'Choose a picture' }).click();
   const dialog = page.getByRole('dialog', { name: 'Choose a picture' });
   await expect(dialog.getByRole('button', { name: 'Use No signal' })).toBeVisible();
@@ -155,7 +155,7 @@ test('upload inside the picker uses the new file at once', async ({ page }) => {
   await login(page);
   await page.goto('/#/streams/mf-b/inputs');
   const fb = page.locator('section.fb');
-  await fb.getByRole('button', { name: 'Video', exact: true }).click();
+  await fb.getByRole('radio', { name: /^Play a video/ }).click();
   await fb.getByRole('button', { name: 'Choose a video' }).click();
   const dialog = page.getByRole('dialog', { name: 'Choose a video' });
   await expect(dialog.getByText('h264_aac_spts.ts')).toBeVisible();
@@ -220,7 +220,7 @@ test('a file in use cannot be deleted: the panel says by which streams; an unuse
   await login(page);
   await page.goto('/#/streams/mf-a/inputs');
   const fb = page.locator('section.fb');
-  await fb.getByRole('button', { name: 'Picture', exact: true }).click();
+  await fb.getByRole('radio', { name: /^Show a picture/ }).click();
   await fb.getByRole('button', { name: 'Choose a picture' }).click();
   await page.getByRole('dialog', { name: 'Choose a picture' }).getByRole('button', { name: 'Use No signal' }).click();
   await page.getByRole('button', { name: 'Save', exact: true }).click();
