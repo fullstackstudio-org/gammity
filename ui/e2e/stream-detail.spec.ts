@@ -90,8 +90,8 @@ test('every setting of a stream has a place: a key setting or the Advanced secti
   for (const tab of ['inputs', 'outputs', 'cluster', 'processing', 'transcoding', 'dvr', 'settings'] as const) {
     await page.goto(`/#/streams/demo/${tab}`);
     await expect(page.getByRole('navigation', { name: 'Stream sections' })).toBeVisible();
-    // The Transcoding tab of a stream that is not transcoded is one switch: it has no Advanced section yet.
-    if (tab !== 'transcoding') await openAdvanced(page);
+    // The Transcoding and DVR tabs of a stream that is neither transcoded nor recorded are one switch: they have no More options yet.
+    if (tab !== 'transcoding' && tab !== 'dvr') await openAdvanced(page);
     for (const key of top) {
       const place = placementOf(key);
       if (place.tab !== tab) continue;
@@ -132,7 +132,8 @@ test('the key fields of every input and output type exist in the schema and the 
       const props = Object.fromEntries(Object.keys(variant.properties).map((k) => [k, {}]));
       for (const key of keys[type] ?? []) expect(Object.keys(props), `${def} ${type} key field ${key}`).toContain(key);
       const split = splitKeys(kind, type, props);
-      const placed = new Set([...split.key, ...split.advanced, 'type', 'id', 'enabled', ...(split.descramble ? ['descramble'] : [])]);
+      // The text overlay of a picture input is deliberately not offered in the dashboard (it stays valid in the config).
+      const placed = new Set([...split.key, ...split.advanced, 'type', 'id', 'enabled', ...(split.descramble ? ['descramble'] : []), ...(def === 'Input' && type === 'image' ? ['text'] : [])]);
       for (const key of Object.keys(props)) expect(placed.has(key), `${def} ${type}.${key}`).toBe(true);
       // At most six key fields besides priority and stable mode: the drawer shows a few things, not the schema.
       expect(split.key.filter((k) => k !== 'priority' && k !== 'stable').length, `${def} ${type} key fields`).toBeLessThanOrEqual(6);

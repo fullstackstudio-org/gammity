@@ -5,10 +5,9 @@
 
 import { expect, test, type Page } from '@playwright/test';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { RUN_DIR } from './helpers';
 
-const here = dirname(fileURLToPath(import.meta.url));
 const PASSWORD = 'e2e-password-1';
 
 async function login(page: Page, user: string) {
@@ -21,7 +20,7 @@ async function login(page: Page, user: string) {
 
 /** Four sessions of two users, ended a few minutes ago, in today's file. */
 function seedSessions() {
-  const dir = join(here, '.run', 'data', 'sessions');
+  const dir = join(RUN_DIR, 'data', 'sessions');
   mkdirSync(dir, { recursive: true });
   const now = Date.now();
   const rec = (
@@ -168,7 +167,7 @@ test('statistics: the settings are in Settings, Storage & DVR', async ({ page })
   await login(page, 'admin');
   await page.goto('/#/settings/storage');
   const group = page.getByRole('region', { name: 'Session records', exact: true });
-  await expect(group.getByRole('spinbutton', { name: 'Retention days' })).toBeVisible();
-  await expect(group.getByRole('switch', { name: 'Record IP' })).toBeChecked();
-  await expect(group.getByRole('switch', { name: 'Enabled' })).toBeChecked();
+  await expect(group.getByRole('spinbutton', { name: 'Keep records for' })).toBeVisible();
+  await expect(group.getByRole('switch', { name: 'Store the full IP address' })).toBeChecked();
+  await expect(group.getByRole('switch', { name: 'Record viewer sessions' })).toBeChecked();
 });
