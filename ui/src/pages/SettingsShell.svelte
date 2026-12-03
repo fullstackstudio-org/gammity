@@ -53,8 +53,8 @@
     link: () => import('./Link.svelte'),
   };
 
-  // The section list stays where it is while the view scrolls: it sticks at the place it starts,
-  // not higher up, so it does not first travel with the page and then stop.
+  // The section list stays where it is while the view scrolls: it sticks at the place it starts
+  // (right under the sticky page header), so it does not first travel with the page and then stop.
   let subNav = $state<HTMLElement>();
   $effect(() => {
     const nav = subNav;
@@ -69,7 +69,10 @@
   });
 </script>
 
-<PageHeader title="Settings" />
+<!-- The title and the live numbers stay in view while a view scrolls, like the section list. -->
+<div class="phead">
+  <PageHeader title="Settings" />
+</div>
 
 <div class="settings" class:stale={live.stale}>
   <nav class="sub hscroll" aria-label="Settings sections" use:scrollfade bind:this={subNav}>
@@ -156,6 +159,12 @@
 </div>
 
 <style>
+  .phead {
+    position: sticky;
+    top: 0;
+    z-index: 6;
+    background: var(--paper);
+  }
   .settings {
     display: grid;
     grid-template-columns: 200px minmax(0, 1fr);

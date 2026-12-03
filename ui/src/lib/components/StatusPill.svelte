@@ -29,7 +29,7 @@
     return { text: 'Offline', color: 'var(--ink-3)' };
   });
 
-  /** A bit rate as 3 significant digits and a unit, so the figure keeps a similar width. */
+  /** A bit rate as a whole number (at most three digits) and a unit, so the figure keeps its width. */
   function rate(bps: number): { value: string; unit: string } {
     const units = ['bit/s', 'kbit/s', 'Mbit/s', 'Gbit/s', 'Tbit/s'];
     let v = Math.max(0, bps);
@@ -38,8 +38,7 @@
       v /= 1000;
       i += 1;
     }
-    const digits = i === 0 || v >= 99.95 ? 0 : v >= 9.995 ? 1 : 2;
-    return { value: v.toFixed(digits), unit: units[i] };
+    return { value: Math.round(v).toString(), unit: units[i] };
   }
 
   // `system.stats.in_bps` is the sum of the active inputs of all streams, DVB included. The DVB
@@ -71,9 +70,14 @@
   </span>
 {:else}
   <div class="bar" role="status" aria-label="Live numbers" title={target.remote ? `Live data of ${target.name}` : undefined}>
-    <div class="item state" style:--c={link.color} title={live.serverVersion ? `gammity v${live.serverVersion}` : undefined}>
-      <span class="k">Status</span>
-      <span class="v"><i class="dot" class:ring={link.text !== 'Live' && link.text !== 'Offline'} aria-hidden="true"></i>{link.text}</span>
+    <!-- The version of the server; while the connection is not live, its state takes the place. -->
+    <div class="item state" style:--c={link.color} title={link.text === 'Live' ? 'Connected: the numbers are live' : `Connection: ${link.text}`}>
+      <span class="k">Version</span>
+      {#if link.text === 'Live'}
+        <span class="v">{live.serverVersion ? `v${live.serverVersion}` : '-'}<span class="sr-only"> Live</span></span>
+      {:else}
+        <span class="v warn"><i class="dot" class:ring={link.text !== 'Offline'} aria-hidden="true"></i>{link.text}</span>
+      {/if}
     </div>
     <div class="item streams" title={offAir > 0 ? `${int(offAir)} streams off air` : 'Streams on air / configured'}>
       <span class="k">Streams</span>
@@ -125,8 +129,11 @@
     font-size: var(--t-meta);
   }
 
+  /* Equal columns: every item is as wide as the widest, so the bar reads as one even row. */
   .bar {
-    display: inline-flex;
+    display: inline-grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(6.5rem, 1fr);
     align-items: stretch;
     max-width: 100%;
     font-size: var(--t-meta);
@@ -159,11 +166,10 @@
     font-weight: 500;
   }
   /* Fixed slots: the width of a figure does not depend on its value. */
-  .state .v {
+  .state .v.warn {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    min-width: 98px;
     color: var(--c);
   }
   .dot {
@@ -187,7 +193,6 @@
     display: inline-flex;
     align-items: baseline;
     gap: 4px;
-    min-width: 12ch;
   }
   /* The number starts under its label; the item keeps its width through the min-width of .v. */
   .rate .n {
