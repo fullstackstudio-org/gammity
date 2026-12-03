@@ -69,6 +69,11 @@ struct CreateBody {
     /// example). The code carries it, and the certificate pinned is the one served there.
     #[serde(default)]
     url: Option<String>,
+    /// A code for a node that is in the cluster already but cannot talk to it any more (it
+    /// was away longer than the grace period of a key rotation): `node_id` names it, and the
+    /// join hands it the current cluster key again. Its roles and zone stay.
+    #[serde(default)]
+    rejoin: bool,
 }
 
 /// The URL `url` of a listener with `role` and TLS on this server: the SHA-256 of its
@@ -142,7 +147,26 @@ pub(crate) async fn create_code(State(api): State<ApiState>, body: Bytes) -> Res
         .map(|n| n.id.as_str())
         .chain(pending.iter().map(String::as_str))
         .collect();
+    let rejoin_of = if body.rejoin {
+        let Some(node) = body
+            .node_id
+            .as_deref()
+            .and_then(|id| cluster.node(id))
+            .filter(|n| n.id != cluster.id)
+        else {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "bad_rejoin",
+                "a re-join code names a node of this cluster other than this one (node_id)",
+                &[],
+            );
+        };
+        Some(node.clone())
+    } else {
+        None
+    };
     let target = match body.node_id.filter(|s| !s.is_empty()) {
+        Some(id) if rejoin_of.is_some() => id,
         Some(id) => {
             if !gammity_config::ids::is_valid_id(&id) {
                 return fail(
@@ -164,8 +188,11 @@ pub(crate) async fn create_code(State(api): State<ApiState>, body: Bytes) -> Res
         }
         None => gammity_config::ids::numbered_id("node", taken.iter().copied()),
     };
-    let roles = body.roles.unwrap_or_else(|| vec![ClusterRole::Deliver]);
-    if roles.contains(&ClusterRole::Controller) {
+    let roles = match &rejoin_of {
+        Some(node) => node.roles.clone(),
+        None => body.roles.unwrap_or_else(|| vec![ClusterRole::Deliver]),
+    };
+    if rejoin_of.is_none() && roles.contains(&ClusterRole::Controller) {
         // Pending codes for controllers count too: each of them may be used.
         let pending_controllers = api
             .pairing()
@@ -233,7 +260,10 @@ pub(crate) async fn create_code(State(api): State<ApiState>, body: Bytes) -> Res
             &[],
         );
     }
-    let scope = json!({ "roles": roles, "zone": body.zone });
+    let scope = match &rejoin_of {
+        Some(node) => json!({ "roles": roles, "zone": node.zone, "rejoin": true }),
+        None => json!({ "roles": roles, "zone": body.zone }),
+    };
     match make_code(
         &api,
         CodeKind::Cluster,
@@ -307,7 +337,13 @@ pub(crate) struct JoinAnswer {
 
 /// The cluster section `cluster` as node `id` needs it: its own id, the secrets as values
 /// (an `${env:NAME}` of A is resolved, B has no such variable), no TLS files, no standby pair.
-fn section_for(cluster: &Cluster, id: &str) -> Result<Value, String> {
+/// After an automatic key rotation, `key` is the current cluster key: B starts on it (and
+/// fetches the previous one, for nodes still catching up, from the others).
+fn section_for(
+    cluster: &Cluster,
+    id: &str,
+    key: Option<zeroize::Zeroizing<String>>,
+) -> Result<Value, String> {
     let mut c = cluster.clone();
     c.id = id.to_owned();
     c.tls = None;
@@ -328,6 +364,11 @@ fn section_for(cluster: &Cluster, id: &str) -> Result<Value, String> {
         .as_ref()
         .map(|s| literal("cluster.next_secret", s))
         .transpose()?;
+    if let Some(key) = key {
+        c.secret = Secret::new(key.as_str());
+        c.previous_secret = None;
+        c.next_secret = None;
+    }
     serde_json::to_value(&c).map_err(|e| e.to_string())
 }
 
@@ -368,7 +409,8 @@ pub(crate) async fn serve_join(api: ApiState, request: Request) -> Response {
             "this server left the cluster",
         );
     };
-    if scope_has_controller(&entry.scope) {
+    let rejoin = entry.scope.get("rejoin").and_then(Value::as_bool) == Some(true);
+    if !rejoin && scope_has_controller(&entry.scope) {
         let candidates = service
             .current()
             .nodes
@@ -419,13 +461,36 @@ pub(crate) async fn serve_join(api: ApiState, request: Request) -> Response {
     let written = write_config(
         &api,
         "pairing",
-        "cluster.node_join",
+        if rejoin {
+            "cluster.node_rejoin"
+        } else {
+            "cluster.node_join"
+        },
         json!({ "node": added.id, "url": added.url, "code_id": entry.id }),
         move |c| {
             let cluster = c
                 .cluster
                 .as_mut()
                 .ok_or_else(|| MutationError::rejected(409, "no_cluster", "no cluster section"))?;
+            if rejoin {
+                // The node is listed already: only where it is reached may have changed.
+                let Some(n) = cluster.nodes.iter_mut().find(|n| n.id == added.id) else {
+                    return Err(MutationError::rejected(
+                        409,
+                        "no_node",
+                        format!("node '{}' is not in the cluster any more", added.id),
+                    ));
+                };
+                n.url.clone_from(&added.url);
+                n.fingerprint.clone_from(&added.fingerprint);
+                if added.play_url.is_some() {
+                    n.play_url.clone_from(&added.play_url);
+                }
+                if added.api_url.is_some() {
+                    n.api_url.clone_from(&added.api_url);
+                }
+                return Ok(());
+            }
             if cluster.node(&added.id).is_some() {
                 return Err(MutationError::rejected(
                     409,
@@ -446,8 +511,16 @@ pub(crate) async fn serve_join(api: ApiState, request: Request) -> Response {
     let Some(cluster) = config.cluster.as_ref() else {
         return refuse(StatusCode::CONFLICT, "no_cluster", "no cluster section");
     };
-    distribute(&api, &service, cluster, &node);
-    match section_for(cluster, &node.id) {
+    if !rejoin {
+        distribute(&api, &service, cluster, &node);
+    }
+    // After an automatic rotation the joiner gets the key in use, not the bootstrap secret of
+    // the config.
+    let key = service
+        .ring()
+        .filter(|_| service.key_epoch() > 0)
+        .map(|r| r.current.secret);
+    match section_for(cluster, &node.id, key) {
         Ok(section) => no_store(Json(JoinAnswer { cluster: section }).into_response()),
         Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "secret", &e),
     }
@@ -552,6 +625,10 @@ struct JoinBody {
     /// Allow pairing over plain HTTP (both sides must allow it).
     #[serde(default)]
     allow_insecure: bool,
+    /// This node is a member already and joins again with a re-join code for its own id
+    /// (it was away longer than the grace period of a key rotation).
+    #[serde(default)]
+    rejoin: bool,
 }
 
 impl std::fmt::Debug for JoinBody {
@@ -596,11 +673,22 @@ pub(crate) async fn join(State(api): State<ApiState>, body: Bytes) -> Response {
         Err(r) => return r,
     };
     let config = api.config().config();
-    if config.cluster.is_some() {
+    // A member may join again (a re-join code for its own id): the case of a node that was
+    // away longer than the grace period of a key rotation.
+    let member_id = config.cluster.as_ref().map(|c| c.id.clone());
+    if member_id.is_some() != body.rejoin {
         return fail(
             StatusCode::CONFLICT,
-            "already_member",
-            "this server is in a cluster already",
+            if body.rejoin {
+                "not_member"
+            } else {
+                "already_member"
+            },
+            if body.rejoin {
+                "this server is not in a cluster: join with a normal join code"
+            } else {
+                "this server is in a cluster already"
+            },
             &[],
         );
     }
@@ -629,6 +717,15 @@ pub(crate) async fn join(State(api): State<ApiState>, body: Bytes) -> Response {
         Ok(c) => c,
         Err(r) => return r,
     };
+    let rejoin = member_id.is_some();
+    if member_id.is_some_and(|id| id != code.target) {
+        return fail(
+            StatusCode::CONFLICT,
+            "already_member",
+            "this server is in a cluster already (a re-join code for this node's own id lets it join again)",
+            &[],
+        );
+    }
     // This node's certificate, for the member to pin (so the nodes talk over TLS even with
     // self-signed certificates).
     let own_fingerprint = match listener_fingerprint(&config, &body.url, ListenerRole::Cluster) {
@@ -684,27 +781,51 @@ pub(crate) async fn join(State(api): State<ApiState>, body: Bytes) -> Response {
     let nodes = cluster.nodes.len();
     let node_id = cluster.id.clone();
     let detail = json!({ "node": node_id, "via": code.url, "nodes": nodes });
-    let written = write_config(&api, "pairing", "cluster.join", detail, move |c| {
-        if c.cluster.is_some() {
-            return Err(MutationError::rejected(
-                409,
-                "already_member",
-                "this server is in a cluster already",
-            ));
+    let action = if rejoin {
+        "cluster.rejoin"
+    } else {
+        "cluster.join"
+    };
+    let written = write_config(&api, "pairing", action, detail, move |c| {
+        let mut section = cluster.clone();
+        match &c.cluster {
+            None if !rejoin => {}
+            Some(old) if rejoin && old.id == section.id => {
+                // Its own TLS files and standby pair stay; the secret, the nodes and the
+                // settings are the cluster's.
+                section.tls.clone_from(&old.tls);
+                section.standby.clone_from(&old.standby);
+            }
+            _ => {
+                return Err(MutationError::rejected(
+                    409,
+                    "already_member",
+                    "this server is in a cluster already",
+                ));
+            }
         }
-        c.cluster = Some(cluster.clone());
+        c.cluster = Some(section);
         Ok(())
     })
     .await;
     match written {
         Ok(()) => {
-            tracing::info!(node = %node_id, nodes, "joined a cluster with a join code; it starts after a restart");
+            if rejoin {
+                // Same identity: the new key applies at once (a changed cluster.secret
+                // replaces the old key ring).
+                if let Some(service) = api.cluster() {
+                    service.reload_keys();
+                }
+                tracing::info!(node = %node_id, nodes, "joined the cluster again with a re-join code");
+            } else {
+                tracing::info!(node = %node_id, nodes, "joined a cluster with a join code; it starts after a restart");
+            }
             ok(
                 &api,
                 &Joined {
                     node_id,
                     nodes,
-                    restart_required: true,
+                    restart_required: !rejoin,
                 },
             )
         }

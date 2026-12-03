@@ -58,21 +58,25 @@ pub const MIN_CLUSTER_SECRET_LEN: usize = 16;
 pub struct Cluster {
     /// The id of this node; it must be one of `nodes[].id`. Changing it needs a restart.
     pub id: String,
-    /// The shared cluster secret (`${env:NAME}` recommended). Every node-to-node request is
-    /// signed with keys derived from it; it never travels over the network. Whoever holds it
-    /// has full access to the cluster, so treat it like a root credential. At least 32
-    /// characters. A change applies at once (the keys are derived again).
+    /// The cluster secret the cluster starts with (a join code fills it in). Every
+    /// node-to-node request is signed with keys derived from the cluster key; it never travels
+    /// over the network in the clear. gammity rotates the key by itself (every 30 days, the
+    /// old key stays accepted for 7 days) and keeps the rotated keys in its own state
+    /// (`<data_dir>/cluster/keyring.json`), not in this file: this value stays as written.
+    /// Changing it here replaces the rotated key on this node (do it on every node, as after
+    /// a leak). With `${env:NAME}` the secret is managed in the variable and gammity does not
+    /// rotate it. Whoever holds the key has full access to the cluster. At least 32
+    /// characters.
     pub secret: Secret,
-    /// The secret before a rotation: requests signed with it are still accepted (and are
-    /// answered with it), so nodes can be switched one by one. Step 2 of a rotation: the new
-    /// secret becomes `secret`, the old one moves here. A change applies at once.
+    /// Deprecated (advanced): a secret still accepted from a rotation by hand. gammity
+    /// rotates the cluster key by itself; this stays valid for clusters that rotate by hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("deprecated" = true))]
     pub previous_secret: Option<Secret>,
-    /// The secret of a coming rotation: requests signed with it are already accepted (and are
-    /// answered with it), while this node still signs with `secret`. Step 1 of a rotation, on
-    /// every node before any node signs with the new secret. A change applies at once.
-    /// `POST /api/v1/cluster/secret/rotate` runs all three steps on every node by itself.
+    /// Deprecated (advanced): a secret already accepted for a rotation by hand. gammity
+    /// rotates the cluster key by itself; this stays valid for clusters that rotate by hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("deprecated" = true))]
     pub next_secret: Option<Secret>,
     /// Mutual TLS for the cluster listeners and the cluster client: listeners with the
     /// `cluster` role present `cert` and require a client certificate that chains to `ca`;

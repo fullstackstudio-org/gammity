@@ -286,96 +286,63 @@ export function listenersOf(config: unknown): ListenerLike[] {
   return http?.listeners ?? [];
 }
 
-// ---- secret rotation -------------------------------------------------------------------------
+// ---- cluster key (rotated automatically) ----------------------------------------------------
 
-export type RotationPhase = 'accept' | 'sign' | 'retire' | 'abort' | 'done' | 'aborted';
-export type NodeStep = 'pending' | 'done' | 'failed' | 'skipped';
-
-export interface RotationNode {
-  state: NodeStep;
-  error?: string | null;
-  at_ms?: number | null;
-  attempts: number;
-}
-
-export interface Rotation {
-  id: string;
-  hash: string;
-  phase: RotationPhase;
+/** A rotation of the cluster key as the rotator (the controller) keeps it. */
+export interface KeyRotation {
+  phase: 'offer' | 'switch' | 'done' | 'abandoned';
+  reason: 'scheduled' | 'manual' | 'resumed';
+  by?: string | null;
+  /** The old key was dropped at once (it may have leaked). */
+  revoke: boolean;
   started_ms: number;
-  phase_started_ms: number;
   finished_ms?: number | null;
-  started_by?: string | null;
-  nodes: Record<string, RotationNode>;
-  skipped: string[];
+  /** Live nodes the current step waits for, with their last error. */
+  waiting: Record<string, string | null>;
+  /** Nodes that were away: they catch up by themselves during the grace period. */
+  catching_up: string[];
 }
 
 /** `GET /cluster/secret/rotation`. */
-export interface RotationView {
-  rotation: Rotation | null;
-  can_start: boolean;
-  blocked: string | null;
-  can_force: boolean;
-  can_abort: boolean;
-  local: 'single' | 'accepting' | 'retiring';
-  /** A leftover `next_secret`/`previous_secret` here that no rotation of this node explains. */
-  can_reset?: boolean;
-  /** The controller, where rotations are started. */
-  controller?: string | null;
+export interface KeyView {
+  automatic: boolean;
+  /** Why the key is not rotated automatically, or why a rotation waits. */
+  paused: string | null;
+  env: boolean;
+  epoch: number;
+  last_rotation_ms: number | null;
+  next_rotation_ms: number | null;
+  previous_until_ms: number | null;
+  rotating: boolean;
+  rotation: KeyRotation | null;
+  rotator: string | null;
+  is_rotator: boolean;
+  interval_days: number;
+  grace_days: number;
+  /** Other nodes that do not accept this node's key (or the other way round): they join again. */
+  needs_rejoin: string[];
+  /** Every other node refuses this node: it has to join again. */
+  locked_out: boolean;
+  can_rotate: boolean;
+  /** This node's cluster address (sent as `url` when it joins again). */
+  own_url?: string | null;
 }
 
-/** The three steps of a rotation, in order. */
-export const ROTATION_STEPS = [
-  { key: 'accept', label: 'Accept', text: 'Every node learns the new secret and accepts both.' },
-  { key: 'sign', label: 'Sign', text: 'Every node signs with the new secret.' },
-  { key: 'retire', label: 'Retire', text: 'Every node forgets the old secret.' },
-] as const;
-
-export type StepState = 'done' | 'current' | 'todo' | 'stopped';
-
-/** The state of each step of the stepper for the phase of a rotation. */
-export function stepStates(phase: RotationPhase | null): { key: string; label: string; text: string; state: StepState }[] {
-  const order = ['accept', 'sign', 'retire'];
-  return ROTATION_STEPS.map((s, i) => {
-    let state: StepState = 'todo';
-    if (phase === 'done') state = 'done';
-    else if (phase === 'aborted' || phase === 'abort') state = order.indexOf(s.key) === 0 ? 'stopped' : 'todo';
-    else if (phase !== null) {
-      const at = order.indexOf(phase);
-      state = i < at ? 'done' : i === at ? 'current' : 'todo';
-    }
-    return { ...s, state };
-  });
+/** The one line the Cluster key block shows: how the key is kept and when it last and next changes. */
+export function keyLine(view: KeyView, date: (ms: number) => string): string {
+  if (view.env) return 'Cluster key: managed in an environment variable (not rotated by gammity)';
+  if (!view.automatic) return 'Cluster key: not rotated automatically';
+  const parts = ['Cluster key: rotated automatically'];
+  if (view.rotating) parts.push('rotating now');
+  else parts.push(view.last_rotation_ms ? `last rotation ${date(view.last_rotation_ms)}` : 'not rotated yet');
+  if (view.next_rotation_ms && !view.rotating) parts.push(`next ${date(view.next_rotation_ms)}`);
+  return parts.join(' · ');
 }
 
-/** Whether a rotation is still running (the page polls while this is true). */
-export function rotationActive(view: RotationView | null): boolean {
-  const p = view?.rotation?.phase;
-  return p === 'accept' || p === 'sign' || p === 'retire' || p === 'abort';
+/** Whether the block polls (a rotation runs, so its end is near). */
+export function keyRotating(view: KeyView | null): boolean {
+  return !!view && (view.rotating || view.rotation?.phase === 'offer' || view.rotation?.phase === 'switch');
 }
-
-export const PHASE_TEXT: Record<RotationPhase, string> = {
-  accept: 'Step 1 of 3: nodes accept the new secret',
-  sign: 'Step 2 of 3: nodes sign with the new secret',
-  retire: 'Step 3 of 3: nodes forget the old secret',
-  abort: 'Stopping: nodes go back to the old secret',
-  done: 'Finished',
-  aborted: 'Stopped',
-};
-
-export const NODE_STEP_TEXT: Record<NodeStep, string> = {
-  pending: 'Waiting',
-  done: 'Done',
-  failed: 'Failed, retrying',
-  skipped: 'Skipped',
-};
-
-/** The sentence that says what this node's own secret setup is. */
-export const LOCAL_TEXT: Record<RotationView['local'], string> = {
-  single: 'This node uses one secret.',
-  accepting: 'This node accepts the old and the new secret.',
-  retiring: 'This node is retiring the old secret.',
-};
 
 /** True when `url` points at this machine itself (localhost, 127.x, ::1): another server cannot reach that. */
 export function isLoopbackUrl(url: string): boolean {

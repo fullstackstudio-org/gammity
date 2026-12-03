@@ -6,9 +6,8 @@
 //! - `POST /tokens`: a new API token; the server makes it, stores only its hash in
 //!   `api_tokens` and answers the token once.
 //! - `GET /pairing/codes`, `DELETE /pairing/codes/{id}`: the join codes of this node.
-//! - `POST /cluster/secret/rotate`, `GET /cluster/secret/rotation`,
-//!   `POST /cluster/secret/rotation/force`, `DELETE /cluster/secret/rotation`: the rotation of
-//!   the cluster secret ([`crate::cluster::rotation`]).
+//! - `POST /cluster/secret/rotate`, `GET /cluster/secret/rotation`: the automatic rotation of
+//!   the cluster key ([`crate::cluster::rotation`]).
 //! - `POST /link/peers/{id}/rotate`, `POST /link/upstreams/{id}/rotate`: the rotation of a
 //!   link key ([`crate::link::rotation`]).
 
@@ -186,7 +185,7 @@ fn no_cluster() -> Response {
     )
 }
 
-/// `GET /cluster/secret/rotation`.
+/// `GET /cluster/secret/rotation`: the state of the automatic rotation of the cluster key.
 pub(crate) async fn rotation(State(api): State<ApiState>) -> Response {
     let Some(c) = api.cluster() else {
         return no_cluster();
@@ -194,56 +193,33 @@ pub(crate) async fn rotation(State(api): State<ApiState>) -> Response {
     ok(&api, &c.rotation().view(c))
 }
 
-/// `POST /cluster/secret/rotate`.
-pub(crate) async fn rotate_cluster(State(api): State<ApiState>) -> Response {
-    let Some(c) = api.cluster().cloned() else {
-        return no_cluster();
-    };
-    match c.rotation().start(&api, &c).await {
-        Ok(_) => ok(&api, &c.rotation().view(&c)),
-        Err(e) => fail(StatusCode::CONFLICT, "rotation_refused", &e, &[]),
-    }
+/// The body of `POST /cluster/secret/rotate`.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RotateBody {
+    /// The old key may have leaked: drop it at once instead of after the grace period (nodes
+    /// that are away then have to join again).
+    #[serde(default)]
+    revoke_previous: bool,
 }
 
-/// `POST /cluster/secret/rotation/force`.
-pub(crate) async fn force_rotation(State(api): State<ApiState>) -> Response {
+/// `POST /cluster/secret/rotate`: rotate the cluster key now (on any node: it is forwarded to
+/// the controller, which rotates).
+pub(crate) async fn rotate_cluster(State(api): State<ApiState>, body: Bytes) -> Response {
     let Some(c) = api.cluster().cloned() else {
         return no_cluster();
     };
-    match c.rotation().force(&c).await {
-        Ok(state) => {
-            api.audit().event(
-                "cluster.secret_rotation_forced",
-                None,
-                json!({ "rotation": state.id, "skipped": state.skipped }),
-                false,
-                None,
-            );
-            ok(&api, &c.rotation().view(&c))
+    let body: RotateBody = if body.iter().all(u8::is_ascii_whitespace) {
+        RotateBody::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(b) => b,
+            Err(e) => return fail(StatusCode::BAD_REQUEST, "bad_json", &e.to_string(), &[]),
         }
-        Err(e) => fail(StatusCode::CONFLICT, "rotation_refused", &e, &[]),
-    }
-}
-
-/// `POST /cluster/secret/rotation/reset`: drops a `next_secret` or `previous_secret` of this
-/// node that no rotation of its own explains.
-pub(crate) async fn reset_rotation(State(api): State<ApiState>) -> Response {
-    let Some(c) = api.cluster().cloned() else {
-        return no_cluster();
     };
-    match c.rotation().reset_local(&api, &c).await {
+    let by = crate::routes::mutate::actor_label();
+    match c.rotation().request(&c, body.revoke_previous, by).await {
         Ok(()) => ok(&api, &c.rotation().view(&c)),
-        Err(e) => fail(StatusCode::CONFLICT, "rotation_refused", &e, &[]),
-    }
-}
-
-/// `DELETE /cluster/secret/rotation`.
-pub(crate) async fn abort_rotation(State(api): State<ApiState>) -> Response {
-    let Some(c) = api.cluster() else {
-        return no_cluster();
-    };
-    match c.rotation().abort(&c.current()) {
-        Ok(_) => ok(&api, &c.rotation().view(c)),
         Err(e) => fail(StatusCode::CONFLICT, "rotation_refused", &e, &[]),
     }
 }

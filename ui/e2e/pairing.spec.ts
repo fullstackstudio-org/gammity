@@ -2,7 +2,7 @@
 // real dashboard server with the pairing endpoints answered here: the server under test is a
 // single node without a cluster or link peers. What is checked is what the dashboard sends and
 // shows: a code is shown once with its expiry and fingerprint, a joined server is told to restart,
-// the rotation panel follows the phases, and a secret is made by the server, never by hand.
+// the cluster key block shows the automatic rotation, and a secret is made by the server, never by hand.
 import { createHash } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { login } from './helpers';
@@ -158,126 +158,105 @@ test('join a cluster: the code and this server\'s address go to the server, then
   expect(mock.list).toEqual([]);
 });
 
-function rotationView(phase: string | null, extra: Obj = {}): Obj {
-  const rotation =
-    phase === null
-      ? null
-      : {
-          id: 'rot-1',
-          hash: 'abc',
-          phase,
-          started_ms: Date.now() - 30_000,
-          phase_started_ms: Date.now() - 10_000,
-          started_by: 'admin',
-          nodes: {
-            n1: { state: 'done', attempts: 1, at_ms: Date.now() - 5000 },
-            n2: { state: 'done', attempts: 1, at_ms: Date.now() - 4000 },
-            n3: { state: 'failed', attempts: 4, error: 'connection refused' },
-          },
-          skipped: [],
-        };
-  return { rotation, can_start: phase === null, blocked: null, can_force: false, can_abort: phase === 'accept', local: phase === null ? 'single' : 'accepting', ...extra };
+function keyView(extra: Obj = {}): Obj {
+  return {
+    automatic: true,
+    paused: null,
+    env: false,
+    epoch: 1_700_000_000_000,
+    last_rotation_ms: 1_700_000_000_000,
+    next_rotation_ms: 1_702_592_000_000,
+    previous_until_ms: null,
+    rotating: false,
+    rotation: null,
+    rotator: 'n1',
+    is_rotator: true,
+    interval_days: 30,
+    grace_days: 7,
+    needs_rejoin: [],
+    locked_out: false,
+    can_rotate: true,
+    own_url: 'https://n1.example.com:8443',
+    ...extra,
+  };
 }
 
-test('secret rotation: start with a confirmation, follow the phases by polling, skip an unconfirmed node, abort', async ({ page }) => {
+test('cluster key: one line, Rotate now asks first and can drop a leaked key at once', async ({ page }) => {
   await mockCluster(page);
-  const state: { view: Obj } = { view: rotationView(null) };
-  const calls: string[] = [];
+  const state: { view: Obj } = { view: keyView() };
+  const calls: { path: string; body: Obj | null }[] = [];
   await page.route(/\/api\/v1\/cluster\/secret\/rotat/, (route) => {
     const r = route.request();
     const path = new URL(r.url()).pathname.replace('/api/v1', '');
-    if (r.method() !== 'GET') calls.push(`${r.method()} ${path}`);
-    if (r.method() === 'POST' && path === '/cluster/secret/rotate') state.view = rotationView('accept');
-    if (r.method() === 'POST' && path === '/cluster/secret/rotation/force') state.view = rotationView('sign', { can_force: false });
-    if (r.method() === 'DELETE') state.view = rotationView('aborted', { can_abort: false });
+    if (r.method() === 'POST') {
+      calls.push({ path, body: r.postData() ? r.postDataJSON() : null });
+      state.view = keyView({ rotating: true, can_rotate: false, rotation: { phase: 'offer', reason: 'manual', revoke: true, started_ms: Date.now(), waiting: { n3: 'connection refused' }, catching_up: [] } });
+    }
     return route.fulfill(envelope(state.view));
   });
   await login(page, 'admin');
   await page.goto('/#/cluster/settings');
-  const panel = page.getByRole('region', { name: 'Secret rotation' });
-  await expect(panel).toContainText('This node uses one secret.');
-  await expect(panel).toContainText('No rotation has run.');
+  const block = page.getByRole('region', { name: 'Cluster key' });
+  await expect(block).toContainText('Cluster key: rotated automatically · last rotation');
+  await expect(block).toContainText('next');
+  // No secret fields of a rotation by hand in the form.
+  await expect(page.getByText('previous_secret')).toHaveCount(0);
 
-  // Starting asks first and says it runs by itself on every node.
-  await panel.getByRole('button', { name: 'Start rotation' }).click();
-  const ask = dialog(page, 'Rotate the cluster secret?');
-  await expect(ask).toContainText('every node by itself');
+  await block.getByRole('button', { name: 'Rotate now' }).click();
+  const ask = dialog(page, 'Rotate the cluster key now?');
+  await expect(ask).toContainText('stays accepted for 7 days');
   expect(calls).toEqual([]);
-  await ask.getByRole('button', { name: 'Start rotation' }).click();
-  await expect(panel.locator('li[data-step="accept"]')).toHaveAttribute('data-state', 'current');
-  await expect(panel.locator('li[data-step="sign"]')).toHaveAttribute('data-state', 'todo');
-  expect(calls).toEqual(['POST /cluster/secret/rotate']);
-
-  // Per node: confirmed, failed with its error.
-  const nodes = panel.getByRole('table', { name: 'Rotation per node' });
-  await expect(nodes.locator('tr[data-node="n1"]')).toContainText('Done');
-  await expect(nodes.locator('tr[data-node="n3"]')).toContainText('Failed, retrying');
-  await expect(nodes.locator('tr[data-node="n3"]')).toContainText('connection refused');
-
-  // The panel polls: the next phase appears without a click, and Skip is offered once the server allows it.
-  state.view = rotationView('sign', { can_force: true, can_abort: false });
-  await expect(panel.locator('li[data-step="sign"]')).toHaveAttribute('data-state', 'current', { timeout: 6000 });
-  await expect(panel.locator('li[data-step="accept"]')).toHaveAttribute('data-state', 'done');
-  await panel.getByRole('button', { name: 'Skip unconfirmed nodes' }).click();
-  await expect(dialog(page, 'Skip the nodes that have not confirmed?')).toContainText('keeps the old secret');
-  await dialog(page, 'Skip the nodes that have not confirmed?').getByRole('button', { name: 'Skip those nodes' }).click();
-  await expect.poll(() => calls).toContain('POST /cluster/secret/rotation/force');
-
-  // Aborting is offered in the accept phase only.
-  state.view = rotationView('accept');
-  await expect(panel.getByRole('button', { name: 'Abort rotation' })).toBeVisible({ timeout: 6000 });
-  await panel.getByRole('button', { name: 'Abort rotation' }).click();
-  await dialog(page, 'Abort the rotation?').getByRole('button', { name: 'Abort rotation' }).click();
-  await expect.poll(() => calls).toContain('DELETE /cluster/secret/rotation');
-  await expect(panel).toContainText('Stopped');
+  await ask.getByRole('checkbox').check();
+  await ask.getByRole('button', { name: 'Rotate now' }).click();
+  await expect.poll(() => calls).toEqual([{ path: '/cluster/secret/rotate', body: { revoke_previous: true } }]);
+  await expect(block).toContainText('rotating now');
+  await expect(block).toContainText('Waiting for n3 (connection refused)');
 });
 
-test('a rotation that cannot start says why', async ({ page }) => {
+test('cluster key from an environment variable: says so and offers no rotation', async ({ page }) => {
   await mockCluster(page);
   await page.route('**/api/v1/cluster/secret/rotation', (route) =>
-    route.fulfill(envelope({ rotation: null, can_start: false, blocked: 'Node n3 is down. Start again when every node is up.', can_force: false, can_abort: false, local: 'single' })),
+    route.fulfill(envelope(keyView({ env: true, automatic: false, can_rotate: false, next_rotation_ms: null, paused: 'the cluster secret comes from an environment variable on this node' }))),
   );
   await login(page, 'admin');
   await page.goto('/#/cluster/settings');
-  const panel = page.getByRole('region', { name: 'Secret rotation' });
-  await expect(panel).toContainText('Node n3 is down');
-  await expect(panel.getByRole('button', { name: 'Start rotation' })).toBeDisabled();
+  const block = page.getByRole('region', { name: 'Cluster key' });
+  await expect(block).toContainText('managed in an environment variable');
+  await expect(block.getByRole('button', { name: 'Rotate now' })).toHaveCount(0);
 });
 
-test('a node with leftover secrets offers a reset; a non-controller names the controller; the advice on leaks is shown', async ({ page }) => {
+test('a node that needs to join again: a re-join code here, pasted on the locked-out node', async ({ page }) => {
   await mockCluster(page);
-  const state: { view: Obj } = {
-    view: {
-      rotation: null,
-      can_start: false,
-      blocked: 'rotations are started on the controller (n1), so two never run at once',
-      can_force: false,
-      can_abort: false,
-      local: 'accepting',
-      can_reset: true,
-      controller: 'n1',
-    },
-  };
-  const calls: string[] = [];
-  await page.route(/\/api\/v1\/cluster\/secret\/rotat/, (route) => {
+  const state: { view: Obj } = { view: keyView({ needs_rejoin: ['n3'] }) };
+  const posts: { path: string; body: Obj | null }[] = [];
+  await page.route(/\/api\/v1\/cluster\/(secret\/rotation|join-codes|join)$/, (route) => {
     const r = route.request();
     const path = new URL(r.url()).pathname.replace('/api/v1', '');
-    if (r.method() !== 'GET') calls.push(`${r.method()} ${path}`);
-    if (r.method() === 'POST' && path === '/cluster/secret/rotation/reset') state.view = { ...state.view, can_reset: false, local: 'single' };
+    if (r.method() === 'POST') posts.push({ path, body: r.postData() ? r.postDataJSON() : null });
+    if (path === '/cluster/join-codes') return route.fulfill(envelope({ ...code('cluster', 'n3'), code: realCode('cluster', 'n3') }));
+    if (path === '/cluster/join') {
+      state.view = keyView();
+      return route.fulfill(envelope({ node_id: 'n1', nodes: 3, restart_required: false }));
+    }
     return route.fulfill(envelope(state.view));
   });
   await login(page, 'admin');
   await page.goto('/#/cluster/settings');
-  const panel = page.getByRole('region', { name: 'Secret rotation' });
-  await expect(panel).toContainText('started on the controller (n1)');
-  await expect(panel.getByRole('button', { name: 'Start rotation' })).toBeDisabled();
-  await expect(panel).toContainText('not a cure for a leak');
-  await panel.getByRole('button', { name: 'Reset this node' }).click();
-  const ask = dialog(page, 'Reset the secrets of this node?');
-  await expect(ask).toContainText('Only do this when no rotation runs anywhere');
-  await ask.getByRole('button', { name: 'Reset this node' }).click();
-  await expect.poll(() => calls).toEqual(['POST /cluster/secret/rotation/reset']);
-  await expect(panel.getByRole('button', { name: 'Reset this node' })).toHaveCount(0);
+  const block = page.getByRole('region', { name: 'Cluster key' });
+  await block.getByRole('button', { name: 'Make re-join code' }).click();
+  await expect(dialog(page, /Re-join code for n3/)).toContainText('gmj1-');
+  expect(posts[0]).toEqual({ path: '/cluster/join-codes', body: { node_id: 'n3', rejoin: true } });
+  await dialog(page, /Re-join code for n3/).getByRole('button', { name: 'Done' }).click();
+
+  // The locked-out node pastes it: one field, one button.
+  state.view = keyView({ locked_out: true });
+  await page.reload();
+  await expect(block).toContainText('no longer accept this node');
+  await block.getByRole('textbox', { name: 'Re-join code' }).fill(realCode('cluster', 'n1'));
+  await block.getByRole('button', { name: 'Join again' }).click();
+  await expect.poll(() => posts.map((p) => p.path)).toContain('/cluster/join');
+  const join = posts.find((p) => p.path === '/cluster/join');
+  expect(join?.body).toMatchObject({ url: 'https://n1.example.com:8443', rejoin: true, allow_insecure: true });
 });
 
 test('add a peer: a code for another server with the chosen address, id and share; shown once and listed', async ({ page }) => {

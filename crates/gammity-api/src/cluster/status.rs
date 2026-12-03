@@ -214,6 +214,9 @@ pub fn build(f: &LocalFacts<'_>) -> NodeStatus {
         dvr_lag_ms: None,
         detected: f.detected.cloned(),
         pulls_from: std::collections::BTreeMap::new(),
+        // Filled in when the status is sent (the key ring lives in the cluster service).
+        key_epoch: 0,
+        key_env: false,
     }
 }
 

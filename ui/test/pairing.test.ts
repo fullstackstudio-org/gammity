@@ -1,9 +1,9 @@
-// The pure helpers of pairing and secret rotation. Run with `npm run test:unit`.
+// The pure helpers of pairing and the cluster key. Run with `npm run test:unit`.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { generatedLabel, generatedOf } from '../src/lib/generated.ts';
 import { createHash } from 'node:crypto';
-import { addressOptions, isLoopbackUrl, addressProblem, advertisedAddress, codeSummary, countdown, readCode, hasListenerFor, listenerPort, listenersOf, prefillUrl, rotationActive, shownState, stepStates, type RotationView } from '../src/lib/pairing.ts';
+import { addressOptions, isLoopbackUrl, addressProblem, advertisedAddress, codeSummary, countdown, readCode, hasListenerFor, listenerPort, listenersOf, prefillUrl, keyLine, keyRotating, shownState, type KeyView } from '../src/lib/pairing.ts';
 
 test('countdown: seconds, minutes, hours, expired', () => {
   const now = 1_000_000;
@@ -47,27 +47,46 @@ test('the prefilled address takes the host of the dashboard and the port of the 
   assert.equal(prefillUrl({ protocol: 'http:', hostname: 'x' }, l, 'link'), '');
 });
 
-test('the rotation stepper follows the phase', () => {
-  const states = (p: Parameters<typeof stepStates>[0]) => stepStates(p).map((s) => s.state);
-  assert.deepEqual(states(null), ['todo', 'todo', 'todo']);
-  assert.deepEqual(states('accept'), ['current', 'todo', 'todo']);
-  assert.deepEqual(states('sign'), ['done', 'current', 'todo']);
-  assert.deepEqual(states('retire'), ['done', 'done', 'current']);
-  assert.deepEqual(states('done'), ['done', 'done', 'done']);
-  assert.deepEqual(states('aborted'), ['stopped', 'todo', 'todo']);
+const keyView = (extra: Partial<KeyView> = {}): KeyView => ({
+  automatic: true,
+  paused: null,
+  env: false,
+  epoch: 0,
+  last_rotation_ms: null,
+  next_rotation_ms: null,
+  previous_until_ms: null,
+  rotating: false,
+  rotation: null,
+  rotator: 'n1',
+  is_rotator: false,
+  interval_days: 30,
+  grace_days: 7,
+  needs_rejoin: [],
+  locked_out: false,
+  can_rotate: true,
+  ...extra,
 });
 
-test('a rotation is active until it is done or stopped', () => {
-  const view = (phase: string | null): RotationView =>
-    ({ rotation: phase === null ? null : { phase }, can_start: true, blocked: null, can_force: false, can_abort: false, local: 'single' }) as unknown as RotationView;
-  assert.equal(rotationActive(null), false);
-  assert.equal(rotationActive(view(null)), false);
-  assert.equal(rotationActive(view('accept')), true);
-  assert.equal(rotationActive(view('sign')), true);
-  assert.equal(rotationActive(view('retire')), true);
-  assert.equal(rotationActive(view('abort')), true);
-  assert.equal(rotationActive(view('done')), false);
-  assert.equal(rotationActive(view('aborted')), false);
+test('the cluster key line says when the key changed and changes next', () => {
+  const date = (ms: number) => `D${ms}`;
+  assert.equal(keyLine(keyView(), date), 'Cluster key: rotated automatically · not rotated yet');
+  assert.equal(
+    keyLine(keyView({ epoch: 5, last_rotation_ms: 5, next_rotation_ms: 9 }), date),
+    'Cluster key: rotated automatically · last rotation D5 · next D9',
+  );
+  assert.equal(keyLine(keyView({ rotating: true, last_rotation_ms: 5, next_rotation_ms: 9 }), date), 'Cluster key: rotated automatically · rotating now');
+  assert.equal(keyLine(keyView({ env: true, automatic: false }), date), 'Cluster key: managed in an environment variable (not rotated by gammity)');
+  assert.equal(keyLine(keyView({ automatic: false }), date), 'Cluster key: not rotated automatically');
+});
+
+test('the cluster key block polls only while a rotation runs', () => {
+  const run = (phase: 'offer' | 'switch' | 'done' | 'abandoned') => ({ phase, reason: 'manual' as const, revoke: false, started_ms: 1, waiting: {}, catching_up: [] });
+  assert.equal(keyRotating(null), false);
+  assert.equal(keyRotating(keyView()), false);
+  assert.equal(keyRotating(keyView({ rotating: true })), true);
+  assert.equal(keyRotating(keyView({ rotation: run('offer') })), true);
+  assert.equal(keyRotating(keyView({ rotation: run('switch') })), true);
+  assert.equal(keyRotating(keyView({ rotation: run('done') })), false);
 });
 
 test('an address is a base url without a path', () => {

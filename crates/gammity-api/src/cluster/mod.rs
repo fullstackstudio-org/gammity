@@ -40,6 +40,7 @@ pub mod election;
 #[cfg(test)]
 mod election_sim;
 pub mod jobs;
+pub mod keyring;
 pub mod ladder;
 pub mod link_keys;
 pub mod link_speed;
@@ -85,7 +86,7 @@ use crate::dto::{
     Catalogue, ClusterDvr, ClusterGroupView, ClusterNodeView, ClusterOverview, DvrRanges,
     NodeState, NodeStatus, StateCount,
 };
-use crate::peer::auth::{CLUSTER, KeyRing, Secrets, SigningKeys, Verifier, now_ms};
+use crate::peer::auth::{CLUSTER, KeyRing, SigningKeys, Verifier, now_ms};
 use crate::peer::client::{Call, FetchError, PeerClient};
 use crate::peer::seal::Sealer;
 use crate::peer::{PeerEndpoint, PeerSender, RoutePolicy, refuse};
@@ -175,8 +176,12 @@ struct Inner {
     keys: Arc<arc_swap::ArcSwap<SigningKeys>>,
     endpoint: PeerEndpoint,
     sealer: arc_swap::ArcSwap<Sealer>,
-    /// The secrets the keys were derived from (raw config values), to see a change.
-    secrets_seen: std::sync::Mutex<SecretFields>,
+    /// The hashes of the secrets the keys were derived from, to see a change.
+    secrets_seen: std::sync::Mutex<[String; 3]>,
+    /// The key ring of the automatic rotation (`<data_dir>/cluster/keyring.json`).
+    keyring: keyring::Keyring,
+    /// The epoch of the key this node signs with (0: the configured secret).
+    key_epoch: std::sync::atomic::AtomicU64,
     client: PeerClient,
     /// The TLS client config of node-to-node requests without mutual TLS (pinned node
     /// certificates or the system's trust).
@@ -285,22 +290,32 @@ fn route_policy(method: &Method, path: &str) -> RoutePolicy {
     RoutePolicy::by_method(method)
 }
 
-/// The secret fields of a cluster section as written (an `${env:NAME}` stays a reference).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct SecretFields {
-    secret: Secret,
-    previous: Option<Secret>,
-    next: Option<Secret>,
+/// The secrets of a cluster section, resolved (an `${env:NAME}` is read). The error never
+/// names a value.
+fn config_secrets(cluster: &Cluster) -> Result<keyring::ConfigSecrets, String> {
+    Ok(keyring::ConfigSecrets {
+        secret: resolve_secret("cluster.secret", &cluster.secret)?,
+        previous: resolve_optional("cluster.previous_secret", cluster.previous_secret.as_ref())?,
+        next: resolve_optional("cluster.next_secret", cluster.next_secret.as_ref())?,
+    })
 }
 
-impl SecretFields {
-    fn of(cluster: &Cluster) -> Self {
-        Self {
-            secret: cluster.secret.clone(),
-            previous: cluster.previous_secret.clone(),
-            next: cluster.next_secret.clone(),
-        }
+/// The secrets in use: the key ring's when it grew from the config's secret, else the
+/// config's (a changed config secret drops the ring: an operator override).
+fn effective_secrets(
+    cluster: &Cluster,
+    ring: &keyring::Keyring,
+) -> Result<keyring::Effective, String> {
+    let config = config_secrets(cluster)?;
+    let (effective, overridden) =
+        keyring::effective(&config, ring.get().as_ref(), crate::pairing::now_ms());
+    if overridden {
+        tracing::warn!(
+            "cluster.secret was changed in the config: it replaces the automatically rotated cluster key (a new key epoch starts)"
+        );
+        ring.clear();
     }
+    Ok(effective)
 }
 
 /// Everything derived from the cluster secrets.
@@ -310,16 +325,9 @@ struct DerivedKeys {
     sealer: Sealer,
 }
 
-/// Resolves the secrets of `cluster` and derives the keys. The error never names a value.
-fn derive_keys(cluster: &Cluster) -> Result<DerivedKeys, String> {
-    let secret = resolve_secret("cluster.secret", &cluster.secret)?;
-    let previous = resolve_optional("cluster.previous_secret", cluster.previous_secret.as_ref())?;
-    let next = resolve_optional("cluster.next_secret", cluster.next_secret.as_ref())?;
-    let secrets = Secrets {
-        current: secret.as_bytes(),
-        previous: previous.as_ref().map(|p| p.as_bytes()),
-        next: next.as_ref().map(|n| n.as_bytes()),
-    };
+/// Derives the keys of the secrets in use.
+fn derive_keys(effective: &keyring::Effective) -> Result<DerivedKeys, String> {
+    let secrets = effective.secrets();
     Ok(DerivedKeys {
         keys: SigningKeys::derive(CLUSTER, secrets),
         link_keys: link_keys::derive(secrets),
@@ -332,7 +340,10 @@ impl ClusterService {
     /// derives the keys and builds the client. The error is a message for people that never
     /// contains a secret.
     pub fn new(store: &ConfigStore, cluster: &Cluster) -> Result<Self, String> {
-        let derived = derive_keys(cluster)?;
+        let data_dir = gammity_config::history::data_dir(&store.config(), store.path());
+        let ring = keyring::Keyring::load(&data_dir);
+        let effective = effective_secrets(cluster, &ring)?;
+        let derived = derive_keys(&effective)?;
         let keys = Arc::new(arc_swap::ArcSwap::from_pointee(derived.keys));
         let link_keys = Arc::new(arc_swap::ArcSwap::from_pointee(derived.link_keys));
         let link_ring = Arc::new(link_keys::NodeRing::new(
@@ -369,7 +380,6 @@ impl ClusterService {
             }),
             route_policy,
         );
-        let data_dir = gammity_config::history::data_dir(&store.config(), store.path());
         let controller = controller::Controller::new(cluster, &data_dir);
         let shared = shared_config::SharedConfig::new(&cluster.id, &data_dir);
         let mut view = ClusterView::new();
@@ -390,7 +400,9 @@ impl ClusterService {
                 keys,
                 endpoint,
                 sealer,
-                secrets_seen: std::sync::Mutex::new(SecretFields::of(cluster)),
+                secrets_seen: std::sync::Mutex::new(effective.fingerprint()),
+                keyring: ring,
+                key_epoch: std::sync::atomic::AtomicU64::new(effective.epoch),
                 client,
                 pinning,
                 view: RwLock::new(view),
@@ -419,10 +431,11 @@ impl ClusterService {
         self.inner.link_keys.load_full()
     }
 
-    /// Derives the keys again when the secrets of the running cluster section changed (a step
-    /// of a secret rotation, task 18.6): from then on requests are signed and checked with
-    /// the new keys, without a restart. Returns whether the keys changed; a section whose
-    /// secrets do not resolve keeps the old keys (logged, without the value).
+    /// Derives the keys again when the secrets in use changed (a step of a key rotation, a
+    /// key fetched from another node, the end of a grace period, or a changed config): from
+    /// then on requests are signed and checked with the new keys, without a restart. Returns
+    /// whether the keys changed; secrets that do not resolve keep the old keys (logged,
+    /// without the value).
     pub fn reload_keys(&self) -> bool {
         let config = self.inner.store.config();
         let Some(cluster) = config
@@ -432,25 +445,36 @@ impl ClusterService {
         else {
             return false;
         };
-        let fields = SecretFields::of(cluster);
         let mut seen = self
             .inner
             .secrets_seen
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if *seen == fields {
+        let effective = match effective_secrets(cluster, &self.inner.keyring) {
+            Ok(e) => e,
+            Err(e) => {
+                tracing::error!("the new cluster secrets cannot be used, the old keys stay: {e}");
+                return false;
+            }
+        };
+        let fingerprint = effective.fingerprint();
+        if *seen == fingerprint {
             return false;
         }
-        match derive_keys(cluster) {
+        match derive_keys(&effective) {
             Ok(derived) => {
                 self.inner.keys.store(Arc::new(derived.keys));
                 self.inner.link_keys.store(Arc::new(derived.link_keys));
                 self.inner.sealer.store(Arc::new(derived.sealer));
-                *seen = fields;
+                self.inner
+                    .key_epoch
+                    .store(effective.epoch, std::sync::atomic::Ordering::Relaxed);
+                *seen = fingerprint;
                 tracing::info!(
-                    next = cluster.next_secret.is_some(),
-                    previous = cluster.previous_secret.is_some(),
-                    "cluster secrets changed: the new keys are in use"
+                    epoch = effective.epoch,
+                    next = effective.next.is_some(),
+                    previous = effective.previous.is_some(),
+                    "cluster keys changed: the new keys are in use"
                 );
                 true
             }
@@ -459,6 +483,35 @@ impl ClusterService {
                 false
             }
         }
+    }
+
+    /// The key ring of the automatic rotation.
+    pub(crate) fn keyring(&self) -> &keyring::Keyring {
+        &self.inner.keyring
+    }
+
+    /// The key ring, when it belongs to the config's secret (else none: an override).
+    pub(crate) fn ring(&self) -> Option<keyring::KeyFile> {
+        let secret = self.config_secret().ok()?;
+        self.inner.keyring.get().filter(|r| r.grew_from(&secret))
+    }
+
+    /// The resolved `cluster.secret` of the running config (the bootstrap of the key ring).
+    pub(crate) fn config_secret(&self) -> Result<zeroize::Zeroizing<String>, String> {
+        resolve_secret("cluster.secret", &self.current().secret)
+    }
+
+    /// The secrets in use now.
+    pub(crate) fn effective(&self) -> Result<keyring::Effective, String> {
+        effective_secrets(&self.current(), &self.inner.keyring)
+    }
+
+    /// The epoch of the key this node signs with (0: the configured `cluster.secret`).
+    #[must_use]
+    pub fn key_epoch(&self) -> u64 {
+        self.inner
+            .key_epoch
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The secret rotation of this node (task 18.6).
@@ -773,6 +826,12 @@ impl ClusterService {
                 () = cancel.cancelled() => return,
                 () = self.poll_once() => {}
             }
+            // The end of a grace period, and a newer key at another node (automatic key
+            // rotation): checked once per heartbeat.
+            tokio::select! {
+                () = cancel.cancelled() => return,
+                () = self.inner.rotation.follow(self) => {}
+            }
         }
     }
 
@@ -1005,6 +1064,11 @@ impl ClusterService {
         status.shared = self.inner.shared.status(&self.inner.store.config());
         status.draining = self.inner.placement.draining();
         status.controller_table = self.inner.placement.controller_table(self);
+        status.key_epoch = self.key_epoch();
+        status.key_env = !matches!(
+            self.current().secret.kind(),
+            gammity_config::secret::SecretKind::Literal
+        );
         if status.node.is_empty() {
             // Polled before the first tick: identity at least.
             status.node.clone_from(&self.inner.own_id);
@@ -1686,19 +1750,26 @@ async fn members_add(
     json_answer(&rotation::OpAnswer::of(result))
 }
 
-/// `POST /cluster/v1/secret` (task 18.6): a step of a secret rotation run by another node.
+/// `POST /cluster/v1/secret`: a message of the automatic key rotation from another node
+/// (an offer, a switch, a catch-up, a forwarded "rotate now").
 async fn secret_step(
     State(api): State<ApiState>,
     Extension(sender): Extension<PeerSender>,
+    slot: Option<Extension<crate::peer::PeerSlot>>,
     body: Bytes,
 ) -> Response {
     let Some(c) = api.cluster().cloned() else {
         return refuse(StatusCode::NOT_FOUND, "not_found", "no cluster");
     };
-    let Ok(op) = serde_json::from_slice::<rotation::SecretOp>(&body) else {
-        return refuse(StatusCode::BAD_REQUEST, "invalid", "invalid rotation step");
+    let Ok(msg) = serde_json::from_slice::<rotation::SecretMsg>(&body) else {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "invalid",
+            "invalid key rotation message",
+        );
     };
-    json_answer(&rotation::serve(&api, &c, &sender.0, op).await)
+    let slot = slot.map(|Extension(s)| s.0);
+    json_answer(&rotation::serve(&c, &sender.0, slot, msg).await)
 }
 
 /// A failed peer request for people (no secret is ever in it).

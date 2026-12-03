@@ -111,6 +111,20 @@ pub struct NodeStatus {
     /// with something to say are listed.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub pulls_from: BTreeMap<String, PullsFrom>,
+    /// The epoch of the cluster key the node signs with: 0 for the configured
+    /// `cluster.secret`, else the Unix ms at which the automatic rotation made it. A node that
+    /// sees a higher epoch at another node fetches the newer key from it. Never the key.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub key_epoch: u64,
+    /// The node takes its cluster secret from an environment variable, so the cluster key
+    /// is not rotated automatically.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub key_env: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(v: &u64) -> bool {
+    *v == 0
 }
 
 /// The detected link speed of a node (`NodeStatus.detected`).
