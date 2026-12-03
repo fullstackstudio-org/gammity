@@ -525,6 +525,8 @@ Labels are bounded by the config: `stream`, `input`, `output`, `mux` and `servic
 | `gammity_stream_idle` | gauge | `stream` | 1 when an on-demand stream is stopped |
 | `gammity_stream_input_bitrate_bps`, `gammity_stream_output_bitrate_bps` | gauge | `stream` | bitrate of the active input / of the outgoing stream |
 | `gammity_stream_cc_errors_total`, `_pes_errors_total`, `_pcr_errors_total` | counter | `stream` | errors in the outgoing stream |
+| `gammity_stream_tr101290_errors_total` | counter | `stream`, `priority`, `indicator` | [TR 101 290](tr101290.md) errors per indicator in the outgoing stream (only indicators that counted an error) |
+| `gammity_stream_tr101290_error` | gauge | `stream`, `priority` | 1 when a TR 101 290 indicator of that priority is in error |
 | `gammity_stream_scrambled` | gauge | `stream` | 1 when scrambled packets are seen |
 | `gammity_stream_sessions` | gauge | `stream`, `protocol` | sessions per delivery protocol |
 | `gammity_stream_active_input_priority` | gauge | `stream` | priority of the input on air (1 = highest) |
@@ -534,6 +536,8 @@ Labels are bounded by the config: `stream`, `input`, `output`, `mux` and `servic
 | `gammity_stream_restarts_total` | counter | `stream` | restarts of the stream task after a failure |
 | `gammity_input_up`, `gammity_input_bitrate_bps` | gauge | `stream`, `input` | data arrives / bitrate |
 | `gammity_input_cc_errors_total`, `_pes_errors_total`, `_pcr_errors_total` | counter | `stream`, `input` | errors on the input |
+| `gammity_input_tr101290_errors_total` | counter | `stream`, `input`, `priority`, `indicator` | TR 101 290 errors per indicator on the input (only indicators that counted an error) |
+| `gammity_input_tr101290_error` | gauge | `stream`, `input`, `priority` | 1 when a TR 101 290 indicator of that priority is in error on the input |
 | `gammity_input_health` | gauge | `stream`, `input`, `state` | one series per state (`stopped`, `starting`, `healthy`, `unhealthy`), 1 for the current one |
 | `gammity_input_stable_buffer_seconds` | gauge | `stream`, `input` | media held by the delay buffer of a stable input (its current delay; see [inputs.md](inputs.md#unstable-internet-sources)) |
 | `gammity_input_stable_delay_seconds` | gauge | `stream`, `input` | target delay of a stable input |

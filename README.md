@@ -101,6 +101,8 @@ gammity ships no keys, card data or server addresses, and you are responsible fo
 - [docs/srt-shared-port.md](docs/srt-shared-port.md): many SRT outputs on one UDP port (default 8891); callers pick the stream by stream id.
 - [docs/subtitles.md](docs/subtitles.md): teletext, CEA-608 and (with OCR) DVB subtitles as WebVTT, TTML and SRT in HLS and DASH outputs; teletext or DVB subtitle PIDs inserted into TS outputs.
 - [docs/scte35.md](docs/scte35.md): SCTE-35 ad cues: pass-through, HLS and DASH markers, manual insertion.
+- [docs/tr101290.md](docs/tr101290.md): the ETSI TR 101 290 report (priority 1, 2 and 3 indicators) per input and
+  outgoing stream, in the dashboard, the API, Prometheus metrics and alerts.
 - [docs/multiplex.md](docs/multiplex.md): multiplexes.
 - [docs/quality.md](docs/quality.md): picture and audio quality monitoring per stream (black and frozen picture,
   silence, EBU R128 loudness) with events, metrics and alerts; needs ffmpeg.

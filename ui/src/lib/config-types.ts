@@ -2622,6 +2622,10 @@ export interface Monitoring {
    * 
    * The alert event is `tls_cert_expiring`. */
   tls_expiry_days?: number;
+  /** Alerts on the ETSI TR 101 290 indicators of every stream: per priority the number of
+   * errors in the last minute (on the outgoing stream or one of its inputs) that raises an
+   * alert. Applies live. */
+  tr101290?: Tr101290Alerts;
 }
 
 /** One multiplex: an MPTS built from the streams in `services`, with its own outputs. Its `id`
@@ -4680,6 +4684,21 @@ export interface TlsAcme {
 /** Tone burst position. */
 export type ToneBurst = "a" | "b";
 
+/** Thresholds of the TR 101 290 alerts (`monitoring.tr101290`). An alert goes out when the
+ * errors of a priority over the last minute reach the threshold, and again only after they
+ * fell below it. 0 turns the alert of that priority off. */
+export interface Tr101290Alerts {
+  /** Priority 1 errors per minute (sync, PAT, PMT, continuity, missing PIDs) that raise
+   * `tr101290_p1`. Default: 1. */
+  p1_threshold?: number;
+  /** Priority 2 errors per minute (TEI, CRC, PCR, PTS, CAT) that raise `tr101290_p2`.
+   * Default: 10. */
+  p2_threshold?: number;
+  /** Priority 3 errors per minute (DVB SI repetition, unreferenced PIDs) that raise
+   * `tr101290_p3`. Default: 0 (off): many IP streams carry no DVB SI. */
+  p3_threshold?: number;
+}
+
 /** What a stream that is transcoded inline sends while its transcoder is down
  * (`streams[].transcode.fallback`). */
 export type TranscodeFallback = "auto" | "off";
@@ -5134,7 +5153,7 @@ export interface VideoEncode {
 export type VideoOverride = CopyMarker | Record<string, unknown>;
 
 /** An event a webhook can be told about. */
-export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag" | "tls_cert_expiring" | "listener_failed";
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "tr101290_p1" | "tr101290_p2" | "tr101290_p3" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag" | "tls_cert_expiring" | "listener_failed";
 
 /** Orbital position side. */
 export type WestEast = "west" | "east";

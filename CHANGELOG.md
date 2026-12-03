@@ -9,6 +9,20 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- **ETSI TR 101 290 report** per input and outgoing stream: the priority 1, 2 and 3 indicators with their official names
+  and timing rules (`TS_sync_loss`, `PAT_error_2`, `Continuity_count_error`, `PMT_error_2`, `PID_error`,
+  `Transport_error`, `CRC_error`, `PCR_repetition_error`, `PCR_discontinuity_indicator_error`, `PCR_accuracy_error`,
+  `PTS_error`, `CAT_error`, the NIT, SDT, EIT, RST and TDT errors, `SI_repetition_error`, `Unreferenced_PID`), each
+  with a count, first and last error, the errors of the last minute, 15 minutes and hour and its current state. Measured
+  by the analyzer that already runs on every input and stream, at a few comparisons per packet. Optional DVB SI only
+  counts once its table was seen, PCR accuracy only on a constant bit rate TS, and the T-STD buffer indicators are not
+  measured. New API: `GET /streams/{id}/tr101290` (also as CSV or JSON file) and `POST /streams/{id}/tr101290/reset`,
+  the WebSocket message `stream.tr101290`, the Prometheus families `gammity_stream_tr101290_*` and
+  `gammity_input_tr101290_*` (a counter only for indicators that counted errors), and the alert events
+  `tr101290_p1`, `tr101290_p2` and `tr101290_p3` with thresholds per priority in `monitoring.tr101290` (P1 from 1 error a
+  minute, P2 from 10, P3 off). The stream's Analysis tab shows a TR 101 290 section with a table per priority, Export
+  CSV or JSON and Reset counters. Exporters that send all events now also send `tr101290_p1` and `tr101290_p2`. See
+  [docs/tr101290.md](docs/tr101290.md).
 - **Saved DVB scans on the server**: every scan that ends with services is written to `<data_dir>/scans/<adapter>-<UTC time>.json`
   (atomically, readable by the server's user only) with its metadata (adapter, device, delivery system, frequency range,
   times, transponder and service counts) and the whole result; the newest 50 are kept. New API: `GET /scans` (newest first,

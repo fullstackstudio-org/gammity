@@ -389,8 +389,9 @@ the Encoder section says which picture the archive records; and the stream list 
 state of the transcoder. To get separate streams for the source
 and every rendition instead, see [transcoding.md](transcoding.md).
 
-**Analysis** shows the PID table with bit rate and continuity errors per PID, the PSI/SI tree and the quality panel for
-the outgoing stream or any input, subtitle tracks, SCTE-35 cues and the error charts; a Log view filtered to the stream
+**Analysis** shows the PID table with bit rate and continuity errors per PID, the PSI/SI tree, the quality panel and
+the [TR 101 290 report](tr101290.md) (priority 1, 2 and 3 tables with a lamp, counts and last error per indicator,
+Export CSV or JSON and Reset counters) for the outgoing stream or any input, subtitle tracks, SCTE-35 cues and the error charts; a Log view filtered to the stream
 and, when the server has them, debug tools (probe an input, capture a few seconds as a `.ts` file, the ECM and control
 word log). **Sessions** lists the viewers of the stream.
 
