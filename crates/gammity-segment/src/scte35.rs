@@ -66,7 +66,9 @@ pub enum HlsMarkers {
 }
 
 impl HlsMarkers {
-    fn daterange(self) -> bool {
+    /// Whether this style writes `EXT-X-DATERANGE` tags.
+    #[must_use]
+    pub fn daterange(self) -> bool {
         matches!(self, Self::Daterange | Self::Both)
     }
 

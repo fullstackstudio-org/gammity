@@ -1407,8 +1407,8 @@ async fn low_latency_output_lists_and_serves_parts() {
     assert!(
         text.starts_with(
             "#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:1\n\
-             #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=0.600\n\
-             #EXT-X-PART-INF:PART-TARGET=0.200\n"
+             #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=6.000,\
+             PART-HOLD-BACK=0.600\n#EXT-X-PART-INF:PART-TARGET=0.200\n"
         ),
         "{text}"
     );
@@ -1532,7 +1532,7 @@ async fn fmp4_low_latency_lists_and_serves_chunks_per_track() {
             panic!("no playlist for {name}");
         };
         assert!(text.starts_with("#EXTM3U\n#EXT-X-VERSION:9\n"), "{text}");
-        assert!(text.contains("#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK="));
+        assert!(text.contains("#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL="));
         assert!(text.contains("#EXT-X-PROGRAM-DATE-TIME:"), "{text}");
         assert!(
             text.contains("#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\""),

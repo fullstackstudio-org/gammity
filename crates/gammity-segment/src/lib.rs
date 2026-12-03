@@ -6,7 +6,8 @@
 //!   PID only) for the JPEG preview, however long the GOP is.
 //! - [`SegmentStore`]: the sliding window of finished segments (`window` + 2 margin), shared
 //!   between the output task and the HTTP handlers.
-//! - [`hls_playlist`]: renders the HLS media playlist for the window (TS and fMP4).
+//! - [`hls_playlist`]: renders the HLS media playlist for the window (TS and fMP4);
+//!   [`hls_delta`] advertises and renders its playlist delta updates (`EXT-X-SKIP`).
 //! - [`archive_playlist`]: renders the HLS playlists of recorded segments (DVR catch-up).
 //! - [`Packager`] ([`cmaf`]): remuxes the TS segments to CMAF (fragmented MP4, one track
 //!   per file) for DASH and HLS-fMP4 (AD-6), kept in a [`CmafStore`]; [`mpd`] renders the
@@ -31,6 +32,7 @@ pub mod crypto;
 pub mod cutter;
 pub mod demux;
 pub mod grab;
+pub mod hls_delta;
 pub mod hls_playlist;
 pub mod ladder;
 #[cfg(any(test, feature = "test-util"))]

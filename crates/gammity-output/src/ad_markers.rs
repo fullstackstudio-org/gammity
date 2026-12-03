@@ -45,6 +45,24 @@ impl SharedTimeline {
             .marks(sequence)
     }
 
+    /// The ids of the `EXT-X-DATERANGE` tags of the (at most [`MARGIN`]) segments before
+    /// `first` whose marks are still kept: the date ranges that left a playlist starting at
+    /// `first` recently (`RECENTLY-REMOVED-DATERANGES` of a playlist delta update; ids still
+    /// in the playlist are dropped by [`gammity_segment::hls_delta::delta`]). Clients ask for a
+    /// delta update only with a copy no older than half the skip boundary (three target
+    /// durations), well within the margin.
+    pub(crate) fn recent_daterange_ids(&self, first: u64) -> Vec<String> {
+        let mut ids = Vec::new();
+        for sequence in first.saturating_sub(MARGIN as u64)..first {
+            if let Some(m) = self.marks(sequence) {
+                ids.extend(
+                    gammity_segment::hls_delta::daterange_ids(&m.daterange_tags).map(str::to_owned),
+                );
+            }
+        }
+        ids
+    }
+
     /// The HLS lines before segment `sequence` in `style`.
     pub(crate) fn hls_lines(&self, sequence: u64, style: HlsMarkers) -> String {
         self.marks(sequence)

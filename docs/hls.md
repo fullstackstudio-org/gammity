@@ -146,7 +146,7 @@ below; fMP4 in [Low latency with fMP4 segments](#low-latency-with-fmp4-segments)
   #EXTM3U
   #EXT-X-VERSION:9
   #EXT-X-TARGETDURATION:2
-  #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.560
+  #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=12.000,PART-HOLD-BACK=1.560
   #EXT-X-PART-INF:PART-TARGET=0.520
   #EXT-X-MEDIA-SEQUENCE:1764300000
   #EXT-X-DISCONTINUITY-SEQUENCE:0
@@ -182,8 +182,9 @@ below; fMP4 in [Low latency with fMP4 segments](#low-latency-with-fmp4-segments)
   `503 Service Unavailable`. When the output stops, waiting requests get a `404`. Directives that are not
   decimal numbers, `_HLS_part` without `_HLS_msn` and an `_HLS_msn` more than two segments ahead of the newest
   complete segment are a `400 Bad Request`. Other playlists (the multivariant `index.m3u8` of an output with
-  subtitle renditions, the subtitle playlists) and the playlists of outputs without `low_latency` ignore the
-  directives. The `_HLS_` parameters are never copied into the URIs of the playlist (the token is).
+  subtitle renditions, the subtitle playlists) and the playlists of outputs without `low_latency` ignore
+  `_HLS_msn`/`_HLS_part`. The `_HLS_` parameters are never copied into the URIs of the playlist (the token is).
+  A blocking reload can also ask for a delta update (`_HLS_skip`, see *Playlist delta updates* below).
 - **The hinted part.** A request for the part named in `EXT-X-PRELOAD-HINT` (the next part of the segment in
   progress) is held until that part is complete and then answered in full, with a `Content-Length`. If the
   segment closes without that part (rare: it can only happen when the playlist was read in the instant between
@@ -243,7 +244,7 @@ starts with a keyframe is a sync sample and the part `INDEPENDENT=YES`; audio pa
   #EXTM3U
   #EXT-X-VERSION:9
   #EXT-X-TARGETDURATION:2
-  #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=1.560
+  #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=12.000,PART-HOLD-BACK=1.560
   #EXT-X-PART-INF:PART-TARGET=0.520
   #EXT-X-MEDIA-SEQUENCE:1764300000
   #EXT-X-DISCONTINUITY-SEQUENCE:0
@@ -266,11 +267,66 @@ starts with a keyframe is a sync sample and the part `INDEPENDENT=YES`; audio pa
   keyframe where the new configuration starts (the pictures of that part before it are the closed segment's last
   part), and the rest continues as the next segment, with its own `EXT-X-MAP` after `EXT-X-DISCONTINUITY`.
 
+### Playlist delta updates (`_HLS_skip`)
+
+A player that already has the playlist does not need its old segments again on every reload. gammity answers
+playlist delta updates (RFC 8216bis, `EXT-X-SKIP`) on every live media playlist that offers them; nothing needs
+to be configured.
+
+- **The offer.** `EXT-X-SERVER-CONTROL` carries `CAN-SKIP-UNTIL`, the skip boundary: six target durations (the
+  minimum the specification allows), `12.000` with 2 s segments. A low-latency playlist always offers it. A plain
+  live playlist (TS or fMP4, also on outputs without `low_latency`) offers it with an
+  `#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=...` line of its own once it is longer than the boundary, which is where
+  it pays off: a long `window` (a timeshift window of thousands of segments) would otherwise be read in full on
+  every reload. An output with `ad_markers` `daterange` or `both` also offers `CAN-SKIP-DATERANGES=YES`. The
+  multivariant playlist, subtitle playlists of short windows and the playlists pushed with `push` (a static origin
+  cannot answer `_HLS_skip`) never offer it; DVR catch-up playlists are complete recordings and do not either.
+- **The answer.** With `_HLS_skip=YES` the playlist comes back with its oldest segments replaced by
+  `#EXT-X-SKIP:SKIPPED-SEGMENTS=n`, version 9 or higher:
+
+  ```text
+  #EXTM3U
+  #EXT-X-VERSION:9
+  #EXT-X-TARGETDURATION:2
+  #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,CAN-SKIP-UNTIL=12.000,PART-HOLD-BACK=1.560
+  #EXT-X-PART-INF:PART-TARGET=0.520
+  #EXT-X-MEDIA-SEQUENCE:1764300000
+  #EXT-X-DISCONTINUITY-SEQUENCE:0
+  #EXT-X-SKIP:SKIPPED-SEGMENTS=24
+  #EXT-X-PROGRAM-DATE-TIME:2025-11-28T03:20:48.000Z
+  #EXTINF:2.000,
+  1764300024.ts
+  ...
+  ```
+
+  Only segments that end at least the boundary before the newest complete segment are skipped, so the playlist
+  of the last six target durations, the parts, the preload hint and the rendition reports are always there. A
+  playlist that is not longer than the boundary has nothing to skip and comes back whole (still a valid answer
+  to `_HLS_skip`).
+- **Numbering and state.** `EXT-X-MEDIA-SEQUENCE` and `EXT-X-DISCONTINUITY-SEQUENCE` keep their values (they
+  belong to the first, skipped, segment); the player puts its own copy of the skipped segments back. Whatever
+  the skipped segments set for the rest of the playlist is repeated right after `EXT-X-SKIP`, unless the first
+  remaining segment sets it itself: the `EXT-X-MAP` in effect (fMP4), then the `EXT-X-KEY` tags in effect (AES-128
+  or one per DRM system with `drm`, so a key that rotated inside the skipped range is never lost and a key never
+  applies to a clear init segment), and the `EXT-X-PROGRAM-DATE-TIME` of the first remaining segment.
+- **Date ranges.** With `_HLS_skip=YES` the `EXT-X-DATERANGE` tags of skipped segments stay in the playlist
+  (right after `EXT-X-SKIP`). With `_HLS_skip=v2` on an output that offers `CAN-SKIP-DATERANGES=YES` they are left
+  out as well, the playlist is version 10, and `RECENTLY-REMOVED-DATERANGES` lists (tab separated) the ids of
+  date ranges whose segments left the window during the last eight segments and that no longer appear in the
+  playlist. Elsewhere `v2` is treated as `YES`.
+- **With everything else.** `_HLS_skip` combines with `_HLS_msn`/`_HLS_part` (the wait happens first, then the
+  delta update of that moment), with the play `token`, `tracks=` and any other query parameter (they stay on every
+  URI; the `_HLS_` parameters never do), and with ABR ladders (`v/{stream}/...` playlists). A value other than
+  `YES` or `v2` is a `400 Bad Request` (`no-store`).
+- **Players.** hls.js and Apple's players ask for delta updates by themselves when the playlist offers them;
+  other players never send `_HLS_skip` and keep getting full playlists.
+
 ### Checking a low-latency output
 
 - Apple's `mediastreamvalidator` (HTTP Live Streaming Tools, macOS) checks a live LL playlist:
   `mediastreamvalidator -t 60 http://<host>:<port>/hls/<stream>/index.m3u8`. It is not run automatically (macOS
-  only); a run should report no errors for the playlist, the parts and the blocking reloads.
+  only); a run should report no errors for the playlist, the parts, the blocking reloads and the delta updates
+  (it requests `_HLS_skip` itself when the playlist offers `CAN-SKIP-UNTIL`; a long `window` makes that happen).
 - hls.js smoke test: a page with hls.js (1.5 or newer) and
   `new Hls({ lowLatencyMode: true }).loadSource('http://<host>:<port>/hls/<stream>/index.m3u8')`; once playing,
   `hls.latency` (seconds behind the live edge) should stay under 3 s on a LAN with `part_ms: 500`, and the network

@@ -92,7 +92,11 @@
 //! are not numbers are a 400. A client (session key) has at most `window` waiting requests
 //! at once (more: 429); a client with a waiting request counts as active, so its session
 //! does not expire meanwhile. The `_HLS_` directives are not copied into the URIs of the
-//! playlist. A TS output has a single media rendition (subtitle renditions do not get
+//! playlist. Live media playlists offer playlist delta updates (`CAN-SKIP-UNTIL`, see
+//! [`gammity_segment::hls_delta`]; low-latency playlists always, plain ones once they are
+//! longer than the skip boundary, never the pushed files): a playlist request with
+//! `_HLS_skip=YES` or `v2` (also after a blocking wait) gets the delta update, a malformed
+//! value a 400. A TS output has a single media rendition (subtitle renditions do not get
 //! `EXT-X-RENDITION-REPORT`), so its playlists carry no rendition reports; with fMP4 every
 //! track's playlist blocks on that track's own segments and parts, and reports the others.
 
@@ -130,6 +134,7 @@ use crate::segmented::{
 };
 use crate::sync::{LadderNumbering, SegmentSync};
 use crate::{OutputBuildError, PlayRegistry};
+use gammity_segment::hls_delta::{self, Skip};
 use gammity_segment::scte35::HlsMarkers;
 
 pub use crate::segmented::CLOSED_LINGER;
@@ -919,7 +924,7 @@ impl HlsEndpoint {
     async fn serve_async_with(
         &self,
         resource: HlsResource,
-        mut client: HlsClient,
+        client: HlsClient,
         head: bool,
         clients: &ClientSessions,
     ) -> HlsReply {
@@ -946,7 +951,11 @@ impl HlsEndpoint {
             return self.serve_with(resource, client, head, clients);
         }
         let directives = BlockingRequest::parse(client.raw_query.as_deref());
-        client.raw_query = client.raw_query.as_deref().and_then(strip_directives);
+        // `_HLS_skip` is read (and the directives are removed from the query) by
+        // `serve_with`; a malformed one is refused before waiting.
+        if let Err(reason) = Skip::parse(client.raw_query.as_deref()) {
+            return HlsReply::BadRequest(reason);
+        }
         if !self.is_low_latency_media(&resource) {
             return self.serve_with(resource, client, head, clients);
         }
@@ -1104,12 +1113,22 @@ impl HlsEndpoint {
     fn serve_with(
         &self,
         resource: HlsResource,
-        client: HlsClient,
+        mut client: HlsClient,
         head: bool,
         clients: &ClientSessions,
     ) -> HlsReply {
         if self.cancel.is_cancelled() {
             return HlsReply::NotFound;
+        }
+        // A playlist request: the delta update it asks for (`_HLS_skip`); the `_HLS_`
+        // directives belong to this request, not to the URIs of the playlist.
+        let mut skip = None;
+        if resource.is_playlist() {
+            match Skip::parse(client.raw_query.as_deref()) {
+                Ok(s) => skip = s,
+                Err(reason) => return HlsReply::BadRequest(reason),
+            }
+            client.raw_query = client.raw_query.as_deref().and_then(strip_directives);
         }
         if let Some(gate) = &self.gate {
             gate.touch();
@@ -1125,9 +1144,14 @@ impl HlsEndpoint {
                 &kid,
             ));
         }
+        let subtitles = matches!(&resource, HlsResource::MediaPlaylist(n) if n.starts_with("sub"));
         let reply = match &self.fmp4 {
             None => self.serve_ts(&resource, &client),
             Some(fmp4) => self.serve_fmp4(fmp4, resource, &client),
+        };
+        let reply = match reply {
+            HlsReply::Playlist(text) => HlsReply::Playlist(self.skippable(text, skip, subtitles)),
+            reply => reply,
         };
         if !matches!(
             reply,
@@ -1153,6 +1177,29 @@ impl HlsEndpoint {
             }
         }
         reply
+    }
+
+    /// A media playlist as a client gets it: with `CAN-SKIP-UNTIL` (see
+    /// [`hls_delta::advertise`]; `CAN-SKIP-DATERANGES=YES` when the output writes
+    /// `EXT-X-DATERANGE` ad markers, never on a subtitle playlist) and, for a request with
+    /// `_HLS_skip`, as the delta update ([`hls_delta::delta`]; the full playlist when it has
+    /// nothing old enough to skip). A multivariant playlist comes back unchanged.
+    fn skippable(&self, text: String, skip: Option<Skip>, subtitles: bool) -> String {
+        let ads = self
+            .ads
+            .as_ref()
+            .filter(|(style, _)| style.daterange() && !subtitles);
+        let text = hls_delta::advertise(text, ads.is_some());
+        let Some(skip) = skip else {
+            return text;
+        };
+        let removed = match (ads, skip) {
+            (Some((_, timeline)), Skip::SegmentsAndDateranges) => hls_delta::media_sequence(&text)
+                .map(|first| timeline.recent_daterange_ids(first))
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        hls_delta::delta(&text, skip, &removed).unwrap_or(text)
     }
 
     /// The key of `period`, if a kept segment uses it. Counts towards the client's session
