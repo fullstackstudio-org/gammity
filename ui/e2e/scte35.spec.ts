@@ -75,9 +75,15 @@ test('an operator starts and ends an ad break, and the cues are listed', async (
   await panel.getByRole('dialog', { name: 'Start a 45 s ad break?' }).locator('[data-confirm-action]').click();
   await expect(page.getByText(/Ad break started \(event \d+, 45 s\)/)).toBeVisible();
 
+  // The header shows the running break with its countdown.
+  const badge = page.locator('[data-ad-break]');
+  await expect(badge).toBeVisible({ timeout: 15_000 });
+  await expect(badge).toHaveText(/Ad break · \d+:\d{2} left/);
+
   await panel.getByRole('button', { name: 'Return now' }).click();
   await panel.getByRole('dialog', { name: 'Return to the programme?' }).locator('[data-confirm-action]').click();
   await expect(page.getByText(/Return to the programme sent/)).toBeVisible();
+  await expect(badge).toHaveCount(0, { timeout: 15_000 });
 
   await page.goto('/#/streams/ads/analysis');
   const cues = page.getByRole('region', { name: 'SCTE-35 cues' });

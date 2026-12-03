@@ -74,3 +74,40 @@ export function cueLabel(c: Scte35CueInfo): string {
   if (c.cancel) return 'Cancel';
   return c.command;
 }
+
+/** A break that is running now, derived from the cue list. */
+export interface RunningBreak {
+  /** Unix milliseconds the out cue was seen. */
+  startMs: number;
+  /** Planned duration in milliseconds, when the cue carried one. */
+  durationMs: number | null;
+  eventId: number | null;
+}
+
+/** Without a planned duration and without an in cue, a break is not shown longer than this. */
+const OPEN_BREAK_LIMIT_MS = 6 * 3600 * 1000;
+
+/**
+ * The ad break running at `now`, or null. The newest out/in cue decides (cues come newest first):
+ * an out cue opens a break that ends at its in cue, a cancel of its event, or after its planned
+ * duration (the stream ends the break itself then).
+ */
+export function runningBreak(cues: Scte35CueInfo[], now: number): RunningBreak | null {
+  const cancelled = new Set(cues.filter((c) => c.cancel && c.event_id != null).map((c) => c.event_id));
+  const latest = cues.find((c) => (c.kind === 'out' || c.kind === 'in') && !c.cancel);
+  if (!latest || latest.kind !== 'out') return null;
+  if (latest.event_id != null && cancelled.has(latest.event_id)) return null;
+  const durationMs = latest.duration_ms && latest.duration_ms > 0 ? latest.duration_ms : null;
+  const age = now - latest.at_ms;
+  if (age < 0 ? false : age > (durationMs ?? OPEN_BREAK_LIMIT_MS)) return null;
+  return { startMs: latest.at_ms, durationMs, eventId: latest.event_id ?? null };
+}
+
+/** "0:42" or "1:10:05" for a number of milliseconds. */
+export function clockSpan(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = String(s % 60).padStart(2, '0');
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+}

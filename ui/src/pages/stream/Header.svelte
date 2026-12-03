@@ -9,6 +9,7 @@
   import { muxHref, newStreamHref, streamHref } from '../../lib/router.svelte';
   import { depthWords, firstVideo, qualityClass } from '../../lib/mediainfo';
   import { setStreamEnabled, switchReason } from '../../lib/streamactions';
+  import { Scte35State, clockSpan, runningBreak } from '../../lib/scte35.svelte';
   import CaBadge from '../../lib/components/CaBadge.svelte';
   import ConfirmButton from '../../lib/components/ConfirmButton.svelte';
   import Icon from '../../lib/components/Icon.svelte';
@@ -47,6 +48,19 @@
   /** How far back the archive reaches, while it holds anything. */
   const depth = $derived(row?.dvr?.from_ms ? depthWords((live.now - row.dvr.from_ms) / 1000) : null);
 
+  // Ad break in progress, derived from the SCTE-35 cues of the outgoing stream. The cue list is
+  // reloaded on a `scte35` event (and every 10 s); the countdown follows the shared live clock.
+  // svelte-ignore state_referenced_locally
+  const cueState = new Scte35State(st.id);
+  $effect(() => cueState.start());
+  $effect(() => cueState.follow(st.events));
+  const adBreak = $derived(row?.status === 'onair' ? runningBreak(cueState.data?.cues ?? [], live.now) : null);
+  const adWord = $derived.by(() => {
+    if (!adBreak) return '';
+    const ran = live.now - adBreak.startMs;
+    return adBreak.durationMs != null ? `Ad break · ${clockSpan(adBreak.durationMs - ran)} left` : `Ad break · ${clockSpan(ran)}`;
+  });
+
   const canEdit = $derived(auth.canAdmin && live.canEditConfig);
   let switching = $state(false);
   async function setEnabled(on: boolean) {
@@ -83,6 +97,16 @@
       <StatusMark status={row.status} word={false} />
       <span>{word}</span>
     </span>
+    {#if adBreak}
+      <span
+        class="adbreak"
+        role="status"
+        data-ad-break
+        title="An ad break is running: SCTE-35 out cue{adBreak.eventId != null ? ` (event ${adBreak.eventId})` : ''} in the stream, from the input or inserted manually. It ends at the return cue or after the planned duration."
+      >
+        {adWord}
+      </span>
+    {/if}
     {#if picture}
       <span class="class" title="The picture the stream sends: {picture.size}" data-picture-class={picture.cls}>{picture.cls}</span>
     {/if}
@@ -213,6 +237,15 @@
     font-size: var(--t-meta);
     font-weight: 600;
     letter-spacing: 0.02em;
+  }
+  .adbreak {
+    padding: 4px 12px;
+    border: 1px solid var(--warn);
+    border-radius: var(--r-pill);
+    background: var(--warn-tint);
+    color: var(--warn);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
   }
   .depth {
     color: inherit;
