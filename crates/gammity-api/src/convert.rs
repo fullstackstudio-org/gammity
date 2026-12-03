@@ -437,6 +437,30 @@ pub fn output_state(status: &OutputStatus) -> (OutputState, Option<String>) {
 }
 
 /// The stable mode of an input as an API object.
+/// The paths of a bonded SRT input or output for the API.
+pub fn bonding_info(b: &gammity_core::BondSnapshot) -> crate::dto::BondingInfo {
+    crate::dto::BondingInfo {
+        mode: b.mode.to_owned(),
+        paths: b
+            .paths
+            .iter()
+            .map(|p| crate::dto::BondingPathInfo {
+                address: p.address.clone(),
+                interface: p.interface.clone(),
+                state: p.state.as_str().to_owned(),
+                peer: p.peer.clone(),
+                rtt_us: p.rtt_us,
+                rate_kbps: p.rate_kbps,
+                packets: p.packets,
+                lost: p.lost,
+                retransmitted: p.retransmitted,
+                dropped: p.dropped,
+                bytes: p.bytes,
+            })
+            .collect(),
+    }
+}
+
 pub fn stable_info(r: &gammity_core::stable::StableReport) -> crate::dto::StableInfo {
     use gammity_core::stable::BufferState;
     use gammity_core::stable::merge::Alignment;

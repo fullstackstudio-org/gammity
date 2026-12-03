@@ -521,6 +521,9 @@ impl StatsHub {
                                 .collect()
                         })
                         .unwrap_or_default(),
+                    bonding: running
+                        .and_then(|o| o.stats.bond.get())
+                        .map(|b| convert::bonding_info(&b)),
                 }
             })
             .collect();

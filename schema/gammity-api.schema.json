@@ -1914,6 +1914,110 @@
       },
       "type": "object"
     },
+    "BondingInfo": {
+      "description": "The paths of a bonded SRT input or output (docs/srt-bonding.md).",
+      "properties": {
+        "mode": {
+          "description": "`broadcast` or `backup`.",
+          "type": "string"
+        },
+        "paths": {
+          "description": "Every configured path, in config order.",
+          "items": {
+            "$ref": "#/$defs/BondingPathInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "mode",
+        "paths"
+      ],
+      "type": "object"
+    },
+    "BondingPathInfo": {
+      "description": "One path of a bonded SRT connection. The counters are those of the path's current link,\nsince it connected.",
+      "properties": {
+        "address": {
+          "description": "The path as configured (`host:port`; `*:port` for a listener on all addresses).",
+          "type": "string"
+        },
+        "bytes": {
+          "description": "Bytes (received or sent).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dropped": {
+          "description": "Packets dropped as too late.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "interface": {
+          "description": "The local network interface of the path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lost": {
+          "description": "Packets lost (input: detected; output: reported by the peer).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "packets": {
+          "description": "Data packets (received or sent), retransmissions included.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "peer": {
+          "description": "The peer of the link.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rate_kbps": {
+          "description": "Current rate in kbit/s (received for an input, sent for an output).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retransmitted": {
+          "description": "Packets retransmitted.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rtt_us": {
+          "description": "Round-trip time in microseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "`active` (carries the stream), `standby` (up, waiting: backup bonding), `connecting`,\n`broken` (the link just broke) or `down` (no link).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "address",
+        "state",
+        "rate_kbps",
+        "packets",
+        "lost",
+        "retransmitted",
+        "dropped",
+        "bytes"
+      ],
+      "type": "object"
+    },
     "BulkFallback": {
       "additionalProperties": false,
       "description": "The fallback of the bulk action `set_fallback`.",
@@ -8614,6 +8718,17 @@
           ],
           "description": "Numbers of the raw TS of this input."
         },
+        "bonding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BondingInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The paths of a bonded SRT input (`bonding`); absent for every other input."
+        },
         "capture": {
           "anyOf": [
             {
@@ -13581,6 +13696,17 @@
     "OutputInfo": {
       "description": "One output of a stream, in the stream detail.",
       "properties": {
+        "bonding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BondingInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The paths of a bonded SRT output (`bonding`; a listener shows its first caller);\nabsent for every other output."
+        },
         "bytes": {
           "description": "Bytes taken from the stream bus.",
           "format": "uint64",

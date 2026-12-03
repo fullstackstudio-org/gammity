@@ -52,6 +52,8 @@ pub struct InputSample {
     pub stable: Option<crate::dto::StableInfo>,
     /// Fetch figures of an HLS or HTTP input.
     pub fetch: Option<crate::dto::FetchInfo>,
+    /// The paths of a bonded SRT input.
+    pub bonding: Option<gammity_core::BondSnapshot>,
 }
 
 /// One output of a stream.
@@ -63,6 +65,8 @@ pub struct OutputSample {
     pub state: OutputState,
     /// `(bytes, dropped chunks, failures)` while the output runs.
     pub counters: Option<(u64, u64, u64)>,
+    /// The paths of a bonded SRT output, while it runs.
+    pub bonding: Option<gammity_core::BondSnapshot>,
 }
 
 /// Quality monitoring of one stream.
@@ -321,6 +325,10 @@ pub fn collect(api: &ApiState) -> Snapshot {
                             .and_then(|i| i.factory.as_ref())
                             .and_then(|f| f.fetch_report())
                             .map(|r| convert::fetch_info(&r)),
+                        bonding: irt
+                            .and_then(|i| i.factory.as_ref())
+                            .and_then(|f| f.bond_report())
+                            .and_then(|r| r.get()),
                     }
                 })
                 .collect();
@@ -352,6 +360,7 @@ pub fn collect(api: &ApiState) -> Snapshot {
                             let s = o.stats.snapshot();
                             (s.bytes, s.dropped_chunks, s.failures)
                         }),
+                        bonding: running.and_then(|o| o.stats.bond.get()),
                     }
                 })
                 .collect();
@@ -468,6 +477,7 @@ fn mux_sample(status: &crate::dto::MuxStatus) -> MuxSample {
                 state: o.state,
                 counters: (o.state != OutputState::Disabled && o.state != OutputState::Idle)
                     .then_some((o.bytes, o.dropped_chunks, o.failures)),
+                bonding: None,
             })
             .collect(),
     }

@@ -31,17 +31,18 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use gammity_config::model::SrtInput;
+use gammity_config::model::{SrtInput, SrtMode};
 use gammity_core::access::{AccessGate, AccessProtocol, AccessRequest, supervise_with};
 use gammity_core::repeat::{RetryLog, RetryNote};
 use gammity_core::stats::Counter;
+use gammity_core::{BondPathSnapshot, BondPathState, BondReport, BondSnapshot};
 use gammity_core::{
     OutputId, Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus, StreamId,
     TsChunk,
 };
 use gammity_srt::{
-    RejectKind, SrtConnection, SrtEndpoint, SrtError, SrtLinkStats, SrtOptions, SrtRequest,
-    SrtServer,
+    BondMode, BondPath, PathState, RejectKind, SrtConnection, SrtEndpoint, SrtError, SrtLinkStats,
+    SrtOptions, SrtRequest, SrtServer,
 };
 use gammity_ts::aligner::{Aligned, TsAligner};
 use tokio::time::{Instant, MissedTickBehavior};
@@ -158,6 +159,8 @@ pub struct PublishAccess {
 pub struct SrtFactory {
     input: SrtInput,
     endpoint: SrtEndpoint,
+    /// Bonded input (`bonding` with `paths`): the mode and the per-path report.
+    bond: Option<(BondMode, Arc<BondReport>)>,
     key: SourceKey,
     stats: Arc<SrtStats>,
     access: Option<PublishAccess>,
@@ -170,19 +173,36 @@ impl SrtFactory {
     /// The passphrase is resolved on every (re)start, so a changed environment variable is
     /// picked up at the next restart.
     pub fn new(input: &SrtInput) -> Result<Self, InputError> {
-        let endpoint = SrtEndpoint::new(input.mode, input.host.as_deref(), input.port)
-            .map_err(|e| InputError::Invalid(e.to_string()))?;
-        if let SrtEndpoint::Listener { .. } = endpoint
-            && let Some(host) = &input.host
-            && host
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .parse::<IpAddr>()
-                .is_err()
-        {
-            return Err(InputError::Invalid(
-                "SRT listener `host` must be a local IP address".into(),
-            ));
+        let bond = bond_of(input)?;
+        // A bonded input has its addresses in `paths`; the endpoint only tells the mode.
+        let endpoint = if bond.is_some() {
+            match input.mode {
+                SrtMode::Caller => SrtEndpoint::Caller {
+                    host: String::new(),
+                    port: 0,
+                },
+                SrtMode::Listener => SrtEndpoint::Listener { port: 0 },
+            }
+        } else {
+            SrtEndpoint::new(input.mode, input.host.as_deref(), input.port)
+                .map_err(|e| InputError::Invalid(e.to_string()))?
+        };
+        let hosts = std::iter::once(input.host.as_ref())
+            .chain(input.paths.iter().map(|p| p.host.as_ref()))
+            .flatten();
+        if input.mode == SrtMode::Listener {
+            for host in hosts {
+                if host
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse::<IpAddr>()
+                    .is_err()
+                {
+                    return Err(InputError::Invalid(
+                        "SRT listener `host` must be a local IP address".into(),
+                    ));
+                }
+            }
         }
         if let Some(len) = input.pbkeylen {
             if !matches!(len, 16 | 24 | 32) {
@@ -202,6 +222,7 @@ impl SrtFactory {
         Ok(Self {
             key: key_of(input, &endpoint),
             endpoint,
+            bond: bond.map(|mode| (mode, Arc::new(BondReport::default()))),
             input: input.clone(),
             stats: Arc::new(SrtStats::default()),
             access: None,
@@ -228,20 +249,34 @@ impl SrtFactory {
 /// credentials, so only a keyed hash ([`crate::secret_hasher`]) of their raw (unresolved)
 /// values goes into the key.
 fn key_of(input: &SrtInput, endpoint: &SrtEndpoint) -> SourceKey {
-    let mut key = match endpoint {
-        SrtEndpoint::Caller { .. } => format!(
-            "srt://{}?mode=caller",
-            endpoint.remote().unwrap_or_default()
-        ),
-        SrtEndpoint::Listener { port } => {
-            let host = input.host.as_deref().unwrap_or("0.0.0.0");
-            let host = host.trim_start_matches('[').trim_end_matches(']');
-            let addr = match host.parse::<IpAddr>() {
-                Ok(ip) => std::net::SocketAddr::new(ip, *port).to_string(),
-                Err(_) => format!("{host}:{port}"),
+    let mut key = match (input.bonding, endpoint) {
+        (Some(bonding), _) => {
+            let mode = match input.mode {
+                SrtMode::Caller => "caller",
+                SrtMode::Listener => "listener",
             };
-            format!("srt://{addr}?mode=listener")
+            let paths: Vec<String> = input
+                .paths
+                .iter()
+                .map(|p| {
+                    let mut s = p.address();
+                    if let Some(iface) = &p.interface {
+                        s.push('%');
+                        s.push_str(&net::normalise_interface(iface));
+                    }
+                    if let Some(w) = p.weight {
+                        s.push_str(&format!("/{w}"));
+                    }
+                    s
+                })
+                .collect();
+            format!(
+                "srt://{}?mode={mode}&bonding={}",
+                paths.join(","),
+                BondMode::from(bonding).as_str()
+            )
         }
+        (None, endpoint) => single_key(input, endpoint),
     };
     if let Some(iface) = &input.interface {
         key.push_str("&iface=");
@@ -269,6 +304,83 @@ fn key_of(input: &SrtInput, endpoint: &SrtEndpoint) -> SourceKey {
     SourceKey::public(key)
 }
 
+/// The address part of the key of an input that is not bonded.
+fn single_key(input: &SrtInput, endpoint: &SrtEndpoint) -> String {
+    match endpoint {
+        SrtEndpoint::Caller { .. } => format!(
+            "srt://{}?mode=caller",
+            endpoint.remote().unwrap_or_default()
+        ),
+        SrtEndpoint::Listener { port } => {
+            let host = input.host.as_deref().unwrap_or("0.0.0.0");
+            let host = host.trim_start_matches('[').trim_end_matches(']');
+            let addr = match host.parse::<IpAddr>() {
+                Ok(ip) => std::net::SocketAddr::new(ip, *port).to_string(),
+                Err(_) => format!("{host}:{port}"),
+            };
+            format!("srt://{addr}?mode=listener")
+        }
+    }
+}
+
+/// The bonding mode of `input`, checked against its paths.
+fn bond_of(input: &SrtInput) -> Result<Option<BondMode>, InputError> {
+    match (input.bonding, input.paths.is_empty()) {
+        (None, true) => Ok(None),
+        (None, false) => Err(InputError::Invalid("SRT `paths` need `bonding`".into())),
+        (Some(_), true) => Err(InputError::Invalid(
+            "SRT bonding needs `paths` (at least two)".into(),
+        )),
+        (Some(mode), false) => {
+            if input.paths.iter().any(|p| p.port == 0) {
+                return Err(InputError::Invalid("every SRT path needs a port".into()));
+            }
+            if input.mode == SrtMode::Caller && input.paths.iter().any(|p| p.host.is_none()) {
+                return Err(InputError::Invalid(
+                    "every SRT path of a caller needs a host".into(),
+                ));
+            }
+            Ok(Some(mode.into()))
+        }
+    }
+}
+
+/// The paths of a bonded input with their local addresses resolved: a caller path leaves from
+/// the address of its `interface`; a listener path listens on its `host`, else on every IPv4
+/// address of its `interface`, else on all addresses.
+fn bond_paths(input: &SrtInput) -> Result<Vec<BondPath>, SourceError> {
+    input
+        .paths
+        .iter()
+        .map(|p| {
+            let local_ips = match (input.mode, &p.host, &p.interface) {
+                (SrtMode::Listener, Some(host), _) => {
+                    let host = host.trim_start_matches('[').trim_end_matches(']');
+                    vec![host.parse().map_err(|_| {
+                        SourceError::Other(format!("invalid listener address `{host}`"))
+                    })?]
+                }
+                (SrtMode::Listener, None, Some(iface)) => match iface.parse::<IpAddr>() {
+                    Ok(ip) => vec![ip],
+                    Err(_) => gammity_srt::interface_ipv4s(iface)
+                        .map_err(|e| SourceError::Other(e.to_string()))?,
+                },
+                (SrtMode::Caller, _, Some(iface)) => match iface.parse::<IpAddr>() {
+                    Ok(ip) => vec![ip],
+                    Err(_) => vec![IpAddr::V4(net::interface_ipv4(iface)?)],
+                },
+                _ => Vec::new(),
+            };
+            Ok(BondPath {
+                host: p.host.clone(),
+                port: p.port,
+                local_ips,
+                weight: p.weight.unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
 impl SourceFactory for SrtFactory {
     fn key(&self) -> SourceKey {
         self.key.clone()
@@ -277,10 +389,22 @@ impl SourceFactory for SrtFactory {
     fn create(&self) -> Result<Box<dyn Source>, SourceError> {
         let mut opts =
             SrtOptions::from_input(&self.input).map_err(|e| SourceError::Other(e.to_string()))?;
-        opts.local_ip = local_ip(&self.input)?;
-        opts.listen_ips = listen_ips(&self.input)?;
+        let bond = match &self.bond {
+            Some((mode, report)) => Some(Bond {
+                mode: *mode,
+                paths: bond_paths(&self.input)?,
+                config: self.input.paths.clone(),
+                report: Arc::clone(report),
+            }),
+            None => {
+                opts.local_ip = local_ip(&self.input)?;
+                opts.listen_ips = listen_ips(&self.input)?;
+                None
+            }
+        };
         Ok(Box::new(SrtSource {
             endpoint: self.endpoint.clone(),
+            bond,
             opts,
             stall: Duration::from_secs(u64::from(
                 self.input.timeout_s.unwrap_or(DEFAULT_STALL_S).max(1),
@@ -302,6 +426,10 @@ impl SourceFactory for SrtFactory {
 
     fn listening(&self) -> Vec<SocketAddr> {
         listening_of(&self.key)
+    }
+
+    fn bond_report(&self) -> Option<Arc<BondReport>> {
+        self.bond.as_ref().map(|(_, report)| Arc::clone(report))
     }
 }
 
@@ -342,6 +470,8 @@ fn listen_ips(input: &SrtInput) -> Result<Vec<IpAddr>, SourceError> {
 
 struct SrtSource {
     endpoint: SrtEndpoint,
+    /// Set for a bonded input.
+    bond: Option<Bond>,
     opts: SrtOptions,
     stall: Duration,
     stats: Arc<SrtStats>,
@@ -350,6 +480,66 @@ struct SrtSource {
     access: Option<PublishAccess>,
     /// Decapsulates T2-MI before publishing; `None` without a `t2mi` setting.
     t2mi: Option<gammity_core::T2miStage>,
+}
+
+/// A bonded input: its mode, its paths and where their state goes.
+struct Bond {
+    mode: BondMode,
+    paths: Vec<BondPath>,
+    config: Vec<gammity_config::model::SrtPath>,
+    report: Arc<BondReport>,
+}
+
+impl Bond {
+    /// The paths of this input in the order of the config, `conn` its connection (`None`
+    /// while not connected).
+    fn snapshot(&self, conn: Option<&SrtConnection>) -> BondSnapshot {
+        let links = conn.map_or_else(Vec::new, |c| {
+            gammity_srt::links_by_path(c.paths(), self.config.len())
+        });
+        let paths = self
+            .config
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let link = links.get(i).and_then(Option::as_ref);
+                BondPathSnapshot {
+                    address: p.address(),
+                    interface: p.interface.clone(),
+                    state: link.map_or(BondPathState::Down, |l| path_state(l.state)),
+                    peer: link.and_then(|l| l.peer).map(|a| a.to_string()),
+                    rtt_us: link
+                        .and_then(|l| l.link.rtt)
+                        .map(|d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX)),
+                    rate_kbps: link.map_or(0, |l| l.link.rx_rate_kbps),
+                    packets: link.map_or(0, |l| l.link.rx_packets),
+                    lost: link.map_or(0, |l| l.link.rx_lost),
+                    retransmitted: link.map_or(0, |l| l.link.rx_retransmitted),
+                    dropped: link.map_or(0, |l| l.link.rx_dropped),
+                    bytes: link.map_or(0, |l| l.link.rx_bytes),
+                }
+            })
+            .collect();
+        BondSnapshot {
+            mode: self.mode.as_str(),
+            paths,
+        }
+    }
+
+    fn report(&self, conn: Option<&SrtConnection>) -> BondSnapshot {
+        let snap = self.snapshot(conn);
+        self.report.set(snap.clone());
+        snap
+    }
+}
+
+fn path_state(s: PathState) -> BondPathState {
+    match s {
+        PathState::Active => BondPathState::Active,
+        PathState::Standby => BondPathState::Standby,
+        PathState::Connecting => BondPathState::Connecting,
+        PathState::Broken => BondPathState::Broken,
+    }
 }
 
 /// How one connection ended.
@@ -376,16 +566,35 @@ impl Source for SrtSource {
 
 impl SrtSource {
     async fn run_caller(&mut self, ctx: &SourceCtx) -> Result<(), SourceError> {
-        let remote = self.endpoint.remote().unwrap_or_default();
+        let remote = match &self.bond {
+            Some(bond) => bond
+                .config
+                .iter()
+                .map(gammity_config::model::SrtPath::address)
+                .collect::<Vec<_>>()
+                .join(" + "),
+            None => self.endpoint.remote().unwrap_or_default(),
+        };
         let mut delay = MIN_BACKOFF;
         let mut retry_log = RetryLog::new();
         loop {
             ctx.set_status(SourceStatus::Connecting);
             self.stats.attempts.inc();
+            if let Some(bond) = &self.bond {
+                bond.report(None);
+            }
+            let connect = async {
+                match &self.bond {
+                    Some(bond) => {
+                        gammity_srt::connect_bonded(bond.mode, &bond.paths, &self.opts).await
+                    }
+                    None => gammity_srt::connect(&remote, &self.opts).await,
+                }
+            };
             let attempt = tokio::select! {
                 biased;
                 () = ctx.cancel.cancelled() => return Ok(()),
-                r = gammity_srt::connect(&remote, &self.opts) => r,
+                r = connect => r,
             };
             let reason = match attempt {
                 Ok(conn) => {
@@ -434,9 +643,17 @@ impl SrtSource {
     async fn run_listener(&mut self, port: u16, ctx: &SourceCtx) -> Result<(), SourceError> {
         ctx.set_status(SourceStatus::Connecting);
         // One sender at a time: libsrt refuses further callers during the handshake.
-        let mut server = SrtServer::bind(port, &self.opts, Some(1))
-            .await
-            .map_err(|e| SourceError::Other(format!("cannot listen on SRT port {port}: {e}")))?;
+        let bound = match &self.bond {
+            Some(bond) => {
+                bond.report(None);
+                SrtServer::bind_bonded(bond.mode, &bond.paths, &self.opts, Some(1), None, None)
+                    .await
+            }
+            None => SrtServer::bind(port, &self.opts, Some(1)).await,
+        };
+        let mut server = bound.map_err(|e| {
+            SourceError::Other(format!("cannot listen on SRT port {}: {e}", self.ports()))
+        })?;
         let bound: Vec<String> = server
             .local_addrs()
             .iter()
@@ -499,9 +716,23 @@ impl SrtSource {
                 }
                 Err(e) => format!("handshake with {peer} failed: {e}"),
             };
-            warn_on_air!(ctx, source = %ctx.key, "SRT input on port {port}: {reason}");
+            warn_on_air!(ctx, source = %ctx.key, "SRT input on port {}: {reason}", self.ports());
             // The listener keeps waiting; the status tells why there is no sender.
             ctx.set_status(SourceStatus::Failed { reason });
+        }
+    }
+
+    /// The listening port, or the ports of every path of a bonded listener.
+    fn ports(&self) -> String {
+        match (&self.bond, &self.endpoint) {
+            (Some(bond), _) => bond
+                .paths
+                .iter()
+                .map(|p| p.port.to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+            (None, SrtEndpoint::Listener { port }) => port.to_string(),
+            (None, SrtEndpoint::Caller { port, .. }) => port.to_string(),
         }
     }
 
@@ -585,7 +816,10 @@ impl SrtSource {
                     Some(request) => self.reject_busy(request, ctx).await,
                     None => break Ended::ListenerGone,
                 },
-                _ = tick.tick() => link.sync(conn.stats(), &self.stats),
+                _ = tick.tick() => {
+                    link.sync(conn.stats(), &self.stats);
+                    self.sync_bond(&conn);
+                }
                 () = tokio::time::sleep_until(deadline) => {
                     break Ended::Lost {
                         reason: format!("no data for {} s", self.stall.as_secs()),
@@ -595,6 +829,9 @@ impl SrtSource {
             }
         };
         link.sync(conn.stats(), &self.stats);
+        if let Some(bond) = &self.bond {
+            bond.report(None);
+        }
         self.stats.connected.set(0);
         self.stats.rtt_us.set(0);
         self.stats.bandwidth_kbps.set(0);
@@ -604,6 +841,23 @@ impl SrtSource {
         }
         conn.close().await;
         ended
+    }
+
+    /// Writes the per-path report of a bonded input; the link gauges then follow the paths
+    /// that carry (the group's own figures have no round-trip time).
+    fn sync_bond(&self, conn: &SrtConnection) {
+        let Some(bond) = &self.bond else { return };
+        let snap = bond.report(Some(conn));
+        let carrying = snap
+            .paths
+            .iter()
+            .filter(|p| p.state == BondPathState::Active);
+        if let Some(rtt) = carrying.clone().filter_map(|p| p.rtt_us).min() {
+            self.stats.rtt_us.set(rtt);
+        }
+        self.stats
+            .rate_kbps
+            .set(carrying.map(|p| p.rate_kbps).max().unwrap_or(0));
     }
 
     /// Handles a further caller while a sender is connected. libsrt normally refuses it in

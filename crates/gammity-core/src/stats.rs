@@ -255,6 +255,8 @@ pub struct OutputStats {
     pub gated_chunks: Counter,
     /// Where a listening output (SRT listener) is bound; empty for every other output.
     pub listening: ListenAddrs,
+    /// The paths of a bonded output (SRT bonding); empty for every other output.
+    pub bond: crate::bond::BondReport,
 }
 
 /// Plain copy of [`OutputStats`].

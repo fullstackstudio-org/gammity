@@ -963,6 +963,50 @@ pub struct InputInfo {
     /// address of the interface with `interface`); absent when it does not listen.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub listening: Vec<String>,
+    /// The paths of a bonded SRT input (`bonding`); absent for every other input.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub bonding: Option<BondingInfo>,
+}
+
+/// The paths of a bonded SRT input or output (docs/srt-bonding.md).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BondingInfo {
+    /// `broadcast` or `backup`.
+    pub mode: String,
+    /// Every configured path, in config order.
+    pub paths: Vec<BondingPathInfo>,
+}
+
+/// One path of a bonded SRT connection. The counters are those of the path's current link,
+/// since it connected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BondingPathInfo {
+    /// The path as configured (`host:port`; `*:port` for a listener on all addresses).
+    pub address: String,
+    /// The local network interface of the path.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub interface: Option<String>,
+    /// `active` (carries the stream), `standby` (up, waiting: backup bonding), `connecting`,
+    /// `broken` (the link just broke) or `down` (no link).
+    pub state: String,
+    /// The peer of the link.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub peer: Option<String>,
+    /// Round-trip time in microseconds.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub rtt_us: Option<u64>,
+    /// Current rate in kbit/s (received for an input, sent for an output).
+    pub rate_kbps: u64,
+    /// Data packets (received or sent), retransmissions included.
+    pub packets: u64,
+    /// Packets lost (input: detected; output: reported by the peer).
+    pub lost: u64,
+    /// Packets retransmitted.
+    pub retransmitted: u64,
+    /// Packets dropped as too late.
+    pub dropped: u64,
+    /// Bytes (received or sent).
+    pub bytes: u64,
 }
 
 /// The state and figures of a `capture` input: the device, what it negotiated and how
@@ -1435,6 +1479,10 @@ pub struct OutputInfo {
     /// when it does not listen (outputs on the shared SRT port: see `GET /srt`).
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub listening: Vec<String>,
+    /// The paths of a bonded SRT output (`bonding`; a listener shows its first caller);
+    /// absent for every other output.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub bonding: Option<BondingInfo>,
 }
 
 /// The state of an HTTP push, in the stream detail.
