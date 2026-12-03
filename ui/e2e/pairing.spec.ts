@@ -60,7 +60,7 @@ test('a secret field makes its value with the server: Generate fills it, shown w
   await page.getByRole('region', { name: 'Playback access' }).locator('button[aria-expanded]').filter({ hasText: /More options/ }).click();
   await page.getByRole('button', { name: 'Add backend' }).click();
   const card = page.getByRole('region', { name: 'backend 1' });
-  await card.getByRole('button', { name: 'Add entry' }).click();
+  await card.getByRole('button', { name: 'Add header' }).click();
   // An empty secret offers Generate first.
   const generate = card.getByRole('button', { name: /^Generate/ });
   await expect(generate).toHaveClass(/primary/);

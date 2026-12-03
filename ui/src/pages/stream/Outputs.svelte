@@ -164,7 +164,7 @@
     {/snippet}
   </div>
 
-  <Drawer title={current ? `${typeWord(String(current.type))} output` : 'Output'} subtitle={current ? describeItem(current) : undefined} bind:open={drawerOpen}>
+  <Drawer title={current ? `${typeWord(String(current.type))} output` : 'Output'} subtitle={current ? describeItem(current) : undefined} bind:open={drawerOpen} wide>
     {#if current && openAt !== null}
       {@const lo = liveOf(current)}
       {#key openAt}

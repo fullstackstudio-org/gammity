@@ -13,7 +13,7 @@
     onclose,
     children,
     footer,
-    width = 480,
+    width = 560,
     wide = false,
     head,
     actions,
@@ -25,7 +25,7 @@
     children: Snippet;
     footer?: Snippet;
     width?: number;
-    /** A form drawer (an input with its live state): about 720 px, 45 % of a wide screen, full width on a phone. */
+    /** A form drawer (an input or output with its settings): about 720 px, up to 960 px on a wide screen, full width on a phone. */
     wide?: boolean;
     /** Drawn in the header under the title: a live status that belongs to the whole drawer. */
     head?: Snippet;
@@ -54,7 +54,7 @@
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-<dialog bind:this={dialog} class="drawer" style:--w={wide ? 'clamp(720px, 45vw, 960px)' : `${width}px`} aria-labelledby="{uid}-t" onclose={closed} onclick={backdrop}>
+<dialog bind:this={dialog} class="drawer" style:--w={wide ? 'clamp(min(720px, 92vw), 45vw, 960px)' : `${width}px`} aria-labelledby="{uid}-t" onclose={closed} onclick={backdrop}>
   {#if open}
     <div class="panel-d">
       <header>
@@ -66,7 +66,7 @@
         <button type="button" class="x" aria-label="Close" onclick={() => dialog?.close()}><Icon name="close" size={16} /></button>
       </header>
       {#if head}<div class="head-x">{@render head()}</div>{/if}
-      <div class="body">{@render children()}</div>
+      <div class="body fs-stack">{@render children()}</div>
       {#if footer}<footer>{@render footer()}</footer>{/if}
     </div>
   {/if}
@@ -88,6 +88,7 @@
     color: var(--ink);
     box-shadow: var(--shadow-float);
     overflow-x: hidden;
+    --drawer-x: 28px;
   }
   .drawer[open] {
     animation: slide-in 200ms var(--ease-out);
@@ -111,19 +112,27 @@
     align-items: flex-start;
     justify-content: space-between;
     gap: var(--s-3);
-    padding: var(--s-4) var(--s-5) var(--s-3);
+    padding: var(--s-5) var(--drawer-x) var(--s-4);
     border-bottom: 1px solid var(--line);
   }
   .ttl {
     min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
   .ttl p {
     overflow-wrap: anywhere;
+    color: var(--ink-3);
+    font-size: var(--t-meta);
+    line-height: 18px;
   }
   h2 {
     font-size: var(--t-section);
-    line-height: 22px;
+    line-height: 24px;
     font-weight: 600;
+    overflow-wrap: anywhere;
   }
   p {
     margin: 0;
@@ -133,8 +142,9 @@
     cursor: pointer;
     display: grid;
     place-items: center;
-    width: 28px;
-    height: 28px;
+    width: 32px;
+    height: 32px;
+    margin: -4px -6px 0 0;
     flex-shrink: 0;
     color: var(--ink-3);
     border-radius: var(--r-control);
@@ -150,27 +160,53 @@
   .acts {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: var(--s-2);
     margin-left: auto;
   }
+  /* The live state of the item: one calm band under the title. */
   .head-x {
-    padding: var(--s-4) var(--s-5);
+    padding: var(--s-3) var(--drawer-x);
+    background: var(--sunk);
     border-bottom: 1px solid var(--line);
+    min-width: 0;
   }
   .body {
     flex: 1;
     min-height: 0;
+    min-width: 0;
     overflow-y: auto;
-    padding: var(--s-4) var(--s-5);
+    overflow-x: hidden;
+    padding: var(--s-5) var(--drawer-x) var(--s-6);
     display: flex;
     flex-direction: column;
     gap: var(--s-4);
+    /* Sections breathe less than on a page, and always stack: title and sentence above the fields. */
+    --fs-space: 28px;
+  }
+  .body :global(.fsec-grid) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s-4);
+  }
+  .body :global(.fsec-intro) {
+    max-width: 62ch;
   }
   footer {
     display: flex;
+    align-items: center;
     justify-content: flex-end;
     gap: var(--s-2);
-    padding: var(--s-3) var(--s-5) var(--s-4);
+    padding: var(--s-3) var(--drawer-x);
     border-top: 1px solid var(--line);
+    background: var(--paper);
+  }
+  footer :global(.left) {
+    margin-right: auto;
+  }
+  @media (max-width: 560px) {
+    .drawer {
+      --drawer-x: var(--s-4);
+    }
   }
 </style>

@@ -290,7 +290,7 @@ test('settings: an access backend keeps its secret when another field is edited'
   const card = page.getByRole('region', { name: 'backend 1' });
   await card.getByLabel(/^ID/).fill('e2e-auth');
   await card.getByLabel(/^URL/).fill('http://auth.invalid/check');
-  await card.getByRole('button', { name: 'Add entry' }).click();
+  await card.getByRole('button', { name: 'Add header' }).click();
   await card.getByLabel('Headers name 1').fill('Authorization');
   await card.locator('input[type="password"]').fill('Bearer e2e-backend-secret');
   await reviewAndSave(page);

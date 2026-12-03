@@ -949,29 +949,37 @@
     {/if}
   </div>
 {:else if shape.kind === 'map'}
-  <div class="f wide" role="group" aria-label={text}>
+  <!-- A map (request headers, tags): a row per entry, "Name | Value | remove", with the column names once above. -->
+  <div class="f wide map" role="group" aria-label={text}>
     <div class="listhead"><span class="lt">{text}</span></div>
     {@render message()}
+    {#if rows.length > 0}
+      <div class="mgrid mhead" aria-hidden="true"><span>Name</span><span>Value</span><span></span></div>
+    {/if}
     {#each rows as row, i (i)}
-      <div class="rowitem">
-        <input class="field mono keyf" type="text" aria-label="{text} name {i + 1}" placeholder="Name" disabled={off} bind:value={row.key} />
-        <div class="grow">
+      <div class="mgrid mrow">
+        <div class="mcell">
+          <span class="mlab" aria-hidden="true">Name</span>
+          <input class="field mono" type="text" aria-label="{text} name {i + 1}" placeholder="Name" autocomplete="off" spellcheck="false" disabled={off} bind:value={row.key} />
+        </div>
+        <div class="mcell mval">
+          <span class="mlab" aria-hidden="true">Value</span>
           {#if mapItem?.kind === 'secret'}
             <SecretInput bind:value={row.val} id="{uid}-v{i}" label="{text} value {i + 1}" disabled={off} />
           {:else if mapItem?.kind === 'array'}
             <TagList bind:items={row.val} id="{uid}-v{i}" label="{text} value {i + 1}" placeholder="Add a value" disabled={off} />
           {:else}
-            <input class="field" type="text" id="{uid}-v{i}" aria-label="{text} value {i + 1}" placeholder="Value" disabled={off} bind:value={row.val} />
+            <input class="field" type="text" id="{uid}-v{i}" aria-label="{text} value {i + 1}" placeholder="Value" autocomplete="off" spellcheck="false" disabled={off} bind:value={row.val} />
           {/if}
         </div>
-        <button type="button" class="ib danger" disabled={off} aria-label="Remove {text} entry {i + 1}" onclick={() => (rows = rows.filter((_, n) => n !== i))}>
+        <button type="button" class="ib danger mrm" disabled={off} aria-label="Remove {text} entry {i + 1}" title="Remove" onclick={() => (rows = rows.filter((_, n) => n !== i))}>
           <Icon name="close" size={16} />
         </button>
       </div>
     {/each}
     <div class="addrow">
       <button type="button" class="btn small" disabled={off} onclick={() => (rows = [...rows, { key: '', val: emptyOf() }])}>
-        <Icon name="plus" size={14} /> Add entry
+        <Icon name="plus" size={14} /> Add {singular}
       </button>
     </div>
   </div>
@@ -1319,18 +1327,56 @@
     gap: var(--s-2);
     margin-top: var(--s-3);
   }
-  .rowitem {
-    display: flex;
-    align-items: flex-start;
+  /* Map rows: name and value of equal width and a remove button at the end; stacked on a narrow field. */
+  .map {
+    container-type: inline-size;
+  }
+  .mgrid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 36px;
     gap: var(--s-2);
-    margin-top: var(--s-2);
+    align-items: start;
   }
-  .rowitem .keyf {
-    width: 200px;
+  .mhead {
+    margin-top: var(--s-1);
+    font-size: var(--t-meta);
+    font-weight: 500;
+    color: var(--ink-3);
   }
-  .grow {
-    flex: 1;
+  .mcell {
     min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .mlab {
+    display: none;
+    font-size: var(--t-meta);
+    color: var(--ink-3);
+  }
+  .mrm {
+    width: 36px;
+    height: 36px;
+  }
+  @container (max-width: 520px) {
+    .mhead {
+      display: none;
+    }
+    .mrow {
+      grid-template-columns: minmax(0, 1fr) 36px;
+      padding-bottom: var(--s-3);
+      border-bottom: 1px solid var(--line);
+    }
+    .mrow .mval {
+      grid-column: 1;
+    }
+    .mrow .mrm {
+      grid-column: 2;
+      grid-row: 1;
+    }
+    .mlab {
+      display: block;
+    }
   }
   .none {
     margin: 0;
