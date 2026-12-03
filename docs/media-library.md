@@ -65,7 +65,7 @@ The library finds the places that use a file by comparing paths. `used_by` lists
 `DELETE /api/v1/media/{id}` is **refused with `409 media_in_use`** while any of these refers to the file. The message
 names the streams ("the file is used by stream 'a' and the global fallback: remove it there first") and `details` has
 one entry per place. There is no override: a `?force=true` is ignored. Give the streams another file (or remove the
-fallback) first, then delete. The dashboard shows the same rule: in the side panel of a file **Delete** is off while it
+fallback) first, then delete. The dashboard shows the same rule: on the page of a file **Delete** is off while it
 is in use, with the reason and a list of the streams (each links to its Inputs tab).
 
 ## The Media page

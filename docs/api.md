@@ -601,7 +601,7 @@ GET /api/v1/streams/{id}/media
 ```
 
 Any dashboard role. The tracks the active input delivers (`input`) and the tracks the stream sends (`output`), the
-data behind the "Input media info" and "Output media info" panels of the Overview (see
+data behind the Input and Output sections of the Media card on the Overview (see
 [stream-media-info.md](stream-media-info.md)). A track has the id of track selection: `v`, `a`, `l` or `t` and the
 number among the streams of that kind, counted from 1 in PMT order, the same as `?tracks=` and the `track_id` of
 `/{stream}/media_info.json`. Tracks come video first, then audio, DVB subtitles and teletext.

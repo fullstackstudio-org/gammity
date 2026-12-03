@@ -394,7 +394,7 @@ later gets the same permissions from the rule.
 
 ```ini
 [Unit]
-Description=gammity MPEG-TS restreamer
+Description=gammity TV headend
 After=network-online.target
 Wants=network-online.target
 

@@ -7,8 +7,11 @@
 
 # gammity
 
-An open-source MPEG-TS restreamer written in Rust: a single static binary with an embedded
-realtime dashboard, configured by one JSON file. Linux is the target platform.
+**The open-source TV headend.**
+
+Bring channels in from DVB and IP, clean, transcode and record them, and deliver every one over
+the protocol each viewer needs. One static binary written in Rust, one JSON file, a realtime
+dashboard built in. Linux is the target platform.
 
 ## Status
 

@@ -7,7 +7,7 @@
 #   systemctl daemon-reload && systemctl enable --now gammity
 
 [Unit]
-Description=gammity MPEG-TS restreamer
+Description=gammity TV headend
 Documentation=https://github.com/fullstackstudio-org/gammity
 Wants=network-online.target
 After=network-online.target
