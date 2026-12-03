@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <librist/librist.h>
 #include <librist/version.h>
+#include <librist/librist_srp.h>
+#include "crypto/srp_constants.h"
 
 size_t gammity_rist_layout(int what)
 {
@@ -33,6 +35,13 @@ size_t gammity_rist_layout(int what)
     case 21: return (size_t)RIST_STATS_RECEIVER_FLOW;
     case 22: return (size_t)RIST_DATA_FLAGS_OVERFLOW;
     case 23: return (size_t)LIBRIST_API_VERSION;
+    case 24: return sizeof(librist_verifier_lookup_data_t);
+    case 25: return offsetof(librist_verifier_lookup_data_t, verifier);
+    case 26: return offsetof(librist_verifier_lookup_data_t, salt_len);
+    case 27: return offsetof(librist_verifier_lookup_data_t, default_ng);
+    case 28: return offsetof(librist_verifier_lookup_data_t, n_modulus_ascii);
+    case 29: return offsetof(librist_verifier_lookup_data_t, generator_ascii);
+    case 30: return (size_t)LIBRIST_SRP_NG_2048;
     default: return 0;
     }
 }

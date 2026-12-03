@@ -7,6 +7,16 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Added
+
+- **RIST authentication.** RIST inputs and outputs (main and advanced profile) can authenticate with SRP: a caller sets
+  `username` and `password`, a listener `users` (or one `username`/`password`). Passwords are redacted like `secret`.
+  `srp_compat` interoperates with librist before 0.2.16 (the 0.2.11 tools of Debian and Ubuntu). See
+  [docs/rist.md](docs/rist.md#authentication-srp).
+- **RIST publish access.** A RIST input takes a `publish` policy (`allow`, `deny`, `backend`; else `auth.publish`) that
+  decides which senders may deliver, by address and, with SRP, by user name. The backend protocol is `rist_publish`. See
+  [docs/rist.md](docs/rist.md#publish-access) and [docs/auth-backend.md](docs/auth-backend.md).
+
 ## [0.8.0] - 2026-12-03
 
 A large release: the dashboard is redesigned page by page, and Let's Encrypt, the shared SRT port, global

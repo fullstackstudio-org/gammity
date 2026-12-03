@@ -9,7 +9,13 @@
 #   cargo build --release -p gammity-rist --example ristprobe
 #   sudo scripts/rist-interop.sh target/release/examples/ristprobe [loss%] [delay_ms] [buffer_ms]
 #
-# Environment: ONLY=<regex> runs only the matching scenarios (e.g. ONLY=tx_).
+# Environment: ONLY=<regex> runs only the matching scenarios (e.g. ONLY=tx_, ONLY=srp);
+# SRP_COMPAT=0 for external tools of librist 0.2.16 or newer (default 1: the older distribution tools).
+#
+# The `srp` scenarios use SRP authentication (user name and password, librist's EAP): the
+# probe gets the credentials through RISTPROBE_SRP_USER / RISTPROBE_SRP_PASSWORD (or
+# RISTPROBE_SRP_USERS=name:password for a listener), the external tools through the URL
+# options `username` / `password` and, listening, an `--srpfile` made with ristsrppasswd.
 #
 # Needs: ristsender and ristreceiver (Debian/Ubuntu package rist-tools), TSDuck (tsp, with the
 # rist plugin for the tsp scenarios), ffmpeg (test stream), iproute2 (ip, tc).
@@ -176,6 +182,72 @@ tx_probe_caller_to_tsp_listener() {
     check_rx "$name" "$WORK/rx.ts" "$WORK/probe.log"
 }
 
+# ---- SRP authentication -----------------------------------------------------------------
+
+SRP_USER="interop"
+SRP_PASS="interop-srp-password"
+# librist before 0.2.16 (the 0.2.11 tools of Debian and Ubuntu) uses an unpadded SRP format and
+# has no option for it: gammity talks to it with srp_compat (the probe: RISTPROBE_SRP_COMPAT=1).
+# SRP_COMPAT=0 is for external tools of librist 0.2.16 or newer.
+COMPAT=${SRP_COMPAT:-1}
+
+srp_file() { # user password -> a file for ristsender/ristreceiver --srpfile
+    ristsrppasswd "$1" "$2" 2>/dev/null | head -1 >"$WORK/srp.txt"
+    echo "$WORK/srp.txt"
+}
+
+srp_rx_ristsender_caller() { # password the sender uses, label
+    local name="RX SRP ristsender caller ($2 password) -> gammity listener profile=main"
+    RISTPROBE_SRP_COMPAT=$COMPAT RISTPROBE_SRP_USERS="$SRP_USER:$SRP_PASS" "$PROBE" recv main listen:10.98.0.1:9120 $((SECS + 8)) "-" "$BUF" >"$WORK/rx.ts" 2>"$WORK/probe.log" &
+    local pid=$!
+    sleep 1
+    "${IN_NS[@]}" timeout $((SECS + 4)) ristsender -p 1 -i "udp://@127.0.0.1:5000" \
+        -o "rist://10.98.0.1:9120?$(opts "")&username=$SRP_USER&password=$1" >"$WORK/sender.log" 2>&1 &
+    sleep 1
+    timeout $((SECS + 2)) "${IN_NS[@]}" tsp -I file "$WORK/in.ts" -P regulate -O ip 127.0.0.1:5000 2>/dev/null
+    wait $pid
+    record "$name: received=$(stat -c %s "$WORK/rx.ts") bytes | $(grep PROBE "$WORK/probe.log")"
+}
+
+srp_rx_probe_caller_to_ristsender_listener() {
+    local name="RX SRP gammity caller -> ristsender listener (srpfile) profile=main"
+    local file; file=$(srp_file "$SRP_USER" "$SRP_PASS")
+    "${IN_NS[@]}" timeout $((SECS + 8)) ristsender -p 1 -i "udp://@127.0.0.1:5000" -F "$file" \
+        -o "rist://@0.0.0.0:9122?$(opts "")" >"$WORK/sender.log" 2>&1 &
+    sleep 1
+    RISTPROBE_SRP_COMPAT=$COMPAT RISTPROBE_SRP_USER="$SRP_USER" RISTPROBE_SRP_PASSWORD="$SRP_PASS" "$PROBE" recv main call:10.98.0.2:9122 $((SECS + 6)) "-" "$BUF" >"$WORK/rx.ts" 2>"$WORK/probe.log" &
+    local pid=$!
+    sleep 2
+    timeout $((SECS + 2)) "${IN_NS[@]}" tsp -I file "$WORK/in.ts" -P regulate -O ip 127.0.0.1:5000 2>/dev/null
+    wait $pid
+    check_rx "$name" "$WORK/rx.ts" "$WORK/probe.log"
+}
+
+srp_tx_probe_caller_to_ristreceiver_listener() {
+    local name="TX SRP gammity caller -> ristreceiver listener (srpfile) profile=main"
+    local file; file=$(srp_file "$SRP_USER" "$SRP_PASS")
+    "${IN_NS[@]}" timeout $((SECS + 8)) ristreceiver -p 1 -F "$file" -i "rist://@0.0.0.0:9124?$(opts "")" \
+        -o "udp://127.0.0.1:5001" >"$WORK/receiver.log" 2>&1 &
+    "${IN_NS[@]}" timeout $((SECS + 7)) tsp -I ip 5001 -O file "$WORK/rx.ts" 2>/dev/null &
+    local rec=$!
+    sleep 1
+    paced | RISTPROBE_SRP_COMPAT=$COMPAT RISTPROBE_SRP_USER="$SRP_USER" RISTPROBE_SRP_PASSWORD="$SRP_PASS" "$PROBE" send main call:10.98.0.2:9124 "-" "$BUF" 2>"$WORK/probe.log"
+    wait $rec
+    check_rx "$name" "$WORK/rx.ts" "$WORK/probe.log"
+}
+
+srp_tx_probe_listener_to_ristreceiver_caller() {
+    local name="TX SRP gammity listener (users) <- ristreceiver caller profile=main"
+    "${IN_NS[@]}" timeout $((SECS + 8)) ristreceiver -p 1 \
+        -i "rist://10.98.0.1:9126?$(opts "")&username=$SRP_USER&password=$SRP_PASS" \
+        -o "udp://127.0.0.1:5001" >"$WORK/receiver.log" 2>&1 &
+    "${IN_NS[@]}" timeout $((SECS + 7)) tsp -I ip 5001 -O file "$WORK/rx.ts" 2>/dev/null &
+    local rec=$!
+    (sleep 2; paced) | RISTPROBE_SRP_COMPAT=$COMPAT RISTPROBE_SRP_USERS="$SRP_USER:$SRP_PASS" "$PROBE" send main listen:10.98.0.1:9126 "-" "$BUF" 2>"$WORK/probe.log"
+    wait $rec
+    check_rx "$name" "$WORK/rx.ts" "$WORK/probe.log"
+}
+
 echo "RIST interop: loss=${LOSS}% delay=${DELAY}ms each way, buffer=${BUF}ms, test stream $SIZE_IN bytes"
 echo "ristsender: $(ristsender --help 2>&1 | grep -o 'version: [^ ]*' | head -1)"
 echo "tsp: $(tsp --version 2>&1 | head -1)"
@@ -190,6 +262,11 @@ run tx_probe_caller_to_ristreceiver_listener 1 "$SECRET"
 run tx_probe_caller_to_ristreceiver_listener 0 ""
 run tx_probe_listener_to_ristreceiver_caller
 run tx_probe_caller_to_tsp_listener
+run srp_rx_ristsender_caller "$SRP_PASS" right
+run srp_rx_ristsender_caller "wrong-password" wrong
+run srp_rx_probe_caller_to_ristsender_listener
+run srp_tx_probe_caller_to_ristreceiver_listener
+run srp_tx_probe_listener_to_ristreceiver_caller
 
 echo
 echo "Summary:"

@@ -10,8 +10,15 @@
 //! - Link figures (peers, RTT, bitrate, missing/recovered/lost packets, retransmission
 //!   requests) go to the [`TransportStats`] of the source key, shared by every factory with
 //!   that key, so the API sees them whichever stream created the running source.
-//! - There is no publish access check: RIST has no handshake that names the sender. Protect a
-//!   listener with `secret`.
+//! - Publish access (listening paths): when the factory was given a [`PublishAccess`] (the
+//!   engine does so for every `rist` input), the receiver holds back the data of each sender
+//!   until the access gate admitted it. The gate sees protocol `rist_publish` with the
+//!   sender's address and, when SRP is used, the user it authenticated as (the request's
+//!   `user`); its policy is the input's `publish`, else `auth.publish`. A refused sender
+//!   stays connected at the protocol level (librist cannot refuse after the handshake) but its
+//!   data is dropped; a later refusal (re-check, `max_duration`) drops it from then on.
+//!   Protect a listener with `secret` and SRP as well: the gate decides who may publish, the
+//!   passphrase and SRP keep strangers from being heard at all.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -22,14 +29,20 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use gammity_config::model::{RistInput, RistMode};
+use gammity_core::OutputId;
+use gammity_core::access::{AccessProtocol, AccessRequest, supervise_with};
 use gammity_core::stats::{ListenAddrs, TransportStats};
 use gammity_core::{
     Source, SourceCtx, SourceError, SourceFactory, SourceKey, SourceStatus, TsChunk,
 };
-use gammity_rist::{RistOptions, RistReceiver, RistStats};
+use gammity_rist::{
+    PeerAccess, PeerEvent, PeerEvents, PeerId, RistOptions, RistReceiver, RistStats,
+};
 use gammity_ts::aligner::{Aligned, TsAligner};
 use tokio::time::{Instant, MissedTickBehavior};
+use tokio_util::sync::CancellationToken;
 
+use crate::srt::PublishAccess;
 use crate::{AlignStats, AlignerSync, InputError, net};
 
 /// First wait before creating the context again after a failure.
@@ -73,6 +86,8 @@ pub struct RistInputStats {
     pub bytes: gammity_core::stats::Counter,
     /// Times the librist context could not be created.
     pub start_failures: gammity_core::stats::Counter,
+    /// Senders the publish access policy refused (or revoked).
+    pub rejected: gammity_core::stats::Counter,
     /// TS alignment counters.
     pub align: AlignStats,
 }
@@ -84,6 +99,7 @@ pub struct RistFactory {
     key: SourceKey,
     shared: Arc<Shared>,
     stats: Arc<RistInputStats>,
+    access: Option<PublishAccess>,
 }
 
 impl RistFactory {
@@ -97,7 +113,16 @@ impl RistFactory {
             key,
             input: input.clone(),
             stats: Arc::new(RistInputStats::default()),
+            access: None,
         })
+    }
+
+    /// Lets `access` decide about senders (listening paths); without it every sender that
+    /// gets through the passphrase and SRP is accepted.
+    #[must_use]
+    pub fn with_publish_access(mut self, access: PublishAccess) -> Self {
+        self.access = Some(access);
+        self
     }
 
     /// Counters shared by every source this factory creates.
@@ -142,10 +167,26 @@ fn key_of(input: &RistInput) -> SourceKey {
     if let Some(bw) = link.bandwidth_kbps {
         key.push_str(&format!("&bandwidth={bw}"));
     }
+    // A keyed hash of everything secret (passphrase, SRP accounts): the key shows only that
+    // the settings differ.
+    let mut hasher = crate::secret_hasher();
+    let mut secret_set = false;
     if let Some(secret) = &input.secret {
-        let mut hasher = crate::secret_hasher();
         secret.raw().hash(&mut hasher);
         link.aes.bits().hash(&mut hasher);
+        secret_set = true;
+    }
+    if let (Some(user), Some(password)) = (&input.username, &input.password) {
+        user.hash(&mut hasher);
+        password.raw().hash(&mut hasher);
+        secret_set = true;
+    }
+    for u in &input.users {
+        u.username.hash(&mut hasher);
+        u.password.raw().hash(&mut hasher);
+        secret_set = true;
+    }
+    if secret_set {
         key.push_str(&format!(" #{:016x}", hasher.finish()));
     }
     SourceKey::public(key)
@@ -164,6 +205,8 @@ impl SourceFactory for RistFactory {
             )),
             shared: Arc::clone(&self.shared),
             stats: Arc::clone(&self.stats),
+            access: self.access.clone(),
+            refusal: Arc::default(),
             aligner: TsAligner::new(),
             aligner_sync: AlignerSync::default(),
         }))
@@ -183,6 +226,9 @@ struct RistSource {
     stall: Duration,
     shared: Arc<Shared>,
     stats: Arc<RistInputStats>,
+    access: Option<PublishAccess>,
+    /// Why the last sender was refused (named in the status while no data arrives).
+    refusal: Arc<Mutex<Option<String>>>,
     aligner: TsAligner,
     aligner_sync: AlignerSync,
 }
@@ -233,12 +279,13 @@ impl RistSource {
     /// Creates and starts the librist context (on a blocking thread: binding and resolving
     /// host names may take a moment).
     async fn start(&self, ctx: &SourceCtx) -> Result<(RistReceiver, Vec<SocketAddr>), String> {
-        let opts = gammity_rist::options_from_link(
+        let mut opts = gammity_rist::options_from_link(
             &self.input.link(),
             ctx.key.display(),
             net::interface_ipv4,
         )
         .map_err(|e| e.to_string())?;
+        opts.admission = self.access.is_some() && opts.peers.iter().any(|p| p.listen);
         let addrs = listen_addrs(&opts);
         let started = tokio::task::spawn_blocking(move || RistReceiver::start(&opts));
         tokio::select! {
@@ -259,12 +306,29 @@ impl RistSource {
         let mut deadline = Instant::now() + self.stall;
         let mut stalled = false;
         let mut got_data = false;
+        let mut senders: HashMap<PeerId, CancellationToken> = HashMap::new();
+        let mut events = rx.take_events();
         let mut tick = tokio::time::interval(STATS_INTERVAL);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 biased;
                 () = ctx.cancel.cancelled() => break,
+                event = next_event(&mut events) => match event {
+                    Some(PeerEvent::Connected { id, address, username }) => {
+                        let token = CancellationToken::new();
+                        if let Some(old) = senders.insert(id, token.clone()) {
+                            old.cancel();
+                        }
+                        self.check_sender(rx.access(), id, address, username, token, ctx);
+                    }
+                    Some(PeerEvent::Gone { id }) => {
+                        if let Some(token) = senders.remove(&id) {
+                            token.cancel();
+                        }
+                    }
+                    None => events = None,
+                },
                 batch = rx.recv_batch() => match batch {
                     Ok(payload) => {
                         if !got_data || stalled {
@@ -287,7 +351,10 @@ impl RistSource {
                 () = tokio::time::sleep_until(deadline), if !stalled => {
                     stalled = true;
                     let stats = rx.stats();
-                    let reason = if stats.peers == 0 {
+                    let refusal = self.refusal.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                    let reason = if let Some(refusal) = refusal {
+                        refusal
+                    } else if stats.peers == 0 {
                         format!("no RIST peer connected (no data for {} s)", self.stall.as_secs())
                     } else {
                         format!("no data for {} s", self.stall.as_secs())
@@ -299,8 +366,68 @@ impl RistSource {
                 }
             }
         }
+        for token in senders.values() {
+            token.cancel();
+        }
         sync.sync(&rx.stats(), &self.shared.transport);
         rx.close().await;
+    }
+
+    /// Asks the publish access gate about a sender that connected (in a task of its own, so
+    /// a slow backend does not hold up the other senders). Its data stays held back until the
+    /// answer; `token` is cancelled when the sender goes away.
+    fn check_sender(
+        &self,
+        peers: PeerAccess,
+        id: PeerId,
+        address: Option<SocketAddr>,
+        username: Option<String>,
+        token: CancellationToken,
+        ctx: &SourceCtx,
+    ) {
+        let Some(access) = self.access.clone() else {
+            return;
+        };
+        let mut request = AccessRequest::new(
+            access.stream.clone(),
+            OutputId::new(&access.input),
+            AccessProtocol::RistPublish,
+        );
+        request.ip = address.map(|a| a.ip().to_canonical());
+        request.user = username;
+        let stats = Arc::clone(&self.stats);
+        let refusal = Arc::clone(&self.refusal);
+        let key = ctx.key.clone();
+        let who = address.map_or_else(|| "unknown address".to_owned(), |a| a.to_string());
+        tokio::spawn(async move {
+            let decision = access.gate.decide(&request).await;
+            if token.is_cancelled() {
+                return;
+            }
+            if !decision.allow {
+                let reason = decision
+                    .reason
+                    .unwrap_or_else(|| "access denied".to_owned());
+                stats.rejected.inc();
+                tracing::warn!(source = %key, "RIST sender {who} refused by the access policy: {reason}");
+                *refusal.lock().unwrap_or_else(PoisonError::into_inner) = Some(format!(
+                    "sender {who} refused by the access policy: {reason}"
+                ));
+                peers.deny(id);
+                return;
+            }
+            refusal
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            tracing::info!(source = %key, "RIST sender {who} admitted");
+            peers.admit(id);
+            let (denier, ended) = (peers, token.clone());
+            supervise_with(&access.gate, request, &decision, ended, move |reason| {
+                tracing::warn!(source = %key, "RIST sender {who} dropped: {reason}");
+                denier.deny(id);
+            });
+        });
     }
 
     fn handle(&mut self, payload: &Bytes, ctx: &SourceCtx) {
@@ -320,6 +447,14 @@ impl RistSource {
             ctx.publish(TsChunk::new_unchecked(rest, now));
         });
         self.aligner_sync.sync(&self.aligner, &self.stats.align);
+    }
+}
+
+/// The next peer event; never completes without a gate.
+async fn next_event(events: &mut Option<PeerEvents>) -> Option<PeerEvent> {
+    match events {
+        Some(events) => events.next().await,
+        None => std::future::pending().await,
     }
 }
 

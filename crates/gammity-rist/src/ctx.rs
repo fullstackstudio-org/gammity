@@ -12,7 +12,8 @@ use std::sync::{Arc, OnceLock};
 use gammity_rist_sys as ffi;
 use tokio::io::unix::AsyncFd;
 
-use crate::{Profile, RistError, RistOptions, Shared};
+use crate::srp::{self, SrpTable};
+use crate::{PeerEvent, Profile, RistError, RistOptions, Shared};
 
 /// One librist context (receiver or sender).
 pub(crate) struct Ctx {
@@ -20,6 +21,8 @@ pub(crate) struct Ctx {
     shared: Arc<Shared>,
     /// librist keeps a pointer to the settings for the life of the context.
     _log: Box<ffi::rist_logging_settings>,
+    /// The verifiers a listener's SRP lookup searches; librist keeps its address.
+    _srp: Option<Box<SrpTable>>,
 }
 
 // SAFETY: librist's public API is thread-safe for the calls made through a `Ctx`
@@ -30,8 +33,23 @@ unsafe impl Send for Ctx {}
 unsafe impl Sync for Ctx {}
 
 impl Ctx {
-    pub(crate) fn receiver(opts: &RistOptions, notify: &Notify) -> Result<Self, RistError> {
-        let ctx = Self::create(opts, |raw, log| {
+    pub(crate) fn receiver(
+        opts: &RistOptions,
+        notify: &Notify,
+    ) -> Result<
+        (
+            Self,
+            Option<tokio::sync::mpsc::UnboundedReceiver<PeerEvent>>,
+        ),
+        RistError,
+    > {
+        let (shared, events) = if opts.admission {
+            let (shared, events) = Shared::with_gate(&opts.label, opts.profile == Profile::Simple);
+            (shared, Some(events))
+        } else {
+            (Shared::new(&opts.label), None)
+        };
+        let ctx = Self::create(opts, shared, |raw, log| {
             // SAFETY: `raw` is a valid out pointer, `log` outlives the context (kept in `Ctx`).
             unsafe { ffi::rist_receiver_create(raw, profile(opts.profile), log) }
         })?;
@@ -39,13 +57,13 @@ impl Ctx {
         // for longer than the context (the receiver drops the context first).
         let rc = unsafe { ffi::rist_receiver_data_notify_fd_set(ctx.raw, notify.write_fd()) };
         check(rc, "cannot set the receiver wake-up")?;
-        ctx.finish(opts, false)
+        Ok((ctx.finish(opts, false)?, events))
     }
 
     pub(crate) fn sender(opts: &RistOptions) -> Result<Self, RistError> {
         // SAFETY: no arguments; returns a random even flow id.
         let flow_id = unsafe { ffi::rist_flow_id_create() };
-        let ctx = Self::create(opts, |raw, log| {
+        let ctx = Self::create(opts, Shared::new(&opts.label), |raw, log| {
             // SAFETY: as in `receiver`.
             unsafe { ffi::rist_sender_create(raw, profile(opts.profile), flow_id, log) }
         })?;
@@ -54,10 +72,11 @@ impl Ctx {
 
     fn create(
         opts: &RistOptions,
+        shared: Shared,
         create: impl FnOnce(*mut *mut ffi::rist_ctx, *mut ffi::rist_logging_settings) -> c_int,
     ) -> Result<Self, RistError> {
         init_global_logging();
-        let shared = Arc::new(Shared::new(&opts.label));
+        let shared = Arc::new(shared);
         let mut log = Box::new(ffi::rist_logging_settings {
             log_level: log_level(),
             log_cb: Some(log_cb),
@@ -77,11 +96,12 @@ impl Ctx {
             raw,
             shared,
             _log: log,
+            _srp: None,
         })
     }
 
     /// Sets the callbacks, creates the peers and starts the context.
-    fn finish(self, opts: &RistOptions, sender: bool) -> Result<Self, RistError> {
+    fn finish(mut self, opts: &RistOptions, sender: bool) -> Result<Self, RistError> {
         let arg: *mut c_void = Arc::as_ptr(&self.shared).cast_mut().cast();
         // SAFETY: `self.raw` is live; `arg` points to `Shared`, kept alive by `self.shared`
         // until after `rist_destroy` (see `Drop`), and the callbacks only read it.
@@ -93,6 +113,21 @@ impl Ctx {
         let rc =
             unsafe { ffi::rist_connection_status_callback_set(self.raw, Some(status_cb), arg) };
         check(rc, "cannot set the connection callback")?;
+        if opts.admission {
+            // SAFETY: as above; the callbacks only read `Shared`.
+            let rc = unsafe {
+                ffi::rist_auth_handler_set(
+                    self.raw,
+                    Some(auth_connect_cb),
+                    Some(auth_disconnect_cb),
+                    arg,
+                )
+            };
+            check(rc, "cannot set the connection handler")?;
+        }
+        if !opts.srp_users.is_empty() {
+            self._srp = Some(Box::new(SrpTable::build(&opts.srp_users)?));
+        }
         for peer in &opts.peers {
             let url = CString::new(opts.peer_url(peer, sender))
                 .map_err(|_| RistError::Invalid("NUL byte in a peer option".into()))?;
@@ -104,7 +139,11 @@ impl Ctx {
                 let mut handle = std::ptr::null_mut();
                 // SAFETY: `self.raw` is live and not started; `config` is the configuration
                 // librist just built. librist copies what it needs from it.
-                unsafe { ffi::rist_peer_create(self.raw, &mut handle, config) }
+                let rc = unsafe { ffi::rist_peer_create(self.raw, &mut handle, config) };
+                if rc == 0 {
+                    self.enable_srp(handle, peer.listen, opts)?;
+                }
+                rc
             } else {
                 -1
             };
@@ -125,12 +164,60 @@ impl Ctx {
         Ok(self)
     }
 
+    /// Switches SRP authentication on for `handle`: a listener checks the users (a table, or
+    /// the single user), a caller presents its credentials.
+    fn enable_srp(
+        &self,
+        handle: *mut ffi::rist_peer,
+        listen: bool,
+        opts: &RistOptions,
+    ) -> Result<(), RistError> {
+        let rc = match (listen, &self._srp, &opts.srp_user) {
+            (true, Some(table), _) => {
+                let table: *const SrpTable = &**table;
+                // SAFETY: `handle` is a peer of the live, not yet started context. `lookup`
+                // matches librist's callback type; `table` lives in `self._srp` until after
+                // `rist_destroy`, which is the last user of the pointer.
+                unsafe {
+                    ffi::rist_enable_eap_srp_2(
+                        handle,
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        Some(srp::lookup),
+                        table.cast_mut().cast(),
+                    )
+                }
+            }
+            (_, _, Some(user)) => {
+                let (name, pass) = user.c_strings()?;
+                // SAFETY: as above; the strings are valid C strings, copied by librist
+                // before the call returns.
+                unsafe {
+                    ffi::rist_enable_eap_srp_2(
+                        handle,
+                        name.as_ptr(),
+                        pass.as_ptr(),
+                        None,
+                        std::ptr::null_mut(),
+                    )
+                }
+            }
+            _ => return Ok(()),
+        };
+        check(rc, "cannot enable SRP authentication")
+    }
+
     pub(crate) fn shared(&self) -> &Shared {
         &self.shared
     }
 
-    /// Takes one released payload, if there is one, and hands it to `f` with its flags.
-    pub(crate) fn read(&self, mut f: impl FnMut(&[u8], u32)) -> bool {
+    pub(crate) fn shared_arc(&self) -> Arc<Shared> {
+        Arc::clone(&self.shared)
+    }
+
+    /// Takes one released payload, if there is one, and hands it to `f` with its flags and
+    /// the librist peer it arrived on.
+    pub(crate) fn read(&self, mut f: impl FnMut(&[u8], u32, usize)) -> bool {
         let mut block: *mut ffi::rist_data_block = std::ptr::null_mut();
         // SAFETY: `self.raw` is a live receiver context; timeout 0 never blocks.
         let rc = unsafe { ffi::rist_receiver_data_read2(self.raw, &mut block, 0) };
@@ -145,6 +232,7 @@ impl Ctx {
                 f(
                     std::slice::from_raw_parts(b.payload.cast::<u8>(), b.payload_len),
                     b.flags,
+                    b.peer as usize,
                 );
             }
             ffi::rist_receiver_data_block_free2(&mut block);
@@ -287,6 +375,20 @@ unsafe extern "C" fn status_cb(
         ffi::RIST_CONNECTION_ESTABLISHED | ffi::RIST_CLIENT_CONNECTED
     );
     shared.peer_connected(peer as usize, up);
+    match status {
+        ffi::RIST_CLIENT_CONNECTED => {
+            // SAFETY: `peer` is the live peer librist reports on; the accessor only reads
+            // (on librist's thread, which runs the exchange) and returns NULL or a string
+            // that lives as long as the peer.
+            let name = unsafe {
+                let p = ffi::gammity_rist_peer_srp_username(peer);
+                (!p.is_null()).then(|| CStr::from_ptr(p).to_string_lossy().into_owned())
+            };
+            shared.client_connected(peer as usize, name);
+        }
+        ffi::RIST_CLIENT_TIMED_OUT => shared.client_timed_out(peer as usize),
+        _ => {}
+    }
     let what = match status {
         ffi::RIST_CONNECTION_ESTABLISHED => "connection established",
         ffi::RIST_CONNECTION_TIMED_OUT => "connection timed out",
@@ -294,6 +396,40 @@ unsafe extern "C" fn status_cb(
         _ => "peer timed out",
     };
     tracing::debug!(target: "gammity::rist", rist = shared.label.as_str(), "{what}");
+}
+
+/// librist connect callback (receiver with admission): notes where the peer sends from. It
+/// never refuses: the decision follows once the peer has authenticated.
+unsafe extern "C" fn auth_connect_cb(
+    arg: *mut c_void,
+    conn_ip: *const c_char,
+    conn_port: u16,
+    _local_ip: *const c_char,
+    _local_port: u16,
+    peer: *mut ffi::rist_peer,
+) -> c_int {
+    if arg.is_null() || conn_ip.is_null() {
+        return 0;
+    }
+    // SAFETY: `arg` is the `Shared` of the live context; `conn_ip` is a NUL-terminated string
+    // valid for this call.
+    let (shared, ip) = unsafe { (&*arg.cast::<Shared>(), CStr::from_ptr(conn_ip)) };
+    let addr = ip
+        .to_str()
+        .ok()
+        .and_then(|s| s.parse::<std::net::IpAddr>().ok())
+        .map(|ip| std::net::SocketAddr::new(ip, conn_port));
+    shared.peer_arrived(peer as usize, addr);
+    0
+}
+
+/// librist disconnect callback: forgets the peer.
+unsafe extern "C" fn auth_disconnect_cb(arg: *mut c_void, peer: *mut ffi::rist_peer) -> c_int {
+    if !arg.is_null() {
+        // SAFETY: `arg` is the `Shared` of the live context.
+        unsafe { &*arg.cast::<Shared>() }.peer_removed(peer as usize);
+    }
+    0
 }
 
 /// The wake-up pipe of a receiver: librist writes a byte to it whenever it released data.

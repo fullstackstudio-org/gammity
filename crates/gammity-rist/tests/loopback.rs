@@ -10,7 +10,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use gammity_rist::{MAX_PAYLOAD, Peer, Profile, RistOptions, RistReceiver, RistSender};
+use gammity_rist::{
+    MAX_PAYLOAD, Peer, PeerEvent, Profile, RistOptions, RistReceiver, RistSender, SrpUser,
+};
 use tokio::net::UdpSocket;
 
 /// A free UDP port (even, with the next one free too, for the simple profile).
@@ -177,10 +179,16 @@ async fn transfer(
 }
 
 fn assert_complete(got: &[u32], count: u32) {
+    assert_complete_from(got, count, 200);
+}
+
+/// `max_first` is how many payloads may go out before the link is up: the SRP handshake of an
+/// unoptimised build takes a few hundred milliseconds.
+fn assert_complete_from(got: &[u32], count: u32, max_first: u32) {
     // The very first payloads may go out before the link is up; everything after the first
     // delivered one must arrive, in order, without gaps or duplicates.
     let first = *got.first().expect("nothing delivered");
-    assert!(first < 200, "delivery started late at {first}");
+    assert!(first < max_first, "delivery started late at {first}");
     let expected: Vec<u32> = (first..count).collect();
     assert_eq!(
         got,
@@ -300,4 +308,190 @@ async fn redundant_paths_deliver_once() {
     let (got, rx_stats, _) = transfer(tx, rx, 1500, Duration::from_secs(10)).await;
     assert_complete(&got, 1500);
     assert_eq!(rx_stats.lost, 0, "{rx_stats:?}");
+}
+
+fn user(name: &str, password: &str) -> SrpUser {
+    SrpUser {
+        username: name.into(),
+        password: password.into(),
+    }
+}
+
+/// A SRP receiver (listener) that knows `users`, and a sender (caller) that presents `as_user`.
+async fn srp_transfer(
+    users: &[SrpUser],
+    single: Option<SrpUser>,
+    as_user: Option<SrpUser>,
+    secret: Option<&str>,
+    count: u32,
+    wait: Duration,
+) -> Vec<u32> {
+    let rx_port = free_port_pair();
+    let mut rx_opts = options(Profile::Main, listener(rx_port), secret);
+    rx_opts.srp_users = users.to_vec();
+    rx_opts.srp_user = single;
+    let rx = RistReceiver::start(&rx_opts).unwrap();
+    let mut tx_opts = options(Profile::Main, caller(rx_port), secret);
+    tx_opts.srp_user = as_user;
+    let tx = RistSender::start(&tx_opts).unwrap();
+    transfer(tx, rx, count, wait).await.0
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn srp_users_with_the_right_credentials_deliver() {
+    let users = [user("ann", "ann-password"), user("bob", "bob-password")];
+    for who in &users {
+        let got = srp_transfer(
+            &users,
+            None,
+            Some(who.clone()),
+            None,
+            1500,
+            Duration::from_secs(10),
+        )
+        .await;
+        assert_complete_from(&got, 1500, 900);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn srp_refuses_wrong_credentials() {
+    let users = [user("ann", "ann-password")];
+    let wait = Duration::from_secs(3);
+    // Wrong password, unknown user, no credentials at all.
+    for as_user in [
+        Some(user("ann", "not-the-password")),
+        Some(user("mallory", "ann-password")),
+        None,
+    ] {
+        let got = srp_transfer(&users, None, as_user.clone(), None, 300, wait).await;
+        assert!(
+            got.is_empty(),
+            "{as_user:?} delivered {} payloads",
+            got.len()
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn srp_single_user_listener_and_passphrase_together() {
+    let ann = user("ann", "ann-password");
+    // One user on the listener (librist's single-user mode), together with the PSK.
+    let got = srp_transfer(
+        &[],
+        Some(ann.clone()),
+        Some(ann.clone()),
+        Some("shared psk value"),
+        1500,
+        Duration::from_secs(10),
+    )
+    .await;
+    assert_complete_from(&got, 1500, 900);
+    let got = srp_transfer(
+        &[],
+        Some(ann),
+        Some(user("ann", "wrong")),
+        Some("shared psk value"),
+        300,
+        Duration::from_secs(3),
+    )
+    .await;
+    assert!(got.is_empty(), "delivered {}", got.len());
+}
+
+/// Receives until `wait` is over; the payload numbers delivered.
+async fn drain(rx: &mut RistReceiver, wait: Duration) -> Vec<u32> {
+    let mut got = Vec::new();
+    let mut buf = Vec::new();
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        let batch = tokio::select! {
+            b = rx.recv_batch() => b.unwrap(),
+            () = tokio::time::sleep_until(deadline) => break,
+        };
+        buf.extend_from_slice(&batch);
+        let whole = buf.len() / MAX_PAYLOAD * MAX_PAYLOAD;
+        for chunk in buf[..whole].chunks(MAX_PAYLOAD) {
+            got.push(u32::from_be_bytes(chunk[1..5].try_into().unwrap()));
+        }
+        buf.drain(..whole);
+    }
+    got
+}
+
+async fn admission_run(profile: Profile, srp: bool, admit: bool) -> (Vec<u32>, PeerEvent) {
+    let rx_port = free_port_pair();
+    let mut rx_opts = options(profile, listener(rx_port), None);
+    rx_opts.admission = true;
+    if srp {
+        rx_opts.srp_users = vec![user("ann", "ann-password")];
+    }
+    let mut rx = RistReceiver::start(&rx_opts).unwrap();
+    let access = rx.access();
+    let mut events = rx.take_events().unwrap();
+    let mut tx_opts = options(profile, caller(rx_port), None);
+    if srp {
+        tx_opts.srp_user = Some(user("ann", "ann-password"));
+    }
+    let tx = RistSender::start(&tx_opts).unwrap();
+    let sender = tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_millis(2));
+        for i in 0..1500 {
+            tick.tick().await;
+            tx.send(&payload(i));
+        }
+        tx.close().await;
+    });
+    // Nothing is delivered before the decision.
+    let event = tokio::time::timeout(Duration::from_secs(10), events.next())
+        .await
+        .expect("no peer event")
+        .unwrap();
+    let PeerEvent::Connected { id, .. } = &event else {
+        panic!("{event:?}");
+    };
+    let before = drain(&mut rx, Duration::from_millis(600)).await;
+    assert!(
+        before.is_empty(),
+        "{} payloads before admission",
+        before.len()
+    );
+    if admit {
+        access.admit(*id);
+    } else {
+        access.deny(*id);
+    }
+    let got = drain(&mut rx, Duration::from_secs(4)).await;
+    sender.await.unwrap();
+    rx.close().await;
+    (got, event)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admission_holds_data_back_until_the_peer_is_admitted() {
+    for profile in [Profile::Main, Profile::Advanced, Profile::Simple] {
+        let (got, event) = admission_run(profile, false, true).await;
+        let PeerEvent::Connected {
+            address, username, ..
+        } = event
+        else {
+            panic!()
+        };
+        assert!(address.is_some_and(|a| a.ip().is_loopback()), "{profile}");
+        assert_eq!(username, None);
+        assert!(!got.is_empty(), "{profile}: nothing after admission");
+        assert!(got.windows(2).all(|w| w[0] < w[1]), "{profile}: order");
+    }
+    let (got, _) = admission_run(Profile::Main, false, false).await;
+    assert!(got.is_empty(), "a refused peer delivered {}", got.len());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admission_event_carries_the_srp_username() {
+    let (got, event) = admission_run(Profile::Main, true, true).await;
+    let PeerEvent::Connected { username, .. } = event else {
+        panic!()
+    };
+    assert_eq!(username.as_deref(), Some("ann"));
+    assert!(!got.is_empty());
 }

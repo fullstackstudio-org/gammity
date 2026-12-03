@@ -1913,6 +1913,8 @@ export type Input = {
   /** `listener` waits for the sender on `port`, `caller` connects to a sender that
    * listens on `host:port`. */
   mode: RistMode;
+  /** SRP password of `username`. */
+  password?: Secret | null;
   /** Further paths (bonding or redundancy): what arrives on any of them is merged. */
   peers?: RistPeer[];
   /** The program (service) to take from a source that carries several. Empty: the source
@@ -1925,11 +1927,28 @@ export type Input = {
   priority?: number | null;
   /** RIST profile: `simple`, `main` (default) or `advanced`. Both sides must use the same. */
   profile?: RistProfile;
+  /** Access policy for senders publishing to this listener; replaces `auth.publish`. Only
+   * `allow`, `deny` and `backend` apply: the sender's address and, with SRP, the user it
+   * authenticated as reach the backend. Checked once the sender has connected; its data is
+   * dropped until then and for good when refused. */
+  publish?: PlayPolicy | null;
   /** Pre-shared passphrase for AES encryption (main and advanced profile). */
   secret?: Secret | null;
+  /** Interoperate with librist older than 0.2.16 when authenticating with SRP (for instance
+   * the 0.2.11 `ristsender`/`ristreceiver` and TSDuck of Debian and Ubuntu): those use an
+   * unpadded SRP wire format and have no option for it. Set it on this side when the other
+   * end is such a version; leave it off against librist 0.2.16 or newer, gammity included.
+   * Needs SRP credentials. */
+  srp_compat?: boolean;
   /** How long the input may deliver no data before it counts as failed. Default: 5 s. */
   timeout_s?: number | null;
   type: "rist";
+  /** SRP user name (main and advanced profile). A caller presents it to the listener it
+   * connects to; a listener without `users` accepts this one user. Needs `password`. */
+  username?: string | null;
+  /** SRP accounts a listener accepts (several senders with their own credentials). A sender
+   * that does not authenticate with one of them delivers nothing. */
+  users?: RistUser[];
 } | {
   /** Connection timeout in seconds. */
   connect_timeout_s?: number;
@@ -3281,6 +3300,8 @@ export type Output = {
   /** `caller` sends to a receiver that listens on `host:port`; `listener` waits on `port`
    * for a receiver to connect. */
   mode: RistMode;
+  /** SRP password of `username`. */
+  password?: Secret | null;
   /** Further paths (bonding or redundancy, see `weight`). */
   peers?: RistPeer[];
   /** Remote port (caller) or local port (listener). Even for the simple profile. */
@@ -3293,6 +3314,12 @@ export type Output = {
   rendition?: string | null;
   /** Pre-shared passphrase for AES encryption (main and advanced profile). */
   secret?: Secret | null;
+  /** Interoperate with librist older than 0.2.16 when authenticating with SRP (for instance
+   * the 0.2.11 `ristsender`/`ristreceiver` and TSDuck of Debian and Ubuntu): those use an
+   * unpadded SRP wire format and have no option for it. Set it on this side when the other
+   * end is such a version; leave it off against librist 0.2.16 or newer, gammity included.
+   * Needs SRP credentials. */
+  srp_compat?: boolean;
   /** The stage of a placed stream this output runs with: `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` or `rist` caller,
@@ -3305,6 +3332,12 @@ export type Output = {
    * effect. */
   standby?: OutputStandby | null;
   type: "rist";
+  /** SRP user name (main and advanced profile). A caller presents it to the listener it
+   * connects to; a listener without `users` accepts this one user. Needs `password`. */
+  username?: string | null;
+  /** SRP accounts a listener accepts (several senders with their own credentials). A sender
+   * that does not authenticate with one of them delivers nothing. */
+  users?: RistUser[];
   /** With `peers`: 0 sends every packet over the main path (redundancy, the default); above
    * 0 takes part in bonding with this weight. */
   weight?: number;
@@ -3898,6 +3931,16 @@ export interface RistPeer {
 
 /** RIST profile (VSF TR-06). */
 export type RistProfile = "simple" | "main" | "advanced";
+
+/** An SRP account of a RIST listener (main and advanced profile): the user name and password
+ * a sender has to present. The password is never stored by librist or gammity itself, only
+ * a salted verifier derived from it when the input or output starts. */
+export interface RistUser {
+  /** Password, 1 to 255 bytes. */
+  password: Secret;
+  /** User name, 1 to 255 bytes. */
+  username: string;
+}
 
 /** Role of a user or API token. */
 export type Role = "admin" | "operator" | "observer" | "stream";

@@ -11,7 +11,7 @@ export const PRIMARY: Record<string, string[]> = {
   'Input:http': ['id', 'url', 'stable', 'priority', 'pnr', 'timeout_s', 'descramble', 't2mi'],
   'Input:hls': ['id', 'url', 'variant', 'stable', 'priority', 'pnr', 'descramble'],
   'Input:srt': ['id', 'mode', 'host', 'port', 'passphrase', 'streamid', 'latency_ms', 'priority', 'pnr', 'descramble', 't2mi'],
-  'Input:rist': ['id', 'mode', 'host', 'port', 'profile', 'secret', 'buffer_ms', 'priority', 'pnr', 'descramble'],
+  'Input:rist': ['id', 'mode', 'host', 'port', 'profile', 'secret', 'username', 'password', 'users', 'buffer_ms', 'publish', 'priority', 'pnr', 'descramble'],
   // Stable mode of a network input: the delay first; the limits and the redundant inputs under
   // "More options" (the mirrors of an input are there too).
   StableMode: ['delay_s'],
@@ -51,7 +51,7 @@ export const PRIMARY: Record<string, string[]> = {
   'PushAuth:sigv4': ['region', 'service', 'access_key', 'secret_key', 'session_token'],
   // `shared` is drawn by the port field of a listener (the shared SRT port or a port of its own).
   'Output:srt': ['id', 'mode', 'host', 'port', 'shared', 'passphrase', 'streamid', 'latency_ms', 'max_clients', 'subtitles'],
-  'Output:rist': ['id', 'mode', 'host', 'port', 'profile', 'secret', 'buffer_ms'],
+  'Output:rist': ['id', 'mode', 'host', 'port', 'profile', 'secret', 'username', 'password', 'users', 'buffer_ms'],
   'Output:rtmp': ['id', 'mode', 'url', 'key', 'reconnect_s', 'name', 'max_clients', 'play', 'ad_markers'],
   'Output:rtsp': ['id', 'name', 'max_clients', 'play'],
   'Output:preview': ['id', 'source', 'mode', 'path', 'interval_s', 'width'],

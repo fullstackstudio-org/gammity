@@ -56,6 +56,21 @@ fn peer_urls_carry_the_options() {
 }
 
 #[test]
+fn srp_compat_goes_into_the_url_only_with_srp() {
+    let mut o = opts(vec![caller("example.net", 5000)]);
+    o.srp_compat = true;
+    assert!(!o.peer_url(&o.peers[0], true).contains("srp-compat"));
+    o.srp_user = Some(SrpUser {
+        username: "ann".into(),
+        password: "pw".into(),
+    });
+    let url = o.peer_url(&o.peers[0], true);
+    assert!(url.contains("&srp-compat=1"), "{url}");
+    // The credentials never go into the URL: they are handed to librist apart from it.
+    assert!(!url.contains("ann") && !url.contains("pw"), "{url}");
+}
+
+#[test]
 fn debug_output_hides_the_secret() {
     let mut o = opts(vec![listener(5000)]);
     o.secret = Some("topsecretvalue".into());

@@ -36,13 +36,19 @@
 //! - librist has no handshake to refuse a peer at the protocol level: a wrong passphrase
 //!   shows as packets that cannot be decrypted (logged by librist), not as a rejected
 //!   connection.
-//! - SRP authentication (`username`/`password`) is not available: the vendored mbedTLS has no
-//!   bignum code.
+//! - SRP authentication (main and advanced profile): a caller presents [`SrpUser`] credentials
+//!   ([`RistOptions::srp_user`]), a listener checks them against [`RistOptions::srp_users`]
+//!   (or the one user of `srp_user`). librist verifies the password (SRP-6a) before the peer
+//!   counts as connected; a wrong password or an unknown user delivers nothing.
+//! - Publish access: with [`RistOptions::admission`] a receiver hands out no data of a peer
+//!   until the caller admitted it ([`RistReceiver::take_events`], [`PeerAccess`]). librist
+//!   cannot refuse a peer after the handshake, so a refused peer stays connected at the
+//!   protocol level but its data is dropped.
 
 use std::collections::HashMap;
 use std::fmt;
-use std::net::IpAddr;
-use std::sync::{Mutex, PoisonError};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use bytes::{Bytes, BytesMut};
@@ -52,6 +58,10 @@ mod ctx;
 
 mod config;
 pub use config::options_from_link;
+
+#[allow(unsafe_code)] // The SRP verifier lookup called by librist: SAFETY comment per block.
+mod srp;
+pub use srp::SrpUser;
 
 /// Largest payload of one RIST data packet that gammity sends: 7 TS packets, as with UDP
 /// and SRT.
@@ -64,6 +74,8 @@ pub const DEFAULT_BUFFER_MS: u32 = 1000;
 pub const BUFFER_RANGE_MS: (u32, u32) = (50, 30_000);
 /// Longest passphrase librist keeps (`RIST_MAX_STRING_SHORT - 1`).
 pub const MAX_SECRET_LEN: usize = 127;
+/// Most SRP users a listener accepts.
+pub const MAX_SRP_USERS: usize = 64;
 /// Default ceiling of payload plus retransmissions per peer (librist's default, 100 Mbit/s).
 pub const DEFAULT_BANDWIDTH_KBPS: u32 = 100_000;
 /// How often librist reports statistics.
@@ -171,6 +183,18 @@ pub struct RistOptions {
     pub bandwidth_kbps: Option<u32>,
     /// Name this side reports in its RTCP packets (CNAME).
     pub cname: Option<String>,
+    /// SRP credentials: what caller peers present, and the single user listener peers accept
+    /// when `srp_users` is empty. Main and advanced profile only.
+    pub srp_user: Option<SrpUser>,
+    /// The users listener peers accept with SRP (several accounts). Main and advanced
+    /// profile only.
+    pub srp_users: Vec<SrpUser>,
+    /// Use the SRP wire format of librist before 0.2.16 (`srp-compat=1`), to talk to old
+    /// tools, which have no option for it and always use it.
+    pub srp_compat: bool,
+    /// Receiver: hold back the data of every peer until it is admitted
+    /// ([`PeerAccess::admit`]); see [`RistReceiver::take_events`].
+    pub admission: bool,
     /// Label in log lines (the input or output this context belongs to).
     pub label: String,
 }
@@ -185,6 +209,10 @@ impl fmt::Debug for RistOptions {
             .field("aes_bits", &self.aes_bits)
             .field("bandwidth_kbps", &self.bandwidth_kbps)
             .field("cname", &self.cname)
+            .field("srp_user", &self.srp_user)
+            .field("srp_users", &self.srp_users)
+            .field("srp_compat", &self.srp_compat)
+            .field("admission", &self.admission)
             .field("label", &self.label)
             .finish()
     }
@@ -200,6 +228,10 @@ impl Default for RistOptions {
             aes_bits: 128,
             bandwidth_kbps: None,
             cname: None,
+            srp_user: None,
+            srp_users: Vec::new(),
+            srp_compat: false,
+            admission: false,
             label: String::new(),
         }
     }
@@ -264,6 +296,27 @@ impl RistOptions {
                 return invalid("the AES key length must be 128 or 256".into());
             }
         }
+        if self.srp_user.is_some() || !self.srp_users.is_empty() {
+            if self.profile == Profile::Simple {
+                return invalid(
+                    "the simple profile has no authentication; use main or advanced for SRP".into(),
+                );
+            }
+            if self.srp_users.len() > MAX_SRP_USERS {
+                return invalid(format!("at most {MAX_SRP_USERS} SRP users"));
+            }
+            for user in self.srp_user.iter().chain(&self.srp_users) {
+                user.validate()?;
+            }
+            let mut names: Vec<&str> = self.srp_users.iter().map(|u| u.username.as_str()).collect();
+            names.sort_unstable();
+            if names.windows(2).any(|w| w[0] == w[1]) {
+                return invalid("two SRP users have the same username".into());
+            }
+            if !self.srp_users.is_empty() && !self.peers.iter().any(|p| p.listen) {
+                return invalid("SRP `users` need a listening path".into());
+            }
+        }
         if let Some(cname) = &self.cname
             && (cname.len() > MAX_SECRET_LEN || !url_safe(cname))
         {
@@ -284,6 +337,9 @@ impl RistOptions {
         if let Some(secret) = &self.secret {
             params.push(format!("secret={secret}"));
             params.push(format!("aes-type={}", self.aes_bits));
+        }
+        if self.srp_compat && (self.srp_user.is_some() || !self.srp_users.is_empty()) {
+            params.push("srp-compat=1".to_owned());
         }
         if let Some(bw) = self.bandwidth_kbps {
             params.push(format!("bandwidth={bw}"));
@@ -351,11 +407,102 @@ struct PeerFigures {
     at: Instant,
 }
 
+/// What a [`PeerEvent`] and [`PeerAccess`] call a peer: the librist peer (main and advanced
+/// profile) or, for the simple profile, whose RTP and RTCP legs are separate librist peers,
+/// the sender's IP address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PeerId(PeerKey);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum PeerKey {
+    Peer(usize),
+    Ip(IpAddr),
+}
+
+/// Something that happened to a sender (receiver with [`RistOptions::admission`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PeerEvent {
+    /// A sender connected (and, with SRP, authenticated). Its data is held back until
+    /// [`PeerAccess::admit`]; [`PeerAccess::deny`] keeps it held back for good.
+    Connected {
+        /// The peer.
+        id: PeerId,
+        /// Where it sends from (`None` when librist did not tell).
+        address: Option<SocketAddr>,
+        /// The SRP user name it authenticated with, if SRP is used.
+        username: Option<String>,
+    },
+    /// The peer went away (timed out or removed); decisions about it are void.
+    Gone {
+        /// The peer.
+        id: PeerId,
+    },
+}
+
+/// The events of a receiver's peers ([`RistReceiver::take_events`]).
+#[derive(Debug)]
+pub struct PeerEvents(tokio::sync::mpsc::UnboundedReceiver<PeerEvent>);
+
+impl PeerEvents {
+    /// The next event; `None` once the receiver is closed. Cancel-safe.
+    pub async fn next(&mut self) -> Option<PeerEvent> {
+        self.0.recv().await
+    }
+}
+
+/// Admits or refuses the peers of a receiver. Cheap to clone; usable from any task.
+#[derive(Debug, Clone)]
+pub struct PeerAccess {
+    shared: Arc<Shared>,
+}
+
+impl PeerAccess {
+    /// Lets the data of `id` through.
+    pub fn admit(&self, id: PeerId) {
+        self.shared.set_admitted(id, true);
+    }
+
+    /// Keeps the data of `id` out (it was refused, or its access ended).
+    pub fn deny(&self, id: PeerId) {
+        self.shared.set_admitted(id, false);
+    }
+}
+
+/// The receiver's bookkeeping for [`RistOptions::admission`].
+struct Gate {
+    /// The simple profile identifies a sender by its address.
+    by_ip: bool,
+    /// Where each librist peer sends from (from the connect callback).
+    addrs: HashMap<usize, SocketAddr>,
+    /// Peers whose [`PeerEvent::Connected`] was sent.
+    announced: std::collections::HashSet<PeerId>,
+    /// Peers the caller admitted.
+    admitted: std::collections::HashSet<PeerId>,
+    events: tokio::sync::mpsc::UnboundedSender<PeerEvent>,
+}
+
+impl Gate {
+    fn id_of(&self, peer: usize) -> PeerId {
+        match (self.by_ip, self.addrs.get(&peer)) {
+            (true, Some(addr)) => PeerId(PeerKey::Ip(addr.ip())),
+            _ => PeerId(PeerKey::Peer(peer)),
+        }
+    }
+}
+
 /// State the callbacks write and the API reads.
-#[derive(Debug, Default)]
 struct Shared {
     label: String,
     state: Mutex<State>,
+    gate: Option<Mutex<Gate>>,
+}
+
+impl fmt::Debug for Shared {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Shared")
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -374,6 +521,97 @@ impl Shared {
         Self {
             label: label.to_owned(),
             state: Mutex::default(),
+            gate: None,
+        }
+    }
+
+    /// A shared state that holds data back until peers are admitted, and the event stream.
+    fn with_gate(
+        label: &str,
+        by_ip: bool,
+    ) -> (Self, tokio::sync::mpsc::UnboundedReceiver<PeerEvent>) {
+        let (events, rx) = tokio::sync::mpsc::unbounded_channel();
+        let shared = Self {
+            gate: Some(Mutex::new(Gate {
+                by_ip,
+                addrs: HashMap::new(),
+                announced: std::collections::HashSet::new(),
+                admitted: std::collections::HashSet::new(),
+                events,
+            })),
+            ..Self::new(label)
+        };
+        (shared, rx)
+    }
+
+    fn gate(&self) -> Option<std::sync::MutexGuard<'_, Gate>> {
+        self.gate
+            .as_ref()
+            .map(|g| g.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn set_admitted(&self, id: PeerId, admitted: bool) {
+        if let Some(mut gate) = self.gate() {
+            if admitted {
+                gate.admitted.insert(id);
+            } else {
+                gate.admitted.remove(&id);
+            }
+        }
+    }
+
+    /// Whether the data of librist peer `peer` may pass (always, without a gate).
+    fn passes(&self, peer: usize) -> bool {
+        match self.gate() {
+            None => true,
+            Some(gate) => gate.admitted.contains(&gate.id_of(peer)),
+        }
+    }
+
+    /// Connect callback: remembers where the peer sends from.
+    fn peer_arrived(&self, peer: usize, addr: Option<SocketAddr>) {
+        if let (Some(mut gate), Some(addr)) = (self.gate(), addr) {
+            gate.addrs.insert(peer, addr);
+        }
+    }
+
+    /// Disconnect callback: forgets the peer.
+    fn peer_removed(&self, peer: usize) {
+        if let Some(mut gate) = self.gate() {
+            let id = gate.id_of(peer);
+            gate.addrs.remove(&peer);
+            // A simple-profile sender has two librist peers: it is gone with the last.
+            let still = gate.by_ip && gate.addrs.values().any(|a| PeerKey::Ip(a.ip()) == id.0);
+            if !still && (gate.announced.remove(&id) | gate.admitted.remove(&id)) {
+                let _ = gate.events.send(PeerEvent::Gone { id });
+            }
+        }
+    }
+
+    /// Status callback of a sender that connected: announces it once.
+    fn client_connected(&self, peer: usize, username: Option<String>) {
+        if let Some(mut gate) = self.gate() {
+            let id = gate.id_of(peer);
+            if gate.announced.insert(id) {
+                let address = gate.addrs.get(&peer).copied();
+                let _ = gate.events.send(PeerEvent::Connected {
+                    id,
+                    address,
+                    username,
+                });
+            }
+        }
+    }
+
+    /// Status callback of a sender that went quiet: it has to be announced again when it
+    /// returns.
+    fn client_timed_out(&self, peer: usize) {
+        if let Some(mut gate) = self.gate() {
+            let id = gate.id_of(peer);
+            if gate.announced.remove(&id) {
+                gate.admitted.remove(&id);
+                let _ = gate.events.send(PeerEvent::Gone { id });
+            }
         }
     }
 
@@ -514,6 +752,7 @@ pub const MAX_BATCH: usize = 64;
 pub struct RistReceiver {
     ctx: ctx::Ctx,
     notify: ctx::Notify,
+    events: Option<tokio::sync::mpsc::UnboundedReceiver<PeerEvent>>,
     slab: BytesMut,
     /// The last batch stopped at [`MAX_BATCH`]: more may be queued without a new wake-up.
     more: bool,
@@ -533,13 +772,29 @@ impl RistReceiver {
     pub fn start(opts: &RistOptions) -> Result<Self, RistError> {
         opts.validate()?;
         let notify = ctx::Notify::new()?;
-        let ctx = ctx::Ctx::receiver(opts, &notify)?;
+        let (ctx, events) = ctx::Ctx::receiver(opts, &notify)?;
         Ok(Self {
             ctx,
             notify,
+            events,
             slab: BytesMut::new(),
             more: false,
         })
+    }
+
+    /// The stream of peer events (only with [`RistOptions::admission`]; `None` without it or
+    /// when taken already). A separate value, so it can be awaited next to
+    /// [`RistReceiver::recv_batch`].
+    pub fn take_events(&mut self) -> Option<PeerEvents> {
+        self.events.take().map(PeerEvents)
+    }
+
+    /// A handle to admit or refuse peers.
+    #[must_use]
+    pub fn access(&self) -> PeerAccess {
+        PeerAccess {
+            shared: self.ctx.shared_arc(),
+        }
     }
 
     /// Waits until librist released data and returns all payloads that are ready (at most
@@ -552,7 +807,10 @@ impl RistReceiver {
             }
             let mut taken = 0;
             while taken < MAX_BATCH {
-                let got = self.ctx.read(|payload, flags| {
+                let got = self.ctx.read(|payload, flags, peer| {
+                    if !self.ctx.shared().passes(peer) {
+                        return;
+                    }
                     self.ctx.shared().data_flags(flags);
                     // Keeps what this batch holds already (a fresh slab when the
                     // old one was handed out completely).

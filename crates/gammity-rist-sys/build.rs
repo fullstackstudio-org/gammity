@@ -2,8 +2,8 @@
 //!
 //! - Crypto: the PSK encryption (AES-CTR, PBKDF2-HMAC-SHA256) and the random numbers use the
 //!   mbedTLS of `gammity-mbedtls-sys` (`HAVE_MBEDTLS`), whose include directories this build
-//!   takes from `DEP_MBEDCRYPTO_INCLUDE`. That mbedTLS has no bignum code, so librist is built
-//!   without SRP/EAP authentication (`HAVE_SRP_SUPPORT 0`).
+//!   takes from `DEP_MBEDCRYPTO_INCLUDE`. The same mbedTLS (with its bignum and GCM code) is
+//!   what librist's SRP/EAP authentication runs on (`HAVE_SRP_SUPPORT 1`).
 //! - LZ4 and cJSON are the copies bundled with librist (`contrib/`), compiled in.
 //! - TUN devices (librist's IP tunnelling) are replaced by `src/tun_stub.c`: gammity does not
 //!   use them, and the platform files need kernel headers musl toolchains may lack.
@@ -33,6 +33,9 @@ const SOURCES: &[&str] = &[
     "src/crypto/random.c",
     "src/proto/gre.c",
     "src/proto/rtp.c",
+    "src/crypto/srp.c",
+    "src/crypto/srp_constants.c",
+    "src/crypto/eap_v4_crypto.c",
     "src/proto/rist_time.c",
     "src/flow.c",
     "src/rist_pacer.c",
@@ -65,6 +68,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/layout.c");
     println!("cargo:rerun-if-changed=src/tun_stub.c");
+    println!("cargo:rerun-if-changed=src/eap_wrap.c");
     println!("cargo:rerun-if-changed=vendor");
     println!("cargo:rerun-if-env-changed=CC");
     println!("cargo:rerun-if-env-changed=TARGET_CC");
@@ -107,6 +111,9 @@ fn main() {
     }
     // TUN devices (IP tunnelling) are not used: a stub instead of tun_linux.c/tun_darwin.c.
     b.file("src/tun_stub.c");
+    // librist's EAP/SRP (proto/eap.c, included unmodified) plus an accessor for the user name
+    // of an authenticated peer.
+    b.file("src/eap_wrap.c");
     b.compile("gammity_rist");
 
     c_build()
@@ -135,7 +142,7 @@ fn write_generated(dir: &Path) {
          #define HAVE_PROMETHEUS_SUPPORT 0\n\
          #define HAVE_MBEDTLS 1\n\
          #define HAVE_NETTLE 0\n\
-         #define MBEDTLS_HAS_MPI_RANDOM 0\n",
+         #define MBEDTLS_HAS_MPI_RANDOM 1\n",
     );
     write(
         &dir.join("include/vcs_version.h"),
@@ -144,8 +151,8 @@ fn write_generated(dir: &Path) {
     write(
         &lib.join("librist_config.h"),
         "#ifndef LIBRIST_CONFIG_H\n#define LIBRIST_CONFIG_H\n\
-         /* No SRP/EAP: the mbedTLS of gammity-mbedtls-sys has no bignum code. */\n\
-         #define HAVE_SRP_SUPPORT 0\n#endif\n",
+         /* SRP/EAP on the bignum and GCM code of gammity-mbedtls-sys. */\n\
+         #define HAVE_SRP_SUPPORT 1\n#endif\n",
     );
     let template = fs::read_to_string(
         PathBuf::from(env("CARGO_MANIFEST_DIR"))

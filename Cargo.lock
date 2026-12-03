@@ -1220,7 +1220,7 @@ dependencies = [
 
 [[package]]
 name = "gammity-mbedtls-sys"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "cc",
 ]
@@ -1285,7 +1285,7 @@ dependencies = [
 
 [[package]]
 name = "gammity-rist"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "bytes",
  "gammity-config",
@@ -1299,7 +1299,7 @@ dependencies = [
 
 [[package]]
 name = "gammity-rist-sys"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "cc",
  "gammity-mbedtls-sys",

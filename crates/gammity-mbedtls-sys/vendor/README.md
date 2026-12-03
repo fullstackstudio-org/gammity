@@ -2,7 +2,7 @@
 
 Built statically by `../build.rs`; nothing is downloaded during the build. The sources are
 unmodified upstream files; only what the build does not use was left out (tests, docs,
-programs, TLS/X.509/bignum/PSA code). Used by libsrt (`gammity-srt-sys`) and librist
+programs, TLS/X.509/PSA code). Used by libsrt (`gammity-srt-sys`) and librist
 (`gammity-rist-sys`); moved here from `gammity-srt-sys/vendor` in 0.8.2.
 
 | Directory | Project | Version | Licence | Upstream archive (SHA-256) |
@@ -13,9 +13,10 @@ programs, TLS/X.509/bignum/PSA code). Used by libsrt (`gammity-srt-sys`) and lib
 
 `LICENSE`, `README.md`, the headers that the selected sources include (`include/mbedtls`,
 `include/psa`, `library/*.h`), and the crypto sources libsrt's haicrypt and librist's PSK
-encryption need: `aes`, `aesce`, `aesni`, `constant_time`, `ctr_drbg`, `entropy`,
-`entropy_poll`, `md`, `pkcs5`, `platform`, `platform_util`, `sha1`, `sha256`, `sha512`. About
-1.8 MB. `include/mbedtls/mbedtls_config.h` is replaced by `../config/mbedtls/mbedtls_config.h`
+encryption and SRP authentication need: `aes`, `aesce`, `aesni`, `bignum`, `bignum_core`,
+`bignum_mod`, `bignum_mod_raw`, `cipher`, `cipher_wrap`, `constant_time`, `ctr_drbg`,
+`entropy`, `entropy_poll`, `gcm`, `md`, `pkcs5`, `platform`, `platform_util`, `sha1`,
+`sha256`, `sha512` (bignum, cipher and GCM were added with the RIST SRP support). About 2.2 MB. `include/mbedtls/mbedtls_config.h` is replaced by `../config/mbedtls/mbedtls_config.h`
 (crypto only, no TLS), which `build.rs` and the dependent build scripts put first on the
 include path, so every user of the library sees the same structure layouts.
 

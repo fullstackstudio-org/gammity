@@ -11,13 +11,19 @@
 //! `call:<host>:<port>`. Receiving stops after `<seconds>`; sending stops at the end of the
 //! input (after the buffer has drained). The figures are printed on stderr as one line
 //! starting with `PROBE`.
+//!
+//! SRP authentication (main and advanced profile) comes from the environment:
+//! `RISTPROBE_SRP_COMPAT=1` (the SRP format of librist before 0.2.16, for the old distribution
+//! tools), `RISTPROBE_SRP_USER` and `RISTPROBE_SRP_PASSWORD` (what a caller presents, or the one user
+//! a listener accepts) and `RISTPROBE_SRP_USERS=name:password,name:password` (a listener's
+//! accounts).
 
 #![allow(clippy::print_stderr, clippy::unwrap_used, clippy::expect_used)]
 
 use std::io::{Read, Write};
 use std::time::Duration;
 
-use gammity_rist::{Peer, Profile, RistOptions, RistReceiver, RistSender, RistStats};
+use gammity_rist::{Peer, Profile, RistOptions, RistReceiver, RistSender, RistStats, SrpUser};
 
 fn usage() -> ! {
     eprintln!(
@@ -51,8 +57,32 @@ fn peer(s: &str) -> Peer {
     }
 }
 
+fn srp_from_env() -> (Option<SrpUser>, Vec<SrpUser>) {
+    let user = match (
+        std::env::var("RISTPROBE_SRP_USER"),
+        std::env::var("RISTPROBE_SRP_PASSWORD"),
+    ) {
+        (Ok(username), Ok(password)) => Some(SrpUser { username, password }),
+        _ => None,
+    };
+    let users = std::env::var("RISTPROBE_SRP_USERS")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|pair| pair.split_once(':'))
+        .map(|(username, password)| SrpUser {
+            username: username.to_owned(),
+            password: password.to_owned(),
+        })
+        .collect();
+    (user, users)
+}
+
 fn options(profile_arg: &str, peer_arg: &str, secret: &str, buffer: &str) -> RistOptions {
+    let (srp_user, srp_users) = srp_from_env();
     RistOptions {
+        srp_user,
+        srp_users,
+        srp_compat: std::env::var("RISTPROBE_SRP_COMPAT").is_ok_and(|v| v == "1"),
         profile: profile(profile_arg),
         peers: vec![peer(peer_arg)],
         buffer_ms: buffer.parse().unwrap_or_else(|_| usage()),

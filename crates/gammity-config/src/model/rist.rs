@@ -9,12 +9,31 @@ use super::{
 };
 use crate::secret::Secret;
 
+use super::PlayPolicy;
+
 /// Most peers (the main one plus `peers`) of one RIST input or output.
 pub const RIST_MAX_PEERS: usize = 8;
 /// Smallest and largest recovery buffer, milliseconds.
 pub const RIST_BUFFER_RANGE_MS: (u32, u32) = (50, 30_000);
 /// Longest passphrase librist keeps.
 pub const RIST_MAX_SECRET_LEN: usize = 127;
+/// Longest SRP username or password.
+pub const RIST_MAX_SRP_LEN: usize = 255;
+/// Most SRP accounts of one listener.
+pub const RIST_MAX_USERS: usize = 64;
+
+/// An SRP account of a RIST listener (main and advanced profile): the user name and password
+/// a sender has to present. The password is never stored by librist or gammity itself, only
+/// a salted verifier derived from it when the input or output starts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RistUser {
+    /// User name, 1 to 255 bytes.
+    #[schemars(length(min = 1, max = 255))]
+    pub username: String,
+    /// Password, 1 to 255 bytes.
+    pub password: Secret,
+}
 
 /// RIST profile (VSF TR-06).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -149,6 +168,25 @@ pub struct RistInput {
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<RistAes>)]
     pub aes: RistAes,
+    /// SRP user name (main and advanced profile). A caller presents it to the listener it
+    /// connects to; a listener without `users` accepts this one user. Needs `password`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 255))]
+    pub username: Option<String>,
+    /// SRP password of `username`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<Secret>,
+    /// SRP accounts a listener accepts (several senders with their own credentials). A sender
+    /// that does not authenticate with one of them delivers nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub users: Vec<RistUser>,
+    /// Interoperate with librist older than 0.2.16 when authenticating with SRP (for instance
+    /// the 0.2.11 `ristsender`/`ristreceiver` and TSDuck of Debian and Ubuntu): those use an
+    /// unpadded SRP wire format and have no option for it. Set it on this side when the other
+    /// end is such a version; leave it off against librist 0.2.16 or newer, gammity included.
+    /// Needs SRP credentials.
+    #[serde(default, skip_serializing_if = "crate::model::defaults::is_false")]
+    pub srp_compat: bool,
     /// Ceiling of the return traffic (retransmission requests) in kbit/s. Default: librist's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
@@ -156,6 +194,12 @@ pub struct RistInput {
     /// Name this side gives in its RTCP reports (CNAME). Default: librist's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cname: Option<String>,
+    /// Access policy for senders publishing to this listener; replaces `auth.publish`. Only
+    /// `allow`, `deny` and `backend` apply: the sender's address and, with SRP, the user it
+    /// authenticated as reach the backend. Checked once the sender has connected; its data is
+    /// dropped until then and for good when refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish: Option<PlayPolicy>,
     /// Descramble this input. Descrambling is only lawful for content you hold the rights to
     /// or have the provider's permission for; see docs/cas.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -234,6 +278,25 @@ pub struct RistOutput {
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<RistAes>)]
     pub aes: RistAes,
+    /// SRP user name (main and advanced profile). A caller presents it to the listener it
+    /// connects to; a listener without `users` accepts this one user. Needs `password`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 255))]
+    pub username: Option<String>,
+    /// SRP password of `username`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<Secret>,
+    /// SRP accounts a listener accepts (several senders with their own credentials). A sender
+    /// that does not authenticate with one of them delivers nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub users: Vec<RistUser>,
+    /// Interoperate with librist older than 0.2.16 when authenticating with SRP (for instance
+    /// the 0.2.11 `ristsender`/`ristreceiver` and TSDuck of Debian and Ubuntu): those use an
+    /// unpadded SRP wire format and have no option for it. Set it on this side when the other
+    /// end is such a version; leave it off against librist 0.2.16 or newer, gammity included.
+    /// Needs SRP credentials.
+    #[serde(default, skip_serializing_if = "crate::model::defaults::is_false")]
+    pub srp_compat: bool,
     /// Ceiling of payload plus retransmissions per path in kbit/s. Default: librist's
     /// (100000). Set it above the stream's bitrate with room for retransmissions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -271,6 +334,14 @@ pub struct RistLink<'a> {
     pub bandwidth_kbps: Option<u32>,
     /// CNAME.
     pub cname: Option<&'a str>,
+    /// SRP user name.
+    pub username: Option<&'a str>,
+    /// SRP password.
+    pub password: Option<&'a Secret>,
+    /// SRP accounts of a listener.
+    pub users: &'a [RistUser],
+    /// SRP wire format of librist before 0.2.16.
+    pub srp_compat: bool,
 }
 
 impl RistInput {
@@ -290,6 +361,10 @@ impl RistInput {
             aes: self.aes,
             bandwidth_kbps: self.bandwidth_kbps,
             cname: self.cname.as_deref(),
+            username: self.username.as_deref(),
+            password: self.password.as_ref(),
+            users: &self.users,
+            srp_compat: self.srp_compat,
         }
     }
 }
@@ -311,6 +386,10 @@ impl RistOutput {
             aes: self.aes,
             bandwidth_kbps: self.bandwidth_kbps,
             cname: self.cname.as_deref(),
+            username: self.username.as_deref(),
+            password: self.password.as_ref(),
+            users: &self.users,
+            srp_compat: self.srp_compat,
         }
     }
 
@@ -426,10 +505,86 @@ impl<'a> RistLink<'a> {
                 }
             }
         }
+        self.check_srp(&paths)?;
         if let Some(cname) = self.cname
             && (cname.len() > RIST_MAX_SECRET_LEN || !plain(cname))
         {
             return Err("`cname` must be at most 127 characters without `&`, `?` or spaces".into());
+        }
+        Ok(())
+    }
+}
+
+impl RistLink<'_> {
+    /// The SRP settings: a profile with authentication, whole credentials, sane lengths.
+    fn check_srp(&self, paths: &[RistPath<'_>]) -> Result<(), String> {
+        let any = self.username.is_some() || self.password.is_some() || !self.users.is_empty();
+        if !any {
+            if self.srp_compat {
+                return Err(
+                    "`srp_compat` needs SRP credentials (`username` and `password`, or `users`)"
+                        .into(),
+                );
+            }
+            return Ok(());
+        }
+        if self.profile == RistProfile::Simple {
+            return Err(
+                "the simple profile has no authentication: use `main` or `advanced` for SRP".into(),
+            );
+        }
+        if self.username.is_some() != self.password.is_some() {
+            return Err("`username` and `password` go together".into());
+        }
+        if let Some(username) = self.username
+            && (username.is_empty()
+                || username.len() > RIST_MAX_SRP_LEN
+                || username.chars().any(char::is_control))
+        {
+            return Err(format!(
+                "`username` must be 1 to {RIST_MAX_SRP_LEN} bytes without control characters"
+            ));
+        }
+        if let Some(literal) = self.password.and_then(Secret::literal)
+            && (literal.is_empty() || literal.len() > RIST_MAX_SRP_LEN || literal.contains('\0'))
+        {
+            return Err(format!("`password` must be 1 to {RIST_MAX_SRP_LEN} bytes"));
+        }
+        if self.users.len() > RIST_MAX_USERS {
+            return Err(format!("`users`: at most {RIST_MAX_USERS} accounts"));
+        }
+        if !self.users.is_empty() {
+            if self.username.is_some() {
+                return Err("use either `users` or `username` with `password`".into());
+            }
+            if !paths.iter().any(|p| p.mode == RistMode::Listener) {
+                return Err("`users` are checked by a listener: this has no listening path".into());
+            }
+        }
+        for (k, u) in self.users.iter().enumerate() {
+            if u.username.is_empty()
+                || u.username.len() > RIST_MAX_SRP_LEN
+                || u.username.chars().any(char::is_control)
+            {
+                return Err(format!(
+                    "`users[{k}].username` must be 1 to {RIST_MAX_SRP_LEN} bytes without control characters"
+                ));
+            }
+            if let Some(literal) = u.password.literal()
+                && (literal.is_empty()
+                    || literal.len() > RIST_MAX_SRP_LEN
+                    || literal.contains('\0'))
+            {
+                return Err(format!(
+                    "`users[{k}].password` must be 1 to {RIST_MAX_SRP_LEN} bytes"
+                ));
+            }
+            if self.users[..k].iter().any(|o| o.username == u.username) {
+                return Err(format!(
+                    "`users[{k}]`: username `{}` is used twice",
+                    u.username
+                ));
+            }
         }
         Ok(())
     }

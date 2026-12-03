@@ -131,3 +131,85 @@ fn the_secret_is_redacted() {
     assert!(!text.contains("other-secret-psk"), "{text}");
     assert_eq!(v["streams"][0]["inputs"][0]["secret"], "***");
 }
+
+#[test]
+fn srp_credentials_are_validated() {
+    // A caller with credentials and a listener with an account list are fine.
+    let c = with(
+        Some(json!([rist_input(json!({
+            "users": [
+                { "username": "a", "password": "pw-a" },
+                { "username": "b", "password": "pw-b" }
+            ],
+            "publish": { "allow": ["192.0.2.0/24"] }
+        }))])),
+        json!([rist_output(json!({ "username": "a", "password": "pw-a" }))]),
+    );
+    assert_valid(&c);
+    let cases = [
+        (json!({ "username": "a" }), "go together"),
+        (json!({ "password": "pw" }), "go together"),
+        (
+            json!({ "profile": "simple", "port": 6000, "username": "a", "password": "pw" }),
+            "no authentication",
+        ),
+        (
+            json!({ "username": "a", "password": "pw", "users": [{ "username": "b", "password": "pw" }] }),
+            "either `users`",
+        ),
+        (
+            json!({ "users": [{ "username": "b", "password": "x" }, { "username": "b", "password": "y" }] }),
+            "used twice",
+        ),
+        (
+            json!({ "users": [{ "username": "", "password": "x" }] }),
+            "users[0].username",
+        ),
+    ];
+    for (extra, needle) in cases {
+        let c = with(Some(json!([rist_input(extra)])), json!([]));
+        assert_error(&c, "streams[0].inputs[0]", needle);
+    }
+    // The legacy SRP format needs SRP.
+    let c = with(
+        Some(json!([rist_input(json!({ "srp_compat": true }))])),
+        json!([]),
+    );
+    assert_error(&c, "streams[0].inputs[0]", "srp_compat");
+    let c = with(
+        Some(json!([rist_input(json!({
+            "srp_compat": true, "users": [{ "username": "a", "password": "pw" }]
+        }))])),
+        json!([]),
+    );
+    assert_valid(&c);
+    // A caller has no accounts to check.
+    let c = with(
+        None,
+        json!([rist_output(
+            json!({ "users": [{ "username": "b", "password": "x" }] })
+        )]),
+    );
+    assert_error(&c, "streams[0].outputs[0]", "listener");
+}
+
+#[test]
+fn srp_passwords_and_users_are_redacted() {
+    let c = with(
+        Some(json!([rist_input(json!({
+            "users": [{ "username": "studio1", "password": "listener-pass-1" }]
+        }))])),
+        json!([rist_output(
+            json!({ "username": "studio1", "password": "caller-pass-1" })
+        )]),
+    );
+    let mut v = c;
+    gammity_config::redact::redact(&mut v);
+    let text = v.to_string();
+    assert!(!text.contains("listener-pass-1"), "{text}");
+    assert!(!text.contains("caller-pass-1"), "{text}");
+    assert_eq!(v["streams"][0]["inputs"][0]["users"][0]["password"], "***");
+    assert_eq!(v["streams"][0]["outputs"][0]["password"], "***");
+    // The user names stay visible: they are not secret and identify the accounts.
+    assert_eq!(v["streams"][0]["outputs"][0]["username"], "studio1");
+}

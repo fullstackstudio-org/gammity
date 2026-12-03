@@ -18,7 +18,9 @@ what the build does not use was left out.
 - `src/` without `tun_win.c`, `tun_emscripten.c`, `tun_linux.c` and `tun_darwin.c`: gammity
   does not tunnel IP over RIST, and `../src/tun_stub.c` provides the TUN functions (they fail
   with `ENOTSUP`). The SRP/EAP sources (`src/crypto/srp*.c`, `eap*.c`, `src/proto/eap.c`) are
-  kept but not built (`HAVE_SRP_SUPPORT 0`: the shared mbedTLS has no bignum code).
+  built (`HAVE_SRP_SUPPORT 1`, on the shared mbedTLS, which has bignum, GCM and the cipher layer for it).
+  `../src/eap_wrap.c` includes `proto/eap.c` unmodified and adds one accessor for the user name a
+  peer authenticated with.
 - `contrib/`: `stdio-shim`, `time-shim`, `pthread-shim`, `socket-shim.h`, `endian-shim.h`,
   `sha256.h` (included, not compiled), `lz4/lz4.{c,h}`, `contrib_cJSON/cjson/cJSON.{c,h}`.
   Not kept: librist's own AES/SHA-256/PBKDF2 (mbedTLS is used), the bundled mbedTLS copy,

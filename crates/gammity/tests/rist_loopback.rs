@@ -7,6 +7,10 @@
 //! recovered by retransmission), the status of both sides shows the link figures (peers,
 //! RTT, recovered and retransmitted packets), `/metrics` has the RIST families, and the
 //! passphrase shows up neither in the config the API returns nor in the log.
+//!
+//! A second group of tests covers SRP authentication (right and wrong credentials, with the
+//! passwords redacted in the API and the log) and the publish access policy of the input
+//! (an allowed and a refused network).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -223,4 +227,116 @@ async fn gammity_to_gammity_over_a_lossy_encrypted_rist_link() {
     assert!(shown.contains("\"secret\""), "{shown}");
     let logs = server.get("/api/v1/logs?limit=1000").await.text;
     assert!(!logs.contains(SECRET), "the log holds the passphrase");
+}
+
+const PASSWORD: &str = "srp-loopback-pass-word";
+
+/// `src` sends over RIST to `dst` (no proxy) with the extra settings; returns the server and
+/// what the UDP receiver of `dst` sees.
+async fn srp_pair(tag: &str, src: Value, dst: Value) -> (Server, Arc<Mutex<Seen>>) {
+    let (out_port, seen) = udp_receiver().await;
+    let rist_port = free_port();
+    let mut output = json!({
+        "type": "rist", "id": "r", "mode": "caller", "host": "127.0.0.1",
+        "port": rist_port, "buffer_ms": 300
+    });
+    output
+        .as_object_mut()
+        .unwrap()
+        .extend(src.as_object().unwrap().clone());
+    let mut input = json!({
+        "type": "rist", "id": "in", "mode": "listener", "host": "127.0.0.1",
+        "port": rist_port, "buffer_ms": 300
+    });
+    input
+        .as_object_mut()
+        .unwrap()
+        .extend(dst.as_object().unwrap().clone());
+    let config = json!({
+        "version": 1,
+        "streams": [
+            {
+                "id": "src",
+                "inputs": [{ "type": "file", "id": "f", "path": fixture("h264_aac_spts.ts") }],
+                "outputs": [output]
+            },
+            {
+                "id": "dst",
+                "inputs": [input],
+                "outputs": [{ "type": "udp", "id": "u", "address": "127.0.0.1", "port": out_port }]
+            }
+        ]
+    });
+    (Server::start(tag, &config.to_string()).await, seen)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn srp_credentials_and_the_publish_allow_list_let_the_sender_in() {
+    let (server, seen) = srp_pair(
+        "rist-srp-ok",
+        json!({ "username": "studio1", "password": PASSWORD, "secret": SECRET }),
+        json!({
+            "users": [
+                { "username": "studio1", "password": PASSWORD },
+                { "username": "studio2", "password": "another-password-1" }
+            ],
+            "secret": SECRET,
+            "publish": { "allow": ["127.0.0.0/8"] }
+        }),
+    )
+    .await;
+    server
+        .wait_until("dst delivers", async |_| {
+            seen.lock().unwrap().packets > 1000
+        })
+        .await;
+    let st = status(&server, "dst").await;
+    assert_eq!(st["inputs"][0]["running"], true, "{st:#}");
+    // Neither password shows up, in the config the API returns or in the log.
+    let shown = server.get("/api/v1/config").await.text;
+    for secret in [PASSWORD, "another-password-1"] {
+        assert!(!shown.contains(secret), "the API returned a password");
+    }
+    assert!(shown.contains("studio1"), "{shown}");
+    let logs = server.get("/api/v1/logs?limit=1000").await.text;
+    for secret in [PASSWORD, "another-password-1"] {
+        assert!(!logs.contains(secret), "the log holds a password");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wrong_srp_password_delivers_nothing() {
+    let (server, seen) = srp_pair(
+        "rist-srp-wrong",
+        json!({ "username": "studio1", "password": "not-the-password" }),
+        json!({ "users": [{ "username": "studio1", "password": PASSWORD }] }),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert_eq!(
+        seen.lock().unwrap().packets,
+        0,
+        "data without authentication"
+    );
+    let st = status(&server, "dst").await;
+    assert_ne!(st["inputs"][0]["signal"], true, "{st:#}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sender_outside_the_publish_allow_list_is_refused() {
+    let (server, seen) = srp_pair(
+        "rist-publish-refused",
+        json!({}),
+        json!({ "publish": { "allow": ["10.99.0.0/16"] } }),
+    )
+    .await;
+    // The sender connects at protocol level, the gate refuses it and its data is dropped.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let st = status(&server, "dst").await;
+    assert_eq!(st["inputs"][0]["signal"], false, "{st:#}");
+    assert_eq!(
+        seen.lock().unwrap().packets,
+        0,
+        "a refused sender delivered"
+    );
 }

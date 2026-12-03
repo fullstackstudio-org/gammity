@@ -118,6 +118,13 @@ pub fn factory_for_stream(
                 gate: gate.clone(),
             }),
         )),
+        Input::Rist(i) => Ok(Arc::new(RistFactory::new(i)?.with_publish_access(
+            PublishAccess {
+                stream: gammity_core::StreamId::new(stream),
+                input: i.id.clone(),
+                gate: gate.clone(),
+            },
+        ))),
         other => factory_for(other),
     }
 }

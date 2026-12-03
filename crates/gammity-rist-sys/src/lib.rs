@@ -156,6 +156,65 @@ pub type rist_auth_connect_cb = Option<
 pub type rist_auth_disconnect_cb =
     Option<unsafe extern "C" fn(arg: *mut c_void, peer: *mut rist_peer) -> c_int>;
 
+/// `librist_verifier_lookup_data_t`: what an SRP lookup callback fills in. `verifier`, `salt`
+/// and the two ASCII strings must be allocated with `malloc` (librist frees them).
+#[repr(C)]
+#[derive(Debug)]
+pub struct librist_verifier_lookup_data_t {
+    pub verifier_len: size_t,
+    pub verifier: *mut u8,
+    pub salt_len: size_t,
+    pub salt: *mut u8,
+    pub default_ng: bool,
+    pub n_modulus_ascii: *mut c_char,
+    pub generator_ascii: *mut c_char,
+}
+
+/// `user_verifier_lookup_2_t`: called on librist's thread while a client authenticates. A
+/// verifier length of 0 on return means the user is unknown. `hashversion` is the highest
+/// verifier version the client can use (0 legacy, 1 correct); `generation` is a cache
+/// counter the callback may set (0 = do not cache).
+pub type user_verifier_lookup_2_t = Option<
+    unsafe extern "C" fn(
+        username: *mut c_char,
+        lookup_data: *mut librist_verifier_lookup_data_t,
+        hashversion: *mut c_int,
+        generation: *mut u64,
+        user_data: *mut c_void,
+    ),
+>;
+
+/// `LIBRIST_SRP_NG_2048` of `librist_srp_ng_e`: the 2048-bit group librist uses by default.
+pub const LIBRIST_SRP_NG_2048: c_int = 3;
+
+unsafe extern "C" {
+    pub fn rist_enable_eap_srp_2(
+        peer: *mut rist_peer,
+        username: *const c_char,
+        password: *const c_char,
+        lookup: user_verifier_lookup_2_t,
+        userdata: *mut c_void,
+    ) -> c_int;
+    pub fn librist_get_ng_constants(
+        ng_pair: c_int,
+        n: *mut *const c_char,
+        g: *mut *const c_char,
+    ) -> c_int;
+    pub fn librist_crypto_srp_create_verifier(
+        n_hex: *const c_char,
+        g_hex: *const c_char,
+        username: *const c_char,
+        password: *const c_char,
+        bytes_s: *mut *mut u8,
+        len_s: *mut size_t,
+        bytes_v: *mut *mut u8,
+        len_v: *mut size_t,
+        correct: bool,
+    ) -> c_int;
+    /// `src/eap_wrap.c`: the SRP user name an authenticated peer logged in with, or NULL.
+    pub fn gammity_rist_peer_srp_username(peer: *const rist_peer) -> *const c_char;
+}
+
 unsafe extern "C" {
     pub fn rist_receiver_create(
         ctx: *mut *mut rist_ctx,
@@ -246,11 +305,27 @@ mod tests {
         assert_eq!(c(15), offset_of!(rist_stats, stats_json));
         assert_eq!(c(16), offset_of!(rist_stats, version));
         assert_eq!(c(17), offset_of!(rist_stats, stats_type));
+        assert_eq!(c(24), size_of::<librist_verifier_lookup_data_t>());
+        assert_eq!(c(25), offset_of!(librist_verifier_lookup_data_t, verifier));
+        assert_eq!(c(26), offset_of!(librist_verifier_lookup_data_t, salt_len));
+        assert_eq!(
+            c(27),
+            offset_of!(librist_verifier_lookup_data_t, default_ng)
+        );
+        assert_eq!(
+            c(28),
+            offset_of!(librist_verifier_lookup_data_t, n_modulus_ascii)
+        );
+        assert_eq!(
+            c(29),
+            offset_of!(librist_verifier_lookup_data_t, generator_ascii)
+        );
     }
 
     #[test]
     fn constants_match_the_c_headers() {
         assert_eq!(c(18), RIST_PROFILE_ADVANCED as usize);
+        assert_eq!(c(30), LIBRIST_SRP_NG_2048 as usize);
         assert_eq!(c(19), RIST_CLIENT_TIMED_OUT as usize);
         assert_eq!(c(20), RIST_LOG_DEBUG as usize);
         assert_eq!(c(21), RIST_STATS_RECEIVER_FLOW as usize);

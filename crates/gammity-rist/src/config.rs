@@ -4,7 +4,7 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use gammity_config::model::{RistLink, RistMode, RistProfile};
 
-use crate::{Peer, Profile, RistError, RistOptions};
+use crate::{Peer, Profile, RistError, RistOptions, SrpUser};
 
 /// Builds the transport options of a `rist` input or output. The passphrase is resolved
 /// (environment references) here, so a changed variable is picked up at the next start.
@@ -61,6 +61,26 @@ pub fn options_from_link(
         ),
         None => None,
     };
+    let resolve = |secret: &gammity_config::Secret, what: &str| -> Result<String, RistError> {
+        secret
+            .resolve()
+            .map(std::borrow::Cow::into_owned)
+            .map_err(|e| RistError::Invalid(format!("{what}: {e}")))
+    };
+    let srp_user = match (link.username, link.password) {
+        (Some(username), Some(password)) => Some(SrpUser {
+            username: username.to_owned(),
+            password: resolve(password, "password")?,
+        }),
+        _ => None,
+    };
+    let mut srp_users = Vec::new();
+    for (k, u) in link.users.iter().enumerate() {
+        srp_users.push(SrpUser {
+            username: u.username.clone(),
+            password: resolve(&u.password, &format!("users[{k}].password"))?,
+        });
+    }
     let opts = RistOptions {
         profile: match link.profile {
             RistProfile::Simple => Profile::Simple,
@@ -73,6 +93,10 @@ pub fn options_from_link(
         aes_bits: link.aes.bits(),
         bandwidth_kbps: link.bandwidth_kbps,
         cname: link.cname.map(str::to_owned),
+        srp_user,
+        srp_users,
+        srp_compat: link.srp_compat,
+        admission: false,
         label: label.to_owned(),
     };
     opts.validate()?;

@@ -353,6 +353,7 @@ export const KEY_LABELS: Record<string, string> = {
   packetfilter: 'Packet filter',
   passphrase: 'Passphrase',
   aes: 'Key length',
+  srp_compat: 'Old librist compatibility (before 0.2.16)',
   buffer_ms: 'Recovery buffer',
   bandwidth_kbps: 'Bandwidth limit',
   cname: 'Name in reports (CNAME)',

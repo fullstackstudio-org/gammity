@@ -124,8 +124,8 @@ pub use quality::{
     SilenceCheck, StreamQuality, VideoCheck, defaults as quality_defaults,
 };
 pub use rist::{
-    RIST_BUFFER_RANGE_MS, RIST_MAX_PEERS, RIST_MAX_SECRET_LEN, RistAes, RistInput, RistLink,
-    RistMode, RistOutput, RistPath, RistPeer, RistProfile,
+    RIST_BUFFER_RANGE_MS, RIST_MAX_PEERS, RIST_MAX_SECRET_LEN, RIST_MAX_SRP_LEN, RIST_MAX_USERS,
+    RistAes, RistInput, RistLink, RistMode, RistOutput, RistPath, RistPeer, RistProfile, RistUser,
 };
 pub use rtmp::{RtmpConfig, RtmpListener};
 pub use rtsp::{RtspConfig, RtspListener, RtspOutput};

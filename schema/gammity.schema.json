@@ -6065,6 +6065,17 @@
               "$ref": "#/$defs/RistMode",
               "description": "`listener` waits for the sender on `port`, `caller` connects to a sender that\nlistens on `host:port`."
             },
+            "password": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "SRP password of `username`."
+            },
             "peers": {
               "description": "Further paths (bonding or redundancy): what arrives on any of them is merged.",
               "items": {
@@ -6103,6 +6114,17 @@
               "default": "main",
               "description": "RIST profile: `simple`, `main` (default) or `advanced`. Both sides must use the same."
             },
+            "publish": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlayPolicy"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Access policy for senders publishing to this listener; replaces `auth.publish`. Only\n`allow`, `deny` and `backend` apply: the sender's address and, with SRP, the user it\nauthenticated as reach the backend. Checked once the sender has connected; its data is\ndropped until then and for good when refused."
+            },
             "secret": {
               "anyOf": [
                 {
@@ -6113,6 +6135,10 @@
                 }
               ],
               "description": "Pre-shared passphrase for AES encryption (main and advanced profile)."
+            },
+            "srp_compat": {
+              "description": "Interoperate with librist older than 0.2.16 when authenticating with SRP (for instance\nthe 0.2.11 `ristsender`/`ristreceiver` and TSDuck of Debian and Ubuntu): those use an\nunpadded SRP wire format and have no option for it. Set it on this side when the other\nend is such a version; leave it off against librist 0.2.16 or newer, gammity included.\nNeeds SRP credentials.",
+              "type": "boolean"
             },
             "timeout_s": {
               "default": 5,
@@ -6127,6 +6153,22 @@
             "type": {
               "const": "rist",
               "type": "string"
+            },
+            "username": {
+              "description": "SRP user name (main and advanced profile). A caller presents it to the listener it\nconnects to; a listener without `users` accepts this one user. Needs `password`.",
+              "maxLength": 255,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "users": {
+              "description": "SRP accounts a listener accepts (several senders with their own credentials). A sender\nthat does not authenticate with one of them delivers nothing.",
+              "items": {
+                "$ref": "#/$defs/RistUser"
+              },
+              "type": "array"
             }
           },
           "required": [
@@ -9917,6 +9959,17 @@
               "$ref": "#/$defs/RistMode",
               "description": "`caller` sends to a receiver that listens on `host:port`; `listener` waits on `port`\nfor a receiver to connect."
             },
+            "password": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "SRP password of `username`."
+            },
             "peers": {
               "description": "Further paths (bonding or redundancy, see `weight`).",
               "items": {
@@ -9954,6 +10007,10 @@
               ],
               "description": "Pre-shared passphrase for AES encryption (main and advanced profile)."
             },
+            "srp_compat": {
+              "description": "Interoperate with librist older than 0.2.16 when authenticating with SRP (for instance\nthe 0.2.11 `ristsender`/`ristreceiver` and TSDuck of Debian and Ubuntu): those use an\nunpadded SRP wire format and have no option for it. Set it on this side when the other\nend is such a version; leave it off against librist 0.2.16 or newer, gammity included.\nNeeds SRP credentials.",
+              "type": "boolean"
+            },
             "stage": {
               "anyOf": [
                 {
@@ -9979,6 +10036,22 @@
             "type": {
               "const": "rist",
               "type": "string"
+            },
+            "username": {
+              "description": "SRP user name (main and advanced profile). A caller presents it to the listener it\nconnects to; a listener without `users` accepts this one user. Needs `password`.",
+              "maxLength": 255,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "users": {
+              "description": "SRP accounts a listener accepts (several senders with their own credentials). A sender\nthat does not authenticate with one of them delivers nothing.",
+              "items": {
+                "$ref": "#/$defs/RistUser"
+              },
+              "type": "array"
             },
             "weight": {
               "description": "With `peers`: 0 sends every packet over the main path (redundancy, the default); above\n0 takes part in bonding with this weight.",
@@ -11780,6 +11853,27 @@
           "type": "string"
         }
       ]
+    },
+    "RistUser": {
+      "additionalProperties": false,
+      "description": "An SRP account of a RIST listener (main and advanced profile): the user name and password\na sender has to present. The password is never stored by librist or gammity itself, only\na salted verifier derived from it when the input or output starts.",
+      "properties": {
+        "password": {
+          "$ref": "#/$defs/Secret",
+          "description": "Password, 1 to 255 bytes."
+        },
+        "username": {
+          "description": "User name, 1 to 255 bytes.",
+          "maxLength": 255,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "username",
+        "password"
+      ],
+      "type": "object"
     },
     "Role": {
       "description": "Role of a user or API token.",

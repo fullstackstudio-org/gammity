@@ -30,9 +30,9 @@ ffmpeg, GStreamer, TSDuck all use it).
   crate `gammity-mbedtls-sys` (`links = "mbedcrypto"`), which compiles it once and exports its
   include path and library (`DEP_MBEDCRYPTO_*`) to both libsrt and librist, so both see the same
   `mbedtls_config.h` and the binary has one copy. Its configuration already had what librist's
-  PSK mode needs (AES-CTR, PBKDF2-HMAC-SHA256, CTR-DRBG, entropy); nothing was added.
-- **Not built**: SRP/EAP authentication (`HAVE_SRP_SUPPORT 0`; it needs mbedTLS bignum and GCM,
-  which the shared configuration leaves out), TUN devices (IP tunnelling over RIST; replaced
+  PSK mode needs (AES-CTR, PBKDF2-HMAC-SHA256, CTR-DRBG, entropy); SRP later added bignum, GCM
+  and the cipher layer (see the SRP section below).
+- **Not built**: TUN devices (IP tunnelling over RIST; replaced
   by a stub, `src/tun_stub.c`, because `tun_linux.c` needs kernel headers that musl
   toolchains such as Ubuntu's `musl-tools` lack), libmicrohttpd/Prometheus export, the tools.
 - Targets: Linux glibc and musl (x86_64 and aarch64; built and tested for
@@ -100,3 +100,65 @@ The send runs that deliver slightly less than the whole file lose only the first
 receiver (or its UDP recorder) is up, or the join of the caller; no run had a continuity error after the start.
 The advanced profile and multiple peers were tested only gammity to gammity (`tests/loopback.rs`), not against the
 external tools.
+
+## SRP authentication and publish access (0.8.2)
+
+SRP/EAP authentication (RIST's TR-06-2 EAP-SRP) is built, and a RIST input can check who
+publishes to it. The earlier "SRP not built" decision is lifted; the boundaries of AD-4 hold.
+
+- **Build.** `HAVE_SRP_SUPPORT 1` with librist's mbedTLS backend: `srp.c`, `srp_constants.c`,
+  `eap.c` and `eap_v4_crypto.c` are compiled. The shared `gammity-mbedtls-sys` gained
+  `MBEDTLS_BIGNUM_C`, `MBEDTLS_GCM_C` and `MBEDTLS_CIPHER_C` (about 0.4 MB of sources, still
+  crypto only, still one copy in the binary). The SRP code of librist is used unmodified:
+  `src/eap_wrap.c` `#include`s `proto/eap.c` and adds a single accessor,
+  `gammity_rist_peer_srp_username`, because librist reports the authenticated user name only
+  in a log line and an out-of-band message, not in an API call.
+- **Roles.** A listener is the EAP authenticator, a caller the authenticatee. A listener with one
+  user uses librist's single-user mode; with several, a lookup callback
+  (`rist_enable_eap_srp_2`, `user_verifier_lookup_2_t`) answers from a table built at start-up:
+  gammity derives a salted verifier per user with `librist_crypto_srp_create_verifier` (one for
+  the legacy and one for the correct hashing) and keeps those, not the passwords. The callback
+  hands out `malloc`ed data as librist's API requires. This is the second `unsafe` module of
+  `gammity-rist` (`src/srp.rs`), every block with a `// SAFETY:` comment.
+- **Publish access.** librist cannot refuse a peer after its handshake, and destroying a
+  child peer from outside is not safe. So a receiver can run with an *admission gate*: the data
+  of a peer is held back until the access check admitted it, and dropped for good when it
+  refused. Peers are identified from librist's authentication handler (address) and its status
+  callback (peer and, with SRP, the user name); a simple-profile sender is identified by its
+  address. The check itself reuses the SRT/RTMP path: `AccessGate`/`AccessRequest` with the new
+  protocol `rist_publish`, the policy being the input's `publish`, else `auth.publish`
+  (`allow`, `deny`, `backend`). Consequence, documented in `docs/rist.md`: a refused sender stays
+  connected at protocol level but none of its data is delivered, and
+  no sender delivers anything before the decision.
+- **Older librist.** librist before 0.2.16 (Debian/Ubuntu `rist-tools` 0.2.11, TSDuck 3.45) uses
+  an unpadded SRP wire format. Between gammity (0.2.20) and those tools authentication fails
+  unless gammity uses librist's `srp-compat=1` mode (the old tools have no option, they always use that format). gammity exposes this as the option `srp_compat`, off by default.
+- **Not done.** TUN tunnelling stays out. There is no synchronous address pre-filter at the
+  socket (the gate decides after the handshake).
+
+### Tests
+
+- `crates/gammity-rist/tests/loopback.rs`: right and wrong credentials, unknown user, no
+  credentials, several users, single-user mode with a PSK, admission for the simple, main and
+  advanced profile; `crates/gammity/tests/rist_loopback.rs`: two gammity instances with SRP, a
+  password that does not match, and a sender outside the publish allow list.
+- Interop on the Lima VM (`scripts/rist-interop.sh`, `ONLY=srp`, `ristsender`/`ristreceiver`
+  0.2.11 with gammity in `srp_compat` mode, 2% loss and 10 ms delay each way):
+
+| Direction | gammity | Peer (librist 0.2.11) | Result |
+|---|---|---|---|
+| receive | listener (`users`) | `ristsender` caller, right password | 10.07 MB delivered, 164 recovered, 0 lost |
+| receive | listener (`users`) | `ristsender` caller, wrong password | 0 bytes (as expected) |
+| send | listener (`users`) | `ristreceiver` caller | 10.98 of 11.38 MB (the start before the join is lost), 0 continuity errors, 229 retransmitted |
+| receive | caller | `ristsender` listener (`--srpfile`) | authenticates, but 0 bytes delivered in the recorded run |
+| send | caller | `ristreceiver` listener (`--srpfile`) | authenticates; delivery incomplete and unreliable: 0 bytes in one run, 7.7 of 11.4 MB with continuity errors in another |
+
+  The caller direction towards librist 0.2.11 is **not reliable**: the handshake succeeds
+  (`Successfully authenticated`), but the old authenticator then logs `Failed to process EAPOL pkt`
+  about every 3 s (librist 0.2.20 restarts the authentication periodically and 0.2.11 cannot follow)
+  and loses the stream around those moments; retransmission requests are not served. That is a
+  behaviour of the two librist versions against each other, not of gammity's code (the vendored
+  sources are unmodified), and the same pairing works between two gammity instances. Against
+  librist 0.2.16 or newer no external tool was available to test (the distribution tools are
+  0.2.11), so SRP towards current external senders and receivers is **unverified**; between
+  gammity instances and with the old tools as callers into a gammity listener it is verified.

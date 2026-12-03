@@ -1421,7 +1421,7 @@ impl Validator {
             Input::Http(i) => self.http_input(base, i),
             Input::Hls(i) => self.hls_input(base, i),
             Input::Srt(i) => self.srt_input(base, i),
-            Input::Rist(i) => self.rist_link(base, &i.link()),
+            Input::Rist(i) => self.rist_input(base, i),
             Input::Rtsp(i) => self.rtsp_input(base, i),
             // Checked with the RTMP server, see `rtmp`.
             Input::Rtmp(_) => {}
@@ -1637,6 +1637,24 @@ impl Validator {
         }
     }
 
+    /// A `rist` input: the transport settings and the publish policy.
+    fn rist_input(&mut self, base: &str, i: &crate::model::RistInput) {
+        self.rist_link(base, &i.link());
+        if let Some(publish) = &i.publish {
+            self.publish_policy(&format!("{base}.publish"), publish);
+            if !i
+                .link()
+                .paths()
+                .any(|p| p.mode == crate::model::RistMode::Listener)
+            {
+                self.warn(
+                    &format!("{base}.publish"),
+                    "is ignored: only relevant for a listening path",
+                );
+            }
+        }
+    }
+
     /// A `rist` input or output: the transport settings (see `RistLink::check`).
     fn rist_link(&mut self, base: &str, link: &crate::model::RistLink<'_>) {
         if let Err(problem) = link.check() {
@@ -1644,6 +1662,12 @@ impl Validator {
         }
         if let Some(secret) = link.secret {
             self.secret(&format!("{base}.secret"), secret);
+        }
+        if let Some(password) = link.password {
+            self.secret(&format!("{base}.password"), password);
+        }
+        for (k, user) in link.users.iter().enumerate() {
+            self.secret(&format!("{base}.users[{k}].password"), &user.password);
         }
     }
 

@@ -1,6 +1,6 @@
 //! Builds the crypto part of mbedTLS from `vendor/mbedtls` with the `cc` crate into
 //! `libgammity_mbedcrypto.a` (mbedTLS's own build system is not needed). The configuration
-//! is `config/mbedtls/mbedtls_config.h` (crypto only, no TLS, X.509, bignum or PSA code).
+//! is `config/mbedtls/mbedtls_config.h` (crypto only, no TLS, X.509 or PSA code; bignum, GCM and the cipher layer are there for librist's SRP).
 //!
 //! The build never downloads anything. For musl targets a musl cross C compiler on `PATH`
 //! (`<arch>-linux-musl-gcc` or `<arch>-unknown-linux-musl-gcc`) is preferred, the same one
@@ -9,16 +9,23 @@
 use std::env;
 use std::path::PathBuf;
 
-/// The sources libsrt's haicrypt and librist's PSK encryption need (AES, CTR-DRBG, entropy,
-/// HMAC, PBKDF2, SHA-1/2).
+/// The sources libsrt's haicrypt and librist's PSK encryption and SRP/EAP authentication need
+/// (AES, GCM, bignum, CTR-DRBG, entropy, HMAC, PBKDF2, SHA-1/2).
 const SOURCES: &[&str] = &[
     "aes",
     "aesce",
     "aesni",
+    "bignum",
+    "bignum_core",
+    "bignum_mod",
+    "bignum_mod_raw",
+    "cipher",
+    "cipher_wrap",
     "constant_time",
     "ctr_drbg",
     "entropy",
     "entropy_poll",
+    "gcm",
     "md",
     "pkcs5",
     "platform",

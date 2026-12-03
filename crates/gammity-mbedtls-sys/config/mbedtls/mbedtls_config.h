@@ -5,7 +5,8 @@
  * haicrypt needs AES (ECB for key wrapping, CTR for payload encryption), PBKDF2-HMAC-SHA1
  * (passphrase to key-encrypting key) and a CTR-DRBG seeded from the platform entropy source
  * (session keys and salt). librist's PSK mode needs AES-CTR, PBKDF2-HMAC-SHA256 and the
- * same CTR-DRBG. No TLS, X.509, bignum or PSA code is built (so no SRP in librist).
+ * same CTR-DRBG; its SRP/EAP authentication adds the bignum code (SRP-6a) and AES-256-GCM
+ * (the EAP v4 channel). No TLS, X.509 or PSA code is built.
  *
  * It shadows the upstream mbedtls/mbedtls_config.h: the build scripts put this directory
  * first on the include path of the mbedTLS sources, libsrt and librist, so the structure
@@ -22,6 +23,11 @@
 #define MBEDTLS_AESNI_C
 #define MBEDTLS_AESCE_C
 #define MBEDTLS_CIPHER_MODE_CTR
+
+/* Bignum (librist's SRP-6a) and AES-GCM (librist's EAP v4 channel) */
+#define MBEDTLS_BIGNUM_C
+#define MBEDTLS_CIPHER_C
+#define MBEDTLS_GCM_C
 
 /* Hashes and HMAC */
 #define MBEDTLS_MD_C

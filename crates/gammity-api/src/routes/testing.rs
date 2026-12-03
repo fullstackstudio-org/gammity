@@ -404,6 +404,7 @@ fn protocol_of(name: Option<&str>) -> Option<AccessProtocol> {
         AccessProtocol::Icecast,
         AccessProtocol::Srt,
         AccessProtocol::SrtPublish,
+        AccessProtocol::RistPublish,
         AccessProtocol::RtmpPublish,
         AccessProtocol::Rtmp,
         AccessProtocol::Epg,
