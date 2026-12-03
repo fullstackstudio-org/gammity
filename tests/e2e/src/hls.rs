@@ -82,6 +82,8 @@ pub fn parse_playlist(text: &str) -> MediaPlaylist {
         .any(|t| line.starts_with(t))
         {
             // SCTE-35 ad markers (`ad_markers`); checked by the tests that turn them on.
+        } else if line.starts_with("#EXT-X-SERVER-CONTROL:") {
+            // Delta playlist support (`CAN-SKIP-UNTIL`); this client never asks for a skip.
         } else if line.starts_with('#') {
             panic!("unexpected tag {line}");
         } else {
