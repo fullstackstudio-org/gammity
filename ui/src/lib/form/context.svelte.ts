@@ -18,6 +18,10 @@ export class FormContext {
   lists = $state.raw<Record<string, string[]>>({});
   /** Options of the searchable selects by list name (`epg-channels`, `dvb-pnrs`, ...); the others come from the config. */
   options = $state.raw<Record<string, Choice[]>>({});
+  /** The stream whose live PIDs the PID selector builder reads (set by the Processing tab); none: no builder. */
+  pidStream = $state<string | undefined>(undefined);
+  /** The `from` of every `processing.pid_map` rule, for the "an earlier rule already maps this PID" note. */
+  pidRules: () => unknown[] = () => [];
   /** The page can save new EPG sources together with the settings (a stream page), so a source field may add one. */
   canAddSource = $state(false);
   /** EPG sources added in this edit, saved in the same change as the settings. */

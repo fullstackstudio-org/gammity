@@ -52,7 +52,16 @@ export function wordsOfPath(path: string): string {
   return take.join(' ').replace(/_/g, ' ');
 }
 
-/** The text with every config path in it written as words. */
+/** `docs/cas.md` and `docs/track-selection.md`: a reference to a page of the documentation. */
+const DOC = /\b(?:docs\/)([a-z0-9-]+)\.md\b/g;
+
+/** "the CAS documentation", "the track selection documentation". */
+function docWords(name: string): string {
+  const words = name.replace(/-/g, ' ');
+  return `the ${name.length <= 4 ? words.toUpperCase() : words} documentation`;
+}
+
+/** The text with every config path in it written as words, and doc file names as page names. */
 export function plain(text: string): string {
-  return text.replace(PATH, (m) => wordsOfPath(m));
+  return text.replace(DOC, (_, name: string) => docWords(name)).replace(PATH, (m) => wordsOfPath(m));
 }

@@ -80,6 +80,16 @@ The forms of earlier versions (`audio:nld`, `audio#1`, `subtitle:eng`, `codec:h2
 are written back unchanged. One spelling changed meaning: `audio:aac`, `audio:dts` and the like used to be read as a
 language code; they now select the codec (none of them is an ISO 639-2 language).
 
+## In the dashboard
+
+On the Processing tab of a stream the PID fields (`keep_pids`, `drop_pids` and the `from` of a `pid_map` rule) have a
+"Build a selector" button. It opens a small builder that reads what the input delivers now: choose the kind (video,
+audio, subtitles, teletext, data, PMT, PCR or a PID number), then an optional codec and language (only the ones present
+live), and for a `pid_map` rule a position when several streams match. Add a fallback to get alternatives (`a | b`).
+The selector text stays editable, and a line under it says which PID it resolves to ("Resolves to 221 — audio mp2 deu")
+or that it matches nothing in the stream now; for a `pid_map` rule it also warns when an earlier rule already maps the
+same PID. The live PIDs are listed as quick picks that insert the PID number.
+
 ## Filtering: `drop_pids` and `keep_pids`
 
 In a filter a selector matches **every** stream that has all of its parts. Only the kind is required; every part you

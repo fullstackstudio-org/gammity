@@ -17,6 +17,7 @@
   import SubtitlesInput from './SubtitlesInput.svelte';
   import SubtitleInsertList from './SubtitleInsertList.svelte';
   import TagList from './TagList.svelte';
+  import PidBuilder from './PidBuilder.svelte';
   import Icon from '../components/Icon.svelte';
   import { FORM, type FormContext } from './context.svelte';
   import { OFFERED, PRIMARY, SINGULAR, newItem, refusedTypes, retag, typeLabel } from './layout';
@@ -51,7 +52,10 @@
     help,
     inherit,
     placeholder: placeholderProp,
+    suggest,
   }: {
+    /** Live suggestions for a list of strings or PIDs (the languages and PIDs in the input), shown on focus. */
+    suggest?: Choice[];
     /** Help text of this setting in the page's own words (instead of the schema description). */
     help?: string;
     node: Node;
@@ -238,9 +242,28 @@
     }
   });
 
+  // The PID selector builder (Processing tab): a button under the field opens it.
+  let building = $state(false);
+  const ruleAt = $derived(/pid_map(?:\[|\.)(\d+)/.exec(path)?.[1]);
+  const buildMode = $derived<'map' | 'filter'>(ruleAt !== undefined ? 'map' : 'filter');
+  const parsePid = (v: string): string | number => (/^\d+$/.test(v) ? Number(v) : v);
+  function addSelector(sel: string) {
+    const v = parsePid(sel);
+    if (shape.kind === 'array') {
+      const list = (value ?? []) as (string | number)[];
+      if (!list.map(String).includes(String(v))) value = [...list, v];
+    } else {
+      value = v;
+      building = false;
+    }
+  }
+
   // The suggestion list of a PID selector field.
   const PID_WORDS = ['pmt', 'pcr', 'video', 'audio', 'audio#0', 'subtitle', 'teletext', 'codec:h264', 'codec:hevc', 'codec:aac', 'codec:ac3'];
-  const pidChoices = $derived<Choice[]>([...PID_WORDS, ...(ctx.lists.pids ?? [])].map((value) => ({ value })));
+  const pidChoices = $derived<Choice[]>([
+    ...(suggest ?? []),
+    ...[...(ctx.pidStream ? [] : PID_WORDS), ...(ctx.lists.pids ?? [])].filter((w) => !(suggest ?? []).some((c) => c.value === w)).map((value) => ({ value })),
+  ]);
 
   /** The list this setting takes its value from (an EPG source, an adapter, a stream, ...). */
   const ref = $derived(
@@ -646,6 +669,12 @@
       {describedby}
       disabled={off}
     />
+    {#if ctx.pidStream && !off}
+      <button type="button" class="btn small build" aria-expanded={building} onclick={() => (building = !building)}>{building ? 'Hide selector builder' : 'Build a selector'}</button>
+      {#if building}
+        <PidBuilder streamId={ctx.pidStream} mode={buildMode} onuse={addSelector} rules={ctx.pidRules()} index={ruleAt === undefined ? -1 : Number(ruleAt)} idBase={uid} />
+      {/if}
+    {/if}
     {@render message()}
   </div>
 {:else if shape.kind === 'rtp'}
@@ -747,13 +776,19 @@
       id={uid}
       label={text}
       numeric={itemShape.kind === 'pid'}
-      options={itemShape.kind === 'pid' ? pidChoices : refChoices}
+      options={itemShape.kind === 'pid' ? pidChoices : suggest && !ref ? suggest : refChoices}
       free={itemShape.kind === 'pid' || !ref || ref.creatable === true || ref.list === 'tag-ids'}
       placeholder={placeholderOf(path) ?? (itemShape.kind === 'pid' ? 'Add a PID or selector' : ref ? `Add ${/^[aeiou]/i.test(ref.noun) ? 'an' : 'a'} ${ref.noun}` : 'Add a value')}
       {invalid}
       {describedby}
       disabled={off}
     />
+    {#if ctx.pidStream && !off && itemShape.kind === 'pid'}
+      <button type="button" class="btn small build" aria-expanded={building} onclick={() => (building = !building)}>{building ? 'Hide selector builder' : 'Build a selector'}</button>
+      {#if building}
+        <PidBuilder streamId={ctx.pidStream} mode={buildMode} onuse={addSelector} rules={ctx.pidRules()} index={ruleAt === undefined ? -1 : Number(ruleAt)} idBase={uid} />
+      {/if}
+    {/if}
     {@render message()}
   </div>
 {:else if shape.kind === 'array' && itemShape?.kind === 'enum'}
@@ -1324,7 +1359,6 @@
   :global(.fsec) .cap {
     flex-wrap: wrap;
     column-gap: var(--s-3);
-    max-width: 26rem;
   }
   :global(.fsec) .cap > label {
     flex: 0 1 auto;
@@ -1366,10 +1400,13 @@
     font-size: var(--t-body);
     font-weight: 500;
   }
+  /* In a form section every control takes the width of its column, so fields line up. */
   .numbox.sized {
     display: flex;
     position: relative;
-    max-width: 11rem;
+  }
+  :global(.fsec) .pair .num {
+    width: 100%;
   }
   .numbox.sized > input {
     width: 100%;

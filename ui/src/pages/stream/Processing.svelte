@@ -10,6 +10,7 @@
   import Field from '../../lib/form/Field.svelte';
   import FormSection from '../../lib/form/FormSection.svelte';
   import ScramblePanel from '../../lib/components/ScramblePanel.svelte';
+  import { audioLanguages, liveAnalyzer, pidSuggestions, subtitleLanguages } from '../../lib/pidlangs';
   import SettingsBoundary from './SettingsBoundary.svelte';
   import type { Node } from '../../lib/schema';
   import type { StreamState } from './state.svelte';
@@ -29,6 +30,23 @@
     if (p.psi === undefined || p.psi === null) p.psi = {};
     if (p.service === undefined || p.service === null) p.service = {};
     if (p.languages === undefined || p.languages === null) p.languages = {};
+  });
+
+  // Suggestions from what the input delivers now (none when it is off air).
+  const live_ = $derived(liveAnalyzer(detail?.inputs));
+  const audioChoices = $derived(audioLanguages(live_));
+  const subtitleChoices = $derived(subtitleLanguages(live_));
+  const pidChoices = $derived(pidSuggestions(live_));
+
+  // The PID fields offer the selector builder against the live PIDs of this stream.
+  $effect(() => {
+    const ctx = s.ctx;
+    if (!ctx) return;
+    ctx.pidStream = st.id;
+    ctx.pidRules = () => ((s.draft?.processing?.pid_map ?? []) as { from?: unknown }[]).map((r) => r?.from);
+    return () => {
+      ctx.pidStream = undefined;
+    };
   });
 
   const model = $derived(s.ctx?.model);
@@ -108,8 +126,8 @@
 
       <FormSection title="Audio and subtitles" intro="Which languages the output keeps, and in which order players list them. Leave a list empty to keep everything.">
         <div class="fs-grid" data-setting="processing.languages">
-          <div class="fs-wide"><Field node={languages.audio} bind:value={s.draft.processing.languages.audio} path="processing.languages.audio" /></div>
-          <div class="fs-wide"><Field node={languages.subtitle} bind:value={s.draft.processing.languages.subtitle} path="processing.languages.subtitle" /></div>
+          <div class="fs-wide"><Field node={languages.audio} suggest={audioChoices} bind:value={s.draft.processing.languages.audio} path="processing.languages.audio" /></div>
+          <div class="fs-wide"><Field node={languages.subtitle} suggest={subtitleChoices} bind:value={s.draft.processing.languages.subtitle} path="processing.languages.subtitle" /></div>
         </div>
       </FormSection>
 
@@ -122,10 +140,10 @@
       >
         <div class="fs-grid">
           <div class="fs-wide" data-setting="processing.keep_pids">
-            <Field node={proc.keep_pids} bind:value={s.draft.processing.keep_pids} path="processing.keep_pids" />
+            <Field node={proc.keep_pids} suggest={pidChoices} bind:value={s.draft.processing.keep_pids} path="processing.keep_pids" />
           </div>
           <div class="fs-wide" data-setting="processing.drop_pids">
-            <Field node={proc.drop_pids} bind:value={s.draft.processing.drop_pids} path="processing.drop_pids" />
+            <Field node={proc.drop_pids} suggest={pidChoices} bind:value={s.draft.processing.drop_pids} path="processing.drop_pids" />
           </div>
         </div>
         {#snippet more()}
