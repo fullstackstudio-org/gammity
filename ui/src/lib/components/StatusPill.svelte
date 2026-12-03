@@ -70,6 +70,15 @@
   </span>
 {:else}
   <div class="bar" role="status" aria-label="Live numbers" title={target.remote ? `Live data of ${target.name}` : undefined}>
+    <!-- The version of the server; while the connection is not live, its state takes the place. -->
+    <div class="item state" style:--c={link.color} title={link.text === 'Live' ? 'Connected: the numbers are live' : `Connection: ${link.text}`}>
+      <span class="k">Version</span>
+      {#if link.text === 'Live'}
+        <span class="v">{live.serverVersion ? `v${live.serverVersion}` : '-'}<span class="sr-only"> Live</span></span>
+      {:else}
+        <span class="v warn"><i class="dot" class:ring={link.text !== 'Offline'} aria-hidden="true"></i>{link.text}</span>
+      {/if}
+    </div>
     <div class="item streams" title={offAir > 0 ? `${int(offAir)} streams off air` : 'Streams on air / configured'}>
       <span class="k">Streams</span>
       <span class="v num" class:bad={offAir > 0}>{sys ? `${int(sys.streams_onair)} / ${int(sys.streams_total)}` : '-'}</span>
@@ -95,15 +104,6 @@
     <div class="item uptime">
       <span class="k">Uptime</span>
       <span class="v num">{sys ? duration(sys.uptime_s) : '-'}</span>
-    </div>
-    <!-- The version of the server; while the connection is not live, its state takes the place. -->
-    <div class="item state" style:--c={link.color} title={link.text === 'Live' ? 'Connected: the numbers are live' : `Connection: ${link.text}`}>
-      <span class="k">Version</span>
-      {#if link.text === 'Live'}
-        <span class="v">{live.serverVersion ? `v${live.serverVersion}` : '-'}<span class="sr-only"> Live</span></span>
-      {:else}
-        <span class="v warn"><i class="dot" class:ring={link.text !== 'Offline'} aria-hidden="true"></i>{link.text}</span>
-      {/if}
     </div>
   </div>
 {/if}
@@ -155,11 +155,6 @@
   }
   .item:last-child {
     padding-right: 0;
-  }
-  /* The version closes the bar on the right, aligned to its edge. */
-  .item.state {
-    align-items: flex-end;
-    text-align: right;
   }
   .k {
     color: var(--ink-3);
