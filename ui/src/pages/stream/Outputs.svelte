@@ -11,21 +11,20 @@
   import { OFFERED, TYPE_LABEL, newItem, nextOutputId } from '../../lib/form/layout';
   import { describeItem, outputState, typeWord } from '../../lib/streamkeys';
   import Field from '../../lib/form/Field.svelte';
-  import AdvancedSection from '../../lib/components/AdvancedSection.svelte';
+  import FormSection from '../../lib/form/FormSection.svelte';
   import ConfirmButton from '../../lib/components/ConfirmButton.svelte';
   import Drawer from '../../lib/components/Drawer.svelte';
   import EmptyState from '../../lib/components/EmptyState.svelte';
   import ForwardPanel from '../../lib/components/ForwardPanel.svelte';
   import Icon from '../../lib/components/Icon.svelte';
   import ItemEditor from '../../lib/components/ItemEditor.svelte';
-  import KeySettings from '../../lib/components/KeySettings.svelte';
   import Modal from '../../lib/components/Modal.svelte';
   import OutputStatus from '../../lib/components/OutputStatus.svelte';
   import StatusMark from '../../lib/components/StatusMark.svelte';
   import { live } from '../../lib/live.svelte';
   import { streamHref } from '../../lib/router.svelte';
   import { sectionState } from '../../lib/transcode/inline';
-  import { labelOf, type Node } from '../../lib/schema';
+  import type { Node } from '../../lib/schema';
   import SettingsBoundary from './SettingsBoundary.svelte';
   import type { StreamState } from './state.svelte';
 
@@ -80,12 +79,11 @@
     openDrawer(s.draft.outputs.length - 1);
   }
 
-  // Advanced.
+  // Cluster replication, under More options of Forward downstream.
   const sub = $derived(
     s.ctx && s.props.cluster ? s.ctx.model.shape(s.props.cluster).node : undefined,
   );
-  const advancedChanged = $derived(['cluster'].filter((k) => s.draft?.[k] != null).length);
-  const matches = (key: string, q: string) => q === '' || key.includes(q) || labelOf(key).toLowerCase().includes(q);
+  const clusterChanged = $derived(s.draft?.cluster != null ? 1 : 0);
 </script>
 
 <SettingsBoundary {s}>
@@ -136,41 +134,41 @@
     {/if}
   </section>
 
-  <KeySettings title="Who may watch" columns={2}>
-    <div class="wide" data-setting="play">
-      <p class="t-meta">Without an override the <a href="#/settings/access">global access policy</a> applies.</p>
-      <Field node={s.props.play} bind:value={s.draft.play} path="play" label="Override the access policy for this stream" />
-    </div>
-  </KeySettings>
+  <div class="fs-list after">
+    <FormSection title="Who may watch" intro="Who may play this stream. Without an override the global access policy of Settings, Access applies.">
+      <div data-setting="play">
+        <Field node={s.props.play} bind:value={s.draft.play} path="play" label="Override the access policy for this stream" />
+      </div>
+    </FormSection>
 
-  <AdvancedSection storageKey="stream-outputs" changed={advancedChanged}>
-    {#snippet children(q)}
-      {#if s.props.cluster && matches('cluster', q)}
-        <div class="grp" data-setting="cluster">
-          <h3>Cluster</h3>
-          <Field node={s.props.cluster} bind:value={s.draft.cluster} path="cluster" label={sub ? 'Replicate this stream over the cluster' : 'Cluster'} />
-        </div>
-      {/if}
-      {#if q === '' || 'forward downstream filter component'.includes(q)}
-        <div class="grp">
-          <h3>Forward downstream</h3>
-          <ForwardPanel {s} pids={detail?.output_analyzer.pids ?? []} config={live.configRaw} />
-        </div>
-      {/if}
-      {#if detail && q === ''}
+    <FormSection
+      title="Forward downstream"
+      intro="Which parts of the stream (video, audio, subtitles, data) travel on through each output, the cluster and linked servers."
+      moreChanged={clusterChanged}
+      moreProblems={s.ctx?.under('cluster') ?? 0}
+      moreKey="stream-outputs-cluster"
+      more={s.props.cluster ? clusterMore : undefined}
+    >
+      <ForwardPanel {s} pids={detail?.output_analyzer.pids ?? []} config={live.configRaw} />
+      {#if detail}
         <p class="t-meta num">
           {int(detail.counters.input_packets)} packets in, {int(detail.counters.output_packets)} out,
           {int(detail.counters.input_lagged_chunks)} chunks missed, {int(detail.counters.starts)} starts, {int(detail.counters.panics)} panics.
         </p>
       {/if}
+    </FormSection>
+    {#snippet clusterMore()}
+      <div data-setting="cluster">
+        <Field node={s.props.cluster} bind:value={s.draft.cluster} path="cluster" label={sub ? 'Replicate this stream over the cluster' : 'Cluster'} />
+      </div>
     {/snippet}
-  </AdvancedSection>
+  </div>
 
   <Drawer title={current ? `${typeWord(String(current.type))} output` : 'Output'} subtitle={current ? describeItem(current) : undefined} bind:open={drawerOpen}>
     {#if current && openAt !== null}
       {@const lo = liveOf(current)}
       {#key openAt}
-        <ItemEditor {s} list="outputs" index={openAt}>
+        <ItemEditor {s} list="outputs" index={openAt} sections>
           {#snippet status()}
             <OutputStatus output={lo} rate={st.outputRates[String(current.id)]} sessionsHref={streamHref(st.id, 'sessions')} />
           {/snippet}
@@ -325,26 +323,9 @@
     color: var(--alarm);
     font-size: var(--t-meta);
   }
-  .wide {
-    grid-column: 1 / -1;
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-2);
-  }
-  .grp {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-3);
-    padding-top: var(--s-3);
-    border-top: 1px solid var(--line);
-  }
-  .grp:first-child {
-    border-top: 0;
-    padding-top: 0;
-  }
-  .grp h3 {
-    margin: 0;
-    font-size: var(--t-body);
+  /* The settings under the list: form sections, with room above them. */
+  .after {
+    margin-top: var(--s-6);
   }
   .protos {
     display: grid;

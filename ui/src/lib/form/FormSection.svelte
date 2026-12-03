@@ -22,6 +22,7 @@
     moreProblems = 0,
     moreKey,
     moreLabel,
+    moreOpen = $bindable(false),
   }: {
     title: string;
     /** One sentence: what this group controls, in the operator's words. */
@@ -36,6 +37,8 @@
     /** Remembers the "More options" disclosure open or closed in this browser. */
     moreKey?: string;
     moreLabel?: string;
+    /** Whether "More options" is open (bind it to build costly content only when shown). */
+    moreOpen?: boolean;
   } = $props();
 
   setContext(FORM_SECTION, true);
@@ -52,7 +55,7 @@
     <div class="fsec-body">
       {@render children()}
       {#if more}
-        <MoreOptions label={moreLabel} changed={moreChanged} problems={moreProblems} storageKey={moreKey}>
+        <MoreOptions label={moreLabel} changed={moreChanged} problems={moreProblems} storageKey={moreKey} bind:open={moreOpen}>
           {@render more()}
         </MoreOptions>
       {/if}

@@ -122,7 +122,7 @@
     <div class="fs-list">
       <FormSection
         title={list === 'inputs' ? 'Source' : 'Destination'}
-        intro={list === 'inputs' ? 'Where this input gets its signal, and its place in the failover order.' : 'Where this output sends the stream.'}
+        intro={list === 'inputs' ? 'Where this input gets its signal, and its place in the failover order.' : 'How this output delivers the stream: where it sends it or where players fetch it.'}
         moreChanged={changed}
         moreProblems={advancedKeys.reduce((n, k) => n + ctx.under(`${base}.${k}`), 0)}
         moreKey="item-{list}-{type}"

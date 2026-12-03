@@ -6,6 +6,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { openAdvanced } from './helpers';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const CONFIG = join(here, '.run', 'config.json');
@@ -107,8 +108,8 @@ test('an adapter and a DVB stream are made through the editors', async ({ page }
   await page.getByLabel(/^ID/).fill('c1');
   await page.getByLabel('Name', { exact: true }).fill('Cable demo');
   // Adapter 0 is the terrestrial tuner of t1; the cable tuner of the scenario is adapter 2. The
-  // device numbers are under Advanced.
-  await page.getByRole('button', { name: 'Advanced' }).click();
+  // device numbers are under More options of Hardware.
+  await openAdvanced(page);
   await page.getByLabel('Adapter', { exact: true }).fill('2');
   await page.getByRole('navigation', { name: 'Adapter sections' }).getByRole('link', { name: /^Tuning/ }).click();
   // DVB-C is first-class next to satellite and terrestrial: frequency, symbol rate and QAM.
@@ -154,8 +155,8 @@ test('edit an adapter in place: tuning next to the live signal, filters next to 
   const signal = page.getByRole('region', { name: 'Signal now' });
   await expect(signal).toContainText('C/N');
   await page.getByLabel('Symbol rate').fill('27501');
-  // The reception settings and the demux filters are under Advanced on the same tab.
-  await page.getByRole('button', { name: 'Advanced' }).click();
+  // The reception settings sit under More options on the same tab, the demux filters next to them.
+  await openAdvanced(page);
   await expect(page.getByText('Demux filters now')).toBeVisible();
   await page.getByLabel(/^Lock timeout/).fill('45');
   await expect(page.getByRole('region', { name: 'Unsaved changes' })).toContainText('2 unsaved changes');
@@ -226,13 +227,13 @@ test('every setting of an adapter has a place on its page: a key setting or Adva
   expect(ADAPTER_PLACEMENT.tune).toMatchObject({ tab: 'tuning', where: 'key' });
 });
 
-test('under Advanced the tuning tab reaches every other setting of tune, lnb and diseqc', async ({ page }) => {
+test('under More options the tuning tab reaches every other setting of tune, lnb and diseqc', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/adapters/s1/tuning');
   await expect(page.getByLabel('Frequency (MHz)')).toBeVisible();
-  await page.getByRole('button', { name: 'Advanced' }).click();
+  await openAdvanced(page);
   // DVB-S2 settings the key fields leave out, the LNB and the switches in full, reception, T2-MI.
-  for (const name of ['All tuning settings', 'LNB and DiSEqC in full', 'Reception', 'T2-MI', 'Demux filters now']) {
+  for (const name of ['Tuning', 'LNB and switches', 'Reception', 'T2-MI', 'Demux filters now']) {
     await expect(page.getByRole('heading', { name })).toBeVisible();
   }
   await expect(page.getByLabel(/^FEC/).first()).toBeVisible();

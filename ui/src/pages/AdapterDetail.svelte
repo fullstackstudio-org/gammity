@@ -24,6 +24,7 @@
   import { auth } from '../lib/auth.svelte';
   import { bitrate, clock, dateTime, duration, hex, int } from '../lib/format';
   import { uniqueId } from '../lib/ids';
+  import { hasValue } from '../lib/streamkeys';
   import { live } from '../lib/live.svelte';
   import { followLabel } from '../lib/descramble';
   import { openNewStream, setPrefill } from '../lib/prefill';
@@ -31,14 +32,13 @@
   import { toasts } from '../lib/toast.svelte';
   import AdapterStateMark from '../lib/components/AdapterStateMark.svelte';
   import AdvancedJson from '../lib/components/AdvancedJson.svelte';
-  import AdvancedSection from '../lib/components/AdvancedSection.svelte';
+  import FormSection from '../lib/form/FormSection.svelte';
   import Chart, { type ChartSeries } from '../lib/components/Chart.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import EditBar from '../lib/components/EditBar.svelte';
   import EditNotices from '../lib/components/EditNotices.svelte';
   import EmptyState from '../lib/components/EmptyState.svelte';
   import Icon from '../lib/components/Icon.svelte';
-  import KeySettings from '../lib/components/KeySettings.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
   import SignalMeter from '../lib/components/SignalMeter.svelte';
   import T2miPanel from '../lib/components/T2miPanel.svelte';
@@ -307,7 +307,11 @@
   }
 
   let advOverview = $state(false);
-  let advTuning = $state(false);
+  const RECEPTION_KEYS = ['pid_filter', 'max_filters', 'lock_timeout_s', 'relock_grace_s', 'no_data_restart_s', 'dvr_buffer_kb'];
+  /** How many of these settings hold a value (shown on a closed "More options"). */
+  const countSet = (keys: string[]) => keys.filter((k) => hasValue(s.draft?.[k])).length;
+  /** Problems in these settings (they open "More options"). */
+  const problems = (...keys: string[]) => keys.reduce((n, k) => n + (s.ctx?.under(k) ?? 0), 0);
 </script>
 
 {#snippet lead()}
@@ -507,77 +511,96 @@
       {/if}
 
       {#snippet overviewSettings()}
-        <section class="section" aria-label="General">
-          <h2>General</h2>
-          <div class="fgrid">
-            <Field node={s.props.id} bind:value={s.draft.id} path="id" required />
-            <Field node={s.props.name} bind:value={s.draft.name} path="name" />
-            <Field node={s.props.type} bind:value={s.draft.type} path="type" label="Kind of adapter" />
-            <Field node={s.props.enabled} bind:value={s.draft.enabled} path="enabled" label="Enabled (the adapter stays tuned)" />
-          </div>
-          {#if s.renamed}
-            <p class="note">
-              Saving renames this adapter to <strong class="mono">{s.mine.id}</strong>. The adapter retunes under the new id; the
-              inputs and EPG sources that name it are updated in the same change.
-            </p>
-          {/if}
-          {#if isCi}
-            <p class="intro">An external CI card: the multiplex is written through the card and read back descrambled. It needs no tuner.</p>
-            <div class="fgrid">
-              <Field node={s.props.multiplex} bind:value={s.draft.multiplex} path="multiplex" required label="Multiplex to descramble" />
-              <Field node={s.props.bitrate_mbps} bind:value={s.draft.bitrate_mbps} path="bitrate_mbps" />
-              <Field node={s.props.adapter} bind:value={s.draft.adapter} path="adapter" label="DVB adapter number" />
+        <div class="fs-list">
+          <FormSection
+            title="General"
+            intro="The name of this adapter, what kind of adapter it is, and whether gammity keeps it tuned."
+            moreChanged={isSatip ? countSet(['adapter', 'frontend', 'device_path']) : 0}
+            moreProblems={isSatip ? problems('adapter', 'frontend', 'device_path') : 0}
+            moreKey="adapter-general"
+            more={isSatip ? deviceNumbers : undefined}
+          >
+            <div class="fs-grid">
+              <div data-setting="id"><Field node={s.props.id} bind:value={s.draft.id} path="id" required /></div>
+              <div data-setting="name"><Field node={s.props.name} bind:value={s.draft.name} path="name" /></div>
+              <div data-setting="type"><Field node={s.props.type} bind:value={s.draft.type} path="type" label="Kind of adapter" /></div>
+              <div data-setting="enabled"><Field node={s.props.enabled} bind:value={s.draft.enabled} path="enabled" label="Enabled (the adapter stays tuned)" /></div>
             </div>
-            <Field node={s.props.ci} bind:value={s.draft.ci} path="ci" label="CI card" required />
-          {/if}
-          {#if isSatip}
-            <p class="intro">A frontend of a SAT>IP server on the network. The server drives the LNB and the switches; gammity only asks for the transponder, so the LNB and DiSEqC settings do not apply. Not yet tested against real SAT>IP hardware.</p>
-            <Field node={s.props.satip} bind:value={s.draft.satip} path="satip" label="SAT>IP server" required />
-          {/if}
-        </section>
-
-        {#if !isCi && !isSatip}
-          <section class="section" aria-label="Hardware">
-            <h2>Hardware</h2>
-            {#if !s.ctx?.plain}
-              <div class="f">
-                <label for="hw-device">Device found on this machine</label>
-                <select id="hw-device" class="field" disabled={s.saving} onchange={pickDevice}>
-                  <option value="">{devices.length === 0 ? 'No devices found' : 'Pick a device to fill in the numbers'}</option>
-                  {#each devices as d (`${d.adapter}/${d.frontend}`)}
-                    <option value={`${d.adapter}/${d.frontend}`} selected={`${d.adapter}/${d.frontend}` === deviceKey}>
-                      {d.name} ({devicePath(d.adapter, d.frontend)}){d.used_by && d.used_by !== id ? `, used by ${d.used_by}` : ' free'}{d.accessible ? '' : ', not accessible'}
-                    </option>
-                  {/each}
-                </select>
-                {#if picked && !picked.accessible}
-                  <p class="err">{picked.access_error ?? 'The device cannot be opened.'} Add the service user to the video group (see docs/dvb.md).</p>
-                {:else if picked && !picked.systems.some((x) => s.draft?.tune?.system === x || (x.startsWith('dvbc') && s.draft?.tune?.system === 'dvbc'))}
-                  <p class="err">This device supports {picked.systems.map(systemLabel).join(', ')}, not {systemLabel(s.draft?.tune?.system ?? '')}.</p>
-                {:else if picked && picked.used_by && picked.used_by !== id}
-                  <p class="err">Adapter {picked.used_by} already uses this device.</p>
-                {/if}
-              </div>
+            {#if s.renamed}
+              <p class="note">
+                Saving renames this adapter to <strong class="mono">{s.mine.id}</strong>. The adapter retunes under the new id; the
+                inputs and EPG sources that name it are updated in the same change.
+              </p>
             {/if}
-          </section>
-        {/if}
-
-        <AdvancedSection title="Advanced" storageKey="adapter-overview" bind:open={advOverview}>
-          {#snippet children()}
-            {#if !isCi}
-              <h3>Device numbers</h3>
-              <p class="t-small">They match <code class="mono">/dev/dvb/adapterN/frontendM</code>; the device above fills them in.</p>
-              <div class="fgrid">
-                <Field node={s.props.adapter} bind:value={s.draft.adapter} path="adapter" />
-                <Field node={s.props.frontend} bind:value={s.draft.frontend} path="frontend" />
-                <Field node={s.props.device_path} bind:value={s.draft.device_path} path="device_path" />
+            {#if isCi}
+              <p class="intro">An external CI card: the multiplex is written through the card and read back descrambled. It needs no tuner.</p>
+              <div class="fs-grid">
+                <div data-setting="multiplex"><Field node={s.props.multiplex} bind:value={s.draft.multiplex} path="multiplex" required label="Multiplex to descramble" /></div>
+                <div data-setting="bitrate_mbps"><Field node={s.props.bitrate_mbps} bind:value={s.draft.bitrate_mbps} path="bitrate_mbps" /></div>
+                <div data-setting="adapter"><Field node={s.props.adapter} bind:value={s.draft.adapter} path="adapter" label="DVB adapter number" /></div>
               </div>
+              <div data-setting="ci"><Field node={s.props.ci} bind:value={s.draft.ci} path="ci" label="CI card" required /></div>
             {/if}
-            <h3>Raw JSON</h3>
-            <p class="t-small">Changes here join the unsaved changes of the other tabs. To change the whole config, use Settings, Raw JSON.</p>
-            {#if advOverview}<AdvancedJson {s} />{/if}
-          {/snippet}
-        </AdvancedSection>
+            {#if isSatip}
+              <p class="intro">A frontend of a SAT>IP server on the network. The server drives the LNB and the switches; gammity only asks for the transponder, so the LNB and DiSEqC settings do not apply. Not yet tested against real SAT>IP hardware.</p>
+              <div data-setting="satip"><Field node={s.props.satip} bind:value={s.draft.satip} path="satip" label="SAT>IP server" required /></div>
+            {/if}
+          </FormSection>
+
+          {#if !isCi && !isSatip}
+            <FormSection
+              title="Hardware"
+              intro="The tuner on this machine that this adapter uses. Picking a device fills in its numbers."
+              moreChanged={countSet(['adapter', 'frontend', 'device_path'])}
+              moreProblems={problems('adapter', 'frontend', 'device_path')}
+              moreKey="adapter-hardware"
+              more={deviceNumbers}
+            >
+              {#if !s.ctx?.plain}
+                <div class="f">
+                  <label for="hw-device">Device found on this machine</label>
+                  <select id="hw-device" class="field" disabled={s.saving} onchange={pickDevice}>
+                    <option value="">{devices.length === 0 ? 'No devices found' : 'Pick a device to fill in the numbers'}</option>
+                    {#each devices as d (`${d.adapter}/${d.frontend}`)}
+                      <option value={`${d.adapter}/${d.frontend}`} selected={`${d.adapter}/${d.frontend}` === deviceKey}>
+                        {d.name} ({devicePath(d.adapter, d.frontend)}){d.used_by && d.used_by !== id ? `, used by ${d.used_by}` : ' free'}{d.accessible ? '' : ', not accessible'}
+                      </option>
+                    {/each}
+                  </select>
+                  {#if picked && !picked.accessible}
+                    <p class="err">{picked.access_error ?? 'The device cannot be opened.'} Add the service user to the video group (see docs/dvb.md).</p>
+                  {:else if picked && !picked.systems.some((x) => s.draft?.tune?.system === x || (x.startsWith('dvbc') && s.draft?.tune?.system === 'dvbc'))}
+                    <p class="err">This device supports {picked.systems.map(systemLabel).join(', ')}, not {systemLabel(s.draft?.tune?.system ?? '')}.</p>
+                  {:else if picked && picked.used_by && picked.used_by !== id}
+                    <p class="err">Adapter {picked.used_by} already uses this device.</p>
+                  {/if}
+                </div>
+              {/if}
+            </FormSection>
+          {/if}
+
+          <FormSection
+            title="Raw JSON"
+            intro="The settings of this adapter as JSON. Changes here join the unsaved changes of the other tabs; for the whole config use Settings, Raw config."
+            moreKey="adapter-json"
+            moreLabel="Show the JSON"
+            bind:moreOpen={advOverview}
+            more={rawJson}
+          >
+            {#snippet children()}{/snippet}
+          </FormSection>
+        </div>
+        {#snippet deviceNumbers()}
+          <p class="t-small">They match <code class="mono">/dev/dvb/adapterN/frontendM</code>.</p>
+          <div class="fs-grid">
+            <div data-setting="adapter"><Field node={s.props.adapter} bind:value={s.draft.adapter} path="adapter" /></div>
+            <div data-setting="frontend"><Field node={s.props.frontend} bind:value={s.draft.frontend} path="frontend" /></div>
+            <div data-setting="device_path"><Field node={s.props.device_path} bind:value={s.draft.device_path} path="device_path" /></div>
+          </div>
+        {/snippet}
+        {#snippet rawJson()}
+          {#if advOverview}<AdvancedJson {s} />{/if}
+        {/snippet}
       {/snippet}
       {@render settingsOnly(overviewSettings)}
     {:else if view === 'tuning'}
@@ -592,93 +615,122 @@
         </section>
       {/if}
       {#snippet tuningBody()}
-        {#if s.draft.tune}
-          <KeySettings title="Tuning" columns={2}>
-            <div class="span">
+        <div class="fs-list">
+          {#if s.draft.tune}
+            <FormSection
+              title="Tuning"
+              intro="The transponder this adapter tunes to: its frequency, symbol rate and modulation."
+              moreChanged={countSet(['tune']) > 0 ? 1 : 0}
+              moreProblems={problems('tune')}
+              moreKey="adapter-tune"
+              more={tuneMore}
+            >
               <TuneFields bind:tune={s.draft.tune} systems={tuneSystems} disabled={s.saving || !s.editable} issues={tuneIssues} />
-            </div>
-          </KeySettings>
-        {/if}
+            </FormSection>
+          {/if}
 
-        {#if satellite && !isSatip}
-          <KeySettings title="LNB and switches" columns={3}>
-            <div class="f">
-              <label for="lnb-preset">LNB</label>
-              <select id="lnb-preset" class="field" disabled={s.saving || !s.editable || lnbPreset === 'unicable'} value={lnbPreset} onchange={setLnb}>
-                <option value="universal">Universal (9750 / 10600 MHz)</option>
-                <option value="single">Single band (one oscillator)</option>
-                <option value="c_band">C-band (5150 MHz)</option>
-                {#if lnbPreset === 'unicable'}<option value="unicable">Unicable (set under Advanced)</option>{/if}
-              </select>
-            </div>
-            {#if lnbPreset === 'single'}
+          {#if satellite && !isSatip}
+            <FormSection
+              title="LNB and switches"
+              intro="The LNB in the dish, and the DiSEqC switch ports between the dish and this card."
+              moreChanged={countSet(['lnb', 'diseqc'])}
+              moreProblems={problems('lnb', 'diseqc')}
+              moreKey="adapter-lnb"
+              more={lnbMore}
+            >
+              <div class="fs-grid">
               <div class="f">
-                <label for="lnb-lo">Local oscillator (MHz)</label>
-                <input id="lnb-lo" class="field num" type="number" step="any" disabled={s.saving || !s.editable} value={s.draft.lnb?.lof1 ?? ''} oninput={setLo} />
-              </div>
-            {/if}
-            <div class="f">
-              <label for="dq-committed">DiSEqC committed port</label>
-              <select id="dq-committed" class="field" disabled={s.saving || !s.editable} value={s.draft.diseqc?.committed === undefined ? '' : String(s.draft.diseqc.committed)} onchange={(e) => setPort('committed', e)}>
-                <option value="">None</option>
-                {#each [1, 2, 3, 4] as n (n)}<option value={String(n)}>Port {n}</option>{/each}
-              </select>
-            </div>
-            <div class="f">
-              <label for="dq-uncommitted">DiSEqC uncommitted port</label>
-              <select id="dq-uncommitted" class="field" disabled={s.saving || !s.editable} value={s.draft.diseqc?.uncommitted === undefined ? '' : String(s.draft.diseqc.uncommitted)} onchange={(e) => setPort('uncommitted', e)}>
-                <option value="">None</option>
-                {#each Array.from({ length: 16 }, (_, i) => i + 1) as n (n)}<option value={String(n)}>Port {n}</option>{/each}
-              </select>
-            </div>
-            {#if s.draft.diseqc?.committed !== undefined && s.draft.diseqc?.uncommitted !== undefined}
-              <div class="f">
-                <label for="dq-order">Order</label>
-                <select id="dq-order" class="field" disabled={s.saving || !s.editable} value={s.draft.diseqc.order ?? 'uncommitted_first'} onchange={setOrder}>
-                  <option value="committed_first">Committed first</option>
-                  <option value="uncommitted_first">Uncommitted first</option>
+                <label for="lnb-preset">LNB</label>
+                <select id="lnb-preset" class="field" disabled={s.saving || !s.editable || lnbPreset === 'unicable'} value={lnbPreset} onchange={setLnb}>
+                  <option value="universal">Universal (9750 / 10600 MHz)</option>
+                  <option value="single">Single band (one oscillator)</option>
+                  <option value="c_band">C-band (5150 MHz)</option>
+                  {#if lnbPreset === 'unicable'}<option value="unicable">Unicable (set under Advanced)</option>{/if}
                 </select>
               </div>
-            {/if}
-          </KeySettings>
-        {/if}
-
-        <AdvancedSection title="Advanced" storageKey="adapter-tuning" bind:open={advTuning}>
-          {#snippet children()}
-            <h3>All tuning settings</h3>
-            <Field node={s.props.tune} bind:value={s.draft.tune} path="tune" label="Tuning" bare skip={TUNE_KEYS} />
-            {#if satellite && !isSatip}
-              <h3>LNB and DiSEqC in full</h3>
-              <Field node={s.props.lnb} bind:value={s.draft.lnb} path="lnb" label="LNB" />
-              <Field node={s.props.diseqc} bind:value={s.draft.diseqc} path="diseqc" label="DiSEqC switches" />
-            {/if}
-            {#if !isSatip}
-              <h3>Reception</h3>
-              <div class="fgrid">
-                <Field node={s.props.pid_filter} bind:value={s.draft.pid_filter} path="pid_filter" label="PID filtering" />
-                <Field node={s.props.max_filters} bind:value={s.draft.max_filters} path="max_filters" />
-                <Field node={s.props.lock_timeout_s} bind:value={s.draft.lock_timeout_s} path="lock_timeout_s" />
-                <Field node={s.props.relock_grace_s} bind:value={s.draft.relock_grace_s} path="relock_grace_s" />
-                <Field node={s.props.no_data_restart_s} bind:value={s.draft.no_data_restart_s} path="no_data_restart_s" />
-                <Field node={s.props.dvr_buffer_kb} bind:value={s.draft.dvr_buffer_kb} path="dvr_buffer_kb" />
+              {#if lnbPreset === 'single'}
+                <div class="f">
+                  <label for="lnb-lo">Local oscillator (MHz)</label>
+                  <input id="lnb-lo" class="field num" type="number" step="any" disabled={s.saving || !s.editable} value={s.draft.lnb?.lof1 ?? ''} oninput={setLo} />
+                </div>
+              {/if}
+              <div class="f">
+                <label for="dq-committed">DiSEqC committed port</label>
+                <select id="dq-committed" class="field" disabled={s.saving || !s.editable} value={s.draft.diseqc?.committed === undefined ? '' : String(s.draft.diseqc.committed)} onchange={(e) => setPort('committed', e)}>
+                  <option value="">None</option>
+                  {#each [1, 2, 3, 4] as n (n)}<option value={String(n)}>Port {n}</option>{/each}
+                </select>
               </div>
-              <h3>T2-MI</h3>
-              <p class="t-small">For a transponder that carries a T2-MI feed: take the inner stream of one PLP out of it. Not verified on real hardware.</p>
-              <Field node={s.props.t2mi} bind:value={s.draft.t2mi} path="t2mi" label="T2-MI decapsulation" />
-            {/if}
-            {#if detail && status}
-              <h3>Demux filters now</h3>
-              <p class="t-small">{filterExplain}</p>
+              <div class="f">
+                <label for="dq-uncommitted">DiSEqC uncommitted port</label>
+                <select id="dq-uncommitted" class="field" disabled={s.saving || !s.editable} value={s.draft.diseqc?.uncommitted === undefined ? '' : String(s.draft.diseqc.uncommitted)} onchange={(e) => setPort('uncommitted', e)}>
+                  <option value="">None</option>
+                  {#each Array.from({ length: 16 }, (_, i) => i + 1) as n (n)}<option value={String(n)}>Port {n}</option>{/each}
+                </select>
+              </div>
+              {#if s.draft.diseqc?.committed !== undefined && s.draft.diseqc?.uncommitted !== undefined}
+                <div class="f">
+                  <label for="dq-order">Order</label>
+                  <select id="dq-order" class="field" disabled={s.saving || !s.editable} value={s.draft.diseqc.order ?? 'uncommitted_first'} onchange={setOrder}>
+                    <option value="committed_first">Committed first</option>
+                    <option value="uncommitted_first">Uncommitted first</option>
+                  </select>
+                </div>
+              {/if}
+              </div>
+            </FormSection>
+          {/if}
+
+          {#if !isSatip}
+            <FormSection
+              title="Reception"
+              intro="How the card filters PIDs, and when gammity retunes after the signal is lost. The defaults suit almost every card."
+              moreChanged={countSet(RECEPTION_KEYS)}
+              moreProblems={problems(...RECEPTION_KEYS)}
+              moreKey="adapter-reception"
+              more={receptionMore}
+            >
+              {#snippet children()}{/snippet}
+            </FormSection>
+
+            <FormSection title="T2-MI" intro="For a transponder that carries a T2-MI feed: take the inner stream of one PLP out of it. Not verified on real hardware.">
+              <div data-setting="t2mi"><Field node={s.props.t2mi} bind:value={s.draft.t2mi} path="t2mi" label="T2-MI decapsulation" /></div>
+            </FormSection>
+          {/if}
+
+          {#if detail && status}
+            <FormSection title="Demux filters now" intro={filterExplain}>
               {#if pids.length > 0}
                 <ul class="pids" aria-label="Filtered PIDs">
                   {#each pids as p (p)}
                     <li class="mono"><span>{hex(p)}</span> <span class="t-small">{p}</span></li>
                   {/each}
                 </ul>
+              {:else}
+                <p class="t-small">No PID filters are set now.</p>
               {/if}
-            {/if}
-          {/snippet}
-        </AdvancedSection>
+            </FormSection>
+          {/if}
+        </div>
+        {#snippet tuneMore()}
+          <div data-setting="tune"><Field node={s.props.tune} bind:value={s.draft.tune} path="tune" label="Tuning" bare skip={TUNE_KEYS} /></div>
+        {/snippet}
+        {#snippet lnbMore()}
+          <div class="stack">
+            <div data-setting="lnb"><Field node={s.props.lnb} bind:value={s.draft.lnb} path="lnb" label="LNB" /></div>
+            <div data-setting="diseqc"><Field node={s.props.diseqc} bind:value={s.draft.diseqc} path="diseqc" label="DiSEqC switches" /></div>
+          </div>
+        {/snippet}
+        {#snippet receptionMore()}
+          <div class="fs-grid">
+            <div data-setting="pid_filter"><Field node={s.props.pid_filter} bind:value={s.draft.pid_filter} path="pid_filter" label="PID filtering" /></div>
+            <div data-setting="max_filters"><Field node={s.props.max_filters} bind:value={s.draft.max_filters} path="max_filters" /></div>
+            <div data-setting="lock_timeout_s"><Field node={s.props.lock_timeout_s} bind:value={s.draft.lock_timeout_s} path="lock_timeout_s" /></div>
+            <div data-setting="relock_grace_s"><Field node={s.props.relock_grace_s} bind:value={s.draft.relock_grace_s} path="relock_grace_s" /></div>
+            <div data-setting="no_data_restart_s"><Field node={s.props.no_data_restart_s} bind:value={s.draft.no_data_restart_s} path="no_data_restart_s" /></div>
+            <div data-setting="dvr_buffer_kb"><Field node={s.props.dvr_buffer_kb} bind:value={s.draft.dvr_buffer_kb} path="dvr_buffer_kb" /></div>
+          </div>
+        {/snippet}
       {/snippet}
       {@render settingsOnly(tuningBody)}
     {:else if view === 'services'}
@@ -751,16 +803,14 @@
     {:else if view === 'ci'}
       {#if detail && status}{@render ciModule()}{/if}
       {#snippet ciBody()}
-        <section class="section" aria-label="Descrambling">
-          <h2>Descrambling</h2>
-          <p class="t-small">The default for the inputs of this adapter that have none of their own.</p>
-          <Field node={s.props.descramble} bind:value={s.draft.descramble} path="descramble" label="Default descrambling" follow={followLabel(live.configRaw)} />
-        </section>
-        <section class="section" aria-label="CI slot">
-          <h2>CI slot</h2>
-          <p class="t-small">A CAM in the CI slot of this card, with its own settings.</p>
-          <Field node={s.props.ci} bind:value={s.draft.ci} path="ci" label="CAM in the CI slot" />
-        </section>
+        <div class="fs-list">
+          <FormSection title="Descrambling" intro="The default for the inputs of this adapter that set none of their own.">
+            <div data-setting="descramble"><Field node={s.props.descramble} bind:value={s.draft.descramble} path="descramble" label="Default descrambling" follow={followLabel(live.configRaw)} /></div>
+          </FormSection>
+          <FormSection title="CI slot" intro="A CAM in the CI slot of this card, with its own settings.">
+            <div data-setting="ci"><Field node={s.props.ci} bind:value={s.draft.ci} path="ci" label="CAM in the CI slot" /></div>
+          </FormSection>
+        </div>
       {/snippet}
       {@render settingsOnly(ciBody)}
     {:else if view === 'events'}
@@ -826,11 +876,6 @@
     margin: 0;
     font-size: var(--t-section);
     line-height: 22px;
-    font-weight: 600;
-  }
-  h3 {
-    margin: var(--s-2) 0 0;
-    font-size: var(--t-body);
     font-weight: 600;
   }
   .status {
@@ -927,9 +972,6 @@
   .warn {
     color: var(--warn);
   }
-  .span {
-    grid-column: 1 / -1;
-  }
   td .t-small span + span {
     margin-left: var(--s-2);
   }
@@ -960,11 +1002,10 @@
     border-radius: 4px;
     padding: 2px 8px;
   }
-  .fgrid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-    gap: var(--s-4) var(--s-5);
-    align-items: start;
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-5);
   }
   .f {
     display: flex;
