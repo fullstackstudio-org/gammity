@@ -321,7 +321,7 @@ What the transcoder covers, field by field.
 
 | Capability | Field(s) |
 | --- | --- |
-| Video codecs out | `codec`: `h264`, `hevc`, `mpeg2` (software only), `av1` (where the chain can carry it) |
+| Video codecs out | `codec`: `h264`, `hevc`, `mpeg2` (software only), `av1` (software and GPU, see [AV1 encoding](av1.md)) |
 | Audio codecs out | `audio.codec`: `aac`, `mp2`, `opus`, `ac3`, `eac3`, `alaw`, `mulaw`, `copy` |
 | Multi-bitrate ladder | `renditions[]`, each a stream through a `transcode` input |
 | Copy track | `video: "copy"`, `audio.codec: "copy"` |
@@ -399,8 +399,10 @@ ffmpeg -hide_banner -nostdin -nostats -loglevel warning -progress pipe:2 -fflags
 - Resize: `scale` stretches, `fit` keeps the aspect and pads with `background`, `crop` keeps the aspect and cuts.
   One dimension given keeps the aspect (`-2`). Output pixels are square unless `sar` or `dar` is set (`dar` needs
   both dimensions); an anamorphic source is first resampled onto the pixel grid of the output.
-- Encoders: `libx264`, `libx265`, `mpeg2video`, `libsvtav1`. `preset` is mapped per encoder (`p1` to `p7` onto
-  `ultrafast`..`veryslow`; SVT-AV1 gets a number; MPEG-2 has none). Default preset: `veryfast` (SVT-AV1: 10).
+- Encoders: `libx264`, `libx265`, `mpeg2video`, `libsvtav1` (or `libaom-av1` when the build has no working
+  libsvtav1, see [AV1 encoding](av1.md)). `preset` is mapped per encoder (`p1` to `p7` onto `ultrafast`..`veryslow`;
+  SVT-AV1 gets a number, libaom-av1 a `cpu-used` through the same scale; MPEG-2 has none). Default preset: `veryfast`
+  (SVT-AV1: 10).
   10-bit output is `yuv420p10le` (`nv12` and `p010le` become the planar formats in software).
 - Rate control: `cbr` is `-b/-minrate/-maxrate/-bufsize` plus `nal-hrd=cbr` (x264) or `strict-cbr` (x265);
   `vbr` adds `-maxrate` and a buffer of `buffer_ms` (default 2000) when `max_bitrate_kbps` is set; `crf` can be
@@ -416,7 +418,8 @@ ffmpeg -hide_banner -nostdin -nostats -loglevel warning -progress pipe:2 -fflags
   interlaced DCT and the `setfield` order. For HEVC x265 only signals field coding (`field=1`); ffprobe cannot
   read a field order from that stream, so it is not verified there. AV1 has no interlaced output.
 - `open_gop` is refused when more than one rendition is encoded. AV1 is refused when the probe says this ffmpeg
-  cannot write AV1 into MPEG-TS (the Ubuntu ffmpeg 8 build cannot).
+  cannot write AV1 into MPEG-TS at all; what ffmpeg writes is rewritten into the AOM AV1-in-TS format by gammity
+  ([AV1 encoding](av1.md#outputs)).
 - Output: `-f mpegts -mpegts_flags +resend_headers -pcr_period 40 -pat_period 0.1 -sdt_period 0.5` and the
   service name and provider as metadata, to `unix:<path>`. The caller gives the paths (at most 107 bytes).
 - `encoder_options` come last as `-<key>:v <value>`, so they can refine what the builder set; `extra_args` come
@@ -585,7 +588,7 @@ The allowed options (`-name` value):
 | video | libx264 | `-tune` film, animation, grain, stillimage, psnr, ssim, fastdecode, zerolatency; `-profile` baseline, main, high, high10, high422, high444; `-coder` cavlc, cabac; `-motion-est`, `-me_method` dia, hex, umh, esa, tesa; `-me_range` 4..64; `-subq` 0..11; `-trellis` 0..2; `-aq-mode` 0..3; `-aq-strength` 0..3; `-psy-rd` two numbers 0..10; `-deblock` two numbers -6..6; `-weightp` 0..2; `-weightb`, `-mbtree`, `-8x8dct`, `-fast-pskip`, `-mixed-refs` 0/1; `-b-pyramid` none, strict, normal; `-x264-params` |
 | video | libx265 | `-tune` psnr, ssim, grain, zerolatency, fastdecode, animation; `-profile` main, main10, main444-8, main422-10, main444-10; `-x265-params` |
 | video | libsvtav1 | `-preset` 0..13; `-crf` 1..63; `-qp` 1..63; `-svtav1-params` |
-| video | libaom-av1 | `-cpu-used` 0..8; `-crf` 0..63; `-usage` good, realtime; `-row-mt`, `-enable-cdef` 0/1; `-tile-columns`, `-tile-rows` 0..6 (log2); `-aq-mode` 0..3; `-denoise-noise-level` 0..50 |
+| video | libaom-av1 | `-cpu-used` 0..8; `-crf` 0..63; `-usage` good, realtime; `-row-mt`, `-enable-cdef` 0/1; `-tile-columns`, `-tile-rows` 0..2 (log2; libaom refuses more tiles than the picture fits); `-aq-mode` 0..3; `-denoise-noise-level` 0..50 |
 | video | mpeg2video | `-intra_vlc`, `-alternate_scan` 0/1 |
 | video | several | `-level` 1 ... 6.2 (libx264, NVENC); `-rc-lookahead` 0..250 (libx264, NVENC); `-qp` 0..51 (libx264, libx265, NVENC, VAAPI); `-b_strategy` 0..2 (libx264, mpeg2video, QSV); `-aud` 0/1 (libx264, VAAPI); `-a53cc` 0/1 (libx264, libx265, mpeg2video) |
 | video | NVENC | `-preset` p1 ... p7, slow, medium, fast, hq, ll, llhq, llhp, lossless; `-tune` hq, ll, ull, lossless; `-profile` baseline, main, high, high444p, main10, rext; `-rc` constqp, vbr, cbr; `-multipass` disabled, qres, fullres; `-spatial-aq`, `-temporal-aq`, `-zerolatency` 0/1; `-aq-strength` 1..15; `-cq` 0..51; `-delay` 0..32; `-surfaces` 0..64; `-b_ref_mode` disabled, each, middle |
@@ -1220,7 +1223,7 @@ The supervisor picks the pipeline from the probe each time it starts a worker:
   [GPU manager](#gpu-manager)), the probe's encoder test passed for at least one rendition's codec, and the family's device
   scaler is in the build and did not fail its test on that device.
 - Renditions the device cannot encode run on the CPU in the same process (a mixed ladder): MPEG-2 (CPU only),
-  AV1 (hardware AV1 encoders are not supported yet), 10-bit H.264, interlaced output with a size change
+  AV1 on a device whose AV1 test failed (NVENC before Ada, see [AV1 encoding](av1.md)), 10-bit H.264, interlaced output with a size change
   (the device scalers are not field-aware) or on VAAPI and AMF (no interlaced encoding), MBAFF, and a codec whose
   encoder test failed on the device. The rendition's status notes say so.
 - `open_gop` needs a software encoder: with `hw: "auto"` such a transcoder runs on the CPU.
@@ -1248,7 +1251,7 @@ pixel aspect, the resize strategy and the output pixel format, then the encoder.
 | `fit` | `scale_cuda` with `force_original_aspect_ratio=decrease`, `pad_cuda` | via VAAPI (`hwmap`, no copy): `scale_vaapi` + `pad_vaapi` | `scale_vaapi` + `pad_vaapi` | as VAAPI |
 | `crop` (strategy) | `scale_cuda` (`increase`), `crop`, `scale_cuda` | via VAAPI: `scale_vaapi`, `crop`, `scale_vaapi` | `scale_vaapi`, `crop`, `scale_vaapi` | as VAAPI |
 | Pixel format | the scaler's `format=nv12\|p010le` | `vpp_qsv` / `scale_vaapi` `format` | `scale_vaapi` `format` | `scale_vaapi` `format`, then `hwdownload` |
-| Encoders | `h264_nvenc`, `hevc_nvenc` | `h264_qsv`, `hevc_qsv` | `h264_vaapi`, `hevc_vaapi` | `h264_amf`, `hevc_amf` |
+| Encoders | `h264_nvenc`, `hevc_nvenc`, `av1_nvenc` | `h264_qsv`, `hevc_qsv`, `av1_qsv` | `h264_vaapi`, `hevc_vaapi`, `av1_vaapi` | `h264_amf`, `hevc_amf`, `av1_amf` |
 
 The generic `crop` filter on hardware frames only records the crop in the frame; `scale_cuda` and the VAAPI filters
 read it as their input region (checked in the ffmpeg 8.0 sources), so every device chain has a scaler after a crop.
@@ -1301,8 +1304,9 @@ the rendition.
 | `open_gop` | CPU only | CPU only | CPU only | CPU only |
 | `encoder_options` | last, scoped to the stream, as on the CPU | same | same | same |
 
-Hardware AV1 (`av1_nvenc`, `av1_qsv`, `av1_vaapi`) is not used yet: AV1 renditions are encoded with SVT-AV1 on the
-CPU until then.
+AV1 (`av1_nvenc`, `av1_qsv`, `av1_vaapi`, `av1_amf`) maps the same settings with a few differences: no profile option
+on NVENC, the constant quantiser of VAAPI (`global_quality`) and AMF (`qp_i`/`qp_p`) is an AV1 qindex (`crf` x 4), no
+`forced_idr` on AMF. The table per encoder is in [AV1 encoding](av1.md#settings).
 
 ### Status
 
@@ -1462,8 +1466,8 @@ use `open_gop`.
 Limits: HTTP push uploads the ladder output's own files only (the members can push theirs from their own outputs);
 the ladder membership (grid cuts, shared numbering) follows the stream's first input at the time its outputs start,
 and while a member runs on an unaligned backup its segments are not aligned with the others; a member with several
-matching outputs is served from the one with the first path in sort order; AV1 renditions are not part of this
-wave.
+matching outputs is served from the one with the first path in sort order. AV1 renditions form ladders like H.264
+and HEVC (HLS fMP4 and DASH; [AV1 encoding](av1.md#outputs)).
 
 Tests: `crates/gammity-segment/src/cutter_grid_tests.rs` (grid cuts with other start times, frame rates and
 chunking, over the wrap and after a discontinuity), `cmaf/anchor_tests.rs` (shared timeline and periods),

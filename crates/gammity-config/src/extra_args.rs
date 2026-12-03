@@ -606,10 +606,15 @@ pub const OPTIONS: &[OptionSpec] = &[
     video(
         "tile-columns",
         &[Aom],
-        int(0, 6),
-        "log2 of the tile columns",
+        int(0, 2),
+        "log2 of the tile columns (the picture must be wide enough)",
     ),
-    video("tile-rows", &[Aom], int(0, 6), "log2 of the tile rows"),
+    video(
+        "tile-rows",
+        &[Aom],
+        int(0, 2),
+        "log2 of the tile rows (the picture must be high enough)",
+    ),
     video("aq-mode", &[Aom], int(0, 3), "adaptive quantisation mode"),
     video("enable-cdef", &[Aom], BOOL, "CDEF filtering"),
     video(

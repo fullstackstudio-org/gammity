@@ -779,9 +779,9 @@
       "value": {
         "kind": "int",
         "min": 0,
-        "max": 6
+        "max": 2
       },
-      "help": "log2 of the tile columns"
+      "help": "log2 of the tile columns (the picture must be wide enough)"
     },
     {
       "name": "tile-rows",
@@ -792,9 +792,9 @@
       "value": {
         "kind": "int",
         "min": 0,
-        "max": 6
+        "max": 2
       },
-      "help": "log2 of the tile rows"
+      "help": "log2 of the tile rows (the picture must be high enough)"
     },
     {
       "name": "aq-mode",
