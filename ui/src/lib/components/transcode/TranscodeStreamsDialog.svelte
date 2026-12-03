@@ -5,7 +5,7 @@
   // stream per rendition and HLS and DASH outputs (the former "Create ladder"). The helper only
   // changes the draft of the page; the review dialog that follows shows the whole diff and the plan,
   // and nothing is written before it is confirmed.
-  import { codecChoice, familyChoice, type Caps } from '../../transcode/caps';
+  import { AV1_PLAYERS, codecChoice, familyChoice, type Caps } from '../../transcode/caps';
   import type { EncoderFamily } from '../../api-types';
   import { prefillDefaults } from '../../defaults';
   import { PRIMARY } from '../../form/layout';
@@ -54,7 +54,7 @@
   let sources = $state<string[]>([]);
   let presets = $state<string[]>(['1080p', '720p', '480p', '360p']);
   let profile = $state<string>('');
-  let codec = $state<'h264' | 'hevc'>('h264');
+  let codec = $state<'h264' | 'hevc' | 'av1'>('h264');
   let hw = $state<LadderOptions['hw']>('auto');
   let gop = $state(2);
   let hls = $state(true);
@@ -103,6 +103,12 @@
     }),
   );
   const codecFlag = $derived(codecChoice(caps, codec, hw));
+  /** AV1 is offered where this node can encode it (with known capabilities). */
+  const av1Offered = $derived(!!caps && codecChoice(caps, 'av1', hw).ok);
+  $effect(() => {
+    if (codec === 'av1' && !av1Offered) codec = 'h264';
+  });
+  const CODEC_HINT = { h264: 'Plays everywhere.', hevc: 'About 40% smaller at the same quality, but fewer players can show it.', av1: AV1_PLAYERS };
 
   // The schema node of `streams[].transcode`: today's defaults are written into the settings the
   // form shows first, so a later update that changes a default cannot change what the stream does.
@@ -125,7 +131,7 @@
   const direct = $derived(!reviewChangesOn() && model === 'separate');
 
   /** Bit rate shown for a preset: the edited one, else the preset's (60% of it for HEVC). */
-  const rateOf = (key: string): number => rates[key] ?? Math.round((PRESETS.find((p) => p.key === key)?.bitrate_kbps ?? 0) * (codec === 'hevc' ? 0.6 : 1));
+  const rateOf = (key: string): number => rates[key] ?? Math.round((PRESETS.find((p) => p.key === key)?.bitrate_kbps ?? 0) * ({ h264: 1, hevc: 0.6, av1: 0.5 }[codec] ?? 1));
   function setRate(key: string, v: string) {
     const n = Math.round(Number(v));
     const next = { ...rates };
@@ -249,8 +255,12 @@
           <div class="seg" role="group" aria-labelledby="{uid}-codec">
             <button type="button" aria-pressed={codec === 'h264'} disabled={!!profile} onclick={() => (codec = 'h264')}>H.264</button>
             <button type="button" aria-pressed={codec === 'hevc'} disabled={!!profile} onclick={() => (codec = 'hevc')}>H.265</button>
+            {#if av1Offered}
+              <button type="button" aria-pressed={codec === 'av1'} disabled={!!profile} onclick={() => (codec = 'av1')}>AV1</button>
+            {/if}
           </div>
-          <p class="t-small hint">{codec === 'h264' ? 'Plays everywhere.' : 'About 40% smaller at the same quality, but fewer players can show it.'}</p>
+          <p class="t-small hint">{CODEC_HINT[codec]}</p>
+          {#if codecFlag.ok && codecFlag.note && !profile}<p class="t-small hint">{codecFlag.note}</p>{/if}
         </div>
         <div class="ctl">
           <span class="t-label" id="{uid}-hw">Hardware</span>

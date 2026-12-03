@@ -23,6 +23,7 @@ use crate::{
 };
 
 mod adapters;
+mod av1;
 mod cas;
 mod clients;
 mod cluster;
@@ -419,6 +420,7 @@ impl Validator {
         self.transcoding(c);
         self.capture_inputs(c);
         self.ladders(c);
+        self.av1_outputs(c);
         self.cluster(c);
         self.link(c);
         self.dvr(c);
