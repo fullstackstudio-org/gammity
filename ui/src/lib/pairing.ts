@@ -46,10 +46,10 @@ export const ROLE_TEXT: Record<ClusterRoleName, string> = {
 };
 
 /** How long a code stays valid: the choices of the dialogs. */
-export const EXPIRY_CHOICES: { seconds: number; label: string }[] = [
-  { seconds: 900, label: '15 minutes' },
-  { seconds: 3600, label: '1 hour' },
-  { seconds: 86400, label: '24 hours' },
+export const EXPIRY_CHOICES: { seconds: number; label: string; short: string }[] = [
+  { seconds: 900, label: '15 minutes', short: '15 min' },
+  { seconds: 3600, label: '1 hour', short: '1 hour' },
+  { seconds: 86400, label: '24 hours', short: '1 day' },
 ];
 
 /** `1 min 5 s`, `12 s`, `1 h 2 min`: the time left until `expiresMs`; `Expired` once it is over. */
@@ -200,6 +200,8 @@ export function addressOptions(
   listeners: ListenerLike[] | null | undefined,
   role: string,
   ifaces: IfaceLike[] | null | undefined,
+  /** The address this server advertises (`GET /link`): listed first, marked as the default. */
+  advertised?: string | null,
 ): AddressOption[] {
   const scheme = where.protocol === 'https:' ? 'https' : 'http';
   const port = listenerPort(listeners, role) ?? (where.port ? Number(where.port) : null);
@@ -219,6 +221,7 @@ export function addressOptions(
     if (i.loopback || i.up === false) continue;
     for (const ip of i.ipv4) named.set(build(ip), `${i.name} \u00b7 ${ip}`);
   }
+  if (advertised) add(advertised, `${advertised.replace(/^https?:\/\//, '')} \u00b7 advertised (default)`);
   const dash = build(where.hostname);
   add(dash, named.get(dash) ?? `This dashboard's address \u00b7 ${where.hostname}`);
   for (const [url, label] of named) add(url, label);
@@ -373,3 +376,13 @@ export const LOCAL_TEXT: Record<RotationView['local'], string> = {
   accepting: 'This node accepts the old and the new secret.',
   retiring: 'This node is retiring the old secret.',
 };
+
+/** True when `url` points at this machine itself (localhost, 127.x, ::1): another server cannot reach that. */
+export function isLoopbackUrl(url: string): boolean {
+  try {
+    const host = new URL(url.trim()).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return host === 'localhost' || host.endsWith('.localhost') || host === '::1' || /^127\.\d+\.\d+\.\d+$/.test(host);
+  } catch {
+    return false;
+  }
+}

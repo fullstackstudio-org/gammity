@@ -144,6 +144,28 @@ export const SHARES = ['ts', 'meta', 'epg', 'preview', 'dvr', 'dvr_mirror'] as c
 /** The default share of a peer (the archive copy has to be named). */
 export const DEFAULT_SHARE: string[] = ['ts', 'meta', 'epg', 'preview', 'dvr'];
 
+/** One line per share: what the other server gets (the switch rows of the Add a peer dialog). */
+export const SHARE_HINTS: Record<string, string> = {
+  ts: 'The live stream itself: the picture and sound it plays or passes on.',
+  meta: 'The stream name, category and tags.',
+  epg: 'The programme guide of the stream.',
+  preview: 'The small preview picture that refreshes now and then.',
+  dvr: 'Playback of the recent archive (catch-up).',
+  dvr_mirror: 'A byte-identical copy of the archive on the other server; off unless you want that.',
+};
+
+/** The ready-made choices of "What it may read": a preset is a fixed list of shares. */
+export const SHARE_PRESETS: { id: 'everything' | 'live'; label: string; share: string[] }[] = [
+  { id: 'everything', label: 'Everything', share: [...DEFAULT_SHARE] },
+  { id: 'live', label: 'Live only', share: ['ts', 'meta', 'epg', 'preview'] },
+];
+
+/** Which preset `share` equals (order does not matter), or `custom`. */
+export function sharePreset(share: string[]): 'everything' | 'live' | 'custom' {
+  for (const p of SHARE_PRESETS) if (p.share.length === share.length && p.share.every((s) => share.includes(s))) return p.id;
+  return 'custom';
+}
+
 export const shareWord = (s: string): string => SHARE_WORDS[s] ?? s;
 
 /** Which streams a peer sees, in words. */

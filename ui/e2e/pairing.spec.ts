@@ -283,6 +283,8 @@ test('a node with leftover secrets offers a reset; a non-controller names the co
 test('add a peer: a code for another server with the chosen address, id and share; shown once and listed', async ({ page }) => {
   await mockLink(page, { link: { id: 'origin', peers: [{ id: 'edge-1', key: '***' }] } });
   const mock = await mockPairing(page);
+  // Only a loopback interface, whatever machine the test runs on.
+  await page.route('**/api/v1/system/interfaces', (route) => route.fulfill(envelope({ interfaces: [{ name: 'lo', ipv4: ['127.0.0.1'], loopback: true, up: true }] })));
   await login(page, 'admin');
   await page.goto('/#/cluster/link');
   await page.getByRole('button', { name: 'Add a peer' }).click();
@@ -290,14 +292,18 @@ test('add a peer: a code for another server with the chosen address, id and shar
   // The address starts from the dashboard's own address and the port of its listener.
   await expect(add.getByLabel('Reachable for the other server at')).toHaveValue(/^http:\/\/127\.0\.0\.1:\d+$/);
   await expect(add.getByLabel('Name', { exact: true })).toHaveValue('peer-1');
-  await add.getByLabel('Reachable for the other server at').selectOption({ label: 'Other address…' });
+  // Only loopback is available here, so the dialog warns that the other server cannot reach it.
+  await expect(add.getByText('The other server cannot reach localhost')).toBeVisible();
+  await add.getByLabel('Reachable for the other server at').selectOption({ label: 'Custom…' });
   await add.getByLabel('Other address').fill('https://this.example.com:8443');
+  await expect(add.getByText('The other server cannot reach localhost')).toHaveCount(0);
   await add.getByLabel('Name', { exact: true }).fill('edge-2');
   await add.getByRole('radio', { name: /^All streams/ }).check();
-  // What it may read and how long the code lives are under Advanced.
-  await add.getByRole('button', { name: /^Advanced/ }).click();
-  await add.getByRole('checkbox', { name: 'Archive copy' }).check();
-  await add.getByLabel('Code is valid for').selectOption('86400');
+  // What it may read and how long the code lives are under More options.
+  await add.getByRole('button', { name: /^More options/ }).click();
+  await add.getByRole('button', { name: 'Custom', exact: true }).click();
+  await add.getByRole('switch', { name: 'Archive copy' }).click();
+  await add.getByRole('button', { name: '1 day' }).click();
   await add.getByRole('button', { name: 'Create' }).click();
 
   const body = mock.list.find((p) => p.path.endsWith('/link/join-codes'))?.body as Obj;

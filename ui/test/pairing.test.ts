@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { generatedLabel, generatedOf } from '../src/lib/generated.ts';
 import { createHash } from 'node:crypto';
-import { addressProblem, advertisedAddress, codeSummary, countdown, readCode, hasListenerFor, listenerPort, listenersOf, prefillUrl, rotationActive, shownState, stepStates, type RotationView } from '../src/lib/pairing.ts';
+import { addressOptions, isLoopbackUrl, addressProblem, advertisedAddress, codeSummary, countdown, readCode, hasListenerFor, listenerPort, listenersOf, prefillUrl, rotationActive, shownState, stepStates, type RotationView } from '../src/lib/pairing.ts';
 
 test('countdown: seconds, minutes, hours, expired', () => {
   const now = 1_000_000;
@@ -140,4 +140,24 @@ test('the advertised address comes from the config', () => {
   assert.equal(advertisedAddress({}, 'link'), null);
   assert.equal(advertisedAddress(null, 'cluster'), null);
   assert.equal(advertisedAddress({ link: { advertise: 'not an address' } }, 'link'), null);
+});
+
+test('loopback addresses are recognised', () => {
+  assert.equal(isLoopbackUrl('http://127.0.0.1:8443'), true);
+  assert.equal(isLoopbackUrl('https://localhost:8443'), true);
+  assert.equal(isLoopbackUrl('http://[::1]:8443'), true);
+  assert.equal(isLoopbackUrl('https://10.20.0.5:8443'), false);
+  assert.equal(isLoopbackUrl('https://node.example.com'), false);
+  assert.equal(isLoopbackUrl('not a url'), false);
+});
+
+test('the advertised address is the first option, once', () => {
+  const where = { protocol: 'http:', hostname: '127.0.0.1', port: '8000' };
+  const l = [{ bind: '0.0.0.0:8443', roles: ['link'] }];
+  const ifaces = [{ name: 'eth0', ipv4: ['10.20.0.5'] }];
+  const o = addressOptions(where, l, 'link', ifaces, 'http://10.20.0.5:8443');
+  assert.equal(o[0].url, 'http://10.20.0.5:8443');
+  assert.match(o[0].label, /advertised/);
+  assert.equal(o.filter((x) => x.url === 'http://10.20.0.5:8443').length, 1);
+  assert.equal(addressOptions(where, l, 'link', ifaces)[0].url, 'http://127.0.0.1:8443');
 });

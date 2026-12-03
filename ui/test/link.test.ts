@@ -133,3 +133,12 @@ test('the lag of a copy is told to the second up to an hour', () => {
   assert.equal(lagText(7500), '2 h 5 min');
   assert.equal(lagText(7200), '2 h');
 });
+
+import { sharePreset } from '../src/lib/link.ts';
+test('share presets: everything is the default without the archive copy, live only drops catch-up', () => {
+  assert.equal(sharePreset(['ts', 'meta', 'epg', 'preview', 'dvr']), 'everything');
+  assert.equal(sharePreset(['dvr', 'preview', 'epg', 'meta', 'ts']), 'everything');
+  assert.equal(sharePreset(['ts', 'meta', 'epg', 'preview']), 'live');
+  assert.equal(sharePreset(['ts', 'meta', 'epg', 'preview', 'dvr', 'dvr_mirror']), 'custom');
+  assert.equal(sharePreset(['ts']), 'custom');
+});
