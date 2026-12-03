@@ -11,7 +11,7 @@
   import { PRIMARY } from '../../form/layout';
   import type { TranscodeEdit } from '../../transcode/edit.svelte';
   import { INLINE_PRESETS, type PresetKey } from '../../transcode/inline';
-  import { PRESETS, buildLadders, ladderProblem, type LadderOptions } from '../../transcode/ladder';
+  import { PRESETS, buildLadders, ladderProblem, withRate, type LadderOptions } from '../../transcode/ladder';
   import {
     MODEL_TEXT,
     SEPARATE_CREATES,
@@ -22,7 +22,11 @@
     separateOffered,
     type Model,
   } from '../../transcode/overview';
+  import { reviewChangesOn } from '../../directsave';
+  import FormSection from '../../form/FormSection.svelte';
   import Modal from '../Modal.svelte';
+  import StreamPickList from '../StreamPickList.svelte';
+  import Toggle from '../Toggle.svelte';
 
   type Obj = Record<string, unknown>;
 
@@ -55,7 +59,7 @@
   let gop = $state(2);
   let hls = $state(true);
   let dash = $state(true);
-  let filter = $state('');
+  let rates = $state<Record<string, number>>({});
 
   const offered = $derived(separateOffered(caps));
 
@@ -66,17 +70,16 @@
     shape = 'ladder';
     sources = [...(initial?.sources ?? [])];
     profile = initial?.profile ?? '';
-    filter = '';
+    rates = {};
   });
 
   const streams = $derived(s.streams as Obj[]);
-  const candidates = $derived(candidateStreams(streams, filter));
+  const all = $derived(candidateStreams(streams));
   const profiles = $derived((s.draft.transcode_profiles as Obj[]) ?? []);
   // A stream that already has transcoding cannot be picked, also when it was picked before.
-  const pickable = $derived(new Set(candidates.filter((c) => c.reason === null).map((c) => c.id)));
-  const picked = $derived(sources.filter((id) => streams.some((st) => st.id === id) && candidateStreams(streams).find((c) => c.id === id)?.reason === null));
+    const picked = $derived(sources.filter((id) => all.find((c) => c.id === id)?.reason === null));
 
-  const separateOpts = $derived<LadderOptions>({ sources: picked, presets, profile: profile || null, codec, hw, gop_s: gop, hls, dash });
+  const separateOpts = $derived<LadderOptions>({ sources: picked, presets, profile: profile || null, codec, hw, gop_s: gop, hls, dash, bitrates: rates });
   const profileRenditions = $derived(((profiles.find((p) => p.id === profile)?.renditions as unknown[] | undefined) ?? []).length);
   const problem = $derived.by((): string | null => {
     if (model === 'separate') return ladderProblem(separateOpts, profiles);
@@ -86,7 +89,11 @@
     return null;
   });
   const separatePlan = $derived(model === 'separate' && !problem ? buildLadders(separateOpts, streams, (s.draft.transcoders as Obj[]) ?? [], profiles) : null);
-  const section = $derived(inlineSection({ preset: shape, rungs: presets, profile: profile || null, codec, hw }));
+  const section = $derived.by(() => {
+    const base = inlineSection({ preset: shape, rungs: presets, profile: profile || null, codec, hw });
+    if (profile || shape !== 'ladder' || !Array.isArray(base.renditions)) return base;
+    return { ...base, renditions: (base.renditions as Obj[]).map((r) => withRate(r, rates[String(r.id).replace(/-\d+$/, '')])) };
+  });
   const inlineLine = $derived(inlineSummary(section, profiles));
 
   const hwChoices = $derived(
@@ -113,7 +120,38 @@
 
   const ready = $derived(model === 'stream' ? !problem : !!separatePlan && separatePlan.transcoders.length > 0);
 
-  function apply() {
+  // New streams interrupt nothing, so with review off they are created at once. Transcoding a
+  // stream itself restarts it: that one is always shown in the review first.
+  const direct = $derived(!reviewChangesOn() && model === 'separate');
+
+  /** Bit rate shown for a preset: the edited one, else the preset's (60% of it for HEVC). */
+  const rateOf = (key: string): number => rates[key] ?? Math.round((PRESETS.find((p) => p.key === key)?.bitrate_kbps ?? 0) * (codec === 'hevc' ? 0.6 : 1));
+  function setRate(key: string, v: string) {
+    const n = Math.round(Number(v));
+    const next = { ...rates };
+    if (Number.isFinite(n) && n > 0) next[key] = n;
+    else delete next[key];
+    rates = next;
+  }
+
+  const hwLabel: Record<string, string> = { auto: 'Automatic', none: 'Software', nvenc: 'NVENC', qsv: 'Quick Sync', vaapi: 'VAAPI', amf: 'AMF' };
+  // Automatic and software always; a hardware family only where this node found a device for it.
+  const hwShown = $derived(hwChoices.filter((h) => h.v === 'auto' || h.v === 'none' || h.ok || h.v === hw));
+  const quality = $derived(profile ? `profile:${profile}` : shape);
+  function chooseQuality(v: string) {
+    if (v.startsWith('profile:')) profile = v.slice(8);
+    else {
+      profile = '';
+      shape = v as PresetKey;
+    }
+  }
+  const qualityRows = $derived([
+    { v: 'ladder', label: 'Standard ladder', text: 'Several qualities of the same picture. Tick the ones you want and change their bit rates.' },
+    ...(model === 'stream' ? [{ v: 'single', label: INLINE_PRESETS.find((p) => p.key === 'single')?.label ?? 'Single', text: INLINE_PRESETS.find((p) => p.key === 'single')?.text ?? '' }] : []),
+    ...profiles.map((p) => ({ v: `profile:${String(p.id)}`, label: `Profile ${String(p.id)}`, text: `${((p.renditions as unknown[] | undefined) ?? []).length} renditions, from the profiles tab.` })),
+  ]);
+
+  async function apply() {
     if (!ready) return;
     if (model === 'stream') {
       const ids = [...picked];
@@ -136,128 +174,117 @@
       });
     }
     open = false;
-    s.review();
+    if (direct) await s.save();
+    else s.review();
   }
 </script>
 
 <Modal title="New transcoded stream" bind:open wide>
   <div class="dlg">
-    {#if only === 'separate'}
-      <!-- one way only: nothing to choose -->
-    {:else if offered}
-      <fieldset class="how">
-        <legend>How</legend>
-        {#each ['stream', 'separate'] as const as m (m)}
-          <label class="opt" class:on={model === m}>
-            <input type="radio" name="{uid}-model" value={m} checked={model === m} onchange={() => (model = m)} />
-            <span>
-              <strong>{MODEL_TEXT[m].label}{m === 'stream' ? ' (default)' : ''}</strong>
-              <span class="t-small">{MODEL_TEXT[m].text}</span>
-            </span>
-          </label>
-        {/each}
-        <p class="t-small">
-          Not sure which?
-          <a href={DOCS} target="_blank" rel="noreferrer">How the two ways differ</a>
-        </p>
-      </fieldset>
-    {:else}
-      <p class="t-small lead">
+    {#if model === 'separate'}
+      <p class="lead">{SEPARATE_CREATES} The highest rendition is the entry point and lists the others as variants.</p>
+    {:else if !offered}
+      <p class="lead">
         {MODEL_TEXT.stream.text} Each stream keeps its play URLs; its HLS and DASH outputs become an adaptive ladder when there is more than one rendition. Everything is shown in the review before it is saved.
       </p>
     {/if}
-    {#if model === 'separate'}
-      <p class="t-small sep" role="note">{SEPARATE_CREATES} The highest rendition is the entry point and lists the others as variants.</p>
-    {/if}
 
-    <fieldset>
-      <legend>{model === 'stream' ? 'Streams to transcode' : 'Source streams'}</legend>
-      <input class="field" type="search" placeholder="Filter streams" aria-label="Filter streams" bind:value={filter} />
-      <div class="list" role="group" aria-label="Streams">
-        {#each candidates as st (st.id)}
-          <label class="inl" class:off={st.reason !== null}>
-            <input
-              type="checkbox"
-              checked={sources.includes(st.id) && pickable.has(st.id)}
-              disabled={st.reason !== null}
-              onchange={() => (sources = toggle(sources, st.id))}
-            />
-            <span class="mono">{st.id}</span>
-            {#if st.name}<span class="t-small">{st.name}</span>{/if}
-            {#if st.reason}<span class="t-small muted">{st.reason}</span>{/if}
-          </label>
-        {:else}
-          <p class="t-small">No streams to pick.</p>
-        {/each}
-      </div>
-    </fieldset>
-
-    <div class="cols">
-      <fieldset>
-        <legend>Renditions</legend>
-        {#if model === 'stream' && !profile}
-          <div class="seg" role="group" aria-label="What to make">
-            {#each INLINE_PRESETS as p (p.key)}
-              <button type="button" aria-pressed={shape === p.key} onclick={() => (shape = p.key)}>{p.label}</button>
-            {/each}
-          </div>
-          <p class="t-small">{INLINE_PRESETS.find((p) => p.key === shape)?.text}</p>
-        {/if}
-        {#if profile}
-          <p class="t-small">The renditions of profile <strong class="mono">{profile}</strong> are used.</p>
-        {:else if model === 'separate' || shape === 'ladder'}
-          {#each PRESETS as p (p.key)}
-            <label class="inl">
-              <input type="checkbox" checked={presets.includes(p.key)} onchange={() => (presets = toggle(presets, p.key))} />
-              {p.label} <span class="t-small">{p.bitrate_kbps} kbit/s</span>
+    {#if offered && only !== 'separate'}
+      <FormSection title="Method" intro="Whether the stream itself is converted or new streams are made next to it.">
+        <div class="orows" role="radiogroup" aria-label="Method">
+          {#each ['stream', 'separate'] as const as m (m)}
+            <label class="orow" class:on={model === m}>
+              <input type="radio" name="{uid}-model" value={m} checked={model === m} onchange={() => (model = m)} />
+              <span>
+                <strong>{MODEL_TEXT[m].label}{m === 'stream' ? ' (default)' : ''}</strong>
+                <span class="t-small">{MODEL_TEXT[m].text}</span>
+              </span>
             </label>
           {/each}
-        {/if}
-        <label class="stack" for="{uid}-profile">
-          <span class="t-label">Or use a profile</span>
-          <select id="{uid}-profile" class="field" bind:value={profile}>
-            <option value="">{model === 'stream' ? 'The preset above' : 'The presets above'}</option>
-            {#each profiles as p (p.id)}<option value={String(p.id)}>{p.id}</option>{/each}
-          </select>
-        </label>
-      </fieldset>
+          <p class="t-small hint"><a href={DOCS} target="_blank" rel="noreferrer">How the two ways differ</a></p>
+        </div>
+      </FormSection>
+    {/if}
 
-      <fieldset>
-        <legend>Encoding</legend>
-        <label class="stack" for="{uid}-codec">
-          <span class="t-label">Codec</span>
-          <select id="{uid}-codec" class="field" bind:value={codec} disabled={!!profile}>
-            <option value="h264">H.264 (plays everywhere)</option>
-            <option value="hevc">HEVC (smaller, fewer players)</option>
-          </select>
-        </label>
-        <label class="stack" for="{uid}-hw">
-          <span class="t-label">Hardware</span>
-          <select id="{uid}-hw" class="field" bind:value={hw}>
-            {#each hwChoices as h (h.v)}<option value={h.v}>{h.v}{h.ok ? '' : ' (not available here)'}</option>{/each}
-          </select>
-        </label>
-        {#if !codecFlag.ok && !profile}<p class="warn t-small">{codecFlag.reason}</p>{/if}
-        {#if model === 'separate'}
-          <label class="stack" for="{uid}-gop">
-            <span class="t-label">Keyframe interval (s)</span>
-            <input id="{uid}-gop" class="field num" type="number" min="1" max="10" step="1" bind:value={gop} disabled={!!profile} />
+    <FormSection title={model === 'stream' ? 'Streams to transcode' : 'Source streams'} intro={model === 'stream' ? 'Each picked stream is converted and keeps its id and play URLs.' : 'Each picked stream gets its own set of rendition streams.'}>
+      <StreamPickList items={all} bind:selected={sources} label="Streams" />
+    </FormSection>
+
+    <FormSection title="Quality" intro="What to make of each stream.">
+      <div class="orows" role="radiogroup" aria-label="Quality">
+        {#each qualityRows as r (r.v)}
+          <label class="orow" class:on={quality === r.v}>
+            <input type="radio" name="{uid}-quality" value={r.v} checked={quality === r.v} onchange={() => chooseQuality(r.v)} />
+            <span>
+              <strong>{r.label}</strong>
+              <span class="t-small">{r.text}</span>
+            </span>
           </label>
+          {#if r.v === 'ladder' && quality === 'ladder'}
+            <ul class="rungs" aria-label="Renditions">
+              {#each PRESETS as p (p.key)}
+                {@const on = presets.includes(p.key)}
+                <li class:off={!on}>
+                  <label class="rung">
+                    <input type="checkbox" checked={on} onchange={() => (presets = toggle(presets, p.key))} />
+                    <strong>{p.label}</strong>
+                    <span class="t-small">{p.width}×{p.height}</span>
+                  </label>
+                  <label class="rate">
+                    <input class="field num" type="number" min="100" step="100" disabled={!on} aria-label="Bit rate of {p.label}" value={rateOf(p.key)} onchange={(e) => setRate(p.key, e.currentTarget.value)} />
+                    <span class="t-small">kbit/s</span>
+                  </label>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        {/each}
+      </div>
+    </FormSection>
+
+    <FormSection title="Encoding" intro="How the pictures are encoded." moreLabel="More options">
+      <div class="two">
+        <div class="ctl">
+          <span class="t-label" id="{uid}-codec">Codec</span>
+          <div class="seg" role="group" aria-labelledby="{uid}-codec">
+            <button type="button" aria-pressed={codec === 'h264'} disabled={!!profile} onclick={() => (codec = 'h264')}>H.264</button>
+            <button type="button" aria-pressed={codec === 'hevc'} disabled={!!profile} onclick={() => (codec = 'hevc')}>H.265</button>
+          </div>
+          <p class="t-small hint">{codec === 'h264' ? 'Plays everywhere.' : 'About 40% smaller at the same quality, but fewer players can show it.'}</p>
+        </div>
+        <div class="ctl">
+          <span class="t-label" id="{uid}-hw">Hardware</span>
+          <div class="seg" role="group" aria-labelledby="{uid}-hw">
+            {#each hwShown as h (h.v)}
+              <button type="button" aria-pressed={hw === h.v} onclick={() => (hw = h.v)}>{hwLabel[h.v]}</button>
+            {/each}
+          </div>
+          <p class="t-small hint">Automatic uses a graphics card when this node has one and falls back to software.</p>
+        </div>
+      </div>
+      {#if !codecFlag.ok && !profile}<p class="warn t-small">{codecFlag.reason}</p>{/if}
+      {#snippet more()}
+        {#if model === 'separate'}
+          <label class="ctl" for="{uid}-gop">
+            <span class="t-label">Keyframe interval</span>
+            <span class="rate"><input id="{uid}-gop" class="field num" type="number" min="1" max="10" step="1" bind:value={gop} disabled={!!profile} /> <span class="t-small">seconds</span></span>
+            <span class="t-small hint">Players switch quality at keyframes. 2 seconds suits most.</span>
+          </label>
+        {:else}
+          <p class="t-small hint">Nothing more to set here; the rest is in the stream's Transcoding tab.</p>
         {/if}
-      </fieldset>
+      {/snippet}
+    </FormSection>
 
-      {#if model === 'separate'}
-        <fieldset>
-          <legend>Outputs</legend>
-          <label class="inl"><input type="checkbox" bind:checked={hls} /> HLS</label>
-          <label class="inl"><input type="checkbox" bind:checked={dash} /> DASH</label>
-          <p class="t-small">Each rendition keeps its own HLS and DASH output too.</p>
-        </fieldset>
-      {/if}
-    </div>
+    {#if model === 'separate'}
+      <FormSection title="Outputs" intro="What each rendition is offered as.">
+        <Toggle checked={hls} label="HLS" help="Plays in browsers and on phones. Each rendition keeps its own output too." onchange={(v) => (hls = v)} />
+        <Toggle checked={dash} label="DASH" help="For players that use DASH." onchange={(v) => (dash = v)} />
+      </FormSection>
+    {/if}
 
-    <div class="preview" aria-live="polite">
-      <div class="t-label">What will be added</div>
+    <div class="summary" aria-live="polite">
+      <h4 class="t-label">What will be added</h4>
       {#if problem}
         <p class="t-small">{problem}</p>
       {:else if model === 'stream'}
@@ -271,7 +298,7 @@
   </div>
   {#snippet footer()}
     <button type="button" class="btn" onclick={() => (open = false)}>Cancel</button>
-    <button type="button" class="btn primary" disabled={!ready} onclick={apply}>Add to changes and review</button>
+    <button type="button" class="btn primary" disabled={!ready || s.saving} onclick={apply}>{direct ? 'Create' : 'Add to changes and review'}</button>
   {/snippet}
 </Modal>
 
@@ -279,106 +306,118 @@
   .dlg {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 4px;
   }
-  .lead,
-  .sep {
-    margin: 0;
-  }
-  .sep {
-    padding: 7px 10px;
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--caution) 10%, var(--surface));
-    border: 1px solid color-mix(in srgb, var(--caution) 45%, var(--line));
-  }
-  fieldset {
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    padding: 8px 12px 12px;
-    margin: 0;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  legend {
-    padding: 0 6px;
-    font-size: 13.5px;
-    font-weight: 600;
-  }
-  .how p {
-    margin: 0;
-  }
-  .opt {
-    display: flex;
-    gap: 9px;
-    align-items: flex-start;
-    padding: 7px 9px;
-    border-radius: 8px;
-    border: 1px solid transparent;
-    cursor: pointer;
-    font-size: 14px;
-  }
-  .opt.on {
-    border-color: var(--line);
-    background: var(--surface-2);
-  }
-  .opt input {
-    margin-top: 3px;
-  }
-  .opt span span {
-    display: block;
+  .lead {
+    margin: 0 0 8px;
+    max-width: 70ch;
     color: var(--ink-2);
+    font-size: var(--t-meta);
   }
-  .list {
-    max-height: 150px;
-    overflow: auto;
+  .orows {
     display: flex;
     flex-direction: column;
     gap: 4px;
-    padding: 2px;
   }
-  .cols {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-    gap: 12px;
+  .orow {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    padding: 9px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: var(--t-body);
+    border: 1px solid transparent;
   }
-  .inl {
+  .orow:hover:not(.on) {
+    background: var(--frame-bg);
+  }
+  .orow.on {
+    background: var(--navy-tint);
+    border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
+  }
+  .orow:has(input:focus-visible) {
+    outline: 2px solid var(--accent);
+  }
+  .orow input {
+    margin-top: 3px;
+    accent-color: var(--accent);
+  }
+  .orow span span {
+    display: block;
+    color: var(--ink-2);
+  }
+  .rungs {
+    list-style: none;
+    margin: 0 0 6px 36px;
+    padding: 0;
+    border-left: 2px solid var(--line);
+  }
+  .rungs li {
     display: flex;
     align-items: center;
-    gap: 7px;
-    font-size: 14px;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 5px 0 5px 12px;
+  }
+  .rungs li.off .rung strong {
+    color: var(--ink-3);
+    font-weight: 500;
+  }
+  .rung {
+    display: flex;
+    align-items: center;
+    gap: 10px;
     cursor: pointer;
+    min-width: 0;
   }
-  .inl.off {
-    cursor: default;
-    color: var(--muted);
+  .rate {
+    display: flex;
+    align-items: center;
+    gap: 6px;
   }
-  .muted {
-    color: var(--muted);
+  .rate .num {
+    width: 92px;
   }
-  .stack {
+  .two {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 20px;
+  }
+  .ctl {
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 6px;
+    align-items: flex-start;
+  }
+  .hint {
+    margin: 0;
+    color: var(--ink-2);
   }
   .warn {
     margin: 0;
     color: var(--caution);
     font-weight: 500;
   }
-  .preview {
-    border: 1px dashed var(--line);
-    border-radius: 8px;
-    padding: 8px 12px;
-    background: var(--surface-2);
+  .seg button:disabled {
+    opacity: 0.5;
+    cursor: default;
   }
-  .preview ul {
+  .summary {
+    margin-top: 8px;
+    padding-top: 16px;
+    border-top: 1px solid var(--line);
+  }
+  .summary h4 {
+    margin: 0 0 4px;
+  }
+  .summary ul {
     margin: 4px 0 0;
     padding-left: 18px;
   }
-  .preview p {
+  .summary p {
     margin: 4px 0 0;
+    color: var(--ink-2);
   }
   :global(dialog.modal.wide) .dlg {
     min-width: 0;

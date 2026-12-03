@@ -151,8 +151,8 @@ test('New transcoded stream makes separate rendition streams only and points to 
   const dialog = page.getByRole('dialog');
   // No choice to make, even where the setting is off: this page only makes new streams.
   await expect(dialog.getByRole('radio')).toHaveCount(0);
-  await expect(dialog.getByRole('note')).toContainText('This creates new streams (one per rendition), separate from the source stream.');
-  await dialog.getByRole('checkbox', { name: /^demo\s/ }).check();
+  await expect(dialog).toContainText('This creates new streams (one per rendition), separate from the source stream.');
+  await dialog.getByRole('checkbox', { name: /demo/ }).check();
   await dialog.getByRole('button', { name: 'Add to changes and review' }).click();
 
   const diff = page.getByRole('dialog').getByRole('group', { name: 'Changes' });

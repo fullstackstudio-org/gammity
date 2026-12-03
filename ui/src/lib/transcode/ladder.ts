@@ -43,6 +43,8 @@ export interface LadderOptions {
   gop_s: number;
   hls: boolean;
   dash: boolean;
+  /** Edited bit rates (kbit/s) by preset key; they replace the preset's rate (also after the HEVC saving). */
+  bitrates?: Record<string, number>;
 }
 
 export interface LadderPlan {
@@ -70,6 +72,13 @@ export function renditionOf(p: Preset, opts: Pick<LadderOptions, 'codec'>): Obj 
   };
   if (!hevc) video.profile = p.profile;
   return { id: p.key, video, audio: { codec: 'aac', bitrate_kbps: p.audio_kbps } };
+}
+
+/** A rendition with its video bit rate replaced (and the maximum kept at 1.5 times it); unchanged when `kbps` is not a positive number. */
+export function withRate(r: Obj, kbps: number | undefined): Obj {
+  if (!kbps || !(kbps > 0) || !r.video || typeof r.video !== 'object') return r;
+  const rate = Math.round(kbps);
+  return { ...r, video: { ...(r.video as Obj), bitrate_kbps: rate, max_bitrate_kbps: Math.round(rate * 1.5) } };
 }
 
 /** The renditions of a profile, as (id, height) for ordering and naming. */
@@ -110,7 +119,7 @@ export function buildLadders(opts: LadderOptions, streams: Obj[], transcoders: O
         .sort((a, b) => heightOf(b) - heightOf(a));
       labels = new Map(renditions.map((r) => [String(r.id), String(r.id)]));
     } else {
-      renditions = chosen.map((p) => renditionOf(p, opts));
+      renditions = chosen.map((p) => withRate(renditionOf(p, opts), opts.bitrates?.[p.key]));
       labels = new Map(chosen.map((p) => [p.key, p.label]));
     }
     if (renditions.length === 0) continue;

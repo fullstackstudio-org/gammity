@@ -72,8 +72,8 @@ test('the helper for separate rendition streams shows its change plan in the rev
   await page.getByRole('button', { name: 'New transcoded stream', exact: true }).click();
   const dialog = page.getByRole('dialog');
   // The page only makes new streams, and says what it creates.
-  await expect(dialog.getByRole('note')).toContainText('This creates new streams (one per rendition), separate from the source stream.');
-  await dialog.getByRole('checkbox', { name: /^demo\s/ }).check();
+  await expect(dialog).toContainText('This creates new streams (one per rendition), separate from the source stream.');
+  await dialog.getByRole('checkbox', { name: /demo/ }).check();
   await dialog.getByRole('checkbox', { name: /1080p/ }).uncheck();
   await dialog.getByRole('checkbox', { name: /480p/ }).uncheck();
   await dialog.getByRole('button', { name: 'Add to changes and review' }).click();
