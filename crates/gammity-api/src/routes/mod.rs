@@ -1,5 +1,6 @@
 //! REST route handlers grouped by area. `router.rs` wires them to paths.
 
+pub mod access;
 pub(crate) mod adapters;
 pub(crate) mod audit;
 pub(crate) mod bulk;

@@ -23,6 +23,8 @@
 //! - [`keyframe`]: packet-by-packet keyframe detection for H.264, HEVC and MPEG-2 video.
 //! - [`scte35`]: SCTE-35 splice information sections (ad cues): parse, serialize, `pts_adjustment`.
 //! - [`timeline`]: [`TimelineRewriter`] folds PCR/PTS/DTS jumps into one continuous timeline.
+//! - [`source_switch`]: [`SourceSwitch`] keeps one reader's stream continuous when its source
+//!   changes (counters, table versions, timestamps).
 //! - [`t2mi`]: T2-MI (DVB-T2 modulator interface) decapsulation: the inner TS of one PLP.
 //!
 //! Everything here is synchronous, allocation-aware and never panics on untrusted input:
@@ -44,6 +46,7 @@ pub mod pes;
 pub mod psi;
 pub mod scte35;
 pub mod section;
+pub mod source_switch;
 pub mod subtitle;
 pub mod t2mi;
 pub mod teletext;
@@ -67,6 +70,7 @@ pub use psi::pmt::{Codec, Pmt, PmtStream, StreamKind};
 pub use psi::sdt::{Sdt, SdtService};
 pub use psi::tdt_tot::{BcdDuration, Tdt, Tot, UtcTime};
 pub use section::{SectionAssembler, SectionPacketizer};
+pub use source_switch::SourceSwitch;
 pub use t2mi::T2miDecap;
 pub use text::{Charset, DvbString};
 pub use timeline::TimelineRewriter;

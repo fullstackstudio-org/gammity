@@ -30,6 +30,58 @@ use crate::stream::StreamId;
 pub const REASON_MAX_DURATION: &str = "max_duration";
 /// Close reason when a re-check of a running session was refused.
 pub const REASON_ACCESS_REVOKED: &str = "access_revoked";
+/// Close reason when a newer session of the same viewer took the place of this one (the
+/// per-viewer stream limit of a signed token, `on_limit: "kill_oldest"` or `"notice"`).
+pub const REASON_REPLACED: &str = "replaced_by_newer_session";
+/// Close reason when a session would exceed the per-viewer stream limit and the policy
+/// refuses the newest one (`on_limit: "refuse"`).
+pub const REASON_VIEWER_LIMIT: &str = "viewer_limit";
+
+/// What happens when a viewer opens more sessions than its limit allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OnLimit {
+    /// The oldest sessions of the viewer end ("last one wins").
+    #[default]
+    KillOldest,
+    /// The new session is refused.
+    Refuse,
+    /// The oldest sessions are switched to a notice stream for a while, then end. Outputs
+    /// that cannot switch a running session end it as with [`OnLimit::KillOldest`].
+    Notice,
+}
+
+/// The stream a session over the limit is switched to (`on_limit: "notice"`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoticeTarget {
+    /// The notice stream (a normal stream, for example a looping file).
+    pub stream: StreamId,
+    /// How long the notice plays before the session ends.
+    pub duration: Duration,
+}
+
+/// The per-viewer concurrent stream limit of an admission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewerLimit {
+    /// Most sessions of the viewer at the same time (at least 1).
+    pub max_streams: u32,
+    /// What happens to the sessions over the limit.
+    pub on_limit: OnLimit,
+    /// The notice stream of [`OnLimit::Notice`].
+    pub notice: Option<NoticeTarget>,
+}
+
+/// Who an admission by a signed viewer token belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewerGrant {
+    /// The viewer id (`sub` of the token, for example the CMS user id); sessions are counted
+    /// per viewer id.
+    pub viewer: Option<String>,
+    /// A short, non-secret fingerprint of the token: a request-based session (HLS, DASH) that
+    /// presents the same token continues the session it opened.
+    pub token_fp: String,
+    /// The per-viewer limit, when the token or the policy sets one.
+    pub limit: Option<ViewerLimit>,
+}
 
 /// The delivery protocol a client uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -328,6 +380,9 @@ pub struct Decision {
     /// Ask the decider again this often while the session runs; a refusal closes the
     /// session with [`REASON_ACCESS_REVOKED`]. Ignored when `allow` is false.
     pub recheck: Option<Duration>,
+    /// The viewer of a signed token: recorded in the session, and its per-viewer limit is
+    /// enforced when the session opens ([`supervise`]). Ignored when `allow` is false.
+    pub grant: Option<ViewerGrant>,
 }
 
 impl Decision {
@@ -341,6 +396,7 @@ impl Decision {
             max_duration: None,
             deny: DenyKind::Forbidden,
             recheck: None,
+            grant: None,
         }
     }
 
@@ -370,6 +426,7 @@ impl Decision {
             max_duration: None,
             deny,
             recheck: None,
+            grant: None,
         }
     }
 
@@ -485,7 +542,10 @@ impl AccessGate {
 /// Enforces an admission on a running session: closes it after `decision.max_duration`
 /// ([`REASON_MAX_DURATION`]) and re-checks it every `decision.recheck` with `request` (marked
 /// as a re-check and carrying the session id); a refusal closes it with
-/// [`REASON_ACCESS_REVOKED`]. Does nothing when the decision has neither. Needs a tokio
+/// [`REASON_ACCESS_REVOKED`]. A decision with a [`ViewerGrant`] records the viewer in the
+/// session and enforces its per-viewer limit ([`crate::SessionRegistry`]): the oldest
+/// sessions of the viewer end with [`REASON_REPLACED`] (or switch to the notice stream), or,
+/// with [`OnLimit::Refuse`], this one ends with [`REASON_VIEWER_LIMIT`]. Needs a tokio
 /// runtime.
 pub fn supervise(
     gate: &AccessGate,
@@ -493,6 +553,11 @@ pub fn supervise(
     decision: &Decision,
     session: &Arc<Session>,
 ) {
+    if decision.allow
+        && let Some(grant) = &decision.grant
+    {
+        crate::session::admit_viewer(session, grant);
+    }
     let mut request = request.clone();
     request.session_id = Some(session.id().get());
     let closer = Arc::clone(session);
@@ -710,6 +775,146 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(10)).await;
         assert!(guard.session().is_closed());
         assert_eq!(guard.session().close_reason(), Some(REASON_ACCESS_REVOKED));
+    }
+
+    fn open(sessions: &crate::SessionRegistry) -> crate::SessionGuard {
+        sessions
+            .open(
+                crate::NewSession {
+                    stream: StreamId::new("s"),
+                    output: OutputId::new("o"),
+                    remote: None,
+                    user_agent: None,
+                    protocol: crate::session::SessionProtocol::HttpTs,
+                    peer_info: None,
+                    user: None,
+                    query: Vec::new(),
+                    parent_cancel: tokio_util::sync::CancellationToken::new(),
+                },
+                None,
+            )
+            .unwrap()
+    }
+
+    fn viewer_decision(viewer: &str, max: u32, on_limit: OnLimit, fp: &str) -> Decision {
+        let mut d = Decision::allow(Some(viewer.to_owned()));
+        d.grant = Some(ViewerGrant {
+            viewer: Some(viewer.to_owned()),
+            token_fp: fp.to_owned(),
+            limit: Some(ViewerLimit {
+                max_streams: max,
+                on_limit,
+                notice: (on_limit == OnLimit::Notice).then(|| NoticeTarget {
+                    stream: StreamId::new("notice"),
+                    duration: Duration::from_secs(60),
+                }),
+            }),
+        });
+        d
+    }
+
+    fn admit(
+        sessions: &crate::SessionRegistry,
+        decision: &Decision,
+        capable: bool,
+    ) -> (
+        crate::SessionGuard,
+        Option<tokio::sync::watch::Receiver<Option<NoticeTarget>>>,
+    ) {
+        let guard = open(sessions);
+        let rx = capable.then(|| guard.session().notice_requests());
+        let request = AccessRequest::new(
+            StreamId::new("s"),
+            OutputId::new("o"),
+            AccessProtocol::HttpTs,
+        );
+        supervise(sessions.access(), &request, decision, guard.session());
+        (guard, rx)
+    }
+
+    #[tokio::test]
+    async fn the_newest_sessions_of_a_viewer_win() {
+        let sessions = crate::SessionRegistry::new();
+        let d = viewer_decision("ann", 2, OnLimit::KillOldest, "t1");
+        let (a, _) = admit(&sessions, &d, false);
+        let (b, _) = admit(&sessions, &d, false);
+        assert!(!a.session().is_closed());
+        let (c, _) = admit(&sessions, &d, false);
+        assert_eq!(a.session().close_reason(), Some(REASON_REPLACED));
+        assert_eq!(a.session().end_reason(), REASON_REPLACED);
+        assert!(!b.session().is_closed());
+        assert!(!c.session().is_closed());
+        assert_eq!(c.session().viewer(), Some("ann"));
+        assert_eq!(c.session().snapshot().viewer.as_deref(), Some("ann"));
+        // Another viewer is counted on its own.
+        let (other, _) = admit(
+            &sessions,
+            &viewer_decision("bob", 1, OnLimit::KillOldest, "t2"),
+            false,
+        );
+        assert!(!other.session().is_closed());
+        assert_eq!(sessions.viewer_sessions("ann").len(), 2);
+        assert!(sessions.has_token_session(&StreamId::new("s"), &OutputId::new("o"), "t1"));
+        assert!(!sessions.has_token_session(&StreamId::new("s"), &OutputId::new("o"), "zz"));
+        // Sessions leave the index with their guard.
+        drop((a, b, c));
+        assert!(sessions.viewer_sessions("ann").is_empty());
+        assert!(!sessions.has_token_session(&StreamId::new("s"), &OutputId::new("o"), "t1"));
+        drop(other);
+        assert!(sessions.inner_viewer_index_is_empty());
+    }
+
+    #[tokio::test]
+    async fn refuse_ends_the_newest_session() {
+        let sessions = crate::SessionRegistry::new();
+        let d = viewer_decision("ann", 1, OnLimit::Refuse, "t1");
+        let (a, _) = admit(&sessions, &d, false);
+        let (b, _) = admit(&sessions, &d, false);
+        assert!(!a.session().is_closed());
+        assert_eq!(b.session().close_reason(), Some(REASON_VIEWER_LIMIT));
+        assert_eq!(b.session().end_reason(), REASON_VIEWER_LIMIT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn notice_switches_capable_sessions_and_ends_the_others() {
+        let sessions = crate::SessionRegistry::new();
+        let d = viewer_decision("ann", 1, OnLimit::Notice, "t1");
+        let (a, rx) = admit(&sessions, &d, true);
+        let mut rx = rx.unwrap();
+        let (b, _) = admit(&sessions, &d, false);
+        // `a` can switch: it is told the notice stream and no longer counts.
+        assert!(rx.has_changed().unwrap());
+        let target = rx.borrow_and_update().clone().unwrap();
+        assert_eq!(target.stream.as_str(), "notice");
+        assert!(a.session().is_noticed());
+        assert!(!a.session().is_closed());
+        assert_eq!(sessions.viewer_sessions("ann").len(), 1);
+        // `b` cannot switch: when it is replaced, it ends.
+        let (_c, _) = admit(&sessions, &d, true);
+        assert_eq!(b.session().close_reason(), Some(REASON_REPLACED));
+        // An output that does not switch in time: the session ends anyway.
+        tokio::time::sleep(NOTICE_GRACE_FOR_TESTS).await;
+        assert_eq!(a.session().close_reason(), Some(REASON_REPLACED));
+    }
+
+    const NOTICE_GRACE_FOR_TESTS: Duration = Duration::from_secs(11);
+
+    #[tokio::test]
+    async fn concurrent_admissions_converge() {
+        let sessions = crate::SessionRegistry::new();
+        let d = viewer_decision("ann", 2, OnLimit::KillOldest, "t1");
+        let guards: Vec<_> = (0..6).map(|_| open(&sessions)).collect();
+        // Every session opened before any was admitted; then all are admitted.
+        let request = AccessRequest::new(
+            StreamId::new("s"),
+            OutputId::new("o"),
+            AccessProtocol::HttpTs,
+        );
+        for g in &guards {
+            supervise(sessions.access(), &request, &d, g.session());
+        }
+        let open: Vec<bool> = guards.iter().map(|g| !g.session().is_closed()).collect();
+        assert_eq!(open, vec![false, false, false, false, true, true]);
     }
 
     #[test]

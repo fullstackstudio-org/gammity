@@ -44,8 +44,14 @@ pub struct SessionRecord {
     /// Bytes delivered to the client.
     pub bytes: u64,
     /// Why the session ended: `client_closed`, `stream_stopped`, `access_revoked`, `timeout`,
-    /// `shutdown`, `slow_consumer`, `closed_by_admin`, `max_duration` or `other`.
+    /// `shutdown`, `slow_consumer`, `closed_by_admin`, `max_duration`,
+    /// `replaced_by_newer_session` (a newer session of the same viewer took its place),
+    /// `viewer_limit` (the viewer was over its stream limit and the policy refuses the newest)
+    /// or `other`.
     pub end_reason: String,
+    /// The viewer id of the signed token that admitted the session (`sub`).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub viewer: Option<String>,
     /// Name of the known client the address belonged to when the session ended
     /// (`settings.known_clients`). Absent for an address that is not listed.
     #[serde(skip_serializing_if = "Option::is_none", default)]

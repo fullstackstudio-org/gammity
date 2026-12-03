@@ -588,6 +588,7 @@ pub fn session_info(s: &SessionSnapshot, bitrate_bps: u64) -> SessionInfo {
         user_agent: s.user_agent.clone(),
         peer_info: s.peer_info.clone(),
         user: s.user.clone(),
+        viewer: s.viewer.clone(),
         query: s
             .query
             .iter()

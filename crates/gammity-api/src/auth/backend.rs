@@ -107,6 +107,7 @@ pub struct Backend {
 enum Kind {
     Http(Box<HttpBackend>),
     Static(StaticBackend),
+    Signed(super::signed::SignedBackend),
     /// The definition cannot be used (for example an unresolvable secret); every client gets
     /// `on_error` (refused for static backends).
     Broken {
@@ -137,6 +138,13 @@ impl Backend {
             },
             AuthBackend::Static(s) => match StaticBackend::new(s) {
                 Ok(b) => Kind::Static(b),
+                Err(reason) => Kind::Broken {
+                    reason,
+                    on_error: AuthOnError::Deny,
+                },
+            },
+            AuthBackend::Signed(s) => match super::signed::SignedBackend::new(s) {
+                Ok(b) => Kind::Signed(b),
                 Err(reason) => Kind::Broken {
                     reason,
                     on_error: AuthOnError::Deny,
@@ -173,7 +181,21 @@ impl Backend {
     /// [`Backend::decide`] with the details of how the answer came about (for the refusal
     /// log).
     pub async fn decide_detailed(&self, request: &AccessRequest) -> (Decision, Detail) {
+        self.decide_with(request, None).await
+    }
+
+    /// [`Backend::decide_detailed`] with the live sessions, which a `signed` backend needs
+    /// for its per-viewer limit and for HLS/DASH clients continuing their session.
+    pub async fn decide_with(
+        &self,
+        request: &AccessRequest,
+        sessions: Option<&gammity_core::SessionRegistry>,
+    ) -> (Decision, Detail) {
         match &self.kind {
+            Kind::Signed(s) => (
+                s.decide(request, now_unix(), sessions),
+                Detail::new("signed", self.def.id()),
+            ),
             Kind::Http(h) => h.decide(request).await,
             Kind::Static(s) => (
                 s.decide(request, now_unix()),
@@ -192,6 +214,24 @@ impl Backend {
                     detail,
                 )
             }
+        }
+    }
+
+    /// The built `signed` backend, if this is one and it is usable.
+    #[must_use]
+    pub fn signed(&self) -> Option<&super::signed::SignedBackend> {
+        match &self.kind {
+            Kind::Signed(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// Why the backend cannot be used, if it cannot.
+    #[must_use]
+    pub fn broken(&self) -> Option<&str> {
+        match &self.kind {
+            Kind::Broken { reason, .. } => Some(reason),
+            _ => None,
         }
     }
 
@@ -672,7 +712,7 @@ fn encode_component(s: &str, out: &mut String) {
 }
 
 /// Decodes `%XX` and `+` (query string rules); invalid escapes stay as they are.
-pub(super) fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     fn hex_val(b: u8) -> Option<u8> {
         char::from(b)
             .to_digit(16)

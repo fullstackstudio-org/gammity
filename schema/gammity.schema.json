@@ -811,6 +811,67 @@
             "id"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Signed, expiring viewer tokens: middleware or a CMS signs a token with a key of this\nbackend and gammity checks it offline. See `docs/viewer-tokens.md`.",
+          "properties": {
+            "close_at_expiry": {
+              "description": "End a running session when its token expires. When off, `exp` only limits when a\nsession may start.",
+              "type": "boolean"
+            },
+            "id": {
+              "description": "Unique backend id.",
+              "type": "string"
+            },
+            "keys": {
+              "description": "The keys. New tokens are signed with the last key that can sign and is not retiring;\nevery key that is not retired checks tokens, so tokens signed before a rotation stay\nvalid until the old key's `retire_at`.",
+              "items": {
+                "$ref": "#/$defs/SigningKey"
+              },
+              "type": "array"
+            },
+            "leeway_s": {
+              "default": 30,
+              "description": "Clock skew allowed on `exp` and `nbf`, in seconds.",
+              "format": "uint32",
+              "maximum": 3600,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "limits": {
+              "$ref": "#/$defs/ViewerLimits",
+              "default": {},
+              "description": "The per-viewer concurrent stream limit."
+            },
+            "recheck_s": {
+              "default": 60,
+              "description": "Seconds between re-checks of running sessions: a token that was revoked or whose key\nretired ends them with `access_revoked` (0 = off).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "require_viewer": {
+              "description": "Tokens must carry a viewer id (`sub`).",
+              "type": "boolean"
+            },
+            "revoked": {
+              "description": "Revoked token ids (the `jti` claim): refused, and running sessions end at their next\nre-check.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "signed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -8820,6 +8881,26 @@
         }
       ]
     },
+    "OnViewerLimit": {
+      "description": "What happens when a viewer opens more streams than its limit allows.",
+      "oneOf": [
+        {
+          "const": "kill_oldest",
+          "description": "The oldest sessions of the viewer end (\"last one wins\"), with the reason\n`replaced_by_newer_session`.",
+          "type": "string"
+        },
+        {
+          "const": "refuse",
+          "description": "The new session is refused (HTTP 429), the running ones go on.",
+          "type": "string"
+        },
+        {
+          "const": "notice",
+          "description": "The oldest sessions switch to `notice_stream` for `notice_s` seconds and then end\n(HTTP-TS; other protocols end them as `kill_oldest` does).",
+          "type": "string"
+        }
+      ]
+    },
     "Output": {
       "description": "One output of a stream. The `type` key selects the variant.",
       "oneOf": [
@@ -12240,6 +12321,76 @@
       },
       "type": "object"
     },
+    "SigningAlg": {
+      "description": "Signing algorithm of a viewer token key.",
+      "oneOf": [
+        {
+          "const": "hs256",
+          "description": "HMAC-SHA256 with a shared secret (JWT `HS256`): whoever signs also holds the secret.",
+          "type": "string"
+        },
+        {
+          "const": "ed25519",
+          "description": "Ed25519 signatures (JWT `EdDSA`): gammity only needs the public key to check them.",
+          "type": "string"
+        }
+      ]
+    },
+    "SigningKey": {
+      "additionalProperties": false,
+      "description": "A key of a signed backend. Tokens name the key that signed them in their `kid` header.",
+      "properties": {
+        "alg": {
+          "$ref": "#/$defs/SigningAlg",
+          "default": "hs256",
+          "description": "The algorithm of the key."
+        },
+        "created": {
+          "description": "When the key was created, Unix time in seconds (informational).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kid": {
+          "description": "Key id: letters, digits, `.`, `_` and `-`, at most 64 characters; unique in the backend.",
+          "type": "string"
+        },
+        "public_key": {
+          "description": "`ed25519`: the public key, 32 bytes in base64url. Derived from `secret` when absent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retire_at": {
+          "description": "From this Unix time (seconds) the key no longer checks tokens: the end of the overlap\nwindow after a rotation. Absent: the key stays valid.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "secret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`hs256`: the shared secret (at least 32 characters; its UTF-8 bytes are the HMAC key).\n`ed25519`: the private key, its 32-byte seed in base64url. An `ed25519` key without it\nonly checks tokens (set `public_key`); gammity cannot sign with it."
+        }
+      },
+      "required": [
+        "kid"
+      ],
+      "type": "object"
+    },
     "SilenceCheck": {
       "additionalProperties": false,
       "description": "Silence detection.",
@@ -15531,6 +15682,39 @@
         }
       ],
       "description": "The `video` of a rendition override: `\"copy\"` or the video fields that change."
+    },
+    "ViewerLimits": {
+      "additionalProperties": false,
+      "description": "The per-viewer concurrent stream limit of a signed backend.",
+      "properties": {
+        "max_streams": {
+          "description": "Most streams one viewer (the token's `sub`) may watch at the same time, over all\nstreams and protocols, for tokens without their own `max_streams` claim. `0`: no limit.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "notice_s": {
+          "default": 300,
+          "description": "How long the notice plays before the session ends, in seconds.",
+          "format": "uint32",
+          "maximum": 86400,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "notice_stream": {
+          "description": "The stream a session over the limit switches to with `on_limit: \"notice\"` (for example\na looping file saying \"You are watching on another device\").",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on_limit": {
+          "$ref": "#/$defs/OnViewerLimit",
+          "default": "kill_oldest",
+          "description": "What happens when a viewer goes over the limit."
+        }
+      },
+      "type": "object"
     },
     "WebhookEvent": {
       "description": "An event a webhook can be told about.",

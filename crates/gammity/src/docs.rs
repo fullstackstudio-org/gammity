@@ -52,6 +52,8 @@ pub const CERTBOT: &str = "tls#lets-encrypt-with-certbot";
 pub const OCR: &str = "subtitles#ocr-of-dvb-subtitles";
 /// API tokens, users and roles.
 pub const API_AUTH: &str = "api#authentication";
+/// Signed viewer tokens (`gammity token sign`, `keygen`, `rotate`).
+pub const VIEWER_TOKENS: &str = "viewer-tokens";
 /// Locked-out users.
 pub const USERS: &str = "cli#gammity-user";
 /// Subtitles.
@@ -90,6 +92,7 @@ pub const ALL: &[&str] = &[
     CERTBOT,
     OCR,
     API_AUTH,
+    VIEWER_TOKENS,
     USERS,
     SUBTITLES,
     PERF,

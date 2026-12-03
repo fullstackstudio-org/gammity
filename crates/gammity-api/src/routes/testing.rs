@@ -451,12 +451,13 @@ pub(crate) async fn auth_backend(State(api): State<ApiState>, body: Bytes) -> Re
     request.probe = true;
     let limit = match &backend {
         AuthBackend::Http(h) => u64::from(h.timeout_ms) / 1000 + 4,
-        AuthBackend::Static(_) => 2,
+        AuthBackend::Static(_) | AuthBackend::Signed(_) => 2,
     };
     let started = Instant::now();
     let kind = match &backend {
         AuthBackend::Http(_) => "HTTP",
         AuthBackend::Static(_) => "static",
+        AuthBackend::Signed(_) => "signed",
     };
     let result = boxed(limit, started, async {
         let built = crate::auth::backend::Backend::build(&backend);

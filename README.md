@@ -94,6 +94,7 @@ gammity ships no keys, card data or server addresses, and you are responsible fo
 - [docs/cas.md](docs/cas.md): conditional access: BISS, softcam (newcamd) descrambling, BISS output
   scrambling and the DVB Simulcrypt head-end.
 - [docs/auth-backend.md](docs/auth-backend.md): access control: the IP allow list (addresses, networks, ranges), static tokens and users, and an HTTP backend that answers with a status.
+- [docs/viewer-tokens.md](docs/viewer-tokens.md): signed, expiring viewer tokens (JWT, HS256 or Ed25519) checked offline, key rotation, and the per-viewer concurrent stream limit.
 - [docs/modulators.md](docs/modulators.md): DVB modulator outputs (experimental).
 - [docs/epg.md](docs/epg.md): the program guide.
 - [docs/pid-selectors.md](docs/pid-selectors.md): PID selectors (`audio:aac:nld`, `video#0`) for `drop_pids`, `keep_pids` and `pid_map`, and the global SDT provider.

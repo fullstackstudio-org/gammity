@@ -975,12 +975,20 @@ fn render_sessions(counters: &crate::session_stats::Counters, dropped: u64, out:
         #[allow(clippy::cast_precision_loss)]
         watch.add(&[("stream", stream.as_str())], *ms as f64 / 1000.0);
     }
+    let mut viewer = counter(
+        "gammity_viewer_sessions_ended_total",
+        "Client sessions admitted by a signed viewer token that ended, by end reason \
+         (replaced_by_newer_session and viewer_limit come from the per-viewer stream limit).",
+    );
+    for (reason, n) in &counters.viewer_ended {
+        viewer.add(&[("reason", reason.as_str())], n);
+    }
     let mut lost = counter(
         "gammity_session_records_dropped_total",
         "Session records that were not written because the writer queue was full or a write failed.",
     );
     lost.add(&[], dropped);
-    for family in [&ended, &watch, &lost] {
+    for family in [&ended, &watch, &viewer, &lost] {
         family.render(out);
     }
 }

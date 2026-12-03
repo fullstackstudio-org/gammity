@@ -18,7 +18,7 @@ Configure
   schema         Print the JSON schema of the configuration file
   import         Convert another restreamer's config (Cesbo Astra) to gammity
   hash-password  Hash a password for use in the configuration file
-  token          Create API tokens
+  token          Create API tokens; sign viewer tokens and manage their keys
   user           Unlock a dashboard user (edits the config file)
   tls            Get and renew Let's Encrypt certificates
   models         Download the text-recognition models for DVB subtitles (optional)
@@ -137,6 +137,16 @@ SHA-256 and ends with what to do next.
 
 `gammity token create --name ci --role operator` prints the token once on stderr and the `api_tokens` entry (only the
 hash) as JSON on stdout. The roles are `admin`, `operator`, `observer` and `stream`; `--help` explains each.
+
+[Signed viewer tokens](viewer-tokens.md):
+
+- `gammity token sign -c <config> [--backend <id>] [--viewer <id>] [--stream <id>]... [--ttl <s>] [--ip <addr>]
+  [--max-streams <n>] [--jti <id>]` signs a token with the signing key of a `signed` backend of the config and prints it
+  on stdout (key, token id and expiry on stderr). Without `--backend` the config must have exactly one.
+- `gammity token keygen [--alg hs256|ed25519] [--kid <id>]` prints a new key as a `keys` entry (with its secret) on
+  stdout.
+- `gammity token rotate -c <config> [--backend <id>] [--alg ...] [--overlap <s>]` rotates the keys in the config file:
+  a new key signs, the previous keys keep checking tokens for the overlap (default a day).
 
 ## `gammity user`
 

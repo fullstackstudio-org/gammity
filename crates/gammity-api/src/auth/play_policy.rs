@@ -30,6 +30,7 @@ use async_trait::async_trait;
 use gammity_config::ConfigStore;
 use gammity_config::model::{Config, Input, Output, PlayPolicy, PlayRequire};
 use gammity_core::access::{AccessDecider, AccessProtocol, AccessRequest, Decision};
+use gammity_core::{SessionRegistry, WeakSessionRegistry};
 
 use super::backend::{BackendSet, Detail};
 use super::refusal::{RefusalLog, Source};
@@ -45,6 +46,9 @@ pub struct PolicyDecider {
     config: ConfigStore,
     backends: Arc<BackendSet>,
     refusals: Arc<RefusalLog>,
+    /// The live sessions (a `signed` backend counts a viewer's sessions in them). Weak: the
+    /// registry holds this decider through its gate.
+    sessions: WeakSessionRegistry,
 }
 
 impl PolicyDecider {
@@ -55,7 +59,17 @@ impl PolicyDecider {
             config,
             backends: Arc::new(BackendSet::default()),
             refusals: Arc::new(RefusalLog::default()),
+            sessions: WeakSessionRegistry::default(),
         }
+    }
+
+    /// The decider with the live sessions of `sessions`: the per-viewer limit of `signed`
+    /// backends (`on_limit: "refuse"`) and HLS/DASH clients continuing their session need
+    /// them.
+    #[must_use]
+    pub fn with_sessions(mut self, sessions: &SessionRegistry) -> Self {
+        self.sessions = sessions.downgrade();
+        self
     }
 
     /// The access backends of the current config (for tests and diagnostics).
@@ -111,7 +125,8 @@ impl PolicyDecider {
                 Source::backend(detail),
             );
         };
-        let (mut answer, detail) = backend.decide_detailed(request).await;
+        let sessions = self.sessions.upgrade();
+        let (mut answer, detail) = backend.decide_with(request, sessions.as_ref()).await;
         if answer.allow {
             answer.user = answer.user.or(decision.user);
             answer.recheck = backend.recheck();

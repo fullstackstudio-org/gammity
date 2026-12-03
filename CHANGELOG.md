@@ -9,6 +9,28 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- **Signed, expiring viewer tokens**: a new access backend `type: "signed"`. Middleware or a CMS signs a short JWT
+  (`HS256` with a shared secret, or `EdDSA`/Ed25519) without calling gammity; gammity checks it offline on every play
+  protocol (HTTP-TS, HLS and DASH including segments, Icecast, RTMP, RTSP, SRT via the stream id's `s` field, the embed
+  page, XMLTV). Claims: `exp`, `nbf`, `sub` (the viewer id), `jti` (revocation through `revoked`), `streams` (ids, `*`
+  or prefixes like `sport-*`), `ip` (address, network or range) and `max_streams`. The key comes from the token's `kid`
+  and fixes the algorithm. `exp` limits when a session may start (HLS/DASH clients continue their session);
+  `close_at_expiry` ends sessions at `exp`. Keys are generated in the background (dashboard: Settings, Access, Viewer
+  tokens, **Create signing key**, one click), rotated with an overlap window so issued tokens keep working, and
+  exported (secret or Ed25519 private key with PEM; public keys as JWKS). New API under `/api/v1/access/signed`
+  (list, create, rotate, remove key, show secret, JWKS, sign, revoke) and CLI `gammity token sign`, `gammity token
+  keygen` and `gammity token rotate`. See [docs/viewer-tokens.md](docs/viewer-tokens.md), with PHP and Python signing
+  examples.
+- **Per-viewer concurrent stream limit**: a token with a viewer (`sub`) and `max_streams` (or the backend's
+  `limits.max_streams`) counts the viewer's live sessions over all streams and protocols of the server. Over the
+  limit, `limits.on_limit` decides: `kill_oldest` (default, "last one wins": the oldest sessions end with the new end
+  reason `replaced_by_newer_session`; an HLS/DASH client gets `403` on its next request), `refuse` (`429` for the new
+  one; a race ends the newest with `viewer_limit`) or `notice` (an HTTP-TS connection switches to `notice_stream` for
+  `notice_s` seconds with continuous counters, table versions and timestamps; other protocols end as with
+  `kill_oldest`). Decided under one lock, so concurrent plays converge. The viewer is shown in the sessions list, the
+  session records, the CSV export (new last column `viewer`) and the `session_end` webhook;
+  `gammity_viewer_sessions_ended_total{reason}` counts the ended viewer sessions without a viewer label.
+
 - **Saved DVB scans on the server**: every scan that ends with services is written to `<data_dir>/scans/<adapter>-<UTC time>.json`
   (atomically, readable by the server's user only) with its metadata (adapter, device, delivery system, frequency range,
   times, transponder and service counts) and the whole result; the newest 50 are kept. New API: `GET /scans` (newest first,

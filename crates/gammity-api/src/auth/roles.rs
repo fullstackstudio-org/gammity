@@ -211,6 +211,11 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Get, "/cluster/secret/rotation", Level::Admin),
     (On::Get, "/users", Level::Admin),
     (On::Get, "/users/*", Level::Admin),
+    // Signed viewer tokens: reading the keys (public parts only) is for every dashboard role;
+    // signing, rotating, revoking and showing a secret are admin through the default for
+    // mutating methods (stated here so a later default cannot open them).
+    (On::Post, "/access/signed/*/sign", Level::Admin),
+    (On::Post, "/access/signed/*/keys/*/secret", Level::Admin),
 ];
 
 fn path_matches(pattern: &str, path: &str) -> bool {

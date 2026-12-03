@@ -65,7 +65,7 @@ export interface EmptyList {
 export type LeadKey = 'updates' | 'hardware' | 'geoip';
 
 /** A live block drawn above the form of a section (state that sits next to the setting it belongs to). */
-export type BlockKey = 'users' | 'tokens' | 'cas-live' | 'host' | 'link' | 'cluster' | 'drm' | 'tls';
+export type BlockKey = 'users' | 'tokens' | 'viewer-tokens' | 'cas-live' | 'host' | 'link' | 'cluster' | 'drm' | 'tls';
 
 export interface Section {
   key: SectionKey;
@@ -210,7 +210,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
         title: 'Access',
         context: 'Who may sign in, watch and publish.',
         kind: 'form',
-        blocks: ['users', 'tokens'],
+        blocks: ['users', 'tokens', 'viewer-tokens'],
         owns: ['users', 'api_tokens'],
         groups: [
           { path: 'auth', title: 'Two-factor sign-in', intro: 'Ask for a code from an authenticator app at sign-in. Everyone may turn it on for their own account; this decides who has to.', only: ['require_2fa'] },

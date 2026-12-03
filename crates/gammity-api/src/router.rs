@@ -225,6 +225,22 @@ pub fn router_with_api(
                     post(routes::multiplexes::disable),
                 )
                 .route(
+                    "/access/signed",
+                    get(routes::access::list).post(routes::access::create),
+                )
+                .route("/access/signed/{id}/keys", post(routes::access::rotate))
+                .route(
+                    "/access/signed/{id}/keys/{kid}",
+                    delete(routes::access::remove_key),
+                )
+                .route(
+                    "/access/signed/{id}/keys/{kid}/secret",
+                    post(routes::access::reveal),
+                )
+                .route("/access/signed/{id}/jwks", get(routes::access::jwks))
+                .route("/access/signed/{id}/sign", post(routes::access::sign))
+                .route("/access/signed/{id}/revoke", post(routes::access::revoke))
+                .route(
                     "/users",
                     get(routes::users::list).post(routes::users::create),
                 )

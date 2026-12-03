@@ -196,7 +196,7 @@ The policy of a client is the most specific of `outputs[].play` (HTTP-TS and SRT
 `require` applies to HTTP protocols only; SRT callers are checked by `allow` (a refused caller is disconnected right
 after the handshake). A policy can also name an access backend (`"backend": "<id>"`, an entry of `auth.backends`: an
 HTTP endpoint such as a PHP script, or a static list of tokens and users) that must admit the client after `allow` and
-`require`; backends decide about SRT callers and SRT and RTMP publishers too (policy `inputs[].publish`, else
+`require` (a `signed` backend checks [viewer tokens](viewer-tokens.md) offline); backends decide about SRT callers and SRT and RTMP publishers too (policy `inputs[].publish`, else
 `auth.publish`). See [auth-backend.md](auth-backend.md). The user of a decision is recorded in the session. A refused
 client gets 401, 403, 404 or 429 and the refusal is logged with its reason.
 
@@ -1511,6 +1511,22 @@ BISS session word). Answer `{ "secret" }`.
 Admin, with a revision. A new API token made by the server: body `{ "name"?, "role" }` (the name defaults to
 `token-1`, `token-2`, ...); `api_tokens` gets the entry with only the SHA-256 of the token, and the answer
 `{ "name", "role", "token" }` is the only place the token is ever shown. `409 token_exists` for a taken name.
+
+**Signed viewer tokens** ([viewer-tokens.md](viewer-tokens.md)). Every route names a `signed` backend of
+`auth.backends`; changes need a revision and are written like any config change.
+
+| Route | Role | What |
+| --- | --- | --- |
+| `GET /api/v1/access/signed` | every dashboard role | The signed backends: `id`, `keys[]` (`kid`, `alg`, `jwt_alg`, `state`: `signing`, `active`, `retiring` or `retired`, `can_sign`, `public_key`, `created`, `retire_at`; never a secret), `revoked` (count), `problem`, `used_by` (the policies that name it). |
+| `POST /api/v1/access/signed` | admin | A new backend with a generated key. Body `{ "id"?, "alg"?, "use_for_play"? }` (id `viewers` by default; `use_for_play` also sets `auth.play.backend`). `409 backend_exists`. |
+| `POST /api/v1/access/signed/{id}/keys` | admin | Rotation: body `{ "alg"?, "overlap_s"? }` (default 86400, at most a year; `0` retires the old keys at once). |
+| `DELETE /api/v1/access/signed/{id}/keys/{kid}` | admin | Removes a key; `409 last_key` for the last one. |
+| `POST /api/v1/access/signed/{id}/keys/{kid}/secret` | admin | `{ "kid", "alg", "secret", "private_key_pem"? }`: the secret of an HS256 key, or the private key of an Ed25519 key (seed and PKCS#8 PEM). `Cache-Control: no-store`. |
+| `GET /api/v1/access/signed/{id}/jwks` | every dashboard role | The Ed25519 public keys that are not retired as a JWKS (`application/jwk-set+json`, no envelope). |
+| `POST /api/v1/access/signed/{id}/sign` | admin | Signs a token: body `{ "viewer"?, "streams"?, "ttl_s"?, "ip"?, "max_streams"?, "jti"? }`, answer `{ "token", "kid", "expires", "jti" }`. |
+| `POST /api/v1/access/signed/{id}/revoke` | admin | Body `{ "jti" }`: the token id is refused from now on. |
+
+The changes answer `{ "backend", "revision" }` with the backend as `GET` lists it.
 
 `PUT /api/v1/config` (and the plan) generate the shared secrets a *new* entry leaves out (absent, `null` or empty):
 the `key` of a link peer that is not in the running config, the `secret` of a cluster section when the running config
