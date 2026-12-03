@@ -38,7 +38,7 @@ use crate::router::{fail, ok};
 #[serde(deny_unknown_fields)]
 struct CreateBody {
     /// The base URL of this server's link listener as the other server reaches it. Left out,
-    /// `link.advertise` is used.
+    /// `link.advertise` is used, else the address derived from the listeners.
     #[serde(default)]
     url: Option<String>,
     /// The id of the new peer (default: `peer-<n>`).
@@ -81,14 +81,15 @@ pub(crate) async fn create_code(State(api): State<ApiState>, body: Bytes) -> Res
     let Some(url) = body
         .url
         .as_deref()
-        .or(config.link.advertise.as_deref())
+        .map(ToOwned::to_owned)
+        .or_else(|| crate::link::advertise::effective(&config))
         .map(|u| u.trim().trim_end_matches('/').to_owned())
         .filter(|u| !u.is_empty())
     else {
         return fail(
             StatusCode::BAD_REQUEST,
             "url_required",
-            "give url (the base address of this server's link listener as the other server reaches it) or set link.advertise",
+            "give url (the base address of this server's link listener as the other server reaches it) or set link.advertise: no address could be derived from the listeners",
             &[],
         );
     };

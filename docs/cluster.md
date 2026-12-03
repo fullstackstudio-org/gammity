@@ -1090,10 +1090,11 @@ the default of every hop and `cluster.transport_rules` override it per pair:
   traffic (guide, preview picture, catch-up, `dvr.sync`) is not affected.
 - **Latency.** The rule's `latency_ms`, else `cluster.srt_latency_ms`, else what the providing node offers; the pull
   uses the larger of this and the input's own `latency_ms` and what the provider offers. 20 to 10000 ms.
-- **Both ends need the listener.** A node with a hop over SRT must have `link.srt_port` (a `link` section with only
-  the port is enough): validation refuses the rule on a node that lacks it (error at the rule, or at
-  `cluster.transport`). It can only check its own config: the other nodes of the rule need their own `link.srt_port`
-  and the same rules (or none: a pull is decided by the consuming node alone). A hop the rules send over SRT to a node
+- **Both ends need the listener.** Every node runs the SRT listener of the link by itself (on an automatic port,
+  announced in its descriptors, unless `link.srt_port` names one). Validation refuses a rule over SRT on a node whose
+  `link.srt_port` is 0 (the listener turned off; error at the rule, or at `cluster.transport`). It can only check its
+  own config: the other nodes of the rule must not turn theirs off either, and need the same rules (or none: a pull is
+  decided by the consuming node alone). A hop the rules send over SRT to a node
   without the listener fails, shows the reason in `GET /api/v1/link` and in the log, and is never silently HTTP;
   the next provider or a backup input takes over.
 - **Changing rules.** The rules are read when a pull starts and again every second. A change restarts only the pulls

@@ -60,10 +60,17 @@ Every request names its receiver: the **audience** of the signature is the publi
 for another publisher is refused, so a request recorded at one publisher is useless at another, even when an operator
 gave a peer the same key at both.
 
-The link id is, in this order: `link.id`; else `cluster.id` when the server is a cluster node; else a random instance id
-that gammity creates on first use and keeps in `<data_dir>/link/instance.json`. `GET /api/v1/link` shows it as `id`.
-Set `link.id` explicitly (letters a-z, digits, `_`, `-`) so the subscribers' config does not depend on a generated
-value.
+The link id is, in this order: `link.id`; else `cluster.id` when the server is a cluster node (every node presents
+the one publisher); else the id gammity keeps in `<data_dir>/link/instance.json`. On a new install that is the host
+name of the first start: its first label, lower-case, every character other than a-z, 0-9, `_` and `-` written as `-`
+(`Edge-01.example.net` becomes `edge-01`); a host name that gives nothing usable (`localhost`) falls back to a random
+id. The file keeps it, so renaming the host later does not change the id the peers sign to. An install from before
+this default keeps the random instance id it already had as its link id: its peers sign to that id, so it never changes
+by itself. `GET /api/v1/link` shows the id an empty `link.id` stands for as `default_id` (the dashboard shows it as the
+placeholder of the field). Set `link.id` (letters a-z, digits, `_`, `-`) to choose another name.
+
+The instance id (`instance` in `hello` and the `via` list of a descriptor) stays a random id per install, also when
+the link id is the host name: two servers with the same host name never take each other for a loop.
 
 The subscriber knows the link id from its own config before its first request: the upstream entry names the
 publisher (`link.upstreams[].publisher`, by default the upstream's own `id`).
@@ -105,7 +112,7 @@ for every peer: `peers` (when not empty) names the only peers that see the strea
 peer's share. A disabled `link` output hides the stream from every peer, whatever its grant. A stream has at most one
 `link` output. It starts no task: the publisher reads the stream only while a peer pulls it, and adding, changing or
 removing the output restarts nothing. `transports` and `srt_latency_ms` describe what the output offers: `srt` is only
-offered while `link.srt_port` is set (see [SRT as a transport](#srt-as-a-transport)).
+offered while the link has an SRT listener, which is the default (see [SRT as a transport](#srt-as-a-transport)).
 
 What a peer may read of a stream is its own `share` ∩ the output's `share` (when set) ∩ what the stream has
 (`epg` needs an `epg` section, `preview` an enabled preview output that makes pictures, `dvr` and `dvr_mirror` an
@@ -219,10 +226,15 @@ cluster signature. A link key is accepted nowhere else: not on `/api/v1`, not as
 
 Nobody types or copies a link key. On the publisher (A), **Add peer** on the Link page (or
 `POST /api/v1/link/join-codes { "url"?, "peer_id"?, "streams"?, "share"?, "expires_in_s"?, "allow_insecure"? }`, where
-`url` is A's link listener as the other server reaches it; left out, `link.advertise` is used) makes a one-time join code for the new peer id with the
-grant it will get. `link.advertise` (for example `"https://origin.example:8443"`) is the address the dashboard
-remembers for these codes: Add peer saves the address you chose there, so it is the same next time and on every
-browser. The code carries a random token, the address, the SHA-256 fingerprint of the certificate of A's
+`url` is A's link listener as the other server reaches it; left out, `link.advertise` is used, else the address
+derived from the listeners) makes a one-time join code for the new peer id with the grant it will get.
+`link.advertise` (for example `"https://origin.example:8443"`) is the address the dashboard remembers for these codes:
+Add peer saves the address you chose there, so it is the same next time and on every browser. Empty, it stands for an
+address gammity derives: the `url` of this node in `cluster.nodes` when there is a cluster, else the first listener
+with the `link` role whose address is not loopback (a listener on `0.0.0.0` or `[::]` takes the first address of an
+interface that is up, physical interfaces before Docker and VPN bridges), with `https` when that listener has TLS and
+the listener's port, for example `http://10.20.0.5:8000`. `GET /api/v1/link` shows it as `default_advertise` (and the
+address in use as `advertise`); without a derivable address (only loopback listeners) a code needs a `url`. The code carries a random token, the address, the SHA-256 fingerprint of the certificate of A's
 link listener on that port, and an expiry (15 minutes by default). It is shown once; A keeps only the token's hash,
 single use and revocable (`GET /api/v1/pairing/codes`, `DELETE /api/v1/pairing/codes/{id}`), audit-logged, never
 logged.
@@ -387,8 +399,9 @@ you".
   first keyframe after it) and is absent without an HLS output; `start_s` is 10 for an on-demand stream (the longest
   a first pull waits for it), else 0; `timeout_s` is a suggested no-data timeout; `segment_s` is the archive's
   segment length, else the HLS segment target.
-- `transports` offers `http_ts` and, while `link.srt_port` is set and the `link` output allows it, `srt` with the
-  UDP `port` and the `latency_ms` the output suggests (`srt_latency_ms`, default 200). The host is the one of the
+- `transports` offers `http_ts` and, while the link has an SRT listener and the `link` output allows it, `srt` with
+  the UDP `port` the listener runs on (`link.srt_port`, or the automatic port) and the `latency_ms` the output
+  suggests (`srt_latency_ms`, default 200). The host is the one of the
   subscriber's upstream URL.
 - `epg`: `eit_in_ts` is true when the stream is configured to carry EIT or the analyzer saw present/following EIT
   for the service, `tot_in_ts` when it saw a TOT or TDT; `revision` changes when the programmes of the stream's
@@ -654,20 +667,26 @@ HTTP-TS is the default way to pull a stream, and it is the right one on a good n
 sites, over the internet) TCP stalls the whole stream on every lost packet, and SRT recovers the loss within a latency
 you choose. The link therefore has a second transport, SRT, with the same keys, the same grants and the same failover.
 
-**Publisher.** Set `link.srt_port` (a UDP port) next to `link.peers`:
+**Publisher.** Nothing to set: one SRT listener per process serves every peer and every stream on all IPv4 addresses.
+A caller names the stream it wants in its SRT stream id, so the port is one per server, not one per stream, and it has
+nothing to do with the ports of `srt` outputs. Without `link.srt_port` the listener starts on UDP 8890, or on a port
+the system picks when 8890 is taken (by another program, or by an `srt` input or output of the config in listener
+mode), and the descriptors announce the port it runs on, so subscribers need no setting. Set `link.srt_port` to keep
+the port fixed (a firewall rule, a port forward), or to `0` to offer HTTP-TS only:
 
 ```json
 { "link": { "id": "origin-ams", "srt_port": 9100,
             "peers": [ { "id": "edge-1", "key": "${env:GAMMITY_LINK_KEY_EDGE_1}" } ] } }
 ```
 
-One SRT listener per process serves every peer on all IPv4 addresses. It starts when there are peers and a port, stops
-when either goes, and moves when the port changes; no stream, no HTTP pull and no running SRT pull is touched by that
+The listener starts when there are peers (or a cluster), stops when they go or the port is set to 0, and moves when
+the port changes; an automatic port moves when a configured `srt` listener wants it. no stream, no HTTP pull and no running SRT pull is touched by that
 (a pull that is running is never cut by a change of the listener, only by the rules that cut any pull: a removed or
 disabled peer, a stream that left the grant, a changed filter). A port that cannot be bound is retried every 10 s and
-shown in `GET /api/v1/link` (`srt.error`). Open the UDP port in the firewall for the peers. The HTTP link listener is
+shown in `GET /api/v1/link` (`srt.error`; `srt.port` is the port in use, `srt.automatic` says it was picked). Open
+the UDP port in the firewall for the peers (with an automatic port: 8890, or set `link.srt_port`). The HTTP link listener is
 still needed for the pull: the subscriber uses it for `hello`, the descriptor and the watch. The descriptor of a stream
-offers `srt` (port and latency) while the listener is configured and the stream's `link` output lists `srt` in its
+offers `srt` (port and latency) while the listener runs and the stream's `link` output lists `srt` in its
 `transports` (the default).
 
 **Subscriber.** Ask for it per input or per upstream:
@@ -678,9 +697,10 @@ offers `srt` (port and latency) while the listener is configured and the stream'
 
 `transport` is `http`, `srt` or `auto`; `auto` takes the upstream entry's `transport` and is HTTP-TS unless that says
 `srt`, so nothing changes for an existing config. The pull connects to the host of the upstream's URL and the UDP port
-in the descriptor. The latency is the largest of the input's `latency_ms`, the upstream entry's `srt_latency_ms` and the
+in the descriptor; `link.upstreams[].srt_port` names another port when the publisher is reached through a port
+forward. The latency is the largest of the input's `latency_ms`, the upstream entry's `srt_latency_ms` and the
 publisher's offer (200 ms by default). An explicit `srt` is **never silently HTTP**: when the upstream does not offer
-SRT for the stream (no `srt_port` there, or its `link` output offers HTTP only) or the handshake is refused, that
+SRT for the stream (`srt_port: 0` there, or its `link` output offers HTTP only) or the handshake is refused, that
 provider fails and the next provider, or a backup input, takes over. Providers, stickiness, failover, `timeout_s` and
 the loop check are the same as for HTTP; the transport is per pull, so one upstream can serve one stream over SRT and
 another over HTTP at the same time.
@@ -744,12 +764,12 @@ The clocks must agree within 30 s on both sides, as for HTTP.
 
 ### SRT inside a cluster
 
-The same listener serves the other nodes of a cluster. Set `link.srt_port` on a node (a `link` section with only the
-port; no `link.peers` is needed) and `transport: "srt"` on a `gammity` input whose `from` names nodes or groups. A node
+The same listener serves the other nodes of a cluster; it runs on every node (on its automatic port unless
+`link.srt_port` is set there; no `link.peers` is needed). Set `transport: "srt"` on a `gammity` input whose `from` names nodes or groups. A node
 signs the stream id with the link keys of the cluster secret (the same ones as its HTTP pulls) to the id of the node it
 pulls from, and gets every stream, unfiltered, as over HTTP. Node ids and `link.peers` ids stay strictly apart, as at
 the HTTP guard: a node id is never taken for a peer and the other way round. The descriptor of a node offers `srt` when
-`link.srt_port` is set there and the stream's `link` output (if it has one) allows it; the pull then goes to the host
+its listener runs and the stream's `link` output (if it has one) allows it; the pull then goes to the host
 of the node's cluster URL and the UDP port of the descriptor. Instead of naming `transport: "srt"` on every input,
 `cluster.transport` and `cluster.transport_rules` choose the transport per hop between nodes, by pair of nodes, groups
 or zones ([cluster.md](cluster.md#transport-per-hop-srt-between-sites)); the input's own `transport` still wins.

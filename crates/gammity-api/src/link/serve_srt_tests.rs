@@ -606,3 +606,111 @@ async fn the_handshake_authorises_with_the_link_key_and_refuses_before_any_data(
         "nothing of the refused callers is left"
     );
 }
+
+// ---- the port of the listener ----------------------------------------------------------
+
+fn parsed(link: &str, streams: &str, cluster: &str) -> Config {
+    serde_json::from_str(&format!(
+        r#"{{ "version": 1, "link": {link}, "streams": {streams} {cluster} }}"#
+    ))
+    .unwrap()
+}
+
+#[test]
+fn the_listener_wants_a_port_only_while_somebody_may_call() {
+    let peers = format!(r#""peers": [{{ "id": "edge", "key": "{KEY}" }}]"#);
+    let want = |link: &str, cluster: &str| srt_port_wanted(&parsed(link, "[]", cluster));
+    assert_eq!(want(&format!("{{ {peers} }}"), ""), Some(SrtPort::Auto));
+    assert_eq!(
+        want(&format!(r#"{{ {peers}, "srt_port": 9100 }}"#), ""),
+        Some(SrtPort::Fixed(9100))
+    );
+    assert_eq!(want(&format!(r#"{{ {peers}, "srt_port": 0 }}"#), ""), None);
+    assert_eq!(want(r#"{ "srt_port": 9100 }"#, ""), None, "nobody may call");
+    assert_eq!(want("{}", ""), None);
+    let cluster = r#", "cluster": { "id": "n1", "secret": "0123456789abcdef0123456789abcdef",
+        "nodes": [{ "id": "n1", "url": "https://n1.example.net:8443" }] }"#;
+    assert_eq!(want("{}", cluster), Some(SrtPort::Auto));
+}
+
+#[test]
+fn the_ports_of_configured_srt_listeners_are_known() {
+    let streams = r#"[{ "id": "ch1",
+        "inputs": [{ "type": "srt", "id": "in", "mode": "listener", "port": 8890 },
+                   { "type": "srt", "id": "far", "mode": "caller", "host": "192.0.2.1", "port": 7000 }],
+        "outputs": [{ "type": "srt", "id": "out", "mode": "listener", "port": 9001 }] }]"#;
+    let ports = configured_srt_ports(&parsed("{}", streams, ""));
+    assert_eq!(ports, HashSet::from([8890, 9001]));
+}
+
+/// Without `link.srt_port` the listener starts on a port of its own and the descriptors
+/// announce exactly that port; `0` turns it off and the announcement goes with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_automatic_port_is_bound_and_announced() {
+    let link = publisher("");
+    let config = link.inner.store.config();
+    assert_eq!(srt_port_wanted(&config), Some(SrtPort::Auto));
+    assert_eq!(link.announced_srt_port(&config), None, "not bound yet");
+    let cancel = CancellationToken::new();
+    link.spawn_srt(cancel.clone());
+    let port = wait_for(|| link.srt_status().port).await;
+    assert_eq!(link.announced_srt_port(&config), Some(port));
+    let overview = link.overview();
+    let srt = overview.srt.unwrap();
+    assert!(srt.automatic && srt.listening, "{srt:?}");
+    assert_eq!(srt.port, Some(port));
+    // The descriptor of the offered stream names the port.
+    let fixed =
+        crate::link::descriptor::FixedFacts::with_srt_port(&config, &config.streams[0], Some(port));
+    let facts = crate::link::descriptor::StreamFacts {
+        fixed: Arc::new(fixed),
+        dynamic: crate::link::descriptor::DynamicFacts::default(),
+    };
+    let d = crate::link::descriptor::build(
+        &facts,
+        1,
+        1,
+        crate::link::grants::ShareSet::of(&gammity_config::model::LinkShare::ALL),
+        "inst",
+    );
+    let offer = d.transports.iter().find(|t| t.kind == "srt").unwrap();
+    assert_eq!(offer.port, Some(port));
+    // Something listens there: a caller with a bad stream id is refused by the hook, not
+    // timed out.
+    let caller = SrtOptions {
+        streamid: Some("#!::r=ch1".to_owned()),
+        local_ip: Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+        connect_timeout: Duration::from_secs(3),
+        ..SrtOptions::default()
+    };
+    let outcome = gammity_srt::connect(&format!("127.0.0.1:{port}"), &caller).await;
+    assert!(
+        matches!(outcome, Err(SrtError::Rejected(RejectKind::Unauthorized))),
+        "{outcome:?}"
+    );
+    cancel.cancel();
+}
+
+async fn wait_for(f: impl Fn() -> Option<u16>) -> u16 {
+    for _ in 0..100 {
+        if let Some(v) = f() {
+            return v;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the listener did not come up");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_port_of_zero_turns_the_listener_off() {
+    let link = publisher(r#", "srt_port": 0"#);
+    let config = link.inner.store.config();
+    assert_eq!(srt_port_wanted(&config), None);
+    let cancel = CancellationToken::new();
+    link.spawn_srt(cancel.clone());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(link.srt_status().port, None);
+    assert_eq!(link.announced_srt_port(&config), None);
+    assert!(link.overview().srt.is_none());
+    cancel.cancel();
+}

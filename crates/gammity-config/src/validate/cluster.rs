@@ -935,10 +935,10 @@ impl Validator {
             .map(|n| cluster.hop(own, &n.id))
             .find(|h| h.transport == ClusterTransport::Srt);
         match srt_hop {
-            Some(hop) if c.link.srt_port.is_none() => {
+            Some(hop) if c.link.srt_port == Some(0) => {
                 self.error(
                     &hop.source.describe(),
-                    "this node has hops over SRT but link.srt_port is not set: set it (the SRT listener of the link) here and on the other nodes of the rule",
+                    "this node has hops over SRT but link.srt_port is 0 (no SRT listener): leave it empty (an automatic port) or set a port",
                 );
             }
             None if cluster.srt_latency_ms.is_some() => {
@@ -1485,7 +1485,10 @@ mod tests {
     #[test]
     fn a_node_with_srt_hops_needs_its_srt_listener() {
         let rules = r#""transport_rules": [ { "a": ["a"], "b": ["b"], "transport": "srt" } ],"#;
-        let e = errors(&with_transport(rules, "{}")).join("\n");
+        // Without a port the listener picks one by itself; only a listener turned off fails.
+        assert!(errors(&with_transport(rules, "{}")).is_empty());
+        let off = r#"{ "srt_port": 0 }"#;
+        let e = errors(&with_transport(rules, off)).join("\n");
         assert!(
             e.contains("cluster.transport_rules[0]") && e.contains("link.srt_port"),
             "{e}"
@@ -1493,17 +1496,17 @@ mod tests {
         assert!(errors(&with_transport(rules, r#"{ "srt_port": 9100 }"#)).is_empty());
         // The default transport counts too, and so does a rule that keeps one hop on HTTP only
         // when every hop of this node is covered by it.
-        let e = errors(&with_transport(r#""transport": "srt","#, "{}")).join("\n");
+        let e = errors(&with_transport(r#""transport": "srt","#, off)).join("\n");
         assert!(
             e.contains("cluster.transport:") || e.contains("cluster.transport "),
             "{e}"
         );
         let all_http = r#""transport": "srt",
             "transport_rules": [ { "a": ["a"], "b": ["b", "c"], "transport": "http" } ],"#;
-        assert!(errors(&with_transport(all_http, "{}")).is_empty());
+        assert!(errors(&with_transport(all_http, off)).is_empty());
         // A rule between two other nodes does not concern this node.
         let others = r#""transport_rules": [ { "a": ["b"], "b": ["c"], "transport": "srt" } ],"#;
-        assert!(errors(&with_transport(others, "{}")).is_empty());
+        assert!(errors(&with_transport(others, off)).is_empty());
         // A latency nobody uses is a warning.
         let w = with_transport(r#""srt_latency_ms": 300,"#, "{}");
         assert!(

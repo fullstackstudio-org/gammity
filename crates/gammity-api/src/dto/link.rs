@@ -13,6 +13,20 @@ pub struct LinkOverview {
     /// The link id peers sign their requests to (`link.id`, else `cluster.id`, else the
     /// instance id); `None` while nothing is published and no id is configured.
     pub id: Option<String>,
+    /// The link id an empty `link.id` stands for: `cluster.id`, else the id kept in
+    /// `<data_dir>/link/instance.json` (the host name of the first start, or the instance id
+    /// of an install from before that).
+    #[serde(default)]
+    pub default_id: String,
+    /// The address other servers reach this server's link listener at: `link.advertise`,
+    /// else [`Self::default_advertise`]; what join codes carry when the request names none.
+    #[serde(default)]
+    pub advertise: Option<String>,
+    /// The address an empty `link.advertise` stands for: the `url` of this node in
+    /// `cluster.nodes`, else the first listener with the `link` role off loopback; `None`
+    /// when none can be derived.
+    #[serde(default)]
+    pub default_advertise: Option<String>,
     /// The instance id of this server (`cluster.id` or `<data_dir>/link/instance.json`);
     /// `None` until the publisher first needed it.
     pub instance: Option<String>,
@@ -38,7 +52,8 @@ pub struct LinkOverview {
     /// derived one, an id that cannot be used, ...).
     #[serde(default)]
     pub derived_warnings: Vec<String>,
-    /// The SRT listener of the link (`link.srt_port`); `None` while no port is configured.
+    /// The SRT listener of the link; `None` while there is none (no peers and no cluster, or
+    /// `link.srt_port` is 0).
     #[serde(default)]
     pub srt: Option<LinkSrtView>,
 }
@@ -46,8 +61,12 @@ pub struct LinkOverview {
 /// The SRT listener of the link publisher.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LinkSrtView {
-    /// The configured UDP port.
-    pub port: u16,
+    /// The UDP port: `link.srt_port`, or the automatic port the listener runs on (`None`
+    /// until it is bound).
+    pub port: Option<u16>,
+    /// The port was picked automatically (`link.srt_port` is empty).
+    #[serde(default)]
+    pub automatic: bool,
     /// The listener is up.
     pub listening: bool,
     /// Why it is not up although it should be (the port could not be bound).

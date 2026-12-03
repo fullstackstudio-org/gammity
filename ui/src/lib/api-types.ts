@@ -2938,6 +2938,17 @@ export interface LinkMirrorView {
 
 /** Answer of `GET /link`. */
 export interface LinkOverview {
+  /** The address other servers reach this server's link listener at: `link.advertise`,
+   * else [`Self::default_advertise`]; what join codes carry when the request names none. */
+  advertise?: string | null;
+  /** The address an empty `link.advertise` stands for: the `url` of this node in
+   * `cluster.nodes`, else the first listener with the `link` role off loopback; `None`
+   * when none can be derived. */
+  default_advertise?: string | null;
+  /** The link id an empty `link.id` stands for: `cluster.id`, else the id kept in
+   * `<data_dir>/link/instance.json` (the host name of the first start, or the instance id
+   * of an install from before that). */
+  default_id?: string;
   /** What the derivation wants an operator to know (a configured stream that wins over a
    * derived one, an id that cannot be used, ...). */
   derived_warnings?: string[];
@@ -2961,7 +2972,8 @@ export interface LinkOverview {
   refusals: LinkRefusalCount[];
   /** The running pulls of every peer. */
   sessions: LinkSessionView[];
-  /** The SRT listener of the link (`link.srt_port`); `None` while no port is configured. */
+  /** The SRT listener of the link; `None` while there is none (no peers and no cluster, or
+   * `link.srt_port` is 0). */
   srt?: LinkSrtView | null;
   /** The servers this one pulls from (`link.upstreams`, and the inline form of `gammity`
    * inputs), with their state. */
@@ -3081,12 +3093,15 @@ export interface LinkSrtStats {
 
 /** The SRT listener of the link publisher. */
 export interface LinkSrtView {
+  /** The port was picked automatically (`link.srt_port` is empty). */
+  automatic?: boolean;
   /** Why it is not up although it should be (the port could not be bound). */
   error?: string | null;
   /** The listener is up. */
   listening: boolean;
-  /** The configured UDP port. */
-  port: number;
+  /** The UDP port: `link.srt_port`, or the automatic port the listener runs on (`None`
+   * until it is bound). */
+  port?: number | null;
 }
 
 /** What a stream is doing now. */

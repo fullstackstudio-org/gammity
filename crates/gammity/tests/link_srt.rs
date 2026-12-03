@@ -143,17 +143,56 @@ fn a_subscriber_pulls_over_srt_and_http_stays_the_default_elsewhere() {
     }
 }
 
+/// Without `link.srt_port` the publisher's listener runs on a port of its own; the
+/// descriptor announces it and the subscriber pulls over SRT with no port configured anywhere.
 #[test]
-fn an_explicit_srt_is_never_silently_http_and_the_listener_follows_the_config() {
-    let rig = LinkRig::new("srt-explicit");
+fn a_subscriber_pulls_over_the_announced_automatic_port() {
+    let rig = LinkRig::new("srt-auto");
     let (pa, pb) = (Ports::new(), Ports::new());
-    let srt = free_port();
-    // The publisher has no SRT listener yet.
     let a = LinkNode::start(
         rig.root(),
         "a",
         pa,
         json!({ "peers": [peer("b", KEY_A)] }),
+        json!([offered("ch1", "Automatic port")]),
+    );
+    wait_until("the automatic listener is up", SECS_20, || {
+        a.link()["srt"]["listening"] == true
+    });
+    let link = a.link();
+    assert_eq!(link["srt"]["automatic"], true, "{link}");
+    let port = link["srt"]["port"].as_u64().unwrap();
+    assert!(port > 0, "{link}");
+    let b = LinkNode::start(
+        rig.root(),
+        "b",
+        pb,
+        json!({ "upstreams": [upstream("a", pa, "b", KEY_A)] }),
+        json!([{ "id": "ch1", "inputs": [gammity_input("main", &["a"], json!({ "transport": "srt" }))] }]),
+    );
+    wait_until("B pulls over SRT", SECS_20, || {
+        let i = b.input("ch1", "main");
+        i["state"] == "running" && i["transport"] == "srt"
+    });
+    wait_until("B on air", SECS_20, || b.on_air("ch1"));
+    // The pull is a session on the publisher's automatic listener.
+    let link = a.link();
+    let session = &link["sessions"][0];
+    assert_eq!(session["transport"], "srt", "{link}");
+    assert_eq!(link["srt"]["port"], port, "the port did not move: {link}");
+}
+
+#[test]
+fn an_explicit_srt_is_never_silently_http_and_the_listener_follows_the_config() {
+    let rig = LinkRig::new("srt-explicit");
+    let (pa, pb) = (Ports::new(), Ports::new());
+    let srt = free_port();
+    // The publisher has no SRT listener yet (`0` turns it off).
+    let a = LinkNode::start(
+        rig.root(),
+        "a",
+        pa,
+        json!({ "peers": [peer("b", KEY_A)], "srt_port": 0 }),
         json!([offered("ch1", "A")]),
     );
     let b = LinkNode::start(
@@ -197,11 +236,9 @@ fn an_explicit_srt_is_never_silently_http_and_the_listener_follows_the_config() 
     });
     assert_eq!(a.link()["sessions"][0]["transport"], "srt");
 
-    // Removing the port stops only the listener: the pull that is running is not cut (as a
-    // changed descriptor never cuts an HTTP pull either), but no new caller gets in.
-    a.edit(|c| {
-        c["link"].as_object_mut().unwrap().remove("srt_port");
-    });
+    // Turning the listener off stops only the listener: the pull that is running is not cut
+    // (as a changed descriptor never cuts an HTTP pull either), but no new caller gets in.
+    a.edit(|c| c["link"]["srt_port"] = json!(0));
     wait_until("the listener is gone", SECS_20, || {
         a.link()["srt"].is_null()
     });
@@ -471,7 +508,11 @@ fn two_sites(tag: &str, rules: &Value, origin_offers_srt: bool) -> TestCluster {
             "streams": [{ "id": "ch1", "name": "Channel One", "inputs": [looping] }]
         })
     } else {
-        json!({ "streams": [{ "id": "ch1", "name": "Channel One", "inputs": [looping] }] })
+        // `0`: no listener (without a port it would start on an automatic one).
+        json!({
+            "link": { "srt_port": 0 },
+            "streams": [{ "id": "ch1", "name": "Channel One", "inputs": [looping] }]
+        })
     };
     let no_rules = json!([]);
     let options = Options {

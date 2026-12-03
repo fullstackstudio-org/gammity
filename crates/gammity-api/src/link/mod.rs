@@ -20,7 +20,8 @@
 //! - [`sessions`]: the peer sessions, apart from the viewer sessions.
 //!
 //! **The audience of a link signature** is the publisher's *link id*: `link.id`, else
-//! `cluster.id`, else the instance id in `<data_dir>/link/instance.json`. A subscriber knows
+//! `cluster.id`, else the link id kept in `<data_dir>/link/instance.json` (the host name of
+//! the first start, or the instance id of an install from before that). A subscriber knows
 //! it from its own config (the upstream's `publisher`, by default the upstream's id) before
 //! its first request, so `hello` is signed and checked like every other request: there is no
 //! unsigned or audience-free bootstrap call. Changing the link id replaces the verifier (a
@@ -36,6 +37,7 @@
 //! own whose audience is this node's id; a `link.peers` id is refused there, and a node id
 //! is refused on a listener with only the `link` role.
 
+pub mod advertise;
 pub mod catalogue;
 pub mod client;
 pub mod derive;
@@ -150,12 +152,23 @@ impl KeyRing for LinkRing {
     }
 }
 
+/// The ids this server keeps in `<data_dir>/link/instance.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StoredIds {
+    /// The instance id (random, unique per install): what `via` lists.
+    pub(crate) instance: String,
+    /// The link id used while `link.id` is empty: the host name of the first start, or the
+    /// instance id of an install that predates that.
+    pub(crate) link_id: String,
+}
+
 /// The instance id of this server, shared by the publisher (descriptors) and the subscriber
-/// (loop detection): `cluster.id`, else the id kept in `<data_dir>/link/instance.json`.
+/// (loop detection): `cluster.id`, else the id kept in `<data_dir>/link/instance.json`. The
+/// same file keeps the default link id.
 #[derive(Debug)]
 pub(crate) struct InstanceCell {
     store: ConfigStore,
-    cached: Mutex<Option<String>>,
+    cached: Mutex<Option<StoredIds>>,
 }
 
 impl InstanceCell {
@@ -166,28 +179,49 @@ impl InstanceCell {
         }
     }
 
-    /// The instance id (created on first use; an in-memory id when the file cannot be
-    /// written).
-    pub(crate) fn get(&self, config: &Config) -> String {
-        if let Some(cluster) = &config.cluster {
-            return cluster.id.clone();
-        }
+    /// The stored ids (created on first use; in-memory ids when the file cannot be written).
+    fn stored(&self, config: &Config) -> StoredIds {
         let mut cached = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(id) = cached.as_ref() {
-            return id.clone();
+        if let Some(ids) = cached.as_ref() {
+            return ids.clone();
         }
         let file = gammity_config::data_dir(config, self.store.path())
             .join("link")
             .join("instance.json");
-        let id = load_instance(&file).unwrap_or_else(|e| {
+        let host = crate::sys::hostname();
+        let ids = load_instance(&file, host.as_deref()).unwrap_or_else(|e| {
             tracing::warn!(
                 file = %file.display(),
                 "cannot keep the link instance id ({e}); using a temporary one until the next start"
             );
-            random_id()
+            let instance = random_id();
+            StoredIds {
+                link_id: host
+                    .as_deref()
+                    .and_then(link_id_from_host)
+                    .unwrap_or_else(|| instance.clone()),
+                instance,
+            }
         });
-        *cached = Some(id.clone());
-        id
+        *cached = Some(ids.clone());
+        ids
+    }
+
+    /// The instance id: `cluster.id`, else the stored one.
+    pub(crate) fn get(&self, config: &Config) -> String {
+        if let Some(cluster) = &config.cluster {
+            return cluster.id.clone();
+        }
+        self.stored(config).instance
+    }
+
+    /// The link id while `link.id` is empty: `cluster.id` (every node presents the one
+    /// publisher), else the stored link id.
+    pub(crate) fn default_link_id(&self, config: &Config) -> String {
+        if let Some(cluster) = &config.cluster {
+            return cluster.id.clone();
+        }
+        self.stored(config).link_id
     }
 
     /// The id when it was already needed.
@@ -195,7 +229,8 @@ impl InstanceCell {
         self.cached
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+            .as_ref()
+            .map(|ids| ids.instance.clone())
     }
 }
 
@@ -368,27 +403,73 @@ fn random_id() -> String {
     crate::peer::auth::hex(&bytes)
 }
 
-/// Reads the instance id of `file`, or creates it.
-fn load_instance(file: &Path) -> std::io::Result<String> {
-    if let Ok(text) = std::fs::read_to_string(file)
-        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
-        && let Some(id) = v["instance"].as_str()
-        && !id.is_empty()
+/// Whether `id` may be kept as an id in `instance.json` (what a link id may be, and no more).
+fn stored_id_ok(id: &str) -> bool {
+    !id.is_empty()
         && id.len() <= 64
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return Ok(id.to_owned());
+}
+
+/// A link id made of the host name `host`: its first label, lower-case, every character
+/// other than a-z, 0-9, `_` and `-` as `-` (runs of them once), without a leading or trailing
+/// `-`, at most 64 characters. `None` when nothing usable is left (or the name is a
+/// placeholder such as `localhost`).
+pub(crate) fn link_id_from_host(host: &str) -> Option<String> {
+    let label = host.trim().split('.').next().unwrap_or_default();
+    let mut id = String::with_capacity(label.len());
+    for c in label.chars().flat_map(char::to_lowercase) {
+        let c = if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-' {
+            c
+        } else {
+            '-'
+        };
+        if c == '-' && (id.is_empty() || id.ends_with('-')) {
+            continue;
+        }
+        id.push(c);
     }
-    let id = random_id();
+    let mut id = id.trim_matches(['-', '_']).to_owned();
+    if id.len() > 64 {
+        id.truncate(64);
+        id = id.trim_end_matches(['-', '_']).to_owned();
+    }
+    (!id.is_empty() && !matches!(id.as_str(), "localhost" | "localhost-localdomain")).then_some(id)
+}
+
+/// Reads the ids of `file`, or creates them. A file of an earlier version holds only the
+/// instance id: that id stays the link id, so the id the peers sign to never changes by
+/// itself. A new file takes the link id from the host name `host` (the instance id when it
+/// gives nothing usable).
+fn load_instance(file: &Path, host: Option<&str>) -> std::io::Result<StoredIds> {
+    if let Ok(text) = std::fs::read_to_string(file)
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
+        && let Some(instance) = v["instance"].as_str().filter(|id| stored_id_ok(id))
+    {
+        let link_id = v["link_id"]
+            .as_str()
+            .filter(|id| stored_id_ok(id))
+            .unwrap_or(instance);
+        return Ok(StoredIds {
+            instance: instance.to_owned(),
+            link_id: link_id.to_owned(),
+        });
+    }
+    let instance = random_id();
+    let link_id = host
+        .and_then(link_id_from_host)
+        .unwrap_or_else(|| instance.clone());
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = file.with_extension("json.tmp");
-    std::fs::write(&tmp, format!("{}\n", json!({ "instance": id })))?;
+    std::fs::write(
+        &tmp,
+        format!("{}\n", json!({ "instance": instance, "link_id": link_id })),
+    )?;
     std::fs::rename(&tmp, file)?;
-    Ok(id)
+    Ok(StoredIds { instance, link_id })
 }
 
 impl LinkPublisher {
@@ -561,14 +642,22 @@ impl LinkPublisher {
         &self.inner.deriver
     }
 
-    /// The link id peers sign to: `link.id`, else the instance id.
+    /// The link id peers sign to: `link.id`, else [`Self::default_link_id`].
     #[must_use]
     pub fn link_id(&self, config: &Config) -> String {
         config
             .link
             .id
             .clone()
-            .unwrap_or_else(|| self.instance(config))
+            .unwrap_or_else(|| self.default_link_id(config))
+    }
+
+    /// The link id while `link.id` is empty: `cluster.id`, else the id kept in
+    /// `<data_dir>/link/instance.json` (the host name of the first start, or the instance id
+    /// of an install that predates that).
+    #[must_use]
+    pub fn default_link_id(&self, config: &Config) -> String {
+        self.inner.instance.default_link_id(config)
     }
 
     /// Brings the key ring and the endpoint in line with the store's config (cheap when it
@@ -745,6 +834,7 @@ impl LinkPublisher {
         let ring = self.inner.ring.state.load();
         let sessions = self.inner.sessions.list();
         let bytes = self.inner.sessions.bytes_by_peer();
+        let default_advertise = advertise::default_of(&config);
         let peers = config
             .link
             .peers
@@ -774,6 +864,13 @@ impl LinkPublisher {
         LinkOverview {
             publishing,
             id: (publishing || config.link.id.is_some()).then(|| self.link_id(&config)),
+            default_id: self.default_link_id(&config),
+            advertise: config
+                .link
+                .advertise
+                .clone()
+                .or_else(|| default_advertise.clone()),
+            default_advertise,
             instance: config
                 .cluster
                 .as_ref()
@@ -826,12 +923,21 @@ impl LinkPublisher {
                     .collect()
             },
             derived_warnings: self.inner.store.effective_state().markers.warnings.clone(),
-            srt: config.link.srt_port.map(|port| {
+            srt: serve_srt::srt_port_wanted(&config).map(|wanted| {
                 let status = self.srt_status();
-                LinkSrtView {
-                    port,
-                    listening: status.port == Some(port),
-                    error: status.error,
+                match wanted {
+                    serve_srt::SrtPort::Fixed(port) => LinkSrtView {
+                        port: Some(port),
+                        automatic: false,
+                        listening: status.port == Some(port),
+                        error: status.error,
+                    },
+                    serve_srt::SrtPort::Auto => LinkSrtView {
+                        port: status.port,
+                        automatic: true,
+                        listening: status.port.is_some(),
+                        error: status.error,
+                    },
                 }
             }),
         }
@@ -1079,21 +1185,116 @@ mod tests {
         assert!(e.contains("at least 32") && !e.contains("too-short"), "{e}");
     }
 
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "gammity-link-instance-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
     #[test]
     fn the_instance_id_is_kept_on_disk() {
-        let dir =
-            std::env::temp_dir().join(format!("gammity-link-instance-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = scratch("kept");
         let file = dir.join("link").join("instance.json");
-        let first = load_instance(&file).unwrap();
-        assert_eq!(first.len(), 32);
-        assert_eq!(load_instance(&file).unwrap(), first);
+        let first = load_instance(&file, None).unwrap();
+        assert_eq!(first.instance.len(), 32);
+        assert_eq!(
+            first.link_id, first.instance,
+            "no host name: the instance id"
+        );
+        assert_eq!(load_instance(&file, Some("edge-7")).unwrap(), first);
         std::fs::write(&file, "{ \"instance\": \"../../etc\" }").unwrap();
         assert_ne!(
-            load_instance(&file).unwrap(),
+            load_instance(&file, None).unwrap().instance,
             "../../etc",
             "a bad id is replaced"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_install_takes_its_link_id_from_the_host_name() {
+        let dir = scratch("fresh");
+        let file = dir.join("link").join("instance.json");
+        let ids = load_instance(&file, Some("Edge-01.example.net")).unwrap();
+        assert_eq!(ids.link_id, "edge-01");
+        assert_eq!(
+            ids.instance.len(),
+            32,
+            "the instance id stays random: {ids:?}"
+        );
+        // Kept: a renamed host does not change the id the peers sign to.
+        assert_eq!(load_instance(&file, Some("other")).unwrap(), ids);
+        let _ = std::fs::remove_dir_all(&dir);
+        // A host name that gives nothing usable: the instance id.
+        let ids = load_instance(&file, Some("---")).unwrap();
+        assert_eq!(ids.link_id, ids.instance);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_existing_install_keeps_its_instance_id_as_the_link_id() {
+        let dir = scratch("existing");
+        let file = dir.join("link").join("instance.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let old = "0123456789abcdef0123456789abcdef";
+        std::fs::write(&file, format!("{{ \"instance\": \"{old}\" }}\n")).unwrap();
+        let ids = load_instance(&file, Some("edge-01")).unwrap();
+        assert_eq!(ids.instance, old);
+        assert_eq!(ids.link_id, old, "peers already sign to it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn host_names_are_sanitised_into_link_ids() {
+        assert_eq!(link_id_from_host("edge01").as_deref(), Some("edge01"));
+        assert_eq!(link_id_from_host("Edge01").as_deref(), Some("edge01"));
+        assert_eq!(
+            link_id_from_host("head end_3.example.net\n").as_deref(),
+            Some("head-end_3")
+        );
+        assert_eq!(link_id_from_host("-my..host").as_deref(), Some("my"));
+        assert_eq!(link_id_from_host("caf\u{e9}-01").as_deref(), Some("caf-01"));
+        assert_eq!(link_id_from_host("a!!b").as_deref(), Some("a-b"));
+        assert_eq!(link_id_from_host(""), None);
+        assert_eq!(link_id_from_host("..."), None);
+        assert_eq!(link_id_from_host("localhost"), None);
+        assert_eq!(link_id_from_host("___"), None);
+        let long = "x".repeat(80);
+        assert_eq!(link_id_from_host(&long).unwrap().len(), 64);
+        // Whatever comes out is a valid link id.
+        for host in ["Edge-01", "9box", "a_b-c", "_x_"] {
+            let id = link_id_from_host(host).unwrap();
+            assert!(
+                id.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit()),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_default_link_id_is_the_cluster_id_in_a_cluster() {
+        let dir = scratch("cluster");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("gammity.json");
+        std::fs::write(&path, r#"{ "version": 1 }"#).unwrap();
+        let store = ConfigStore::open(&path).unwrap();
+        let solo = store.config();
+        let cell = InstanceCell::new(store);
+        let stored = cell.default_link_id(&solo);
+        assert_eq!(cell.get(&solo).len(), 32);
+        assert!(stored == cell.get(&solo) || crate::sys::hostname().is_some());
+        let clustered: Config = serde_json::from_str(
+            r#"{ "version": 1, "cluster": { "id": "n1", "secret": "0123456789abcdef0123456789abcdef",
+                 "nodes": [{ "id": "n1", "url": "https://n1.example.net:8443" }] } }"#,
+        )
+        .unwrap();
+        assert_eq!(cell.default_link_id(&clustered), "n1");
+        assert_eq!(cell.get(&clustered), "n1");
+        // Back out of the cluster: the stored id again.
+        assert_eq!(cell.default_link_id(&solo), stored);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

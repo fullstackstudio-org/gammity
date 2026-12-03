@@ -1093,6 +1093,9 @@ mod tests {
         LinkOverview {
             publishing: peers > 0,
             id: Some("origin".to_owned()),
+            default_id: "origin".to_owned(),
+            advertise: None,
+            default_advertise: None,
             instance: None,
             protocol: 1,
             srt: None,

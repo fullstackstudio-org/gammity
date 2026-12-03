@@ -1,7 +1,8 @@
 //! SRT as a transport of the link (AD-72 point 6, task 15L.11): the publisher's listener.
 //!
-//! One SRT listener per process, on `link.srt_port`, started only while there are
-//! `link.peers`. Every caller is **authorised during the SRT handshake**, before a single
+//! One SRT listener per process, started only while there are `link.peers` (or a cluster):
+//! on `link.srt_port`, or, while that is empty, on [`AUTO_SRT_PORT`] (a free port when that
+//! one is taken), which the descriptors announce; `link.srt_port: 0` turns it off. Every caller is **authorised during the SRT handshake**, before a single
 //! byte of the stream moves, in the listener's handshake hook ([`gammity_srt::HandshakeHook`]):
 //!
 //! - The caller names itself and the stream in the SRT stream id
@@ -36,7 +37,7 @@
 //!
 //! Threat model: see `docs/link.md`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::atomic::Ordering;
@@ -44,6 +45,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
+use gammity_config::model::Config;
 use gammity_core::session::{REASON_CLIENT_CLOSED, REASON_SLOW_CONSUMER, REASON_STREAM_STOPPED};
 use gammity_core::{ComponentFilter, StreamId};
 use gammity_srt::{
@@ -540,9 +542,20 @@ impl LinkPublisher {
         self.inner.srt.status()
     }
 
-    /// Runs the SRT listener of the link until `cancel`: starts it while `link.srt_port` and
-    /// `link.peers` are set, restarts only it when the port changes, and binds again every
-    /// 10 s while the port cannot be bound.
+    /// The SRT port the descriptors announce under `config`: `link.srt_port`, else the port
+    /// the automatic listener runs on; `None` while there is no listener to offer.
+    #[must_use]
+    pub fn announced_srt_port(&self, config: &Config) -> Option<u16> {
+        match srt_port_wanted(config)? {
+            SrtPort::Fixed(port) => Some(port),
+            SrtPort::Auto => self.inner.srt.status().port,
+        }
+    }
+
+    /// Runs the SRT listener of the link until `cancel`: starts it while there are
+    /// `link.peers` or a cluster (on `link.srt_port`, or on an automatic port while that is
+    /// empty), restarts only it when the port changes, and binds again every 10 s while the
+    /// port cannot be bound.
     pub fn spawn_srt(&self, cancel: CancellationToken) {
         let this = self.clone();
         tokio::spawn(async move { this.manage_srt(cancel).await });
@@ -550,38 +563,49 @@ impl LinkPublisher {
 
     async fn manage_srt(&self, cancel: CancellationToken) {
         let mut events = self.inner.store.subscribe();
-        let mut running: Option<(u16, CancellationToken, tokio::task::JoinHandle<()>)> = None;
+        // The wanted port and the port the listener runs on.
+        let mut running: Option<(SrtPort, u16, CancellationToken, tokio::task::JoinHandle<()>)> =
+            None;
         let mut retry: Option<tokio::time::Instant> = None;
         loop {
             let config = self.inner.store.config();
-            // Peers and the other nodes of a cluster are served by the same listener.
-            let want = (config.link.publishes() || config.cluster.is_some())
-                .then_some(config.link.srt_port)
-                .flatten();
-            if running.as_ref().map(|r| r.0) != want {
-                if let Some((_, stop, task)) = running.take() {
+            let want = srt_port_wanted(&config);
+            // An automatic port that a configured SRT listener now wants is given up.
+            let keep = running.as_ref().is_some_and(|r| {
+                Some(r.0) == want
+                    && (r.0 != SrtPort::Auto || !configured_srt_ports(&config).contains(&r.1))
+            });
+            if !keep && (running.is_some() || want.is_some() && retry.is_none()) {
+                if let Some((_, _, stop, task)) = running.take() {
                     stop.cancel();
                     let _ = task.await;
                 }
                 self.inner.srt.purge_all();
                 self.inner.srt.set_status(None, None);
                 retry = None;
-                if let Some(port) = want {
-                    match self.bind_srt(port).await {
+                if let Some(wanted) = want {
+                    match self.bind_wanted(&config, wanted).await {
                         Ok(server) => {
-                            tracing::info!(port, "the link SRT listener is up");
+                            let port = server.local_addr().port();
+                            tracing::info!(
+                                port,
+                                automatic = wanted == SrtPort::Auto,
+                                "the link SRT listener is up"
+                            );
                             self.inner.srt.set_status(Some(port), None);
                             let stop = cancel.child_token();
                             let task = tokio::spawn(self.clone().accept_loop(server, stop.clone()));
-                            running = Some((port, stop, task));
+                            running = Some((wanted, port, stop, task));
                         }
                         Err(e) => {
-                            tracing::error!(port, "cannot start the link SRT listener: {e}");
+                            tracing::error!("cannot start the link SRT listener: {e}");
                             self.inner.srt.set_status(None, Some(e));
                             retry = Some(tokio::time::Instant::now() + BIND_RETRY);
                         }
                     }
                 }
+            } else if want.is_none() {
+                retry = None;
             }
             tokio::select! {
                 () = cancel.cancelled() => break,
@@ -589,21 +613,48 @@ impl LinkPublisher {
                     if matches!(event, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
                         break;
                     }
+                    // A changed config is looked at again at once, a failed bind included.
+                    retry = None;
                 }
                 () = async {
                     match retry {
                         Some(at) => tokio::time::sleep_until(at).await,
                         None => std::future::pending().await,
                     }
-                } => {}
+                } => {
+                    retry = None;
+                }
             }
         }
-        if let Some((_, stop, task)) = running {
+        if let Some((_, _, stop, task)) = running {
             stop.cancel();
             let _ = task.await;
         }
         self.inner.srt.purge_all();
         self.inner.srt.set_status(None, None);
+    }
+
+    /// Binds the listener for `wanted`: the configured port, or for an automatic one
+    /// [`AUTO_SRT_PORT`] when no configured SRT listener uses it and it is free, else a port
+    /// the system picks.
+    async fn bind_wanted(&self, config: &Config, wanted: SrtPort) -> Result<SrtServer, String> {
+        match wanted {
+            SrtPort::Fixed(port) => self
+                .bind_srt(port)
+                .await
+                .map_err(|e| format!("port {port}: {e}")),
+            SrtPort::Auto => {
+                if !configured_srt_ports(config).contains(&AUTO_SRT_PORT)
+                    && udp_port_free(AUTO_SRT_PORT)
+                    && let Ok(server) = self.bind_srt(AUTO_SRT_PORT).await
+                {
+                    return Ok(server);
+                }
+                self.bind_srt(0)
+                    .await
+                    .map_err(|e| format!("an automatic port: {e}"))
+            }
+        }
     }
 
     async fn bind_srt(&self, port: u16) -> Result<SrtServer, String> {
@@ -672,6 +723,58 @@ impl LinkPublisher {
             Err(e) => tracing::debug!("a link SRT caller was lost before it was accepted: {e}"),
         }
     }
+}
+
+/// The port the link SRT listener prefers while `link.srt_port` is empty.
+pub const AUTO_SRT_PORT: u16 = 8890;
+
+/// Which port the link SRT listener wants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SrtPort {
+    /// `link.srt_port`.
+    Fixed(u16),
+    /// [`AUTO_SRT_PORT`], or a free port when that one is taken.
+    Auto,
+}
+
+/// The port the link SRT listener wants under `config`: none without peers and cluster
+/// (nobody may connect) or with `link.srt_port: 0`.
+pub(crate) fn srt_port_wanted(config: &Config) -> Option<SrtPort> {
+    if !config.link.publishes() && config.cluster.is_none() {
+        return None;
+    }
+    match config.link.srt_port {
+        Some(0) => None,
+        Some(port) => Some(SrtPort::Fixed(port)),
+        None => Some(SrtPort::Auto),
+    }
+}
+
+/// The UDP ports of the SRT listeners the config names (`srt` inputs and outputs in listener
+/// mode): an automatic port never takes one of them.
+pub(crate) fn configured_srt_ports(config: &Config) -> HashSet<u16> {
+    use gammity_config::model::{Input, Output, SrtMode};
+    let outputs = config
+        .streams
+        .iter()
+        .flat_map(|s| s.outputs.iter())
+        .chain(config.multiplexes.iter().flat_map(|m| m.outputs.iter()));
+    let inputs = config.streams.iter().flat_map(|s| s.inputs.iter());
+    outputs
+        .filter_map(|o| match o {
+            Output::Srt(srt) if srt.mode == SrtMode::Listener => Some(srt.port),
+            _ => None,
+        })
+        .chain(inputs.filter_map(|i| match i {
+            Input::Srt(srt) if srt.mode == SrtMode::Listener => Some(srt.port),
+            _ => None,
+        }))
+        .collect()
+}
+
+/// Whether nothing on this machine holds UDP `port` on the IPv4 wildcard address.
+fn udp_port_free(port: u16) -> bool {
+    std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, port)).is_ok()
 }
 
 // ---- one connection --------------------------------------------------------------------

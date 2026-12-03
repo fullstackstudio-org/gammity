@@ -50,6 +50,7 @@
   import { pendingRenames, rememberIds, restoreIds, type IdRename } from '../lib/form/renames';
   import Field from '../lib/form/Field.svelte';
   import FormSection from '../lib/form/FormSection.svelte';
+  import { fieldHelp } from '../lib/form/labels';
   import UpdatesBlock from '../lib/components/UpdatesBlock.svelte';
   import CapabilitiesPanel from '../lib/components/transcode/CapabilitiesPanel.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
@@ -105,6 +106,25 @@
   } satisfies BodyApi;
 
   const keys = $derived(managedKeys(section));
+
+  // The link settings fill themselves in: their placeholders show what an empty field stands
+  // for (the effective defaults of GET /api/v1/link, live).
+  $effect(() => {
+    if (section.key !== 'link') return;
+    live.watchLink();
+    return () => live.unwatchLink();
+  });
+  /** The placeholder of a setting whose default the server derives, if any. */
+  function derivedPlaceholder(path: string): string | undefined {
+    const link = live.link;
+    if (path === 'link.id') return link?.default_id ? `Default: ${link.default_id}` : undefined;
+    if (path === 'link.advertise') return link?.default_advertise ? `Default: ${link.default_advertise}` : 'For example https://origin.example:8443';
+    if (path === 'link.srt_port') {
+      if (link?.srt?.automatic && link.srt.port != null) return `Automatic: ${link.srt.port}`;
+      return 'Automatic';
+    }
+    return undefined;
+  }
   const plainGroups = $derived(body ? [] : (section.groups ?? []));
 
   let model = $state.raw<SchemaModel | null>(null);
@@ -676,6 +696,8 @@
                   path={p}
                   exclude={p === 'descramble' ? ['none'] : []}
                   label={scalar && group.title && !group.intro ? group.title : undefined}
+                  placeholder={derivedPlaceholder(p)}
+                  help={fieldHelp(p)}
                   captionless={scalar && !!group.title && !!group.intro}
                   headless={entries && !!group.title}
                   bare={bare}

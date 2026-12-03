@@ -2055,7 +2055,7 @@ impl Validator {
         if let Some(port) = c
             .link
             .srt_port
-            .filter(|_| c.link.publishes() || c.cluster.is_some())
+            .filter(|p| *p != 0 && (c.link.publishes() || c.cluster.is_some()))
         {
             srt_ports.insert(port, "link.srt_port".to_owned());
         }

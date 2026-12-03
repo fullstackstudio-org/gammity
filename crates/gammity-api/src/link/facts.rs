@@ -41,6 +41,8 @@ const MAX_RANGES_PER_TICK: usize = 64;
 #[derive(Debug, Default)]
 pub(crate) struct Collector {
     config: Option<Arc<Config>>,
+    /// The SRT port the fixed facts announce.
+    srt_port: Option<u16>,
     fixed: HashMap<String, Arc<FixedFacts>>,
     /// Per stream: the PSI revision the service facts are from.
     service: HashMap<String, (u64, Option<Arc<ServiceFacts>>)>,
@@ -112,16 +114,23 @@ fn channel_revision(snapshot: &gammity_epg::model::ChannelSnapshot) -> String {
 }
 
 impl Collector {
-    fn fixed_for(&mut self, config: &Arc<Config>) {
-        if self.config.as_ref().is_some_and(|c| Arc::ptr_eq(c, config)) {
+    fn fixed_for(&mut self, config: &Arc<Config>, srt_port: Option<u16>) {
+        if self.config.as_ref().is_some_and(|c| Arc::ptr_eq(c, config)) && self.srt_port == srt_port
+        {
             return;
         }
         self.fixed = config
             .streams
             .iter()
             .filter(|s| s.enabled)
-            .map(|s| (s.id.clone(), Arc::new(FixedFacts::from_config(config, s))))
+            .map(|s| {
+                (
+                    s.id.clone(),
+                    Arc::new(FixedFacts::with_srt_port(config, s, srt_port)),
+                )
+            })
             .collect();
+        self.srt_port = srt_port;
         self.service.retain(|id, _| self.fixed.contains_key(id));
         self.ranges_read.retain(|id, _| self.fixed.contains_key(id));
         self.config = Some(Arc::clone(config));
@@ -189,7 +198,7 @@ impl LinkPublisher {
         let mut collector = self.inner.collector.lock().await;
         let c = &mut *collector;
         let config = self.served(&file);
-        c.fixed_for(&config);
+        c.fixed_for(&config, self.announced_srt_port(&file));
         c.epg_revisions(api);
 
         let mut psi_budget = MAX_PSI_PER_TICK;

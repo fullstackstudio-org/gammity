@@ -50,10 +50,7 @@ impl Validator {
                 "must be a base address such as https://origin.example:8443 (http or https, a host, no path, user name or query)",
             );
         }
-        if link.srt_port == Some(0) {
-            self.error("link.srt_port", "must be a port from 1 to 65535");
-        }
-        if link.srt_port.is_some() && !link.publishes() && c.cluster.is_none() {
+        if link.srt_port.is_some_and(|p| p != 0) && !link.publishes() && c.cluster.is_none() {
             self.warn(
                 "link.srt_port",
                 "no link.peers and no cluster: nobody may connect, so no SRT listener is started",
@@ -418,10 +415,10 @@ impl Validator {
                 "must name at least one transport",
             );
         }
-        if o.enabled && o.transports == [LinkTransport::Srt] && self.link_srt_port.is_none() {
+        if o.enabled && o.transports == [LinkTransport::Srt] && self.link_srt_port == Some(0) {
             self.warn(
                 &format!("{base}.transports"),
-                "only srt is offered but link.srt_port is not set: peers cannot pull this stream",
+                "only srt is offered but link.srt_port is 0 (no SRT listener): peers cannot pull this stream",
             );
         }
     }
@@ -1067,9 +1064,17 @@ mod tests {
         let w = at(&found, "link.srt_port");
         assert_eq!(w.len(), 1, "{found:?}");
         assert!(!w[0].is_error());
-        // An output that offers only SRT without a port offers nothing.
+        // Without a port the listener picks one by itself: clean.
         let json = config(
             &format!(r#"{{ "peers": [{{ "id": "edge", "key": "{KEY}" }}] }}"#),
+            &streams(r#"["srt"]"#),
+            LISTENERS,
+        );
+        let found = issues(&json);
+        assert!(found.is_empty(), "{found:?}");
+        // An output that offers only SRT while the listener is off offers nothing.
+        let json = config(
+            &format!(r#"{{ "srt_port": 0, "peers": [{{ "id": "edge", "key": "{KEY}" }}] }}"#),
             &streams(r#"["srt"]"#),
             LISTENERS,
         );

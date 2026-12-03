@@ -184,17 +184,29 @@ pub fn codecs(facts: &StreamFacts) -> Vec<String> {
 }
 
 impl FixedFacts {
-    /// Copies the whitelisted fields of `stream` out of `config`.
+    /// Copies the whitelisted fields of `stream` out of `config`, with `link.srt_port` as
+    /// the port of the SRT listener.
     #[must_use]
     pub fn from_config(config: &Config, stream: &Stream) -> Self {
+        Self::with_srt_port(
+            config,
+            stream,
+            config.link.srt_port.filter(|port| *port != 0),
+        )
+    }
+
+    /// Copies the whitelisted fields of `stream` out of `config`; `listener` is the UDP port
+    /// of the link SRT listener (configured or automatic), `None` while there is none.
+    #[must_use]
+    pub fn with_srt_port(config: &Config, stream: &Stream, listener: Option<u16>) -> Self {
         let link = grants::link_output(stream);
         let offered = |t: LinkTransport| link.is_none_or(|o| o.transports.contains(&t));
-        // The SRT listener runs while there are peers and a port (task 15L.11); a descriptor
-        // must not offer what does not exist.
+        // The SRT listener runs while there are peers or a cluster (task 15L.11); a
+        // descriptor must not offer what does not exist.
         let srt_port = if (config.link.publishes() || config.cluster.is_some())
             && offered(LinkTransport::Srt)
         {
-            config.link.srt_port
+            listener
         } else {
             None
         };

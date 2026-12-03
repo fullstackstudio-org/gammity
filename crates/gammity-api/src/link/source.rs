@@ -645,11 +645,14 @@ impl GammitySource {
                 self.stats.set_transport("srt", None);
                 let Some((port, hint)) = descriptor.as_deref().and_then(srt_offer) else {
                     return failed(
-                        "the upstream does not offer SRT for this stream (link.srt_port is not set there, or its link output offers HTTP only)"
+                        "the upstream does not offer SRT for this stream (its link.srt_port is 0, or its link output offers HTTP only)"
                             .to_owned(),
                         false,
                     );
                 };
+                // The port the publisher announces, unless the upstream entry names the one
+                // it is reached at (a port forward).
+                let port = upstream.spec().srt_port.unwrap_or(port);
                 let latency_ms = srt_latency_ms(self.latency_ms, plan.latency_ms, hint);
                 self.stats.set_transport("srt", Some(latency_ms));
                 let request = SrtPull {

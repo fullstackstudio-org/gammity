@@ -174,8 +174,8 @@ impl fmt::Debug for EpgDocument {
 /// `transports`) and of this input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SrtPull {
-    /// The publisher's UDP port (`link.srt_port` there); the host is the one of the
-    /// upstream's URL.
+    /// The publisher's UDP port (the one its descriptor announces, or the upstream entry's
+    /// `srt_port`); the host is the one of the upstream's URL.
     pub port: u16,
     /// The latency to ask for: the largest of what the input, the upstream entry and the
     /// publisher want.

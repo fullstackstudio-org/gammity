@@ -234,7 +234,8 @@ export const MENU: { title: string; sections: Section[] }[] = [
         // setting); the form below keeps the link id, and every setting of those lists under Advanced.
         blocks: ['link', 'cluster'],
         groups: [
-          { path: 'link', title: 'Link', intro: 'The name of this server towards linked servers, the address they reach it at, and the SRT port they may pull streams over.', only: ['id', 'advertise', 'srt_port'] },
+          { path: 'link', title: 'Link', intro: 'The name of this server towards linked servers and the address they reach it at. Both fill themselves in; type only to change them.', only: ['id', 'advertise'] },
+          { path: 'link', title: 'SRT port (automatic when empty)', intro: 'One UDP port serves every stream, because a caller names the stream it wants; without a port gammity picks one and tells the other servers.', only: ['srt_port'], advanced: true, parent: 'Link' },
           { path: 'link', title: 'Every setting of peers, upstreams and mirror rules', only: ['peers', 'upstreams', 'mirrors'], advanced: true, parent: 'Link' },
           { path: 'cluster', title: 'Cluster', intro: 'Run several servers as one. The Cluster page shows the nodes and has the same settings in more detail.' },
         ],

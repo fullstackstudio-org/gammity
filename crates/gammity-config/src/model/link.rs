@@ -59,17 +59,25 @@ pub const MAX_LINK_HOPS: usize = 8;
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Link {
-    /// The link id of this server: what a subscriber signs its requests to (the audience of
-    /// the signature) and names as the upstream's `publisher` (a-z, 0-9, `_`, `-`).
-    /// Default: `cluster.id` when there is a cluster, else the random instance id kept in
-    /// `<data_dir>/link/instance.json` (shown in `GET /api/v1/link`). Set it explicitly so
-    /// the subscribers' config does not depend on a generated value.
+    /// The name of this server towards linked servers; empty uses the host name.
+    ///
+    /// What a subscriber signs its requests to (the audience of the signature) and names as
+    /// the upstream's `publisher` (a-z, 0-9, `_`, `-`). Default: `cluster.id` when there is
+    /// a cluster (every node presents the one publisher), else the id kept in
+    /// `<data_dir>/link/instance.json`: the host name of the first start (lower-case, other
+    /// characters as `-`), or the random instance id of an install that predates that. The
+    /// effective id is shown in `GET /api/v1/link`; it never changes by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    /// The base address other servers use to reach this server's link listener, for example
+    /// The address other servers reach this server at; empty derives it from the listeners.
+    ///
+    /// The base address of this server's link listener, for example
     /// `https://origin.example:8443` (scheme, host and port; no path). It is the address in
-    /// the join codes made under Link, Add a peer: set once, it sticks for every code. A
-    /// request that names an address of its own wins. Default: none (the dashboard asks).
+    /// the join codes made under Link, Add a peer; a request that names an address of its own
+    /// wins. Default: the `url` of this node in `cluster.nodes`, else the first listener with
+    /// the `link` role on an address other than loopback (an unspecified bind address takes
+    /// the first address of an interface that is up), `https` when that listener has TLS.
+    /// The derived address is shown in `GET /api/v1/link`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advertise: Option<String>,
     /// The peers that may read streams of this server (default closed: without peers,
@@ -81,12 +89,17 @@ pub struct Link {
     /// input uses it, so its state shows in `GET /api/v1/link`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upstreams: Vec<LinkUpstream>,
-    /// UDP port of the SRT listener of the link (one listener for every peer, on all IPv4
-    /// addresses). Set it to offer the SRT transport: peers pull a stream over SRT when
-    /// their `transport` says `srt`. Every caller is authorised during the SRT handshake
-    /// with its link key (a signed stream id, and a passphrase derived from the key); a
-    /// caller without a valid signature never receives a byte. Needs `peers` or a `cluster`;
-    /// without either no listener is started. The other nodes of a cluster pull over it too. Default: none (HTTP-TS only).
+    /// The UDP port peers pull streams over SRT from; empty picks one by itself.
+    ///
+    /// One SRT listener serves every stream of this server (a caller names the stream in its
+    /// SRT stream id), so the port is per server, not per stream, and has nothing to do with
+    /// the ports of `srt` outputs. Without a port the listener starts on 8890, or on a free
+    /// port when 8890 is taken, and the descriptors announce it, so subscribers need no
+    /// setting; set a port to keep it fixed (a firewall rule), or `0` to offer HTTP-TS only.
+    /// Every caller is authorised during the SRT handshake with its link key (a signed stream
+    /// id, and a passphrase derived from the key); a caller without a valid signature never
+    /// receives a byte. Runs only with `peers` or a `cluster`; the other nodes of a cluster
+    /// pull over it too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub srt_port: Option<u16>,
     /// Mirror rules: for every stream in the catalogue of the named upstreams
@@ -261,6 +274,12 @@ pub struct LinkUpstream {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 20, max = 10_000))]
     pub srt_latency_ms: Option<u32>,
+    /// The UDP port to call for SRT pulls when the upstream's SRT listener is reached on
+    /// another port than the one it announces (a port forward). Default: the port in the
+    /// upstream's descriptor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub srt_port: Option<u16>,
     /// Allow an `http://` URL. Requests and answers are signed either way, but over plain
     /// HTTP anyone on the path can read the streams.
     #[serde(default, skip_serializing_if = "d::is_false")]

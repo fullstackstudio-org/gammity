@@ -30,6 +30,10 @@ function failover(prefix: string): Record<string, string> {
 
 /** Field labels by path (list indexes removed). */
 export const FIELD_LABELS: Record<string, string> = {
+  // The link of this server (Settings, Link & cluster).
+  'link.id': 'Link ID',
+  'link.advertise': 'Reachable at',
+  'link.srt_port': 'SRT port (automatic when empty)',
   // Quality monitoring, of a stream and of every stream (the Quality settings screen words the rest in its own sentences).
   ...Object.fromEntries(
     ['quality', 'settings.quality'].flatMap((q) => [
@@ -183,6 +187,17 @@ export const LIST_WORDS: Record<string, { add?: string; empty?: string }> = {
   'transcoders.burn': BURN_WORDS,
 };
 export const listWords = (path: string) => LIST_WORDS[plainPath(path)];
+
+/**
+ * Help lines of settings whose schema description is too technical for a form (one plain
+ * sentence each), by path.
+ */
+export const FIELD_HELP: Record<string, string> = {
+  'link.id': 'Other servers sign their requests to this name; empty uses the host name (in a cluster, the cluster id, the same on every node).',
+  'link.advertise': 'Put in every join code you make; empty uses the address of the first link listener on this machine.',
+  'link.srt_port': 'Set a port only to keep it fixed, for a firewall rule; 0 offers HTTP only.',
+};
+export const fieldHelp = (path: string): string | undefined => FIELD_HELP[plainPath(path)];
 
 /** Placeholders of list fields by path. */
 export const PLACEHOLDERS: Record<string, string> = {
