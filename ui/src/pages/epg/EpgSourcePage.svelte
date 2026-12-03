@@ -63,6 +63,8 @@
   const epg = (): Row => (api.draft.epg ??= {});
   const sources = (): Row[] => (epg().sources ??= []);
   const exports = (): Row[] => (epg().exports ??= []);
+  /** Read-only view for $derived and templates: never creates the list (writing there is forbidden). */
+  const exportsView = (): Row[] => api.draft.epg?.exports ?? [];
 
   let index = $state(-1);
   /** The exports this page keeps in step when the source is renamed. */
@@ -100,8 +102,8 @@
     });
   });
 
-  const members = $derived(src ? exports().filter((e) => exportUses(e, id)) : []);
-  const others = $derived(exports().filter((e) => !exportUses(e, id)));
+  const members = $derived(src ? exportsView().filter((e) => exportUses(e, id)) : []);
+  const others = $derived(exportsView().filter((e) => !exportUses(e, id)));
 
   // ---- schema nodes ------------------------------------------------------------------------
 
@@ -413,7 +415,7 @@
       intro="What gammity makes of this guide: an XMLTV file on disk and/or a link other players can fetch. This is the result, not a source."
     >
       {#each members as e (e)}
-        {@const i = exports().indexOf(e)}
+        {@const i = exportsView().indexOf(e)}
         <EpgPublish {api} exp={e} index={i} sourceId={id} onremove={() => removePublish(e)} ondetach={() => detach(e)} />
       {:else}
         <p class="none">Not published. Add an XMLTV file or a link to make this guide available to other players.</p>
