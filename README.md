@@ -92,6 +92,7 @@ gammity ships no keys, card data or server addresses, and you are responsible fo
 - [docs/dvb.md](docs/dvb.md): receiving from DVB tuners (satellite, terrestrial, cable): configuration, scanning, running without root, troubleshooting.
 - [docs/capture.md](docs/capture.md): webcams, HDMI capture sticks and sound cards (V4L2 and ALSA) as inputs: configuration, the device picker, hot-plug, status, permissions (`scripts/capture-loopback-e2e.sh` is an opt-in loopback test). `scripts/capture-loopback-e2e.sh` is an opt-in loopback test (`v4l2loopback`, `snd-aloop`).
 - [docs/pcap.md](docs/pcap.md): replaying a pcap or pcapng recording as an input: the flow, RTP, pacing on the capture timestamps, looping.
+- [docs/ts-tools.md](docs/ts-tools.md): `gammity ts fix|resync|retime`: repair and retime transport stream files.
 - [docs/cas.md](docs/cas.md): conditional access: BISS, softcam (newcamd) descrambling, BISS output
   scrambling and the DVB Simulcrypt head-end.
 - [docs/auth-backend.md](docs/auth-backend.md): access control: the IP allow list (addresses, networks, ranges), static tokens and users, and an HTTP backend that answers with a status.

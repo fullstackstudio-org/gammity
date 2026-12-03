@@ -24,6 +24,7 @@
 //! - [`keyframe`]: packet-by-packet keyframe detection for H.264, HEVC and MPEG-2 video.
 //! - [`scte35`]: SCTE-35 splice information sections (ad cues): parse, serialize, `pts_adjustment`.
 //! - [`timeline`]: [`TimelineRewriter`] folds PCR/PTS/DTS jumps into one continuous timeline.
+//! - [`tools`]: offline file tools: [`tools::Resync`], [`tools::Fixer`] and [`tools::Retimer`].
 //! - [`t2mi`]: T2-MI (DVB-T2 modulator interface) decapsulation: the inner TS of one PLP.
 //!
 //! Everything here is synchronous, allocation-aware and never panics on untrusted input:
@@ -52,6 +53,7 @@ pub mod teletext;
 pub mod teletext_encode;
 pub mod text;
 pub mod timeline;
+pub mod tools;
 
 pub use aligner::{Aligned, TsAligner};
 pub use crc::crc32_mpeg2;

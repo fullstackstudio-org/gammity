@@ -15,6 +15,7 @@ pub mod schema;
 pub mod service;
 pub mod tls;
 pub mod token;
+pub mod ts;
 pub mod update;
 pub mod update_helper;
 pub mod user;

@@ -64,6 +64,8 @@ pub const DVB: &str = "dvb";
 pub const EPG: &str = "epg";
 /// Clusters.
 pub const CLUSTER: &str = "cluster";
+/// The transport stream file tools.
+pub const TS_TOOLS: &str = "ts-tools";
 
 /// Every page in the table (for the test).
 pub const ALL: &[&str] = &[
@@ -96,6 +98,7 @@ pub const ALL: &[&str] = &[
     DVB,
     EPG,
     CLUSTER,
+    TS_TOOLS,
 ];
 
 /// The full address of a page.

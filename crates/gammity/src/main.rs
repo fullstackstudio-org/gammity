@@ -184,6 +184,16 @@ enum Command {
         #[command(subcommand)]
         command: DoctorCommand,
     },
+    /// Repair and retime transport stream files.
+    ///
+    /// Offline tools for TS files: fix continuity counters and broken packets, resync to
+    /// 188-byte packets (also from 192 and 204-byte input), shift PCR, PTS and DTS. They
+    /// read one file and write another; the input is never changed.
+    #[command(subcommand_required = true, arg_required_else_help = true)]
+    Ts {
+        #[command(subcommand)]
+        command: TsCommand,
+    },
     /// Get and renew Let's Encrypt certificates.
     ///
     /// TLS certificates of the HTTP listeners (Let's Encrypt with certbot). See docs/tls.md.
@@ -243,6 +253,73 @@ enum TlsCommand {
         /// The certificate's directory (default: `$RENEWED_LINEAGE`, set by certbot).
         #[arg(long, value_name = "DIR")]
         lineage: Option<PathBuf>,
+    },
+}
+
+/// The files of a `gammity ts` command.
+#[derive(Debug, clap::Args)]
+struct TsFiles {
+    /// The transport stream file to read.
+    input: PathBuf,
+    /// The file to write (it must not exist yet, unless `--force`).
+    output: PathBuf,
+    /// Overwrite the output file when it exists.
+    #[arg(short, long)]
+    force: bool,
+}
+
+impl From<TsFiles> for cli::ts::Files {
+    fn from(f: TsFiles) -> Self {
+        Self {
+            input: f.input,
+            output: f.output,
+            force: f.force,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+enum TsCommand {
+    /// Repair continuity counters and drop broken packets.
+    ///
+    /// Makes the continuity counter of every PID count on, drops packets without a sync byte,
+    /// with the error flag, with a reserved or too long adaptation field, and exact duplicates
+    /// of the packet before. Packets are found by their sync bytes first, as `resync` does.
+    Fix {
+        #[command(flatten)]
+        files: TsFiles,
+    },
+    /// Cut a file into whole 188-byte packets again.
+    ///
+    /// Finds the packet size itself (188, 192 with a 4-byte time stamp as in .m2ts, or 204
+    /// with 16 bytes of parity) and skips damaged stretches.
+    Resync {
+        #[command(flatten)]
+        files: TsFiles,
+        /// The packet size of the input instead of detecting it.
+        #[arg(long, value_name = "BYTES", value_parser = clap::value_parser!(u16).range(188..=204))]
+        packet_size: Option<u16>,
+    },
+    /// Shift PCR, PTS and DTS by a fixed time.
+    ///
+    /// Give `--offset` (added to every timestamp) or `--start` (the first timestamp of the
+    /// file becomes this). A time is seconds (`10`, `-2.5`), milliseconds (`500ms`) or
+    /// `hh:mm:ss`.
+    Retime {
+        #[command(flatten)]
+        files: TsFiles,
+        /// Add this time to every timestamp (negative: earlier).
+        #[arg(
+            long,
+            value_name = "TIME",
+            allow_hyphen_values = true,
+            conflicts_with = "start",
+            required_unless_present = "start"
+        )]
+        offset: Option<String>,
+        /// Make the first timestamp of the file this time.
+        #[arg(long, value_name = "TIME", allow_hyphen_values = true)]
+        start: Option<String>,
     },
 }
 
@@ -532,6 +609,7 @@ const GROUPS: &[(&str, &[&str])] = &[
     ),
     ("Operate", &["status", "restart", "reload", "cluster"]),
     ("Diagnose", &["doctor", "version"]),
+    ("Tools", &["ts"]),
     ("Install and update", &["service", "update"]),
 ];
 
@@ -575,6 +653,15 @@ const EXAMPLES: &[(&str, &str)] = &[
         "update",
         "gammity update --check\n  sudo gammity update\n  sudo gammity update --rollback",
     ),
+    ("ts fix", "gammity ts fix broken.ts fixed.ts"),
+    (
+        "ts resync",
+        "gammity ts resync recording.m2ts recording.ts\n  gammity ts resync --packet-size 204 asi.bin asi.ts",
+    ),
+    (
+        "ts retime",
+        "gammity ts retime in.ts out.ts --offset 10\n  gammity ts retime in.ts out.ts --start 0:00:00",
+    ),
     ("status", "gammity status\n  gammity status --json"),
     ("restart", "sudo gammity restart"),
     ("reload", "sudo gammity reload"),
@@ -603,6 +690,7 @@ const PAGES: &[(&str, &str)] = &[
     ("reload", gammity::docs::RELOAD),
     ("service", gammity::docs::SERVICE),
     ("cluster", gammity::docs::CLUSTER),
+    ("ts", gammity::docs::TS_TOOLS),
     ("doctor", gammity::docs::DOCTOR),
     ("doctor net", gammity::docs::DOCTOR_NET),
     ("doctor tls", gammity::docs::DOCTOR_TLS),
@@ -964,6 +1052,24 @@ fn main() -> ExitCode {
                     json,
                     exit_code,
                 })
+            }
+        },
+        Command::Ts { command } => match command {
+            TsCommand::Fix { files } => report(cli::ts::fix(&files.into(), None)),
+            TsCommand::Resync { files, packet_size } => {
+                report(cli::ts::resync(&files.into(), packet_size.map(usize::from)))
+            }
+            TsCommand::Retime {
+                files,
+                offset,
+                start,
+            } => {
+                let shift = match (offset, start) {
+                    (Some(t), _) => cli::ts::parse_time(&t).map(cli::ts::Shift::Offset),
+                    (None, Some(t)) => cli::ts::parse_time(&t).map(cli::ts::Shift::Start),
+                    (None, None) => Err(anyhow::anyhow!("give --offset or --start")),
+                };
+                report(shift.and_then(|shift| cli::ts::retime(&files.into(), None, shift)))
             }
         },
         Command::Token { command } => match command {

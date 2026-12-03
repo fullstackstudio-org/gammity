@@ -33,6 +33,9 @@ Diagnose
   doctor         Check the host: network settings, Let's Encrypt readiness
   version        Print the version, commit and build date
 
+Tools
+  ts             Repair and retime transport stream files
+
 Install and update
   service        Install gammity as a systemd service
   update         Update gammity to the latest release, or roll back
@@ -143,6 +146,11 @@ hash) as JSON on stdout. The roles are `admin`, `operator`, `observer` and `stre
 For a user who is locked out, on the server itself: `gammity user reset-password <name> -c <config>` gives a new random
 password (printed once, line `New password of '<name>': ...`) that must be changed at the next login, and
 `gammity user reset-2fa <name> -c <config>` turns off two-factor authentication. See [the API](api.md#authentication).
+
+## `gammity ts`
+
+`gammity ts fix`, `resync` and `retime` repair and retime transport stream files: continuity counters and broken packets,
+188, 192 and 204-byte packets, PCR, PTS and DTS. They read one file and write another. See [ts-tools.md](ts-tools.md).
 
 ## `gammity import`
 

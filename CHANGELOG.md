@@ -9,6 +9,10 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- **TS file tools**: `gammity ts fix IN OUT` repairs continuity counters and drops broken and duplicate packets,
+  `gammity ts resync IN OUT` cuts a file into 188-byte packets again (also from 192-byte `.m2ts` and 204-byte input, and
+  past damaged stretches) and `gammity ts retime IN OUT --offset T|--start T` shifts PCR, PTS and DTS. They never change
+  the input file. See [docs/ts-tools.md](docs/ts-tools.md).
 - **pcap input**: a `pcap` input replays a pcap or pcapng recording as a live source: the TS of one UDP or RTP flow (the
   first flow that carries TS, or `flow: "239.1.1.1:5000"`), RTP stripped, paced on the capture timestamps, optionally
   looping with continuous counters. A small pure-Rust parser (`gammity_ts::pcap`) reads Ethernet, VLAN, Linux cooked,
