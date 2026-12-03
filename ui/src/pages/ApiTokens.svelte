@@ -89,7 +89,7 @@
 </PageHeader>
 
 {#if tokens.length === 0}
-  <EmptyState title="No API tokens yet." text="Create one for a script or another dashboard to call the API." />
+  <EmptyState art="drm" title="No API tokens yet." text="Create one for a script or another dashboard to call the API." />
 {:else}
   <div class="list">
     <table class="ut" aria-label="API tokens">

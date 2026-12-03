@@ -362,7 +362,7 @@
     {#if failure}<p class="alert" role="alert">Could not load the users: {failure}</p>{/if}
 
     {#if loaded && users.length === 0 && !failure}
-      <EmptyState
+      <EmptyState art="users"
         title="No users yet."
         text="Without users nobody can sign in. At the next start gammity creates the account admin with the password gammity. Add an administrator now and keep the password somewhere safe."
       >
