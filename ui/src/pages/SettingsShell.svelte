@@ -14,6 +14,7 @@
   import PageHeader from '../lib/components/PageHeader.svelte';
   import Tabs from '../lib/components/Tabs.svelte';
   import CasSystems from './CasSystems.svelte';
+  import AlertRules from '../lib/components/AlertRules.svelte';
   import DrmProviders from '../lib/components/DrmProviders.svelte';
   import TlsBlock from '../lib/components/TlsBlock.svelte';
   import ApiTokens from './ApiTokens.svelte';
@@ -92,7 +93,9 @@
     <Embedded>
       {#key section.key}
         {#each section.blocks ?? [] as block (block)}
-          {#if block === 'users'}
+          {#if block === 'alertrules'}
+            <AlertRules />
+          {:else if block === 'users'}
             {#if auth.canAdmin}
               {#await lazy.users() then page}
                 <page.default />

@@ -65,7 +65,7 @@ export interface EmptyList {
 export type LeadKey = 'updates' | 'hardware' | 'geoip';
 
 /** A live block drawn above the form of a section (state that sits next to the setting it belongs to). */
-export type BlockKey = 'users' | 'tokens' | 'cas-live' | 'host' | 'link' | 'cluster' | 'drm' | 'tls';
+export type BlockKey = 'alertrules' | 'users' | 'tokens' | 'cas-live' | 'host' | 'link' | 'cluster' | 'drm' | 'tls';
 
 export interface Section {
   key: SectionKey;
@@ -268,10 +268,12 @@ export const MENU: { title: string; sections: Section[] }[] = [
         key: 'alerts',
         label: 'Alerts',
         title: 'Alerts',
-        context: 'Send metrics to InfluxDB or Zabbix, and alerts to a webhook, Slack, Telegram or e-mail.',
+        context: 'Rules that raise alerts, and where alerts and metrics go: Slack, Teams, Telegram, e-mail, PagerDuty, Opsgenie, a webhook, InfluxDB or Zabbix.',
         kind: 'form',
+        // The rules are drawn by the block above the form (their live state sits next to each rule).
+        blocks: ['alertrules'],
         groups: [
-          { path: 'monitoring', title: 'Exporters', intro: 'Metrics go to InfluxDB or Zabbix, alerts to a webhook, Slack, Telegram or e-mail. Each exporter runs on its own and never slows a stream down.', only: ['exporters'] },
+          { path: 'monitoring', title: 'Exporters', intro: 'Alerts go to Slack, Microsoft Teams, Telegram, e-mail, PagerDuty, Opsgenie or a webhook, metrics to InfluxDB or Zabbix. Each exporter runs on its own and never slows a stream down.', only: ['exporters'] },
           {
             path: 'monitoring',
             title: 'Certificate expiry',
@@ -433,6 +435,8 @@ export const CLUSTER_SECTION: Section = {
  */
 export const HIDDEN_KEYS: Record<string, string[]> = {
   cluster: ['previous_secret', 'next_secret'],
+  // Drawn by the alert rules block, not by the form.
+  monitoring: ['rules'],
 };
 
 /** The objects of the config the forms are responsible for; every key of them must be in a group. */
