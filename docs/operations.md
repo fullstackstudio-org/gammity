@@ -929,8 +929,10 @@ On the remote server (Studio 2):
 ## Monitoring export
 
 `monitoring.exporters[]` pushes numbers and events to other systems. Metrics go to InfluxDB and Zabbix; events
-(alerts) go to a webhook, Slack, Telegram or e-mail, described in [alerts.md](alerts.md) with their message templates,
-cooldown, test action and status. Each exporter is independent; they read
+(alerts) go to a webhook, Slack, Microsoft Teams, Telegram, e-mail, PagerDuty or Opsgenie, described in
+[alerts.md](alerts.md) with their message templates, severity, quiet hours, cooldown, test action and status;
+[alert-rules.md](alert-rules.md) raises alerts of its own when a number (bit rate, free disk, viewers) stays on the
+wrong side of a limit. Each exporter is independent; they read
 the same counters as `/metrics` and never touch the datapath. Queues are bounded, network calls have timeouts,
 and an unreachable server is logged once when it starts failing and once when it recovers. An exporter whose
 definition did not change keeps running across reloads. Secrets (`token`, `password`, header values) can be

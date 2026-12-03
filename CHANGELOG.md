@@ -9,6 +9,19 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+- **Alert rules and more alert integrations**: `monitoring.rules[]` raises an alert when a measured value stays on the wrong
+  side of a limit for `for_s` seconds (`rule_firing`) and another when it has been good again for `clear_s`
+  (`rule_resolved`), with a severity, a scope of streams, tags or adapters, optional exporters of its own, reminders
+  (`repeat_s`) and a rule engine that is tested without a clock. Metrics: input and output bit rate, continuity errors per
+  minute, viewers, transcoder speed, outputs not running, stream on a backup input, scrambled output, free disk space of
+  the data directory and of the DVR archives, DVB adapter without lock and its signal margin. New exporters: **Microsoft
+  Teams** (Adaptive Card), **PagerDuty** (Events API v2, trigger and resolve per problem) and **Opsgenie** (alert API,
+  create and close by alias); Slack posts a coloured attachment with the facts and a link (`style: "plain"` keeps the old
+  line). Every alert exporter takes `min_severity`, `quiet_hours` (a window in an IANA time zone in which only critical
+  alerts go out), `max_per_minute` (shaping, nothing is dropped) and, for chat and e-mail, `group_s` (one message for a
+  burst). The templates have `{{rule}}` and `{{severity}}`; `GET /monitoring` lists the rules with what fires now. In the
+  dashboard, Settings, Alerts starts with the rules (a wizard with templates). See [docs/alert-rules.md](docs/alert-rules.md)
+  and [docs/alerts.md](docs/alerts.md).
 - **Saved DVB scans on the server**: every scan that ends with services is written to `<data_dir>/scans/<adapter>-<UTC time>.json`
   (atomically, readable by the server's user only) with its metadata (adapter, device, delivery system, frequency range,
   times, transponder and service counts) and the whole result; the newest 50 are kept. New API: `GET /scans` (newest first,
