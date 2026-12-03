@@ -166,6 +166,9 @@ struct Sim {
     held_max: Duration,
     arrivals: BTreeMap<u64, Instant>,
     max_bytes_seen: usize,
+    /// Moments a PAT packet and a PCR went out.
+    pats: Vec<Instant>,
+    pcrs: Vec<Instant>,
 }
 
 impl Sim {
@@ -193,6 +196,8 @@ impl Sim {
             held_max: Duration::ZERO,
             arrivals: BTreeMap::new(),
             max_bytes_seen: 0,
+            pats: Vec::new(),
+            pcrs: Vec::new(),
         }
     }
 
@@ -239,6 +244,8 @@ impl Sim {
             keep_bytes,
             held_max,
             arrivals,
+            pats,
+            pcrs,
             ..
         } = self;
         p.play(t, |run| {
@@ -246,6 +253,13 @@ impl Sim {
                 bytes.extend_from_slice(run);
             }
             for packet in run.as_chunks::<TS_PACKET_SIZE>().0 {
+                let view = TsPacket::new(packet);
+                if view.pid() == 0 {
+                    pats.push(t);
+                }
+                if view.pcr().is_some() {
+                    pcrs.push(t);
+                }
                 if let Some(n) = tag(packet)
                     && out.last().is_none_or(|&(last, _)| last != n)
                 {
@@ -1346,4 +1360,44 @@ fn scte35_cues_follow_the_fold_of_a_loop() {
     let target = pts_of[&310];
     assert_ne!(target, enc.pts_of(60), "the timestamps were folded");
     assert_eq!(splice, Some(target), "the cue names the picture it named");
+}
+
+#[test]
+fn pat_and_pmt_go_out_during_an_output_gap() {
+    // An outage of 3.6 s (frames 410..500): the output pauses for as long, and the PAT and
+    // PMT go out every 400 ms in between (counters continuing), without a PCR.
+    let t0 = Instant::now();
+    let mut s = Sim::new(
+        settings(3.0, 30),
+        t0,
+        Feed::live(t0, secs(0), 0, 1000).without(410, 490),
+    );
+    s.run(t0 + secs(45));
+    let t = |n: u64| s.out.iter().find(|x| x.0 == n).unwrap().1;
+    let (from, to) = (t(409), t(500));
+    let in_gap: Vec<Instant> = s
+        .pats
+        .iter()
+        .copied()
+        .filter(|&a| a > from && a < to)
+        .collect();
+    assert!(in_gap.len() >= 7, "{} PATs in the gap", in_gap.len());
+    // The first one 400 ms after the last packet of frame 409 (timed up to a PCR interval
+    // after its first), then every 400 ms.
+    assert!(in_gap[0] - from <= ms(700), "{:?}", in_gap[0] - from);
+    let mut last = in_gap[0];
+    for &a in &in_gap {
+        assert!(a - last <= ms(450), "{:?} without a PAT", a - last);
+        last = a;
+    }
+    assert!(to - last <= ms(850));
+    assert!(s.p.counters().psi_repeats >= 7);
+    // No PCR was invented: none between the last packets of 409 and frame 500.
+    assert!(
+        !s.pcrs
+            .iter()
+            .any(|&a| a > from + ms(100) && a < to - ms(100)),
+        "a PCR in the gap"
+    );
+    assert_clean_output(&s);
 }

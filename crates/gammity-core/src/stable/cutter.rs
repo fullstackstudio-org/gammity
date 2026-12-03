@@ -325,6 +325,12 @@ impl Cutter {
         self.video.as_ref().map(|(pid, _)| *pid)
     }
 
+    /// The PID of the program's PMT, once seen.
+    #[must_use]
+    pub fn pmt_pid(&self) -> Option<u16> {
+        self.pmt_pid
+    }
+
     /// Whether the PMT of the program has been seen.
     #[must_use]
     pub fn program_known(&self) -> bool {

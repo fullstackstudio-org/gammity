@@ -99,6 +99,11 @@ const MAX_PIECE_TICKS: u64 = 12 * CLOCK_HZ;
 const MAX_HELD_PACKETS: usize = 64;
 /// Samples kept for the facts.
 const SAMPLES: usize = 6;
+/// During an output gap the last PAT and PMT go out again this often (and only when nothing
+/// went out for this long and the next packet is further away than this).
+const PSI_REPEAT_NS: i128 = 400_000_000;
+/// Packets of one PSI section kept for repeating.
+const PSI_PACKETS: usize = 8;
 /// Keyframes remembered to recognise the overlap of an input that lags.
 const RECENT_KEYS: usize = 512;
 
@@ -195,6 +200,40 @@ fn truncate(unit: &mut Unit, at: usize) {
     unit.data.truncate(at * TS_PACKET_SIZE);
     unit.times.truncate(at);
     unit.jumps.retain(|&j| j < at);
+}
+
+/// The last PAT and PMT that went out, for repeating them during an output gap.
+#[derive(Debug, Default)]
+struct Psi {
+    /// Packets of the last PAT section.
+    pat: Vec<u8>,
+    /// Packets of the last PMT section.
+    pmt: Vec<u8>,
+    /// When the last packet (or repeat) went out (ns since the epoch).
+    last_out: Option<i128>,
+}
+
+impl Psi {
+    /// Keeps the PAT and PMT packets of a run that went out.
+    fn observe(&mut self, run: &[u8], pmt_pid: Option<u16>) {
+        for packet in run.as_chunks::<TS_PACKET_SIZE>().0 {
+            let t = gammity_ts::TsPacket::new(packet);
+            let pid = t.pid();
+            let keep = if pid == 0 {
+                &mut self.pat
+            } else if Some(pid) == pmt_pid {
+                &mut self.pmt
+            } else {
+                continue;
+            };
+            if t.pusi() {
+                keep.clear();
+            }
+            if keep.len() < PSI_PACKETS * TS_PACKET_SIZE {
+                keep.extend_from_slice(packet);
+            }
+        }
+    }
 }
 
 /// The affine map from content time to the local clock that playout follows.
@@ -314,6 +353,8 @@ pub struct Playout {
     continuity: Continuity,
     /// The cutter's SCTE-35 PIDs the continuity stage knows of.
     scte35_version: u64,
+    /// The last PAT and PMT that went out (repeated during output gaps).
+    psi: Psi,
     schedule: Option<Schedule>,
     /// The source timeline jumped away from the plan of this generation, leaving it at this
     /// source PTS (`None`: nothing was queued).
@@ -366,6 +407,7 @@ impl Playout {
             bytes: 0,
             continuity: Continuity::new(),
             scte35_version: 0,
+            psi: Psi::default(),
             schedule: None,
             off_plan: None,
             map: None,
@@ -1092,21 +1134,54 @@ impl Playout {
         }
     }
 
-    /// Moment at which the next packet is due.
+    /// Moment at which the next packet is due (a packet of the queue, or a PAT and PMT
+    /// repeated during an output gap).
     #[must_use]
     pub fn next_due(&self) -> Option<Instant> {
-        let p = self.queue.front()?;
-        Some(self.instant(p.due_of(p.pos)))
+        let front = self.queue.front().map(|p| p.due_of(p.pos));
+        let due = match (front, self.psi_due(front)) {
+            (Some(a), Some(b)) => a.min(b),
+            (a, b) => a.or(b)?,
+        };
+        Some(self.instant(due))
+    }
+
+    /// When the PAT and PMT go out again: [`PSI_REPEAT_NS`] after the last packet (or the last
+    /// repeat), as long as the next packet of the queue is not due before then.
+    fn psi_due(&self, front: Option<i128>) -> Option<i128> {
+        let at = self.psi.last_out? + PSI_REPEAT_NS;
+        if self.psi.pat.is_empty() && self.psi.pmt.is_empty() {
+            return None;
+        }
+        front.is_none_or(|f| f > at).then_some(at)
     }
 
     /// Plays every packet that is due at `now`; `emit` gets runs of packets with continuity
     /// counters and timestamps made continuous.
     pub fn play(&mut self, now: Instant, mut emit: impl FnMut(&[u8])) {
         let now = self.ns(now);
+        let front = self.queue.front().map(|p| p.due_of(p.pos));
+        if self.psi_due(front).is_some_and(|at| at <= now) {
+            // An output gap (an outage of the input): receivers keep the program.
+            self.psi.last_out = Some(now);
+            let Self {
+                psi, continuity, ..
+            } = self;
+            for packets in [&mut psi.pat, &mut psi.pmt] {
+                for packet in packets.as_chunks_mut::<TS_PACKET_SIZE>().0 {
+                    if continuity.repeat(packet) {
+                        emit(packet);
+                    }
+                }
+            }
+            self.counters.psi_repeats += 1;
+        }
+        let pmt_pid = self.cutter.pmt_pid();
         let Self {
             queue,
             continuity,
             bytes,
+            psi,
             ..
         } = self;
         while let Some(p) = queue.front_mut() {
@@ -1125,6 +1200,8 @@ impl Playout {
                 let run = &mut p.data[from * TS_PACKET_SIZE..end * TS_PACKET_SIZE];
                 continuity.process(run);
                 emit(run);
+                psi.observe(run, pmt_pid);
+                psi.last_out = Some(now);
                 p.pos = end;
             }
             if p.pos < total {

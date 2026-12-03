@@ -129,6 +129,8 @@ pub struct PlayoutCounters {
     /// GOPs cut short so nothing is held longer than the maximum (the live edge moved inside
     /// them: a burst of the input ended).
     pub max_cuts: u64,
+    /// Times the PAT and PMT went out again during an output gap.
+    pub psi_repeats: u64,
 }
 
 /// What a playout buffer reports; see the module documentation.
