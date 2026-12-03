@@ -5,21 +5,19 @@
   // card under Advanced. Services: the services of the transponder. Everything live arrives over
   // the WebSocket topic `adapter:<id>`; the first REST read only makes the page show something
   // before the first message and tells a missing adapter from a quiet one.
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import type { AdapterDetail, AdapterDevice, AdapterEventInfo, AdapterService } from '../lib/api-types';
   import {
-    STATE_META,
     causeOf,
-    devicePath,
     everLocked,
     isSatellite,
     serviceTypeLabel,
     slug,
-    stateAdvice,
     systemLabel,
     tuneParts,
     usesOf,
   } from '../lib/adapters';
+  import { adapterTitle, nextTrend, type Trend } from '../lib/adaptersignal';
   import { api, ApiFailure, errorText } from '../lib/api';
   import { auth } from '../lib/auth.svelte';
   import { bitrate, clock, dateTime, duration, hex, int } from '../lib/format';
@@ -28,14 +26,18 @@
   import { live } from '../lib/live.svelte';
   import { followLabel } from '../lib/descramble';
   import { openNewStream, setPrefill } from '../lib/prefill';
-  import { adapterHref, adapterScanHref, adapterTabs, newStreamHref, router, streamHref, type AdapterTab } from '../lib/router.svelte';
+  import { adapterHref, adapterScanHref, adapterTabs, router, streamHref, type AdapterTab } from '../lib/router.svelte';
   import { toasts } from '../lib/toast.svelte';
   import AdapterCreateForm from '../lib/components/AdapterCreateForm.svelte';
   import AdapterDelete from '../lib/components/AdapterDelete.svelte';
+  import AdapterFigures from '../lib/components/AdapterFigures.svelte';
+  import AdapterHeader from '../lib/components/AdapterHeader.svelte';
   import AdapterStateMark from '../lib/components/AdapterStateMark.svelte';
+  import AdapterStreams from '../lib/components/AdapterStreams.svelte';
+  import DeviceIdentity from '../lib/components/DeviceIdentity.svelte';
+  import DevicePicker from '../lib/components/DevicePicker.svelte';
   import FormSection from '../lib/form/FormSection.svelte';
   import Chart, { type ChartSeries } from '../lib/components/Chart.svelte';
-  import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import EditBar from '../lib/components/EditBar.svelte';
   import EditNotices from '../lib/components/EditNotices.svelte';
   import EmptyState from '../lib/components/EmptyState.svelte';
@@ -45,7 +47,7 @@
   import T2miPanel from '../lib/components/T2miPanel.svelte';
   import Tabs from '../lib/components/Tabs.svelte';
   import TuneFields from '../lib/components/TuneFields.svelte';
-  import { deviceFields, deviceStateText, namesDevice } from '../lib/devicepick';
+  import { deviceFields, namesDevice } from '../lib/devicepick';
   import { EditSession } from '../lib/editsession.svelte';
   import { adapterKind } from '../lib/editkinds';
   import Field from '../lib/form/Field.svelte';
@@ -101,6 +103,20 @@
   const status = $derived(detail?.status);
   const signal = $derived(status?.signal ?? null);
   const cause = $derived(status && detail ? causeOf(status, detail.system) : null);
+  const runningTune = $derived((detail?.config as { tune?: Record<string, unknown> } | undefined)?.tune);
+  // The title is the name the operator gave, else the tuning as it is now. A stored name that only
+  // restates an old tuning ("290 MHz") is not a name (see adapterTitle).
+  const title = $derived(adapterTitle(detail?.name, tuneParts(runningTune), id));
+
+  // Errors per interval and the bit rate come from the polls, like the rows of the list.
+  let trend = $state.raw<Trend | undefined>();
+  $effect(() => {
+    const sig = status?.signal;
+    const bps = status && (status.state === 'locked' || status.state === 'scanning') ? status.bitrate_bps : null;
+    if (!sig && bps === null) return;
+    const prev = untrack(() => trend);
+    trend = nextTrend(prev, sig, bps);
+  });
 
   async function restart() {
     restarting = true;
@@ -136,20 +152,33 @@
       format: (v) => (snrInDb ? `${v.toFixed(1)} dB` : `${Math.round(v)}%`),
     },
   ]);
-  // Bit error rates are tiny; the axis counts in units of the largest power of ten present.
+  // Errors: the bit error rate only when it is ever above zero; otherwise the uncorrected blocks per interval.
+  const hasBer = $derived(samples.some((s) => (s.ber ?? 0) > 0));
   const berExp = $derived.by(() => {
     const max = Math.max(0, ...samples.map((s) => s.ber ?? 0));
     return max > 0 ? Math.floor(Math.log10(max)) : -6;
   });
-  const berSeries = $derived<ChartSeries[]>([
-    {
-      key: 'ber',
-      label: `BER (x10^${berExp})`,
-      color: 'var(--warn)',
-      values: samples.map((s) => (s.ber ?? 0) / Math.pow(10, berExp)),
-      format: (v) => `${(v * Math.pow(10, berExp)).toExponential(1)}`,
-    },
-  ]);
+  const errSeries = $derived<ChartSeries[]>(
+    hasBer
+      ? [
+          {
+            key: 'ber',
+            label: `BER (x10^${berExp})`,
+            color: 'var(--warn)',
+            values: samples.map((s) => (s.ber ?? 0) / Math.pow(10, berExp)),
+            format: (v) => `${(v * Math.pow(10, berExp)).toExponential(1)}`,
+          },
+        ]
+      : [
+          {
+            key: 'unc',
+            label: 'Uncorrected',
+            color: 'var(--warn)',
+            values: samples.map((s) => s.unc ?? 0),
+            format: (v) => `${int(v)} per interval`,
+          },
+        ],
+  );
   const rateSeries = $derived<ChartSeries[]>([
     {
       key: 'rate',
@@ -300,19 +329,6 @@
   );
   const deviceKey = $derived(picked ? `${picked.adapter}/${picked.frontend}` : '');
 
-  /** The numbers follow the device list until the user asks to edit them by hand. */
-  let handEdit = $state(false);
-  const lockedNums = $derived(!isSatip && picked !== undefined && !handEdit);
-
-  function setNum(key: 'adapter' | 'frontend' | 'device_index', e: Event) {
-    const v = (e.currentTarget as HTMLInputElement).value.trim();
-    s.draft[key] = v === '' ? undefined : Number(v);
-  }
-  function setText(key: 'device_path', e: Event) {
-    const v = (e.currentTarget as HTMLInputElement).value.trim();
-    s.draft[key] = v === '' ? undefined : v;
-  }
-
   const KINDS: [string, string][] = [
     ['linux', 'Local tuner (Linux DVB)'],
     ['ci', 'CI module'],
@@ -322,17 +338,12 @@
     s.draft.type = v === 'linux' && s.baseObj.type === undefined ? undefined : v;
   }
 
-  function pickDevice(e: Event) {
-    const value = (e.currentTarget as HTMLSelectElement).value;
-    if (value === '') return;
-    const d = devices.find((x) => `${x.adapter}/${x.frontend}` === value);
-    if (!d) return;
+  function pickDevice(d: AdapterDevice) {
     const f = deviceFields(d);
     s.draft.adapter = f.adapter;
     s.draft.frontend = f.frontend;
     s.draft.device_path = f.device_path;
     s.draft.device_index = f.device_index;
-    handEdit = false;
   }
 
   let deleter = $state<AdapterDelete | undefined>();
@@ -341,6 +352,18 @@
 
   const tuneIssues = $derived(s.shown.filter((i) => i.path === 'tune' || i.path.startsWith('tune.')));
   const tuneSystems = $derived(isSatip ? undefined : picked?.systems);
+  /** What the tuner does with the tuning on screen: tuned and locked now, or not yet. */
+  const TUNE_COMPARE = ['system', 'frequency_mhz', 'polarization', 'symbol_rate', 'modulation', 'bandwidth_mhz', 'plp_id'];
+  const sameTune = (a: Record<string, unknown> | undefined, b: Record<string, unknown> | undefined) =>
+    TUNE_COMPARE.every((k) => (a?.[k] ?? null) === (b?.[k] ?? null));
+  const tuneHint = $derived.by(() => {
+    if (!status || !runningTune || !s.draft?.tune) return null;
+    const mhz = typeof runningTune.frequency_mhz === 'number' ? `${runningTune.frequency_mhz} MHz` : 'the transponder';
+    if (!sameTune(runningTune, s.draft.tune)) return { tone: 'warn', text: `The adapter is tuned to ${mhz} now. Saving retunes it.` };
+    if (status.state === 'locked') return { tone: 'ok', text: `Tuned and locked at ${mhz}.` };
+    if (status.state === 'disabled') return { tone: 'muted', text: 'This adapter is turned off.' };
+    return { tone: 'warn', text: `Tuned to ${mhz}, not locked yet.` };
+  });
   const TUNE_KEYS = ['frequency_mhz', 'polarization', 'symbol_rate', 'modulation', 'bandwidth_mhz', 'plp_id'];
 
   const lnbPreset = $derived<string>(s.draft?.lnb?.unicable ? 'unicable' : (s.draft?.lnb?.type ?? 'universal'));
@@ -380,24 +403,11 @@
 </script>
 
 {#snippet lead()}
-  <div class="lead">
-    {#if creating}
-      <p class="context">Add a DVB adapter to the config file.</p>
-    {:else}
-      <p class="context">
-        <span class="mono">{id}</span>
-        {#if detail}
-          <span class="mono t-small">{devicePath(detail.adapter, detail.frontend)}</span>
-          {#each tuneParts((detail.config as { tune?: Record<string, unknown> }).tune) as p, i (p)}
-            {#if i === 0}<span class="tag kind">{p}</span>{:else}<span class="num narrow">{p}</span>{/if}
-          {:else}
-            <span class="tag kind">{systemLabel(detail.system)}</span>
-            <span class="num narrow">{detail.tune}</span>
-          {/each}
-        {/if}
-      </p>
-    {/if}
-  </div>
+  {#if creating}
+    <p class="context">Add a DVB adapter to the config file.</p>
+  {:else}
+    <AdapterHeader {id} {detail} {restarting} onrestart={() => void restart()} ondelete={() => deleter?.start()} />
+  {/if}
 {/snippet}
 
 {#snippet pageTabs()}
@@ -407,32 +417,10 @@
 <!-- A new adapter is one form without tabs. -->
 <PageHeader
   plain
-  crumbs={[{ label: 'DVB', href: '#/adapters' }, { label: creating ? 'New adapter' : (detail?.name ?? id) }]}
+  crumbs={[{ label: 'DVB', href: '#/adapters' }, { label: creating ? 'New adapter' : title }]}
   {lead}
   tabs={creating || missing ? undefined : pageTabs}
->
-  {#snippet actions()}
-    {#if !creating && !missing}
-      <div class="acts">
-        {#if auth.canAdmin}
-          <a class="btn primary" href={adapterScanHref(id)} class:disabled={!detail}><Icon name="search" size={15} /> Scan for services</a>
-          <ConfirmButton
-            label="Restart adapter"
-            confirmText="Reception stops for a moment. Restart?"
-            busy={restarting}
-            disabled={!detail}
-            onconfirm={restart}
-          >
-            {#snippet icon()}<Icon name="restart" size={14} />{/snippet}
-          </ConfirmButton>
-        {/if}
-        {#if auth.canAdmin && live.canEditConfig}
-          <button type="button" class="btn danger" onclick={() => deleter?.start()}><Icon name="trash" size={15} /> Delete</button>
-        {/if}
-      </div>
-    {/if}
-  {/snippet}
-</PageHeader>
+/>
 
 <div class="pg" class:stale={live.stale}>
   {#if missing || s.missing}
@@ -502,57 +490,36 @@
       {@render settingsOnly(createBody)}
     {:else if view === 'overview'}
       {#if detail && status}
-        <section class="status" aria-label="State and signal">
-          <div class="srow">
-            <AdapterStateMark state={status.state} />
-            {#if status.state !== 'disabled'}<span class="t-small num">for {duration(Math.max(0, (live.now - status.since_ms) / 1000))}</span>{/if}
-          </div>
-          {#if cause}<p class="cause">{cause}</p>{/if}
-          {#if signal}
-            <SignalMeter {signal} system={detail.system} bitrateBps={status.state === 'locked' || status.state === 'scanning' ? status.bitrate_bps : null} large />
-            <div class="bits" aria-label="Frontend status bits">
-              {#each ['signal', 'carrier', 'viterbi', 'sync', 'lock'] as bit (bit)}
-                <span class="bit" class:on={signal.bits.includes(bit)}>
-                  <svg width="9" height="9" viewBox="0 0 10 10" aria-hidden="true">
-                    {#if signal.bits.includes(bit)}<circle cx="5" cy="5" r="4.5" fill="currentColor" />{:else}<circle cx="5" cy="5" r="3.6" fill="none" stroke="currentColor" stroke-width="1.6" />{/if}
-                  </svg>
-                  {bit}<span class="sr-only">{signal.bits.includes(bit) ? ' set' : ' not set'}</span>
-                </span>
-              {/each}
-            </div>
-          {/if}
-          <dl class="facts">
-            <div><dt>Retunes</dt><dd class="num">{int(status.retunes)}</dd></div>
-            <div><dt>Restarts</dt><dd class="num">{int(status.restarts)}</dd></div>
-            <div><dt>Receiver buffer overflows</dt><dd class="num" class:warn={status.dvr_overflows > 0}>{int(status.dvr_overflows)}</dd></div>
-            <div><dt>Readers</dt><dd class="num">{int(status.subscribers)}</dd></div>
+        {#if cause}<p class="cause">{cause}</p>{/if}
+        <AdapterFigures {status} system={detail.system} {samples} {trend} now={live.now} />
+        {#if status.unicable}
+          {@const uni = status.unicable}
+          <dl class="facts" aria-label="Unicable">
+            <div><dt>Unicable</dt><dd class="num">{uni.version === 2 ? 'II (EN 50607)' : 'I (EN 50494)'}</dd></div>
+            <div><dt>User band (SCR)</dt><dd class="num">{uni.scr}</dd></div>
+            <div><dt>User band frequency</dt><dd class="num">{uni.user_band_mhz} MHz</dd></div>
+            <div><dt>Last command</dt><dd class="mono">{uni.last_command ?? 'none yet'}</dd></div>
           </dl>
-          {#if status.unicable}
-            {@const uni = status.unicable}
-            <dl class="facts" aria-label="Unicable">
-              <div><dt>Unicable</dt><dd class="num">{uni.version === 2 ? 'II (EN 50607)' : 'I (EN 50494)'}</dd></div>
-              <div><dt>User band (SCR)</dt><dd class="num">{uni.scr}</dd></div>
-              <div><dt>User band frequency</dt><dd class="num">{uni.user_band_mhz} MHz</dd></div>
-              <div><dt>Last command</dt><dd class="mono">{uni.last_command ?? 'none yet'}</dd></div>
-            </dl>
-          {/if}
-        </section>
+        {/if}
 
         {#if hadLock}
-          <div class="charts">
-            <section class="chart" aria-label="C/N, last five minutes">
-              <h2>Carrier to noise</h2>
-              <Chart {times} series={snrSeries} {domain} height={150} left={{ kind: 'count', minTop: snrInDb ? 20 : 100 }} label="SNR of the last five minutes" empty="No signal readings yet." />
-            </section>
-            <section class="chart" aria-label="BER, last five minutes">
-              <h2>Bit error rate</h2>
-              <Chart {times} series={berSeries} {domain} height={150} left={{ kind: 'count', minTop: 4 }} label="Bit error rate of the last five minutes" empty="No signal readings yet." />
-            </section>
-            <section class="chart" aria-label="Bit rate, last five minutes">
-              <h2>Bit rate</h2>
-              <Chart {times} series={rateSeries} {domain} height={150} left={{ kind: 'rate', minTop: 1 }} label="Bit rate of the last five minutes" empty="No data yet." />
-            </section>
-          </div>
+          <section class="signalhist" aria-label="Signal history">
+            <h2>Signal, last 5 minutes</h2>
+            <div class="charts">
+              <div class="chart" role="group" aria-label="C/N, last five minutes">
+                <h3>Carrier to noise{snrInDb ? ', dB' : ', %'}</h3>
+                <Chart {times} series={snrSeries} {domain} height={150} left={{ kind: 'count', minTop: snrInDb ? 20 : 100 }} label="SNR of the last five minutes" empty="No signal readings yet." />
+              </div>
+              <div class="chart" role="group" aria-label="Errors, last five minutes">
+                <h3>{hasBer ? `Bit error rate, x10^${berExp}` : 'Uncorrected blocks per interval'}</h3>
+                <Chart {times} series={errSeries} {domain} height={150} left={{ kind: 'count', minTop: 4 }} label={hasBer ? 'Bit error rate of the last five minutes' : 'Uncorrected blocks of the last five minutes'} empty="No signal readings yet." />
+              </div>
+              <div class="chart" role="group" aria-label="Bit rate, last five minutes">
+                <h3>Bit rate</h3>
+                <Chart {times} series={rateSeries} {domain} height={150} left={{ kind: 'rate', minTop: 1 }} label="Bit rate of the last five minutes" empty="No data yet." />
+              </div>
+            </div>
+          </section>
         {:else}
           <p class="quiet">No lock yet. Charts appear once the card locks.</p>
         {/if}
@@ -560,25 +527,7 @@
         {#if status.t2mi}<T2miPanel t2mi={status.t2mi} subject="adapter {id}" />{/if}
         {@render ciModule()}
 
-        <section class="block" aria-label="Streams on this adapter">
-          <h2>Streams</h2>
-          {#if uses.length === 0}
-            <p class="t-small">No stream reads from this adapter. Make one from a service on the <a href={adapterHref(id, 'services')}>Services</a> tab.</p>
-          {:else}
-            <table class="tbl">
-              <thead><tr><th>Stream</th><th>Input</th><th>Reads</th></tr></thead>
-              <tbody>
-                {#each uses as u (u.stream + u.input)}
-                  <tr>
-                    <td><a href={streamHref(u.stream)}>{u.streamName}</a> <span class="t-small mono">{u.stream}</span></td>
-                    <td class="mono">{u.input}</td>
-                    <td>{u.pnr !== null ? `Program ${u.pnr}` : 'The whole transponder'}</td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          {/if}
-        </section>
+        <AdapterStreams {id} {uses} {services} />
       {/if}
 
       {#snippet overviewSettings()}
@@ -630,29 +579,19 @@
                 <p class="intro">The server drives the LNB and the switches; gammity only asks for the transponder, so the LNB and DiSEqC settings do not apply. Not yet tested against real SAT>IP hardware.</p>
                 <div data-setting="satip"><Field node={s.props.satip} bind:value={s.draft.satip} path="satip" label="SAT>IP server" required /></div>
               {:else if !s.ctx?.plain}
-                <div class="f">
-                  <label for="hw-device">Device found on this machine</label>
-                  <select id="hw-device" class="field" disabled={s.saving} onchange={pickDevice}>
-                    <option value="">{devices.length === 0 ? 'No devices found' : 'Pick a device to fill in the numbers'}</option>
-                    {#each devices as d (`${d.adapter}/${d.frontend}`)}
-                      <option value={`${d.adapter}/${d.frontend}`} selected={`${d.adapter}/${d.frontend}` === deviceKey}>
-                        {d.name} ({devicePath(d.adapter, d.frontend)}), {deviceStateText(d, id).toLowerCase()}
-                      </option>
-                    {/each}
-                  </select>
-                  {#if picked && !picked.accessible}
-                    <p class="err">{picked.access_error ?? 'The device cannot be opened.'} Add the service user to the video group (see docs/dvb.md).</p>
-                  {:else if picked && !picked.systems.some((x) => s.draft?.tune?.system === x || (x.startsWith('dvbc') && s.draft?.tune?.system === 'dvbc'))}
-                    <p class="err">This device supports {picked.systems.map(systemLabel).join(', ')}, not {systemLabel(s.draft?.tune?.system ?? '')}.</p>
-                  {:else if picked && picked.used_by && picked.used_by !== id}
-                    <p class="err">Adapter {picked.used_by} already uses this device.</p>
-                  {:else if picked && (picked.held_by ?? []).length > 0}
-                    <p class="err">Another program holds this device open: {(picked.held_by ?? []).join(', ')}.</p>
-                  {/if}
-                  {#if picked && (picked.also_wanted_by ?? []).length > 0}
-                    <p class="err">Also named by {(picked.also_wanted_by ?? []).join(', ')}: only one adapter can have a tuner.</p>
-                  {/if}
-                </div>
+                <DevicePicker {devices} {picked} self={id} disabled={s.saving || !s.editable} reading={readingDevices} onpick={pickDevice} onreload={() => void readDevices()} />
+                {#if picked && !picked.accessible}
+                  <p class="err">{picked.access_error ?? 'The device cannot be opened.'} Add the service user to the video group (see docs/dvb.md).</p>
+                {:else if picked && !picked.systems.some((x) => s.draft?.tune?.system === x || (x.startsWith('dvbc') && s.draft?.tune?.system === 'dvbc'))}
+                  <p class="err">This device supports {picked.systems.map(systemLabel).join(', ')}, not {systemLabel(s.draft?.tune?.system ?? '')}.</p>
+                {:else if picked && picked.used_by && picked.used_by !== id}
+                  <p class="err">Adapter {picked.used_by} already uses this device.</p>
+                {:else if picked && (picked.held_by ?? []).length > 0}
+                  <p class="err">Another program holds this device open: {(picked.held_by ?? []).join(', ')}.</p>
+                {/if}
+                {#if picked && (picked.also_wanted_by ?? []).length > 0}
+                  <p class="err">Also named by {(picked.also_wanted_by ?? []).join(', ')}: only one adapter can have a tuner.</p>
+                {/if}
               {/if}
             </FormSection>
 
@@ -685,36 +624,15 @@
                     {/if}
                   </div>
                 {/if}
+                {#if tuneHint && !creating}
+                  <p class="hint {tuneHint.tone}" role="status" data-testid="tune-hint">{tuneHint.text}</p>
+                {/if}
               </FormSection>
             {/if}
           {/if}
         </div>
         {#snippet deviceNumbers()}
-          <div class="devnums">
-            {#if lockedNums}
-              <div class="devline">
-                <span class="mono path" data-testid="device-path-now">{devicePath(s.draft.adapter ?? 0, s.draft.frontend ?? 0)}</span>
-                <button type="button" class="linkbtn" onclick={() => (handEdit = true)}>Edit by hand</button>
-              </div>
-              <p class="t-small">Set by the device you pick above.</p>
-            {:else}
-              <div class="devline">
-                <span class="mono">/dev/dvb/adapter</span><input class="field num mini" type="number" min="0" step="1" aria-label="Adapter" disabled={s.saving || !s.editable} value={s.draft.adapter ?? ''} oninput={(e) => setNum('adapter', e)} /><span class="mono">/frontend</span><input class="field num mini" type="number" min="0" step="1" aria-label="Frontend" disabled={s.saving || !s.editable} value={s.draft.frontend ?? ''} oninput={(e) => setNum('frontend', e)} />
-              </div>
-              <p class="t-small">Set by the device you pick above; change only to point at another tuner by hand.</p>
-            {/if}
-            {#each s.shown.filter((i) => ['adapter', 'frontend', 'device_path', 'device_index'].includes(i.path)) as i (i.path + i.message)}<p class="err">{i.message}</p>{/each}
-            <div class="f">
-              <label for="hw-path">Device path (optional)</label>
-              <input id="hw-path" class="field mono" type="text" spellcheck="false" disabled={s.saving || !s.editable} value={s.draft.device_path ?? ''} oninput={(e) => setText('device_path', e)} />
-              <p class="t-small">A stable sysfs path survives renumbering after a reboot; the device list fills it in.</p>
-            </div>
-            <div class="f">
-              <label for="hw-index">Tuner on the card (optional)</label>
-              <input id="hw-index" class="field num mini" type="number" min="0" step="1" disabled={s.saving || !s.editable || !s.draft.device_path} value={s.draft.device_index ?? ''} oninput={(e) => setNum('device_index', e)} />
-              <p class="t-small">Which tuner of a multi-tuner card at the device path this is, counted from 0; the device list fills it in.</p>
-            </div>
-          </div>
+          <DeviceIdentity {s} {picked} disabled={s.saving || !s.editable} />
         {/snippet}
         {#snippet tuneMore()}
           <div class="stack">
@@ -930,16 +848,6 @@
     gap: 4px 10px;
     color: var(--ink-2);
   }
-  .acts {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--s-2);
-  }
-  .btn.disabled {
-    pointer-events: none;
-    opacity: 0.5;
-  }
   .quiet {
     margin: 0;
     color: var(--ink-2);
@@ -960,32 +868,6 @@
     line-height: 22px;
     font-weight: 600;
   }
-  .status {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-4);
-    max-width: 760px;
-  }
-  .srow {
-    display: flex;
-    align-items: baseline;
-    gap: var(--s-3);
-  }
-  .bits {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--s-1) var(--s-4);
-  }
-  .bit {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    color: var(--ink-3);
-    font-size: var(--t-meta);
-  }
-  .bit.on {
-    color: var(--onair);
-  }
   .facts {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
@@ -1001,20 +883,41 @@
   }
   .charts {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
     gap: var(--s-5);
+  }
+  .signalhist {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-3);
+  }
+  h3 {
+    margin: 0;
+    font-size: var(--t-body);
+    font-weight: 600;
+    color: var(--ink-2);
+  }
+  .block h2 {
+    display: flex;
+    align-items: center;
+    gap: var(--s-2);
+  }
+  .hint {
+    margin: 0;
+    font-size: var(--t-meta);
+    color: var(--ink-2);
+  }
+  .hint.ok {
+    color: var(--onair);
+  }
+  .hint.warn {
+    color: var(--warn);
   }
   .chart {
     display: flex;
     flex-direction: column;
     gap: var(--s-2);
     min-width: 0;
-  }
-  .chart h2,
-  .block h2 {
-    display: flex;
-    align-items: center;
-    gap: var(--s-2);
   }
   .block {
     display: flex;
@@ -1086,34 +989,6 @@
   }
   .wide {
     grid-column: 1 / -1;
-  }
-  .devnums {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-2);
-  }
-  .devnums p {
-    margin: 0;
-  }
-  .devline {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-    color: var(--ink-2);
-  }
-  .devline .mini {
-    width: 64px;
-    text-align: center;
-  }
-  .linkbtn {
-    border: 0;
-    background: none;
-    padding: 0;
-    font: inherit;
-    color: var(--navy);
-    text-decoration: underline;
-    cursor: pointer;
   }
   .stack {
     display: flex;

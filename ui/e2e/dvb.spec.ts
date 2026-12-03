@@ -91,6 +91,23 @@ test('adapter detail: signal, services, events and the devices view', async ({ p
   await expect(page.getByRole('heading', { name: 'Terrestrial demo' })).toBeVisible();
   // The charts show once the card has had lock.
   await expect(page.getByRole('img', { name: 'SNR of the last five minutes' })).toBeVisible({ timeout: 20_000 });
+  // The header: the id and device node, the tuning as one line, the actions at the right (Delete is in the menu).
+  await expect(page.getByLabel('Current tuning')).toContainText('498 MHz');
+  await expect(page.getByRole('link', { name: 'Scan for services' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Restart adapter' })).toBeVisible();
+  // The key figures, and the lock bits as one calm line while all are set.
+  const figures = page.getByRole('region', { name: 'Adapter key figures' });
+  for (const label of ['Lock', 'C/N', 'Signal', 'Errors', 'Bit rate', 'Readers']) await expect(figures).toContainText(label);
+  await expect(page.getByText('All lock indicators OK')).toBeVisible();
+  // BER is zero or tiny here: the second chart then counts uncorrected blocks, not an exponent axis.
+  await expect(page.getByRole('group', { name: 'Errors, last five minutes' })).toBeVisible();
+  // The tuner is one row with a Change action, not a select; the device identity sits under More options.
+  await expect(page.getByTestId('tune-hint')).toContainText('Tuned and locked at 498 MHz');
+  const picker = page.getByTestId('device-picker');
+  await expect(picker).toContainText('Demo DVB-T2 tuner');
+  await picker.getByRole('button', { name: 'Change' }).click();
+  await expect(picker.getByRole('list', { name: 'Tuners on this machine' }).getByRole('button')).not.toHaveCount(0);
+  await picker.getByRole('button', { name: 'Change' }).click();
   const sections = page.getByRole('navigation', { name: 'Adapter sections' });
   await sections.getByRole('link', { name: /^Services/ }).click();
   const services = page.locator('table[data-table="services"]');
@@ -129,7 +146,7 @@ test('an untouched new-adapter form has no unsaved changes; an edit does', async
   // A real edit counts, and leaving then asks first (the dismissed question keeps the page).
   await page.goto('/#/adapters/+new');
   await expect(tuners.getByRole('radio', { checked: true })).toHaveCount(1);
-  await page.getByLabel('Frequency (MHz)').fill('506');
+  await page.getByLabel('Frequency').fill('506');
   await expect(bar).toContainText('change');
   await bar.getByRole('link', { name: 'Cancel' }).click();
   await expect.poll(() => asked.length).toBe(1);
@@ -158,10 +175,10 @@ test('an adapter and a DVB stream are made through the editors', async ({ page }
   // DVB-C is first-class next to satellite and terrestrial: frequency, symbol rate and QAM.
   await page.getByRole('group', { name: 'Delivery system' }).getByRole('button', { name: 'DVB-C', exact: true }).click();
   await expect(id).toHaveValue('dvbc-346');
-  await page.getByLabel('Frequency (MHz)').fill('354');
+  await page.getByLabel('Frequency').fill('354');
   await expect(id).toHaveValue('dvbc-354');
   await id.fill('c1');
-  await page.getByLabel('Frequency (MHz)').fill('346');
+  await page.getByLabel('Frequency').fill('346');
   await expect(id).toHaveValue('c1');
   await page.getByLabel('Name', { exact: true }).fill('Cable demo');
   await expect(id).toHaveValue('c1');
@@ -208,6 +225,8 @@ test('edit an adapter in place: tuning on Overview, reception next to the live s
   const signal = page.getByRole('region', { name: 'Signal now' });
   await expect(signal).toContainText('C/N');
   await expect(page.getByText('Demux filters now')).toBeVisible();
+  // Lock timeout sits under More options of Reception (closed, so inert, until opened).
+  await openAdvanced(page);
   await page.getByLabel(/^Lock timeout/).fill('45');
   // The transponder is on Overview; one save covers both tabs.
   await page.getByRole('navigation', { name: 'Adapter sections' }).getByRole('link', { name: /^Overview/ }).click();
@@ -287,7 +306,7 @@ test('every setting of an adapter has a place on its page: a key setting or Adva
 test('under More options the tuning tab reaches every other setting of tune, lnb and diseqc', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/adapters/s1');
-  await expect(page.getByLabel('Frequency (MHz)')).toBeVisible();
+  await expect(page.getByLabel('Frequency')).toBeVisible();
   await expect(page.getByLabel('LNB', { exact: true })).toBeVisible();
   await openAdvanced(page);
   // DVB-S2 settings the key fields leave out, and the DiSEqC switches, under Tuning.
@@ -352,13 +371,71 @@ test('the scan wizard creates two streams in one config change and reports a tak
   await page.getByRole('button', { name: 'Start scan' }).click();
   await expect(page.getByText('Scan finished')).toBeVisible({ timeout: 30_000 });
   await page.getByRole('button', { name: 'Choose services' }).click();
-  await expect(page.getByText('Already read by stream demo-one')).toBeVisible();
+  await expect(page.getByText('In stream demo-one')).toBeVisible();
   await page.getByRole('checkbox', { name: 'Select Demo One' }).check();
   await page.getByRole('button', { name: 'Choose outputs' }).click();
   await page.getByRole('button', { name: 'Review the streams' }).click();
   await expect(page.locator('[data-notes]').getByText(/stream id demo-one is already taken, so this stream becomes demo-one-2/)).toBeVisible();
   const taken = fileConfig().streams?.length ?? 0;
   expect(taken).toBe(streamsBefore + 2);
+});
+
+test('scan result: transponders in order, search across all, what is already received, saved scans and CSV', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/adapters/t1/scan');
+  // Following the network visits 498 and the 506 its NIT announces; streams read from t1, so the
+  // operator agrees to interrupt them first.
+  await page.getByRole('radio', { name: /Follow the network/ }).check();
+  await page.getByText('Interrupt these streams for the scan').click();
+  await page.getByRole('button', { name: 'Start scan' }).click();
+  await expect(page.getByText('Scan finished')).toBeVisible({ timeout: 60_000 });
+  await page.getByRole('button', { name: 'Choose services' }).click();
+
+  const tps = page.locator('table[data-table="scan-transponders"]');
+  const freqs = await tps.locator('tbody tr').allInnerTexts();
+  expect(freqs).toHaveLength(2);
+  expect(freqs[0]).toContain('498 MHz');
+  expect(freqs[0]).toContain('Tuned on t1');
+  expect(freqs[1]).toContain('506 MHz');
+  expect(freqs[1]).toContain('Free');
+
+  // The streams of t1 are marked on 498 only: 506 has a service with the same number.
+  const services = page.locator('table[data-table="scan-services"]');
+  await expect(services.getByRole('row').filter({ hasText: 'Demo One' })).toContainText('In stream demo-one');
+
+  // Searching looks through both transponders; picking a hit opens its transponder and marks it.
+  await page.getByPlaceholder(/Search every transponder/).fill('other two');
+  const hits = page.locator('table[data-table="scan-search"]');
+  await expect(hits.getByRole('row').filter({ hasText: 'Other Two' })).toContainText('506 MHz');
+  await hits.getByRole('button', { name: 'Other Two' }).click();
+  await expect(services.getByRole('row').filter({ hasText: 'Other Two' })).toHaveClass(/hit/);
+  await expect(services.getByRole('row').filter({ hasText: 'Other One' })).toContainText('Not used');
+
+  // The CSV of the whole result: one row per service, with a byte order mark.
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export CSV' }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toMatch(/^scan-t1-\d{4}-\d{2}-\d{2}\.csv$/);
+  const csv = readFileSync((await file.path()) as string, 'utf8');
+  expect(csv.charCodeAt(0)).toBe(0xfeff);
+  expect(csv).toContain('Other Two');
+  expect(csv).toContain('Demo One');
+  expect(csv.trim().split('\r\n').length).toBe(1 + 6);
+
+  // A newer scan takes the server's single slot; the finished one stays in the saved list and
+  // opens read-only (streams are made from a live scan only).
+  await page.goto('/#/adapters');
+  await page.goto('/#/adapters/t1/scan');
+  await page.getByRole('button', { name: 'Start scan' }).click();
+  await expect(page.getByText('Scan finished')).toBeVisible({ timeout: 30_000 });
+  await page.goto('/#/adapters/+scans');
+  const saved = page.locator('table[data-table="saved-scans"]');
+  const six = saved.getByRole('row').filter({ has: page.getByRole('cell', { name: '6', exact: true }) });
+  await expect(six).toHaveCount(1);
+  await six.getByRole('link', { name: 'Open' }).click();
+  await expect(page.getByText(/Saved result from/)).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: /^Select / })).toHaveCount(0);
+  await expect(page.locator('table[data-table="scan-transponders"]').getByRole('row')).toHaveCount(3);
 });
 
 test('an observer sees the adapters but no controls to change them', async ({ browser }) => {
@@ -404,7 +481,8 @@ test('the adapter page has a delete button too', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/adapters/s1');
   await expect(page.getByRole('heading', { name: 'Satellite demo' })).toBeVisible();
-  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.getByRole('button', { name: 'More actions' }).click();
+  await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
   // No stream reads from s1 in this run: the review opens, and closing it keeps the adapter.
   const review = page.getByRole('dialog', { name: 'Delete adapter s1' });
   await expect(review).toBeVisible();

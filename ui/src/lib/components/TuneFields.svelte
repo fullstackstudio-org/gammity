@@ -41,6 +41,12 @@
     return TUNE_SYSTEMS.filter((s) => keys === null || keys.has(s.key) || s.key === system);
   });
   const mods = $derived(modulationsOf(system));
+  // On a page the common modulations are segments and the rest sit in one small select.
+  const COMMON = $derived(system === 'dvbs2' ? ['auto', 'qpsk', '8psk'] : ['auto', 'qam64', 'qam256']);
+  const commonMods = $derived((mods ?? []).filter((m) => COMMON.includes(m)));
+  const otherMods = $derived((mods ?? []).filter((m) => !COMMON.includes(m)));
+  const modNow = $derived((tune.modulation as string | undefined) ?? 'auto');
+  const words = $derived(long || stack);
   const sat = $derived(system === 'dvbs' || system === 'dvbs2');
   const terr = $derived(system === 'dvbt' || system === 'dvbt2');
 
@@ -58,6 +64,28 @@
   const general = $derived(issues.filter((i) => i.path === 'tune').map((i) => i.message));
 </script>
 
+{#snippet symbolRate()}
+  <div class="f">
+    <label for="{uid}-sr">Symbol rate{stack ? '' : ' (kS/s)'}</label>
+    <div class="numbox" class:stack>
+      <input
+        id="{uid}-sr"
+        class="field num"
+        class:has-unit={stack}
+        type="number"
+        step="1"
+        inputmode="numeric"
+        {disabled}
+        aria-invalid={at('symbol_rate').length > 0}
+        value={tune.symbol_rate ?? ''}
+        oninput={(e) => num('symbol_rate', e)}
+      />
+      {#if stack}<span class="unit" aria-hidden="true">kS/s</span>{/if}
+    </div>
+    {#each at('symbol_rate') as m (m)}<p class="err">{m}</p>{/each}
+  </div>
+{/snippet}
+
 <div class="tf">
   <div class="row">
     <span class="lbl" id="{uid}-sys">Delivery system</span>
@@ -67,27 +95,34 @@
     {:else}
       <div class="seg" role="group" aria-labelledby="{uid}-sys">
         {#each offered as s (s.key)}
-          <button type="button" aria-pressed={s.key === system} aria-label={s.label} title={s.label} {disabled} onclick={() => pickSystem(s.key)}>{long ? s.label : s.short}</button>
+          <button type="button" aria-pressed={s.key === system} aria-label={s.label} title={s.label} {disabled} onclick={() => pickSystem(s.key)}>{words ? s.label : s.short}</button>
         {/each}
       </div>
     {/if}
   </div>
 
   <div class="fields" class:stack>
-    <div class="f">
-      <label for="{uid}-freq">Frequency (MHz)</label>
-      <input
-        id="{uid}-freq"
-        class="field num"
-        type="number"
-        step="any"
-        inputmode="decimal"
-        {disabled}
-        aria-invalid={at('frequency_mhz').length > 0}
-        value={tune.frequency_mhz ?? ''}
-        oninput={(e) => num('frequency_mhz', e)}
-      />
-      {#each at('frequency_mhz') as m (m)}<p class="err">{m}</p>{/each}
+    <div class:fs-pair={stack && (sat || system === 'dvbc')} class="pairwrap">
+      <div class="f">
+        <label for="{uid}-freq">Frequency{stack ? '' : ' (MHz)'}</label>
+        <div class="numbox" class:stack>
+          <input
+            id="{uid}-freq"
+            class="field num"
+            class:has-unit={stack}
+            type="number"
+            step="any"
+            inputmode="decimal"
+            {disabled}
+            aria-invalid={at('frequency_mhz').length > 0}
+            value={tune.frequency_mhz ?? ''}
+            oninput={(e) => num('frequency_mhz', e)}
+          />
+          {#if stack}<span class="unit" aria-hidden="true">MHz</span>{/if}
+        </div>
+        {#each at('frequency_mhz') as m (m)}<p class="err">{m}</p>{/each}
+      </div>
+      {#if stack && (sat || system === 'dvbc')}{@render symbolRate()}{/if}
     </div>
 
     {#if sat}
@@ -102,31 +137,23 @@
       </div>
     {/if}
 
-    {#if sat || system === 'dvbc'}
-      <div class="f">
-        <label for="{uid}-sr">Symbol rate (kS/s)</label>
-        <input
-          id="{uid}-sr"
-          class="field num"
-          type="number"
-          step="1"
-          inputmode="numeric"
-          {disabled}
-          aria-invalid={at('symbol_rate').length > 0}
-          value={tune.symbol_rate ?? ''}
-          oninput={(e) => num('symbol_rate', e)}
-        />
-        {#each at('symbol_rate') as m (m)}<p class="err">{m}</p>{/each}
-      </div>
-    {/if}
+    {#if !stack && (sat || system === 'dvbc')}{@render symbolRate()}{/if}
 
     {#if mods}
       <div class="f">
         <span class="lbl" id="{uid}-mod">Modulation</span>
-        <div class="seg" role="group" aria-labelledby="{uid}-mod">
-          {#each mods as m (m)}
-            <button type="button" aria-pressed={((tune.modulation as string | undefined) ?? 'auto') === m} {disabled} onclick={() => (tune.modulation = m)}>{m === 'auto' ? 'Auto' : modulationLabel(m)}</button>
-          {/each}
+        <div class="modrow">
+          <div class="seg" role="group" aria-labelledby="{uid}-mod">
+            {#each stack ? commonMods : mods as m (m)}
+              <button type="button" aria-pressed={modNow === m} {disabled} onclick={() => (tune.modulation = m)}>{m === 'auto' ? 'Auto' : modulationLabel(m)}</button>
+            {/each}
+          </div>
+          {#if stack && otherMods.length > 0}
+            <select class="field other" aria-label="Other modulation" {disabled} value={otherMods.includes(modNow) ? modNow : ''} onchange={(e) => { const v = e.currentTarget.value; if (v !== '') tune.modulation = v; }}>
+              <option value="">Other</option>
+              {#each otherMods as m (m)}<option value={m}>{modulationLabel(m)}</option>{/each}
+            </select>
+          {/if}
         </div>
         {#each at('modulation') as m (m)}<p class="err">{m}</p>{/each}
       </div>
@@ -189,6 +216,43 @@
   .f > .field {
     width: 160px;
     max-width: 100%;
+  }
+  .pairwrap {
+    display: contents;
+  }
+  .pairwrap.fs-pair {
+    display: grid;
+    max-width: 420px;
+  }
+  .numbox {
+    position: relative;
+    display: block;
+  }
+  .numbox .field {
+    width: 160px;
+    max-width: 100%;
+  }
+  .numbox.stack .field {
+    width: 100%;
+    padding-right: 3.8em;
+  }
+  .unit {
+    position: absolute;
+    right: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--ink-3);
+    font-size: var(--t-meta);
+    pointer-events: none;
+  }
+  .modrow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-2);
+  }
+  .other {
+    width: auto;
   }
   label,
   .lbl {

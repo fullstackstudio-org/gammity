@@ -11,6 +11,8 @@
     spark?: { values: number[]; label: string; color?: string };
     /** The muted line under the value. */
     sub: string;
+    /** Colours the value when it needs a look (never the only sign: the muted line says why). */
+    tone?: 'warn' | 'bad';
     /** Hover text for the whole figure. */
     title?: string;
   }
@@ -33,7 +35,7 @@
     <div class="fig" title={f.title}>
       <span class="label">{f.label}</span>
       <span class="value num">
-        <strong>{f.value}</strong>{#if f.unit}<span class="unit">{f.unit}</span>{/if}
+        <strong class={f.tone}>{f.value}</strong>{#if f.unit}<span class="unit">{f.unit}</span>{/if}
         {#if f.spark && moving(f.spark.values)}
           <span class="spark"><Sparkline values={f.spark.values} width={64} height={24} color={f.spark.color} label={f.spark.label} /></span>
         {/if}
@@ -85,6 +87,12 @@
     font-weight: 600;
     letter-spacing: -0.02em;
     font-stretch: var(--w-narrow);
+  }
+  .value strong.warn {
+    color: var(--warn);
+  }
+  .value strong.bad {
+    color: var(--alarm);
   }
   .unit {
     font-size: var(--t-body);
