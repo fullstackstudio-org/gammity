@@ -175,6 +175,10 @@ pub struct Cutter {
     /// The PMT PID the program is taken from.
     pmt_pid: Option<u16>,
     video: Option<(u16, KeyframeScanner)>,
+    /// The SCTE-35 PIDs of the program's PMT.
+    scte35: Vec<u16>,
+    /// Counts changes of `scte35`.
+    scte35_version: u64,
     /// PES starts on the video PID: scanner index, global index.
     video_starts: VecDeque<(u64, u64)>,
     /// PCR PID from the PMT.
@@ -237,6 +241,8 @@ impl Cutter {
             pmt_pids: HashMap::new(),
             pmt_pid: None,
             video: None,
+            scte35: Vec::new(),
+            scte35_version: 0,
             video_starts: VecDeque::new(),
             pcr_pid: None,
             first_pcr_pid: None,
@@ -300,7 +306,20 @@ impl Cutter {
         self.data.len()
     }
 
-    /// The video PID the units are cut on (from the PMT), if the program has video.
+    /// The SCTE-35 PIDs of the program (from the PMT): their cues must follow every fold of
+    /// the timestamps ([`super::continuity::Continuity::set_scte35_pids`]).
+    #[must_use]
+    pub fn scte35_pids(&self) -> &[u16] {
+        &self.scte35
+    }
+
+    /// Changes whenever [`Cutter::scte35_pids`] does.
+    #[must_use]
+    pub fn scte35_version(&self) -> u64 {
+        self.scte35_version
+    }
+
+    /// The video PID of the program, once its PMT is known.
     #[must_use]
     pub fn video_pid(&self) -> Option<u16> {
         self.video.as_ref().map(|(pid, _)| *pid)
@@ -517,6 +536,16 @@ impl Cutter {
             return;
         }
         self.pmt_pid = Some(pid);
+        let scte35: Vec<u16> = pmt
+            .streams
+            .iter()
+            .filter(|s| gammity_ts::scte35::is_scte35_stream(s))
+            .map(|s| s.pid)
+            .collect();
+        if scte35 != self.scte35 {
+            self.scte35 = scte35;
+            self.scte35_version += 1;
+        }
         self.psi_known = true;
         let pcr_pid = (pmt.pcr_pid != PID_NULL).then_some(pmt.pcr_pid);
         if pcr_pid != self.pcr_pid {

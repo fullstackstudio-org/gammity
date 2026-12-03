@@ -71,6 +71,12 @@ impl Continuity {
         self.repairs
     }
 
+    /// The PIDs that carry SCTE-35 cues: their `pts_adjustment` follows every fold of the
+    /// timestamps, so splice times stay on the pictures they name.
+    pub fn set_scte35_pids(&mut self, pids: &[u16]) {
+        self.timeline.set_scte35_pids(pids);
+    }
+
     /// The packets after this point start a new unit (or follow a jump).
     pub fn boundary(&mut self, b: Boundary) {
         if b.jump {

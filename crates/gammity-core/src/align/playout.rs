@@ -312,6 +312,8 @@ pub struct Playout {
     queue: VecDeque<Piece>,
     bytes: usize,
     continuity: Continuity,
+    /// The cutter's SCTE-35 PIDs the continuity stage knows of.
+    scte35_version: u64,
     schedule: Option<Schedule>,
     /// The source timeline jumped away from the plan of this generation, leaving it at this
     /// source PTS (`None`: nothing was queued).
@@ -363,6 +365,7 @@ impl Playout {
             queue: VecDeque::new(),
             bytes: 0,
             continuity: Continuity::new(),
+            scte35_version: 0,
             schedule: None,
             off_plan: None,
             map: None,
@@ -462,6 +465,10 @@ impl Playout {
         self.received += packets.len();
         let mut units = std::mem::take(&mut self.scratch);
         self.cutter.push(packets, now, &mut units);
+        if self.cutter.scte35_version() != self.scte35_version {
+            self.scte35_version = self.cutter.scte35_version();
+            self.continuity.set_scte35_pids(self.cutter.scte35_pids());
+        }
         for unit in units.drain(..) {
             let start = self.handed;
             self.handed += unit.packets() as u64;

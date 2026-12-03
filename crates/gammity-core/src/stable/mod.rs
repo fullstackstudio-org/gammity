@@ -457,6 +457,7 @@ impl Source for StableSource {
         let mut seen = Seen::default();
         let mut capped_warned = false;
         let mut continuity = Continuity::new();
+        let mut scte35_version = 0;
         let mut units: Vec<Unit> = Vec::new();
         let mut decided = Vec::new();
         let mut tick = tokio::time::interval(TICK);
@@ -480,6 +481,7 @@ impl Source for StableSource {
                         if let Some(c) = cutters.get_mut(i) {
                             c.push(chunk.data(), now, &mut units);
                         }
+                        follow_scte35(&cutters, &mut continuity, &mut scte35_version);
                         buffer.set_external(external(&merger, &cutters));
                         for unit in units.drain(..) {
                             report.members[unit.source].units.inc();
@@ -587,6 +589,23 @@ fn warn_or_debug(ctx: &SourceCtx, msg: &str) {
     } else {
         tracing::debug!(source = %ctx.key, "{msg}");
     }
+}
+
+/// Gives the continuity stage the SCTE-35 PIDs of the members' programs when they change, so
+/// cues follow every fold of the timestamps.
+fn follow_scte35(cutters: &[Cutter], continuity: &mut Continuity, seen: &mut u64) {
+    let version = cutters.iter().map(Cutter::scte35_version).sum();
+    if version == *seen {
+        return;
+    }
+    *seen = version;
+    let mut pids: Vec<u16> = cutters
+        .iter()
+        .flat_map(|c| c.scte35_pids().iter().copied())
+        .collect();
+    pids.sort_unstable();
+    pids.dedup();
+    continuity.set_scte35_pids(&pids);
 }
 
 async fn sleep_until_opt(at: Option<Instant>) {

@@ -1245,3 +1245,105 @@ fn back_on_the_planned_timeline_after_a_backup_on_another() {
     assert!(s.frames().windows(2).all(|w| w[1] == w[0] + 1));
     assert_clean_output(&s);
 }
+
+/// PID of the SCTE-35 cues in [`scte35_cues_follow_the_fold_of_a_loop`].
+const CUE_PID: u16 = 0x1F4;
+
+/// The synthetic program's PMT with an SCTE-35 stream added.
+fn pmt_with_cues() -> Vec<u8> {
+    use gammity_ts::{Pmt, PmtStream, SectionPacketizer};
+    let stream = |stream_type, pid| PmtStream {
+        stream_type,
+        pid,
+        descriptors: Vec::new(),
+    };
+    let pmt = Pmt {
+        program_number: 1,
+        version: 0,
+        current_next: true,
+        section_number: 0,
+        last_section_number: 0,
+        pcr_pid: VIDEO_PID,
+        program_descriptors: Vec::new(),
+        streams: vec![
+            stream(0x1B, VIDEO_PID),
+            stream(0x03, crate::stable::synth::AUDIO_PID),
+            stream(0x86, CUE_PID),
+        ],
+    };
+    let mut out = Vec::new();
+    let section = pmt.to_section().expect("PMT");
+    SectionPacketizer::new(crate::stable::synth::PMT_PID)
+        .expect("PID")
+        .packetize(&section, 0, &mut out);
+    out
+}
+
+/// One packet with a `time_signal` cue for source PTS `pts`.
+fn cue_packet(pts: u64) -> Vec<u8> {
+    use gammity_ts::scte35::{SpliceCommand, SpliceInfoSection};
+    let section = SpliceInfoSection::new(SpliceCommand::TimeSignal(Some(pts)))
+        .to_bytes()
+        .expect("cue");
+    let mut p = vec![0xFF; TS_PACKET_SIZE];
+    p[..4].copy_from_slice(&[0x47, 0x40 | (CUE_PID >> 8) as u8, CUE_PID as u8, 0x10]);
+    p[4] = 0;
+    p[5..5 + section.len()].copy_from_slice(&section);
+    p
+}
+
+#[test]
+fn scte35_cues_follow_the_fold_of_a_loop() {
+    // A 10 s loop: from frame 250 on the output timestamps are folded. A cue sent with frame
+    // 300 names the picture of frame 310 (content frame 60 of the loop): after the fold it
+    // must still name that picture.
+    let t0 = Instant::now();
+    let mut enc = Encoder::new();
+    let mut p = Playout::new(settings(2.0, 30), t0);
+    let mut out = Vec::new();
+    for n in 0..600u64 {
+        let frame = enc.frame_tagged(n % 250, n);
+        let mut data = Vec::new();
+        let mut pmt_done = false;
+        for packet in frame.as_chunks::<TS_PACKET_SIZE>().0 {
+            if TsPacket::new(packet).pid() == crate::stable::synth::PMT_PID {
+                if !pmt_done {
+                    data.extend_from_slice(&pmt_with_cues());
+                    pmt_done = true;
+                }
+            } else {
+                data.extend_from_slice(packet);
+            }
+        }
+        if n == 300 {
+            data.extend_from_slice(&cue_packet(enc.pts_of(60)));
+        }
+        let at = t0 + FRAME * n as u32;
+        p.push(&data, at, &mut |_| 0);
+        p.play(at, |run| out.extend_from_slice(run));
+    }
+    p.play(t0 + secs(60), |run| out.extend_from_slice(run));
+    assert_eq!(p.counters().timeline_jumps, 2);
+    // The output PTS of every frame, and the cue.
+    let mut pts_of = BTreeMap::new();
+    let mut last_pts = None;
+    let mut splice = None;
+    for packet in out.as_chunks::<TS_PACKET_SIZE>().0 {
+        if let Some(pts) = video_pts(packet) {
+            last_pts = Some(pts);
+        }
+        if let (Some(n), Some(pts)) = (tag(packet), last_pts) {
+            pts_of.entry(n).or_insert(pts);
+        }
+        let t = TsPacket::new(packet);
+        if t.pid() == CUE_PID {
+            let payload = t.payload().expect("payload");
+            let section = gammity_ts::scte35::SpliceInfoSection::parse(&payload[1..])
+                .expect("a valid cue (CRC)");
+            splice = section.splice_pts();
+        }
+    }
+    let target = pts_of[&310];
+    assert_ne!(target, enc.pts_of(60), "the timestamps were folded");
+    assert_eq!(splice, Some(target), "the cue names the picture it named");
+}
