@@ -25,8 +25,10 @@ export const PRIMARY: Record<string, string[]> = {
   'Input:image': ['id', 'path', 'url', 'text', 'priority', 'audio', 'audio_codec'],
   // A rendition of a transcoder (docs/transcoding.md).
   'Input:transcode': ['id', 'transcoder', 'rendition', 'priority'],
-  // A stream of another gammity over the link: the upstreams that provide it first.
+  // A stream of an external gammity over the link: the upstreams that provide it first.
   'Input:gammity': ['id', 'from', 'stream', 'priority', 'pnr', 'timeout_s', 'transport', 'mirror'],
+  // Another stream of this server as input: which stream first.
+  'Input:stream': ['id', 'stream', 'priority', 'pnr', 'timeout_s'],
   // What an adapter tunes to: the settings an operator knows from the transponder list first.
   'Tune:dvbs': ['frequency_mhz', 'polarization', 'symbol_rate', 'fec'],
   'Tune:dvbs2': ['frequency_mhz', 'polarization', 'symbol_rate', 'modulation', 'fec', 'stream_id'],
@@ -109,7 +111,7 @@ export const PRIMARY: Record<string, string[]> = {
 export const OFFERED: Record<string, string[]> = {
   // A DRM service is what most providers are: its key server first.
   DrmProvider: ['cpix', 'static', 'widevine', 'playready'],
-  Input: ['udp', 'http', 'hls', 'srt', 'rtsp', 'rtmp', 'file', 'dvb', 'capture', 'gammity', 'transcode'],
+  Input: ['udp', 'http', 'hls', 'srt', 'rtsp', 'rtmp', 'file', 'dvb', 'capture', 'gammity', 'stream', 'transcode'],
   Output: ['udp', 'http_ts', 'hls', 'dash', 'icecast', 'srt', 'rtmp', 'rtsp', 'http_push', 'preview', 'link', 'modulator'],
 };
 
@@ -124,14 +126,14 @@ export const TYPE_LABEL: Record<string, string> = {
   image: 'Picture (slate)',
   dvb: 'DVB adapter',
   capture: 'Capture device (webcam, capture card)',
-  gammity: 'Another gammity (link)',
+  gammity: 'External gammity (link)',
   transcode: 'Transcoder rendition',
   dvbs: 'DVB-S (satellite)',
   dvbs2: 'DVB-S2 (satellite)',
   dvbt: 'DVB-T (terrestrial)',
   dvbt2: 'DVB-T2 (terrestrial)',
   dvbc: 'DVB-C (cable)',
-  stream: 'Another stream (reserved)',
+  stream: 'Another stream (this server)',
   http_ts: 'HTTP-TS',
   dash: 'DASH',
   http_push: 'HTTP push (TS)',
@@ -267,9 +269,12 @@ export function refusedTypes(owner: string, key: string, value: unknown): string
   return [];
 }
 
-/** The next free output number of a stream: outputs are numbered 1, 2, 3, ... and the operator never types an id. */
-export function nextOutputId(taken: string[]): string {
+/** The next free number of a stream's inputs or outputs: they are numbered 1, 2, 3, ... and the operator never types an id. */
+export function nextItemId(taken: string[]): string {
   let n = 1;
   while (taken.includes(String(n))) n += 1;
   return String(n);
 }
+
+/** Outputs are numbered the same way as inputs. */
+export const nextOutputId = nextItemId;

@@ -180,8 +180,9 @@ export class StreamState {
   async selectInput(input: string | null) {
     this.switching = input ?? 'auto';
     try {
+      const at = input === null ? -1 : (this.cfg?.inputs ?? []).findIndex((i) => i.id === input);
       await api.post(`/streams/${encodeURIComponent(this.id)}/input`, input === null ? { auto: true } : { input });
-      toasts.show('ok', input === null ? 'Automatic input selection is on.' : `Switching to input ${input}.`);
+      toasts.show('ok', input === null ? 'Automatic input selection is on.' : `Switching to input ${at >= 0 ? at + 1 : input}.`);
     } catch (e) {
       toasts.show('bad', `Input not switched: ${errorText(e)}`);
     } finally {

@@ -106,7 +106,7 @@
 
   // ---- switching by hand ---------------------------------------------------------------------
 
-  /** The input a "Switch to" asks about: the confirmation names the stream, the position and the id. */
+  /** The input a "Switch to" asks about: the confirmation names the stream and the position. */
   let asking = $state<{ id: string; n: number } | null>(null);
   let askOpen = $state(false);
   const streamName = $derived(st.row?.name || st.id);
@@ -283,7 +283,7 @@
                 {#if i > 0}<span class="arr" aria-hidden="true">→</span>{/if}
                 <span class="pill" class:air={li?.active} class:fb={roleOf(i) === 'Fallback'} class:off={item.enabled === false}>
                   <span class="cn num">{i + 1}</span>
-                  <span class="ct"><b>{roleOf(i)}</b> <span class="mono">{String(item.id)}</span></span>
+                  <span class="ct"><b>{roleOf(i)}</b></span>
                   {#if li?.active}<span class="cair">On air</span>{/if}
                 </span>
               </li>
@@ -361,7 +361,7 @@
     {/if}
   </div>
 
-  <Drawer title={current ? `${typeWord(String(current.type))} input ${String(current.id)}` : 'Input'} subtitle={current ? describeItem(current) : undefined} bind:open={drawerOpen} wide>
+  <Drawer title={current ? `${typeWord(String(current.type))} input ${(openAt ?? 0) + 1}` : 'Input'} subtitle={current ? describeItem(current) : undefined} bind:open={drawerOpen} wide>
     {#snippet actions()}
       {@const li = current ? liveOf(current) : undefined}
       {#if li && auth.canOperate && li.enabled && !li.error && !li.active && openAt !== null}
@@ -397,7 +397,7 @@
     {/snippet}
   </Drawer>
 
-  <Modal title={asking ? `Switch ${streamName} to input ${asking.n} (${asking.id})?` : 'Switch input?'} bind:open={askOpen}>
+  <Modal title={asking ? `Switch ${streamName} to input ${asking.n}?` : 'Switch input?'} bind:open={askOpen}>
     <p class="ask">Viewers get a short splice. Automatic failover stops until you turn it back on with the Automatic switch above the list.</p>
     {#snippet footer()}
       <button type="button" class="btn ghost" onclick={() => (askOpen = false)}>Cancel</button>
@@ -406,7 +406,7 @@
     {/snippet}
   </Modal>
 
-  <AddInputWizard bind:open={adding} takenIds={items.map((i) => String(i.id))} count={items.length} onadd={addInput} />
+  <AddInputWizard bind:open={adding} takenIds={items.map((i) => String(i.id))} count={items.length} streamId={st.id} onadd={addInput} />
 </SettingsBoundary>
 
 <style>

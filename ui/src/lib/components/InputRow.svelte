@@ -55,6 +55,9 @@
   const id = $derived(String(item.id));
   const look = $derived(li ? inputState(li) : { mark: 'off' as const, word: item.enabled === false ? 'Off' : 'Not saved yet', line: 'standby' as const });
   const address = $derived(describeItem(item));
+  /** A `stream` input: the stream it takes, shown by name and linked (the id is what is copied). */
+  const takes = $derived(item.type === 'stream' && typeof item.stream === 'string' && item.stream !== '' ? item.stream : null);
+  const takesName = $derived(takes ? (live.rows[takes]?.name ?? takes) : '');
   const ar = $derived(li?.adapter ? live.adapterRows[li.adapter] : undefined);
   const enabled = $derived(item.enabled !== false);
   /** The state in one short word: "Standby" for both standby kinds, "Failed: reason" for a failed one. */
@@ -104,12 +107,16 @@
   <div class="main">
     <div class="l1">
       <button type="button" class="title" onclick={onopen} aria-label="Edit input {id}">
-        {typeWord(String(item.type))} <span class="role">· {role}</span> <span class="idt mono">{id}</span>
+        {typeWord(String(item.type))} <span class="role">· {role}</span>
       </button>
       {#if problems > 0}<span class="probs" role="status">{problems} {problems === 1 ? 'problem' : 'problems'}</span>{/if}
     </div>
     <div class="l2">
-      <span class="addr mono" title={address}>{address}</span>
+      {#if takes}
+        <a class="addr mono link" href="#/streams/{encodeURIComponent(takes)}" title="Open stream {takes}">{takesName}</a>
+      {:else}
+        <span class="addr mono" title={address}>{address}</span>
+      {/if}
       <button type="button" class="ib copy" aria-label="Copy the address of input {id}" title="Copy" onclick={() => void copyText(address, 'Address copied.')}><Icon name="copy" size={14} /></button>
     </div>
     {#if showFacts && (li?.adapter || li?.error || li?.stable || li?.fetch)}
@@ -145,7 +152,7 @@
     {/if}
     <button type="button" class="ib open" aria-hidden="true" tabindex="-1" onclick={onopen}><Icon name="chevron" size={16} /></button>
   </div>
-  <Modal title="Remove input {id}?" bind:open={confirming}>
+  <Modal title="Remove input {index + 1}?" bind:open={confirming}>
     <p class="plain">{role === 'Primary' ? 'The next input becomes the primary one.' : 'It leaves the failover order.'} Nothing is written until you save.</p>
     {#snippet footer()}
       <button type="button" class="btn ghost" onclick={() => (confirming = false)}>Cancel</button>
@@ -242,12 +249,6 @@
     font-weight: 500;
     color: var(--ink-2);
   }
-  .idt {
-    margin-left: var(--s-1);
-    font-weight: 400;
-    font-size: var(--t-meta);
-    color: var(--ink-3);
-  }
   .probs {
     font-size: var(--t-meta);
     font-weight: 600;
@@ -266,6 +267,15 @@
     white-space: nowrap;
     font-size: 12.5px;
     color: var(--ink-2);
+  }
+  .addr.link {
+    text-decoration: underline;
+    text-decoration-color: var(--line);
+    text-underline-offset: 3px;
+  }
+  .addr.link:hover {
+    color: var(--ink);
+    text-decoration-color: currentColor;
   }
   .irow .copy {
     opacity: 0;

@@ -46,7 +46,7 @@
     { key: 'network', label: 'Network' },
     { key: 'file', label: 'File' },
     { key: 'capture', label: 'Capture device' },
-    { key: 'gammity', label: 'Other gammity servers' },
+    { key: 'gammity', label: 'External gammity servers' },
   ];
 
   /** The id of a new input: its type, `-2` when the stream has one of that type already. */
@@ -370,23 +370,29 @@
         <div class="f">
           <span class="t-label">Protocol</span>
           <SearchableSelect id="{uid}-proto" label="Protocol" options={offeredProtocols} bind:value={proto} mono />
+          <span class="help">How the source is delivered.</span>
         </div>
       {/if}
       {#if proto === 'udp'}
-        <label class="f"><span class="t-label">Address</span><input class="field mono" placeholder="239.1.1.1" bind:value={address} autocomplete="off" spellcheck="false" /></label>
-        <label class="f"><span class="t-label">Port</span><input class="field num" type="number" min="1" max="65535" placeholder="5000" bind:value={port} /></label>
+        <div class="pair">
+          <label class="f"><span class="t-label">Address<span class="req" aria-hidden="true"> *</span></span><input class="field mono" placeholder="239.1.1.1" bind:value={address} autocomplete="off" spellcheck="false" /><span class="help">A multicast group or the address of the sender.</span></label>
+          <label class="f"><span class="t-label">Port<span class="req" aria-hidden="true"> *</span></span><input class="field num" type="number" min="1" max="65535" placeholder="5000" bind:value={port} /><span class="help">1 to 65535.</span></label>
+        </div>
       {:else if proto === 'srt'}
         <div class="f">
-          <span class="t-label">Mode</span>
-          <select class="field" bind:value={srtMode} aria-label="SRT mode">
-            <option value="caller">Caller (we connect)</option>
-            <option value="listener">Listener (they connect)</option>
-          </select>
+          <span class="t-label" id="{uid}-srtmode">Mode</span>
+          <div class="seg" role="group" aria-labelledby="{uid}-srtmode">
+            <button type="button" aria-pressed={srtMode === 'caller'} onclick={() => (srtMode = 'caller')}>Caller</button>
+            <button type="button" aria-pressed={srtMode === 'listener'} onclick={() => (srtMode = 'listener')}>Listener</button>
+          </div>
+          <span class="help">{srtMode === 'caller' ? 'Caller: gammity connects to the sender.' : 'Listener: the sender connects to gammity.'}</span>
         </div>
-        <label class="f"><span class="t-label">Host</span><input class="field mono" placeholder="srt.example.net" bind:value={address} autocomplete="off" spellcheck="false" /></label>
-        <label class="f"><span class="t-label">Port</span><input class="field num" type="number" min="1" max="65535" bind:value={port} /></label>
+        <div class="pair">
+          <label class="f"><span class="t-label">Host{#if srtMode !== 'listener'}<span class="req" aria-hidden="true"> *</span>{/if}</span><input class="field mono" placeholder="srt.example.net" bind:value={address} autocomplete="off" spellcheck="false" /><span class="help">{srtMode === 'caller' ? 'The server to connect to.' : 'Optional: the local address to listen on.'}</span></label>
+          <label class="f"><span class="t-label">Port<span class="req" aria-hidden="true"> *</span></span><input class="field num" type="number" min="1" max="65535" placeholder="9000" bind:value={port} /><span class="help">1 to 65535.</span></label>
+        </div>
       {:else}
-        <label class="f wide"><span class="t-label">URL</span><input class="field mono" placeholder="https://example.net/live/stream" bind:value={url} autocomplete="off" spellcheck="false" /></label>
+        <label class="f"><span class="t-label">URL<span class="req" aria-hidden="true"> *</span></span><input class="field mono" placeholder={proto === 'hls' ? 'https://example.net/live/index.m3u8' : proto === 'rtsp' ? 'rtsp://camera.example.net/stream1' : proto === 'rtmp' ? 'rtmp://example.net/live/key' : 'https://example.net/live/stream.ts'} bind:value={url} autocomplete="off" spellcheck="false" /><span class="help">The full address of the source, including the path.</span></label>
       {/if}
     </div>
     {#if features.has('probe') && value}
@@ -398,10 +404,12 @@
     {/if}
   {:else if tab === 'file'}
     <div class="form">
-      <label class="f wide"><span class="t-label">File path</span><input class="field mono" placeholder="/var/lib/gammity/media/demo.ts" bind:value={path} autocomplete="off" spellcheck="false" /></label>
-      <label class="inl"><input type="checkbox" bind:checked={loop} /> Play in a loop</label>
+      <label class="f"><span class="t-label">File path<span class="req" aria-hidden="true"> *</span></span><input class="field mono" placeholder="/var/lib/gammity/media/demo.ts" bind:value={path} autocomplete="off" spellcheck="false" /><span class="help">The full path of a transport stream file on this server. It is played at its own pace.</span></label>
+      <div class="f">
+        <label class="inl"><input type="checkbox" bind:checked={loop} /> Play in a loop</label>
+        <span class="help">On: it starts again when it ends.</span>
+      </div>
     </div>
-    <p class="t-meta pad">A transport stream file on the server, played at its own pace.</p>
   {:else if tab === 'capture'}
     {#if capError}
       <p class="t-meta pad err">Could not list the capture devices: {capError}</p>
@@ -434,6 +442,7 @@
                 <option value={f.config_format}>{f.description}{f.kind === 'compressed' ? '' : ' (raw)'}{f.emulated ? ' (emulated)' : ''}</option>
               {/each}
             </select>
+            <span class="help">The picture format to ask the device for.</span>
           </div>
           <div class="f">
             <span class="t-label">Size</span>
@@ -441,6 +450,7 @@
               <option value="auto">Let the device choose</option>
               {#each capSizes as z (sizeText(z))}<option value={sizeText(z)}>{sizeText(z)}</option>{/each}
             </select>
+            <span class="help">Width and height of the picture.</span>
           </div>
           <div class="f">
             <span class="t-label">Frame rate</span>
@@ -448,10 +458,12 @@
               <option value="">Let the device choose</option>
               {#each COMMON_FPS as n (n)}<option value={String(n)}>{n} fps</option>{/each}
             </select>
+            <span class="help">Pictures per second.</span>
           </div>
           <div class="f">
             <span class="t-label">Audio device</span>
             <SearchableSelect id="{uid}-audio" label="Audio device" options={capAudioOptions} bind:value={capAudio} clearable noneLabel="No audio" placeholder="No audio" free mono />
+            <span class="help">The sound card of the same device, if it has one.</span>
           </div>
         </div>
         <p class="t-meta pad">
@@ -601,19 +613,33 @@
   .err {
     color: var(--alarm);
   }
+  /* One field per row: label above, control, a help line under it; at most 640px wide. A short
+     pair (host + port) shares a row. */
   .form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-5);
+    max-width: 640px;
+  }
+  .pair {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
     gap: var(--s-4);
     align-items: start;
+  }
+  .help {
+    margin: 0;
+    font-size: var(--t-meta);
+    line-height: 18px;
+    color: var(--ink-3);
+  }
+  .req {
+    color: var(--ink-3);
   }
   .f {
     display: flex;
     flex-direction: column;
     gap: 6px;
-  }
-  .f.wide {
-    grid-column: 1 / -1;
   }
   .inl {
     display: inline-flex;
@@ -632,7 +658,7 @@
       grid-template-columns: minmax(0, 1fr);
       gap: 2px;
     }
-    .form {
+    .pair {
       grid-template-columns: minmax(0, 1fr);
     }
     .tools {

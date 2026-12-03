@@ -7,6 +7,19 @@ Every stream has one or more inputs; the failover controller puts the best healt
 sound cards), [link.md](link.md) (the `gammity` input), [media-library.md](media-library.md) (the pictures and
 videos of `image` and looping `file` inputs used as a fallback). This page covers what applies to several network inputs.
 
+## Taking another stream as input (dashboard)
+
+On the Inputs tab, **Add input** has a card **Another stream**. Its first tab, *On this server*, lists the other
+streams of this server (search by name or id, with the state, codec and bit rate) and makes a `stream` input. The stream
+itself is not offered, nor any stream that already takes it as input, directly or through other streams: that would
+make a loop. The second tab, *In the cluster and other servers*, lists the streams of the other cluster nodes and
+link upstreams and makes a `gammity` input (`from` and `stream`), as the card **External gammity** does for a server
+outside the cluster. Inputs are numbered 1, 2, 3 ... by the dashboard (nobody types an id); a `stream` input shows the
+name of the source stream in its row, as a link to that stream. The server checks the input again on save and its
+message shows at the field. Note: the server still rejects `type: "stream"` as "not supported yet" (see `StreamInput`
+in `gammity-config`), so a `stream` input cannot be saved until the runtime part lands.
+
+
 ## Stable mode
 
 Stable mode makes an unstable internet source usable for a channel that must not stutter. Streams pulled from the internet (HLS from a CDN, MPEG-TS over HTTP, SRT or UDP over a long path)

@@ -92,7 +92,7 @@ test('a stream of another gammity server is picked from the merged catalogue', a
   });
   await login(page, 'admin');
   await page.goto('/#/streams/+new');
-  await step(page).getByRole('tab', { name: 'Other gammity servers' }).click();
+  await step(page).getByRole('tab', { name: 'External gammity servers' }).click();
   const list = step(page).getByRole('group', { name: 'Streams of other gammity servers' });
   await expect(list.getByRole('button')).toHaveCount(2);
   // Each stream says where it comes from and what it carries; a provider that is down is told.

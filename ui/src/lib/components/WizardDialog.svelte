@@ -103,6 +103,8 @@
   }
   .content {
     min-height: 120px;
+    /* The step title gets its own space below the step row. */
+    padding-top: var(--s-5);
   }
   .sp {
     flex: 1;

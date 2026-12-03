@@ -70,7 +70,7 @@
 
 <section class="panel rtmp" aria-label="RTMP publishing to input {id}">
   <div class="panel-head">
-    <span class="title"><Icon name="unlock" size={15} /> RTMP publishing to input {id}</span>
+    <span class="title"><Icon name="unlock" size={15} /> RTMP publishing</span>
     <span class="state">
       {#if publisher}<span class="ok">Publishing</span>{:else if registered}Waiting for a publisher{:else}Input not running{/if}
     </span>

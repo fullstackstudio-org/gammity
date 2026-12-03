@@ -232,7 +232,7 @@ test('Inputs: Switch to asks first, then the list shows the new input on air', a
   await expect(page.getByRole('button', { name: 'Switch to input spare' })).toBeVisible();
 
   await page.getByRole('button', { name: 'Switch to input backup' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Switch MTV to input 2 (backup)?' });
+  const dialog = page.getByRole('dialog', { name: 'Switch MTV to input 2?' });
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText('Viewers get a short splice.');
   // Cancel changes nothing.
@@ -240,7 +240,7 @@ test('Inputs: Switch to asks first, then the list shows the new input on air', a
   await expect(dvbRow.getByText(/On air/).first()).toBeVisible();
 
   await page.getByRole('button', { name: 'Switch to input backup' }).click();
-  await page.getByRole('dialog', { name: 'Switch MTV to input 2 (backup)?' }).getByRole('button', { name: 'Switch to input 2' }).click();
+  await page.getByRole('dialog', { name: 'Switch MTV to input 2?' }).getByRole('button', { name: 'Switch to input 2' }).click();
   const backupRow = page.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'Edit input backup' }) });
   await expect(backupRow.getByText(/On air/).first()).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole('button', { name: 'Switch to input dvb' })).toBeVisible();
@@ -315,8 +315,8 @@ test('Inputs: Add input is a guided flow, Save applies at once with Undo, and ev
   await expect(wiz.getByRole('button', { name: 'Next' })).toBeDisabled();
   await wiz.getByLabel('File path').fill('/srv/slate.ts');
   await wiz.getByRole('button', { name: 'Next' }).click();
-  // Step 3: check, a generated name, the place in the list.
-  await expect(wiz.getByLabel('Name')).toHaveValue('file');
+  // Step 3: check and the place in the list (no name: inputs are numbered).
+  await expect(wiz.getByLabel('Name')).toHaveCount(0);
   await expect(wiz).toContainText('Input 5, a backup');
   await wiz.getByRole('button', { name: 'Add input' }).click();
   await expect(page.getByRole('button', { name: /^Edit input/ })).toHaveCount(5);
@@ -334,9 +334,9 @@ test('Inputs: Add input is a guided flow, Save applies at once with Undo, and ev
   await expect.poll(() => configInFile().streams.find((x: { id: string }) => x.id === 'mtv').inputs.length).toBe(5);
 
   // Remove from the row menu, with a confirmation in place; then Save, and Undo puts it back.
-  await page.getByRole('button', { name: 'More actions for input file' }).click();
-  await page.getByRole('menuitem', { name: 'Remove input file' }).click();
-  await page.getByRole('dialog', { name: 'Remove input file?' }).locator('[data-confirm-action]').click();
+  await page.getByRole('button', { name: 'More actions for input 1' }).click();
+  await page.getByRole('menuitem', { name: 'Remove input 1' }).click();
+  await page.getByRole('dialog', { name: 'Remove input 5?' }).locator('[data-confirm-action]').click();
   await expect(page.getByRole('button', { name: /^Edit input/ })).toHaveCount(4);
   await bar.getByRole('button', { name: 'Save', exact: true }).click();
   await expect.poll(() => configInFile().streams.find((x: { id: string }) => x.id === 'mtv').inputs.length).toBe(4);

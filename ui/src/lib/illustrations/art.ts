@@ -11,7 +11,8 @@ import http from '../../assets/illustrations/http.webp';
 import picture from '../../assets/illustrations/picture.webp';
 import rtsp from '../../assets/illustrations/rtsp.webp';
 import srt from '../../assets/illustrations/srt.webp';
+import stream from '../../assets/illustrations/stream.webp';
 import success from '../../assets/illustrations/success.webp';
 import udp from '../../assets/illustrations/udp.webp';
 
-export const art = { capture, dvb, empty, file, gammity, http, picture, rtsp, srt, success, udp };
+export const art = { capture, dvb, empty, file, gammity, http, picture, rtsp, srt, stream, success, udp };

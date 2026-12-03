@@ -17,6 +17,7 @@
   import AdvancedSection from './AdvancedSection.svelte';
   import FormSection from '../form/FormSection.svelte';
   import OutputRendition from './OutputRendition.svelte';
+  import StreamInputField from './StreamInputField.svelte';
 
   type Obj = Record<string, unknown>;
 
@@ -91,6 +92,11 @@
 </script>
 
 {#snippet keyField(key: string)}
+  {#if list === 'inputs' && type === 'stream' && key === 'stream'}
+    <div data-setting={key}>
+      <StreamInputField bind:value={item[key] as string | undefined} path="{base}.{key}" selfId={s.id ?? ''} disabled={off} />
+    </div>
+  {:else}
   <div data-setting={key} class:wide={ctx.model.shape(parts.props[key]).kind === 'object' || ctx.model.shape(parts.props[key]).kind === 'array'} class:fs-wide={ctx.model.shape(parts.props[key]).kind === 'object' || ctx.model.shape(parts.props[key]).kind === 'array'}>
     <Field
       node={parts.props[key]}
@@ -101,6 +107,7 @@
       parent={key === 'drm' ? item : undefined}
     />
   </div>
+  {/if}
 {/snippet}
 
 {#snippet descrambleField()}
@@ -133,11 +140,6 @@
               <label class="cap-l" for="ie-type-{list}-{index}">Type</label>
               <SearchableSelect id="ie-type-{list}-{index}" label="Type of {singular}" options={typeChoices} value={type} onchange={retype} disabled={off} plain={ctx.plain} mono />
             </div>
-          {/if}
-          {#if list !== 'outputs'}
-          <div data-setting="id">
-            <Field node={parts.props.id} bind:value={item.id} path="{base}.id" required label="ID" />
-          </div>
           {/if}
           {#each split.key as key (key)}{@render keyField(key)}{/each}
         </div>
@@ -187,21 +189,9 @@
             <span class="t-label">Type</span>
             <SearchableSelect id="ie-type-{list}-{index}" label="Type of {singular}" options={typeChoices} value={type} onchange={retype} disabled={off} plain={ctx.plain} mono />
           </div>
-          {#if list !== 'outputs'}
-          <div data-setting="id">
-            <Field node={parts.props.id} bind:value={item.id} path="{base}.id" required label="ID" />
-          </div>
-          {/if}
         </div>
       {/if}
       <div class="grid">
-        {#if hideType}
-          {#if list !== 'outputs'}
-          <div data-setting="id">
-            <Field node={parts.props.id} bind:value={item.id} path="{base}.id" required label="ID" />
-          </div>
-          {/if}
-        {/if}
         {#each split.key as key (key)}
           <div data-setting={key} class:wide={ctx.model.shape(parts.props[key]).kind === 'object' || ctx.model.shape(parts.props[key]).kind === 'array'}>
             <Field

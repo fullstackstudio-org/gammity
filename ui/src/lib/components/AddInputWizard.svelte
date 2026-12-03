@@ -1,25 +1,29 @@
 <script lang="ts">
   // "Add input" as a guided flow in three steps: what kind of source (large illustrated choices),
   // where it comes from (only the essential fields of that kind, from the same SourcePicker the
-  // new stream wizard uses) and a check before it is added (its name, its place in the failover
-  // order). Every other setting of the input waits in its drawer. The wizard writes nothing: the
+  // new stream wizard uses) and a check before it is added (its place in the failover
+  // order; the input is numbered, nobody types an id). Every other setting of the input waits in its drawer. The wizard writes nothing: the
   // caller puts the input in the draft of the page.
   import { untrack } from 'svelte';
   import type { InputConfig } from '../prefill';
   import { typeBase, uniqueId } from '../ids';
+  import { nextItemId } from '../form/layout';
   import { describeItem, typeWord } from '../streamkeys';
   import { art } from '../illustrations/art';
   import ChoiceCards, { type Card } from './ChoiceCards.svelte';
   import SourcePicker from './SourcePicker.svelte';
+  import StreamInputPicker from './StreamInputPicker.svelte';
+  import { live } from '../live.svelte';
   import WizardDialog from './WizardDialog.svelte';
 
-  type Kind = 'dvb' | 'srt' | 'udp' | 'http' | 'rtsp' | 'file' | 'picture' | 'gammity' | 'capture';
+  type Kind = 'dvb' | 'srt' | 'udp' | 'http' | 'rtsp' | 'file' | 'picture' | 'gammity' | 'stream' | 'capture';
   type Tab = 'dvb' | 'network' | 'file' | 'capture' | 'gammity';
 
   let {
     open = $bindable(false),
     takenIds,
     count,
+    streamId = '',
     onadd,
   }: {
     open: boolean;
@@ -27,6 +31,8 @@
     takenIds: string[];
     /** How many inputs the stream has now (the new one comes after them unless it becomes the main one). */
     count: number;
+    /** The stream the input is for: "Another stream" does not offer it, nor a stream that reads it. */
+    streamId?: string;
     /** Called with the new input and whether it goes first in the list. */
     onadd: (input: InputConfig, first: boolean) => void;
   } = $props();
@@ -38,11 +44,12 @@
     { value: 'http', title: 'HTTP / HLS', text: 'A stream or a playlist from a web address.', art: art.http },
     { value: 'file', title: 'File', text: 'A transport stream file on this server, played in a loop.', art: art.file },
     { value: 'picture', title: 'Picture', text: 'A still picture as a slate, usually the last fallback.', art: art.picture },
-    { value: 'gammity', title: 'Another gammity', text: 'A stream another gammity server offers over the link.', art: art.gammity },
+    { value: 'gammity', title: 'External gammity', text: 'A stream of a gammity server outside this cluster, over the link.', art: art.gammity },
+    { value: 'stream', title: 'Another stream', text: 'A stream of this server, or of another server in the cluster.', art: art.stream },
     { value: 'capture', title: 'Capture device', text: 'A webcam or capture card on this server.', art: art.capture },
     { value: 'rtsp', title: 'RTSP / RTMP', text: 'An IP camera or encoder that speaks RTSP or RTMP.', art: art.rtsp },
   ];
-  const TAB: Record<Kind, Tab | null> = { dvb: 'dvb', srt: 'network', udp: 'network', http: 'network', rtsp: 'network', file: 'file', picture: null, gammity: 'gammity', capture: 'capture' };
+  const TAB: Record<Kind, Tab | null> = { dvb: 'dvb', srt: 'network', udp: 'network', http: 'network', rtsp: 'network', file: 'file', picture: null, stream: null, gammity: 'gammity', capture: 'capture' };
   const PROTOCOLS: Partial<Record<Kind, string[]>> = { srt: ['srt'], udp: ['udp'], http: ['hls', 'http'], rtsp: ['rtsp', 'rtmp'] };
   const STEPS = [
     { key: 'kind', title: 'Kind of source' },
@@ -54,7 +61,6 @@
   let kind = $state<Kind | undefined>(undefined);
   let picked = $state<InputConfig | null>(null);
   let tab = $state<Tab>('dvb');
-  let id = $state('');
   let first = $state(false);
   // A still picture: its own two fields (the SourcePicker has no picture form).
   let picPath = $state('');
@@ -67,7 +73,6 @@
       step = 0;
       kind = undefined;
       picked = null;
-      id = '';
       first = count === 0;
       picPath = '';
       picText = '';
@@ -86,24 +91,16 @@
     picked = picPath.trim() === '' ? null : ({ type: 'image', id: uniqueId(typeBase('image'), takenIds), path: picPath.trim(), ...(picText.trim() ? { text: picText.trim() } : {}) } as InputConfig);
   });
 
-  // The name follows the chosen source until the person types one.
-  let typed = false;
-  $effect(() => {
-    const p = picked;
-    if (p && !typed) untrack(() => (id = String((p as { id?: unknown }).id ?? '')));
-  });
-  const idTaken = $derived(takenIds.includes(id.trim()));
-  const idOk = $derived(/^[a-z0-9][a-z0-9_-]*$/i.test(id.trim()) && !idTaken);
-
   function canNext(i: number): boolean {
     if (i === 0) return kind !== undefined;
     if (i === 1) return picked !== null;
-    return picked !== null && idOk;
+    return picked !== null;
   }
 
   function finish() {
-    if (!picked || !idOk) return;
-    onadd({ ...picked, id: id.trim() } as InputConfig, first);
+    if (!picked) return;
+    // Inputs are numbered like outputs: nobody types an id.
+    onadd({ ...picked, id: nextItemId(takenIds) } as InputConfig, first);
     open = false;
   }
   const position = $derived(first ? 1 : count + 1);
@@ -118,11 +115,11 @@
       </div>
     {:else if i === 1 && kind}
       <div class="step">
-        <p class="lead">Where does the {CARDS.find((c) => c.value === kind)?.title} source come from?</p>
+        <p class="lead">{kind === 'stream' ? 'Which stream should it take?' : `Where does the ${CARDS.find((c) => c.value === kind)?.title} source come from?`}</p>
         {#if kind === 'picture'}
           <div class="form">
             <label class="f">
-              <span class="lbl">Picture on the server</span>
+              <span class="lbl">Picture on the server<span class="req" aria-hidden="true"> *</span></span>
               <input class="field mono" placeholder="/var/lib/gammity/no-signal.png" bind:value={picPath} autocomplete="off" spellcheck="false" />
               <span class="help">A PNG or JPEG file: its full path on this server.</span>
             </label>
@@ -132,6 +129,8 @@
               <span class="help">Optional. Empty: the picture alone.</span>
             </label>
           </div>
+        {:else if kind === 'stream'}
+          <StreamInputPicker bind:value={picked} {takenIds} selfId={streamId} />
         {:else}
           {#key kind}
             <SourcePicker bind:value={picked} bind:tab {takenIds} fixed protocols={PROTOCOLS[kind]} />
@@ -142,21 +141,9 @@
       <div class="step check">
         <img class="ok-art" src={art.success} alt="" width="88" height="88" />
         <dl class="sum">
-          <div class="fs-kv"><dt>Source</dt><dd>{typeWord(String(picked.type))} <span class="mono">{describeItem(picked as Record<string, unknown>)}</span></dd></div>
+          <div class="fs-kv"><dt>Source</dt><dd>{typeWord(String(picked.type))} <span class="mono">{picked.type === 'stream' ? (live.rows[String((picked as { stream?: unknown }).stream)]?.name ?? describeItem(picked as Record<string, unknown>)) : describeItem(picked as Record<string, unknown>)}</span></dd></div>
           <div class="fs-kv"><dt>Place in the list</dt><dd>Input {position}{position === 1 ? ', the main input' : ', a backup'}</dd></div>
         </dl>
-        <label class="f">
-          <span class="lbl">Name</span>
-          <input
-            class="field mono"
-            bind:value={id}
-            oninput={() => (typed = true)}
-            aria-invalid={!idOk}
-            autocomplete="off"
-            spellcheck="false"
-          />
-          <span class="help" class:bad={!idOk}>{idTaken ? 'Another input of this stream has this name.' : idOk ? 'A short name for logs, alerts and the failover history.' : 'Letters, digits, - and _ only.'}</span>
-        </label>
         {#if count > 0}
           <label class="inl">
             <input type="checkbox" bind:checked={first} />
@@ -181,16 +168,20 @@
     font-size: var(--t-section);
     font-weight: 600;
   }
+  /* One field per row, at most 640px wide (the same rule as the source forms of SourcePicker). */
   .form {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
-    gap: var(--s-4);
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-5);
+    max-width: 640px;
+  }
+  .req {
+    color: var(--ink-3);
   }
   .f {
     display: flex;
     flex-direction: column;
     gap: 6px;
-    max-width: 28rem;
   }
   .lbl {
     font-weight: 500;
@@ -200,9 +191,6 @@
     font-size: var(--t-meta);
     line-height: 18px;
     color: var(--ink-3);
-  }
-  .help.bad {
-    color: var(--alarm);
   }
   .indent {
     margin-top: -12px;
