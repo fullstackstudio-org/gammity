@@ -151,7 +151,7 @@ test('the DRM block of a DASH and an HLS output offers the systems of the provid
   await expect(hlsBlock).not.toContainText('DRM needs fMP4 segments');
   // The HLS output was only a check: it goes again, the DASH output is saved.
   await hls.getByRole('button', { name: 'Remove output' }).click();
-  await hls.locator('[data-confirm-action]').click();
+  await page.locator('[data-confirm-action]').click();
   await reviewAndSave(page);
   await expect.poll(() => (streamsInFile().find((x) => x.id === 'demo')?.outputs ?? []).map((o) => o.type)).toEqual(['http_ts', 'dash']);
   expect((streamsInFile().find((x) => x.id === 'demo')?.outputs?.[1] as unknown as { drm: Record<string, unknown> }).drm).toMatchObject({ provider: 'e2e-kms', scheme: 'cbcs', systems: ['widevine'] });
@@ -162,7 +162,8 @@ test('an output without a key shows "No DRM key (fail closed)" with the reason, 
   await login(page, 'admin');
   // The real server: the key server is a closed port, so the output gets no key and fails closed.
   await page.goto('/#/streams/demo/outputs');
-  const row = page.getByRole('button', { name: /^Edit output dash/ });
+  // Output ids are numbered and not shown: the row is the DASH one.
+  const row = page.getByRole('button', { name: /^Edit output/ }).filter({ hasText: 'DASH' });
   await expect(row).toContainText('No DRM key (fail closed)', { timeout: 45_000 });
   await row.click();
   const drawer = page.getByRole('dialog').last();
@@ -181,10 +182,10 @@ test('the DRM output and providers are removed again', async ({ page }) => {
   test.setTimeout(60_000);
   await login(page, 'admin');
   await page.goto('/#/streams/demo/outputs');
-  await page.getByRole('button', { name: /^Edit output dash/ }).click();
+  await page.getByRole('button', { name: /^Edit output/ }).filter({ hasText: 'DASH' }).click();
   const drawer = page.getByRole('dialog').last();
   await drawer.getByRole('button', { name: 'Remove output' }).click();
-  await drawer.locator('[data-confirm-action]').click();
+  await page.locator('[data-confirm-action]').click();
   await reviewAndSave(page);
   await expect.poll(() => (streamsInFile().find((x) => x.id === 'demo')?.outputs ?? []).map((o) => o.type)).toEqual(['http_ts']);
 

@@ -161,12 +161,14 @@ test('a server that cannot answer is said so', async ({ page }) => {
   await expect(page.getByRole('alert')).toContainText('the host checks could not run');
 });
 
-test('the Optimize section is in the Settings menu after System', async ({ page }) => {
+test('the Optimize section is in the Settings menu after System and Features', async ({ page }) => {
   await mockOptimize(page, CHECKS);
   await login(page, 'admin');
   await page.goto('/#/settings/system');
   const links = await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link').allTextContents();
-  expect(links.indexOf('Optimize')).toBe(links.indexOf('System') + 1);
+  // System, then the Features section, then Optimize.
+  expect(links.indexOf('Features')).toBe(links.indexOf('System') + 1);
+  expect(links.indexOf('Optimize')).toBe(links.indexOf('Features') + 1);
   await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Optimize' }).click();
   await expect(page).toHaveURL(/#\/settings\/optimize$/);
 });

@@ -155,7 +155,7 @@ test('a new stream starts with stream-N and follows its name until the id is typ
   await expect(wizard).toBeHidden();
 });
 
-test('new outputs of a stream are named after their type: hls, hls-2', async ({ page }) => {
+test('new outputs of a stream are numbered 1, 2 and their id is not shown', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams/demo/outputs');
   const add = async (kind: RegExp) => {
@@ -164,21 +164,20 @@ test('new outputs of a stream are named after their type: hls, hls-2', async ({ 
   };
   await add(/^HLS/);
   const drawer = page.getByRole('dialog').last();
-  await expect(drawer.getByLabel(/^ID/)).toHaveValue(/^hls(-\d+)?$/);
-  const first = await drawer.getByLabel(/^ID/).inputValue();
+  // An output has no id field: ids are numbered by the dashboard.
+  await expect(drawer).toContainText('HLS output');
+  await expect(drawer.getByLabel(/^ID/)).toHaveCount(0);
   await drawer.getByRole('button', { name: 'Done' }).click();
   await add(/^HLS/);
-  const second = await page.getByRole('dialog').last().getByLabel(/^ID/).inputValue();
-  expect(second).not.toBe(first);
-  expect(second).toMatch(/^hls-\d+$/);
-
-  // Changing the type of an output that was only named after its type renames it; a typed id stays.
   const open = page.getByRole('dialog').last();
+  await expect(open.getByLabel(/^ID/)).toHaveCount(0);
+  // Changing the type keeps the number.
   await pick(page, open.getByRole('combobox', { name: 'Type of output' }), /udp/i);
-  await expect(open.getByLabel(/^ID/)).toHaveValue('udp');
-  await open.getByLabel(/^ID/).fill('mine');
-  await pick(page, open.getByRole('combobox', { name: 'Type of output' }), /^hls/i);
-  await expect(open.getByLabel(/^ID/)).toHaveValue('mine');
+  await expect(open.getByLabel(/^ID/)).toHaveCount(0);
+  await open.getByRole('button', { name: 'Done' }).click();
+  // The numbers are in the rows' names (the demo stream's own output keeps its id).
+  await expect(page.getByRole('button', { name: 'Edit output 1', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Edit output 2', exact: true })).toBeVisible();
 });
 
 test('a new user starts with a free name', async ({ page }) => {

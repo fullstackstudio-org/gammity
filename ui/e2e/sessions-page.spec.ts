@@ -70,10 +70,13 @@ test('sessions: groups per client, details, and a confirmation that stays in vie
 
     // The details of one session hold what the columns leave out.
     await rows.first().getByRole('button', { name: /^Details of session/ }).click();
-    const details = page.locator('tr.det').first();
+    const details = page.getByRole('dialog', { name: 'Session details' });
+    await expect(details).toBeVisible();
     await expect(details).toContainText('Address');
     await expect(details).toContainText('127.0.0.1');
     await expect(details).toContainText('Claimed name');
+    await details.getByRole('button', { name: 'Done' }).click();
+    await expect(details).toBeHidden();
 
     // Closing one session asks first, names it, and the dialog is in view; Cancel closes nothing.
     const mine = page.locator('tr.row').filter({ hasText: 'Second channel' });

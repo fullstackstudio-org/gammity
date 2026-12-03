@@ -134,16 +134,19 @@ test('switch it on with the ladder preset and read the review before anything is
   await expect(page.getByText('keeps its id and its play URLs')).toBeVisible();
   const sw = page.getByRole('switch', { name: 'Transcode this stream' });
   await expect(sw).toHaveAttribute('aria-checked', 'false');
-  // Room on this node is shown before anything is saved.
-  await expect(page.getByRole('region', { name: 'Capacity of this node' })).toContainText('process slots free');
+  // The tab no longer shows a capacity notice of the node; the switch and the presets are what it offers.
+  await expect(page.getByRole('region', { name: 'Capacity of this node' })).toHaveCount(0);
+  await expect(page.getByRole('radio', { name: 'Adaptive ladder' })).toBeVisible();
 
   await page.getByRole('radio', { name: 'Adaptive ladder' }).click();
   await page.getByRole('checkbox', { name: /480p/ }).uncheck();
   await sw.click();
 
   await expect(page.getByRole('switch', { name: 'Transcode this stream' })).toHaveAttribute('aria-checked', 'true');
-  // The ladder is in the form: the same rendition editor as the Transcoders page, ids generated.
-  await expect(page.getByRole('region', { name: 'Video tracks' })).toContainText('3 renditions');
+  // The ladder is in the form: one video track row per rendition in the Tracks table, ids generated.
+  const tracks = page.getByRole('table', { name: 'Tracks' });
+  await expect(tracks.locator('tr[data-track="video"]')).toHaveCount(3);
+  await expect(tracks).toContainText('carried by the stream');
   // The defaults of the key settings are written in, so a later update cannot change them.
   await expect(page.getByText(/unsaved change/)).toBeVisible();
 

@@ -165,8 +165,11 @@ test('bulk restart asks first and reports the result', async ({ page }) => {
   await expect(bar(page).getByRole('button', { name: 'Tags…' })).toBeDisabled();
   await expect(bar(page).getByRole('button', { name: 'Delete…' })).toBeDisabled();
   await bar(page).getByRole('button', { name: 'Restart', exact: true }).click();
-  await expect(bar(page).getByText('Restart 2 channels?')).toBeVisible();
-  await bar(page).getByRole('button', { name: 'Yes' }).click();
+  // The confirmation is always a dialog: the question as its title, the action as its button.
+  const confirm = page.getByRole('dialog', { name: 'Restart 2 channels?' });
+  await expect(confirm).toBeVisible();
+  await expect(confirm.getByRole('button', { name: 'Cancel' })).toBeVisible();
+  await confirm.locator('[data-confirm-action]').click();
   await expect(page.getByText('2 streams restarted.')).toBeVisible();
   await expect(page.getByRole('status').filter({ hasText: 'Restarting: 2 of 2 done' })).toBeVisible();
 });
@@ -226,7 +229,7 @@ test('Logs is in the rail and Config no longer lists it', async ({ page }) => {
 
 test('a URL typed into the EPG source becomes a new source, saved in the same change', async ({ page }) => {
   await login(page, 'admin');
-  await page.goto('/#/streams/bulk-b');
+  await page.goto('/#/streams/bulk-b/settings');
   await openAdvanced(page);
   await page.getByLabel('Add a programme guide (EPG) to this stream').check();
   const source = page.getByRole('combobox', { name: 'EPG source' });
@@ -266,7 +269,7 @@ test('a URL typed into the EPG source becomes a new source, saved in the same ch
 
 test('the searchable select works from the keyboard and follows the combobox pattern', async ({ page }) => {
   await login(page, 'admin');
-  await page.goto('/#/streams/bulk-a');
+  await page.goto('/#/streams/bulk-a/settings');
   await openAdvanced(page);
   await page.getByLabel('Add a programme guide (EPG) to this stream').check();
   const source = page.getByRole('combobox', { name: 'EPG source' });
@@ -298,7 +301,7 @@ test('the searchable select works from the keyboard and follows the combobox pat
 
 test('a bad reference shows the plain message with a readable place, and Go to field focuses the field', async ({ page }) => {
   await login(page, 'admin');
-  await page.goto('/#/streams/bulk-c/advanced');
+  await page.goto('/#/streams/bulk-c/settings');
   await openAdvanced(page);
   await page.getByText('Raw JSON of this stream').click();
   const editor = page.locator('.cm-content').first();

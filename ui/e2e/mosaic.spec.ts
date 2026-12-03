@@ -31,14 +31,11 @@ test('grid view and stream page: idle on-demand shows one state text', async ({ 
   if (SHOTS) await tile.screenshot({ path: `${SHOTS}/grid-tile.png` });
   await expect(texts(tile.locator('.frame'))).toHaveCount(1);
 
-  // The stream page: the thumbnail on the overview and the large frame of the Preview dialog.
+  // The stream page: the player on the Overview shows the frame as its poster, one state text.
   await page.goto('/#/streams/lazy');
-  await expect(page.locator('.thumb .frame .head')).toHaveText('Idle (on demand)');
-  await page.getByRole('button', { name: 'Preview', exact: true }).click();
-  const frame = page.getByRole('dialog').locator('.frame.large');
-  await expect(frame.locator('.head')).toHaveText('Idle (on demand)');
+  const poster = page.getByRole('region', { name: /^Player: / }).locator('.poster .frame.large');
+  await expect(poster.locator('.head')).toHaveText('Idle (on demand)');
   await page.waitForTimeout(1500);
-  if (SHOTS) await frame.screenshot({ path: `${SHOTS}/stream-page.png` });
-  await expect(texts(frame)).toHaveCount(1);
-  await expect(texts(page.locator('.thumb .frame'))).toHaveCount(1);
+  if (SHOTS) await poster.screenshot({ path: `${SHOTS}/stream-page.png` });
+  await expect(texts(poster)).toHaveCount(1);
 });
