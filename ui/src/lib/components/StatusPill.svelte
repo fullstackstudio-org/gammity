@@ -149,8 +149,9 @@
     padding: 0 14px;
     border-left: 1px solid var(--line);
   }
+  /* The version keeps some room on its left, so it does not stick to the title side. */
   .item:first-child {
-    padding-left: 0;
+    padding-left: var(--s-6);
     border-left: 0;
   }
   .item:last-child {
