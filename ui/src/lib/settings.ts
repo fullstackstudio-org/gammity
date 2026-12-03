@@ -31,8 +31,14 @@ export interface Group {
   intro?: string;
   /** The keys to draw; all of them when absent. */
   only?: string[];
-  /** Drawn inside the one Advanced area at the bottom of the view instead of directly. */
+  /**
+   * Settings most people never change. With `parent` (the title of another group of the same
+   * section) they sit under that group's "More options"; without, the group is a section of its
+   * own whose settings wait under "More options".
+   */
   advanced?: boolean;
+  /** Title of the group whose "More options" holds this advanced group. */
+  parent?: string;
 }
 
 /** A live block drawn above the form of a section (state that sits next to the setting it belongs to). */
@@ -74,9 +80,9 @@ export const MENU: { title: string; sections: Section[] }[] = [
         context: 'Whether the config can be changed here, and where gammity keeps its data.',
         kind: 'form',
         groups: [
-          { path: 'settings', title: 'Server', only: ['config_writable', 'data_dir'] },
-          { path: 'ui', title: 'Saving changes', only: ['review_changes'] },
-          { path: 'settings', title: 'Preview', only: ['preview_concurrency'], advanced: true },
+          { path: 'settings', title: 'Server', intro: 'Whether the dashboard and the API may change the config file, and where gammity keeps the files it makes itself.', only: ['config_writable', 'data_dir'] },
+          { path: 'ui', title: 'Saving changes', intro: 'What happens when you press Save: save at once with an Undo, or first show what changes.', only: ['review_changes'] },
+          { path: 'settings', title: 'Preview', intro: 'The live pictures of the channels on the overview and in the lists. Each picture is decoded by ffmpeg.', only: ['preview_concurrency'], advanced: true },
         ],
       },
       {
@@ -86,7 +92,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
         context: 'Where the dashboard, API, playback and publishers connect, and who may call them from another origin.',
         kind: 'form',
         groups: [
-          { path: 'http', title: 'Listeners', only: ['listeners'] },
+          { path: 'http', title: 'Listeners', intro: 'The addresses and ports where the dashboard, the API and HTTP playback answer, and what each one serves.', only: ['listeners'] },
           {
             path: 'rtmp',
             title: 'RTMP server',
@@ -99,11 +105,11 @@ export const MENU: { title: string; sections: Section[] }[] = [
             intro: 'Without a listener the RTSP server is off. Players open rtsp://host:port/<name> of an RTSP output; add TLS for RTSPS.',
             only: ['listeners'],
           },
-          { path: 'http', title: 'Playlist', only: ['playlist'] },
-          { path: 'http', title: 'Cross-origin and proxies', only: ['trusted_proxies', 'cors_origins', 'embed_origins', 'metrics_public'], advanced: true },
-          { path: 'rtmp', title: 'RTMP publishing', only: ['app', 'max_connections', 'max_connections_per_ip'], advanced: true },
-          { path: 'rtsp', title: 'RTSP playback', only: ['max_connections', 'max_connections_per_ip', 'session_timeout_s', 'udp_port_min', 'udp_port_max'], advanced: true },
-          { path: 'settings', title: 'Network tuning', only: ['net', 'udp_flush_ms', 'udp_read_ms', 'http_flush_ms', 'flush_ms'], advanced: true },
+          { path: 'http', title: 'Playlist', intro: 'An M3U playlist of the streams that players and middleware can load.', only: ['playlist'] },
+          { path: 'http', title: 'Cross-origin and proxies', intro: 'Reverse proxies in front of gammity, and which other websites may call the API or embed the player.', only: ['trusted_proxies', 'cors_origins', 'embed_origins', 'metrics_public'], advanced: true, parent: 'Listeners' },
+          { path: 'rtmp', title: 'RTMP publishing', only: ['app', 'max_connections', 'max_connections_per_ip'], advanced: true, parent: 'RTMP server' },
+          { path: 'rtsp', title: 'RTSP playback', only: ['max_connections', 'max_connections_per_ip', 'session_timeout_s', 'udp_port_min', 'udp_port_max'], advanced: true, parent: 'RTSP server' },
+          { path: 'settings', title: 'Network tuning', intro: 'How gammity reads and sends packets on the network. The defaults suit almost every host; change them only when Optimize advises it.', only: ['net', 'udp_flush_ms', 'udp_read_ms', 'http_flush_ms', 'flush_ms'], advanced: true },
         ],
       },
       {
@@ -122,10 +128,16 @@ export const MENU: { title: string; sections: Section[] }[] = [
         context: 'What every stream does unless it says otherwise: when to fail over, what to watch for.',
         kind: 'form',
         groups: [
-          { path: 'settings', title: 'Failover', only: ['failover'] },
-          { path: 'settings', title: 'Quality monitoring', only: ['quality'] },
-          { path: 'settings', title: 'Subtitles', only: ['subtitles'], advanced: true },
-          { path: 'settings', title: 'Ad breaks', only: ['manual_ad_breaks'], advanced: true },
+          { path: 'settings', title: 'Failover', intro: 'When a stream switches to its next input, and when it goes back. A stream can set its own on its Inputs tab.', only: ['failover'] },
+          {
+            path: 'settings',
+            title: 'Service provider',
+            intro: 'The provider name receivers show next to every channel. A stream can set its own on its Processing tab; empty keeps the provider from the input.',
+            only: ['service'],
+          },
+          { path: 'settings', title: 'Quality monitoring', intro: 'What gammity checks in the picture and sound of every stream, such as a frozen or black picture and silence, and when that counts as a problem.', only: ['quality'] },
+          { path: 'settings', title: 'Subtitles', intro: 'Turning DVB bitmap subtitles into text with OCR, for outputs that need text subtitles.', only: ['subtitles'], advanced: true },
+          { path: 'settings', title: 'Ad breaks', intro: 'Whether operators may start and end an ad break by hand on a stream page.', only: ['manual_ad_breaks'], advanced: true },
         ],
       },
       {
@@ -142,8 +154,8 @@ export const MENU: { title: string; sections: Section[] }[] = [
             intro: 'Used by every input that sets none of its own (and, for a DVB input, whose adapter sets none). Pick the type here; an input or adapter can follow it, pick another, or choose None.',
             only: ['descramble'],
           },
-          { path: '', title: 'Softcams', only: ['softcam'] },
-          { path: '', title: 'CA systems (Simulcrypt)', only: ['cas'], advanced: true },
+          { path: '', title: 'Softcams', intro: 'The card servers (newcamd) that supply the keys to descramble channels.', only: ['softcam'] },
+          { path: '', title: 'CA systems (Simulcrypt)', intro: 'Connections to a conditional access system, for scrambling the streams gammity sends out.', only: ['cas'], advanced: true },
         ],
       },
       {
@@ -174,7 +186,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
           { path: 'auth', title: 'Two-factor sign-in', intro: 'Ask for a code from an authenticator app at sign-in. Everyone may turn it on for their own account; this decides who has to.', only: ['require_2fa'] },
           { path: 'auth', title: 'Keep me signed in', intro: 'How many days a browser where someone ticked Keep me signed in comes back without the password, counted from its last visit; also after a restart. 0 turns the option off. A new password, another role or a removed user ends it at once.', only: ['remember_days'] },
           { path: 'auth', title: 'Playback access', intro: 'The default for every stream. A stream can override it on its own Access tab.', only: ['play'] },
-          { path: 'auth', title: 'Publishing access', only: ['publish'] },
+          { path: 'auth', title: 'Publishing access', intro: 'Who may send a stream to an SRT listener input. An input can override it.', only: ['publish'] },
           {
             path: 'settings',
             title: 'Known clients',
@@ -187,8 +199,8 @@ export const MENU: { title: string; sections: Section[] }[] = [
             intro: 'Name players by their user agent, so the sessions show which app or box plays a stream (for example VLC, ExoPlayer, a set-top box). A session matches when its user agent contains one of the texts, ignoring case. A player parameter on the play URL (?player=Living room) names the player directly and wins. For information only.',
             only: ['known_players'],
           },
-          { path: 'auth', title: 'Access backends', only: ['backends'], advanced: true },
-          { path: 'auth', title: 'Dashboard sessions', only: ['login_rate_limit', 'session_ttl_s'], advanced: true },
+          { path: 'auth', title: 'Access backends', intro: 'External services that decide per viewer or sender whether access is allowed. A playback or publishing policy names one.', only: ['backends'], advanced: true, parent: 'Playback access' },
+          { path: 'auth', title: 'Dashboard sessions', intro: 'How long a sign-in to the dashboard lasts, and how many sign-in attempts an address may make.', only: ['login_rate_limit', 'session_ttl_s'], advanced: true },
         ],
       },
       {
@@ -217,9 +229,9 @@ export const MENU: { title: string; sections: Section[] }[] = [
         // setting); the form below keeps the link id, and every setting of those lists under Advanced.
         blocks: ['link', 'cluster'],
         groups: [
-          { path: 'link', title: 'Link', only: ['id', 'srt_port'] },
-          { path: 'link', title: 'Every setting of peers, upstreams and mirror rules', only: ['peers', 'upstreams', 'mirrors'], advanced: true },
-          { path: 'cluster', title: 'Cluster' },
+          { path: 'link', title: 'Link', intro: 'The name of this server towards linked servers, and the SRT port they may pull streams over.', only: ['id', 'srt_port'] },
+          { path: 'link', title: 'Every setting of peers, upstreams and mirror rules', only: ['peers', 'upstreams', 'mirrors'], advanced: true, parent: 'Link' },
+          { path: 'cluster', title: 'Cluster', intro: 'Run several servers as one. The Cluster page shows the nodes and has the same settings in more detail.' },
         ],
       },
       {
@@ -236,7 +248,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
             intro: 'How many days before the TLS certificate of a listener expires the tls_cert_expiring alert goes out (once more when it expired). 0 turns it off.',
             only: ['tls_expiry_days'],
           },
-          { path: 'monitoring', title: 'Dashboard link', only: ['dashboard_url'], advanced: true },
+          { path: 'monitoring', title: 'Dashboard link', intro: 'The address of this dashboard, put in alerts so a click opens the stream.', only: ['dashboard_url'], advanced: true, parent: 'Exporters' },
         ],
       },
       {
@@ -246,10 +258,10 @@ export const MENU: { title: string; sections: Section[] }[] = [
         context: 'What gammity records and how long it keeps it.',
         kind: 'form',
         groups: [
-          { path: 'settings', title: 'DVR', only: ['dvr'] },
-          { path: 'settings', title: 'Session records', only: ['sessions'] },
+          { path: 'settings', title: 'DVR', intro: 'Where recordings are written and how much disk they may use. Each stream turns recording on and sets its own archive length.', only: ['dvr'] },
+          { path: 'settings', title: 'Session records', intro: 'One record per finished viewer session, for the Sessions page and the statistics.', only: ['sessions'] },
           { path: 'settings', title: 'Media library', intro: 'Pictures and videos for fallbacks, kept in the data directory. Manage the files on the Media page.', only: ['media'] },
-          { path: 'settings', title: 'Retention', only: ['config_history', 'audit'], advanced: true },
+          { path: 'settings', title: 'Retention', intro: 'How long earlier config versions and the audit log are kept.', only: ['config_history', 'audit'], advanced: true },
         ],
       },
       {
@@ -260,13 +272,13 @@ export const MENU: { title: string; sections: Section[] }[] = [
         kind: 'form',
         blocks: ['updates', 'host'],
         groups: [
-          { path: 'logging', title: 'Logging' },
+          { path: 'logging', title: 'Logging', intro: 'How much gammity logs, in which format and where it goes.' },
           // The Updates block above shows the state and the next step; these are the plain settings behind it.
-          { path: 'settings', title: 'Update settings', only: ['update', 'update_check'] },
+          { path: 'settings', title: 'Update settings', intro: 'Whether gammity looks for new releases, and whether an update may be started from the dashboard.', only: ['update', 'update_check'] },
           { path: 'settings', title: 'ClearKey test licences', intro: 'Hands out content keys of outputs that signal ClearKey, for testing players. Keep it limited to trusted addresses.', only: ['clearkey_licence'], advanced: true },
-          { path: 'settings', title: 'Transcoding hardware', only: ['ffmpeg_path', 'transcoding'] },
+          { path: 'settings', title: 'Transcoding hardware', intro: 'Which ffmpeg gammity runs, and how many processes and which GPUs transcoding may use.', only: ['ffmpeg_path', 'transcoding'] },
           { path: 'ui', title: 'Other dashboards', intro: 'Other gammity servers this dashboard can show. They are listed on the All servers page.', only: ['servers'] },
-          { path: 'settings', title: 'Performance', only: ['threads', 'source_bus_chunks', 'stream_bus_chunks'], advanced: true },
+          { path: 'settings', title: 'Performance', intro: 'Worker threads and buffer sizes. Change them only when Optimize advises it; they apply after a restart.', only: ['threads', 'source_bus_chunks', 'stream_bus_chunks'], advanced: true },
         ],
       },
       {
@@ -353,11 +365,12 @@ export const CLUSTER_SECTION: Section = {
   groups: [
     { path: 'cluster', title: 'Nodes', intro: 'Every node of the cluster, this one included, and which node this is.', only: ['id', 'nodes'] },
     { path: 'cluster', title: 'Groups', intro: 'Sets of nodes that share roles. A role of a group must be held by every member.', only: ['groups'] },
-    { path: 'cluster', title: 'Placement and balancing', only: ['scheduler', 'balancer', 'dvr_fallback'] },
+    { path: 'cluster', title: 'Placement and balancing', intro: 'Which node runs which stream, and how viewers are spread over the nodes.', only: ['scheduler', 'balancer', 'dvr_fallback'] },
     { path: 'cluster', title: 'Hot standby', intro: 'Two nodes that run every stream warm. Exclusive with placement and the controller role.', only: ['standby'] },
     {
       path: 'cluster',
       title: 'Security, timing and transport',
+      intro: 'The shared secret between the nodes, how fast a node counts as gone, and how streams travel between nodes.',
       advanced: true,
       only: ['secret', 'previous_secret', 'next_secret', 'tls', 'allow_plaintext', 'dead_after_ms', 'lease_ms', 'transport', 'transport_rules', 'srt_latency_ms', 'sync'],
     },

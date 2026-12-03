@@ -41,11 +41,12 @@
   import { settingsGuard } from '../lib/settingsguard.svelte';
   import { availableTests, runTests, type TestSpec } from '../lib/settingstest';
   import { clone, mergeDeep, stableJson } from '../lib/streamedit';
+  import { hasValue } from '../lib/streamkeys';
   import { FormContext } from '../lib/form/context.svelte';
   import FormScope from '../lib/form/FormScope.svelte';
   import { pendingRenames, rememberIds, restoreIds, type IdRename } from '../lib/form/renames';
   import Field from '../lib/form/Field.svelte';
-  import AdvancedSection from '../lib/components/AdvancedSection.svelte';
+  import FormSection from '../lib/form/FormSection.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import ExporterStatus from '../lib/components/ExporterStatus.svelte';
   import Icon from '../lib/components/Icon.svelte';
@@ -136,7 +137,6 @@
   let testRequested = false;
   let testing = $state(false);
   let outcomes = $state.raw<TestOutcome[]>([]);
-  let advancedOpen = $state(false);
 
   function pruned(source: Obj): Obj {
     const out: Obj = {};
@@ -283,6 +283,29 @@
   }
 
   const join = (group: Group, key: string) => (group.path === '' ? key : `${group.path}.${key}`);
+
+  /** The advanced groups that sit under this group's "More options" (`parent` names its title). */
+  function moreOf(group: Group): Group[] {
+    if (!group.title) return [];
+    return (section.groups ?? []).filter((g) => g.parent === group.title && drawn(g).length > 0);
+  }
+
+  /** One or two plain settings: shown directly, a "More options" would only add a click. */
+  function short(group: Group, ks: string[]): boolean {
+    if (!model || ks.length > 2) return false;
+    const props = propsOf(group);
+    return ks.every((k) => !['object', 'array', 'union'].includes(model!.shape(props[k]).kind));
+  }
+
+  /** How many settings of a group hold a value (shown on a closed "More options"). */
+  function changedIn(group: Group): number {
+    return drawn(group).filter((k) => hasValue(getAt(join(group, k)))).length;
+  }
+
+  /** How many problems lie in the settings of a group (they open its "More options"). */
+  function problemsIn(group: Group): number {
+    return drawn(group).reduce((n, k) => n + (ctx?.under(join(group, k)) ?? 0), 0);
+  }
 
   const backendIds = $derived.by<string[]>(() => {
     const list = ((draft?.auth?.backends ?? []) as { id?: string }[]).map((b) => b?.id ?? '').filter((x) => x !== '');
@@ -534,36 +557,75 @@
         void startReview();
       }}
     >
-      {#snippet groupView(group: Group, gi: number)}
-        {@const ks = drawn(group)}
-        {#if ks.length > 0 && model}
+      {#snippet fieldsView(group: Group, ks: string[])}
+        {#if model}
           {@const single = ks.length === 1}
           {@const one = single ? model.shape(propsOf(group)[ks[0]]) : null}
           {@const bare = single && one?.kind === 'object' && !one.nullable}
           {@const entries = single && one?.kind === 'array' && !!one.item && ['object', 'union'].includes(model.shape(one.item).kind)}
           {@const scalar = single && !bare && !entries}
-          <section class="group" aria-label={group.title ?? section.title}>
-            <!-- A lone setting under its own title says it once: no second label, no repeated help. -->
-            {#if group.title && (!single || bare || entries || group.intro)}
-              <h3>{group.title}</h3>
-            {/if}
-            {#if group.intro}<p class="intro">{group.intro}</p>{/if}
-            <div class={bare || entries ? 'one' : 'fgrid'}>
-              {#each ks as key (key)}
-                {@const p = join(group, key)}
+          <div class={bare || entries ? 'one' : 'fs-grid'}>
+            {#each ks as key (key)}
+              {@const p = join(group, key)}
+              {@const k = model.shape(propsOf(group)[key]).kind}
+              <div class:fs-wide={!scalar && (k === 'array' || k === 'object' || k === 'union')} data-setting={p}>
                 <Field
                   node={propsOf(group)[key]}
                   bind:value={() => getAt(p), (v) => setAt(p, v)}
                   path={p}
                   exclude={p === 'descramble' ? ['none'] : []}
-                  label={(scalar && group.title && !group.intro) || (entries && group.title) ? group.title : undefined}
+                  label={scalar && group.title && !group.intro ? group.title : undefined}
                   captionless={scalar && !!group.title && !!group.intro}
                   headless={entries && !!group.title}
                   bare={bare}
                 />
-              {/each}
-            </div>
-          </section>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      {/snippet}
+
+      {#snippet sectionView(group: Group)}
+        {@const ks = drawn(group)}
+        {@const extra = moreOf(group)}
+        {#if ks.length > 0 && model}
+          {#if group.advanced && !short(group, ks)}
+            <!-- An advanced group with no group to sit under: its title and sentence stay in view, the settings wait under More options. -->
+            <FormSection
+              title={group.title ?? section.title}
+              intro={group.intro}
+              moreChanged={changedIn(group)}
+              moreProblems={problemsIn(group)}
+              moreKey={`settings:${section.key}:${group.title ?? ''}`}
+            >
+              {#snippet children()}{/snippet}
+              {#snippet more()}{@render fieldsView(group, ks)}{/snippet}
+            </FormSection>
+          {:else}
+            <FormSection
+              title={group.title ?? section.title}
+              intro={group.intro}
+              moreChanged={extra.reduce((n, g) => n + changedIn(g), 0)}
+              moreProblems={extra.reduce((n, g) => n + problemsIn(g), 0)}
+              moreKey={`settings:${section.key}:${group.title ?? ''}`}
+              more={extra.length > 0 ? moreView : undefined}
+            >
+              {@render fieldsView(group, ks)}
+            </FormSection>
+            {#snippet moreView()}
+              <div class="more-groups">
+                {#each extra as g (g.title)}
+                  <div class="more-group">
+                    {#if extra.length > 1 || g.intro}
+                      {#if extra.length > 1}<h4>{g.title}</h4>{/if}
+                      {#if g.intro}<p class="intro">{g.intro}</p>{/if}
+                    {/if}
+                    {@render fieldsView(g, drawn(g))}
+                  </div>
+                {/each}
+              </div>
+            {/snippet}
+          {/if}
         {/if}
       {/snippet}
 
@@ -572,15 +634,16 @@
           {#if body}
             {@render body(api_)}
           {/if}
-          {#each plainGroups as group, gi (gi)}
-            {#if !group.advanced}{@render groupView(group, gi)}{/if}
-          {/each}
-          {#if !body && (section.groups ?? []).some((g) => g.advanced && drawn(g).length > 0)}
-            <AdvancedSection storageKey={`settings:${section.key}`} bind:open={advancedOpen}>
-              {#each section.groups ?? [] as group, gi (gi)}
-                {#if group.advanced}{@render groupView(group, gi)}{/if}
+          {#if !body}
+            <div class="fs-list">
+              <!-- The groups people use first, then the advanced groups that have no group to sit under. -->
+              {#each plainGroups as group, gi (gi)}
+                {#if !group.advanced}{@render sectionView(group)}{/if}
               {/each}
-            </AdvancedSection>
+              {#each plainGroups as group, gi (gi)}
+                {#if group.advanced && !group.parent}{@render sectionView(group)}{/if}
+              {/each}
+            </div>
           {/if}
         </FormScope>
       {/key}
@@ -712,34 +775,28 @@
     flex-direction: column;
     gap: var(--s-5);
   }
-  /* A group is a heading and space, with one hairline above it: no box. */
-  .group {
+  /* Advanced groups under one "More options": a small heading each, with space between. */
+  .more-groups {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-6);
+  }
+  .more-group {
     display: flex;
     flex-direction: column;
     gap: var(--s-3);
-    padding-top: var(--s-5);
-    border-top: 1px solid var(--line);
   }
-  .body > .group:first-child {
-    padding-top: 0;
-    border-top: 0;
-  }
-  .group h3 {
-    font-size: var(--t-section);
-    line-height: 22px;
+  .more-group h4 {
+    margin: 0;
+    font-size: var(--t-body);
     font-weight: 600;
+    color: var(--ink);
   }
   .intro {
-    margin: calc(var(--s-1) * -1) 0 0;
+    margin: 0;
     color: var(--ink-2);
     font-size: var(--t-meta);
     max-width: 70ch;
-  }
-  .fgrid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-    gap: var(--s-4) var(--s-5);
-    align-items: start;
   }
   .one {
     display: flex;

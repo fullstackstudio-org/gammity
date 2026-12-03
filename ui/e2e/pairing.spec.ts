@@ -57,7 +57,7 @@ test('a secret field makes its value with the server: Generate fills it, shown w
     return route.fulfill(envelope({ secret: 'generated-secret-value-0123456789abcdef' }));
   });
   await page.goto('/#/settings/access');
-  await page.getByRole('button', { name: /^Advanced/ }).click();
+  await page.getByRole('region', { name: 'Playback access' }).locator('button[aria-expanded]').filter({ hasText: /More options/ }).click();
   await page.getByRole('button', { name: 'Add backend' }).click();
   const card = page.getByRole('region', { name: 'backend 1' });
   await card.getByRole('button', { name: 'Add entry' }).click();

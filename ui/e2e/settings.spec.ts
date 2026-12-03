@@ -135,8 +135,8 @@ test('settings: a vertical list of sections, a sticky save bar, and a question b
   await page.mouse.wheel(0, 400);
   await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeInViewport();
 
-  // One Advanced area per view; it holds what is not key.
-  await expect(page.getByRole('button', { name: /^Advanced/ })).toBeVisible();
+  // Each section keeps the settings most people never change under its own "More options".
+  await expect(page.locator('button[aria-expanded]').filter({ hasText: /More options/ }).first()).toBeVisible();
 
   // Edit, then click another section: the page asks before it drops the edit.
   await page.goto('/#/settings/system');
@@ -277,8 +277,8 @@ test('settings: Features switches the Transcoders tab on and off', async ({ page
 test('settings: an access backend keeps its secret when another field is edited', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/settings/access');
-  // Access backends sit in the Advanced area of the view.
-  await page.getByRole('button', { name: /^Advanced/ }).click();
+  // Access backends sit under "More options" of Playback access.
+  await page.getByRole('region', { name: 'Playback access' }).locator('button[aria-expanded]').filter({ hasText: /More options/ }).click();
   await page.getByRole('button', { name: 'Add backend' }).click();
   const card = page.getByRole('region', { name: 'backend 1' });
   await card.getByLabel(/^ID/).fill('e2e-auth');

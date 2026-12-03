@@ -51,7 +51,7 @@
   type SortKey = 'attention' | 'config' | 'name' | 'bitrate' | 'sessions';
 
   let search = $state('');
-  let sortKey = $state<SortKey>('attention');
+  let sortKey = $state<SortKey>('name');
   let sortDir = $state<1 | -1>(1);
   let root = $state<HTMLDivElement>();
 
@@ -128,9 +128,9 @@
   const lastShown = $derived(Math.min(filtered.length, (page + 1) * perPage));
 
   const sortOptions: { key: SortKey; label: string }[] = [
+    { key: 'name', label: 'Name' },
     { key: 'attention', label: 'Errors first' },
     { key: 'config', label: 'Config order' },
-    { key: 'name', label: 'Name' },
     { key: 'bitrate', label: 'Bit rate' },
     { key: 'sessions', label: 'Viewers' },
   ];
