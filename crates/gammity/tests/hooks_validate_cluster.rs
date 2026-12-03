@@ -164,4 +164,24 @@ fn a_refused_change_of_a_shared_part_is_stored_nowhere() {
         );
     }
     assert_eq!(shared(&c, ctrl)["committed"], committed);
+
+    // Turning hook scripts on through the API: a clean refusal of the switch, before the
+    // validator and the shared gate are asked.
+    let view = api(&c, ctrl, "/api/v1/config");
+    let rev = view["revision"].as_str().unwrap().to_owned();
+    let mut doc = view["data"]["config"].clone();
+    assert!(doc.is_object(), "{view}");
+    doc["settings"]["hook_scripts"] = json!({ "enabled": true });
+    let r = send(
+        c.nodes[ctrl].api(),
+        "PUT",
+        "/api/v1/config",
+        Some(&json!({ "config": doc })),
+        &[("If-Match", rev.as_str())],
+    )
+    .unwrap();
+    assert_eq!(r.status, 422, "{}", r.body);
+    assert!(r.body.contains("settings.hook_scripts"), "{}", r.body);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(shared(&c, ctrl)["committed"], committed);
 }

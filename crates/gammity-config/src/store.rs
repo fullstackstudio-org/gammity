@@ -1224,7 +1224,10 @@ mod tests {
         for change in [
             (|c: &mut Config| c.settings.hook_scripts.enabled = true) as fn(&mut Config),
             |c: &mut Config| c.settings.hook_scripts.dir = "/srv/hooks".to_owned(),
-            |c: &mut Config| c.settings.hook_scripts.uid = Some(990),
+            |c: &mut Config| {
+                c.settings.hook_scripts.uid = Some(990);
+                c.settings.hook_scripts.gid = Some(990);
+            },
         ] {
             let rev = store.revision();
             let refused = store.apply_mutation(rev.short(), |c: &mut Config| {

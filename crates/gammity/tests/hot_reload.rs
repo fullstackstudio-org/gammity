@@ -420,3 +420,66 @@ async fn hot_reload_touches_only_what_changed() {
         .expect("all tasks stopped");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A config with a hook endpoint: stream `a` plays a file, stream `h` has an input bound to
+/// the hook (an address nothing serves).
+fn hook_config(port: u16, hook_url: &str, timeout_ms: u32) -> String {
+    serde_json::json!({
+        "version": 1,
+        "hooks": { "endpoints": [
+            { "type": "input_resolve", "id": "provider", "url": hook_url,
+              "timeout_ms": timeout_ms, "headers": { "X-Api-Key": "k-1" } }
+        ] },
+        "streams": [
+            { "id": "a",
+              "inputs": [ { "type": "file", "id": "f", "path": fixture("h264_aac_spts.ts") } ],
+              "outputs": [ { "type": "udp", "id": "u", "address": "127.0.0.1", "port": port } ] },
+            { "id": "h",
+              "inputs": [ { "type": "http", "id": "in", "url": "http://127.0.0.1:9/x.ts",
+                            "resolve": { "hook": "provider" } } ],
+              "outputs": [ { "type": "http_ts", "id": "play" } ] }
+        ]
+    })
+    .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn changing_a_hook_endpoint_restarts_no_stream() {
+    let dir = std::env::temp_dir().join(format!("gammity-hot-reload-hook-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("gammity.json");
+    let ra = Receiver::start().await;
+    std::fs::write(
+        &path,
+        hook_config(ra.port, "http://127.0.0.1:9/resolve", 3000),
+    )
+    .expect("write");
+    let store = ConfigStore::open(&path).expect("open");
+    let tracker = TaskTracker::new();
+    let mut engine = Engine::new(store.boot_settings(), tracker.clone());
+    engine.apply(store.config()).await;
+    assert!(ra.wait_for(200).await, "a delivers");
+    assert_eq!((starts(&engine, "a"), starts(&engine, "h")), (1, 1));
+
+    // Another address, timeout and header for the endpoint: applied live, no stream restarts.
+    let a_before = ra.packets();
+    let diff = reload_and_apply(
+        &store,
+        &mut engine,
+        &hook_config(ra.port, "http://127.0.0.2:9/resolve", 5000),
+    )
+    .await;
+    assert_eq!(diff.stream("a"), Some(StreamChange::Unchanged));
+    assert_eq!(diff.stream("h"), Some(StreamChange::Unchanged));
+    assert!(ra.wait_for(a_before + 300).await, "a keeps delivering");
+    assert_eq!((starts(&engine, "a"), starts(&engine, "h")), (1, 1));
+    assert_eq!(ra.unexplained(), Vec::new(), "a without CC errors");
+
+    engine.shutdown().await;
+    tracker.close();
+    tokio::time::timeout(Duration::from_secs(5), tracker.wait())
+        .await
+        .expect("all tasks stopped");
+    let _ = std::fs::remove_dir_all(&dir);
+}

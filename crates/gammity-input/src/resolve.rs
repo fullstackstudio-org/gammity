@@ -185,14 +185,25 @@ pub(crate) struct HttpResolving {
     guard: Arc<GuardSlot>,
     /// The input's configured headers, for addresses that may have them.
     configured_headers: HeaderMap,
-    /// The headers of the next requests (configured and/or the target's).
-    pub(crate) request_headers: HeaderMap,
+    /// Who gets which headers; `None`: the configured address (every request gets the
+    /// configured headers, as without a hook).
+    hosts: Option<TargetHosts>,
     /// The next request is the first of this run.
     pub(crate) first: bool,
     /// The status that refused the last address.
     pub(crate) rejected: Option<u16>,
     /// Consecutive failed attempts.
     pub(crate) failures: u32,
+}
+
+/// The headers of a hook's target, per host.
+struct TargetHosts {
+    /// The answer's own headers: only for the hosts of its address and mirrors.
+    headers: HeaderMap,
+    /// The hosts (lower case) of the answer's address and mirrors.
+    answer: Vec<String>,
+    /// The hosts that may get the configured headers too.
+    credential: Vec<String>,
 }
 
 /// What the hook said for the next attempt.
@@ -212,12 +223,35 @@ impl HttpResolving {
         Self {
             binding,
             guard,
-            request_headers: configured_headers.clone(),
             configured_headers,
+            hosts: None,
             first: true,
             rejected: None,
             failures: 0,
         }
+    }
+
+    /// The headers of a request to `url`: the configured headers only for a host that may
+    /// have them, the answer's headers only for the hosts the answer named. Any other host
+    /// (a segment on a third host, say) gets neither.
+    pub(crate) fn headers_for(&self, url: &Url) -> HeaderMap {
+        let Some(hosts) = &self.hosts else {
+            return self.configured_headers.clone();
+        };
+        let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
+            return HeaderMap::new();
+        };
+        let mut headers = if hosts.credential.contains(&host) {
+            self.configured_headers.clone()
+        } else {
+            HeaderMap::new()
+        };
+        if hosts.answer.contains(&host) {
+            for (name, value) in &hosts.headers {
+                headers.insert(name.clone(), value.clone());
+            }
+        }
+        headers
     }
 
     /// Asks the hook for the next attempt and applies the answer.
@@ -257,11 +291,7 @@ impl HttpResolving {
                 ) else {
                     return Target::Unavailable("the hook gave an invalid address".into());
                 };
-                let mut headers = if t.use_configured_credentials {
-                    self.configured_headers.clone()
-                } else {
-                    HeaderMap::new()
-                };
+                let mut headers = HeaderMap::new();
                 for (name, value) in &t.headers {
                     if let (Ok(name), Ok(mut value)) = (
                         HeaderName::from_bytes(name.as_bytes()),
@@ -271,7 +301,23 @@ impl HttpResolving {
                         headers.insert(name, value);
                     }
                 }
-                self.request_headers = headers;
+                let mut answer: Vec<String> = Vec::new();
+                for url in std::iter::once(&main).chain(&list) {
+                    if let Some(host) = url.host_str().map(str::to_ascii_lowercase)
+                        && !answer.contains(&host)
+                    {
+                        answer.push(host);
+                    }
+                }
+                self.hosts = Some(TargetHosts {
+                    headers,
+                    answer,
+                    credential: t
+                        .credential_hosts
+                        .iter()
+                        .map(|h| h.to_ascii_lowercase())
+                        .collect(),
+                });
                 self.guard.set(t.guard);
                 if !mirrors.is_target(&main, &list) {
                     mirrors.retarget(main, list);
@@ -279,7 +325,7 @@ impl HttpResolving {
                 Target::Ready(Some(t))
             }
             ResolveOutcome::Configured => {
-                self.request_headers = self.configured_headers.clone();
+                self.hosts = None;
                 self.guard.set(AddressGuard::any());
                 let (main, list) = configured;
                 if !mirrors.is_target(main, list) {

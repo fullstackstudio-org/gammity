@@ -210,6 +210,43 @@ async fn a_failing_hook_serves_the_old_answer_within_max_stale() {
 }
 
 #[tokio::test]
+async fn a_rejected_address_is_never_handed_out_again() {
+    // One answer with a long TTL, then failures.
+    let srv = Server::start(|n| {
+        if n == 0 {
+            answer(json!(3600))
+        } else {
+            Reply::new(500, "")
+        }
+    })
+    .await;
+    let s = setup("rejected", &srv.url(), json!({ "max_stale_s": 3600 }));
+    let first = s.resolver.resolve(request(ResolveReason::Start)).await;
+    assert_eq!(resolved(&first).1, TargetOrigin::Fresh);
+    // Refused within the second of the rate limit: the hook is asked, the refused address is
+    // not given back from the rate limit.
+    let rejected = s.resolver.resolve(request(ResolveReason::Rejected)).await;
+    assert_eq!(srv.seen().len(), 2);
+    assert!(
+        matches!(rejected, ResolveOutcome::Unavailable { .. }),
+        "{rejected:?}"
+    );
+    // Nor from the cache or as a stale answer afterwards.
+    let again = s.resolver.resolve(request(ResolveReason::Reconnect)).await;
+    assert!(
+        matches!(again, ResolveOutcome::Unavailable { .. }),
+        "{again:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(1050)).await;
+    let later = s.resolver.resolve(request(ResolveReason::Reconnect)).await;
+    assert_eq!(srv.seen().len(), 3);
+    assert!(
+        matches!(later, ResolveOutcome::Unavailable { .. }),
+        "{later:?}"
+    );
+}
+
+#[tokio::test]
 async fn on_error_configured_opens_the_configured_address() {
     let srv = Server::fixed(Reply::new(503, "")).await;
     let s = setup(
@@ -338,6 +375,37 @@ fn every_answer_check() {
         )
         .unwrap()
         .use_configured_credentials
+    );
+    // Per address: the configured headers go to the configured host only, never to a mirror
+    // on another host (without `allowed_hosts` a mirror's host is not checked otherwise).
+    let mixed = check(
+        Hls,
+        &[],
+        json!({ "url": "https://origin.example.net/other.m3u8",
+                "mirrors": ["https://foreign.example.org/x.m3u8", "https://ORIGIN.example.net/b.m3u8"] }),
+    )
+    .unwrap();
+    assert!(mixed.use_configured_credentials);
+    assert_eq!(mixed.credential_hosts, ["origin.example.net"]);
+    let foreign_main = check(
+        Hls,
+        &[],
+        json!({ "url": "https://foreign.example.org/x.m3u8",
+                "mirrors": ["https://origin.example.net/b.m3u8"] }),
+    )
+    .unwrap();
+    assert!(!foreign_main.use_configured_credentials);
+    assert_eq!(foreign_main.credential_hosts, ["origin.example.net"]);
+    // Listed hosts may have them.
+    let listed = check(
+        Hls,
+        &["*.cdn.example.net"],
+        json!({ "url": "https://a.cdn.example.net/x", "mirrors": ["https://b.cdn.example.net/x"] }),
+    )
+    .unwrap();
+    assert_eq!(
+        listed.credential_hosts,
+        ["a.cdn.example.net", "b.cdn.example.net"]
     );
     // Size and shape.
     let long = format!("https://a.example.net/{}", "x".repeat(5000));

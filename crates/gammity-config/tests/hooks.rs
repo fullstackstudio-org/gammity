@@ -245,8 +245,28 @@ fn script_endpoints_are_checked() {
         "1ABC",
         "PATH",
         "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "DYLD_INSERT_LIBRARIES",
         "GAMMITY_HOOK_ID",
         "A-B",
+        "BASH_ENV",
+        "ENV",
+        "IFS",
+        "SHELLOPTS",
+        "BASHOPTS",
+        "PYTHONPATH",
+        "PYTHONSTARTUP",
+        "PYTHONHOME",
+        "PERL5OPT",
+        "PERL5LIB",
+        "PERLLIB",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "RUBYOPT",
+        "RUBYLIB",
+        "GCONV_PATH",
+        "JAVA_TOOL_OPTIONS",
+        "LUA_INIT",
     ] {
         let e = json!({ "type": "epg_fetch", "id": "a",
             "exec": { "file": "a.sh", "env": { name: "v" } } });
@@ -312,6 +332,13 @@ fn turning_scripts_on_is_an_insecure_warning_and_the_dir_must_be_absolute() {
     assert_error(&c, "settings.hook_scripts.dir", "absolute path");
     let mut c = base();
     c["settings"] = json!({ "hook_scripts": { "enabled": true, "uid": 990, "gid": 990 } });
+    assert_valid(&c);
+    // A uid without a gid would keep gammity's group (root's, when it runs as root).
+    let mut c = base();
+    c["settings"] = json!({ "hook_scripts": { "enabled": true, "uid": 990 } });
+    assert_error(&c, "settings.hook_scripts.gid", "required with uid");
+    let mut c = base();
+    c["settings"] = json!({ "hook_scripts": { "enabled": true, "gid": 990 } });
     assert_valid(&c);
 }
 
@@ -805,7 +832,7 @@ fn the_script_switch_needs_a_process_restart() {
     );
     // The directory and the identity count too.
     let mut c = base();
-    c["settings"] = json!({ "hook_scripts": { "dir": "/srv/hooks", "uid": 5 } });
+    c["settings"] = json!({ "hook_scripts": { "dir": "/srv/hooks", "uid": 5, "gid": 5 } });
     assert_eq!(
         restart_required(&a.settings, &parsed(&c).settings),
         vec!["settings.hook_scripts"]

@@ -245,9 +245,13 @@ pub struct ResolvedTarget {
     /// When the answer expires (`None`: ask again at every connect).
     pub valid_until: Option<Instant>,
     pub origin: TargetOrigin,
-    /// The input's configured credentials and headers may be sent to this address (same host
-    /// as configured, or a host listed in `allowed_hosts`).
+    /// The input's configured credentials may be sent to `url` (same host as configured, or a
+    /// host listed in `allowed_hosts`).
     pub use_configured_credentials: bool,
+    /// The hosts (lower case) of `url` and `mirrors` that may get the input's configured
+    /// headers by the same rule (`http`, `hls`). A host of the answer that is not in it gets
+    /// the answer's own headers only.
+    pub credential_hosts: Vec<String>,
     /// Which resolved IP addresses may be connected to.
     pub guard: AddressGuard,
 }
@@ -276,6 +280,7 @@ impl fmt::Debug for ResolvedTarget {
                 "use_configured_credentials",
                 &self.use_configured_credentials,
             )
+            .field("credential_hosts", &self.credential_hosts.len())
             .field("guard", &self.guard)
             .finish()
     }
@@ -561,6 +566,7 @@ mod tests {
             valid_until: None,
             origin: TargetOrigin::Fresh,
             use_configured_credentials: false,
+            credential_hosts: vec!["edge.example.net".into()],
             guard: AddressGuard::strict(),
         };
         let text = format!("{target:?}");

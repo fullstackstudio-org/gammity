@@ -422,6 +422,20 @@ where
     }
 }
 
+/// The script switch (`settings.hook_scripts`) only moves in the config file (AD-H2 of the
+/// hooks plan): the same refusal as the store's, early.
+fn scripts_unchanged(running: &Config, draft: &Draft) -> Result<(), MutationError> {
+    if draft.config().settings.hook_scripts == running.settings.hook_scripts {
+        return Ok(());
+    }
+    Err(MutationError::Invalid(vec![ConfigProblem {
+        path: gammity_config::store::HOOK_SCRIPTS_PATH.to_owned(),
+        message: gammity_config::store::HOOK_SCRIPTS_FILE_ONLY.to_owned(),
+        line: None,
+        column: None,
+    }]))
+}
+
 /// Runs `mutate` through the store and turns the result into a response with `data`
 /// (computed from the new revision) and `plan` (the [`ChangePlan`] of what was applied) on
 /// success.
@@ -516,12 +530,16 @@ where
             let running_doc = hook_store.document();
             let Some(cluster) = gate_cluster else {
                 mutate(config)?;
+                scripts_unchanged(&running, config)?;
                 return hook_gate.check(&running, &running_doc, config);
             };
             let before = config.config().clone();
             let prepared = cluster.shared().prepare(&cluster, config)?;
             let before_doc = config.document().clone();
             mutate(config)?;
+            // Refused before the validators and the cluster gates (the store refuses it too,
+            // but only after the shared gate stored the change on the candidates).
+            scripts_unchanged(&running, config)?;
             hook_gate.check(&running, &running_doc, config)?;
             let after_doc = config.document().clone();
             crate::cluster::shared_config::SharedConfig::gate_document(

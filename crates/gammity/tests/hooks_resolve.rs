@@ -497,3 +497,189 @@ async fn a_slow_hook_delays_only_its_own_input_and_the_probe_resolves() {
     assert_eq!(fast.reasons(), ["probe"]);
     assert_no_token_in_logs();
 }
+
+// ------------------------------------------------------------- a rotating bearer token
+
+/// Every rotating token starts with this, for the leak check.
+const ROTATING: &str = "tokR-3b9e";
+
+/// An origin at a stable URL that takes `Authorization: Bearer <token>` with its current or
+/// its previous token, and records the tokens it was sent.
+#[derive(Clone)]
+struct BearerOrigin {
+    tokens: Arc<Mutex<(String, String)>>,
+    sent: Arc<Mutex<Vec<String>>>,
+    refused: Arc<AtomicU64>,
+    segments: Arc<Vec<Vec<u8>>>,
+    started: Instant,
+}
+
+impl BearerOrigin {
+    fn new() -> Self {
+        let o = Origin::new(None);
+        Self {
+            tokens: Arc::new(Mutex::new((String::new(), String::new()))),
+            sent: Arc::new(Mutex::new(Vec::new())),
+            refused: Arc::new(AtomicU64::new(0)),
+            segments: o.segments,
+            started: o.started,
+        }
+    }
+
+    fn rotate(&self, to: String) {
+        let mut t = self.tokens.lock().unwrap();
+        t.1 = std::mem::replace(&mut t.0, to);
+    }
+
+    fn ok(&self, headers: &axum::http::HeaderMap) -> bool {
+        let token = headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .unwrap_or_default()
+            .to_owned();
+        let t = self.tokens.lock().unwrap().clone();
+        let ok = !token.is_empty() && (token == t.0 || token == t.1);
+        if ok {
+            self.sent.lock().unwrap().push(token);
+        } else {
+            self.refused.fetch_add(1, Ordering::SeqCst);
+        }
+        ok
+    }
+
+    async fn serve(self) -> String {
+        let app = Router::new()
+            .route("/b/index.m3u8", get(bearer_playlist))
+            .route("/b/seg/{n}", get(bearer_segment))
+            .with_state(self);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        format!("http://{addr}")
+    }
+}
+
+async fn bearer_playlist(
+    State(o): State<BearerOrigin>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    if !o.ok(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let now = o.started.elapsed().as_secs();
+    let first = now.saturating_sub(3);
+    let mut text = format!(
+        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:{first}\n"
+    );
+    for n in first..=now {
+        text.push_str(&format!("#EXTINF:1.0,\n/b/seg/{n}.ts\n"));
+    }
+    text.into_response()
+}
+
+async fn bearer_segment(
+    State(o): State<BearerOrigin>,
+    axum::extract::Path(n): axum::extract::Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    if !o.ok(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let n: usize = n.trim_end_matches(".ts").parse().unwrap_or(0);
+    o.segments[n % o.segments.len()].clone().into_response()
+}
+
+/// A hook that hands out a new bearer token on every call (the origin takes it at once and
+/// keeps the previous one), always for the same URL.
+#[derive(Clone)]
+struct BearerHook {
+    origin: BearerOrigin,
+    url: String,
+    ttl: u64,
+    calls: Arc<AtomicU64>,
+    reasons: Arc<Mutex<Vec<String>>>,
+}
+
+async fn bearer_resolve(State(h): State<BearerHook>, body: axum::body::Bytes) -> Response {
+    let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    h.reasons
+        .lock()
+        .unwrap()
+        .push(request["reason"].as_str().unwrap_or("?").to_owned());
+    let n = h.calls.fetch_add(1, Ordering::SeqCst) + 1;
+    let token = format!("{ROTATING}-{n}");
+    h.origin.rotate(token.clone());
+    axum::Json(json!({
+        "url": h.url,
+        "headers": { "Authorization": format!("Bearer {token}") },
+        "ttl_s": h.ttl,
+    }))
+    .into_response()
+}
+
+/// A rotating bearer token behind a stable URL: every `expiring` refresh brings the next
+/// token, the input sends it at once and schedules the next refresh, and nothing is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hls_takes_a_rotated_bearer_token_behind_a_stable_url() {
+    logs();
+    let origin = BearerOrigin::new();
+    let base = origin.clone().serve().await;
+    let hook = BearerHook {
+        origin: origin.clone(),
+        url: format!("{base}/b/index.m3u8"),
+        // A refresh about every 5 s (never sooner, whatever the TTL).
+        ttl: 2,
+        calls: Arc::new(AtomicU64::new(0)),
+        reasons: Arc::new(Mutex::new(Vec::new())),
+    };
+    let app = Router::new()
+        .route("/resolve", post(bearer_resolve))
+        .with_state(hook.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hook_url = format!("http://{}/resolve", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let text = config(
+        &hook_url,
+        json!({}),
+        json!([
+            { "type": "hls", "id": "main", "priority": 1,
+              "url": format!("{base}/b/index.m3u8"),
+              "resolve": { "hook": "provider" } },
+            backup()
+        ]),
+        json!([]),
+    );
+    let s = Server::start("resolve-bearer", &text).await;
+    wait_on(&s, "news", "main", Duration::from_secs(30)).await;
+    let started = Instant::now();
+    stays_on(&s, "news", "main", Duration::from_secs(13)).await;
+    let reasons = hook.reasons.lock().unwrap().clone();
+    assert_eq!(reasons.first().map(String::as_str), Some("start"));
+    let expiring = reasons.iter().filter(|r| *r == "expiring").count();
+    assert!(
+        expiring >= 2,
+        "the refresh was not rescheduled: {reasons:?}"
+    );
+    // Not much more often than every 5 s, although the TTL is 2 s.
+    let most = 2 + usize::try_from(started.elapsed().as_secs() / 5).unwrap();
+    assert!(expiring <= most, "refreshed too often: {reasons:?}");
+    assert!(
+        !reasons.iter().any(|r| r == "rejected"),
+        "a token was refused: {reasons:?}"
+    );
+    // The newer tokens were really sent.
+    let newest = hook.calls.load(Ordering::SeqCst);
+    let sent = origin.sent.lock().unwrap().clone();
+    let wanted = format!("{ROTATING}-{}", newest - 1);
+    assert!(
+        sent.contains(&wanted),
+        "token {wanted} never sent: {:?}",
+        sent.iter().collect::<std::collections::BTreeSet<_>>()
+    );
+    assert_eq!(origin.refused.load(Ordering::SeqCst), 0);
+    for line in logs().tail(&gammity_api::LogFilter::default(), 20_000) {
+        let text = serde_json::to_string(&*line).unwrap();
+        assert!(!text.contains(ROTATING), "token in a log line: {text}");
+    }
+}

@@ -423,6 +423,41 @@ fn refresh_lead(ttl: Duration) -> Duration {
     (ttl / 10).clamp(Duration::from_secs(5), Duration::from_secs(60))
 }
 
+/// The shortest time between an answer and its refresh: a hook with a very short `ttl_s`
+/// does not get asked about every second (a refused address is asked for anyway).
+const MIN_REFRESH_AFTER: Duration = Duration::from_secs(5);
+
+/// When the refresh of an answer valid until `until` starts, seen at `now`.
+fn refresh_at(until: Instant, now: Instant) -> Instant {
+    let ttl = until.saturating_duration_since(now);
+    until
+        .checked_sub(refresh_lead(ttl))
+        .unwrap_or(now)
+        .max(now + MIN_REFRESH_AFTER)
+}
+
+impl HlsResolving {
+    /// Schedules the `expiring` refresh of the target in use, when it has a TTL (replacing a
+    /// refresh that was scheduled before).
+    fn schedule_refresh(&mut self, cancel: &CancellationToken) {
+        self.refresh = None;
+        let Some(until) = self.current.as_ref().and_then(|t| t.valid_until) else {
+            return;
+        };
+        let at = refresh_at(until, Instant::now());
+        let binding = Arc::clone(&self.http.binding);
+        let cancel = cancel.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
+            if let Some(outcome) = binding.ask(&cancel, ResolveReason::Expiring, 0, None).await {
+                let _ = tx.send(outcome);
+            }
+        });
+        self.refresh = Some(Refresh { task, rx });
+    }
+}
+
 struct HlsSource {
     fetcher: Fetcher,
     player: Player,
@@ -686,34 +721,16 @@ impl Fetcher {
             }
         };
         if let Target::Ready(current) = &target {
-            r.refresh = None;
             r.current.clone_from(current);
-            if let Some(t) = current
-                && let Some(until) = t.valid_until
-            {
-                let now = Instant::now();
-                let ttl = until.saturating_duration_since(now);
-                let at = until.checked_sub(refresh_lead(ttl)).unwrap_or(now).max(now);
-                let binding = Arc::clone(&r.http.binding);
-                let cancel = ctx.cancel.clone();
-                let (tx, rx) = tokio::sync::oneshot::channel();
-                let task = tokio::spawn(async move {
-                    tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
-                    if let Some(outcome) =
-                        binding.ask(&cancel, ResolveReason::Expiring, 0, None).await
-                    {
-                        let _ = tx.send(outcome);
-                    }
-                });
-                r.refresh = Some(Refresh { task, rx });
-            }
+            r.schedule_refresh(&ctx.cancel);
         }
         target
     }
 
-    /// A new target from the `expiring` refresh, when it brought one. A failed refresh keeps
-    /// the current target until it is refused.
-    fn refreshed(&mut self) -> Option<Arc<ResolvedTarget>> {
+    /// A new target from the `expiring` refresh, when it brought one. The same address with
+    /// new headers or a new TTL is taken over in place (no reload) and its own refresh is
+    /// scheduled. A failed refresh keeps the current target until it is refused.
+    fn refreshed(&mut self, cancel: &CancellationToken) -> Option<Arc<ResolvedTarget>> {
         let r = self.resolve.as_mut()?;
         let refresh = r.refresh.as_mut()?;
         let outcome = refresh.rx.try_recv().ok()?;
@@ -726,9 +743,16 @@ impl Fetcher {
             {
                 Some(t)
             }
-            // The same address: keep it, extended.
+            // The same address: its headers, guard and TTL from now on.
             ResolveOutcome::Resolved(t) => {
-                r.current = Some(t);
+                if let Target::Ready(current) = r.http.apply(
+                    ResolveOutcome::Resolved(t),
+                    &mut self.mirrors,
+                    &self.configured,
+                ) {
+                    r.current = current;
+                    r.schedule_refresh(cancel);
+                }
                 None
             }
             _ => None,
@@ -848,7 +872,7 @@ impl Fetcher {
                     () = cancel.cancelled() => return Ended::Cancelled,
                     () = tokio::time::sleep(wait) => {}
                 }
-                if let Some(target) = self.refreshed() {
+                if let Some(target) = self.refreshed(cancel) {
                     return Ended::Retarget(target);
                 }
                 let no_cache = stuck_checks > 0;
@@ -1407,7 +1431,7 @@ impl Fetcher {
         let work = async {
             let mut request = self.client.get(url.clone());
             if let Some(r) = &self.resolve {
-                request = request.headers(r.http.request_headers.clone());
+                request = request.headers(r.http.headers_for(url));
             }
             if no_cache {
                 request = request
@@ -1586,6 +1610,20 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refresh_starts_before_the_end_but_never_within_five_seconds() {
+        let now = Instant::now();
+        let s = Duration::from_secs;
+        // 10 % of the TTL before the end, at least 5 s and at most 60 s before it.
+        assert_eq!(refresh_at(now + s(100), now), now + s(90));
+        assert_eq!(refresh_at(now + s(3600), now), now + s(3540));
+        assert_eq!(refresh_at(now + s(20), now), now + s(15));
+        // A short TTL: not sooner than 5 s after the answer.
+        assert_eq!(refresh_at(now + s(8), now), now + s(5));
+        assert_eq!(refresh_at(now + s(2), now), now + s(5));
+        assert_eq!(refresh_at(now, now), now + s(5));
+    }
 
     fn input(url: &str) -> HlsInput {
         serde_json::from_value(serde_json::json!({ "id": "h", "url": url })).unwrap()

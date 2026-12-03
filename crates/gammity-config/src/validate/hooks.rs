@@ -43,6 +43,42 @@ impl Wanted {
     }
 }
 
+/// Environment variables a script may not get: gammity sets them itself, or they make the
+/// shell, an interpreter or the loader run or load other code.
+const DENIED_ENV: &[&str] = &[
+    "PATH",
+    "IFS",
+    "ENV",
+    "BASH_ENV",
+    "BASHOPTS",
+    "SHELLOPTS",
+    "CDPATH",
+    "GLOBIGNORE",
+    "PS4",
+    "PROMPT_COMMAND",
+    "ZDOTDIR",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "RUBYOPT",
+    "RUBYLIB",
+    "GCONV_PATH",
+    "LOCPATH",
+    "NLSPATH",
+    "HOSTALIASES",
+    "RESOLV_HOST_CONF",
+    "JAVA_TOOL_OPTIONS",
+    "_JAVA_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "CLASSPATH",
+    "PHPRC",
+    "PHP_INI_SCAN_DIR",
+    "TCLLIBPATH",
+];
+
+/// Prefixes of environment variables a script may not get (the same reasons as
+/// [`DENIED_ENV`]): the dynamic loaders and the start-up variables of Python, Perl and Lua.
+const DENIED_ENV_PREFIXES: &[&str] = &["GAMMITY_HOOK", "LD_", "DYLD_", "PYTHON", "PERL", "LUA_"];
+
 /// Whether `name` is a usable environment variable name for a script: upper case letters,
 /// digits and `_`, not starting with a digit, and none of the names gammity sets itself or that
 /// change what is loaded.
@@ -55,7 +91,7 @@ fn env_name_problem(name: &str) -> Option<&'static str> {
     {
         return Some("must be upper case letters, digits and _, not starting with a digit");
     }
-    if name == "PATH" || name.starts_with("LD_") || name.starts_with("GAMMITY_HOOK") {
+    if DENIED_ENV.contains(&name) || DENIED_ENV_PREFIXES.iter().any(|p| name.starts_with(p)) {
         return Some("is set by gammity or changes what the script loads; it cannot be set");
     }
     None
@@ -137,6 +173,12 @@ impl Validator {
                 "settings.hook_scripts.enabled",
                 "gammity runs local scripts: insecure, a script has the rights of the user \
                  gammity runs as (see docs/hooks.md)",
+            );
+        }
+        if scripts.uid.is_some() && scripts.gid.is_none() {
+            self.error(
+                "settings.hook_scripts.gid",
+                "is required with uid: without it the scripts keep the group of gammity",
             );
         }
         if !scripts.dir.starts_with('/') || scripts.dir.contains('\0') {

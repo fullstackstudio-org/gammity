@@ -382,9 +382,10 @@ impl HttpSource {
 
     /// One connection: request, stream the body, until it ends, fails or is cancelled.
     async fn connection(&mut self, ctx: &SourceCtx, mirror: usize) -> Ended {
-        let mut request = self.client.get(self.mirrors.url(mirror).clone());
+        let url = self.mirrors.url(mirror).clone();
+        let mut request = self.client.get(url.clone());
         if let Some(r) = &self.resolve {
-            request = request.headers(r.request_headers.clone());
+            request = request.headers(r.headers_for(&url));
         }
         let request = request.send();
         let mut response = tokio::select! {

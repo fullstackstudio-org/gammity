@@ -146,6 +146,7 @@ pub fn target(
         valid_until: None,
         origin: gammity_core::TargetOrigin::Fresh,
         use_configured_credentials: false,
+        credential_hosts: Vec::new(),
         guard: if any {
             gammity_core::AddressGuard::any()
         } else {

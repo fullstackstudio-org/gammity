@@ -10,6 +10,8 @@
 //! - **Failure**: the last good answer is used while it is younger than its TTL plus
 //!   `max_stale_s`, unless the request is `Rejected`; otherwise `on_error` decides (`fail`:
 //!   no address; `configured`: the configured address).
+//! - **Rejected**: a `Rejected` request drops the cached answer and the last outcome, so the
+//!   refused address is never handed out again (not cached, not rate limited, not stale).
 //! - **Disabled hook**: the configured address.
 //! - **Answer checks** (Security Considerations): scheme of the input type, at most 4096
 //!   characters, at most 8 mirrors and 16 headers (only for `http`/`hls`), no hop-by-hop or
@@ -151,6 +153,12 @@ impl HookResolver {
                         caller: Arc::downgrade(&caller),
                         ..BindingState::default()
                     };
+                }
+                // The address was refused: neither the cache, nor the rate limit, nor a stale
+                // answer may hand it out again.
+                if request.reason == ResolveReason::Rejected {
+                    state.good = None;
+                    state.last = None;
                 }
                 let now = Instant::now();
                 if !request.reason.skips_cache()
@@ -385,7 +393,7 @@ pub(crate) fn check_answer(
                     .ok_or_else(|| format!("`mirrors[{i}]` is not a string"))?;
                 let (url, listed) = check_url(m, kind, &patterns, &format!("mirrors[{i}]"))?;
                 all_listed &= listed;
-                mirrors.push(url);
+                mirrors.push((url, listed));
             }
         }
         if let Some(map) = value.get("headers") {
@@ -452,21 +460,36 @@ pub(crate) fn check_answer(
     }
     .min(MAX_TTL_S);
     let ttl = Duration::from_secs(ttl);
+    // The configured credentials and headers go per address: only to the configured host and
+    // to hosts listed in `allowed_hosts`, never to another host the answer names.
     let configured_host = Url::parse(&request.url)
         .ok()
         .and_then(|u| u.host_str().map(str::to_ascii_lowercase));
-    let resolved_host = main.0.host_str().map(str::to_ascii_lowercase);
-    let use_configured_credentials =
-        main.1 || (configured_host.is_some() && configured_host == resolved_host);
+    let may_have_configured = |url: &Url, listed: bool| {
+        listed
+            || (configured_host.is_some()
+                && configured_host == url.host_str().map(str::to_ascii_lowercase))
+    };
+    let use_configured_credentials = may_have_configured(&main.0, main.1);
+    let mut credential_hosts: Vec<String> = Vec::new();
+    for (url, listed) in std::iter::once(&main).chain(&mirrors) {
+        if may_have_configured(url, *listed)
+            && let Some(host) = url.host_str().map(str::to_ascii_lowercase)
+            && !credential_hosts.contains(&host)
+        {
+            credential_hosts.push(host);
+        }
+    }
     Ok((
         ResolvedTarget {
             url: main.0.to_string(),
-            mirrors: mirrors.into_iter().map(|u| u.to_string()).collect(),
+            mirrors: mirrors.into_iter().map(|(u, _)| u.to_string()).collect(),
             headers,
             credentials,
             valid_until: (!ttl.is_zero()).then(|| Instant::now() + ttl),
             origin: TargetOrigin::Fresh,
             use_configured_credentials,
+            credential_hosts,
             guard: if all_listed {
                 AddressGuard::any()
             } else {
