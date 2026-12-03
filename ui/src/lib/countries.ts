@@ -55,3 +55,15 @@ export function countryShares(
   const shares = [...all.entries()].map(([code, n]) => ({ code, n })).sort((a, b) => b.n - a.n || a.code.localeCompare(b.code));
   return { shares, unknown };
 }
+
+/** True for an address that is never on the public internet (private, loopback, link-local, ULA). */
+export function isPrivateAddress(addr: string | null | undefined): boolean {
+  const a = (addr ?? '').trim().replace(/^\[|\](:\d+)?$/g, '').replace(/^::ffff:/i, '').toLowerCase();
+  if (!a) return false;
+  const v4 = a.replace(/:\d+$/, '').match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (v4) {
+    const [x, y] = [Number(v4[1]), Number(v4[2])];
+    return x === 10 || x === 127 || x === 0 || (x === 172 && y >= 16 && y <= 31) || (x === 192 && y === 168) || (x === 169 && y === 254) || (x === 100 && y >= 64 && y <= 127);
+  }
+  return a === '::1' || a.startsWith('fe80:') || a.startsWith('fc') || a.startsWith('fd');
+}

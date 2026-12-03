@@ -78,7 +78,7 @@ test('sessions: groups per client, details, and a confirmation that stays in vie
     await expect(rows).toHaveCount(4);
 
     // The details of one session hold what the columns leave out.
-    await rows.first().getByRole('button', { name: /^Details of session/ }).click();
+    await rows.first().click();
     const details = page.getByRole('dialog', { name: 'Session details' });
     await expect(details).toBeVisible();
     await expect(details).toContainText('Address');

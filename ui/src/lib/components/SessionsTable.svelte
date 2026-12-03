@@ -8,7 +8,8 @@
   import type { BulkSessionsResult, SessionInfo } from '../api-types';
   import { countOf, Runner } from '../bulk.svelte';
   import { clientLabel } from '../clients';
-  import { countryLabel, countryName } from '../countries';
+  import { countryLabel, countryName, isPrivateAddress } from '../countries';
+  import { parseUserAgent } from '../useragent';
   import { clientChips, closeQuestion, groupSessions, isNamed, appLabel, type GroupMode } from '../sessionview';
   import SearchableSelect from '../form/SearchableSelect.svelte';
   import { Selection } from '../selection.svelte';
@@ -36,7 +37,6 @@
   let mode = $state<GroupMode>('client');
   /** Groups folded away, and sessions whose details are open. */
   let folded = $state.raw<Set<string>>(new Set());
-  let detailed = $state.raw<Set<number>>(new Set());
 
   const PROTOCOLS: Record<string, string> = { http_ts: 'HTTP-TS', hls: 'HLS', dash: 'DASH', srt: 'SRT', rtmp: 'RTMP', rtsp: 'RTSP', icecast: 'Radio' };
   const protocolName = (p: string) => PROTOCOLS[p] ?? p;
@@ -188,14 +188,15 @@
     if ((e.target as HTMLElement).closest('a, button, input, label')) return;
     showDetail(id);
   }
-  /** The player of a session: the name it was given, else its user agent. */
-  function playerOf(x: { player?: string | null; user_agent?: string | null }): string {
-    return x.player ?? x.user_agent ?? '';
+  /** Enter or Space on the focused row opens the details. */
+  function rowKey(e: KeyboardEvent, id: number) {
+    if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+    e.preventDefault();
+    showDetail(id);
   }
-  function toggleDetail(id: number) {
-    const next = new Set(detailed);
-    if (!next.delete(id)) next.add(id);
-    detailed = next;
+  /** The player column: the given or known name, else a short name parsed from the user agent. */
+  function playerText(x: { player?: string | null; user_agent?: string | null }): string {
+    return x.player || parseUserAgent(x.user_agent);
   }
 
   function queryText(s: SessionInfo): string {
@@ -329,19 +330,17 @@
           {#if !titled || !folded.has(g.key)}
             {#each g.sessions as s (s.id)}
               {@const who = clientLabel(s)}
-              {@const open = detailed.has(s.id)}
-              <tr class="row" class:picked={sel.has(String(s.id))} onclick={(e) => rowClick(e, s.id)}>
+                            <tr class="row" tabindex="0" aria-label="Details of {who.text}, {streamName(s.stream)}, session {s.id}" class:picked={sel.has(String(s.id))} onclick={(e) => rowClick(e, s.id)} onkeydown={(e) => rowKey(e, s.id)}>
                 {#if auth.canOperate}
                   <td class="chk"><SelectCheck selection={sel} {order} id={String(s.id)} label="Select session {s.id}" /></td>
                 {/if}
                 {#if showStream}
                   <td class="c-stream">
-                    <button type="button" class="more" aria-haspopup="dialog" aria-label="Details of session {s.id}" onclick={() => showDetail(s.id)}><Icon name="info" size={14} /></button>
                     <a href={streamHref(s.stream)} class="sname" title={s.stream}>{streamName(s.stream)}</a>{#if s.rendition}<span class="t-meta" title="This client watches the {s.rendition} rendition"> {s.rendition}</span>{/if}
                   </td>
                 {/if}
                 <td class="c-proto">
-                  {#if !showStream}<button type="button" class="more" aria-haspopup="dialog" aria-label="Details of session {s.id}" onclick={() => showDetail(s.id)}><Icon name="info" size={14} /></button>{/if}<span class="tag kind" title="Output {s.output}">{protocolName(s.protocol)}</span>
+                  <span class="tag kind" title="Output {s.output}">{protocolName(s.protocol)}</span>
                 </td>
                 {#if showClient}
                   <td class="c-client" title={who.kind === 'claimed' ? 'The name the client gives itself. It is not checked: anybody can claim any name.' : ''}>
@@ -349,8 +348,8 @@
                     {#if who.kind !== 'ip' && addressOf(s)}<div class="addr mono">{addressOf(s)}</div>{/if}
                   </td>
                 {/if}
-                <td class="c-country" title={s.country ? countryName(s.country) : ''}>{#if s.country}<span class="cty">{countryLabel(s.country)}</span>{:else}<span class="t-meta">-</span>{/if}</td>
-                <td class="c-ua" title={s.user_agent ?? ''}>{#if playerOf(s)}<span class="ua">{playerOf(s)}</span>{:else}<span class="t-meta">-</span>{/if}</td>
+                <td class="c-country" title={s.country ? countryName(s.country) : isPrivateAddress(addressOf(s)) ? 'Private address, not in the GeoIP database' : 'Country not known'}>{#if s.country}<span class="cty">{countryLabel(s.country)}</span>{:else if isPrivateAddress(addressOf(s))}<span class="t-meta">Local network</span>{:else}<span class="t-meta">Unknown</span>{/if}</td>
+                <td class="c-ua" title={s.user_agent ?? playerText(s)}>{#if playerText(s)}<span class="ua">{playerText(s)}</span>{:else}<span class="t-meta">-</span>{/if}</td>
                 <td class="c-dur r num" title="Since {dateTime(s.started_at_ms)}">{duration(age(s))}</td>
                 <td class="c-rate r num">{s.bitrate_bps > 0 ? bitrate(s.bitrate_bps) : '-'}</td>
                 <td class="c-sent r num">{bytes(s.bytes_sent)}</td>
@@ -389,12 +388,12 @@
                       <div><dt>Stream</dt><dd>{streamName(d.stream)} <span class="mono t-meta">{d.stream}</span></dd></div>
                       <div><dt>Output</dt><dd class="mono">{d.output}</dd></div>
                       <div><dt>Address</dt><dd class="mono">{d.remote ?? d.ip ?? '-'}</dd></div>
-                      {#if d.country}<div><dt>Country</dt><dd>{countryLabel(d.country)} <span class="t-meta">{countryName(d.country)}</span></dd></div>{/if}
+                      <div><dt>Country</dt><dd>{#if d.country}{countryLabel(d.country)} <span class="t-meta">{countryName(d.country)}</span>{:else if isPrivateAddress(addressOf(d))}Local network{:else}Unknown{/if}</dd></div>
                       {#if d.client}<div><dt>Known client</dt><dd>{d.client}</dd></div>{/if}
                       {#if d.client_claimed}<div><dt>Claimed name</dt><dd>{d.client_claimed} <span class="t-meta">not checked</span></dd></div>{/if}
                       {#if d.user}<div><dt>User</dt><dd>{d.user}</dd></div>{/if}
                       {#if d.client_app}<div><dt>Application</dt><dd>{appLabel(d.client_app)} <span class="mono t-meta">{d.client_app}</span></dd></div>{/if}
-                      {#if d.player}<div><dt>Player</dt><dd>{d.player}</dd></div>{/if}
+                      {#if playerText(d)}<div><dt>Player</dt><dd>{playerText(d)}</dd></div>{/if}
       {#if d.user_agent}<div><dt>User agent</dt><dd class="mono wrap">{d.user_agent}</dd></div>{/if}
                       {#if d.peer_info}<div><dt>Peer</dt><dd class="mono">{d.peer_info}</dd></div>{/if}
                       {#if queryText(d)}<div><dt>Request</dt><dd class="mono">{queryText(d)}{#if hasToken(d)} <span class="t-meta">(token values are never shown)</span>{/if}</dd></div>{/if}
@@ -519,13 +518,14 @@
     width: 40px;
   }
   .c-proto {
-    width: 96px;
+    width: 104px;
+    overflow: visible;
   }
   .c-client {
     width: 24%;
   }
   .c-country {
-    width: 88px;
+    width: 120px;
   }
   .c-dur {
     width: 92px;
@@ -546,6 +546,10 @@
   }
   .row {
     cursor: pointer;
+  }
+  .row:focus-visible {
+    outline: 2px solid var(--navy);
+    outline-offset: -2px;
   }
   .row:hover td {
     background: var(--sunk);
