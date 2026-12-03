@@ -46,6 +46,9 @@
       shell.drawer = false;
     }
   }
+  const ROLE_WORDS: Record<string, string> = { admin: 'Administrator', operator: 'Operator', observer: 'Observer' };
+  /** A role in words ("Administrator"), or the raw role when it is not one of the known ones. */
+  const roleWord = (r: string | null | undefined) => (r ? (ROLE_WORDS[r] ?? r) : '');
 </script>
 
 <svelte:window
@@ -106,7 +109,7 @@
           class="entry"
           aria-haspopup="menu"
           aria-expanded={userOpen}
-          title={`Signed in as ${auth.user} (${auth.role})`}
+          title={`Signed in as ${auth.user} (${roleWord(auth.role)})`}
           onclick={() => (userOpen = !userOpen)}
         >
           <Icon name="user" size={20} />
@@ -114,7 +117,8 @@
         </button>
         {#if userOpen}
           <div class="pop" role="menu">
-            <div class="who">Signed in as <strong>{auth.user}</strong> <span class="role">{auth.role}</span></div>
+            <!-- The role says what this account may do; it is named in words and left out when it only repeats the user name. -->
+            <div class="who">Signed in as <strong>{auth.user}</strong>{#if roleWord(auth.role) && roleWord(auth.role).toLowerCase() !== String(auth.user).toLowerCase()}<span class="role"> · {roleWord(auth.role)}</span>{/if}</div>
             <button type="button" role="menuitem" onclick={() => { userOpen = false; passwordOpen = true; }}>Change password</button>
             {#if twoFactor}
               <button type="button" role="menuitem" onclick={() => { userOpen = false; passwordOpen = true; }}>Two-factor authentication</button>
