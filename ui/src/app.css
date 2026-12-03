@@ -100,14 +100,14 @@
   --video-ink: #e5e7eb;
   --video-muted: #9ca3af;
 
-  /* The light rail: the frame grey, navy only for the active item. */
-  --rail: var(--frame-bg);
-  --rail-hover: #e8ecf2;
-  --rail-active: var(--navy-tint);
+  /* The rail: white like the pages, a hairline to its right, navy only for the active item
+     (a 2px bar on the left edge, as in the Settings menu). */
+  --rail: var(--paper);
+  --rail-hover: var(--frame-bg);
   --rail-ink: var(--ink-2);
   --rail-line: var(--line);
-  --rail-w: 56px;
-  --rail-w-wide: 208px;
+  --rail-w: 64px;
+  --rail-w-wide: 224px;
 
   /* Aliases: names used by pages that have not moved to the new tokens. */
   --surface: var(--paper);

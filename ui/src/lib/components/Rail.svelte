@@ -9,6 +9,7 @@
   import { RAIL, clusterPresent, featureOn, railOf } from '../nav';
   import { router } from '../router.svelte';
   import { servers } from '../servers.svelte';
+  import { tally } from '../status';
   import { shell } from '../shell.svelte';
   import Brand from './Brand.svelte';
   import DevicesDialog from './DevicesDialog.svelte';
@@ -49,6 +50,13 @@
   const ROLE_WORDS: Record<string, string> = { admin: 'Administrator', operator: 'Operator', observer: 'Observer' };
   /** A role in words ("Administrator"), or the raw role when it is not one of the known ones. */
   const roleWord = (r: string | null | undefined) => (r ? (ROLE_WORDS[r] ?? r) : '');
+  /** Up to two initials of the user name ("jan.de.vries" gives "JD"). */
+  const initials = (name: string) => {
+    const parts = name.split(/[\s._@-]+/).filter(Boolean);
+    return (parts.length > 1 ? parts[0][0] + parts[1][0] : name.slice(0, 2)).toUpperCase();
+  };
+  /** Streams that are off air (enabled, not running): the badge on Streams. */
+  const offAir = $derived(tally(live.streams).offair);
 </script>
 
 <svelte:window
@@ -83,9 +91,12 @@
   <div class="items">
     {#each main as item (item.key)}
       {@const active = current === item.key}
-      <a href={item.href} class:active aria-current={active ? 'page' : undefined} onclick={() => (shell.drawer = false)}>
+      <a href={item.href} class:active aria-current={active ? 'page' : undefined} title={item.key === 'streams' && offAir > 0 ? `${offAir} off air` : undefined} onclick={() => (shell.drawer = false)}>
         <Icon name={item.icon} size={20} />
         <span class="label">{item.label}</span>
+        {#if item.key === 'streams' && offAir > 0}
+          <span class="badge" aria-hidden="true">{offAir}</span>
+        {/if}
       </a>
     {/each}
   </div>
@@ -101,6 +112,7 @@
     <a href={HELP} target="_blank" rel="noopener noreferrer" class="entry">
       <Icon name="help" size={20} />
       <span class="label">Help</span>
+      <span class="ext"><Icon name="external" size={14} /></span>
     </a>
     {#if auth.enabled && auth.user}
       <div class="userbox">
@@ -112,8 +124,11 @@
           title={`Signed in as ${auth.user} (${roleWord(auth.role)})`}
           onclick={() => (userOpen = !userOpen)}
         >
-          <Icon name="user" size={20} />
-          <span class="label">{auth.user}</span>
+          <span class="avatar" aria-hidden="true">{initials(String(auth.user))}</span>
+          <span class="label who-row">
+            <span class="nm">{auth.user}</span>
+            {#if roleWord(auth.role) && roleWord(auth.role).toLowerCase() !== String(auth.user).toLowerCase()}<span class="rl">{roleWord(auth.role)}</span>{/if}
+          </span>
         </button>
         {#if userOpen}
           <div class="pop" role="menu">
@@ -139,7 +154,10 @@
 <DevicesDialog bind:open={devicesOpen} />
 
 <style>
+  /* Geometry: the icons sit at the same x (centre of the 64px collapsed rail) whether the rail is
+     collapsed or expanded, so nothing jumps when the hamburger toggles. */
   .rail {
+    --icon-x: 22px;
     position: sticky;
     top: 0;
     z-index: 50;
@@ -161,36 +179,37 @@
     width: var(--rail-w-wide);
     min-width: var(--rail-w-wide);
   }
+  /* The logo row is as tall as the page header up to its title row (24px padding + 40px), with the
+     burger and logo centred on the title baseline. */
   .top {
     display: flex;
     align-items: center;
     gap: var(--s-2);
-    height: 56px;
-    padding: 0 var(--s-2);
+    height: 64px;
+    padding: var(--s-5) 0 0 12px;
+    box-sizing: border-box;
     flex: none;
   }
   .rail:not(.wide) .brand {
     display: none;
   }
-  .burger,
-  .entry {
+  .burger {
     all: unset;
     box-sizing: border-box;
     display: flex;
     align-items: center;
     justify-content: center;
     width: 40px;
-    height: 36px;
+    height: 40px;
     border-radius: var(--r-control);
-    color: var(--rail-ink);
+    color: var(--ink-3);
     cursor: pointer;
     flex: none;
     transition:
       background-color 120ms ease,
       color 120ms ease;
   }
-  .burger:hover,
-  .entry:hover {
+  .burger:hover {
     background: var(--rail-hover);
     color: var(--ink);
   }
@@ -214,36 +233,82 @@
   .items {
     flex: 1;
     min-height: 0;
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
     gap: 2px;
-    padding: var(--s-2);
+    padding: var(--s-3) 0;
   }
-  nav a {
+  .bottom {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: var(--s-2) 0 var(--s-3);
+    flex: none;
+    border-top: 1px solid var(--rail-line);
+  }
+
+  /* One row: 40px, icon in ink-3, label in ink-2. Hover lights the row, active is a navy 2px bar on
+     the left edge with navy text and icon. */
+  nav a,
+  .entry {
+    all: unset;
+    box-sizing: border-box;
     position: relative;
     display: flex;
     align-items: center;
     gap: var(--s-3);
-    height: 36px;
-    padding: 0 10px;
-    border-radius: var(--r-control);
+    height: 40px;
+    width: 100%;
+    padding: 0 var(--s-3) 0 var(--icon-x);
     color: var(--rail-ink);
     text-decoration: none;
     font-size: var(--t-body);
     font-weight: 500;
     white-space: nowrap;
+    cursor: pointer;
     transition:
       background-color 120ms ease,
       color 120ms ease;
   }
-  nav a:hover {
+  nav a :global(svg),
+  .entry :global(svg) {
+    flex: none;
+    color: var(--ink-3);
+    transition: color 120ms ease;
+  }
+  nav a::before,
+  .entry::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 6px;
+    bottom: 6px;
+    width: 2px;
+    border-radius: 2px;
+    background: transparent;
+    transition: background-color 120ms ease;
+  }
+  nav a:hover,
+  .entry:hover {
     background: var(--rail-hover);
     color: var(--ink);
   }
+  nav a:hover :global(svg),
+  .entry:hover :global(svg) {
+    color: var(--ink-2);
+  }
   nav a.active,
   .entry.active {
-    background: var(--rail-active);
     color: var(--navy);
+  }
+  nav a.active :global(svg),
+  .entry.active :global(svg) {
+    color: var(--navy);
+  }
+  nav a.active::before,
+  .entry.active::before {
+    background: var(--navy);
   }
   nav a:focus-visible,
   .burger:focus-visible,
@@ -251,46 +316,82 @@
     outline: 2px solid var(--navy);
     outline-offset: -2px;
   }
-  .bottom {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: var(--s-2);
-    flex: none;
-    border-top: 1px solid var(--rail-line);
-  }
-  .bottom .entry {
-    width: auto;
-    justify-content: flex-start;
-    gap: var(--s-3);
-    padding: 0 10px;
-    font-size: var(--t-body);
-    font-weight: 500;
-    white-space: nowrap;
-    text-decoration: none;
-  }
-  .userbox {
-    position: relative;
-  }
-  .userbox .entry {
-    width: 100%;
-  }
 
-  /* Collapsed: the labels are tooltips beside the icon. Expanded: they sit in the row. */
   .label {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .rail:not(.wide) nav a,
-  .rail:not(.wide) .bottom .entry {
-    position: relative;
-    justify-content: center;
-    padding: 0;
+
+  /* Live badge on Streams: how many streams are off air. */
+  .badge {
+    margin-left: auto;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 6px;
+    box-sizing: border-box;
+    border-radius: 9px;
+    background: var(--alarm-tint);
+    color: var(--alarm);
+    font-size: var(--t-small);
+    font-weight: 600;
+    line-height: 18px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
   }
-  .rail:not(.wide) .bottom .entry,
+  .ext {
+    margin-left: auto;
+    flex: none;
+  }
+
+  /* The user: avatar with initials, name and role word. */
+  .userbox {
+    position: relative;
+  }
+  .userbox .entry {
+    height: 48px;
+    padding-left: calc(var(--icon-x) - 4px);
+  }
+  .avatar {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: var(--navy-tint);
+    color: var(--navy);
+    font-size: var(--t-small);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+  }
+  .who-row {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    line-height: 1.25;
+  }
+  .who-row .nm {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--ink);
+    font-size: var(--t-body);
+  }
+  .who-row .rl {
+    color: var(--ink-3);
+    font-size: var(--t-small);
+    font-weight: 400;
+  }
+
+  /* Collapsed: icons only, the labels are tooltips beside the row. */
+  .rail:not(.wide) nav a,
+  .rail:not(.wide) .entry {
+    padding: 0;
+    justify-content: center;
+  }
   .rail:not(.wide) .userbox .entry {
-    width: 40px;
+    padding: 0;
   }
   .rail:not(.wide) .label {
     position: absolute;
@@ -309,11 +410,35 @@
     transition: opacity 100ms;
     overflow: visible;
   }
+  .rail:not(.wide) .who-row .nm {
+    color: inherit;
+    font-size: inherit;
+  }
+  .rail:not(.wide) .who-row .rl {
+    color: var(--video-muted);
+  }
   .rail:not(.wide) a:hover .label,
   .rail:not(.wide) a:focus-visible .label,
   .rail:not(.wide) .entry:hover .label,
   .rail:not(.wide) .entry:focus-visible .label {
     opacity: 1;
+  }
+  /* In the collapsed rail the badge becomes a small dot on the icon. */
+  .rail:not(.wide) .badge {
+    position: absolute;
+    top: 7px;
+    left: calc(50% + 4px);
+    min-width: 0;
+    width: 8px;
+    height: 8px;
+    padding: 0;
+    background: var(--alarm);
+    border: 2px solid var(--paper);
+    box-sizing: content-box;
+    font-size: 0;
+  }
+  .rail:not(.wide) .ext {
+    display: none;
   }
 
   .pop {
@@ -368,6 +493,7 @@
     display: none;
   }
 
+  /* Phone: a drawer over the page, always with labels. */
   @media (max-width: 760px) {
     .rail {
       position: fixed;
@@ -383,6 +509,10 @@
       transform: none;
       box-shadow: var(--shadow-float);
     }
+    .top {
+      padding-top: 0;
+      height: 56px;
+    }
     .rail:not(.wide) .brand {
       display: flex;
     }
@@ -396,14 +526,33 @@
       pointer-events: auto;
     }
     .rail:not(.wide) nav a,
-    .rail:not(.wide) .bottom .entry,
-    .rail:not(.wide) .userbox .entry {
-      width: auto;
+    .rail:not(.wide) .entry {
       justify-content: flex-start;
-      padding: 0 10px;
+      padding: 0 var(--s-3) 0 var(--icon-x);
     }
     .rail:not(.wide) .userbox .entry {
-      width: 100%;
+      padding-left: calc(var(--icon-x) - 4px);
+    }
+    .rail:not(.wide) .who-row .nm {
+      color: var(--ink);
+      font-size: var(--t-body);
+    }
+    .rail:not(.wide) .who-row .rl {
+      color: var(--ink-3);
+    }
+    .rail:not(.wide) .badge {
+      position: static;
+      width: auto;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 6px;
+      border: 0;
+      box-sizing: border-box;
+      background: var(--alarm-tint);
+      font-size: var(--t-small);
+    }
+    .rail:not(.wide) .ext {
+      display: block;
     }
     .burger {
       display: none;

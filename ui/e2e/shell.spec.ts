@@ -46,9 +46,22 @@ test('navigation: the rail holds the sections, the tabs the pages, Overview is t
   await rail.getByRole('link', { name: 'DVB', exact: true }).click();
   await expect(page).toHaveURL(/#\/adapters$/);
 
+  // The active item carries a navy bar on the left edge (as in the Settings menu), no filled box.
+  // (polled: the bar fades in over 120ms; the pointer moves off the item so no hover tint shows)
+  await page.mouse.move(700, 400);
+  await expect
+    .poll(() =>
+      rail.getByRole('link', { name: 'DVB', exact: true }).evaluate((el) => {
+        const b = getComputedStyle(el, '::before');
+        return { width: b.width, bg: b.backgroundColor, fill: getComputedStyle(el).backgroundColor };
+      }),
+    )
+    .toEqual({ width: '2px', bg: 'rgb(20, 50, 94)', fill: 'rgba(0, 0, 0, 0)' });
+
   // The rail expands to show its labels.
   await page.getByRole('button', { name: 'Expand the menu' }).click();
   await expect(page.getByRole('button', { name: 'Collapse the menu' })).toHaveAttribute('aria-expanded', 'true');
+  await expect(rail.getByText('Streams', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Collapse the menu' }).click();
 });
 
@@ -62,6 +75,13 @@ test('the rail is as wide on every page', async ({ page }) => {
     widths.push(await page.locator('aside.rail').evaluate((el) => el.getBoundingClientRect().width));
   }
   expect(new Set(widths).size, `rail widths ${widths.join(', ')}`).toBe(1);
+  // Collapsed, the rail is 64px of icons; it is white with a hairline instead of a grey slab.
+  expect(widths[0]).toBe(64);
+  const look = await page.locator('aside.rail').evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { bg: cs.backgroundColor, border: cs.borderRightWidth };
+  });
+  expect(look).toEqual({ bg: 'rgb(255, 255, 255)', border: '1px' });
   // The page content starts to the right of the rail, with the same gutter as the header.
   for (const route of ['/#/settings/dvb', '/#/streams']) {
     await page.goto(route);
