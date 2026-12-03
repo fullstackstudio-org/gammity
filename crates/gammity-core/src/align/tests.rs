@@ -1200,3 +1200,48 @@ fn an_overlap_that_lasts_longer_than_the_maximum_is_played_on() {
     assert!(!frames.iter().any(|n| (1000..1125).contains(n)));
     assert_clean_output(&s);
 }
+
+#[test]
+fn back_on_the_planned_timeline_after_a_backup_on_another() {
+    // Frames 750..1250 come from a backup on another timeline (an hour further on), then the
+    // primary is back: the buffer steps onto the unchanged plan by itself.
+    let t0 = Instant::now();
+    let enc = Encoder::new();
+    let frames: Vec<(Instant, u64, usize)> = (0..2500u64)
+        .map(|k| {
+            (
+                t0 + FRAME * k as u32,
+                k,
+                usize::from((750..1250).contains(&k)),
+            )
+        })
+        .collect();
+    let mut feed = Feed::new(frames);
+    feed.switches = vec![t0 + FRAME * 750, t0 + FRAME * 1250];
+    let mut s = Sim::with_encoders(
+        settings(3.0, 45),
+        t0,
+        feed,
+        vec![Encoder::new(), Encoder::with_base(900_000 + 90_000 * 3600)],
+    );
+    let schedule = plan(1, &enc, t0 + ms(5_500));
+    s.p.set_schedule(Some(schedule));
+    s.run(t0 + secs(30));
+    assert_eq!(s.p.facts().state, AlignState::Aligned);
+    s.run(t0 + secs(45));
+    assert_eq!(s.p.facts().state, AlignState::DifferentSource);
+    s.run(t0 + secs(100));
+    let f = s.p.facts();
+    assert_eq!(f.state, AlignState::Aligned, "{f:?}");
+    assert!(f.error_ns.unwrap().abs() < 5_000_000);
+    // Every keyframe of the primary after its return goes out on the plan: as far from
+    // keyframe 0 (which went out on the plan) as their content.
+    let k = s.keyframes();
+    for (n, t) in k.range(1250..) {
+        let d = (*t - k[&0]).abs_diff(FRAME * *n as u32);
+        assert!(d < ms(1), "keyframe {n} off the plan by {d:?}");
+    }
+    assert_eq!(s.p.counters().timeline_jumps, 2);
+    assert!(s.frames().windows(2).all(|w| w[1] == w[0] + 1));
+    assert_clean_output(&s);
+}

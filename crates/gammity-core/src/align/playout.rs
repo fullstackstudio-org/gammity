@@ -17,7 +17,9 @@
 //!   plays with its floor), above it `ahead` (it holds its maximum and never more);
 //! - **after a jump of the source timeline** away from the plan: the GOP is laid end to end
 //!   after the content before it, as stable mode does, and the server is `different_source`
-//!   until a schedule of a new generation comes.
+//!   until a schedule of a new generation comes, or until the source is back on the planned
+//!   timeline (content past where it left it, with a plan time inside the window plus one
+//!   step: a backup on another timeline gave way to the primary again).
 //!
 //! A difference of more than half the tolerance is corrected by a **step** at that keyframe:
 //! the mapping is re-anchored on the target (a wait, or a skip of the content that would now
@@ -311,8 +313,8 @@ pub struct Playout {
     bytes: usize,
     continuity: Continuity,
     schedule: Option<Schedule>,
-    /// The source timeline jumped away from the plan of this generation (`None` inside:
-    /// without a plan).
+    /// The source timeline jumped away from the plan of this generation, leaving it at this
+    /// source PTS (`None`: nothing was queued).
     off_plan: Option<Option<u64>>,
     map: Option<Mapping>,
     tail: Option<Tail>,
@@ -604,8 +606,12 @@ impl Playout {
         self.env.reset(arrival, o);
         self.late_since = None;
         self.overlap_since = None;
-        if let Some(s) = &self.schedule {
-            self.off_plan = Some(Some(s.generation));
+        if self.schedule.is_some() && self.off_plan.is_none() {
+            // Where the planned timeline was left: content after it is back on the plan.
+            let left = self
+                .tail
+                .map(|t| t.content_end.div_euclid(300).rem_euclid(PTS_WRAP as i64) as u64);
+            self.off_plan = Some(left);
         }
         let floor = self.settings.floor_ns();
         let due = self
@@ -718,15 +724,48 @@ impl Playout {
         });
     }
 
-    /// The target of the GOP with content `content` (source PTS `src`); see the module
-    /// documentation.
-    fn target(&self, content: i64, src: u64) -> Target {
+    /// The window of the GOP with content `content`: earliest and latest moment, and the
+    /// byte cap when it is what limits the latest.
+    fn window(&self, content: i64) -> (i128, i128, Option<i128>) {
         let base = ticks_ns(content) + self.env.min().unwrap_or(0);
         let floor = self.settings.floor_ns();
         let max = (self.settings.max_ns() - CUTTER_SLACK_NS).max(floor);
         let cap = self.cap_ns().filter(|&c| c < max);
         let hi = base + cap.unwrap_or(max);
         let lo = (base + floor).min(hi);
+        (lo, hi, cap)
+    }
+
+    /// The plan's moment for source PTS `src` (with a plan).
+    fn plan_time(&self, src: u64) -> Option<i128> {
+        let s = self.schedule.as_ref()?;
+        let shifted = s.shifted(src);
+        let anchor = s.anchor_for(shifted);
+        Some(self.ns(anchor.at) + anchor.offset_ns(shifted))
+    }
+
+    /// After a jump away from the plan: the source is back on the planned timeline when its
+    /// content continues past where it left it and its plan time lies within the window
+    /// (plus one step). The buffer then steps onto the plan again.
+    fn back_on_plan(&self, content: i64, src: u64) -> bool {
+        let Some(left) = self.off_plan else {
+            return false;
+        };
+        if left.is_some_and(|l| pts_diff(src, l) < 0) || self.unsupported() {
+            return false;
+        }
+        let Some(plan) = self.plan_time(src) else {
+            return false;
+        };
+        let (lo, hi, _) = self.window(content);
+        let step = self.settings.step_ns();
+        plan >= lo - step && plan <= hi + step
+    }
+
+    /// The target of the GOP with content `content` (source PTS `src`); see the module
+    /// documentation.
+    fn target(&self, content: i64, src: u64) -> Target {
+        let (lo, hi, cap) = self.window(content);
         let free = |state, reason| Target {
             at: lo,
             rate_ppb: 0,
@@ -758,9 +797,8 @@ impl Playout {
         let Some(s) = &self.schedule else {
             return free(AlignState::NoPlan, None);
         };
-        let shifted = s.shifted(src);
-        let anchor = s.anchor_for(shifted);
-        let plan = self.ns(anchor.at) + anchor.offset_ns(shifted);
+        let anchor = s.anchor_for(s.shifted(src));
+        let plan = self.plan_time(src).unwrap_or(lo);
         let far = self.settings.far_ns();
         if plan < lo - far || plan > hi + far {
             let at = self.map.map_or(lo, |m| m.time(content).clamp(lo, hi));
@@ -832,8 +870,12 @@ impl Playout {
         if self.tail.is_some_and(|t| first > t.content_end + tol) {
             self.counters.gaps += 1;
         }
+        let rejoined = self.back_on_plan(content, src);
+        if rejoined {
+            self.off_plan = None;
+        }
         let mut target = self.target(content, src);
-        self.map = Some(self.steer(content, &target));
+        self.map = Some(self.steer(content, &target, rejoined));
         let mut due = self.map.map_or(target.at, |m| m.time(content));
         let lead_ns = |rate| stretch(ticks_ns(lead), rate);
         if let Some(t) = &self.tail
@@ -960,8 +1002,10 @@ impl Playout {
         }
     }
 
-    /// The mapping for the GOP at `content`: a step onto the target, or the servo.
-    fn steer(&mut self, content: i64, target: &Target) -> Mapping {
+    /// The mapping for the GOP at `content`: a step onto the target, or the servo. Back on
+    /// the plan after another timeline (`exact`), any error is stepped away at once: the
+    /// timing laid end to end carries the cutter's estimates at both jumps.
+    fn steer(&mut self, content: i64, target: &Target, exact: bool) -> Mapping {
         let onto = Mapping {
             content,
             at: target.at,
@@ -972,7 +1016,10 @@ impl Playout {
         };
         let current = m.time(content);
         let error = current - target.at;
-        if error.abs() > self.settings.step_ns() || current > target.hi {
+        if error.abs() > self.settings.step_ns()
+            || current > target.hi
+            || (exact && error.abs() > MIN_STEP_NS / 20)
+        {
             if error > 0 {
                 self.counters.steps_drop += 1;
                 self.counters.skipped += Duration::from_nanos(error as u64);
