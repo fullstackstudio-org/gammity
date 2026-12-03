@@ -611,7 +611,15 @@ impl Playout {
             .env
             .min()
             .is_some_and(|edge| (o - edge).abs() > self.settings.far_ns());
-        if far || back {
+        // A jump the cutter saw that takes the content further forward than the maximum (or
+        // 30 s) is another timeline too, not a plan to wait for or skip towards.
+        let forward = jumped
+            && !switched
+            && self
+                .env
+                .min()
+                .is_some_and(|edge| edge - o > self.settings.max_ns().max(30 * NS_PER_S));
+        if far || back || forward {
             self.timeline_jump(arrival, o, content, first);
         } else {
             self.env.push(arrival, o);

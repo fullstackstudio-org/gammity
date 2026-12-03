@@ -1620,3 +1620,25 @@ fn zz_probe() {
     }
     eprintln!("{:?}", s.p.counters());
 }
+
+#[test]
+fn a_forward_jump_below_far_is_another_source_too() {
+    // At frame 750 the encoder restarts with timestamps 50 s further on: not far (the far
+    // threshold is the maximum and a minute), but more than the maximum and a forward jump
+    // the cutter saw. That is another source, not a plan the buffer is ahead of.
+    let t0 = Instant::now();
+    let enc = Encoder::new();
+    let mut s = Sim::with_encoders(
+        settings(3.0, 30),
+        t0,
+        Feed::live(t0, secs(0), 0, 1500).switch_encoder(750),
+        vec![Encoder::new(), Encoder::with_base(900_000 + 90_000 * 50)],
+    );
+    s.p.set_schedule(Some(plan(1, &enc, t0 + ms(5_500))));
+    s.run(t0 + secs(50));
+    let f = s.p.facts();
+    assert_eq!(f.state, AlignState::DifferentSource, "{f:?}");
+    assert_eq!(f.reason, Some(AlignReason::TimelineJump));
+    assert_eq!(s.p.counters().timeline_jumps, 1);
+    assert_clean_output(&s);
+}
