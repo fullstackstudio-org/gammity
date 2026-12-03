@@ -207,10 +207,16 @@ Rust: the [ocrs](https://github.com/robertknight/ocrs) engine on the rten runtim
 The models (text detection and text recognition, about 12 MB) are not part of the binary. Download them once:
 
 ```sh
+gammity models fetch                                  # finds the config itself, says which directory it uses
 gammity models fetch -c /etc/gammity/gammity.json   # into <settings.data_dir>/models
 gammity models fetch --dir /var/lib/gammity/models    # or into a directory of your choice
-gammity models status -c /etc/gammity/gammity.json    # check them
+gammity models status                                 # per model: present and intact? does any stream use OCR?
 ```
+
+Without `-c` and `--dir` the config is the `-c` of the systemd unit, else `/etc/gammity/gammity.json` (`gammity ocr` is
+the same command). `status` lists each model file with its checksum and says whether any stream uses OCR subtitles ("No
+stream uses OCR subtitles; the models are not needed."); its exit code is 1 when a file is missing or damaged. See
+[the command line](cli.md#gammity-models).
 
 `fetch` downloads pinned files over HTTPS (rustls) from the ocrs model repository on Hugging Face and checks their
 SHA-256 before storing them; the checksum is checked again whenever they are loaded. The models are licensed CC-BY-SA

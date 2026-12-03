@@ -36,6 +36,9 @@ pub struct Release {
     /// Attached files.
     #[serde(default)]
     pub assets: Vec<Asset>,
+    /// Release notes (Markdown), as GitHub returns them with the release.
+    #[serde(default)]
+    pub body: Option<String>,
 }
 
 /// A file attached to a release.

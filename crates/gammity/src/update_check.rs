@@ -148,6 +148,7 @@ mod tests {
             prerelease: false,
             draft: false,
             assets: Vec::new(),
+            body: None,
         }
     }
 

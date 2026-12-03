@@ -312,6 +312,7 @@ mod tests {
                 asset("SHA256SUMS"),
                 asset("SHA256SUMS.minisig"),
             ],
+            body: None,
         };
         let v = parse_version("v1.2.3").expect("version");
         let a = select_assets(&release, &v, "aarch64").expect("assets");

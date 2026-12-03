@@ -4,11 +4,13 @@ use gammity_config::{ConfigError, Issue};
 
 pub mod check;
 pub mod cluster;
+pub mod ctl;
 pub mod doctor;
 pub mod hash_password;
 pub mod import;
 pub mod init;
 pub mod models;
+pub mod ops;
 pub mod schema;
 pub mod service;
 pub mod tls;

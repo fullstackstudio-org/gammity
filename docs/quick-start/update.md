@@ -43,6 +43,42 @@ $ sudo gammity update --version v0.2.0   # a specific release, also an older one
 $ sudo gammity update --pre      # consider pre-releases too
 ```
 
+```text
+$ sudo gammity update
+
+gammity update
+
+  0.4.0 -> 0.7.0
+  /usr/local/bin/gammity
+
+  Release notes  https://github.com/fullstackstudio-org/gammity/releases/tag/v0.7.0
+
+Update to 0.7.0? [y/N] y
+
+  [ok] Downloaded (12.3 MB)
+  [ok] Signature verified (release key, packaging/minisign.pub)
+  [ok] Checksum verified (SHA-256 of the tarball)
+  [ok] Installed at /usr/local/bin/gammity (previous kept as gammity.old)
+  [ok] Restarted gammity.service
+  [ok] Healthy (answers on http://127.0.0.1:8000)
+
+[ok] Update successful - gammity 0.7.0 is running
+
+  Dashboard  http://127.0.0.1:8000 (on this host)
+  Logs       journalctl -u gammity -f
+  Roll back  sudo gammity update --rollback
+```
+
+On a terminal the same output has colours, check marks and a box around the result; with `NO_COLOR` set or when the
+output is piped it is plain ASCII like above (use `--yes` in scripts). After the restart the command waits up to 30
+seconds until the service answers `GET /api/v1/health` and stays healthy for 3 seconds. When it does not, it prints
+the last 20 log lines and the rollback command and exits with a non-zero code.
+
+Other commands for the service, in the same style: `gammity status` (unit, versions, listeners, streams and
+traffic; `--json` for scripts; exit code 3 when gammity is not running; the live numbers need `--token` or
+`GAMMITY_TOKEN`), `sudo gammity restart` (restart and wait until healthy) and `sudo gammity reload` (check the
+config, send SIGHUP and wait until healthy; enough for config changes).
+
 It needs write access to the directory of the binary, so run it as root for the installed one in
 `/usr/local/bin`. It restarts the systemd unit `gammity` when that is active and runs this binary (`--no-restart`
 skips the restart, `--restart` forces it).

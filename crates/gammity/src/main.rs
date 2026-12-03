@@ -1,4 +1,4 @@
-//! gammity: an open-source MPEG-TS restreamer.
+//! gammity: the open-source TV headend.
 
 mod cli;
 
@@ -13,8 +13,10 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[derive(Debug, Parser)]
 #[command(
     name = "gammity",
-    about = "An open-source MPEG-TS restreamer",
-    disable_version_flag = true
+    about = "The open-source TV headend",
+    long_about = "The open-source TV headend.\n\nBring channels in from DVB and IP, clean, transcode and record them, and deliver every one over the protocol each viewer needs.",
+    disable_version_flag = true,
+    arg_required_else_help = true
 )]
 struct Cli {
     #[command(subcommand)]
@@ -35,6 +37,10 @@ enum Command {
         read_only_config: bool,
     },
     /// Validate a configuration file.
+    ///
+    /// Prints the verdict (valid or not, streams, warnings) and every finding by its path in
+    /// the file, with a link to the docs page of its section. Exit code 0 when the file is
+    /// usable (warnings allowed), 1 when it is not.
     Check {
         /// Path to the JSON configuration file.
         path: PathBuf,
@@ -52,24 +58,29 @@ enum Command {
     },
     /// Hash a password for use in the configuration file.
     HashPassword,
-    /// API tokens and signed play URLs.
+    /// Create API tokens.
+    #[command(subcommand_required = true, arg_required_else_help = true)]
     Token {
         #[command(subcommand)]
         command: TokenCommand,
     },
-    /// Fix the account of a dashboard user that is locked out (edits the config file).
+    /// Unlock a dashboard user (edits the config file).
+    ///
+    /// For a user who is locked out: a new password, or no more two-factor authentication.
+    /// Run it on the server itself, as root or as the service user.
+    #[command(subcommand_required = true, arg_required_else_help = true)]
     User {
         #[command(subcommand)]
         command: UserCommand,
     },
-    /// Convert the configuration of another restreamer (Cesbo Astra) to a gammity config.
+    /// Convert another restreamer's config (Cesbo Astra) to gammity.
     ///
     /// Prints the config (canonical JSON) on stdout or to `-o`, and a report of what could
     /// not be converted on stderr. Exit code 0: converted; 2: converted, but some items are
     /// unsupported (see the report); 1: the input could not be read.
     Import {
         /// Source platform: `astra`.
-        #[arg(value_parser = parse_platform)]
+        #[arg(value_name = "PLATFORM", value_parser = platform_parser())]
         platform: gammity_import::Platform,
         /// The source configuration file, or `-` for stdin.
         file: PathBuf,
@@ -96,13 +107,26 @@ enum Command {
         /// Where to write the configuration file.
         path: PathBuf,
     },
-    /// Print the version.
+    /// Print the version, commit and build date.
     Version,
-    /// The OCR models for DVB subtitles (not part of the binary).
+    /// Download the text-recognition models for DVB subtitles (optional).
+    ///
+    /// Download the text-recognition models gammity needs to turn DVB picture subtitles into
+    /// text subtitles (WebVTT for HLS and DASH). Only needed if you use that.
+    ///
+    /// Without `-c` and `--dir` gammity finds the config itself (the one of the systemd unit,
+    /// else /etc/gammity/gammity.json) and says which directory it uses.
+    #[command(
+        visible_alias = "ocr",
+        subcommand_required = true,
+        arg_required_else_help = true
+    )]
     Models {
         #[command(subcommand)]
         command: ModelsCommand,
     },
+    /// Update gammity to the latest release, or roll back.
+    ///
     /// Check for, install or roll back a gammity release from GitHub (Linux builds).
     ///
     /// Every update is verified before anything is replaced: the minisign signature of
@@ -111,22 +135,59 @@ enum Command {
     /// The previous binary stays as `<path>.old`. With `--check` the exit code is 0 when up to
     /// date and 10 when an update is available.
     Update(UpdateArgs),
+    /// Show whether gammity runs, and what it serves.
+    ///
+    /// The systemd unit, version, listeners, streams and traffic.
+    Status {
+        /// The configuration file (default: the one the systemd unit uses).
+        #[arg(short, long, value_name = "PATH")]
+        config: Option<PathBuf>,
+        /// API address instead of the one in the config, for example `http://127.0.0.1:8000`.
+        #[arg(long, value_name = "URL")]
+        url: Option<String>,
+        /// API token (any dashboard role) for streams, clients and bit rates
+        /// [env: GAMMITY_TOKEN].
+        #[arg(long, value_name = "TOKEN")]
+        token: Option<String>,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Restart the service and wait until it is healthy.
+    ///
+    /// Restarts the gammity systemd unit (run as root).
+    Restart,
+    /// Re-read the config file without restarting.
+    ///
+    /// Makes the running gammity re-read its config file (SIGHUP) and waits until it is
+    /// healthy (run as root). Enough for config changes; a restart is not needed.
+    Reload,
+    /// Install gammity as a systemd service.
+    ///
     /// Install, remove or inspect gammity as a systemd service (Linux, run as root).
+    #[command(subcommand_required = true, arg_required_else_help = true)]
     Service {
         #[command(subcommand)]
         command: ServiceCommand,
     },
-    /// The cluster this gammity belongs to.
+    /// Show the cluster this gammity belongs to.
+    #[command(subcommand_required = true, arg_required_else_help = true)]
     Cluster {
         #[command(subcommand)]
         command: ClusterCommand,
     },
-    /// Read-only diagnostics of the host.
+    /// Check the host: network settings, Let's Encrypt readiness.
+    ///
+    /// Read-only diagnostics; nothing is changed.
+    #[command(subcommand_required = true, arg_required_else_help = true)]
     Doctor {
         #[command(subcommand)]
         command: DoctorCommand,
     },
+    /// Get and renew Let's Encrypt certificates.
+    ///
     /// TLS certificates of the HTTP listeners (Let's Encrypt with certbot). See docs/tls.md.
+    #[command(subcommand_required = true, arg_required_else_help = true)]
     Tls {
         #[command(subcommand)]
         command: TlsCommand,
@@ -187,9 +248,9 @@ enum TlsCommand {
 
 #[derive(Debug, Subcommand)]
 enum DoctorCommand {
-    /// Check the host's network settings against what gammity's datapath wants.
+    /// Check the host's network settings against what gammity wants.
     ///
-    /// Reads /proc and /sys (and the qdiscs over rtnetlink); never changes anything and works
+    /// Compares them with what gammity's datapath wants. Reads /proc and /sys (and the qdiscs over rtnetlink); never changes anything and works
     /// without root (what cannot be read is reported as skipped). Every finding has a severity,
     /// the recommended value, the reason and the command that fixes it; see "Tuning guide" in
     /// docs/perf.md. Exit code 2 when a critical item fails (with `--strict` 1 for warnings), 1
@@ -206,8 +267,10 @@ enum DoctorCommand {
         #[arg(long)]
         strict: bool,
     },
-    /// Check what Let's Encrypt needs: DNS of the domains against this host's addresses, port
-    /// 80 and certbot. No network access beyond DNS and this host. Exit code 1 on a problem.
+    /// Check what Let's Encrypt needs.
+    ///
+    /// DNS of the domains against this host's addresses, port 80 and certbot. No network
+    /// access beyond DNS and this host. Exit code 1 on a problem.
     Tls {
         /// Domain(s) to check: `--domain a.example.com,b.example.com`.
         #[arg(long = "domain", value_name = "DOMAIN", required = true)]
@@ -306,20 +369,24 @@ struct ServiceInstallArgs {
 
 #[derive(Debug, Subcommand)]
 enum ModelsCommand {
-    /// Download the OCR models (pinned versions, SHA-256 checked) into
-    /// `<settings.data_dir>/models` of the config file, or into `--dir`.
+    /// Download the models (pinned versions, SHA-256 checked).
+    ///
+    /// They go into `<settings.data_dir>/models` of the config file, or into `--dir`. Files
+    /// that are already there and intact are left alone.
     Fetch {
-        /// The configuration file whose `settings.data_dir` holds the models.
-        #[arg(short, long, value_name = "PATH", required_unless_present = "dir")]
+        /// The configuration file whose `settings.data_dir` holds the models (default: the
+        /// one of the systemd unit, else /etc/gammity/gammity.json).
+        #[arg(short, long, value_name = "PATH")]
         config: Option<PathBuf>,
         /// Store the models in this directory instead.
         #[arg(long, value_name = "DIR")]
         dir: Option<PathBuf>,
     },
-    /// Check that the OCR models are present and intact.
+    /// Check that the models are present and intact, and whether any stream needs them.
     Status {
-        /// The configuration file whose `settings.data_dir` holds the models.
-        #[arg(short, long, value_name = "PATH", required_unless_present = "dir")]
+        /// The configuration file whose `settings.data_dir` holds the models (default: the
+        /// one of the systemd unit, else /etc/gammity/gammity.json).
+        #[arg(short, long, value_name = "PATH")]
         config: Option<PathBuf>,
         /// Look in this directory instead.
         #[arg(long, value_name = "DIR")]
@@ -437,15 +504,273 @@ impl From<CollisionArg> for gammity_import::MergeMode {
     }
 }
 
-fn parse_platform(s: &str) -> Result<gammity_import::Platform, String> {
-    s.parse()
+/// The platforms `gammity import` knows, listed in `--help` and in the error of a wrong value.
+fn platform_parser() -> impl clap::builder::TypedValueParser<Value = gammity_import::Platform> {
+    use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
+    PossibleValuesParser::new([PossibleValue::new("astra").help("Cesbo Astra .conf / .json")])
+        .map(|s| s.parse().unwrap_or(gammity_import::Platform::Astra))
+}
+
+/// What `gammity models --help` says, in plain words.
+const MODELS_ABOUT: &str = "Download the text-recognition models gammity needs to turn DVB picture subtitles into text subtitles (WebVTT for HLS/DASH). Only needed if you use that.\n\nWithout -c and --dir gammity finds the config itself (the one of the systemd unit, else /etc/gammity/gammity.json) and says which directory it uses.";
+
+/// The commands by what people use them for, in the order of the top-level help.
+const GROUPS: &[(&str, &[&str])] = &[
+    ("Run", &["run", "init"]),
+    (
+        "Configure",
+        &[
+            "check",
+            "schema",
+            "import",
+            "hash-password",
+            "token",
+            "user",
+            "tls",
+            "models",
+        ],
+    ),
+    ("Operate", &["status", "restart", "reload", "cluster"]),
+    ("Diagnose", &["doctor", "version"]),
+    ("Install and update", &["service", "update"]),
+];
+
+/// Examples under the help of a command (and after an error in its arguments), by the words of
+/// the command.
+const EXAMPLES: &[(&str, &str)] = &[
+    ("run", "gammity run -c /etc/gammity/gammity.json"),
+    ("init", "gammity init gammity.json"),
+    (
+        "check",
+        "gammity check /etc/gammity/gammity.json\n  gammity check gammity.json --verbose",
+    ),
+    ("schema", "gammity schema > gammity.schema.json"),
+    ("hash-password", "gammity hash-password"),
+    (
+        "import",
+        "gammity import astra /etc/astra/astra.conf > gammity.json",
+    ),
+    (
+        "token create",
+        "gammity token create --name ci --role operator",
+    ),
+    (
+        "user",
+        "sudo gammity user reset-password admin -c /etc/gammity/gammity.json",
+    ),
+    (
+        "tls letsencrypt",
+        "sudo gammity tls letsencrypt --domain tv.example.com --email you@example.com",
+    ),
+    (
+        "doctor net",
+        "gammity doctor net\n  gammity doctor net -c /etc/gammity/gammity.json --strict",
+    ),
+    ("doctor tls", "gammity doctor tls --domain tv.example.com"),
+    (
+        "models",
+        "gammity models status\n  sudo gammity models fetch\n  gammity models fetch --dir /var/lib/gammity/models",
+    ),
+    (
+        "update",
+        "gammity update --check\n  sudo gammity update\n  sudo gammity update --rollback",
+    ),
+    ("status", "gammity status\n  gammity status --json"),
+    ("restart", "sudo gammity restart"),
+    ("reload", "sudo gammity reload"),
+    ("service install", "sudo gammity service install"),
+    (
+        "cluster status",
+        "gammity cluster status -c /etc/gammity/gammity.json",
+    ),
+];
+
+/// The docs page of a command, by the words of the command.
+const PAGES: &[(&str, &str)] = &[
+    ("run", gammity::docs::QUICK_START),
+    ("init", gammity::docs::QUICK_START),
+    ("check", gammity::docs::CHECK),
+    ("schema", gammity::docs::CONFIG),
+    ("import", gammity::docs::IMPORT),
+    ("token", gammity::docs::API_AUTH),
+    ("user", gammity::docs::USERS),
+    ("tls", gammity::docs::TLS),
+    ("tls letsencrypt", gammity::docs::LETSENCRYPT),
+    ("models", gammity::docs::OCR),
+    ("update", gammity::docs::UPDATE),
+    ("status", gammity::docs::SERVICE),
+    ("restart", gammity::docs::SERVICE),
+    ("reload", gammity::docs::RELOAD),
+    ("service", gammity::docs::SERVICE),
+    ("cluster", gammity::docs::CLUSTER),
+    ("doctor", gammity::docs::DOCTOR),
+    ("doctor net", gammity::docs::DOCTOR_NET),
+    ("doctor tls", gammity::docs::DOCTOR_TLS),
+    ("version", gammity::docs::CLI),
+];
+
+/// The entry for the longest prefix of `path` (`doctor net` finds `doctor net`, `models fetch`
+/// finds `models`).
+fn lookup<'a>(table: &'a [(&str, &str)], path: &str) -> Option<&'a str> {
+    let mut words: Vec<&str> = path.split(' ').filter(|w| !w.is_empty()).collect();
+    while !words.is_empty() {
+        let key = words.join(" ");
+        if let Some((_, v)) = table.iter().find(|(k, _)| *k == key) {
+            return Some(v);
+        }
+        words.pop();
+    }
+    None
+}
+
+/// "Examples:" with the lines of `example` indented, and the docs line.
+fn help_footer(style: gammity::term::Style, path: &str) -> Option<String> {
+    use gammity::docs;
+    let mut out = String::new();
+    if let Some(example) = lookup(EXAMPLES, path) {
+        let label = if example.contains('\n') {
+            "Examples"
+        } else {
+            "Example"
+        };
+        out.push_str(&format!("{label}:\n  {example}\n"));
+    }
+    if let Some(page) = lookup(PAGES, path) {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&docs::line(style, page));
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Examples and the docs link under the help of every command that has them.
+fn decorate(cmd: clap::Command, path: &str, style: gammity::term::Style) -> clap::Command {
+    let names: Vec<String> = cmd
+        .get_subcommands()
+        .map(|c| c.get_name().to_owned())
+        .collect();
+    let mut cmd = cmd;
+    for name in names {
+        let sub = if path.is_empty() {
+            name.clone()
+        } else {
+            format!("{path} {name}")
+        };
+        cmd = cmd.mut_subcommand(name, |c| decorate(c, &sub, style));
+    }
+    if path == "models" {
+        cmd = cmd.about(MODELS_ABOUT).long_about(MODELS_ABOUT);
+    }
+    match help_footer(style, path) {
+        Some(footer) if !path.is_empty() => cmd.after_help(footer),
+        _ => cmd,
+    }
+}
+
+/// The commands of the top-level help by group, with their one-line descriptions.
+fn overview(style: gammity::term::Style, cmd: &clap::Command) -> String {
+    let about = |name: &str| {
+        cmd.get_subcommands()
+            .find(|c| c.get_name() == name)
+            .and_then(|c| c.get_about())
+            .map(|a| a.to_string())
+            .unwrap_or_default()
+    };
+    let width = GROUPS
+        .iter()
+        .flat_map(|(_, names)| names.iter())
+        .map(|n| n.len())
+        .max()
+        .unwrap_or(0);
+    let mut out = String::new();
+    for (group, names) in GROUPS {
+        out.push_str(&format!("{}\n", style.bold(group)));
+        for name in *names {
+            out.push_str(&format!(
+                "  {name:<width$}  {}\n",
+                about(name).trim_end_matches('.')
+            ));
+        }
+        out.push('\n');
+    }
+    out.push_str(
+        "Run `gammity <command> --help` for the details, options and examples of a command.",
+    );
+    out
+}
+
+/// The command line: the grouped help, and examples with a docs link under each command.
+fn command() -> clap::Command {
+    use clap::CommandFactory;
+    use gammity::{docs, term::Style};
+    let style = Style::detect();
+    let base = Cli::command();
+    let groups = overview(style, &base);
+    decorate(base, "", style)
+        .help_template("{about-with-newline}\n{usage-heading} {usage}\n\n{before-help}Options:\n{options}{after-help}")
+        .before_help(groups)
+        .after_help(format!(
+            "{}\n  gammity init gammity.json\n  gammity run -c gammity.json\n\n{}\n{}",
+            style.bold("Get started"),
+            docs::line(style, docs::HOME),
+            docs::line(style, docs::QUICK_START).replacen("Docs:", "Quick start:", 1)
+        ))
+}
+
+/// The command a command line names: its words up to the first one that is not a command.
+fn command_path(root: &clap::Command, args: &[String]) -> String {
+    let mut cmd = root;
+    let mut path = Vec::new();
+    for arg in args.iter().skip(1) {
+        if arg.starts_with('-') {
+            continue;
+        }
+        match cmd.find_subcommand(arg) {
+            Some(sub) => {
+                path.push(sub.get_name().to_owned());
+                cmd = sub;
+            }
+            None => break,
+        }
+    }
+    path.join(" ")
+}
+
+/// Parses the command line; a mistake gets the usage of the command, an example and the docs.
+fn parse() -> Cli {
+    use clap::FromArgMatches;
+    let root = command();
+    let args: Vec<String> = std::env::args().collect();
+    let matches = match root.clone().try_get_matches() {
+        Ok(m) => m,
+        Err(e) => {
+            let code = e.exit_code();
+            let _ = e.print();
+            // The help that comes with a missing subcommand has its footer already.
+            let shows_help =
+                e.kind() == clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand;
+            if e.use_stderr() && !shows_help {
+                let path = command_path(&root, &args);
+                if let Some(footer) = help_footer(gammity::term::Style::detect_stderr(), &path) {
+                    eprintln!("\n{footer}");
+                }
+            }
+            std::process::exit(code);
+        }
+    };
+    Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit())
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 enum RoleArg {
+    /// Full access.
     Admin,
+    /// Read access and stream actions (restart, switch input, close sessions); no config changes.
     Operator,
+    /// Read-only access; secrets are hidden.
     Observer,
+    /// Stream delivery only (play routes that require a user); no API.
     Stream,
 }
 
@@ -461,10 +786,16 @@ impl From<RoleArg> for gammity_config::model::Role {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = parse();
     match cli.command {
         Command::Version => {
-            println!("gammity {}", env!("CARGO_PKG_VERSION"));
+            print!(
+                "{}",
+                gammity::build_info::render(
+                    gammity::term::Style::detect(),
+                    &gammity::build_info::Info::current()
+                )
+            );
             ExitCode::SUCCESS
         }
         Command::Run {
@@ -480,7 +811,10 @@ fn main() -> ExitCode {
                 report(cli::models::fetch(config.as_deref(), dir.as_deref()))
             }
             ModelsCommand::Status { config, dir } => {
-                report(cli::models::status(config.as_deref(), dir.as_deref()))
+                match cli::models::status(config.as_deref(), dir.as_deref()) {
+                    Ok(code) => code,
+                    Err(err) => report(Err(err)),
+                }
             }
         },
         Command::Check { path, verbose } => cli::check::run(&path, verbose),
@@ -508,6 +842,19 @@ fn main() -> ExitCode {
             restart: args.restart,
             no_restart: args.no_restart,
         }),
+        Command::Status {
+            config,
+            url,
+            token,
+            json,
+        } => cli::ctl::status(&cli::ctl::StatusOptions {
+            config,
+            url,
+            token: token.or_else(|| std::env::var("GAMMITY_TOKEN").ok()),
+            json,
+        }),
+        Command::Restart => cli::ctl::restart(),
+        Command::Reload => cli::ctl::reload(),
         Command::Service { command } => match command {
             ServiceCommand::Install(args) => {
                 report(cli::service::install(&cli::service::InstallOptions {
@@ -727,5 +1074,143 @@ mod cuda_cache_tests {
         );
         // A relative config path gives an absolute directory.
         assert!(cuda_cache_dir(Path::new("gammity.json"), None).is_absolute());
+    }
+}
+
+#[cfg(test)]
+mod help_tests {
+    use super::*;
+
+    #[test]
+    fn the_command_tree_is_consistent() {
+        command().debug_assert();
+    }
+
+    #[test]
+    fn every_command_is_in_exactly_one_group() {
+        let root = Cli::command_for_test();
+        for sub in root.get_subcommands().filter(|c| !c.is_hide_set()) {
+            let name = sub.get_name();
+            if name == "help" {
+                continue;
+            }
+            let n = GROUPS
+                .iter()
+                .filter(|(_, names)| names.contains(&name))
+                .count();
+            assert_eq!(n, 1, "`{name}` is in {n} groups of the top-level help");
+        }
+        for (_, names) in GROUPS {
+            for name in *names {
+                assert!(
+                    root.find_subcommand(name).is_some(),
+                    "group lists `{name}`, which is not a command"
+                );
+            }
+        }
+    }
+
+    impl Cli {
+        fn command_for_test() -> clap::Command {
+            use clap::CommandFactory;
+            Self::command()
+        }
+    }
+
+    #[test]
+    fn every_command_has_a_short_one_line_description() {
+        let root = Cli::command_for_test();
+        for sub in root.get_subcommands().filter(|c| c.get_name() != "help") {
+            let about = sub.get_about().map(ToString::to_string).unwrap_or_default();
+            assert!(!about.is_empty(), "`{}` has no description", sub.get_name());
+            assert!(!about.contains('\n'), "`{}`: {about}", sub.get_name());
+            assert!(
+                about.len() <= 80,
+                "`{}` is too long for the overview: {about}",
+                sub.get_name()
+            );
+        }
+    }
+
+    #[test]
+    fn the_overview_lists_every_group_with_its_commands() {
+        let text = overview(gammity::term::Style::plain(), &Cli::command_for_test());
+        for (group, names) in GROUPS {
+            assert!(text.contains(group), "{text}");
+            for name in *names {
+                assert!(
+                    text.contains(&format!("  {name} ")),
+                    "{name} missing: {text}"
+                );
+            }
+        }
+        assert!(text.contains("Check the host"), "{text}");
+        assert!(!text.contains('\x1b'));
+    }
+
+    #[test]
+    fn examples_and_docs_are_found_by_the_longest_matching_command() {
+        assert_eq!(
+            lookup(EXAMPLES, "token create"),
+            Some("gammity token create --name ci --role operator")
+        );
+        assert!(lookup(EXAMPLES, "models fetch").is_some_and(|e| e.contains("models status")));
+        assert_eq!(lookup(PAGES, "doctor net"), Some(gammity::docs::DOCTOR_NET));
+        assert_eq!(lookup(PAGES, "doctor"), Some(gammity::docs::DOCTOR));
+        assert_eq!(lookup(PAGES, ""), None);
+        let footer = help_footer(gammity::term::Style::plain(), "doctor tls").unwrap_or_default();
+        assert!(
+            footer.contains("Example:\n  gammity doctor tls --domain"),
+            "{footer}"
+        );
+        assert!(
+            footer.ends_with("Docs: https://gammity.com/docs/tls#gammity-doctor-tls"),
+            "{footer}"
+        );
+    }
+
+    #[test]
+    fn the_command_of_a_command_line_is_found_among_flags_and_values() {
+        let root = Cli::command_for_test();
+        let args = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            command_path(
+                &root,
+                &args(&["gammity", "token", "create", "--role", "boss"])
+            ),
+            "token create"
+        );
+        assert_eq!(
+            command_path(&root, &args(&["gammity", "-x", "import", "nope"])),
+            "import"
+        );
+        assert_eq!(command_path(&root, &args(&["gammity"])), "");
+    }
+
+    #[test]
+    fn enumerated_values_are_listed_in_help_and_errors() {
+        let root = Cli::command_for_test();
+        let err = root
+            .clone()
+            .try_get_matches_from([
+                "gammity", "token", "create", "--name", "x", "--role", "boss",
+            ])
+            .unwrap_err();
+        let text = err.to_string();
+        assert!(
+            text.contains("admin") && text.contains("operator") && text.contains("observer"),
+            "{text}"
+        );
+        let err = root
+            .clone()
+            .try_get_matches_from(["gammity", "import", "foo", "x"])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("astra"), "{err}");
+        let err = root
+            .try_get_matches_from(["gammity", "import", "astra", "x", "--report-format", "xml"])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("text") && err.contains("json"), "{err}");
     }
 }

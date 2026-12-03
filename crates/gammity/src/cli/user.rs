@@ -15,6 +15,9 @@ use argon2::password_hash::PasswordHasher;
 use gammity_config::model::{Config, Role};
 use gammity_config::{ConfigStore, MutationError, MutationMeta, VersionSource};
 
+use gammity::docs;
+use gammity::term::{self, Level, Style};
+
 use super::init::generate_password;
 
 /// Applies `change` to the config file at `path`.
@@ -71,8 +74,20 @@ pub fn reset_password(config: &Path, name: &str) -> Result<()> {
         Ok(())
     })
     .context("resetting the password failed")?;
+    let style = Style::detect();
+    print!("{}", term::title(style, "gammity user reset-password"));
+    print!(
+        "{}",
+        term::line(
+            style,
+            Level::Ok,
+            &format!("Password of '{name}' reset in {}", config.display())
+        )
+    );
+    println!();
     println!("New password of '{name}': {password}");
     println!("It is shown only once; it must be changed at the next login.");
+    println!("\n  {}", docs::line(style, docs::USERS));
     Ok(())
 }
 
@@ -89,6 +104,20 @@ pub fn reset_2fa(config: &Path, name: &str) -> Result<()> {
         Ok(())
     })
     .context("resetting two-factor authentication failed")?;
-    println!("Two-factor authentication of '{name}' is off.");
+    let style = Style::detect();
+    print!("{}", term::title(style, "gammity user reset-2fa"));
+    print!(
+        "{}",
+        term::line(
+            style,
+            Level::Ok,
+            &format!("Two-factor authentication of '{name}' is off")
+        )
+    );
+    println!(
+        "    {}",
+        style.dim("The next login needs the password only.")
+    );
+    println!("\n  {}", docs::line(style, docs::USERS));
     Ok(())
 }

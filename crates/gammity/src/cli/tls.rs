@@ -16,6 +16,8 @@ use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use gammity::docs;
+use gammity::term::{self, Finding, Level, Style};
 use gammity_api::acme::{self, CertbotRun, Challenge};
 use gammity_api::listener_guard::effective_listeners;
 use gammity_api::tls_material::{self, Expectation};
@@ -416,35 +418,123 @@ pub struct DoctorOptions {
     pub config: Option<PathBuf>,
 }
 
-/// `gammity doctor tls`: DNS of the domains against this host, port 80, certbot. Read-only;
-/// no network access beyond DNS and this host.
-pub fn doctor(opts: &DoctorOptions) -> ExitCode {
-    let mut problems = 0;
-    let domains = acme::parse_domains(&opts.domains);
-    let host = acme::host_addresses();
-    println!(
-        "This host: {}",
-        if host.is_empty() {
-            "no addresses found".to_owned()
-        } else {
-            host.iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        }
-    );
-    for check in acme::dns_check(&domains, &host) {
-        let mark = if check.ok { "ok  " } else { "FAIL" };
-        if !check.ok {
-            problems += 1;
-        }
+/// What the port 80 check found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Port80 {
+    /// gammity has a challenge listener on this address and something answers on port 80.
+    Served(SocketAddr),
+    /// gammity has a challenge listener but nothing answers.
+    NotAnswering(SocketAddr),
+    /// No challenge listener and another program uses port 80.
+    Taken,
+    /// No challenge listener and the port is free.
+    Free,
+}
+
+/// The findings of `gammity doctor tls`, from what was observed.
+fn tls_findings(dns: &[acme::DnsCheck], port80: Port80, certbot: Option<&Path>) -> Vec<Finding> {
+    let mut list = Vec::new();
+    for check in dns {
         let addrs = if check.addresses.is_empty() {
             String::new()
         } else {
             format!(" [{}]", check.addresses.join(", "))
         };
-        println!("{mark} DNS {}{addrs}: {}", check.domain, check.verdict);
+        let level = if check.ok { Level::Ok } else { Level::Fail };
+        list.push(
+            Finding::new(
+                level,
+                format!("DNS {}{addrs}: {}", check.domain, check.verdict),
+            )
+            .docs(docs::LE_DNS),
+        );
     }
+    list.push(match port80 {
+        Port80::Served(l) => Finding::new(
+            Level::Ok,
+            format!("Port 80: gammity serves the ACME challenge on {l}"),
+        ),
+        Port80::NotAnswering(l) => Finding::new(
+            Level::Fail,
+            format!(
+                "Port 80: the config has a challenge listener on {l} but nothing answers on \
+                 127.0.0.1:80 (is gammity running?)"
+            ),
+        )
+        .docs(docs::LE_CHALLENGE),
+        Port80::Taken => Finding::new(
+            Level::Warn,
+            "Port 80: another program listens on it; use it for the challenge, stop it, or give \
+             gammity a listener on port 80",
+        )
+        .docs(docs::LE_CHALLENGE),
+        Port80::Free => Finding::new(
+            Level::Ok,
+            "Port 80: free; `gammity tls letsencrypt` can use certbot's standalone server or add \
+             a challenge listener (--create-http-listener)",
+        ),
+    });
+    list.push(
+        Finding::new(
+            Level::Info,
+            "Port 80 from the internet: Let's Encrypt connects to port 80 of the domain from \
+             outside; open it in firewalls and forward it through NAT (this check cannot test \
+             that from here)",
+        )
+        .docs(docs::LE_CHALLENGE),
+    );
+    list.push(match certbot {
+        Some(p) => Finding::new(Level::Ok, format!("certbot: {}", p.display())),
+        None => Finding::new(Level::Fail, format!("certbot: {}", acme::INSTALL_HINT))
+            .docs(docs::CERTBOT),
+    });
+    list
+}
+
+/// The report of `gammity doctor tls` and its exit code (1 when a check failed).
+fn render_doctor(style: Style, host: &[std::net::IpAddr], list: &[Finding]) -> (String, bool) {
+    let mut out = term::title(style, "gammity doctor tls");
+    let addresses = if host.is_empty() {
+        "no addresses found".to_owned()
+    } else {
+        host.iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    out.push_str(&term::rows(style, &[("This host", addresses)]));
+    out.push('\n');
+    out.push_str(&term::findings(style, list));
+    let problems = list.iter().filter(|f| f.level == Level::Fail).count();
+    let warnings = list.iter().filter(|f| f.level == Level::Warn).count();
+    out.push('\n');
+    if problems == 0 {
+        let text = if warnings == 0 {
+            "Ready for Let's Encrypt".to_owned()
+        } else {
+            format!("Ready, with {}", term::count(warnings, "warning"))
+        };
+        out.push_str(&term::line(style, Level::Ok, &text));
+    } else {
+        out.push_str(&term::line(
+            style,
+            Level::Fail,
+            &format!(
+                "{} to fix before Let's Encrypt can work",
+                term::count(problems, "problem")
+            ),
+        ));
+    }
+    out.push_str(&format!("  {}\n", docs::line(style, docs::DOCTOR_TLS)));
+    (out, problems == 0)
+}
+
+/// `gammity doctor tls`: DNS of the domains against this host, port 80, certbot. Read-only;
+/// no network access beyond DNS and this host.
+pub fn doctor(opts: &DoctorOptions) -> ExitCode {
+    let domains = acme::parse_domains(&opts.domains);
+    let host = acme::host_addresses();
+    let dns = acme::dns_check(&domains, &host);
     let config = opts
         .config
         .as_deref()
@@ -458,32 +548,17 @@ pub fn doctor(opts: &DoctorOptions) -> ExitCode {
             .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 80))),
         Duration::from_secs(1),
     );
-    match (challenge, local_80) {
-        (Some(l), true) => println!("ok   port 80: gammity serves the ACME challenge on {l}"),
-        (Some(l), false) => {
-            problems += 1;
-            println!(
-                "FAIL port 80: the config has a challenge listener on {l} but nothing answers on 127.0.0.1:80 (is gammity running?)"
-            );
-        }
-        (None, true) => println!(
-            "warn port 80: another program listens on port 80; use it for the challenge, stop it, or give gammity a listener on port 80"
-        ),
-        (None, false) => println!(
-            "ok   port 80: free; `gammity tls letsencrypt` can use certbot's standalone server or add a challenge listener (--create-http-listener)"
-        ),
-    }
-    println!(
-        "hint port 80: Let's Encrypt connects to port 80 of the domain from the internet; open it in firewalls and forward it through NAT (this check cannot test that from here)"
-    );
-    match acme::find_certbot(std::env::var_os("PATH").as_deref()) {
-        Some(p) => println!("ok   certbot: {}", p.display()),
-        None => {
-            problems += 1;
-            println!("FAIL certbot: {}", acme::INSTALL_HINT);
-        }
-    }
-    if problems == 0 {
+    let port80 = match (challenge, local_80) {
+        (Some(l), true) => Port80::Served(l),
+        (Some(l), false) => Port80::NotAnswering(l),
+        (None, true) => Port80::Taken,
+        (None, false) => Port80::Free,
+    };
+    let certbot = acme::find_certbot(std::env::var_os("PATH").as_deref());
+    let list = tls_findings(&dns, port80, certbot.as_deref());
+    let (text, ok) = render_doctor(Style::detect(), &host, &list);
+    print!("{text}");
+    if ok {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
@@ -522,5 +597,74 @@ mod tests {
             (wanted, true)
         );
         assert!(target_listener(&[l("0.0.0.0:8000", false)], None).is_err());
+    }
+
+    fn dns(domain: &str, ok: bool) -> acme::DnsCheck {
+        acme::DnsCheck {
+            domain: domain.to_owned(),
+            addresses: vec!["203.0.113.5".to_owned()],
+            local: Vec::new(),
+            verdict: if ok {
+                "points here"
+            } else {
+                "points elsewhere"
+            }
+            .to_owned(),
+            ok,
+        }
+    }
+
+    #[test]
+    fn doctor_tls_is_a_checklist_with_docs_for_what_is_not_fine() {
+        let list = tls_findings(
+            &[dns("a.example.com", true), dns("b.example.com", false)],
+            Port80::Free,
+            None,
+        );
+        let host = ["192.0.2.1".parse().unwrap()];
+        let (text, ok) = render_doctor(Style::plain(), &host, &list);
+        assert!(!ok);
+        assert!(text.starts_with("gammity doctor tls\n\n"), "{text}");
+        assert!(text.contains("This host  192.0.2.1"), "{text}");
+        assert!(
+            text.contains("[ok] DNS a.example.com [203.0.113.5]: points here"),
+            "{text}"
+        );
+        assert!(text.contains("[fail] DNS b.example.com"), "{text}");
+        assert!(text.contains("[ok] Port 80: free"), "{text}");
+        assert!(text.contains("[fail] certbot:"), "{text}");
+        assert!(
+            text.contains("Docs: https://gammity.com/docs/letsencrypt#the-dns-check"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Docs: https://gammity.com/docs/tls#lets-encrypt-with-certbot"),
+            "{text}"
+        );
+        assert!(text.contains("[fail] 2 problems to fix"), "{text}");
+        // The domain that is fine has no docs line right below it.
+        let first = text.find("a.example.com").unwrap_or(0);
+        let second = text.find("b.example.com").unwrap_or(0);
+        assert!(!text[first..second].contains("Docs:"), "{text}");
+    }
+
+    #[test]
+    fn doctor_tls_passes_when_everything_is_in_place() {
+        let list = tls_findings(
+            &[dns("a.example.com", true)],
+            Port80::Served("0.0.0.0:80".parse().unwrap()),
+            Some(Path::new("/usr/bin/certbot")),
+        );
+        let (text, ok) = render_doctor(Style::plain(), &[], &list);
+        assert!(ok, "{text}");
+        assert!(text.contains("no addresses found"), "{text}");
+        assert!(text.contains("[ok] Ready for Let's Encrypt"), "{text}");
+        // Only the reminder about the internet side is left to read.
+        assert_eq!(
+            text.matches("Docs: https://gammity.com/docs/letsencrypt#the-challenge")
+                .count(),
+            1,
+            "{text}"
+        );
     }
 }

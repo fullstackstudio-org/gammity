@@ -8,9 +8,14 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
+use gammity::docs;
+use gammity::term::{self, Header, Steps, Style};
 use gammity_update::{
-    Comparison, GitHub, RELEASE_PUBLIC_KEY, Release, compare, install, parse_version, systemd,
+    Comparison, GitHub, RELEASE_PUBLIC_KEY, Release, Stage, compare, install, parse_version,
+    systemd,
 };
+
+use super::ops::{self, Out};
 
 /// Exit code of `gammity update --check` when a newer release exists.
 pub const EXIT_UPDATE_AVAILABLE: u8 = 10;
@@ -45,6 +50,7 @@ pub fn run(options: &Options) -> ExitCode {
         Ok(code) => code,
         Err(err) => {
             eprintln!("error: {err:#}");
+            eprintln!("{}", docs::line(Style::detect_stderr(), docs::UPDATE));
             ExitCode::FAILURE
         }
     }
@@ -129,64 +135,203 @@ async fn check_or_update(options: &Options) -> Result<ExitCode> {
 
     let exe = install::current_exe()?;
     install::check_writable(&exe)?;
-    let verb = if relation == Comparison::Older {
-        "Downgrade to"
-    } else {
-        "Install"
-    };
-    println!(
-        "{verb} gammity {} (running {running}) at {}.",
-        release.tag_name,
-        exe.display()
+    let style = Style::detect();
+    let downgrade = relation == Comparison::Older;
+    let to = target.to_string();
+    let highlights = release
+        .body
+        .as_deref()
+        .map(|b| term::highlights(b, 4))
+        .unwrap_or_default();
+    print!(
+        "{}",
+        term::header(
+            style,
+            &Header {
+                from: &running.to_string(),
+                to: &to,
+                path: &exe,
+                notes_url: &release.html_url,
+                highlights: &highlights,
+                downgrade,
+            }
+        )
     );
-    if !release.html_url.is_empty() {
-        println!("Release notes: {}", release.html_url);
-    }
-    if !options.yes && !confirm("Continue?")? {
+    if !options.yes && !confirm(&term::prompt(&to, downgrade))? {
         println!("Nothing changed.");
         return Ok(ExitCode::SUCCESS);
     }
+    println!();
 
-    println!("Downloading and verifying the release for {arch}...");
-    let verified =
-        gammity_update::download_verified(&github, &release, arch, RELEASE_PUBLIC_KEY).await?;
-    println!(
-        "Verified: the signature of SHA256SUMS (release key in packaging/minisign.pub) and the checksum of the tarball."
+    let mut steps = Steps::new(std::io::stdout(), style);
+    let size = release
+        .assets
+        .iter()
+        .find(|a| a.name.ends_with(&format!("-{arch}-linux-musl.tar.gz")))
+        .map(|a| term::format_size(a.size));
+    let downloaded = size.map_or_else(
+        || "Downloaded".to_owned(),
+        |size| format!("Downloaded ({size})"),
     );
-    let done = install::install(&exe, &verified.bytes, &verified.version)?;
-    println!(
-        "Installed {} at {}; the previous binary is kept at {} (undo with `gammity update --rollback`).",
-        done.reported,
+    let verified = gammity_update::download_verified_with(
+        &github,
+        &release,
+        arch,
+        RELEASE_PUBLIC_KEY,
+        |stage| match stage {
+            Stage::Downloading => steps.start(&format!("Downloading gammity {to} for {arch}")),
+            Stage::Verifying => {
+                steps.done(&downloaded);
+                steps.start("Verifying signature and checksum");
+            }
+        },
+    )
+    .await;
+    let verified = match verified {
+        Ok(v) => v,
+        Err(e) => {
+            steps.failed("Download or verification failed");
+            return Err(e.into());
+        }
+    };
+    steps.done("Signature verified (release key, packaging/minisign.pub)");
+    steps.done("Checksum verified (SHA-256 of the tarball)");
+    steps.start("Installing");
+    let done = match install::install(&exe, &verified.bytes, &verified.version) {
+        Ok(d) => d,
+        Err(e) => {
+            steps.failed("Install failed");
+            return Err(e.into());
+        }
+    };
+    steps.done(&format!(
+        "Installed at {} (previous kept as {})",
         done.path.display(),
-        done.backup.display()
-    );
-    restart_after(options, &exe)?;
-    Ok(ExitCode::SUCCESS)
+        file_name(&done.backup)
+    ));
+    finish(
+        options,
+        &exe,
+        &mut steps,
+        &format!("gammity {to}"),
+        "Update successful",
+    )
+    .await
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// Restarts the unit when it runs this binary and prints the closing block.
+async fn finish(
+    options: &Options,
+    exe: &Path,
+    steps: &mut Out,
+    what: &str,
+    success: &str,
+) -> Result<ExitCode> {
+    let style = steps.style();
+    let unit = format!("{}.service", systemd::UNIT);
+    if options.no_restart || !(options.restart || systemd::unit_runs(systemd::UNIT, exe)) {
+        let reason = if options.no_restart {
+            "restart skipped (--no-restart)"
+        } else {
+            "the systemd unit does not run this binary"
+        };
+        println!(
+            "\n{}",
+            term::boxed(
+                style,
+                true,
+                &format!("Installed {what} {} {reason}", style.dash())
+            )
+        );
+        print!(
+            "{}",
+            term::rows(
+                style,
+                &[(
+                    "Restart",
+                    format!("sudo systemctl restart {}", systemd::UNIT)
+                )]
+            )
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    let base = ops::unit_api_url();
+    match ops::restart_and_wait(steps, base.as_deref()).await {
+        Ok(()) => {
+            println!(
+                "\n{}",
+                term::boxed(
+                    style,
+                    true,
+                    &format!("{success} {} {what} is running", style.dash())
+                )
+            );
+            let mut rows = Vec::new();
+            if let Some(base) = &base {
+                rows.push(("Dashboard", format!("{base} (on this host)")));
+            }
+            rows.push(("Logs", format!("journalctl -u {} -f", systemd::UNIT)));
+            rows.push(("Roll back", "sudo gammity update --rollback".to_owned()));
+            rows.push(("Rollback docs", docs::link(style, docs::ROLLBACK)));
+            print!("{}", term::rows(style, &rows));
+            let _ = &unit;
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(reason) => {
+            eprint!(
+                "{}",
+                ops::failure_block(
+                    style,
+                    &format!("{what} did not start cleanly"),
+                    &reason,
+                    &[
+                        ("Roll back", "sudo gammity update --rollback".to_owned()),
+                        ("Rollback docs", docs::link(style, docs::ROLLBACK)),
+                    ],
+                )
+            );
+            Ok(ExitCode::FAILURE)
+        }
+    }
 }
 
 fn report_check(running: &semver::Version, release: &Release, relation: Comparison) -> ExitCode {
+    let style = Style::detect();
+    print!("{}", term::title(style, "gammity update --check"));
     match relation {
         Comparison::Newer => {
             println!(
-                "Update available: gammity {} (running {running}).",
+                "{} Update available: gammity {} (running {running})",
+                style.warn(),
                 release.tag_name
             );
+            let mut rows = Vec::new();
             if !release.html_url.is_empty() {
-                println!("Release notes: {}", release.html_url);
+                rows.push(("Release notes", release.html_url.clone()));
             }
-            println!("Install it with `sudo gammity update`.");
+            rows.push(("Install it", "sudo gammity update".to_owned()));
+            print!("\n{}", term::rows(style, &rows));
             ExitCode::from(EXIT_UPDATE_AVAILABLE)
         }
         Comparison::Same => {
             println!(
-                "gammity {running} is up to date (latest release {}).",
+                "{} gammity {running} is up to date (latest release {})",
+                style.ok(),
                 release.tag_name
             );
             ExitCode::SUCCESS
         }
         Comparison::Older => {
             println!(
-                "gammity {running} is newer than release {}; nothing to update.",
+                "{} gammity {running} is newer than release {}; nothing to update",
+                style.ok(),
                 release.tag_name
             );
             ExitCode::SUCCESS
@@ -197,32 +342,24 @@ fn report_check(running: &semver::Version, release: &Release, relation: Comparis
 fn rollback(options: &Options) -> Result<ExitCode> {
     gammity_update::release_arch()?;
     let exe = install::current_exe()?;
-    let restored = install::rollback(&exe)?;
-    println!("Restored {restored} at {}.", exe.display());
-    restart_after(options, &exe)?;
-    Ok(ExitCode::SUCCESS)
-}
-
-/// Restarts the systemd unit when it runs this binary (or `--restart`), unless `--no-restart`.
-fn restart_after(options: &Options, exe: &Path) -> Result<()> {
-    if options.no_restart {
-        println!("Not restarting; restart gammity to run the new binary.");
-        return Ok(());
-    }
-    if options.restart || systemd::unit_runs(systemd::UNIT, exe) {
-        println!("Restarting the systemd unit {}...", systemd::UNIT);
-        systemd::restart(systemd::UNIT)?;
-        println!(
-            "Restarted. Follow it with `journalctl -u {} -f`.",
-            systemd::UNIT
-        );
-    } else {
-        println!(
-            "Restart gammity to run the new binary (under systemd: `sudo systemctl restart {}`).",
-            systemd::UNIT
-        );
-    }
-    Ok(())
+    let style = Style::detect();
+    print!("{}", term::title(style, "gammity update --rollback"));
+    let mut steps = Steps::new(std::io::stdout(), style);
+    steps.start("Restoring the previous binary");
+    let restored = match install::rollback(&exe) {
+        Ok(r) => r,
+        Err(e) => {
+            steps.failed("Rollback failed");
+            return Err(anyhow::anyhow!("{e} (see {})", docs::url(docs::ROLLBACK)));
+        }
+    };
+    steps.done(&format!("Restored {restored} at {}", exe.display()));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("cannot start the async runtime")?;
+    let what = format!("gammity {restored}");
+    runtime.block_on(finish(options, &exe, &mut steps, &what, "Rolled back"))
 }
 
 fn confirm(question: &str) -> Result<bool> {
@@ -230,7 +367,7 @@ fn confirm(question: &str) -> Result<bool> {
     if !stdin.is_terminal() {
         bail!("standard input is not a terminal; pass --yes to update without asking");
     }
-    print!("{question} [y/N] ");
+    print!("{question}");
     std::io::stdout().flush()?;
     let mut answer = String::new();
     stdin.lock().read_line(&mut answer)?;

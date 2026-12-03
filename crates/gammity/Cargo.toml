@@ -1,6 +1,6 @@
 [package]
 name = "gammity"
-description = "gammity: an open-source MPEG-TS restreamer."
+description = "gammity: the open-source TV headend."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

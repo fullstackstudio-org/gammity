@@ -51,6 +51,40 @@ async fn probe(client: &Client, url: &Url) -> Result<(), String> {
     }
 }
 
+/// `GET url` (the local service; certificate not checked) with an optional bearer token.
+/// Returns the HTTP status and the JSON body (`null` when the body is not JSON).
+///
+/// # Errors
+///
+/// A message for people when the service cannot be reached.
+pub async fn get_json(url: &Url, token: Option<&str>) -> Result<(u16, serde_json::Value), String> {
+    crate::github::install_crypto_provider();
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(5))
+        .danger_accept_invalid_certs(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("cannot build the HTTP client: {e}"))?;
+    let mut request = client.get(url.clone());
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?;
+    let status = response.status().as_u16();
+    let body = response
+        .bytes()
+        .await
+        .map_err(|e| e.without_url().to_string())?;
+    Ok((
+        status,
+        serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null),
+    ))
+}
+
 /// Waits up to `timeout` for `url` to be healthy, then checks again after `settle` and asks
 /// `still_running` (the service must not have been restarted meanwhile). Returns the last
 /// problem when it never became (or did not stay) healthy.

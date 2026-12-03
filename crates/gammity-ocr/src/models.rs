@@ -148,6 +148,15 @@ pub enum Fetched {
     Present(PathBuf),
 }
 
+/// What [`fetch_with`] is about to do with one file, for progress output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// Looking at the file on disk.
+    Checking(ModelFile),
+    /// Downloading it.
+    Downloading(ModelFile),
+}
+
 /// Downloads every missing or damaged model file into `dir` (created when needed),
 /// checking the pinned SHA-256 before a file is moved into place.
 ///
@@ -155,6 +164,19 @@ pub enum Fetched {
 ///
 /// The first file that could not be downloaded, verified or stored.
 pub async fn fetch(dir: &Path) -> Result<Vec<Fetched>, ModelError> {
+    fetch_with(dir, |_, _| {}).await
+}
+
+/// [`fetch`], calling `progress` before each file is looked at or downloaded and after it
+/// is done (with what happened to it).
+///
+/// # Errors
+///
+/// The first file that could not be downloaded, verified or stored.
+pub async fn fetch_with(
+    dir: &Path,
+    mut progress: impl FnMut(Step, Option<&Fetched>),
+) -> Result<Vec<Fetched>, ModelError> {
     std::fs::create_dir_all(dir).map_err(|source| ModelError::Io {
         path: dir.to_owned(),
         source,
@@ -175,10 +197,14 @@ pub async fn fetch(dir: &Path) -> Result<Vec<Fetched>, ModelError> {
     let mut out = Vec::new();
     for model in ALL {
         let path = dir.join(model.file);
+        progress(Step::Checking(model), None);
         if read_verified(dir, &model).is_ok() {
-            out.push(Fetched::Present(path));
+            let done = Fetched::Present(path);
+            progress(Step::Checking(model), Some(&done));
+            out.push(done);
             continue;
         }
+        progress(Step::Downloading(model), None);
         let fail = |reason: String| ModelError::Download {
             url: model.url.to_owned(),
             reason,
@@ -206,7 +232,9 @@ pub async fn fetch(dir: &Path) -> Result<Vec<Fetched>, ModelError> {
         };
         std::fs::write(&tmp, &data).map_err(io)?;
         std::fs::rename(&tmp, &path).map_err(io)?;
-        out.push(Fetched::Downloaded(path));
+        let done = Fetched::Downloaded(path);
+        progress(Step::Downloading(model), Some(&done));
+        out.push(done);
     }
     Ok(out)
 }

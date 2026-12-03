@@ -138,6 +138,25 @@ public address that is not on this host is accepted when this host only has priv
 port 80 is answered here and by whom, and whether certbot is installed (needed only for the certbot way). It reminds you that port 80 must be open from
 the internet, which it cannot test from inside. Exit code 1 when something is wrong.
 
+```text
+$ gammity doctor tls --domain tv.example.com
+gammity doctor tls
+
+  This host  203.0.113.5
+
+  ✓ DNS tv.example.com [203.0.113.5]: points at this host
+  ✓ Port 80: free; `gammity tls letsencrypt` can use certbot's standalone server or add a challenge listener
+  • Port 80 from the internet: Let's Encrypt connects to port 80 of the domain from outside; open it in firewalls
+    Docs: https://gammity.com/docs/letsencrypt#the-challenge
+  ✗ certbot: certbot is not installed: install it with `apt install certbot` (Debian, Ubuntu) ...
+    Docs: https://gammity.com/docs/tls#lets-encrypt-with-certbot
+
+  ✗ 1 problem to fix before Let's Encrypt can work
+```
+
+Every finding that is not fine links to the page about it. Without a terminal the marks are `[ok]`, `[info]`, `[warn]`
+and `[fail]`. See [the command line](cli.md).
+
 ## Renewal and the expiry alert
 
 Certificates of the built-in client renew by themselves (see [letsencrypt.md](letsencrypt.md#renewal-failures-and-rate-limits)):

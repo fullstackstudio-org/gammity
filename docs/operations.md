@@ -298,6 +298,42 @@ $ sudo gammity update --pre       # consider pre-releases too
 $ sudo gammity update --rollback  # put the previous binary back
 ```
 
+```text
+$ sudo gammity update
+
+gammity update
+
+  0.4.0 -> 0.7.0
+  /usr/local/bin/gammity
+
+  Release notes  https://github.com/fullstackstudio-org/gammity/releases/tag/v0.7.0
+
+Update to 0.7.0? [y/N] y
+
+  [ok] Downloaded (12.3 MB)
+  [ok] Signature verified (release key, packaging/minisign.pub)
+  [ok] Checksum verified (SHA-256 of the tarball)
+  [ok] Installed at /usr/local/bin/gammity (previous kept as gammity.old)
+  [ok] Restarted gammity.service
+  [ok] Healthy (answers on http://127.0.0.1:8000)
+
+[ok] Update successful - gammity 0.7.0 is running
+
+  Dashboard  http://127.0.0.1:8000 (on this host)
+  Logs       journalctl -u gammity -f
+  Roll back  sudo gammity update --rollback
+```
+
+On a terminal the same output has colours, check marks and a box around the result; with `NO_COLOR` set or when the
+output is piped it is plain ASCII like above (use `--yes` in scripts). After the restart the command waits up to 30
+seconds until the service answers `GET /api/v1/health` and stays healthy for 3 seconds. When it does not, it prints
+the last 20 log lines and the rollback command and exits with a non-zero code.
+
+Other commands for the service, in the same style: `gammity status` (unit, versions, listeners, streams and
+traffic; `--json` for scripts; exit code 3 when gammity is not running; the live numbers need `--token` or
+`GAMMITY_TOKEN`), `sudo gammity restart` (restart and wait until healthy) and `sudo gammity reload` (check the
+config, send SIGHUP and wait until healthy; enough for config changes).
+
 What `gammity update` does, and refuses to continue on any mismatch:
 
 <!-- steps -->
@@ -1281,7 +1317,8 @@ afterwards.
 `/proc` and `/sys` and reports which host settings hold delivery back: socket buffer limits, input queues and drops,
 NIC queues, RPS and interrupt spread, the qdisc of every interface (is there an `fq` for `txtime`?), the multicast
 route, `rp_filter`, the IGMP version, CPU governor, clock source and the open-files limit. Each finding has a severity,
-the recommended value, the reason and the command that fixes it. It never changes anything and works without root.
+the recommended value, the reason and the command that fixes it, and the report is a checklist (`✓`, `•`, `⚠`, `✗` on a
+terminal, `[ok]`, `[info]`, `[warn]`, `[fail]` and `[skip]` when piped; a critical finding is `[fail]`; the last line is the summary). It never changes anything and works without root.
 Exit code 2 when a critical item fails (`--strict`: 1 for warnings). The guide to the checks and to when `fq`,
 busy polling and larger rings help is in [perf.md](perf.md#tuning-guide-gammity-doctor-net). The script
 `packaging/tune.sh` applies the recommended values and can undo them again: [System tune](quick-start/tune.md).
