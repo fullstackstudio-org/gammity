@@ -1,7 +1,7 @@
 <script lang="ts">
   // The part of the header every tab shares: the state of the stream in one pill ("On air for
   // 2 h 14 min", "Off air: no signal"), three facts in one line, and the actions: Restart, Turn off
-  // (or Turn on) and a menu (Duplicate, Rename ID, Delete). The picture plays on the Overview tab;
+  // (or Turn on) and a menu (Duplicate, Delete; the ID is renamed on the Settings tab). The picture plays on the Overview tab;
   // the play addresses are on the Outputs tab. Restart and Turn off ask in a popup first.
   import { auth } from '../../lib/auth.svelte';
   import { bitrate, duration, int } from '../../lib/format';
@@ -159,17 +159,6 @@
           <div class="menu float" role="menu">
             {#if canEdit}<a role="menuitem" href={newStreamHref(st.id)} onclick={() => (menuOpen = false)}><Icon name="copy" size={15} /> Duplicate</a>{/if}
             {#if canEdit}
-              <button
-                type="button"
-                role="menuitem"
-                onclick={() => {
-                  menuOpen = false;
-                  st.renameRequest = true;
-                  window.location.hash = `#/streams/${encodeURIComponent(st.id)}/settings`;
-                }}
-              >
-                Rename ID
-              </button>
               <button
                 type="button"
                 role="menuitem"
