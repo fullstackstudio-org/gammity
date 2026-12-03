@@ -5864,12 +5864,28 @@
                 "null"
               ]
             },
+            "ip_version": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SrtIpVersion"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "v4",
+              "description": "Listener on an interface name: which addresses of it to listen on (`v4`, `v6` or\n`both`). Default `v4`: only its IPv4 addresses, as before this setting existed. An\nIP address in `host` or `interface` decides by itself."
+            },
             "latency_ms": {
               "default": 120,
               "description": "Receive latency in milliseconds.",
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
+            },
+            "link_local": {
+              "description": "Listener on an interface name with IPv6: also listen on the link-local address\n(`fe80::`, with the interface as scope). Callers must then use the scoped address.",
+              "type": "boolean"
             },
             "mode": {
               "$ref": "#/$defs/SrtMode",
@@ -9577,12 +9593,28 @@
                 "null"
               ]
             },
+            "ip_version": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SrtIpVersion"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "v4",
+              "description": "Listener on an interface name: which addresses of it to listen on (`v4`, `v6` or\n`both`). Default `v4`: only its IPv4 addresses, as before this setting existed. An\nIP address in `host` or `interface` decides by itself."
+            },
             "latency_ms": {
               "default": 120,
               "description": "Latency in milliseconds.",
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
+            },
+            "link_local": {
+              "description": "Listener on an interface name with IPv6: also listen on the link-local address\n(`fe80::`, with the interface as scope). Callers must then use the scoped address.",
+              "type": "boolean"
             },
             "max_clients": {
               "description": "Maximum number of simultaneous callers (listener mode only).",
@@ -12458,6 +12490,26 @@
         }
       ]
     },
+    "SrtIpVersion": {
+      "description": "Which IP versions a listener binds when it listens on a network interface by name.\nWithout an interface name (a `host`, or an IP address in `interface`) the address decides\nand this setting has no effect.",
+      "oneOf": [
+        {
+          "const": "v4",
+          "description": "Every IPv4 address of the interface (the behaviour before this setting existed).",
+          "type": "string"
+        },
+        {
+          "const": "v6",
+          "description": "Every global IPv6 address of the interface (see `link_local` for `fe80::`).",
+          "type": "string"
+        },
+        {
+          "const": "both",
+          "description": "Both of the above.",
+          "type": "string"
+        }
+      ]
+    },
     "SrtMode": {
       "description": "SRT connection mode.",
       "oneOf": [
@@ -12527,11 +12579,27 @@
           ]
         },
         "interface": {
-          "description": "Network interface to listen on: a name (every IPv4 address of it) or one IP address.\nDefault: all IPv4 addresses.",
+          "description": "Network interface to listen on: a name (every address of it, see `ip_version`) or one\nIP address. Default: all IPv4 addresses.",
           "type": [
             "string",
             "null"
           ]
+        },
+        "ip_version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SrtIpVersion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "v4",
+          "description": "With an interface name: which addresses of it to listen on. Default `v4`."
+        },
+        "link_local": {
+          "description": "With an interface name and IPv6: also listen on its link-local address (`fe80::`, with\nthe interface as scope). Callers must then use the scoped address.",
+          "type": "boolean"
         },
         "port": {
           "default": 8891,

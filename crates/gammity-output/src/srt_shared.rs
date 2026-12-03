@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-use gammity_config::model::SrtSharedConfig;
+use gammity_config::model::{SrtIpVersion, SrtSharedConfig};
 use gammity_core::stats::Counter;
 use gammity_core::{OutputId, StreamId};
 use gammity_srt::{
@@ -161,7 +161,7 @@ struct Inner {
 #[derive(Debug, Default)]
 struct State {
     /// The port and interface the listener runs with, and how to stop it.
-    running: Option<(u16, Option<String>, CancellationToken)>,
+    running: Option<(u16, Bind, CancellationToken)>,
     status: SrtSharedStatus,
 }
 
@@ -330,7 +330,7 @@ impl SrtSharedPort {
     }
 
     /// Brings the listener in line with the config: it runs while `in_use` (an output is on
-    /// the shared port) with `cfg.port` and `cfg.interface`. Only a change of those two binds
+    /// the shared port) with `cfg.port`, `cfg.interface`, `cfg.ip_version` and `cfg.link_local`. Only a change of those binds
     /// it again; `default_stream` and the routes change without touching it.
     pub fn apply(&self, cfg: &SrtSharedConfig, in_use: bool) {
         *self
@@ -339,11 +339,20 @@ impl SrtSharedPort {
             .write()
             .unwrap_or_else(PoisonError::into_inner) = cfg.default_stream.clone();
         let mut state = self.lock();
-        let want = in_use.then(|| (cfg.port, cfg.interface.clone()));
+        let want = in_use.then(|| {
+            (
+                cfg.port,
+                Bind {
+                    iface: cfg.interface.clone(),
+                    ip_version: cfg.ip_version.unwrap_or_default(),
+                    link_local: cfg.link_local,
+                },
+            )
+        });
         let have = state
             .running
             .as_ref()
-            .map(|(port, iface, _)| (*port, iface.clone()));
+            .map(|(port, bind, _)| (*port, bind.clone()));
         if want == have {
             return;
         }
@@ -356,14 +365,14 @@ impl SrtSharedPort {
             interface: cfg.interface.clone(),
             ..SrtSharedStatus::default()
         };
-        let Some((port, iface)) = want else {
+        let Some((port, bind)) = want else {
             return;
         };
         let cancel = CancellationToken::new();
-        state.running = Some((port, iface.clone(), cancel.clone()));
+        state.running = Some((port, bind.clone(), cancel.clone()));
         drop(state);
         let this = self.clone();
-        tokio::spawn(async move { this.serve(port, iface, cancel).await });
+        tokio::spawn(async move { this.serve(port, bind, cancel).await });
     }
 
     /// Stops the listener (shutdown).
@@ -379,14 +388,15 @@ impl SrtSharedPort {
 
     /// Binds the listener (retrying every [`RETRY`]) and hands its callers to their outputs
     /// until `cancel`.
-    async fn serve(self, port: u16, iface: Option<String>, cancel: CancellationToken) {
+    async fn serve(self, port: u16, bind: Bind, cancel: CancellationToken) {
         loop {
-            let bound = match listen_options(iface.as_deref()) {
-                Ok(opts) => SrtServer::bind_with_hook(port, &opts, None, Some(self.hook()))
-                    .await
-                    .map_err(|e| e.to_string()),
-                Err(e) => Err(e),
-            };
+            let bound =
+                match listen_options(bind.iface.as_deref(), bind.ip_version, bind.link_local) {
+                    Ok(opts) => SrtServer::bind_with_hook(port, &opts, None, Some(self.hook()))
+                        .await
+                        .map_err(|e| e.to_string()),
+                    Err(e) => Err(e),
+                };
             let mut server = match bound {
                 Ok(server) => server,
                 Err(e) => {
@@ -538,9 +548,22 @@ impl SrtSharedPort {
     }
 }
 
-/// The listener options of the shared port: a name in `interface` listens on every IPv4
-/// address of it, an IP address on that one, nothing on all IPv4 addresses.
-fn listen_options(iface: Option<&str>) -> Result<SrtOptions, String> {
+/// What the shared listener binds to; a change of any part binds it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Bind {
+    iface: Option<String>,
+    ip_version: SrtIpVersion,
+    link_local: bool,
+}
+
+/// The listener options of the shared port: a name in `interface` listens on the addresses
+/// of it that `ip_version` asks for (default IPv4), an IP address on that one, nothing on
+/// all IPv4 addresses.
+fn listen_options(
+    iface: Option<&str>,
+    ip_version: SrtIpVersion,
+    link_local: bool,
+) -> Result<SrtOptions, String> {
     let mut opts = SrtOptions {
         stats_label: Some("srt-shared".to_owned()),
         ..SrtOptions::default()
@@ -550,7 +573,10 @@ fn listen_options(iface: Option<&str>) -> Result<SrtOptions, String> {
         Some(iface) => match iface.parse::<IpAddr>() {
             Ok(ip) => opts.local_ip = Some(ip),
             Err(_) => {
-                opts.listen_ips = gammity_srt::interface_ipv4s(iface).map_err(|e| e.to_string())?;
+                let found = gammity_srt::interface_listen_addrs(iface, ip_version, link_local)
+                    .map_err(|e| e.to_string())?;
+                opts.listen_ips = found.ips;
+                opts.listen_scope = found.scope;
             }
         },
     }

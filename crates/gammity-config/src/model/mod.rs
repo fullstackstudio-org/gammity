@@ -131,7 +131,8 @@ pub use settings::{
     SyslogFacility, SyslogTarget, Tls, TlsAcme, UpdateSettings,
 };
 pub use srt::{
-    MAX_SRT_PATH_WEIGHT, MAX_SRT_PATHS, SrtBonding, SrtPath, SrtSharedConfig, srt_route_key,
+    MAX_SRT_PATH_WEIGHT, MAX_SRT_PATHS, SrtBonding, SrtIpVersion, SrtPath, SrtSharedConfig,
+    srt_route_key,
 };
 pub use stream::{
     Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,

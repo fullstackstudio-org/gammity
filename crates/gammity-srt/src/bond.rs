@@ -73,6 +73,8 @@ pub struct BondPath {
     /// Caller: the source address of the link (the first one counts; empty for the default
     /// route). Listener: the addresses to listen on (empty for all IPv4 addresses).
     pub local_ips: Vec<IpAddr>,
+    /// Scope id (interface index) of the link-local IPv6 addresses in `local_ips`; 0: none.
+    pub local_scope: u32,
     /// `backup`, caller side: priority of the path (higher is preferred).
     pub weight: u16,
 }
@@ -346,6 +348,7 @@ mod tests {
             host: Some(h.into()),
             port: 9000,
             local_ips: Vec::new(),
+            local_scope: 0,
             weight: 0,
         };
         assert_eq!(p("a.example").remote().as_deref(), Some("a.example:9000"));

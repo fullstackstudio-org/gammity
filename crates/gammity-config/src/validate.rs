@@ -16,9 +16,9 @@ use crate::{
         HttpAuthBackend, HttpInput, Input, ListenerRole, MAX_SRT_PATH_WEIGHT, MAX_SRT_PATHS,
         Output, PidLayout, PlayPolicy, PlayRequire, PreviewMode, PreviewSource, Processing,
         PsiMode, RtmpOutputMode, RtspInput, RtspTransport, SCHEMA_VERSION, ServiceInfo, SrtBonding,
-        SrtInput, SrtMode, SrtOutput, SrtPath, StableMode, StaticAuthBackend, Stream, StreamEpg,
-        SubtitleFormat, SubtitleInsert, SubtitleTrack, SubtitleTracks, Subtitles, UdpInput,
-        UdpOutput,
+        SrtInput, SrtIpVersion, SrtMode, SrtOutput, SrtPath, StableMode, StaticAuthBackend, Stream,
+        StreamEpg, SubtitleFormat, SubtitleInsert, SubtitleTrack, SubtitleTracks, Subtitles,
+        UdpInput, UdpOutput,
     },
     secret::{Secret, SecretKind},
 };
@@ -1644,6 +1644,7 @@ impl Validator {
                 shared: false,
             },
         );
+        self.srt_ip_version(base, i.mode, i.ip_version, i.link_local);
         self.srt_packetfilter(base, i.packetfilter.as_deref());
         if let Some(s) = i.statsout_s {
             self.min(&format!("{base}.statsout_s"), s, 1);
@@ -2215,6 +2216,8 @@ impl Validator {
         );
         if o.shared {
             self.srt_shared_output(base, o);
+        } else {
+            self.srt_ip_version(base, o.mode, o.ip_version, o.link_local);
         }
         if let Some(n) = o.max_clients {
             if o.mode == SrtMode::Caller {
@@ -2254,6 +2257,36 @@ impl Validator {
         }
     }
 
+    /// `ip_version` and `link_local` of an SRT listener on an interface name.
+    fn srt_ip_version(
+        &mut self,
+        base: &str,
+        mode: SrtMode,
+        ip_version: Option<SrtIpVersion>,
+        link_local: bool,
+    ) {
+        let v4_only = ip_version.is_none_or(|v| v == SrtIpVersion::V4);
+        if link_local && v4_only {
+            self.error(
+                &format!("{base}.link_local"),
+                "needs ip_version \"v6\" or \"both\" (fe80:: is an IPv6 address)",
+            );
+        }
+        if mode == SrtMode::Caller {
+            for (name, set) in [
+                ("ip_version", ip_version.is_some()),
+                ("link_local", link_local),
+            ] {
+                if set {
+                    self.warn(
+                        &format!("{base}.{name}"),
+                        "is ignored: only relevant when mode = \"listener\"",
+                    );
+                }
+            }
+        }
+    }
+
     /// An `srt` output with `shared: true`: a listener without a port, address or packet
     /// filter of its own, whose `streamid` (when set) is a plain name.
     fn srt_shared_output(&mut self, base: &str, o: &SrtOutput) {
@@ -2273,6 +2306,8 @@ impl Validator {
         for (name, set) in [
             ("host", o.host.is_some()),
             ("interface", o.interface.is_some()),
+            ("ip_version", o.ip_version.is_some()),
+            ("link_local", o.link_local),
             ("packetfilter", o.packetfilter.is_some()),
         ] {
             if set {
@@ -2300,6 +2335,7 @@ impl Validator {
         {
             self.error("srt.interface", "not a valid interface name or IP address");
         }
+        self.srt_ip_version("srt", SrtMode::Listener, cfg.ip_version, cfg.link_local);
         let mut routes: HashMap<String, String> = HashMap::new();
         let streams = c
             .streams

@@ -1852,8 +1852,15 @@ export type Input = {
   id: string;
   /** Local network interface (name or IP address). */
   interface?: string | null;
+  /** Listener on an interface name: which addresses of it to listen on (`v4`, `v6` or
+   * `both`). Default `v4`: only its IPv4 addresses, as before this setting existed. An
+   * IP address in `host` or `interface` decides by itself. */
+  ip_version?: SrtIpVersion | null;
   /** Receive latency in milliseconds. */
   latency_ms?: number;
+  /** Listener on an interface name with IPv6: also listen on the link-local address
+   * (`fe80::`, with the interface as scope). Callers must then use the scoped address. */
+  link_local?: boolean;
   /** `caller` connects to `host`, `listener` waits on `port`. */
   mode: SrtMode;
   /** libsrt packet filter (`SRTO_PACKETFILTER`), for example `fec,cols:10,rows:5` for
@@ -3168,8 +3175,15 @@ export type Output = {
   inputbw_kbps?: number | null;
   /** Local network interface (name or IP address). */
   interface?: string | null;
+  /** Listener on an interface name: which addresses of it to listen on (`v4`, `v6` or
+   * `both`). Default `v4`: only its IPv4 addresses, as before this setting existed. An
+   * IP address in `host` or `interface` decides by itself. */
+  ip_version?: SrtIpVersion | null;
   /** Latency in milliseconds. */
   latency_ms?: number;
+  /** Listener on an interface name with IPv6: also listen on the link-local address
+   * (`fe80::`, with the interface as scope). Callers must then use the scoped address. */
+  link_local?: boolean;
   /** Maximum number of simultaneous callers (listener mode only). */
   max_clients?: number | null;
   /** Maximum send bandwidth in kbit/s, retransmissions included (`SRTO_MAXBW`).
@@ -4178,6 +4192,11 @@ export type SoftcamType = "newcamd";
  * bonding"). Both ends must support bonding. See docs/srt-bonding.md. */
 export type SrtBonding = "broadcast" | "backup";
 
+/** Which IP versions a listener binds when it listens on a network interface by name.
+ * Without an interface name (a `host`, or an IP address in `interface`) the address decides
+ * and this setting has no effect. */
+export type SrtIpVersion = "v4" | "v6" | "both";
+
 /** SRT connection mode. */
 export type SrtMode = "caller" | "listener";
 
@@ -4200,9 +4219,14 @@ export interface SrtSharedConfig {
   /** The stream a caller gets when its stream id names none (no stream id, or one with only
    * options such as `tracks`). Default: such callers are refused. */
   default_stream?: string | null;
-  /** Network interface to listen on: a name (every IPv4 address of it) or one IP address.
-   * Default: all IPv4 addresses. */
+  /** Network interface to listen on: a name (every address of it, see `ip_version`) or one
+   * IP address. Default: all IPv4 addresses. */
   interface?: string | null;
+  /** With an interface name: which addresses of it to listen on. Default `v4`. */
+  ip_version?: SrtIpVersion | null;
+  /** With an interface name and IPv6: also listen on its link-local address (`fe80::`, with
+   * the interface as scope). Callers must then use the scoped address. */
+  link_local?: boolean;
   /** UDP port of the shared listener (default 8891, next to the link's 8890). */
   port?: number;
 }

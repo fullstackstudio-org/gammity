@@ -21,6 +21,21 @@ pub enum SrtBonding {
     Backup,
 }
 
+/// Which IP versions a listener binds when it listens on a network interface by name.
+/// Without an interface name (a `host`, or an IP address in `interface`) the address decides
+/// and this setting has no effect.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SrtIpVersion {
+    /// Every IPv4 address of the interface (the behaviour before this setting existed).
+    #[default]
+    V4,
+    /// Every global IPv6 address of the interface (see `link_local` for `fe80::`).
+    V6,
+    /// Both of the above.
+    Both,
+}
+
 /// Most paths of one bonded SRT connection.
 pub const MAX_SRT_PATHS: usize = 8;
 
@@ -77,10 +92,18 @@ pub struct SrtSharedConfig {
     #[schemars(transform = d::srt_shared_port::schema)]
     #[schemars(range(min = 1))]
     pub port: u16,
-    /// Network interface to listen on: a name (every IPv4 address of it) or one IP address.
-    /// Default: all IPv4 addresses.
+    /// Network interface to listen on: a name (every address of it, see `ip_version`) or one
+    /// IP address. Default: all IPv4 addresses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface: Option<String>,
+    /// With an interface name: which addresses of it to listen on. Default `v4`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "v4"))]
+    pub ip_version: Option<SrtIpVersion>,
+    /// With an interface name and IPv6: also listen on its link-local address (`fe80::`, with
+    /// the interface as scope). Callers must then use the scoped address.
+    #[serde(default, skip_serializing_if = "super::defaults::is_false")]
+    pub link_local: bool,
     /// The stream a caller gets when its stream id names none (no stream id, or one with only
     /// options such as `tracks`). Default: such callers are refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -92,6 +115,8 @@ impl Default for SrtSharedConfig {
         Self {
             port: d::srt_shared_port::get(),
             interface: None,
+            ip_version: None,
+            link_local: false,
             default_stream: None,
         }
     }

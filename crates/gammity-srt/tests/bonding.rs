@@ -98,6 +98,7 @@ async fn setup(mode: BondMode) -> (SrtConnection, SrtConnection, Vec<Proxy>) {
             host: None,
             port: *p,
             local_ips: vec![LOCALHOST],
+            local_scope: 0,
             weight: 0,
         })
         .collect();
@@ -115,6 +116,7 @@ async fn setup(mode: BondMode) -> (SrtConnection, SrtConnection, Vec<Proxy>) {
             host: Some("127.0.0.1".into()),
             port: p.port,
             local_ips: Vec::new(),
+            local_scope: 0,
             // Path 0 is the main path in backup mode.
             weight: if i == 0 { 10 } else { 5 },
         })
@@ -319,4 +321,56 @@ async fn backup_fails_over_to_the_standby_path() {
     assert!(got.windows(2).all(|w| w[0] < w[1]), "out of order");
     let missing = sent as usize - got.len();
     eprintln!("backup failover: {missing} of {sent} messages missing");
+}
+
+/// A bonded listener on two IPv6 loopback paths and a caller reaching both over IPv6.
+/// Skipped where the machine has no IPv6 loopback.
+#[tokio::test(flavor = "multi_thread")]
+async fn bonding_works_over_ipv6_paths() {
+    if std::net::UdpSocket::bind("[::1]:0").is_err() {
+        eprintln!("no IPv6 loopback, skipped");
+        return;
+    }
+    let v6: IpAddr = "::1".parse().unwrap();
+    let ports = [free_port(), free_port()];
+    let listen: Vec<BondPath> = ports
+        .iter()
+        .map(|p| BondPath {
+            host: None,
+            port: *p,
+            local_ips: vec![v6],
+            local_scope: 0,
+            weight: 0,
+        })
+        .collect();
+    let mut server =
+        SrtServer::bind_bonded(BondMode::Broadcast, &listen, &opts(), Some(1), None, None)
+            .await
+            .unwrap();
+    assert!(server.local_addrs().iter().all(SocketAddr::is_ipv6));
+    let call: Vec<BondPath> = ports
+        .iter()
+        .map(|p| BondPath {
+            host: Some("::1".into()),
+            port: *p,
+            local_ips: Vec::new(),
+            local_scope: 0,
+            weight: 0,
+        })
+        .collect();
+    let caller =
+        tokio::spawn(async move { connect_bonded(BondMode::Broadcast, &call, &opts()).await });
+    let request = tokio::time::timeout(Duration::from_secs(5), server.next_request())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut receiver = request.accept().await.unwrap();
+    let sender = caller.await.unwrap().unwrap();
+    assert_eq!(sender.send(&[9; 1316]).unwrap(), Sent::Queued);
+    let got = tokio::time::timeout(Duration::from_secs(3), receiver.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.len(), 1316);
+    std::mem::forget(server);
 }

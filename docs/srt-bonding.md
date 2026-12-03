@@ -41,7 +41,7 @@ In the config, give the input or output `bonding` and `paths` instead of `host`,
 |---|---|---|
 | `host` | Remote host (name or address). Required. | Local address to listen on. Default: every IPv4 address. |
 | `port` | Remote port. | Local port. Every path of a listener has its own port, or its own address on the same port. |
-| `interface` | The interface (name or address) the path leaves from: its address becomes the source address. | Listen on every IPv4 address of this interface (or on this address). |
+| `interface` | The interface (name or address) the path leaves from: its address becomes the source address. | Listen on every address of this interface that the input's or output's `ip_version` asks for (default IPv4, see [IPv6](outputs.md#ipv6)), or on this address. |
 | `weight` | `backup` only: the priority of the path, 0 to 32767; the highest is the main path. Ties go by the order of the list. | Not used: the caller decides. |
 
 A bonded input or output takes 2 to 8 paths. Every path carries the same settings: latency, passphrase and key length,

@@ -346,13 +346,14 @@ fn bond_of(input: &SrtInput) -> Result<Option<BondMode>, InputError> {
 }
 
 /// The paths of a bonded input with their local addresses resolved: a caller path leaves from
-/// the address of its `interface`; a listener path listens on its `host`, else on every IPv4
-/// address of its `interface`, else on all addresses.
+/// the address of its `interface`; a listener path listens on its `host`, else on the
+/// addresses of its `interface` (see `ip_version`), else on all IPv4 addresses.
 fn bond_paths(input: &SrtInput) -> Result<Vec<BondPath>, SourceError> {
     input
         .paths
         .iter()
         .map(|p| {
+            let mut local_scope = 0;
             let local_ips = match (input.mode, &p.host, &p.interface) {
                 (SrtMode::Listener, Some(host), _) => {
                     let host = host.trim_start_matches('[').trim_end_matches(']');
@@ -362,8 +363,16 @@ fn bond_paths(input: &SrtInput) -> Result<Vec<BondPath>, SourceError> {
                 }
                 (SrtMode::Listener, None, Some(iface)) => match iface.parse::<IpAddr>() {
                     Ok(ip) => vec![ip],
-                    Err(_) => gammity_srt::interface_ipv4s(iface)
-                        .map_err(|e| SourceError::Other(e.to_string()))?,
+                    Err(_) => {
+                        let found = gammity_srt::interface_listen_addrs(
+                            iface,
+                            input.ip_version.unwrap_or_default(),
+                            input.link_local,
+                        )
+                        .map_err(|e| SourceError::Other(e.to_string()))?;
+                        local_scope = found.scope;
+                        found.ips
+                    }
                 },
                 (SrtMode::Caller, _, Some(iface)) => match iface.parse::<IpAddr>() {
                     Ok(ip) => vec![ip],
@@ -375,6 +384,7 @@ fn bond_paths(input: &SrtInput) -> Result<Vec<BondPath>, SourceError> {
                 host: p.host.clone(),
                 port: p.port,
                 local_ips,
+                local_scope,
                 weight: p.weight.unwrap_or(0),
             })
         })
@@ -397,8 +407,12 @@ impl SourceFactory for SrtFactory {
                 report: Arc::clone(report),
             }),
             None => {
-                opts.local_ip = local_ip(&self.input)?;
-                opts.listen_ips = listen_ips(&self.input)?;
+                let (ips, scope) = listen_ips(&self.input)?;
+                if ips.is_empty() {
+                    opts.local_ip = local_ip(&self.input)?;
+                }
+                opts.listen_ips = ips;
+                opts.listen_scope = scope;
                 None
             }
         };
@@ -453,18 +467,26 @@ fn local_ip(input: &SrtInput) -> Result<Option<IpAddr>, SourceError> {
     }
 }
 
-/// A listener with `interface: <name>` and no `host` binds every IPv4 address of the
-/// interface (as Astra does); an IP address in `interface` or `host` pins one address.
-fn listen_ips(input: &SrtInput) -> Result<Vec<IpAddr>, SourceError> {
+/// A listener with `interface: <name>` and no `host` binds every address of the interface
+/// that `ip_version` asks for (default: its IPv4 addresses, as Astra does), with the scope id
+/// of the interface for link-local ones; an IP address in `interface` or `host` pins one
+/// address.
+fn listen_ips(input: &SrtInput) -> Result<(Vec<IpAddr>, u32), SourceError> {
     match &input.interface {
         Some(iface)
             if input.mode == gammity_config::model::SrtMode::Listener
                 && input.host.is_none()
                 && iface.parse::<IpAddr>().is_err() =>
         {
-            gammity_srt::interface_ipv4s(iface).map_err(|e| SourceError::Other(e.to_string()))
+            gammity_srt::interface_listen_addrs(
+                iface,
+                input.ip_version.unwrap_or_default(),
+                input.link_local,
+            )
+            .map(|f| (f.ips, f.scope))
+            .map_err(|e| SourceError::Other(e.to_string()))
         }
-        _ => Ok(Vec::new()),
+        _ => Ok((Vec::new(), 0)),
     }
 }
 

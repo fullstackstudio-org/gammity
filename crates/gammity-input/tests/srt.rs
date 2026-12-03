@@ -143,6 +143,101 @@ async fn listener_delivers_fixture_byte_identical_encrypted() {
     wait_counter(&stats.packets, 1, "SRT packet counter").await;
 }
 
+/// Waits until the factory reports `want` listening addresses (sorted), returns them.
+async fn wait_listening(factory: &SrtFactory, want: usize) -> Vec<SocketAddr> {
+    use gammity_core::SourceFactory;
+    tokio::time::timeout(TIMEOUT, async {
+        loop {
+            let mut l = factory.listening();
+            if l.len() >= want {
+                l.sort();
+                return l;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the listener never reported its addresses")
+}
+
+fn has_ipv6_loopback() -> bool {
+    std::net::UdpSocket::bind("[::1]:0").is_ok()
+}
+
+/// An IPv6 listener (`host: "::1"`) takes a caller over IPv6, byte identical, and lists its
+/// address as `[::1]:port`.
+#[tokio::test(flavor = "multi_thread")]
+async fn ipv6_listener_delivers_fixture() {
+    if !has_ipv6_loopback() {
+        eprintln!("no IPv6 loopback, skipped");
+        return;
+    }
+    let port = free_udp_port();
+    let reg = registry();
+    let input = srt_input(serde_json::json!({ "mode": "listener", "host": "::1", "port": port }));
+    let factory = SrtFactory::new(&input).unwrap();
+    let probe = factory.clone();
+    let mut sub = subscribe(&reg, factory);
+    let addrs = wait_listening(&probe, 1).await;
+    assert_eq!(addrs, vec![format!("[::1]:{port}").parse().unwrap()]);
+    let mut o = peer_opts(None);
+    o.local_ip = Some("::1".parse().unwrap());
+    let conn = gammity_srt::connect(&format!("[::1]:{port}"), &o)
+        .await
+        .unwrap();
+    wait_status(&sub, "Running", |s| *s == SourceStatus::Running).await;
+    let data = fixture();
+    let sender = tokio::spawn(async move {
+        send_fixture(&conn).await;
+        conn
+    });
+    let (got, _, _) = collect(&mut sub, data.len(), TIMEOUT).await;
+    assert!(got == data, "payload differs");
+    let _conn = sender.await.unwrap();
+}
+
+/// `interface: <loopback>` with `ip_version: "both"` listens on its IPv4 and IPv6 addresses
+/// at one port; the default (no `ip_version`) still listens on IPv4 only.
+#[tokio::test(flavor = "multi_thread")]
+async fn interface_listener_follows_ip_version() {
+    if !has_ipv6_loopback() {
+        eprintln!("no IPv6 loopback, skipped");
+        return;
+    }
+    let lo = if cfg!(target_os = "linux") {
+        "lo"
+    } else {
+        "lo0"
+    };
+    let reg = registry();
+
+    let port = free_udp_port();
+    let default =
+        srt_input(serde_json::json!({ "mode": "listener", "interface": lo, "port": port }));
+    let factory = SrtFactory::new(&default).unwrap();
+    let probe = factory.clone();
+    let _sub = subscribe(&reg, factory);
+    let addrs = wait_listening(&probe, 1).await;
+    assert!(addrs.iter().all(SocketAddr::is_ipv4), "{addrs:?}");
+
+    let port = free_udp_port();
+    let both = srt_input(serde_json::json!({
+        "id": "s2", "mode": "listener", "interface": lo, "ip_version": "both", "port": port
+    }));
+    let factory = SrtFactory::new(&both).unwrap();
+    let probe = factory.clone();
+    let _sub2 = subscribe(&reg, factory);
+    let addrs = wait_listening(&probe, 2).await;
+    assert!(addrs.iter().any(SocketAddr::is_ipv4), "{addrs:?}");
+    assert!(
+        addrs
+            .iter()
+            .any(|a| a.is_ipv6() && a.ip() == std::net::Ipv6Addr::LOCALHOST),
+        "{addrs:?}"
+    );
+    assert!(addrs.iter().all(|a| a.port() == port));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn listener_rejects_second_sender_and_wrong_passphrase() {
     let port = free_udp_port();

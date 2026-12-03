@@ -7,6 +7,14 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Added
+
+- **SRT listeners on IPv6.** An `srt` input or output (and the shared SRT port, `srt`) that listens on an interface
+  name can now also bind the IPv6 addresses of that interface: `ip_version` (`v4` default, `v6`, `both`) and
+  `link_local` (also the `fe80::` address, with the interface as its scope). The default is unchanged, so existing
+  listeners keep binding IPv4 only. The status shows the bound addresses, IPv6 ones as `[addr]:port`. Bonded paths follow
+  the same settings. See [docs/outputs.md](docs/outputs.md#srt-listener-addresses).
+
 ## [0.8.0] - 2026-12-03
 
 A large release: the dashboard is redesigned page by page, and Let's Encrypt, the shared SRT port, global

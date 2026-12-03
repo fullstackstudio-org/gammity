@@ -324,8 +324,12 @@ impl OutputFactory for SrtOutputFactory {
             bond_paths(&self.cfg)?
         } else {
             if !self.cfg.shared {
-                opts.local_ip = local_ip(&self.cfg)?;
-                opts.listen_ips = listen_ips(&self.cfg)?;
+                let (ips, scope) = listen_ips(&self.cfg)?;
+                if ips.is_empty() {
+                    opts.local_ip = local_ip(&self.cfg)?;
+                }
+                opts.listen_ips = ips;
+                opts.listen_scope = scope;
             }
             Vec::new()
         };
@@ -364,12 +368,13 @@ fn bond_of(cfg: &SrtOutput) -> Result<Option<BondMode>, OutputBuildError> {
 }
 
 /// The paths of a bonded output with their local addresses resolved: a caller path leaves
-/// from the address of its `interface`; a listener path listens on its `host`, else on every
-/// IPv4 address of its `interface`, else on all addresses.
+/// from the address of its `interface`; a listener path listens on its `host`, else on the
+/// addresses of its `interface` (see `ip_version`), else on all IPv4 addresses.
 pub(crate) fn bond_paths(cfg: &SrtOutput) -> Result<Vec<BondPath>, OutputError> {
     cfg.paths
         .iter()
         .map(|p| {
+            let mut local_scope = 0;
             let local_ips = match (cfg.mode, &p.host, &p.interface) {
                 (SrtMode::Listener, Some(host), _) => {
                     let host = host.trim_start_matches('[').trim_end_matches(']');
@@ -379,8 +384,16 @@ pub(crate) fn bond_paths(cfg: &SrtOutput) -> Result<Vec<BondPath>, OutputError> 
                 }
                 (SrtMode::Listener, None, Some(iface)) => match iface.parse::<IpAddr>() {
                     Ok(ip) => vec![ip],
-                    Err(_) => gammity_srt::interface_ipv4s(iface)
-                        .map_err(|e| OutputError::Other(e.to_string()))?,
+                    Err(_) => {
+                        let found = gammity_srt::interface_listen_addrs(
+                            iface,
+                            cfg.ip_version.unwrap_or_default(),
+                            cfg.link_local,
+                        )
+                        .map_err(|e| OutputError::Other(e.to_string()))?;
+                        local_scope = found.scope;
+                        found.ips
+                    }
                 },
                 (SrtMode::Caller, _, Some(iface)) => match iface.parse::<IpAddr>() {
                     Ok(ip) => vec![ip],
@@ -392,6 +405,7 @@ pub(crate) fn bond_paths(cfg: &SrtOutput) -> Result<Vec<BondPath>, OutputError> 
                 host: p.host.clone(),
                 port: p.port,
                 local_ips,
+                local_scope,
                 weight: p.weight.unwrap_or(0),
             })
         })
@@ -458,18 +472,26 @@ fn local_ip(cfg: &SrtOutput) -> Result<Option<IpAddr>, OutputError> {
     }
 }
 
-/// A listener with `interface: <name>` and no `host` binds every IPv4 address of the
-/// interface (as Astra does); an IP address in `interface` or `host` pins one address.
-fn listen_ips(cfg: &SrtOutput) -> Result<Vec<IpAddr>, OutputError> {
+/// A listener with `interface: <name>` and no `host` binds every address of the interface
+/// that `ip_version` asks for (default: its IPv4 addresses, as Astra does), with the scope id
+/// of the interface for link-local ones; an IP address in `interface` or `host` pins one
+/// address.
+fn listen_ips(cfg: &SrtOutput) -> Result<(Vec<IpAddr>, u32), OutputError> {
     match &cfg.interface {
         Some(iface)
             if cfg.mode == SrtMode::Listener
                 && cfg.host.is_none()
                 && iface.parse::<IpAddr>().is_err() =>
         {
-            gammity_srt::interface_ipv4s(iface).map_err(|e| OutputError::Other(e.to_string()))
+            gammity_srt::interface_listen_addrs(
+                iface,
+                cfg.ip_version.unwrap_or_default(),
+                cfg.link_local,
+            )
+            .map(|f| (f.ips, f.scope))
+            .map_err(|e| OutputError::Other(e.to_string()))
         }
-        _ => Ok(Vec::new()),
+        _ => Ok((Vec::new(), 0)),
     }
 }
 

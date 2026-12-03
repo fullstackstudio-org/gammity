@@ -225,9 +225,24 @@ Real stream addresses belong in a local `*.local.json`, never in the repository.
 An `srt` input in `listener` mode with `"interface": "eth0"` (a name, no `host`) listens on **all IPv4 addresses
 of the interface**, on the same port (still one sender at a time over all of them), as Astra's `srt://eth0@:9101`
 does. The addresses are resolved when the input (re)starts; the input's status shows them ("Listening on", `listening` in
-`GET /api/v1/streams/{id}`) and the "SRT listening on" log line lists them. IPv6 addresses of the interface are not
-bound; for IPv6 set `host` to the address. To listen on a single address, set `host` to that address or put the IP address in `interface`. In `caller` mode the
+`GET /api/v1/streams/{id}`) and the "SRT listening on" log line lists them. IPv6 addresses are bound only on request (see below). To listen on a single address, set `host` to that address or put the IP address in `interface`. In `caller` mode the
 connection leaves from the first IPv4 address of the interface.
+
+### IPv6
+
+By default an interface name binds its IPv4 addresses only, so a listener that works today does not change. Two
+settings (under More options) add IPv6:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `ip_version` | `v4` | `v4`: the IPv4 addresses of the interface. `v6`: its global IPv6 addresses (a `2001:db8::` address, or a ULA). `both`: all of them, on the same port. With `both`, an interface without IPv6 just binds its IPv4 addresses; with `v6` it is an error. |
+| `link_local` | `false` | Also bind the link-local address (`fe80::`) of the interface, with the interface as its scope. Needs `ip_version` `v6` or `both`. A caller must then connect to the scoped address (`fe80::1%eth0`). |
+
+The status and the "listening" log line show the bound addresses, IPv6 ones in brackets (`[2001:db8::10]:9101`,
+`[fe80::1%2]:9101`; after the `%` is the interface index). Both settings only apply to an interface **name**: a `host`
+or an IP address in `interface` pins that one address, IPv4 or IPv6 (`"host": "::1"`). They are ignored in `caller`
+mode. On a bonded listener every path with an interface name follows the `ip_version` and `link_local` of the input
+or output.
 
 ## SRT bonding
 

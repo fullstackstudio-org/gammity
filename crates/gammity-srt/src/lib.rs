@@ -48,7 +48,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
-use gammity_config::model::{SrtInput, SrtMode, SrtOutput};
+use gammity_config::model::{SrtInput, SrtIpVersion, SrtMode, SrtOutput};
 use gammity_config::secret::Secret;
 use gammity_srt_sys as ffi;
 use tokio::sync::mpsc;
@@ -219,6 +219,8 @@ pub struct SrtOptions {
     /// use any of them). Takes the place of `local_ip` when not empty; see
     /// [`interface_ipv4s`].
     pub listen_ips: Vec<IpAddr>,
+    /// Scope id (interface index) of the link-local IPv6 addresses in `listen_ips`; 0: none.
+    pub listen_scope: u32,
     /// libsrt packet filter (`SRTO_PACKETFILTER`), e.g. `fec,cols:10,rows:5`.
     pub packetfilter: Option<String>,
     /// Absolute send bandwidth limit in kbit/s (`SRTO_MAXBW`).
@@ -248,6 +250,7 @@ impl Default for SrtOptions {
             peer_idle_timeout: Duration::from_secs(5),
             local_ip: None,
             listen_ips: Vec::new(),
+            listen_scope: 0,
             packetfilter: None,
             maxbw_kbps: None,
             inputbw_kbps: None,
@@ -575,23 +578,81 @@ async fn resolve(
 /// Every IPv4 address of the interface called `name`, in the order the system lists them.
 /// An error when the interface does not exist or has no IPv4 address.
 pub fn interface_ipv4s(name: &str) -> std::io::Result<Vec<IpAddr>> {
-    addresses_of(&ifaddr::ipv4_list()?, name)
+    Ok(interface_listen_addrs(name, SrtIpVersion::V4, false)?.ips)
 }
 
-/// The addresses of `name` in `list` (`(interface, address)` pairs).
-fn addresses_of(list: &[(String, Ipv4Addr)], name: &str) -> std::io::Result<Vec<IpAddr>> {
-    let found: Vec<IpAddr> = list
-        .iter()
-        .filter(|(n, _)| n == name)
-        .map(|(_, ip)| IpAddr::V4(*ip))
-        .collect();
-    if found.is_empty() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            format!("network interface `{name}` not found or has no IPv4 address"),
-        ));
+/// The addresses a listener on a whole interface binds, see [`interface_listen_addrs`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceAddrs {
+    /// The addresses, IPv4 first, then IPv6 (global, then link-local).
+    pub ips: Vec<IpAddr>,
+    /// The scope id (interface index) that link-local IPv6 addresses in `ips` need; 0 when
+    /// there is none.
+    pub scope: u32,
+}
+
+/// Whether `ip` is a link-local unicast IPv6 address (`fe80::/10`), which only means
+/// something together with an interface (scope id).
+#[must_use]
+pub fn is_link_local_v6(ip: &IpAddr) -> bool {
+    matches!(ip, IpAddr::V6(v6) if v6.segments()[0] & 0xffc0 == 0xfe80)
+}
+
+/// The addresses of the interface called `name` that a listener binds for `version`:
+/// `V4` its IPv4 addresses, `V6` its global IPv6 addresses (plus the link-local ones when
+/// `link_local` is set), `Both` all of them. An error when the interface does not exist or
+/// has none of the wanted addresses (with `Both`: none at all).
+pub fn interface_listen_addrs(
+    name: &str,
+    version: SrtIpVersion,
+    link_local: bool,
+) -> std::io::Result<InterfaceAddrs> {
+    select_addrs(&ifaddr::list()?, name, version, link_local)
+}
+
+fn select_addrs(
+    list: &[ifaddr::IfAddr],
+    name: &str,
+    version: SrtIpVersion,
+    link_local: bool,
+) -> std::io::Result<InterfaceAddrs> {
+    let of_name: Vec<&ifaddr::IfAddr> = list.iter().filter(|a| a.name == name).collect();
+    let want_v4 = matches!(version, SrtIpVersion::V4 | SrtIpVersion::Both);
+    let want_v6 = matches!(version, SrtIpVersion::V6 | SrtIpVersion::Both);
+    let mut ips: Vec<IpAddr> = Vec::new();
+    let mut scope = 0;
+    if want_v4 {
+        ips.extend(of_name.iter().filter(|a| a.ip.is_ipv4()).map(|a| a.ip));
     }
-    Ok(found)
+    if want_v6 {
+        let v6 = |ll: bool| {
+            of_name
+                .iter()
+                .filter(move |a| a.ip.is_ipv6() && is_link_local_v6(&a.ip) == ll)
+        };
+        ips.extend(v6(false).map(|a| a.ip));
+        if link_local {
+            for a in v6(true) {
+                scope = a.index;
+                ips.push(a.ip);
+            }
+        }
+    }
+    if ips.is_empty() {
+        let what = match version {
+            SrtIpVersion::V4 => "IPv4 address",
+            SrtIpVersion::V6 if link_local => "IPv6 address",
+            SrtIpVersion::V6 => "global IPv6 address (set `link_local` for fe80::)",
+            SrtIpVersion::Both => "IP address",
+        };
+        let msg = if of_name.is_empty() {
+            format!("network interface `{name}` not found or has no {what}")
+        } else {
+            format!("network interface `{name}` has no {what}")
+        };
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, msg));
+    }
+    Ok(InterfaceAddrs { ips, scope })
 }
 
 /// An SRT listener; hands out incoming callers one by one. It listens on one address, or on
@@ -666,7 +727,7 @@ impl SrtServer {
             hook,
             dropped,
         };
-        Self::bind_paths(&[(ips, port)], opts, hooks, None).await
+        Self::bind_paths(&[(ips, opts.listen_scope, port)], opts, hooks, None).await
     }
 
     /// A bonded listener: one listener per path (`paths[i]`: its addresses, empty for all
@@ -686,7 +747,7 @@ impl SrtServer {
         if paths.is_empty() {
             return Err(SrtError::Invalid("bonding needs at least one path".into()));
         }
-        let list: Vec<(Vec<IpAddr>, u16)> = paths
+        let list: Vec<(Vec<IpAddr>, u32, u16)> = paths
             .iter()
             .map(|p| {
                 let ips = if p.local_ips.is_empty() {
@@ -694,7 +755,7 @@ impl SrtServer {
                 } else {
                     p.local_ips.clone()
                 };
-                (ips, p.port)
+                (ips, p.local_scope, p.port)
             })
             .collect();
         let hooks = Hooks {
@@ -706,7 +767,7 @@ impl SrtServer {
     }
 
     async fn bind_paths(
-        paths: &[(Vec<IpAddr>, u16)],
+        paths: &[(Vec<IpAddr>, u32, u16)],
         opts: &SrtOptions,
         hooks: Hooks,
         bond: Option<BondMode>,
@@ -719,10 +780,15 @@ impl SrtServer {
         let mut incoming = Vec::new();
         let mut locals = Vec::new();
         let mut path_of = Vec::new();
-        for (index, (ips, port)) in paths.iter().enumerate() {
+        for (index, (ips, scope, port)) in paths.iter().enumerate() {
             let mut port = *port;
             for ip in ips {
-                let addr = SocketAddr::new(*ip, port);
+                let addr = match ip {
+                    IpAddr::V6(v6) if is_link_local_v6(ip) => {
+                        SocketAddr::V6(std::net::SocketAddrV6::new(*v6, port, 0, *scope))
+                    }
+                    _ => SocketAddr::new(*ip, port),
+                };
                 let sock = opts.socket(false)?;
                 let (listener, rx) = rt::Listener::bind(
                     sock,
