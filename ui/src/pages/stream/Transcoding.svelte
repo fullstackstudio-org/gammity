@@ -190,7 +190,7 @@
       Transcoding replaces what viewers get on this stream's outputs. The stream keeps its id and its play URLs; the codec, the picture size and the PIDs that
       viewers and receivers get are the new ones.
       {#if transcodeLive.caps?.separate_streams.offered}
-        To get separate streams for the source and every rendition instead, use <a href="#/transcoders">Transcoders</a>.
+        To get separate streams for the source and every rendition instead, use <a href="#/transcoders">Transcoded streams</a>.
       {/if}
     </p>
   </section>

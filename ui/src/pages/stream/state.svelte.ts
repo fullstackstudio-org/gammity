@@ -71,6 +71,8 @@ export class StreamState {
   outputRates = $state<Record<string, number>>({});
   /** A node of the pipeline was clicked: the Inputs or Outputs tab opens that item's drawer. */
   openRequest = $state<{ tab: 'inputs' | 'outputs'; id: string } | null>(null);
+  /** Where the Overview wants the live player (the shell moves it in); null on the other tabs. */
+  playerSlot = $state<HTMLElement | null>(null);
   /** The header menu asked for the rename dialog of Overview. */
   renameRequest = $state(false);
   /** Bumped to read the stream again, for a stream created a moment before the page opened. */

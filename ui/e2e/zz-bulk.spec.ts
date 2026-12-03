@@ -321,7 +321,7 @@ test('a bad reference shows the plain message with a readable place, and Go to f
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   const dialog = page.getByRole('dialog');
   const problem = dialog.getByRole('alert');
-  await expect(problem).toContainText('Stream Bulk C (id bulk-c) → Overview → Source');
+  await expect(problem).toContainText('Stream Bulk C (id bulk-c) → Settings → Source');
   await expect(problem).toContainText('epg.source takes the id of an EPG source, not a URL.');
   await expect(problem).toContainText('Add "http://zenders.example.net/epg/npo1.xml" under Settings → EPG sources and use its id here.');
   // The raw path stays as small text.
@@ -330,7 +330,7 @@ test('a bad reference shows the plain message with a readable place, and Go to f
 
   await problem.getByRole('button', { name: 'Go to field' }).click();
   await expect(dialog).toHaveCount(0);
-  await expect(page).toHaveURL(/#\/streams\/bulk-c$/);
+  await expect(page).toHaveURL(/#\/streams\/bulk-c\/settings$/);
   await expect(page.getByRole('combobox', { name: 'EPG source' })).toBeFocused();
 });
 

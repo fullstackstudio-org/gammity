@@ -261,7 +261,7 @@ and only its **Create stream** button saves.
 
 ## The stream page
 
-Tabs: **Overview, Inputs, Outputs, Processing, Transcoding, Analysis, Sessions** (and **Archive** for a stream that records). The header holds the breadcrumb, the id and tags,
+Tabs: **Overview, Inputs, Processing, Transcoding, DVR, Outputs, Settings, Analysis, Sessions**. The header holds the breadcrumb, the id and tags,
 the status ("On air for 2 h 14 min"), the class of the picture (SD, HD, FHD or UHD), the bit rate out and in, how far back
 the archive reaches ("DVR 3 days", for a stream that records), viewers and CC errors per minute, what is on now and next when the
 stream has a guide, and the actions **Restart**, **Turn off** (or **Turn on**) and a menu (Duplicate, Rename ID,
@@ -269,16 +269,20 @@ Delete). Restart and Turn off ask in a popup first. The picture plays on the Ove
 the Outputs tab. The footer is always there: **Delete stream** at the left and **Save**,
 which stays grey until something changed and opens the review dialog.
 
-**Overview** is laid out like a stream page in Flussonic. On top is one row with the **Key settings**: name, category,
-tags, EPG channel and the id with a Rename action. Below it, on the left, **Always on / On demand** above the big
-live player (see [dashboard-player.md](dashboard-player.md)) and the stream's events (input switches,
-failover, restarts) under it. On the right: the state, picture class, bit rate, uptime and viewers in one line,
+**Overview** is laid out like a stream page in Flussonic and shows live things only. On the left is the big live
+player (see [dashboard-player.md](dashboard-player.md)) and the stream's events (input switches, failover, restarts)
+under it. On the right: the state, picture class, bit rate, uptime and viewers in one line,
 **Input media info** and **Output media info** (the tracks the active input delivers and the tracks the stream sends,
 video and audio each in their own colour, subtitles, teletext and data PIDs such as SCTE-35 and EIT in plain ink, see
 [stream-media-info.md](stream-media-info.md)), and the traffic in and out with the viewers of the last 10 minutes. On a
-narrow screen the columns stack. The **Advanced** area under it holds the description, the idle timeout of an
-on-demand stream, the programme guide (source, channel and language, the EIT options under "More guide options"),
-recording (DVR, see [dvr.md](dvr.md)), quality monitoring and every other setting of the stream.
+narrow screen the columns stack.
+
+**Settings** holds what no other tab has, as form sections: *Name and description* (with the id and its Rename action;
+the playlist id and logo under More options), *Grouping* (category and tags), *Guide* (the programme guide of the
+channel; the EIT options under More options), *Starting* (always on or on demand, the idle timeout), *Picture*,
+*Quality monitoring*, *Placement* and the raw JSON of the stream.
+
+**DVR** holds the recording of the stream (see [dvr.md](dvr.md)): the settings as form sections and, below them, the archive.
 
 ![A stream's overview](images/dashboard/stream-overview.png)
 

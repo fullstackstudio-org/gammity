@@ -17,7 +17,7 @@
   const epgSource = $derived<string>(s.draft?.epg?.source ?? '');
   $effect(() => {
     const source = epgSource;
-    if (tab !== 'overview' || source === '') {
+    if (tab !== 'settings' || source === '') {
       channels = [];
       return;
     }

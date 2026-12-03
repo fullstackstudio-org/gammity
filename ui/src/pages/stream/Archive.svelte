@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The Archive tab of a stream: the recorder's state, a timeline of what is recorded (ranges,
+  // The archive on the DVR tab of a stream (below its recording settings): the recorder's state, a timeline of what is recorded (ranges,
   // holes, programmes of the guide), a player that plays from any moment, a clip export and the
   // catch-up addresses. Administrators can also trim the archive. Reading the archive is open to
   // every role; what changes the server (addresses are built by it, trimming) needs more.
@@ -234,10 +234,7 @@
 
 <div class="arch" data-testid="archive-tab">
   {#if none}
-    <EmptyState title="This stream is not recorded." text="The archive exists once the stream has a recording section.">
-      <a class="btn primary" href={streamHref(id)}>Open the settings</a>
-    </EmptyState>
-    <p class="t-meta hint">Turn on <strong>Record this stream (DVR)</strong> under Advanced on the Overview tab and set how long to keep. The archive appears here when the first segments are written.</p>
+    <EmptyState title="This stream is not recorded." text="The archive exists once the stream is recorded. Turn on Record this stream above; the archive appears here when the first segments are written." />
   {:else if failure && !info}
     <div class="notice" role="alert">The archive is not available: {failure}. Check that gammity is still running.</div>
   {:else if !info}
@@ -296,7 +293,6 @@
 
     {#if empty}
       <EmptyState title="Nothing is recorded yet." text={info.state === 'recording' ? 'The first segments are being written. Reload this tab in a few seconds.' : (view?.advice ?? 'Start the stream or its recording, and what it sends is kept here.')}>
-        <a class="btn" href={streamHref(id)}>Recording settings</a>
       </EmptyState>
     {:else}
       <section class="panel" aria-label="Timeline of {name}">

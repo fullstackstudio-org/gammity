@@ -3,7 +3,7 @@
 // (test/liveplayer.test.ts).
 
 import type { MediaTrack } from './api-types';
-import { channelName, codecName } from './mediainfo.ts';
+import { channelName, codecName, languageName } from './mediainfo.ts';
 import type { PlayUrl } from './playurls';
 
 /** One address the player can try: an HLS playlist (hls.js) or an HTTP-TS stream (mpegts.js). */
@@ -99,4 +99,40 @@ export function withAudio(url: string, tracks: MediaTrack[], audio: string | nul
 export function latencyText(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
   return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
+}
+
+/** A language by its name only (`Dutch`), from an ISO 639 code of either kind; the code itself when unknown. */
+export function plainLanguage(code: string | null | undefined): string {
+  return languageName(code).replace(/ \([^)]*\)$/, '');
+}
+
+/**
+ * The audio choices of the menu, named by language (`Dutch`). When two tracks share a language the
+ * codec and channels tell them apart (`English · AC-3 5.1`), and when that is not enough the track id.
+ */
+export function audioOptions(tracks: MediaTrack[]): AudioChoice[] {
+  const audio = tracks.filter((t) => t.kind === 'audio');
+  const how = (t: MediaTrack) => [codecName(t.codec), t.channels ? channelName(t.channels) : ''].filter(Boolean).join(' ');
+  const named = audio.map((t) => ({ t, name: t.language ? plainLanguage(t.language) : `Track ${t.id}` }));
+  const labels = named.map(({ t, name }) => {
+    if (named.filter((o) => o.name === name).length < 2) return name;
+    return `${name} · ${how(t)}`;
+  });
+  return audio.map((t, i) => ({ id: t.id, label: labels.filter((l) => l === labels[i]).length > 1 ? `${labels[i]} · ${t.id}` : labels[i] }));
+}
+
+/** The name of a language track the player found (`Dutch`): from its language code when it has one, else its own name. */
+export function trackName(t: { name?: string; lang?: string }, fallback: string): string {
+  if (t.lang) {
+    const plain = plainLanguage(t.lang);
+    if (plain && plain.toLowerCase() !== t.lang.toLowerCase()) return plain;
+  }
+  return t.name || t.lang || fallback;
+}
+
+/** A quality level as the menu names it: `720p`, else its bit rate (`2.4 Mbit/s`). */
+export function levelText(level: { height?: number; bitrate?: number }): string {
+  if (level.height) return `${level.height}p`;
+  const bps = level.bitrate ?? 0;
+  return bps >= 1_000_000 ? `${(bps / 1_000_000).toFixed(1)} Mbit/s` : `${Math.round(bps / 1000)} kbit/s`;
 }

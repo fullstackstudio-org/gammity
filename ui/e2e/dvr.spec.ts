@@ -1,11 +1,11 @@
 // The DVR in the dashboard (task 10.2): the DVR column of the stream table (state, fill and depth
-// of the archive, or "No archive"), the Recording group in the Advanced section of a stream's
-// Overview (state, ranges, size, the schema form; the old /dvr address opens it) and, for
+// of the archive, or "No archive"), the DVR tab of a stream (the recording settings as form sections, then the archive; the old
+// /archive address opens it) and, for
 // administrators only, deleting the archive up to a time. Against a real
 // `gammity run` whose stream `second` records into an archive (see e2e/serve.mjs).
 
 import { expect, test, type Page } from '@playwright/test';
-import { openAdvanced } from './helpers';
+import { unsavedBar } from './helpers';
 
 const PASSWORD = 'e2e-password-1';
 
@@ -44,38 +44,51 @@ test('the stream table has a DVR column: the archive of a recording stream, mute
   await page.getByRole('button', { name: 'List', exact: true }).click();
 });
 
-test('Overview > Advanced shows the archive and the recording settings', async ({ page }) => {
+test('the DVR tab shows the recording settings and the archive', async ({ page }) => {
   await login(page, 'operator');
-  await page.goto('/#/streams/second/dvr');
-  await expect(page).toHaveURL(/#\/streams\/second$/);
-  await openAdvanced(page);
-  await expect(page.getByRole('region', { name: /DVR archive of/ })).toBeVisible();
+  // The old address of the archive tab opens the DVR tab; Overview no longer has recording settings.
+  await page.goto('/#/streams/second/archive');
+  await expect(page).toHaveURL(/#\/streams\/second\/dvr$/);
+  await expect(page.getByRole('navigation', { name: 'Stream sections' }).getByRole('link', { name: 'DVR' })).toHaveAttribute('aria-current', 'page');
+  // The settings are form sections: recording is on, the depth is one hour, the storage is the server's.
+  await expect(page.getByRole('checkbox', { name: 'Record this stream (DVR)' })).toBeChecked();
+  await expect(page.getByRole('heading', { name: 'Archive depth' })).toBeVisible();
+  // An operator reads the settings as plain values.
+  await expect(page.getByRole('region', { name: 'Archive depth' })).toContainText(/Archive depth\s*1/);
+  await expect(page.getByRole('heading', { name: 'Storage' })).toBeVisible();
+  await expect(page.locator('[data-setting="dvr_storage"]')).toContainText('Free space kept');
+  await expect(page.getByRole('heading', { name: 'Catch-up' })).toBeVisible();
+  // The archive follows: state, size and the dropped segments.
+  await expect(page.getByRole('region', { name: /State of the archive of/ })).toBeVisible({ timeout: 30_000 });
   await expect(page.locator('[data-dvr-state="recording"]')).toBeVisible({ timeout: 30_000 });
-  // The way on to the Archive tab appears once some segments are written.
-  await expect(page.getByTestId('open-archive')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText('Size on disk')).toBeVisible();
   await expect(page.getByText('Dropped segments')).toBeVisible();
-  // The settings form comes from the schema: retention is set.
-  await expect(page.getByRole('heading', { name: 'Recording' })).toBeVisible();
-  const form = page.getByRole('group', { name: 'Record this stream (DVR)' });
-  await expect(form).toBeVisible();
-  await expect(form).toContainText(/Retention h\s*1/);
-  // Trimming is on the Archive tab, for administrators only.
-  await expect(page.getByRole('button', { name: 'Delete before…' })).toHaveCount(0);
-  await page.getByTestId('open-archive').click();
-  await expect(page).toHaveURL(/#\/streams\/second\/archive$/);
-  await expect(page.getByTestId('archive-tab')).toBeVisible();
+  // Trimming is for administrators only.
   await expect(page.getByText('Delete recordings')).toHaveCount(0);
-  // A stream without DVR has the group too, with the form to turn it on.
+  await page.goto('/#/streams/second');
+  await expect(page.getByRole('region', { name: /DVR archive of/ })).toHaveCount(0);
+  // A stream without DVR has the tab too, with the switch to turn it on.
   await page.goto('/#/streams/demo/dvr');
-  await openAdvanced(page);
-  await expect(page.getByRole('heading', { name: 'Recording' })).toBeVisible();
-  await expect(page.getByRole('region', { name: /DVR archive of/ })).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: 'Record this stream (DVR)' })).not.toBeChecked();
+  await expect(page.getByText('This stream is not recorded.')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Archive depth' })).toHaveCount(0);
+});
+
+test('turning recording on in the DVR tab starts a section with a day of archive; turning it off again leaves nothing', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/streams/demo/dvr');
+  const record = page.getByRole('checkbox', { name: 'Record this stream (DVR)' });
+  await record.check();
+  await expect(page.getByRole('spinbutton', { name: 'Archive depth' })).toHaveValue('24');
+  await expect(page.getByRole('navigation', { name: 'Stream sections' }).getByRole('link', { name: /^DVR/ }).getByRole('img', { name: 'unsaved changes' })).toBeVisible();
+  await record.uncheck();
+  await expect(page.getByRole('heading', { name: 'Archive depth' })).toHaveCount(0);
+  await expect(unsavedBar(page)).not.toContainText('unsaved change');
 });
 
 test('administrators delete the archive up to a time', async ({ page }) => {
   await login(page, 'admin');
-  await page.goto('/#/streams/second/archive');
+  await page.goto('/#/streams/second/dvr');
   await expect(page.getByTestId('archive-timeline')).toBeVisible({ timeout: 30_000 });
   await page.getByText('Delete recordings').click();
   const del = page.getByRole('button', { name: 'Delete before…' });

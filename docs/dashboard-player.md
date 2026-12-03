@@ -36,14 +36,25 @@ The controls appear when the pointer is over the player or it has the keyboard f
 **Live** shows how many seconds the picture runs behind the live edge. There is no seek bar: the player always plays
 live (the Archive tab plays the recording of a stream that records).
 
-**Audio** appears when the stream has more than one audio track. Each choice names the track, its language, codec and
-channels (`a2 · eng · ac3 5.1`). A choice plays the video with that audio track through the track selection of the play
-request (`?tracks=v1a2`, see [track-selection.md](track-selection.md)); a multi-variant playlist with audio renditions
-lists those instead. **Subtitles** appears only when the HLS playlist offers subtitle renditions; DVB subtitles and
-teletext inside the transport stream are listed in the media info but are not drawn by the browser.
+The controls and the programme guide show while the pointer moves over the player, on keyboard focus and while paused or
+loading, and hide a few seconds after the last movement.
+
+The **Settings** (gear) menu has up to three sections, each only when there is something to choose. **Subtitles** lists
+the subtitle renditions of the HLS playlist (Off and each language); DVB subtitles and teletext inside the transport
+stream are listed in the media info but are not drawn by the browser, and the menu says so. **Audio** names each track by
+language (`Dutch`), with the codec added when two tracks share a language. A choice plays the video with that audio track
+through the track selection of the play request (`?tracks=v1a2`, see [track-selection.md](track-selection.md)); a
+multi-variant playlist with audio renditions lists those instead. **Quality** lists the levels of a multi-variant HLS
+playlist (Auto and each level). Escape closes the menu and returns the focus to the gear.
+
+## Background and the other tabs
+
+The player never pauses by itself when the browser tab is hidden, the window loses focus or the player scrolls out of
+view. When you open another tab of the same stream page (Inputs, Outputs, ...) while it plays, it continues as a small
+floating player at the bottom right with a Close and a Back to Overview button; returning to the Overview puts it back
+in place without restarting the stream. Leaving the stream page, or closing the floating player, stops it.
 
 ## Programme guide
 
-When the stream has a guide channel (Overview, Key settings, EPG channel), the top of the player shows the programme on
-air with its time and a thin progress bar ("20:30–21:25 NOS Journaal"); the next programme appears when the pointer is
-over the player. A stream without a guide shows nothing there.
+When the stream has a guide channel (Overview, Key settings, EPG channel), the top of the player shows, with the controls,
+the programme on air with its time and a thin progress bar and the programme that follows. A stream without a guide shows nothing there.

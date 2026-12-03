@@ -183,7 +183,7 @@ test('archives and balancer: the lag of a copy, the weights and the last decisio
 test('placement form: pick the groups, the review shows only what changed, and the stream is saved with it', async ({ page }) => {
   const mock = await mockCluster(page);
   await login(page, 'admin');
-  await page.goto('/#/streams/demo');
+  await page.goto('/#/streams/demo/settings');
   const form = page.locator('[data-placement-form="stream"]');
   await expect(form).toBeVisible();
   // Not placed yet: only the switch.
@@ -214,7 +214,7 @@ test('placement form: pick the groups, the review shows only what changed, and t
 
 test('without a cluster the stream settings keep the plain placement field and the cluster page offers the nodes (to join) and the link only', async ({ page }) => {
   await login(page, 'admin');
-  await page.goto('/#/streams/demo');
+  await page.goto('/#/streams/demo/settings');
   await expect(page.locator('[data-placement-form]')).toHaveCount(0);
   await page.goto('/#/cluster');
   await expect(page.getByRole('navigation', { name: 'Cluster sections' }).getByRole('link')).toHaveText(['Nodes', 'Link']);

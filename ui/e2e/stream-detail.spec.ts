@@ -1,4 +1,4 @@
-// The stream page: its six tabs, key settings and the one Advanced section per tab, the drawers of
+// The stream page: its nine tabs, key settings and the More options of each tab, the drawers of
 // inputs and outputs, old tab addresses, renaming and the unsaved-changes bar. Creating a stream is
 // the wizard (new-stream.spec.ts); here one is made through it only to have something to edit.
 // The tests run in this order on one server: the later ones use the streams the earlier ones made.
@@ -30,9 +30,13 @@ test('login, stream table and stream page', async ({ page }) => {
   await row.click();
   await expect(page.getByRole('heading', { name: 'Demo channel' })).toBeVisible();
   const tabs = page.getByRole('navigation', { name: 'Stream sections' });
-  await expect(tabs.getByRole('link')).toHaveText([/^Overview/, /^Inputs/, /^Outputs/, /^Processing/, /^Transcoding/, /^Analysis/, /^Sessions/]);
-  // The settings are on the page itself: the key settings of the stream are directly there.
+  await expect(tabs.getByRole('link')).toHaveText([/^Overview/, /^Inputs/, /^Processing/, /^Transcoding/, /^DVR/, /^Outputs/, /^Settings/, /^Analysis/, /^Sessions/]);
+  // The Overview shows live things only; the name and the other settings are on the Settings tab.
+  await expect(page.getByLabel('Name', { exact: true })).toHaveCount(0);
+  await tabs.getByRole('link', { name: /^Settings/ }).click();
+  await expect(page).toHaveURL(/#\/streams\/demo\/settings$/);
   await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Demo channel');
+  await tabs.getByRole('link', { name: /^Overview/ }).click();
   // The big player, the media info and the traffic are on the Overview.
   await expect(page.getByRole('region', { name: /^Player: / })).toBeVisible();
   await expect(page.getByRole('region', { name: 'Media info', exact: true })).toBeVisible();
@@ -56,13 +60,13 @@ test('the header says what state the stream is in; the picture plays on the Over
 test('old tab addresses open the new home of their content', async ({ page }) => {
   await login(page, 'admin');
   const moved: [string, RegExp][] = [
-    ['epg', /#\/streams\/demo$/],
+    ['epg', /#\/streams\/demo\/settings$/],
     ['access', /#\/streams\/demo\/outputs$/],
     ['cas', /#\/streams\/demo\/processing$/],
-    ['dvr', /#\/streams\/demo$/],
+    ['archive', /#\/streams\/demo\/dvr$/],
     ['logs', /#\/streams\/demo\/analysis\?view=log$/],
-    ['advanced', /#\/streams\/demo$/],
-    ['config', /#\/streams\/demo$/],
+    ['advanced', /#\/streams\/demo\/settings$/],
+    ['config', /#\/streams\/demo\/settings$/],
   ];
   for (const [tab, url] of moved) {
     await page.goto(`/#/streams/demo/${tab}`);
@@ -71,7 +75,7 @@ test('old tab addresses open the new home of their content', async ({ page }) =>
   }
   // The log is the Log view of Analysis, filtered to the stream.
   await page.goto('/#/streams/demo/logs');
-  await expect(page.getByRole('group', { name: 'Analysis views' }).getByRole('link', { name: 'Log' })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('navigation', { name: 'Analysis views' }).getByRole('link', { name: 'Log' })).toHaveAttribute('aria-current', 'page');
 });
 
 test('every setting of a stream has a place: a key setting or the Advanced section of its tab', async ({ page }) => {
@@ -83,8 +87,8 @@ test('every setting of a stream has a place: a key setting or the Advanced secti
 
   await login(page, 'admin');
   const header = new Set<string>();
-  for (const tab of ['overview', 'inputs', 'outputs', 'processing', 'transcoding'] as const) {
-    await page.goto(tab === 'overview' ? '/#/streams/demo' : `/#/streams/demo/${tab}`);
+  for (const tab of ['inputs', 'outputs', 'processing', 'transcoding', 'dvr', 'settings'] as const) {
+    await page.goto(`/#/streams/demo/${tab}`);
     await expect(page.getByRole('navigation', { name: 'Stream sections' })).toBeVisible();
     // The Transcoding tab of a stream that is not transcoded is one switch: it has no Advanced section yet.
     if (tab !== 'transcoding') await openAdvanced(page);
@@ -150,6 +154,8 @@ test('the drawer of an input and of an output draws every setting of its type', 
     await openAdvanced(page, d);
     for (const key of props(def, type)) {
       if (key === 'type' || key === 'enabled') continue;
+      // An output has no id field: its id is numbered by the dashboard.
+      if (tab === 'outputs' && key === 'id') continue;
       await expect(d.locator(`[data-setting="${key}"]`).first(), `${def} ${type}.${key}`).toBeAttached();
     }
     await d.getByRole('button', { name: 'Done' }).click();
@@ -166,8 +172,7 @@ test('stream page: playback addresses in the rows, sticky footer with Delete and
   const footer = page.getByRole('region', { name: 'Unsaved changes' });
   await expect(footer.getByRole('button', { name: 'Delete stream' })).toBeVisible();
   await expect(footer.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
-  await sectionTab(page, 'Overview').click();
-  await openAdvanced(page);
+  await sectionTab(page, 'Settings').click();
   await page.getByLabel('Description', { exact: true }).fill('Typed in the e2e test');
   await expect(footer.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
   await footer.getByRole('button', { name: 'Discard' }).click();
@@ -211,7 +216,7 @@ test('secrets stay hidden and are kept when the stream is saved without touching
   await expect(drawer(page).getByText('Stored. Kept unless you change it.')).toBeVisible();
   await expect(page.locator('input[type="password"]')).toHaveCount(0);
   await drawer(page).getByRole('button', { name: 'Done' }).click();
-  await sectionTab(page, 'Overview').click();
+  await sectionTab(page, 'Settings').click();
   await page.getByLabel('Name', { exact: true }).fill('Secret keeper');
   await reviewAndSave(page);
   await expect(page.getByText('Stream e2e-secret saved.')).toBeVisible();
@@ -222,8 +227,8 @@ test('secrets stay hidden and are kept when the stream is saved without touching
 test('two browsers editing one stream: the second gets the conflict message and can re-apply', async ({ browser }) => {
   const first = await signedIn(browser, 'admin');
   const second = await signedIn(browser, 'admin');
-  await first.goto('/#/streams/demo');
-  await second.goto('/#/streams/demo');
+  await first.goto('/#/streams/demo/settings');
+  await second.goto('/#/streams/demo/settings');
   await expect(first.getByLabel('Name', { exact: true })).toHaveValue('Demo channel');
   await expect(second.getByLabel('Name', { exact: true })).toHaveValue('Demo channel');
 
@@ -260,7 +265,7 @@ test('two browsers editing one stream: the second gets the conflict message and 
 test('the id of a stream can be changed: validated, reviewed with its impact, then sent as a rename', async ({ page }) => {
   const envelope = (data: unknown) => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, data, revision: 'x' }) });
   await login(page, 'admin');
-  await page.goto('/#/streams/second');
+  await page.goto('/#/streams/second/settings');
   // The id is shown as text with a Rename action, not as an always-editable field.
   await expect(page.getByLabel(/^ID/)).toHaveCount(0);
   const rename = page.getByRole('dialog', { name: 'Rename stream' });
@@ -345,7 +350,7 @@ test('changes on two tabs are saved together in one request', async ({ page }) =
   page.on('request', (r) => {
     if (r.method() === 'PUT' && /\/api\/v1\/streams\/demo$/.test(r.url())) puts += 1;
   });
-  await page.goto('/#/streams/demo');
+  await page.goto('/#/streams/demo/settings');
   await page.getByLabel('Name', { exact: true }).fill('Two tabs');
   await sectionTab(page, 'Outputs').click();
   await page.getByRole('button', { name: 'Edit output ts' }).click();
@@ -355,7 +360,7 @@ test('changes on two tabs are saved together in one request', async ({ page }) =
 
   await expect(unsavedBar(page)).toContainText('2 unsaved changes');
   // The tabs that hold changes carry a dot.
-  await expect(sectionTab(page, 'Overview').getByRole('img', { name: 'unsaved changes' })).toBeVisible();
+  await expect(sectionTab(page, 'Settings').getByRole('img', { name: 'unsaved changes' })).toBeVisible();
   await expect(sectionTab(page, 'Outputs').getByRole('img', { name: 'unsaved changes' })).toBeVisible();
   await expect(sectionTab(page, 'Inputs').getByRole('img', { name: 'unsaved changes' })).toHaveCount(0);
 
@@ -407,7 +412,7 @@ test('inputs and outputs are added and removed in their tabs, and every write go
 
 test('discard throws the unsaved changes of every tab away', async ({ page }) => {
   await login(page, 'admin');
-  await page.goto('/#/streams/demo');
+  await page.goto('/#/streams/demo/settings');
   const name = page.getByLabel('Name', { exact: true });
   const before = await name.inputValue();
   await name.fill('Throwaway');
@@ -420,7 +425,7 @@ test('discard throws the unsaved changes of every tab away', async ({ page }) =>
 
 test('leaving a page with unsaved changes asks first; moving between its tabs does not', async ({ page }) => {
   await login(page, 'admin');
-  await page.goto('/#/streams/demo');
+  await page.goto('/#/streams/demo/settings');
   await page.getByLabel('Name', { exact: true }).fill('Unsaved name');
   let asked = '';
   page.once('dialog', (d) => {
@@ -429,7 +434,7 @@ test('leaving a page with unsaved changes asks first; moving between its tabs do
   });
   await page.getByRole('link', { name: 'Streams', exact: true }).first().click();
   await expect.poll(() => asked).toContain('Discard your unsaved changes');
-  await expect(page).toHaveURL(/#\/streams\/demo$/);
+  await expect(page).toHaveURL(/#\/streams\/demo\/settings$/);
   await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Unsaved name');
 
   // Another tab of the same page is not leaving.
@@ -440,7 +445,7 @@ test('leaving a page with unsaved changes asks first; moving between its tabs do
   });
   await sectionTab(page, 'Inputs').click();
   await expect(page).toHaveURL(/#\/streams\/demo\/inputs$/);
-  await sectionTab(page, 'Overview').click();
+  await sectionTab(page, 'Settings').click();
   await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Unsaved name');
   expect(asked).toBe('');
   page.removeAllListeners('dialog');
@@ -467,15 +472,15 @@ test('an observer sees the settings as plain values, without form controls or a 
   await expect(d.getByRole('button', { name: 'Remove output' })).toHaveCount(0);
   await d.getByRole('button', { name: 'Done' }).click();
 
-  await page.goto('/#/streams/demo');
+  await page.goto('/#/streams/demo/settings');
   await expect(page.getByLabel('Name', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Rename' })).toHaveCount(0);
   await expect(page.locator('main').getByText('Two tabs').first()).toBeVisible();
 });
 
-test('rename a stream from the Overview tab', async ({ page }) => {
+test('rename a stream from the Settings tab', async ({ page }) => {
   await login(page, 'admin');
-  await page.goto('/#/streams/e2e-new');
+  await page.goto('/#/streams/e2e-new/settings');
   await page.getByRole('button', { name: 'Rename' }).click();
   const rename = page.getByRole('dialog', { name: 'Rename stream' });
   await rename.getByLabel('New ID').fill('e2e-new-renamed');

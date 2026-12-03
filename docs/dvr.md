@@ -558,11 +558,13 @@ On `/metrics`, labelled with `stream` (the archive name, which is the stream id,
 **Stream table.** A DVR column (in the Columns menu) shows the state of the recorder and how far back the archive
 reaches (`Archive from ...`), or muted *Archive disabled* for a stream without DVR.
 
-**Overview.** Under Advanced, *Recording* holds the state, how far back the archive reaches, size, dropped segments
-and the limits, the recording settings as a form and, for a stream that has recordings, the way on to the Archive tab.
-
-**Archive tab.** A stream that records (or still has an archive) has an *Archive* tab next to Analysis. Everyone who
-can see the stream can use it; operators get the address builder and administrators the trimming.
+**DVR tab.** Every stream has a *DVR* tab (between Transcoding and Outputs); the old `/archive` address opens it. It has
+two parts. On top the recording settings as form sections: *Recording* (on or off, the segment length under More
+options), *Archive depth* (`retention_h`, `max_size_gb`), *Storage* (the server's folder and disk limits, read-only
+here, with a link to Settings, Storage & DVR), *Catch-up* (`max_event_h`, `max_clip_h`; `epg_padding_s` and `play`
+under More options), *Protection* (`encryption`; `allow_clear` under More options) and *Replication* (`sync`). Below
+them the archive. Everyone who can see the stream can use it; operators get the address builder and administrators the
+trimming.
 
 - *State.* The state of the recorder with advice, the span of the archive, recorded time, size, dropped segments and
   what it keeps. A stream that gets its archive over the link shows how (`proxy`, `mirror`, `repair`), from where, how

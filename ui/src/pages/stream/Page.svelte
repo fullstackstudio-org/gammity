@@ -1,10 +1,10 @@
 <script lang="ts">
-  // The page of one stream: a header every tab shares, seven tabs (Overview, Inputs, Outputs,
-  // Processing, Transcoding, Analysis, Sessions) and a bar at the bottom that collects the unsaved changes of
+  // The page of one stream: a header every tab shares, nine tabs (Overview, Inputs, Processing,
+  // Transcoding, DVR, Outputs, Settings, Analysis, Sessions) and a bar at the bottom that collects the unsaved changes of
   // all tabs. The state comes live over the WebSocket (see ./state.svelte.ts); the settings are
   // edited in place in the tabs through one edit session (lib/editsession.svelte.ts), and every
   // write goes through its review dialog.
-  import { onMount } from 'svelte';
+  import { onMount, type ComponentProps } from 'svelte';
   import { auth } from '../../lib/auth.svelte';
   import { EditSession } from '../../lib/editsession.svelte';
   import { streamKind } from '../../lib/editkinds';
@@ -21,13 +21,15 @@
   import StreamSuggestions from '../../lib/components/StreamSuggestions.svelte';
   import Tabs from '../../lib/components/Tabs.svelte';
   import Analysis from './Analysis.svelte';
-  import Archive from './Archive.svelte';
+  import Dvr from './Dvr.svelte';
   import Header from './Header.svelte';
   import Inputs from './Inputs.svelte';
   import Outputs from './Outputs.svelte';
   import Overview from './Overview.svelte';
+  import StreamPlayer from './StreamPlayer.svelte';
   import Processing from './Processing.svelte';
   import Sessions from './Sessions.svelte';
+  import Settings from './Settings.svelte';
   import Transcoding from './Transcoding.svelte';
   import { StreamState } from './state.svelte';
 
@@ -50,14 +52,32 @@
     return router.guardLeave((next) => !s.dirty || stay(next) || window.confirm('Discard your unsaved changes?'));
   });
 
+  // The live player belongs to the page, not to a tab: one instance is mounted for the whole stay on
+  // this stream, and put into the Overview on that tab or into the floating mini player on the
+  // others, so it keeps playing when the viewer changes tabs. Leaving the stream page destroys it.
+  let dock = $state<HTMLDivElement>();
+  let host = $state<HTMLDivElement>();
+  let player = $state<ComponentProps<typeof StreamPlayer>['player']>();
+  let phase = $state('idle');
+  const mini = $derived(tab !== 'overview');
+  /** The mini player shows only while there is something running to keep (or a pause to resume). */
+  const miniShown = $derived(mini && phase !== 'idle' && phase !== 'error');
+  $effect(() => {
+    if (!host || !dock) return;
+    const target = tab === 'overview' && st.playerSlot ? st.playerSlot : dock;
+    if (host.parentElement !== target) {
+      target.appendChild(host);
+      player?.rehomed();
+    }
+  });
+
   const row = $derived(st.row);
   const detail = $derived(st.detail);
   const gone = $derived(st.missing || s.missing);
   const settingsTab = $derived(streamTabs.find((t) => t.key === tab)?.settings === true);
 
   const tabItems = $derived(
-    // The Archive tab belongs to streams that record (or keep an archive); a direct address still opens it.
-    streamTabs.filter((t) => t.key !== 'archive' || row?.dvr || tab === 'archive').map((t) => ({
+    streamTabs.map((t) => ({
       key: t.key,
       label: t.label,
       count: t.key === 'sessions' ? (row?.sessions ?? 0) : undefined,
@@ -103,6 +123,22 @@
   tabs={gone ? undefined : tabsRow}
 />
 
+<div class="dock" class:shown={miniShown} bind:this={dock} role="region" aria-label="Mini player">
+  <div class="host" bind:this={host}>
+    {#if row && detail}<StreamPlayer {st} {s} compact={mini} bind:player onphase={(p) => (phase = p)} />{/if}
+  </div>
+  {#if miniShown}
+    <div class="minibtns">
+      <a class="mb" href={streamHref(watched)} aria-label="Back to Overview" title="Back to Overview">
+        <Icon name="back" size={14} />
+      </a>
+      <button type="button" class="mb" aria-label="Close the player" title="Close the player" onclick={() => player?.close()}>
+        <Icon name="close" size={14} />
+      </button>
+    </div>
+  {/if}
+</div>
+
 <div class="pg" class:stale={live.stale}>
   {#if gone}
     <EmptyState title="This stream does not exist." text="It may have been removed from the config." art="not-found">
@@ -130,8 +166,10 @@
       <Transcoding {st} />
     {:else if tab === 'analysis'}
       <Analysis {st} />
-    {:else if tab === 'archive'}
-      <Archive {st} />
+    {:else if tab === 'dvr'}
+      <Dvr {st} />
+    {:else if tab === 'settings'}
+      <Settings {st} />
     {:else if tab === 'sessions'}
       <Sessions {st} />
     {/if}
@@ -155,6 +193,52 @@
     border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
     border-radius: var(--r-control);
     background: var(--warn-tint);
+  }
+  /* The floating mini player: above the save bar, bottom right. Empty (and invisible) on the Overview. */
+  .dock {
+    display: none;
+  }
+  .dock.shown {
+    position: fixed;
+    right: 16px;
+    bottom: 84px;
+    z-index: 30;
+    display: block;
+    width: min(320px, calc(100vw - 32px));
+    border-radius: var(--r-panel);
+    box-shadow: var(--shadow-float);
+  }
+  .minibtns {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    display: flex;
+    gap: 4px;
+    opacity: 0;
+    transition: opacity 0.2s;
+  }
+  .dock:hover .minibtns,
+  .dock:focus-within .minibtns {
+    opacity: 1;
+  }
+  .mb {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-control);
+    background: rgb(8 12 22 / 0.7);
+    color: #fff;
+    cursor: pointer;
+  }
+  .mb:hover {
+    background: rgb(8 12 22 / 0.9);
+  }
+  .mb:focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: 1px;
   }
   .pg {
     display: flex;

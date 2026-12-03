@@ -113,7 +113,7 @@
     <span class="facts num">
       <span title="Bit rate of the stream that is sent">{row.status === 'off' ? '-' : bitrate(row.bitrate_bps)} out</span>
       <span title="Bit rate of the input on air">{row.status === 'off' ? '-' : bitrate(row.input_bitrate_bps)} in</span>
-      {#if depth}<a class="depth" href={streamHref(st.id, 'archive')} title="How far back the archive reaches">DVR {depth}</a>{/if}
+      {#if depth}<a class="depth" href={streamHref(st.id, 'dvr')} title="How far back the archive reaches">DVR {depth}</a>{/if}
       <span>{int(row.sessions)} {row.sessions === 1 ? 'viewer' : 'viewers'}</span>
       <span class:bad={row.cc_errors_1m > 0}>CC {int(row.cc_errors_1m)}/min</span>
     </span>
@@ -165,7 +165,7 @@
                 onclick={() => {
                   menuOpen = false;
                   st.renameRequest = true;
-                  if (!window.location.hash.endsWith(encodeURIComponent(st.id))) window.location.hash = `#/streams/${encodeURIComponent(st.id)}`;
+                  window.location.hash = `#/streams/${encodeURIComponent(st.id)}/settings`;
                 }}
               >
                 Rename ID

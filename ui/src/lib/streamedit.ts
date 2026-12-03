@@ -12,17 +12,23 @@ export interface Placement {
 
 /**
  * Every top-level setting of a stream and where its form is. A setting that is not listed lands
- * in Overview > Advanced, so a new setting of the schema is never unreachable (the Playwright
+ * in Settings > More settings, so a new setting of the schema is never unreachable (the Playwright
  * test `stream-detail` walks the whole schema against this table and the page).
  */
 export const STREAM_PLACEMENT: Record<string, Placement> = {
-  id: { tab: 'overview', area: 'key' },
-  name: { tab: 'overview', area: 'key' },
-  category: { tab: 'overview', area: 'key' },
-  tags: { tab: 'overview', area: 'key' },
-  on_demand: { tab: 'overview', area: 'key' },
-  epg: { tab: 'overview', area: 'key' },
-  enabled: { tab: 'overview', area: 'header' },
+  id: { tab: 'settings', area: 'key' },
+  name: { tab: 'settings', area: 'key' },
+  description: { tab: 'settings', area: 'key' },
+  category: { tab: 'settings', area: 'key' },
+  tags: { tab: 'settings', area: 'key' },
+  on_demand: { tab: 'settings', area: 'key' },
+  epg: { tab: 'settings', area: 'key' },
+  tvg_id: { tab: 'settings', area: 'key' },
+  logo: { tab: 'settings', area: 'key' },
+  image: { tab: 'settings', area: 'key' },
+  quality: { tab: 'settings', area: 'key' },
+  placement: { tab: 'settings', area: 'key' },
+  enabled: { tab: 'settings', area: 'header' },
   inputs: { tab: 'inputs', area: 'key' },
   backup: { tab: 'inputs', area: 'key' },
   outputs: { tab: 'outputs', area: 'key' },
@@ -31,10 +37,11 @@ export const STREAM_PLACEMENT: Record<string, Placement> = {
   processing: { tab: 'processing', area: 'key' },
   scramble: { tab: 'processing', area: 'advanced' },
   transcode: { tab: 'transcoding', area: 'key' },
+  dvr: { tab: 'dvr', area: 'key' },
 };
 
 /** Where a setting that has no entry of its own goes. */
-export const OTHER_PLACEMENT: Placement = { tab: 'overview', area: 'advanced' };
+export const OTHER_PLACEMENT: Placement = { tab: 'settings', area: 'advanced' };
 
 export function placementOf(key: string): Placement {
   return STREAM_PLACEMENT[key] ?? OTHER_PLACEMENT;

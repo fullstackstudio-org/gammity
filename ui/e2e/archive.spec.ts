@@ -1,4 +1,4 @@
-// The Archive tab of a stream (task 10.6): the timeline with recorded ranges, holes and
+// The archive on the DVR tab of a stream (task 10.6): the timeline with recorded ranges, holes and
 // programmes, playing from a point or a programme, the keyboard, and the clip export. Most tests
 // answer the archive API from a mock (a route per call) so the ranges, holes and programmes are
 // known, and the playlist and clip requests are answered by the test; the last one runs against
@@ -88,14 +88,14 @@ async function mockPlaylists(page: Page) {
   return asked;
 }
 
-test('the Archive tab shows the recorded ranges, the hole between them and the programmes', async ({ page }) => {
+test('the DVR tab shows the recorded ranges, the hole between them and the programmes', async ({ page }) => {
   const now = Date.now();
   await mockArchive(page, now);
   await login(page, 'operator');
   await page.goto('/#/streams/second');
-  await expect(page.getByRole('navigation', { name: 'Stream sections' }).getByRole('link', { name: 'Archive' })).toBeVisible();
-  await page.getByRole('navigation', { name: 'Stream sections' }).getByRole('link', { name: 'Archive' }).click();
-  await expect(page).toHaveURL(/#\/streams\/second\/archive$/);
+  await expect(page.getByRole('navigation', { name: 'Stream sections' }).getByRole('link', { name: 'DVR' })).toBeVisible();
+  await page.getByRole('navigation', { name: 'Stream sections' }).getByRole('link', { name: 'DVR' }).click();
+  await expect(page).toHaveURL(/#\/streams\/second\/dvr$/);
 
   const timeline = page.getByTestId('archive-timeline');
   await expect(timeline).toBeVisible();
@@ -126,21 +126,22 @@ test('clicking a recorded moment plays from there; a hole moves on to the next r
   await mockArchive(page, now);
   const asked = await mockPlaylists(page);
   await login(page, 'operator');
-  await page.goto('/#/streams/second/archive');
+  await page.goto('/#/streams/second/dvr');
   const timeline = page.getByTestId('archive-timeline');
   await expect(page.getByTestId('timeline-range')).toHaveCount(2);
 
-  const box = (await timeline.boundingBox())!;
-  const at = (minutesAgo: number) => {
+  // The page can move after a click (the player opens), so the timeline is measured again each time.
+  const clickAt = async (minutesAgo: number) => {
+    await timeline.scrollIntoViewIfNeeded();
+    const box = (await timeline.boundingBox())!;
     // The window is an hour that ends 2 % after now (see ArchiveTimeline).
     const end = now + 0.02 * 3_600_000;
     const frac = (now - minutesAgo * MIN - (end - 3_600_000)) / 3_600_000;
-    return box.x + frac * box.width;
+    await page.mouse.click(box.x + frac * box.width, box.y + box.height - 15);
   };
-  const y = box.y + box.height - 15;
 
   // 40 minutes ago is inside the first recording.
-  await page.mouse.click(at(40), y);
+  await clickAt(40);
   await expect.poll(() => asked.length).toBeGreaterThan(0);
   expect(asked[0]).toMatch(/^\/dvr\/second\/index-\d+-now\.m3u8$/);
   const from = Number(asked[0].match(/index-(\d+)-now/)![1]);
@@ -149,7 +150,7 @@ test('clicking a recorded moment plays from there; a hole moves on to the next r
   await expect(page.getByTestId('archive-notice')).toHaveCount(0);
 
   // 25 minutes ago is in the hole: it plays from the start of the second recording, and says so.
-  await page.mouse.click(at(25), y);
+  await clickAt(25);
   await expect(page.getByTestId('archive-notice')).toContainText('hole');
   await expect.poll(() => asked.length).toBeGreaterThan(1);
   const second = Number(asked[asked.length - 1].match(/index-(\d+)-now/)![1]);
@@ -161,7 +162,7 @@ test('the timeline works from the keyboard: arrows move the cursor, Enter plays'
   await mockArchive(page, now);
   const asked = await mockPlaylists(page);
   await login(page, 'observer');
-  await page.goto('/#/streams/second/archive');
+  await page.goto('/#/streams/second/dvr');
   const timeline = page.getByTestId('archive-timeline');
   await expect(page.getByTestId('timeline-range')).toHaveCount(2);
   await timeline.focus();
@@ -196,7 +197,7 @@ test('a programme plays through its own playlist and fills the export with its r
   const { startS } = await mockArchive(page, now);
   const asked = await mockPlaylists(page);
   await login(page, 'operator');
-  await page.goto('/#/streams/second/archive');
+  await page.goto('/#/streams/second/dvr');
   await expect(page.getByTestId('timeline-programme')).toHaveCount(2);
   await expect(page.getByTestId('export-empty')).toBeVisible();
 
@@ -227,7 +228,7 @@ test('a range marked by hand is exported with its own start and length, and warn
   const now = Date.now();
   await mockArchive(page, now);
   await login(page, 'operator');
-  await page.goto('/#/streams/second/archive');
+  await page.goto('/#/streams/second/dvr');
   await expect(page.getByTestId('timeline-range')).toHaveCount(2);
 
   // Shift+drag over the hole: 40 to 15 minutes ago.
@@ -263,18 +264,16 @@ test('a range marked by hand is exported with its own start and length, and warn
 
 test('without an archive the tab says how to turn it on', async ({ page }) => {
   await login(page, 'operator');
-  await page.goto('/#/streams/demo/archive');
+  await page.goto('/#/streams/demo/dvr');
   await expect(page.getByText('This stream is not recorded.')).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Open the settings' })).toBeVisible();
-  // Other streams without an archive do not list the tab at all.
-  await page.goto('/#/streams/demo');
-  await expect(page.getByRole('navigation', { name: 'Stream sections' })).toBeVisible();
-  await expect(page.getByRole('navigation', { name: 'Stream sections' }).getByRole('link', { name: 'Archive' })).toHaveCount(0);
+  await expect(page.getByRole('checkbox', { name: 'Record this stream (DVR)' })).not.toBeChecked();
+  // Every stream has the tab: it holds the recording settings.
+  await expect(page.getByRole('navigation', { name: 'Stream sections' }).getByRole('link', { name: 'DVR' })).toBeVisible();
 });
 
 test('against the real archive: ranges render and a click starts a playlist the server answers', async ({ page }) => {
   await login(page, 'operator');
-  await page.goto('/#/streams/second/archive');
+  await page.goto('/#/streams/second/dvr');
   await expect(page.getByTestId('timeline-range').first()).toBeVisible({ timeout: 40_000 });
   const timeline = page.getByTestId('archive-timeline');
   const [response] = await Promise.all([

@@ -61,6 +61,17 @@ export const FIELD_LABELS: Record<string, string> = {
   'processing.ca': 'Encryption signalling',
   'processing.scte35.pid': 'Ad marker PID',
   'processing.timestamps': 'Timeline across input switches',
+  // The recording of a stream (the DVR tab).
+  'dvr.retention_h': 'Archive depth',
+  'dvr.max_size_gb': 'Size limit',
+  'dvr.segment_s': 'Segment length',
+  'dvr.max_event_h': 'Timeshift reaches back',
+  'dvr.max_clip_h': 'Longest catch-up or clip',
+  'dvr.epg_padding_s': 'Padding around a programme',
+  'dvr.play': 'Who may watch the archive',
+  'dvr.encryption': 'Encrypt over HLS',
+  'dvr.allow_clear': 'Serve the clear forms of a protected stream',
+  'dvr.sync': 'Take recordings from another server',
   // The settings every input type shares (the input drawer).
   'inputs.pnr': 'Program number',
   'inputs.priority': 'Priority',

@@ -7,9 +7,12 @@ test('navigation: the rail holds the sections, the tabs the pages, Overview is t
   // Overview answers "what is broken", so it is where the dashboard opens.
   await expect(page).toHaveURL(/#\/overview$|\/$/);
   const rail = page.getByRole('navigation', { name: 'Main menu' });
-  for (const name of ['Overview', 'Streams', 'DVB', 'Sessions', 'EPG', 'Mosaic', 'Logs', 'Settings']) {
+  for (const name of ['Overview', 'Streams', 'DVB', 'Sessions', 'EPG', 'Logs', 'Settings']) {
     await expect(rail.getByRole('link', { name, exact: true }).first()).toBeAttached();
   }
+  // Mosaic is a feature that is off by default (ui.features.mosaic): no rail item, but the page
+  // is still reachable by address.
+  await expect(rail.getByRole('link', { name: 'Mosaic', exact: true })).toHaveCount(0);
   for (const name of ['Users', 'System', 'Multiplexes', 'Statistics', 'Config', 'CAS', 'DVB adapters']) {
     await expect(rail.getByRole('link', { name, exact: true })).toHaveCount(0);
   }
@@ -25,9 +28,9 @@ test('navigation: the rail holds the sections, the tabs the pages, Overview is t
   }
   // The Transcoders tab is a feature that is off by default (and this config has no shared transcoder),
   // but the page itself is still reachable by address, and shows its tab while open.
-  await expect(tabs('Streams sections').getByRole('link', { name: 'Transcoders', exact: true })).toHaveCount(0);
+  await expect(tabs('Streams sections').getByRole('link', { name: 'Transcoded streams', exact: true })).toHaveCount(0);
   await page.goto('/#/transcoders');
-  await expect(tabs('Streams sections').getByRole('link', { name: 'Transcoders', exact: true })).toBeVisible();
+  await expect(tabs('Streams sections').getByRole('link', { name: 'Transcoded streams', exact: true })).toBeVisible();
   await expect(rail.getByRole('link', { name: 'Streams', exact: true })).toHaveAttribute('aria-current', 'page');
 
   // The name of the page is the name of the rail item and of its tab (B5).
@@ -183,7 +186,8 @@ test('an observer sees no editing controls', async ({ page }) => {
   await expect(page.getByRole('link', { name: 'Add multiplex' })).toHaveCount(0);
   await page.goto('/#/streams');
   await page.goto('/#/streams/demo');
-  await expect(page.getByRole('heading', { name: /Edited in the JSON editor|Renamed by the first|Demo channel/ })).toBeVisible();
+  // The stream page names the stream in its breadcrumb heading.
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(/Edited in the JSON editor|Renamed by the first|Demo channel|Two tabs/);
   await expect(page.getByRole('link', { name: 'Edit', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Delete' })).toHaveCount(0);
 });
@@ -248,6 +252,6 @@ test('the old editor addresses open the page of the entity', async ({ page }) =>
     await page.goto(old);
     await expect(page).toHaveURL(now);
   }
-  await page.goto('/#/streams/demo');
+  await page.goto('/#/streams/demo/settings');
   await expect(page.getByLabel('Name', { exact: true })).toBeVisible();
 });

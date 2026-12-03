@@ -6,18 +6,23 @@
   // a few times before a short error shows. Nothing plays until someone presses play, so opening
   // the page opens no viewer session; leaving the page or hiding the tab stops the player and
   // closes it again. Until the first picture arrives the poster (the latest preview) is shown.
+  // The player keeps running in the background: hiding the tab, losing the window focus or
+  // scrolling it out of view never pauses it. It stops when the viewer pauses or closes it, or
+  // when it is destroyed (the page of the stream is left).
   //
   // Controls are its own, in the calm style of the dashboard: play/pause, mute and volume, Live
-  // with the delay behind the live edge, audio and subtitle choices, fullscreen. They show on
-  // hover and focus; keys: space or k plays and pauses, m mutes, f goes fullscreen. On top, when
-  // the stream has a guide channel, the programme on air with its progress (the next on hover).
-  import { onDestroy, type Snippet } from 'svelte';
+  // with the delay behind the live edge, a settings menu (subtitles, audio, quality) and
+  // fullscreen. They show while the pointer moves over the player, on keyboard focus and while
+  // paused, and hide again a few seconds after the last movement; keys: space or k plays and
+  // pauses, m mutes, f goes fullscreen. On top, when the stream has a guide channel, the same
+  // rule shows the programme on air with its progress and the one that follows.
+  import { onDestroy, tick, type Snippet } from 'svelte';
   import type { MediaTrack } from '../api-types';
   import { clockShort } from '../format';
   import { firstText } from '../epg';
   import { EpgNow, progressOf } from '../epgnow.svelte';
   import { live } from '../live.svelte';
-  import { audioChoices, latencyText, withAudio, type PlaySource } from '../liveplayer';
+  import { audioChoices, audioOptions, latencyText, levelText, trackName, withAudio, type PlaySource } from '../liveplayer';
 
   let {
     sources,
@@ -27,6 +32,8 @@
     poster,
     unavailable,
     blocked,
+    compact = false,
+    onphase,
   }: {
     /** The addresses to try, in order; empty: nothing a browser can play (then `unavailable` says why). */
     sources: PlaySource[];
@@ -42,6 +49,10 @@
     unavailable?: Snippet;
     /** A card instead of the player (a stream protected with DRM). */
     blocked?: Snippet;
+    /** The small floating version: fewer controls, a shorter menu. */
+    compact?: boolean;
+    /** Told whenever the phase changes (the page shows or hides the floating player with it). */
+    onphase?: (phase: Phase) => void;
   } = $props();
 
   type Phase = 'idle' | 'loading' | 'playing' | 'paused' | 'error';
@@ -52,6 +63,9 @@
     subtitleTracks: { name?: string; lang?: string }[];
     subtitleTrack: number;
     subtitleDisplay: boolean;
+    levels: { height?: number; bitrate?: number }[];
+    currentLevel: number;
+    autoLevelEnabled: boolean;
     latency?: number;
   };
   type TsLike = { destroy(): void; unload(): void; detachMediaElement(): void; pause(): void };
@@ -69,7 +83,11 @@
   let volume = $state(1);
   let latency = $state<number | null>(null);
   let full = $state(false);
-  let menu = $state<'audio' | 'subs' | null>(null);
+  let menu = $state(false);
+  /** Whether the controls and the programme are showing: the pointer moved or the focus came in lately. */
+  let awake = $state(true);
+  let gear = $state<HTMLButtonElement>();
+  let menuEl = $state<HTMLDivElement>();
   /** Audio chosen through the track selection of the play address (muxed audio). */
   let audio = $state<string | null>(null);
   /** The renditions hls.js found in a multi-variant playlist. */
@@ -77,25 +95,39 @@
   let hlsAudioOn = $state(0);
   let hlsSubs = $state<{ name: string }[]>([]);
   let hlsSubsOn = $state(-1);
+  let hlsLevels = $state<{ height?: number; bitrate?: number }[]>([]);
+  /** The chosen level, -1 for Auto. */
+  let hlsLevelOn = $state(-1);
+  /** The level that plays now (what Auto picked). */
+  let hlsLevelNow = $state(-1);
+  /** The viewer wants it to play: false after a pause or a close, so a move in the page does not decide that. */
+  let wantPlay = false;
 
   let hls: HlsLike | null = null;
   let ts: TsLike | null = null;
   let token = 0;
   let latencyTimer: number | undefined;
   let retryTimer: number | undefined;
+  let idleTimer: number | undefined;
 
   const choices = $derived(audioChoices(tracks));
   /** The addresses with the chosen audio track. */
   const list = $derived(sources.map((x) => ({ ...x, url: withAudio(x.url, tracks, audio) })));
   /** The audio menu: the renditions of the playlist when it has several, else the muxed tracks by selection. */
   const audioMenu = $derived(
-    hlsAudio.length > 1
+    hlsAudio.length > 0
       ? hlsAudio.map((t, i) => ({ key: String(i), label: t.name, on: i === hlsAudioOn }))
-      : choices.length > 1
-        ? choices.map((c, i) => ({ key: c.id, label: c.label, on: audio ? audio === c.id : i === 0 }))
-        : [],
+      : audioOptions(tracks).map((c, i) => ({ key: c.id, label: c.label, on: audio ? audio === c.id : i === 0 })),
   );
+  /** Subtitles the stream carries that the browser cannot get from this output. */
+  const hiddenSubs = $derived(hlsSubs.length === 0 && tracks.some((t) => t.kind === 'subtitle' || t.kind === 'teletext'));
+  const qualityMenu = $derived(hlsLevels.map((l, i) => ({ key: i, label: levelText(l), on: hlsLevelOn === i })).reverse());
+  const autoNow = $derived(hlsLevels[hlsLevelNow] ? levelText(hlsLevels[hlsLevelNow]) : '');
   const active = $derived(phase === 'loading' || phase === 'playing' || phase === 'paused');
+  /** The controls and the programme show while paused, loading, in the menu, and after a movement. */
+  const ui = $derived(phase !== 'playing' || menu || awake);
+
+  $effect(() => onphase?.(phase));
 
   /** Tears the engine down; `token` makes every callback of the old one a no-op. */
   function teardown() {
@@ -119,6 +151,9 @@
     hlsAudio = [];
     hlsSubs = [];
     hlsSubsOn = -1;
+    hlsLevels = [];
+    hlsLevelOn = -1;
+    hlsLevelNow = -1;
     if (video) {
       video.onerror = null;
       video.pause();
@@ -133,8 +168,29 @@
     problem = null;
   }
 
+  /** Stops the player and shows the poster again (the close button of the floating player). */
+  export function close() {
+    wantPlay = false;
+    menu = false;
+    stop();
+    phase = 'idle';
+  }
+
+  /**
+   * Called after the page moved the player to another place in the document: a media element that
+   * is taken out and put back may stop on its own, and that must not end the stream.
+   */
+  export function rehomed() {
+    const resume = () => {
+      if (wantPlay && video && video.paused && active) void video.play().catch(() => undefined);
+    };
+    queueMicrotask(resume);
+    window.setTimeout(resume, 60);
+  }
+
   /** Plays the list from the start; `round` counts the tries of the whole list. */
   function play(round = 1) {
+    wantPlay = true;
     teardown();
     problem = null;
     phase = 'loading';
@@ -182,15 +238,24 @@
           const player = new Hls({ enableWorker: true, lowLatencyMode: true, backBufferLength: 30 });
           hls = player as unknown as HlsLike;
           player.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => {
-            hlsAudio = player.audioTracks.map((t, i) => ({ name: t.name || t.lang || `Audio ${i + 1}` }));
+            hlsAudio = player.audioTracks.map((t, i) => ({ name: trackName(t, `Audio ${i + 1}`) }));
             hlsAudioOn = player.audioTrack;
           });
           player.on(Hls.Events.AUDIO_TRACK_SWITCHED, () => (hlsAudioOn = player.audioTrack));
           player.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, () => {
-            hlsSubs = player.subtitleTracks.map((t, i) => ({ name: t.name || t.lang || `Subtitles ${i + 1}` }));
+            hlsSubs = player.subtitleTracks.map((t, i) => ({ name: trackName(t, `Subtitles ${i + 1}`) }));
             hlsSubsOn = player.subtitleTrack;
           });
           player.on(Hls.Events.SUBTITLE_TRACK_SWITCH, () => (hlsSubsOn = player.subtitleTrack));
+          player.on(Hls.Events.LEVELS_UPDATED, () => (hlsLevels = [...player.levels]));
+          player.on(Hls.Events.MANIFEST_PARSED, () => {
+            hlsLevels = [...player.levels];
+            hlsLevelOn = player.autoLevelEnabled ? -1 : player.currentLevel;
+          });
+          player.on(Hls.Events.LEVEL_SWITCHED, (_e, data) => {
+            hlsLevelNow = data.level;
+            hlsLevelOn = player.autoLevelEnabled ? -1 : player.currentLevel;
+          });
           player.on(Hls.Events.ERROR, (_e, data) => {
             if (!data.fatal || mine !== token) return;
             if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered) {
@@ -253,8 +318,13 @@
   function toggle() {
     if (list.length === 0) return;
     if (phase === 'idle' || phase === 'error') play();
-    else if (video?.paused) void video.play().catch(() => undefined);
-    else video?.pause();
+    else if (video?.paused) {
+      wantPlay = true;
+      void video.play().catch(() => undefined);
+    } else {
+      wantPlay = false;
+      video?.pause();
+    }
   }
 
   function toggleMute() {
@@ -273,22 +343,74 @@
     }
   }
 
+  /** Closes the menu and puts the focus back on the gear. */
+  function closeMenu() {
+    menu = false;
+    void tick().then(() => gear?.focus());
+  }
+
   function pickAudio(key: string) {
-    menu = null;
-    if (hlsAudio.length > 1 && hls) {
+    if (hlsAudio.length > 0 && hls) {
       hls.audioTrack = Number(key);
-      return;
+    } else {
+      // The first track is what the stream plays as it is: no selection needed.
+      audio = key === choices[0]?.id ? null : key;
     }
-    // The first track is what the stream plays as it is: no selection needed.
-    audio = key === choices[0]?.id ? null : key;
+    closeMenu();
   }
 
   function pickSubs(index: number) {
-    menu = null;
-    if (!hls) return;
-    hls.subtitleTrack = index;
-    hls.subtitleDisplay = index >= 0;
-    hlsSubsOn = index;
+    if (hls) {
+      hls.subtitleTrack = index;
+      hls.subtitleDisplay = index >= 0;
+      hlsSubsOn = index;
+    }
+    closeMenu();
+  }
+
+  function pickLevel(index: number) {
+    if (hls) {
+      hls.currentLevel = index;
+      hlsLevelOn = index;
+    }
+    closeMenu();
+  }
+
+  async function toggleMenu() {
+    menu = !menu;
+    if (!menu) return;
+    await tick();
+    (menuEl?.querySelector<HTMLElement>('[aria-checked="true"]') ?? menuEl?.querySelector<HTMLElement>('[role="menuitemradio"]'))?.focus();
+  }
+
+  /** Arrow keys move through the choices of the menu. */
+  function onMenuKey(e: KeyboardEvent) {
+    const items = [...(menuEl?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])];
+    if (items.length === 0) return;
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    let to = -1;
+    if (e.key === 'ArrowDown') to = (at + 1) % items.length;
+    else if (e.key === 'ArrowUp') to = (at <= 0 ? items.length : at) - 1;
+    else if (e.key === 'Home') to = 0;
+    else if (e.key === 'End') to = items.length - 1;
+    else if (e.key === 'Tab') menu = false;
+    if (to >= 0) {
+      e.preventDefault();
+      items[to].focus();
+    }
+  }
+
+  /** The controls show on movement and focus, and hide a few seconds after the last one. */
+  function wake() {
+    awake = true;
+    window.clearTimeout(idleTimer);
+    idleTimer = window.setTimeout(() => (awake = false), 3500);
+  }
+
+  function leave() {
+    window.clearTimeout(idleTimer);
+    // The keyboard focus inside keeps them showing.
+    if (!box?.querySelector(':focus-visible')) awake = false;
   }
 
   // Other addresses while playing (another audio track, a changed output): play those.
@@ -320,23 +442,16 @@
       void toggleFull();
     } else if (e.key === 'Escape' && menu) {
       e.stopPropagation();
-      menu = null;
+      closeMenu();
     }
   }
 
   function away(e: PointerEvent) {
-    if (menu && !(e.target as HTMLElement).closest('.menuwrap')) menu = null;
-  }
-
-  // A hidden tab closes the viewer session; the poster comes back and play starts again.
-  function onVisibility() {
-    if (document.visibilityState === 'hidden' && active) {
-      stop();
-      phase = 'idle';
-    }
+    if (menu && !(e.target as HTMLElement).closest('.menuwrap')) menu = false;
   }
 
   onDestroy(() => {
+    window.clearTimeout(idleTimer);
     stop();
   });
 
@@ -352,19 +467,24 @@
   const slot = (p: { start: string; stop: string }) => `${clockShort(Date.parse(p.start))}–${clockShort(Date.parse(p.stop))}`;
 </script>
 
-<svelte:document onvisibilitychange={onVisibility} onfullscreenchange={() => (full = document.fullscreenElement === box)} />
+<svelte:document onfullscreenchange={() => (full = document.fullscreenElement === box)} />
 <svelte:window onpointerdown={away} />
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <div
   class="player"
-  class:shown={phase !== 'playing' || menu !== null}
+  class:ui
+  class:compact
   class:full
   bind:this={box}
   role="region"
   aria-label="Player: {label}"
   tabindex="0"
   onkeydown={onKey}
+  onpointermove={wake}
+  onpointerdown={wake}
+  onpointerleave={leave}
+  onfocusin={wake}
   data-phase={phase}
 >
   {#if !pictured}
@@ -391,17 +511,20 @@
     ondblclick={() => void toggleFull()}
   ></video>
 
-  {#if now}
-    <div class="guide" aria-label="Programme on air">
-      <div class="now">
-        <span class="when num">{slot(now)}</span>
-        <span class="title">{firstText(now.titles)}</span>
-      </div>
-      <div class="progress" role="progressbar" aria-label="Progress of the programme" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progressOf(now.start, now.stop, live.now) * 100)}>
-        <span style:width="{progressOf(now.start, now.stop, live.now) * 100}%"></span>
-      </div>
+  {#if now || next}
+    <div class="guide" role="group" aria-label="Programme guide">
+      {#if now}
+        <div class="now">
+          <span class="lbl">Now</span>
+          <span class="title">{firstText(now.titles)}</span>
+          <span class="when num">{slot(now)}</span>
+        </div>
+        <div class="progress" role="progressbar" aria-label="Progress of the programme" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progressOf(now.start, now.stop, live.now) * 100)}>
+          <span style:width="{progressOf(now.start, now.stop, live.now) * 100}%"></span>
+        </div>
+      {/if}
       {#if next}
-        <div class="next"><span class="lbl">Next</span> <span class="when num">{slot(next)}</span> <span class="title">{firstText(next.titles)}</span></div>
+        <div class="next"><span class="lbl">Next</span> <span class="title">{firstText(next.titles)}</span> <span class="when num">{slot(next)}</span></div>
       {/if}
     </div>
   {/if}
@@ -460,31 +583,62 @@
         </span>
       {/if}
       <span class="sp"></span>
-      {#if audioMenu.length > 1}
-        <div class="menuwrap">
-          <button type="button" class="ctl text" aria-haspopup="menu" aria-expanded={menu === 'audio'} onclick={() => (menu = menu === 'audio' ? null : 'audio')}>Audio</button>
-          {#if menu === 'audio'}
-            <div class="menu" role="menu" aria-label="Audio track">
-              {#each audioMenu as a (a.key)}
-                <button type="button" role="menuitemradio" aria-checked={a.on} onclick={() => pickAudio(a.key)}>{a.label}</button>
-              {/each}
-            </div>
-          {/if}
-        </div>
-      {/if}
-      {#if hlsSubs.length > 0}
-        <div class="menuwrap">
-          <button type="button" class="ctl text" aria-haspopup="menu" aria-expanded={menu === 'subs'} onclick={() => (menu = menu === 'subs' ? null : 'subs')}>Subtitles</button>
-          {#if menu === 'subs'}
-            <div class="menu" role="menu" aria-label="Subtitles">
-              <button type="button" role="menuitemradio" aria-checked={hlsSubsOn < 0} onclick={() => pickSubs(-1)}>Off</button>
-              {#each hlsSubs as t, i (i)}
-                <button type="button" role="menuitemradio" aria-checked={hlsSubsOn === i} onclick={() => pickSubs(i)}>{t.name}</button>
-              {/each}
-            </div>
-          {/if}
-        </div>
-      {/if}
+      <div class="menuwrap">
+        <button
+          type="button"
+          class="ctl"
+          bind:this={gear}
+          aria-label="Settings"
+          title="Settings"
+          aria-haspopup="menu"
+          aria-expanded={menu}
+          onclick={() => void toggleMenu()}
+        >
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4L18 18M6 18l1.6-1.6M16.4 7.6L18 6" />
+          </svg>
+        </button>
+        {#if menu}
+          <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+          <div class="menu" role="menu" aria-label="Player settings" bind:this={menuEl} tabindex="-1" onkeydown={onMenuKey}>
+            {#if hlsSubs.length > 0}
+              <div class="group" role="group" aria-labelledby="mn-subs">
+                <span class="gl" id="mn-subs">Subtitles</span>
+                <button type="button" role="menuitemradio" aria-checked={hlsSubsOn < 0} onclick={() => pickSubs(-1)}>Off</button>
+                {#each hlsSubs as t, i (i)}
+                  <button type="button" role="menuitemradio" aria-checked={hlsSubsOn === i} onclick={() => pickSubs(i)}>{t.name}</button>
+                {/each}
+              </div>
+            {:else if hiddenSubs}
+              <div class="group">
+                <span class="gl">Subtitles</span>
+                <p class="note">The stream has subtitles, but its HLS output does not offer them to a browser.</p>
+              </div>
+            {/if}
+            {#if audioMenu.length > 0}
+              <div class="group" role="group" aria-labelledby="mn-audio">
+                <span class="gl" id="mn-audio">Audio</span>
+                {#each audioMenu as a (a.key)}
+                  <button type="button" role="menuitemradio" aria-checked={a.on} onclick={() => pickAudio(a.key)}>{a.label}</button>
+                {/each}
+              </div>
+            {/if}
+            {#if qualityMenu.length > 1}
+              <div class="group" role="group" aria-labelledby="mn-quality">
+                <span class="gl" id="mn-quality">Quality</span>
+                <button type="button" role="menuitemradio" aria-checked={hlsLevelOn < 0} onclick={() => pickLevel(-1)}>Auto{#if autoNow}<span class="dim">{autoNow}</span>{/if}</button>
+                {#each qualityMenu as q (q.key)}
+                  <button type="button" role="menuitemradio" aria-checked={q.on} onclick={() => pickLevel(q.key)}>{q.label}</button>
+                {/each}
+              </div>
+            {/if}
+            {#if audioMenu.length === 0 && qualityMenu.length < 2 && hlsSubs.length === 0 && !hiddenSubs}
+              <p class="note">Nothing to choose for this stream.</p>
+            {/if}
+          </div>
+        {/if}
+      </div>
       <button type="button" class="ctl" aria-label={full ? 'Exit fullscreen' : 'Fullscreen'} title={full ? 'Exit fullscreen (f)' : 'Fullscreen (f)'} onclick={() => void toggleFull()}>
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
           {#if full}
@@ -541,18 +695,22 @@
     opacity: 0;
   }
 
-  /* The programme on top. */
+  /* The programme on top: on air with its progress, and what follows. Shows with the controls. */
   .guide {
     position: absolute;
     left: 0;
     right: 0;
     top: 0;
-    padding: 14px 18px 40px;
-    background: linear-gradient(rgb(8 12 22 / 0.86), rgb(8 12 22 / 0.5) 55%, rgb(8 12 22 / 0));
+    padding: 14px 18px 36px;
+    background: linear-gradient(rgb(8 12 22 / 0.86), rgb(8 12 22 / 0.5) 60%, rgb(8 12 22 / 0));
     text-shadow: 0 1px 2px rgb(0 0 0 / 0.5);
     pointer-events: none;
     font-size: var(--t-meta);
+    opacity: 0;
     transition: opacity 0.2s;
+  }
+  .player.ui .guide {
+    opacity: 1;
   }
   .now,
   .next {
@@ -562,6 +720,7 @@
     min-width: 0;
   }
   .when {
+    flex: none;
     color: var(--video-muted);
     white-space: nowrap;
   }
@@ -579,7 +738,7 @@
   .progress {
     margin-top: 8px;
     height: 3px;
-    max-width: 320px;
+    max-width: 360px;
     border-radius: 2px;
     background: rgb(255 255 255 / 0.22);
     overflow: hidden;
@@ -591,19 +750,11 @@
   }
   .next {
     margin-top: 8px;
-    max-height: 0;
-    opacity: 0;
-    overflow: hidden;
-    transition:
-      opacity 0.2s,
-      max-height 0.2s;
-  }
-  .player:hover .next,
-  .player:focus-within .next {
-    max-height: 2em;
-    opacity: 1;
+    color: var(--video-ink);
   }
   .lbl {
+    flex: none;
+    min-width: 34px;
     color: var(--video-muted);
     text-transform: uppercase;
     font-size: 11px;
@@ -684,10 +835,15 @@
     opacity: 0;
     transition: opacity 0.2s;
   }
-  .player:hover .bar,
-  .player:focus-within .bar,
-  .player.shown .bar {
+  .player.ui .bar {
     opacity: 1;
+  }
+  /* Controls that have faded out do not take the pointer or leave the cursor behind. */
+  .player:not(.ui) {
+    cursor: none;
+  }
+  .player:not(.ui) .bar {
+    pointer-events: none;
   }
   .ctl {
     all: unset;
@@ -699,11 +855,6 @@
     border-radius: var(--r-control);
     color: #fff;
     cursor: pointer;
-  }
-  .ctl.text {
-    padding: 0 10px;
-    font-size: var(--t-meta);
-    font-weight: 500;
   }
   .ctl:hover,
   .ctl[aria-expanded='true'] {
@@ -772,21 +923,58 @@
     bottom: calc(100% + 6px);
     display: flex;
     flex-direction: column;
-    min-width: 200px;
+    min-width: 220px;
+    max-width: min(320px, calc(100vw - 32px));
+    max-height: min(60vh, 380px);
+    overflow-y: auto;
     padding: 4px;
     border-radius: var(--r-control);
     background: rgb(14 22 38 / 0.96);
     box-shadow: 0 6px 24px rgb(0 0 0 / 0.35);
+    outline: none;
+  }
+  .group {
+    display: flex;
+    flex-direction: column;
+  }
+  .group + .group {
+    margin-top: 4px;
+    padding-top: 4px;
+    border-top: 1px solid rgb(255 255 255 / 0.12);
+  }
+  .gl {
+    padding: 6px 10px 3px 28px;
+    color: var(--video-muted);
+    font-size: 11px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .note {
+    margin: 0;
+    padding: 4px 10px 6px 28px;
+    max-width: 260px;
+    color: var(--video-muted);
+    font-size: var(--t-meta);
+    white-space: normal;
+  }
+  .menu > .note {
+    padding-block: 8px;
   }
   .menu button {
     all: unset;
     box-sizing: border-box;
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
     padding: 7px 10px 7px 28px;
     border-radius: 4px;
     font-size: var(--t-meta);
     white-space: nowrap;
     cursor: pointer;
     position: relative;
+  }
+  .dim {
+    color: var(--video-muted);
   }
   .menu button[aria-checked='true']::before {
     content: '';
@@ -803,10 +991,37 @@
   .menu button:focus-visible {
     background: rgb(255 255 255 / 0.12);
   }
+  .menu button:focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: -2px;
+  }
+
+  /* The small floating version. */
+  .player.compact .vol,
+  .player.compact .lat {
+    display: none;
+  }
+  .player.compact .bar {
+    padding: 20px 6px 4px;
+    gap: 0;
+  }
+  .player.compact .guide {
+    padding: 8px 40px 14px 10px;
+  }
+  .player.compact .next,
+  .player.compact .now .when {
+    display: none;
+  }
+  .player.compact .big {
+    transform: scale(0.7);
+  }
+  .player.compact .menu {
+    min-width: 180px;
+    max-height: 120px;
+  }
   @media (prefers-reduced-motion: reduce) {
     .bar,
     .guide,
-    .next,
     .big {
       transition: none;
     }

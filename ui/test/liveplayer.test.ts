@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { MediaTrack } from '../src/lib/api-types.ts';
-import { audioChoices, latencyText, playSources, protection, withAudio } from '../src/lib/liveplayer.ts';
+import { audioChoices, audioOptions, levelText, latencyText, playSources, protection, trackName, withAudio } from '../src/lib/liveplayer.ts';
 
 const tracks: MediaTrack[] = [
   { id: 'v1', kind: 'video', codec: 'h264', pid: 256, bitrate_bps: 4_000_000, width: 1280, height: 720 },
@@ -54,4 +54,24 @@ test('one audio track is chosen with the track selection of the play request', (
 test('latency reads in seconds, then minutes', () => {
   assert.equal(latencyText(4.4), '4 s');
   assert.equal(latencyText(65), '1 min 5 s');
+});
+
+test('audio menu names tracks by language and tells equal languages apart', () => {
+  assert.deepEqual(audioOptions(tracks), [
+    { id: 'a1', label: 'Dutch' },
+    { id: 'a2', label: 'English' },
+  ]);
+  const twice = [
+    { id: 'a1', kind: 'audio', codec: 'mp2', language: 'eng', channels: 2 },
+    { id: 'a2', kind: 'audio', codec: 'ac3', language: 'eng', channels: 6 },
+  ] as unknown as Parameters<typeof audioOptions>[0];
+  assert.deepEqual(audioOptions(twice).map((o) => o.label), ['English · mp2 stereo', 'English · ac3 5.1']);
+});
+
+test('player tracks and levels get readable names', () => {
+  assert.equal(trackName({ lang: 'nl', name: 'x' }, 'Audio 1'), 'Dutch');
+  assert.equal(trackName({ name: 'Commentary' }, 'Audio 1'), 'Commentary');
+  assert.equal(trackName({}, 'Audio 3'), 'Audio 3');
+  assert.equal(levelText({ height: 720 }), '720p');
+  assert.equal(levelText({ bitrate: 2_400_000 }), '2.4 Mbit/s');
 });

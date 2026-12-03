@@ -27,7 +27,7 @@ export const routes: Route[] = [
   { path: '/overview', label: 'Overview', icon: 'overview' },
   { path: '/streams', label: 'Streams', icon: 'streams' },
   { path: '/multiplexes', label: 'Multiplexes', icon: 'multiplex' },
-  { path: '/transcoders', label: 'Transcoders', icon: 'transcoder' },
+  { path: '/transcoders', label: 'Transcoded streams', icon: 'transcoder' },
   { path: '/media', label: 'Media', icon: 'film' },
   { path: '/adapters', label: 'DVB', icon: 'adapter' },
   { path: '/sessions', label: 'Sessions', icon: 'sessions' },
@@ -41,33 +41,35 @@ export const routes: Route[] = [
 
 export { settingsHref };
 
-export type StreamTab = 'overview' | 'inputs' | 'outputs' | 'processing' | 'transcoding' | 'analysis' | 'archive' | 'sessions';
+export type StreamTab = 'overview' | 'inputs' | 'processing' | 'transcoding' | 'dvr' | 'outputs' | 'settings' | 'analysis' | 'sessions';
 
 /** `settings`: the tab holds settings (it shows the unsaved-changes dot and problem counts). */
 export const streamTabs: { key: StreamTab; label: string; settings?: boolean }[] = [
-  { key: 'overview', label: 'Overview', settings: true },
+  { key: 'overview', label: 'Overview' },
   { key: 'inputs', label: 'Inputs', settings: true },
-  { key: 'outputs', label: 'Outputs', settings: true },
   { key: 'processing', label: 'Processing', settings: true },
   { key: 'transcoding', label: 'Transcoding', settings: true },
+  { key: 'dvr', label: 'DVR', settings: true },
+  { key: 'outputs', label: 'Outputs', settings: true },
+  { key: 'settings', label: 'Settings', settings: true },
   { key: 'analysis', label: 'Analysis' },
-  { key: 'archive', label: 'Archive' },
   { key: 'sessions', label: 'Sessions' },
 ];
 
 /**
  * The tabs of the stream page before the redesign and where their content lives now: the guide,
- * recording and the raw JSON are in Overview (key settings or Advanced), "who may watch" in
- * Outputs, scrambling in Processing and the log in Analysis (its Log view).
+ * the raw JSON and the other stream-level settings are in Settings, "who may watch" in Outputs,
+ * scrambling in Processing, the archive (and the recording settings) in DVR and the log in
+ * Analysis (its Log view).
  */
 export const MOVED_STREAM_TABS: Record<string, { tab: StreamTab; view?: string }> = {
-  epg: { tab: 'overview' },
+  epg: { tab: 'settings' },
   access: { tab: 'outputs' },
   cas: { tab: 'processing' },
-  dvr: { tab: 'overview' },
+  archive: { tab: 'dvr' },
   logs: { tab: 'analysis', view: 'log' },
-  advanced: { tab: 'overview' },
-  config: { tab: 'overview' },
+  advanced: { tab: 'settings' },
+  config: { tab: 'settings' },
 };
 
 export type MuxTab = 'overview' | 'services' | 'delivery' | 'outputs' | 'access' | 'sessions' | 'analysis' | 'advanced';
