@@ -328,6 +328,17 @@ fn hls_without_stable_and_a_short_min_s_warns() {
 }
 
 #[test]
+fn passthrough_timestamps_warn_that_alignment_folds_them() {
+    let mut c = clustered(json!({}));
+    c["streams"][0]["processing"] = json!({ "timestamps": "passthrough" });
+    assert_warning(
+        &c,
+        "streams[0].processing.timestamps",
+        "timestamps are folded at alignment steps",
+    );
+}
+
+#[test]
 fn a_standby_pair_warns() {
     let mut c = clustered(json!({}));
     c["cluster"]["standby"] = json!({ "peer": "n2" });

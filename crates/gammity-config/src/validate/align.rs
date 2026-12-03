@@ -86,6 +86,12 @@ impl Validator {
                     );
                 }
             }
+            if s.processing.timestamps == crate::model::Timestamps::Passthrough {
+                self.warn(
+                    &format!("{base}.processing.timestamps"),
+                    "timestamps are folded at alignment steps: an aligned stream keeps PCR, PTS and DTS continuous over every wait, skip and timeline jump of its alignment buffer, so the output does not carry the source timestamps unchanged",
+                );
+            }
             if s.on_demand.is_some() {
                 self.warn(
                     &format!("{base}.on_demand"),
