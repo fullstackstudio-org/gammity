@@ -4,6 +4,7 @@
   // the review dialog of the page (the wizard never writes anything itself).
   import type { Snippet } from 'svelte';
   import Modal from './Modal.svelte';
+  import WizardSteps from './WizardSteps.svelte';
 
   let {
     title,
@@ -42,14 +43,7 @@
 </script>
 
 <Modal {title} bind:open {onclose} wide>
-  <ol class="steps" aria-label="Steps">
-    {#each steps as s, i (s.key)}
-      <li class:cur={i === step} class:done={i < step} aria-current={i === step ? 'step' : undefined}>
-        <span class="n num">{i + 1}</span>
-        <span class="t">{s.title}</span>
-      </li>
-    {/each}
-  </ol>
+  <WizardSteps {steps} {step} />
   <div class="content">{@render children(step)}</div>
   {#snippet footer()}
     <button type="button" class="btn ghost" onclick={() => (open = false)}>Cancel</button>
@@ -60,47 +54,6 @@
 </Modal>
 
 <style>
-  .steps {
-    display: flex;
-    gap: var(--s-5);
-    list-style: none;
-    margin: 0;
-    padding: 0 0 var(--s-2);
-    border-bottom: 1px solid var(--line);
-    overflow-x: auto;
-  }
-  li {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--s-2);
-    padding-bottom: var(--s-2);
-    margin-bottom: -9px;
-    color: var(--ink-3);
-    font-weight: 500;
-    white-space: nowrap;
-    border-bottom: 2px solid transparent;
-  }
-  li.done {
-    color: var(--ink-2);
-  }
-  li.cur {
-    color: var(--navy);
-    font-weight: 600;
-    border-bottom-color: var(--navy);
-  }
-  .n {
-    display: inline-grid;
-    place-items: center;
-    width: 20px;
-    height: 20px;
-    border-radius: var(--r-control);
-    background: var(--frame-bg);
-    font-size: var(--t-meta);
-  }
-  li.cur .n {
-    background: var(--navy);
-    color: var(--on-navy);
-  }
   .content {
     min-height: 120px;
     /* The step title gets its own space below the step row. */

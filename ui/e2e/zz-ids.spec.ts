@@ -135,9 +135,9 @@ test('a new stream starts with stream-N and follows its name until the id is typ
   await login(page, 'admin');
   await page.goto('/#/streams');
   await page.getByRole('link', { name: 'New stream' }).click();
-  const wizard = page.getByRole('dialog', { name: 'New stream' });
-  const step = wizard.locator('.step:not([hidden])');
-  await step.getByRole('tab', { name: 'File' }).click();
+  const wizard = page.getByRole('region', { name: 'New stream', exact: true });
+  const step = page.locator('.step:not([hidden])');
+  await step.getByRole('radio', { name: /^File/ }).click();
   const path = String(((configInFile().streams as { id: string; inputs: { path?: string }[] }[]).find((s) => s.id === 'demo'))?.inputs[0]?.path);
   await step.getByLabel('File path').fill(path);
   await wizard.getByRole('button', { name: 'Next' }).click();
@@ -151,8 +151,10 @@ test('a new stream starts with stream-N and follows its name until the id is typ
   await id.fill('my-own');
   await step.getByLabel('Name', { exact: true }).fill('NPO 1 HD');
   await expect(id).toHaveValue('my-own');
-  await wizard.getByRole('button', { name: /^(Close|Cancel)/ }).first().click();
-  await expect(wizard).toBeHidden();
+  // Something was entered: leaving asks first.
+  page.once('dialog', (d) => void d.accept());
+  await wizard.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page).toHaveURL(/#\/streams$/);
 });
 
 test('new outputs of a stream are numbered 1, 2 and their id is not shown', async ({ page }) => {

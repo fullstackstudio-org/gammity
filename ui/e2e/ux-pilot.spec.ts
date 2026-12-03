@@ -326,7 +326,7 @@ test('Inputs: Add input is a guided flow, Save applies at once with Undo, and ev
   const bar = page.getByRole('region', { name: 'Unsaved changes' });
   await bar.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Review the changes' })).toHaveCount(0);
-  const toast = page.getByRole('status').filter({ hasText: /Saved, / });
+  const toast = page.getByRole('status').filter({ hasText: /^Saved\b/ });
   await expect(toast).toBeVisible();
   await expect(toast.getByRole('button', { name: 'Undo' })).toBeVisible();
   await toast.getByRole('button', { name: 'Details' }).click();
@@ -341,7 +341,7 @@ test('Inputs: Add input is a guided flow, Save applies at once with Undo, and ev
   await expect(page.getByRole('button', { name: /^Edit input/ })).toHaveCount(4);
   await bar.getByRole('button', { name: 'Save', exact: true }).click();
   await expect.poll(() => configInFile().streams.find((x: { id: string }) => x.id === 'mtv').inputs.length).toBe(4);
-  await page.getByRole('status').filter({ hasText: /Saved, / }).last().getByRole('button', { name: 'Undo' }).click();
+  await page.getByRole('status').filter({ hasText: /^Saved\b/ }).last().getByRole('button', { name: 'Undo' }).click();
   await expect(page.getByText('Change undone.')).toBeVisible();
   await expect.poll(() => configInFile().streams.find((x: { id: string }) => x.id === 'mtv').inputs.length).toBe(5);
   await expect(page.getByRole('button', { name: /^Edit input/ })).toHaveCount(5);

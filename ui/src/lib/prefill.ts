@@ -22,7 +22,7 @@ export function takePrefill<T>(kind: Kind): T | null {
   return (value as T | undefined) ?? null;
 }
 
-/** What the new stream wizard starts from: the sources of step 1 (the first is the main input) and a name. */
+/** What the new stream page starts from: the sources of step 1 (the first is the main input) and a name. */
 export interface StreamPrefill {
   sources: InputConfig[];
   name?: string;
@@ -30,8 +30,8 @@ export interface StreamPrefill {
 }
 
 /**
- * Opens the new stream wizard with the sources already chosen (a scanned DVB service, a row of a
- * catalogue): the wizard starts at its Outputs step. Without sources it starts at the picker.
+ * Opens the new stream page with the sources already chosen (a scanned DVB service, a row of a
+ * catalogue): the page starts at its Outputs step. Without sources it starts at the source step.
  */
 export function openNewStream(start: { sources: InputConfig[]; name?: string; id?: string } = { sources: [] }): void {
   if (start.sources.length > 0 || start.name || start.id) {

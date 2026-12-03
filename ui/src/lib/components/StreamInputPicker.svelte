@@ -77,7 +77,7 @@
       <p class="t-meta" id="{uid}-loop">{found.looping === 1 ? 'One stream is not listed: it' : `${found.looping} streams are not listed: they`} already take{found.looping === 1 ? 's' : ''} this stream as input, which would make a loop.</p>
     {/if}
   {:else}
-    <SourcePicker bind:value bind:tab {takenIds} fixed />
+    <SourcePicker bind:value bind:tab {takenIds} />
   {/if}
 </div>
 

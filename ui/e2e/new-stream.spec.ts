@@ -1,22 +1,31 @@
-// The new stream wizard: Source, Outputs, Name & guide, Review. It writes nothing until "Create
-// stream" in the review dialog. Against a real `gammity run` (see e2e/serve.mjs).
+// The new stream page: Source, Outputs, Name & guide, Review. It writes nothing until "Create
+// stream" (with the review dialog on, in that dialog). Against a real `gammity run` (see e2e/serve.mjs).
 import { expect, test } from '@playwright/test';
 import { login, signedIn, streamsInFile } from './helpers';
 
 const fixture = () => String((streamsInFile().find((s) => s.id === 'demo')?.inputs[0] as { path?: string } | undefined)?.path);
-const wizard = (page: import('@playwright/test').Page) => page.getByRole('dialog', { name: 'New stream' });
+type P = import('@playwright/test').Page;
+/** The footer bar of the page: Cancel, Back, Next and Create stream. */
+const wizard = (page: P) => page.getByRole('region', { name: 'New stream', exact: true });
 /** The current step: the others stay in the page, hidden. */
-const step = (page: import('@playwright/test').Page) => wizard(page).locator('.step:not([hidden])');
+const step = (page: P) => page.locator('.step:not([hidden])');
+/** The kind cards of the Source step. */
+const kind = (page: P, name: RegExp) => step(page).getByRole('radio', { name });
 
 test('the wizard creates a file stream with HTTP-TS and HLS, and the review dialog shows the diff first', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams');
   await page.getByRole('link', { name: 'New stream' }).click();
-  await expect(wizard(page)).toBeVisible();
-  await expect(wizard(page).getByRole('listitem').filter({ hasText: /^1\s*Source/ })).toHaveAttribute('aria-current', 'step');
+  // A page, not a popup: its own header and breadcrumbs, the steps on top, the bar at the bottom.
+  await expect(page).toHaveURL(/#\/streams\/\+new$/);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: /Streams.*New stream/ })).toBeVisible();
+  await expect(page.getByRole('listitem').filter({ hasText: /^1\s*Source/ })).toHaveAttribute('aria-current', 'step');
 
-  // 1. Source: a file. Next waits for a source.
-  await step(page).getByRole('tab', { name: 'File' }).click();
+  // 1. Source: the same cards as Add input; a file. Next waits for a source.
+  await expect(kind(page, /^DVB/)).toBeVisible();
+  await expect(kind(page, /^Another stream/)).toBeVisible();
+  await kind(page, /^File/).click();
   await expect(wizard(page).getByRole('button', { name: 'Next' })).toBeDisabled();
   await step(page).getByLabel('File path').fill(fixture());
   await wizard(page).getByRole('button', { name: 'Next' }).click();
@@ -34,9 +43,13 @@ test('the wizard creates a file stream with HTTP-TS and HLS, and the review dial
   await wizard(page).getByRole('button', { name: 'Next' }).click();
 
   // 4. Review: a summary, then the review dialog with the diff.
-  await expect(wizard(page)).toContainText('Wizard channel');
-  await expect(wizard(page)).toContainText('/play/wizard-channel');
-  await wizard(page).getByRole('button', { name: 'Review and create' }).click();
+  await expect(step(page)).toContainText('Wizard channel');
+  await expect(step(page)).toContainText('/play/wizard-channel');
+  // The config is behind "Show the config".
+  await expect(step(page).getByRole('group', { name: 'Changes' })).toHaveCount(0);
+  await step(page).getByRole('button', { name: 'Show the config' }).click();
+  await expect(step(page).getByRole('group', { name: 'Changes' })).toContainText('"id": "wizard-channel"');
+  await wizard(page).getByRole('button', { name: 'Create stream' }).click();
   const review = page.getByRole('dialog', { name: 'Create stream' });
   await expect(review).toBeVisible();
   const diff = review.getByRole('group', { name: 'Changes' });
@@ -92,7 +105,7 @@ test('a stream of another gammity server is picked from the merged catalogue', a
   });
   await login(page, 'admin');
   await page.goto('/#/streams/+new');
-  await step(page).getByRole('tab', { name: 'External gammity servers' }).click();
+  await kind(page, /^External gammity/).click();
   const list = step(page).getByRole('group', { name: 'Streams of other gammity servers' });
   await expect(list.getByRole('button')).toHaveCount(2);
   // Each stream says where it comes from and what it carries; a provider that is down is told.
@@ -116,13 +129,13 @@ test('a stream of another gammity server is picked from the merged catalogue', a
   await step(page).getByLabel('Name', { exact: true }).fill('From the cluster');
   await wizard(page).getByRole('button', { name: 'Next' }).click();
   // The summary names the node and the stream there.
-  await expect(wizard(page)).toContainText('n0 / ch1');
+  await expect(step(page)).toContainText('n0 / ch1');
 });
 
 test('an id that is in use is refused on the Name step, and Back keeps what was chosen', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams/+new');
-  await step(page).getByRole('tab', { name: 'Network' }).click();
+  await kind(page, /^UDP/).click();
   await step(page).getByLabel('Address').fill('127.0.0.1');
   await step(page).getByLabel('Port').fill('15100');
   await wizard(page).getByRole('button', { name: 'Next' }).click();
@@ -146,7 +159,7 @@ test('an id that is in use is refused on the Name step, and Back keeps what was 
 test('typing a source is not interrupted: the picker stays while the source is typed', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams/+new');
-  await step(page).getByRole('tab', { name: 'File' }).click();
+  await kind(page, /^File/).click();
   const path = step(page).getByLabel('File path');
   await path.pressSequentially('/tmp/typed.ts', { delay: 20 });
   await expect(path).toHaveValue('/tmp/typed.ts');
@@ -156,7 +169,7 @@ test('typing a source is not interrupted: the picker stays while the source is t
 test('a UDP multicast output starts with an address and port that no other stream uses', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams/+new');
-  await step(page).getByRole('tab', { name: 'File' }).click();
+  await kind(page, /^File/).click();
   await step(page).getByLabel('File path').fill(fixture());
   await wizard(page).getByRole('button', { name: 'Next' }).click();
   await step(page).getByRole('checkbox', { name: /^UDP multicast/ }).check();
@@ -164,7 +177,7 @@ test('a UDP multicast output starts with an address and port that no other strea
   await expect(step(page).getByLabel(/^Port/)).toHaveValue('1234');
 });
 
-test('Cancel closes the wizard and writes nothing', async ({ page }) => {
+test('Cancel leaves the page and writes nothing', async ({ page }) => {
   await login(page, 'admin');
   const before = streamsInFile().length;
   await page.goto('/#/streams/+new');
@@ -182,7 +195,7 @@ test('Duplicate opens the wizard at the name with a copy of the stream', async (
   await expect(step(page).getByLabel('Name', { exact: true })).toHaveValue('Wizard channel (copy)');
   await expect(step(page).getByLabel(/^ID/)).toHaveValue('wizard-channel-copy');
   await wizard(page).getByRole('button', { name: 'Next' }).click();
-  await wizard(page).getByRole('button', { name: 'Review and create' }).click();
+  await wizard(page).getByRole('button', { name: 'Create stream' }).click();
   const review = page.getByRole('dialog', { name: 'Create stream' });
   await expect(review.getByRole('group', { name: 'Changes' })).toContainText('"id": "wizard-channel-copy"');
   await review.getByRole('button', { name: /^Create stream/ }).click();
@@ -190,10 +203,57 @@ test('Duplicate opens the wizard at the name with a copy of the stream', async (
   expect(streamsInFile().find((s) => s.id === 'wizard-channel-copy')?.outputs).toHaveLength(2);
 });
 
-test('an observer has no wizard', async ({ browser }) => {
+test('an observer has no new stream page', async ({ browser }) => {
   const page = await signedIn(browser, 'observer');
   await page.goto('/#/streams/+new');
   await expect(page.getByText('Streams are added by an administrator.')).toBeVisible();
   await expect(wizard(page)).toHaveCount(0);
   await page.context().close();
+});
+
+test('the browser Back goes to the previous step, and leaving with entered data asks first', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/streams');
+  await page.getByRole('link', { name: 'New stream' }).click();
+  await kind(page, /^File/).click();
+  await step(page).getByLabel('File path').fill('/tmp/back.ts');
+  await wizard(page).getByRole('button', { name: 'Next' }).click();
+  await expect(page.getByRole('listitem').filter({ hasText: /^2\s*Outputs/ })).toHaveAttribute('aria-current', 'step');
+  await wizard(page).getByRole('button', { name: 'Next' }).click();
+  await expect(page.getByRole('listitem').filter({ hasText: /^3\s*Name/ })).toHaveAttribute('aria-current', 'step');
+
+  // Back goes to the previous step, the address stays.
+  await page.goBack();
+  await expect(page.getByRole('listitem').filter({ hasText: /^2\s*Outputs/ })).toHaveAttribute('aria-current', 'step');
+  await wizard(page).getByRole('button', { name: 'Back' }).click();
+  await expect(page.getByRole('listitem').filter({ hasText: /^1\s*Source/ })).toHaveAttribute('aria-current', 'step');
+  await expect(step(page).getByLabel('File path')).toHaveValue('/tmp/back.ts');
+
+  // From the first step Back leaves; with data entered it asks, and stays when refused.
+  let asked = 0;
+  page.once('dialog', (d) => {
+    asked += 1;
+    void d.dismiss();
+  });
+  await page.goBack();
+  await expect.poll(() => asked).toBe(1);
+  await expect(page).toHaveURL(/#\/streams\/\+new$/);
+  await expect(step(page).getByLabel('File path')).toHaveValue('/tmp/back.ts');
+  page.once('dialog', (d) => void d.accept());
+  await wizard(page).getByRole('button', { name: 'Cancel' }).click();
+  await expect(page).toHaveURL(/#\/streams$/);
+});
+
+test('a source kind is changed with "Choose another kind", and a backup source uses the same cards', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/streams/+new');
+  await kind(page, /^UDP/).click();
+  await expect(step(page).getByLabel('Address')).toBeVisible();
+  await expect(step(page).getByLabel('Protocol')).toHaveCount(0);
+  await step(page).getByRole('button', { name: 'Choose another kind' }).click();
+  await expect(kind(page, /^File/)).toBeVisible();
+  await kind(page, /^File/).click();
+  await step(page).getByLabel('File path').fill(fixture());
+  await step(page).getByRole('button', { name: '+ Add backup source' }).click();
+  await expect(step(page).getByRole('radio', { name: /^Picture/ })).toHaveCount(1);
 });

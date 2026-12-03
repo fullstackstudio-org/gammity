@@ -69,26 +69,26 @@ test('the new stream wizard says when the configuration changed and offers to tr
     return route.fulfill(failure(409, 'revision_conflict', 'the configuration changed'));
   });
   await page.goto('/#/streams/+new');
-  const wizard = page.getByRole('dialog', { name: 'New stream' });
-  const step = wizard.locator('.step:not([hidden])');
-  await step.getByRole('tab', { name: 'Network' }).click();
+  const wizard = page.getByRole('region', { name: 'New stream', exact: true });
+  const step = page.locator('.step:not([hidden])');
+  await step.getByRole('radio', { name: /^UDP/ }).click();
   await step.getByLabel('Address').fill('127.0.0.1');
   await step.getByLabel('Port').fill('15999');
   await wizard.getByRole('button', { name: 'Next' }).click();
   await wizard.getByRole('button', { name: 'Next' }).click();
   await step.getByLabel('Name', { exact: true }).fill('Conflict channel');
   await wizard.getByRole('button', { name: 'Next' }).click();
-  await wizard.getByRole('button', { name: 'Review and create' }).click();
+  await wizard.getByRole('button', { name: 'Create stream' }).click();
   const review = page.getByRole('dialog', { name: 'Create stream' });
   await review.getByRole('button', { name: /^Create stream/ }).click();
   await expect.poll(() => attempts).toBe(1);
 
   // The review closes and the wizard shows why nothing was created.
-  await expect(wizard.getByRole('alert').filter({ hasText: 'The configuration changed while you were creating this stream.' })).toBeVisible();
+  await expect(page.getByRole('alert').filter({ hasText: 'The configuration changed while you were creating this stream.' })).toBeVisible();
   expect(streamsInFile().some((s) => s.name === 'Conflict channel')).toBe(false);
-  await wizard.getByRole('button', { name: 'Reload and try again' }).click();
+  await page.getByRole('button', { name: 'Reload and try again' }).click();
   await expect(page.getByRole('dialog', { name: 'Create stream' })).toBeVisible();
-  await expect(wizard.getByRole('alert').filter({ hasText: 'The configuration changed while you were creating this stream.' })).toHaveCount(0);
+  await expect(page.getByRole('alert').filter({ hasText: 'The configuration changed while you were creating this stream.' })).toHaveCount(0);
   expect(streamsInFile().some((s) => s.name === 'Conflict channel')).toBe(false);
 });
 

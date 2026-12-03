@@ -111,35 +111,40 @@ export type WizardSource =
   | { kind: 'srt'; host: string; port: number }
   | { kind: 'file'; path: string };
 
+/** The new stream page: the current step (the others stay in the page, hidden) and the footer bar. */
+export function newStreamPage(page: Page) {
+  return {
+    step: page.locator('.step:not([hidden])'),
+    bar: page.getByRole('region', { name: 'New stream', exact: true }),
+  };
+}
+
 /**
- * Walks the new stream wizard: the source on its Network or File tab, the default outputs, the name
- * and id, then "Review and create" and "Create stream" in the review dialog.
+ * Walks the new stream page: the kind of source (a card) and its form, the default outputs, the
+ * name and id, then "Create stream" on the last step and in the review dialog.
  */
 export async function createStreamWithWizard(page: Page, o: { source: WizardSource; name: string; id: string }) {
   await page.goto('/#/streams/+new');
-  const wizard = page.getByRole('dialog', { name: 'New stream' });
-  await expect(wizard).toBeVisible();
-  // The wizard keeps every step in the page and hides the ones that are not current.
-  const step = wizard.locator('.step:not([hidden])');
+  const { step, bar } = newStreamPage(page);
+  await expect(page.getByRole('heading', { name: /New stream/ })).toBeVisible();
   if (o.source.kind === 'file') {
-    await step.getByRole('tab', { name: 'File' }).click();
+    await step.getByRole('radio', { name: /^File/ }).click();
     await step.getByLabel('File path').fill(o.source.path);
+  } else if (o.source.kind === 'udp') {
+    await step.getByRole('radio', { name: /^UDP/ }).click();
+    await step.getByLabel('Address').fill(o.source.address);
+    await step.getByLabel('Port').fill(String(o.source.port));
   } else {
-    await step.getByRole('tab', { name: 'Network' }).click();
-    if (o.source.kind === 'udp') {
-      await step.getByLabel('Address').fill(o.source.address);
-    } else {
-      await pick(page, step.getByLabel('Protocol'), /^srt\b/);
-      await step.getByLabel('Host').fill(o.source.host);
-    }
+    await step.getByRole('radio', { name: /^SRT/ }).click();
+    await step.getByLabel('Host').fill(o.source.host);
     await step.getByLabel('Port').fill(String(o.source.port));
   }
-  await wizard.getByRole('button', { name: 'Next' }).click();
-  await wizard.getByRole('button', { name: 'Next' }).click();
+  await bar.getByRole('button', { name: 'Next' }).click();
+  await bar.getByRole('button', { name: 'Next' }).click();
   await step.getByLabel('Name', { exact: true }).fill(o.name);
   await step.getByLabel(/^ID/).fill(o.id);
-  await wizard.getByRole('button', { name: 'Next' }).click();
-  await wizard.getByRole('button', { name: 'Review and create' }).click();
+  await bar.getByRole('button', { name: 'Next' }).click();
+  await bar.getByRole('button', { name: 'Create stream' }).click();
   const review = page.getByRole('dialog', { name: 'Create stream' });
   await expect(review).toBeVisible();
   await review.getByRole('button', { name: /^Create stream/ }).click();

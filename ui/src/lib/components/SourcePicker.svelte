@@ -1,9 +1,9 @@
 <script lang="ts">
   import Toggle from './/Toggle.svelte';
-  // One picker for "where does the signal come from": the services a DVB adapter sees, a network
-  // address (UDP, SRT, HTTP, HLS, RTSP, RTMP), a file, a capture device (a webcam or capture card
-  // on this server) or a stream another gammity server offers over the link. It returns the config of one input. The new stream wizard uses it for its first
-  // step and for a backup source; the Inputs tab uses it for "Add input". It reads nothing it
+  // The source form of one kind: the services a DVB adapter sees, a network address (UDP, SRT,
+  // HTTP, HLS, RTSP, RTMP), a file, a capture device (a webcam or capture card on this server) or a
+  // stream another gammity server offers over the link. The kind is chosen before (the cards of
+  // SourceStep): `tab` says which form shows. It returns the config of one input, reads nothing it
   // does not show and writes nothing: the caller puts the input in its draft.
   import { onMount, untrack } from 'svelte';
   import type { AdapterRow, AdapterServicesInfo, CaptureDevices, SourceCatalogue, SourceEntry, VideoDevice } from '../api-types';
@@ -27,7 +27,6 @@
     value = $bindable(null),
     takenIds = [],
     tab = $bindable('dvb'),
-    fixed = false,
     protocols,
   }: {
     /** The chosen input, or null while nothing is chosen. */
@@ -35,21 +34,11 @@
     /** Input ids already used in the stream, so the new input gets a free one. */
     takenIds?: string[];
     tab?: Tab;
-    /** The kind is chosen already (the Add input wizard): no tabs, only the form of `tab`. */
-    fixed?: boolean;
     /** Network: the protocols offered (the first is preselected); default all. */
     protocols?: string[];
   } = $props();
 
   const uid = $props.id();
-  const tabs: { key: Tab; label: string }[] = [
-    { key: 'dvb', label: 'DVB services' },
-    { key: 'network', label: 'Network' },
-    { key: 'file', label: 'File' },
-    { key: 'capture', label: 'Capture device' },
-    { key: 'gammity', label: 'External gammity servers' },
-  ];
-
   /** The id of a new input: its type, `-2` when the stream has one of that type already. */
   const freeId = (base: string) => uniqueId(typeBase(base), takenIds);
 
@@ -61,11 +50,6 @@
   });
 
   const adapters = $derived(live.adapters.filter((a) => a.enabled && a.kind !== 'ci'));
-  // Without a DVB adapter the picker starts on Network, unless a tab was chosen.
-  let chosen = false;
-  $effect(() => {
-    if (!chosen && !fixed && live.adaptersLoaded && adapters.length === 0 && tab === 'dvb') tab = 'network';
-  });
   let services = $state<Record<string, AdapterServicesInfo | null>>({});
   let dvbQuery = $state('');
   let dvbAdapter = $state<string | undefined>(undefined);
@@ -312,24 +296,9 @@
       probing = false;
     }
   }
-
-  function setTab(t: Tab) {
-    chosen = true;
-    tab = t;
-    value = null;
-    probe = null;
-  }
 </script>
 
 <div class="sp">
-  {#if !fixed}
-    <div class="seg" role="tablist" aria-label="Kind of source">
-      {#each tabs as t (t.key)}
-        <button type="button" role="tab" aria-selected={tab === t.key} onclick={() => setTab(t.key)}>{t.label}</button>
-      {/each}
-    </div>
-  {/if}
-
   {#if tab === 'dvb'}
     {#if adapters.length > 0}
     <div class="tools">
@@ -515,11 +484,6 @@
     flex-direction: column;
     gap: var(--s-3);
     min-width: 0;
-  }
-  .seg {
-    align-self: flex-start;
-    max-width: 100%;
-    overflow-x: auto;
   }
   .tools {
     display: flex;

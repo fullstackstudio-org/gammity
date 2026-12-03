@@ -4,8 +4,10 @@
 import { expect, test, type Page } from '@playwright/test';
 import { login } from './helpers';
 
-const wizard = (page: Page) => page.getByRole('dialog', { name: 'New stream' });
-const step = (page: Page) => wizard(page).locator('.step:not([hidden])');
+const wizard = (page: Page) => page.getByRole('region', { name: 'New stream', exact: true });
+const step = (page: Page) => page.locator('.step:not([hidden])');
+const kind = (page: Page, name: RegExp) => step(page).getByRole('radio', { name });
+const anotherKind = (page: Page) => step(page).getByRole('button', { name: 'Choose another kind' });
 
 const BY_ID = '/dev/v4l/by-id/usb-046d_HD_Pro_Webcam_C920-video-index0';
 const size = (width: number, height: number) => ({ width, height });
@@ -68,7 +70,7 @@ test('a capture device is picked with its format, size, frame rate and sound car
   await mock(page, devices());
   await login(page, 'admin');
   await page.goto('/#/streams/+new');
-  await step(page).getByRole('tab', { name: 'Capture device' }).click();
+  await kind(page, /^Capture device/).click();
 
   // The devices of the server; the one an input holds is listed but cannot be taken.
   const list = step(page).getByRole('group', { name: 'Capture devices' });
@@ -98,7 +100,7 @@ test('a capture device is picked with its format, size, frame rate and sound car
   await wizard(page).getByRole('button', { name: 'Next' }).click();
   await step(page).getByLabel('Name', { exact: true }).fill('Webcam');
   await wizard(page).getByRole('button', { name: 'Next' }).click();
-  await wizard(page).getByRole('button', { name: 'Review and create' }).click();
+  await wizard(page).getByRole('button', { name: 'Create stream' }).click();
 
   // The review dialog shows the input the picker made; nothing is written before it is confirmed.
   const review = page.getByRole('dialog', { name: 'Create stream' });
@@ -118,15 +120,17 @@ test('the picker says what is missing: no device, no ffmpeg listing, no Linux', 
   await page.goto('/#/streams/+new');
 
   await mock(page, devices({ video: [], audio: [] }));
-  await step(page).getByRole('tab', { name: 'Capture device' }).click();
+  await kind(page, /^Capture device/).click();
   await expect(step(page).getByText('No capture device found.')).toBeVisible();
   await expect(step(page).getByRole('button', { name: 'Look again' })).toBeVisible();
 
   // Another platform: the picker explains instead of listing.
   await page.unroute('**/api/v1/capture/devices');
   await mock(page, devices({ supported: false, video: [], audio: [], warnings: ['capture devices need Linux (V4L2 and ALSA)'] }));
-  await step(page).getByRole('tab', { name: 'File' }).click();
-  await step(page).getByRole('tab', { name: 'Capture device' }).click();
+  await anotherKind(page).click();
+  await kind(page, /^File/).click();
+  await anotherKind(page).click();
+  await kind(page, /^Capture device/).click();
   await expect(step(page).getByText('Capture devices need Linux.')).toBeVisible();
 
   // A listing that fails is told, not hidden.
@@ -134,7 +138,9 @@ test('the picker says what is missing: no device, no ffmpeg listing, no Linux', 
   await page.route('**/api/v1/capture/devices', (route) =>
     route.fulfill({ status: 500, json: { ok: false, error: { code: 'internal', message: 'probe failed' } } }),
   );
-  await step(page).getByRole('tab', { name: 'File' }).click();
-  await step(page).getByRole('tab', { name: 'Capture device' }).click();
+  await anotherKind(page).click();
+  await kind(page, /^File/).click();
+  await anotherKind(page).click();
+  await kind(page, /^Capture device/).click();
   await expect(step(page).getByText(/Could not list the capture devices/)).toBeVisible();
 });

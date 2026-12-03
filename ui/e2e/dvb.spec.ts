@@ -128,13 +128,13 @@ test('an adapter and a DVB stream are made through the editors', async ({ page }
   // with the service as the source.
   await page.goto('/#/adapters/t1/services');
   await page.locator('table[data-table="services"] tr', { hasText: 'Demo Radio' }).getByRole('button', { name: 'Create stream' }).click();
-  const wizard = page.getByRole('dialog', { name: 'New stream' });
-  const step = wizard.locator('.step:not([hidden])');
+  const wizard = page.getByRole('region', { name: 'New stream', exact: true });
+  const step = page.locator('.step:not([hidden])');
   await expect(step.getByRole('checkbox', { name: /^HTTP-TS/ })).toBeChecked();
   await wizard.getByRole('button', { name: 'Next' }).click();
   await expect(step.getByLabel(/^ID/)).toHaveValue('demo-radio');
   await wizard.getByRole('button', { name: 'Next' }).click();
-  await wizard.getByRole('button', { name: 'Review and create' }).click();
+  await wizard.getByRole('button', { name: 'Create stream' }).click();
   const review = page.getByRole('dialog', { name: 'Create stream' });
   await expect(review.getByRole('group', { name: 'Changes' })).toContainText('"adapter": "t1"');
   await review.getByRole('button', { name: /^Create stream/ }).click();
