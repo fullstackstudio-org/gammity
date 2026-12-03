@@ -49,7 +49,7 @@
             <tbody>
               {#each lb.nodes as n (n.id)}
                 <tr data-node={n.id}>
-                  <td class="first"><strong class="mono">{n.id}</strong>{#if n.is_self} <span class="tag">this node</span>{/if}{#if n.zone} <span class="t-small">{n.zone}</span>{/if}</td>
+                  <td class="first"><strong class="mono">{n.id}</strong>{#if n.is_self} <span class="tag">this node</span>{/if}{#if n.zone} <span class="tag zone" title="Zone (location)">{n.zone}</span>{/if}</td>
                   <td data-label="Status"><span class:cl-bad={n.status === 'unavailable'} class:cl-warn={n.status === 'overloaded' || n.status === 'draining'}>{STATUS[n.status] ?? n.status}</span><span class="t-small"> · {NODE_STATE_TEXT[n.state]}</span></td>
                   <td data-label="Load"><Meter fraction={Math.min(1, n.load)} text="{Math.round(n.load * 100)} %" label="Load of {n.id}" tone={n.load >= lb.max_load ? 'bad' : n.load >= lb.max_load - 0.15 ? 'warn' : 'ok'} width={90} /></td>
                   <td data-label="Weight"><Meter fraction={n.weight / maxWeight} text={n.weight.toFixed(2)} label="Weight of {n.id}" width={90} /></td>
@@ -82,7 +82,7 @@
       {:else}
         <div class="cl-scroll">
           <table class="tbl stack" aria-label="Balancer decisions">
-            <thead><tr><th>When</th><th>Stream</th><th>Kind</th><th>Zone</th><th>Chosen</th><th>Why</th></tr></thead>
+            <thead><tr><th>When</th><th>Stream</th><th>Kind</th><th>Viewer zone</th><th>Chosen</th><th>Why</th></tr></thead>
             <tbody>
               {#each lb.decisions as d (d.at_ms + (d.stream ?? '') + (d.node ?? ''))}
                 <tr>

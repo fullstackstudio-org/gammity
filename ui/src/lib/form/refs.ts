@@ -4,6 +4,7 @@
 
 import type { Choice } from './SearchableSelect.svelte';
 import { slugId, uniqueId } from '../ids';
+import { zonesOf } from '../zones';
 
 export interface RefSpec {
   /** Name of the list (`ctx.options[name]` can fill it, for example with the channels of a source). */
@@ -20,6 +21,10 @@ export interface RefSpec {
   clearable?: boolean;
   /** Whole numbers are stored as numbers. */
   numeric?: boolean;
+  /** The value should be one of the options: a value that is not gets a note (a zone no node has). */
+  known?: boolean;
+  /** The text of the empty option (default "None"). */
+  noneLabel?: string;
 }
 
 /** `streams[3].epg.source` -> `streams.epg.source`. */
@@ -38,10 +43,19 @@ export function refSpec(path: string, list: boolean, kind: string = 'string'): R
     if (last === 'variants') return { list: 'stream-ids', noun: 'stream', multiple: true };
     if (last === 'sources' && p.includes('exports')) return { list: 'epg-sources', noun: 'EPG source', multiple: true };
     if (last === 'tags') return { list: 'tag-ids', noun: 'tag', multiple: true, creatable: true };
+    // The two sides of a transport rule: node ids, group ids or `zone:<name>`.
+    if ((last === 'a' || last === 'b') && p === `cluster.transport_rules.${last}`) return { list: 'transport-endpoints', noun: 'node, group or zone', multiple: true, creatable: true };
     return null;
   }
   // Whole numbers are not ids (the `adapter` of an adapter is its Linux device number).
   const ids = kind === 'string';
+  if (p === 'cluster.id' && ids) return { list: 'cluster-node-ids', noun: 'node', free: true };
+  // The zone a node sits in: a label, suggested from the zones other nodes already use.
+  if (p === 'cluster.nodes.zone' && ids) return { list: 'zone-names', noun: 'zone', free: true, clearable: true };
+  // A zone that placement or the balancer looks for: it should be a zone some node has.
+  if (last === 'zone' && (p.endsWith('placement.zone') || p === 'cluster.balancer.zones.zone') && ids) {
+    return { list: 'zone-names', noun: 'zone', free: true, clearable: true, known: true, noneLabel: 'Any zone' };
+  }
   if (last === 'source' && p.endsWith('epg.source') && ids) return { list: 'epg-sources', noun: 'EPG source' };
   if (last === 'channel' && p.includes('epg') && ids) return { list: 'epg-channels', noun: 'channel', free: true };
   if (last === 'backend' && ids) return { list: 'auth-backends', noun: 'access backend', clearable: true };
@@ -95,6 +109,18 @@ export function refOptions(name: string, cfg: unknown): Choice[] {
       return byId(c.cas, (r) => text(r.name) ?? text(r.type));
     case 'auth-backends':
       return byId((c.auth as Row | undefined)?.backends, (r) => text(r.type));
+    case 'cluster-node-ids':
+      return byId((c.cluster as Row | undefined)?.nodes, (r) => text(r.url));
+    case 'zone-names':
+      return zonesOf(cfg).map((z) => ({ value: z.name, detail: `${z.nodes.length} ${z.nodes.length === 1 ? 'node' : 'nodes'}: ${z.nodes.join(', ')}` }));
+    case 'transport-endpoints': {
+      const cl = (c.cluster ?? {}) as Row;
+      return [
+        ...byId(cl.nodes, () => 'node'),
+        ...byId(cl.groups, () => 'group'),
+        ...zonesOf(cfg).map((z) => ({ value: `zone:${z.name}`, detail: `every node in zone ${z.name}` })),
+      ];
+    }
     case 'tag-ids': {
       const seen = new Set<string>();
       for (const s of rows(c.streams)) for (const t of ((s.tags as string[] | undefined) ?? [])) seen.add(t);

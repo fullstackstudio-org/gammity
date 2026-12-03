@@ -26,6 +26,18 @@
   const nodes = $derived(view?.nodes ?? []);
   const controller = $derived(view?.controller ?? null);
   const configNodes = $derived((live.configRaw as { cluster?: { nodes?: { id: string; api_url?: string | null }[] } } | null)?.cluster?.nodes);
+  /** The zones the nodes are in, with their nodes: "2 zones: ams (3 nodes), fra (2 nodes)". */
+  const zones = $derived.by(() => {
+    const by = new Map<string, number>();
+    for (const n of nodes) if (n.zone) by.set(n.zone, (by.get(n.zone) ?? 0) + 1);
+    return [...by.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([name, count]) => ({ name, count }));
+  });
+  const zonesText = $derived(
+    `${zones.length} ${zones.length === 1 ? 'zone' : 'zones'}: ${zones.map((z) => `${z.name} (${z.count} ${z.count === 1 ? 'node' : 'nodes'})`).join(', ')}`,
+  );
+  /** Show only the nodes of this zone ('' = all). */
+  let zoneFilter = $state('');
+  const shownNodes = $derived(zoneFilter !== '' && zones.some((z) => z.name === zoneFilter) ? nodes.filter((n) => n.zone === zoneFilter) : nodes);
   let busy = $state<string | null>(null);
   let adding = $state(false);
   let connecting = $state(false);
@@ -98,13 +110,24 @@
         </div>
         {#if auth.canAdmin}<button type="button" class="btn" onclick={() => (adding = true)}><Icon name="plus" size={15} /> Add node</button>{/if}
       </header>
+      {#if zones.length > 0}
+        <div class="cl-zones">
+          <p class="t-meta">{zonesText}. <a href="https://gammity.com/docs/cluster#zones" target="_blank" rel="noopener noreferrer">What are zones?</a></p>
+          {#if zones.length > 1}
+            <div class="seg" role="group" aria-label="Show nodes of a zone">
+              <button type="button" aria-pressed={zoneFilter === ''} onclick={() => (zoneFilter = '')}>All</button>
+              {#each zones as z (z.name)}<button type="button" aria-pressed={zoneFilter === z.name} onclick={() => (zoneFilter = z.name)}>{z.name}</button>{/each}
+            </div>
+          {/if}
+        </div>
+      {/if}
       <div class="cl-scroll">
         <table class="tbl stack" aria-label="Cluster nodes">
           <thead>
             <tr><th>Node</th><th>Roles and groups</th><th>Load</th><th>GPUs</th><th>Clock</th><th>Config</th><th class="r"><span class="sr-only">Actions</span></th></tr>
           </thead>
           <tbody>
-            {#each nodes as n (n.id)}
+            {#each shownNodes as n (n.id)}
               {@const bars = loadBars(n)}
               {@const gpus = gpuLines(n.status?.capacity?.gpus)}
               {@const sync = syncWord(n.status?.shared)}
@@ -116,6 +139,7 @@
                       <Lamp state={nodeLamp(n.state)} />
                       <strong class="mono">{n.id}</strong>
                       {#if n.self}<span class="tag">this node</span>{/if}
+                      {#if n.zone}<span class="tag zone" title="Zone (location)">{n.zone}</span>{/if}
                       {#if controller?.id === n.id}<span class="tag kind" title="The controller of the cluster">Controller · term {controller.term}</span>{/if}
                       {#if inMaintenance(n)}<span class="tag maint" title="Jobs and streams move away from this node">Maintenance</span>{/if}
                     </span>
@@ -137,7 +161,7 @@
                         </details>
                       {/if}
                     {/if}
-                    <span class="t-small">{n.status?.version ? `gammity ${n.status.version}` : 'version unknown'}{n.zone ? ` · ${n.zone}` : ''}</span>
+                    <span class="t-small">{n.status?.version ? `gammity ${n.status.version}` : 'version unknown'}</span>
                   </div>
                 </td>
                 <td data-label="Roles and groups">

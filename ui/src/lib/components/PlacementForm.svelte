@@ -8,6 +8,8 @@
   import { groupHint, groupsWithRole } from '../cluster';
   import { live } from '../live.svelte';
   import Toggle from './Toggle.svelte';
+  import SearchableSelect from '../form/SearchableSelect.svelte';
+  import { refOptions } from '../form/refs';
 
   type Obj = Record<string, unknown>;
   let {
@@ -29,6 +31,12 @@
   });
   const groups = $derived(((live.configRaw as { cluster?: { groups?: { id: string; nodes: string[]; roles?: string[] }[] } } | null)?.cluster?.groups) ?? []);
   const nodes = $derived(live.cluster?.overview.nodes ?? []);
+  /** The zones the cluster nodes carry, to pick from. */
+  const zones = $derived(refOptions('zone-names', live.configRaw));
+  const zoneValue = $derived(typeof (value as Obj | null | undefined)?.zone === 'string' ? ((value as Obj).zone as string) : '');
+  const zoneNote = $derived(
+    zones.length === 0 ? 'No zones yet: give nodes a zone first.' : zoneValue !== '' && !zones.some((z) => z.value === zoneValue) ? `No node has the zone "${zoneValue}", so nothing matches it yet.` : '',
+  );
   const placed = $derived(value !== null && value !== undefined);
   const cur = $derived((value ?? {}) as Obj);
 
@@ -144,8 +152,21 @@
       </div>
       <div class="f">
         <label class="lbl" for="{uid}-zone">Zone</label>
-        <input id="{uid}-zone" class="field" type="text" {disabled} value={typeof cur.zone === 'string' ? cur.zone : ''} placeholder="Any" onchange={(e) => set({ zone: e.currentTarget.value.trim() })} />
-        <p class="hint">Only nodes with this zone may run it.</p>
+        <SearchableSelect
+          id="{uid}-zone"
+          label="Zone"
+          options={zones}
+          value={zoneValue}
+          onchange={(v) => set({ zone: (v ?? '').trim() })}
+          placeholder="Any zone"
+          clearable
+          noneLabel="Any zone"
+          free
+          mono
+          {disabled}
+        />
+        <p class="hint">Only nodes in this zone may run it. Empty: any zone.</p>
+        {#if zoneNote}<p class="hint zn">{zoneNote}</p>{/if}
       </div>
       {#if kind === 'stream'}
         <div class="f">
@@ -165,6 +186,9 @@
 </div>
 
 <style>
+  .zn {
+    color: var(--warn);
+  }
   .f {
     display: flex;
     flex-direction: column;

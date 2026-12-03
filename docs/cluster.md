@@ -48,9 +48,9 @@ The other two nodes use the same file with their own `id` (and their own listene
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `id` | required | This node's id; it must appear in `nodes`. Needs a restart to change. |
-| `secret` | required | The shared cluster secret, at least 16 bytes. Nobody needs to make or type it: a new cluster section written without it gets a generated one (256 random bits), and nodes added with a [join code](#adding-a-node-with-a-join-code) receive it over a pinned TLS connection. With `${env:NAME}` the length is checked again after the variable is resolved, and gammity refuses to start with a shorter value. A change applies at once (the keys are derived again). |
-| `previous_secret` | none | The secret before a rotation: requests signed with it are still accepted (step 2 of a rotation, see below). Applies at once. |
-| `next_secret` | none | The secret of a coming rotation: requests signed with it are already accepted while this node still signs with `secret` (step 1). Applies at once. |
+| `secret` | required | The secret the cluster starts with, at least 16 bytes. Nobody needs to make or type it: a new cluster section written without it gets a generated one (256 random bits), and nodes added with a [join code](#adding-a-node-with-a-join-code) receive the key in use over a pinned TLS connection. gammity then [rotates the key by itself](#rotating-the-cluster-key) and keeps the rotated keys in its own state, not here: this value stays as written. Changing it is an override (see there). With `${env:NAME}` the length is checked again after the variable is resolved, gammity refuses to start with a shorter value, and the key is not rotated automatically. A change applies at once (the keys are derived again). |
+| `previous_secret` | none | **Deprecated** (not shown in the dashboard): a secret still accepted, for a [rotation by hand](#rotating-by-hand). Applies at once. |
+| `next_secret` | none | **Deprecated** (not shown in the dashboard): a secret already accepted, for a rotation by hand. Applies at once. |
 | `tls` | none | `{ "ca", "cert", "key" }`: mutual TLS for the cluster links (see below). Needs a restart. |
 | `allow_plaintext` | `false` | Allow `http://` node URLs without `tls`. Only for a private network. |
 | `dead_after_ms` | `4000` | A node that has not answered for this long is `down`. |
@@ -83,8 +83,23 @@ partition; none is a warning, since placement and shared configuration need a co
 with the `cluster` role, and either `https://` node URLs, `tls`, or an explicit `allow_plaintext: true`.
 
 Changes of `nodes`, `groups`, `scheduler`, `transport`, `srt_latency_ms`, `transport_rules`, `dvr_fallback`, `balancer`, `allow_plaintext`, `dead_after_ms` and `lease_ms` apply live; nothing restarts (a pull whose transport changed is restarted, see [Transport per hop](#transport-per-hop-srt-between-sites)). The
-node's `id`, the secrets (`secret`, `previous_secret`, `next_secret`), `tls`, and adding or removing the section take
-effect after a restart (gammity logs a warning until then).
+node's `id`, `tls`, and adding or removing the section take effect after a restart (gammity logs a warning until
+then); the secrets apply at once (the keys are derived again).
+
+## Zones
+
+A zone is a location label on a node: a site or a data centre, for example `ams` or `fra`. A node has at most one
+(`cluster.nodes[].zone`); nodes that share the label are in the same place. Three things use it:
+
+- **Placement.** `placement.zone` of a stream, a transcoder or a multiplex lets only nodes of that zone run it.
+- **Transport.** A `transport_rules` selector `zone:<name>` covers every node of the zone, so you can pull over SRT
+  with extra latency between `zone:ams` and `zone:fra` and stay on plain HTTP inside a site
+  (see [Transport per hop](#transport-per-hop-srt-between-sites)).
+- **The balancer.** `balancer.zones` maps viewer networks (CIDR) to a zone, so a viewer is sent to a node in its own
+  zone while one of them has room (see [The balancer](#the-balancer)).
+
+The dashboard offers the zones that exist on nodes wherever a zone is asked for. A zone that no node has matches
+nothing.
 
 ## Node-to-node traffic
 
@@ -183,7 +198,8 @@ certificate stops the join before anything is sent (`fingerprint_mismatch`). B s
 checks the code (right token, not expired, not used, not revoked, a cluster code), adds B to its `cluster.nodes`,
 tells the other nodes over the signed transport (`POST /cluster/v1/members/add`; a node that is down is tried again
 for ten minutes, then the audit log says which node needs B added by hand), and answers with B's cluster section:
-the secrets, nodes, groups and settings. B writes it through its normal config write path and becomes a member after
+the cluster key in use (after an automatic rotation the current key, not the bootstrap secret), nodes, groups and
+settings. B writes it through its normal config write path and becomes a member after
 a restart of gammity (the cluster identity is fixed at start-up). Both sides keep a config version and an audit record.
 
 - The pairing route `POST /pair/v1/cluster` is served on listeners with the `cluster` role without a signature; the
@@ -208,32 +224,80 @@ a restart of gammity (the cluster identity is fixed at start-up). Both sides kee
   the controller it is committed as a shared revision (for example `POST /api/v1/tokens` when `api_tokens` is shared).
   Link peers and upstreams are never shared (only `link.mirrors` is), so link pairing and rotation work on any node.
 
-### Rotating the secret
+### Rotating the cluster key
 
-**Rotate secret** in the dashboard (Cluster, Settings) or `POST /api/v1/cluster/secret/rotate` on the **controller**
-runs a rotation by itself (other nodes refuse and name the controller, so two rotations never run at once; a hot-standby
-pair without controller candidates may start it on either node). Before it starts, every node that answers is asked
-whether it holds a `next_secret` or `previous_secret`; one that does is in another rotation (or a lost one) and the start
-is refused until it is reset there (**Reset** in the panel, `POST .../rotation/reset`). The controller (the
-orchestrator) then generates a new secret, accepts it first, and walks every node through the three steps below over the
-signed transport (`POST /cluster/v1/secret`; the new secret travels sealed with a key derived from the *current* cluster
-secret: unreadable to anyone on the path who lacks that secret, readable to anyone who holds it). A phase ends when every node confirmed its
-step; nodes that are down are tried again every two seconds. Every step goes through the node's config write path (a
-config version and an audit record) and applies at once: the keys are derived again, no restart. The state (phases and
-per node status, never the secret, only its SHA-256) is kept in `<data_dir>/cluster/rotation.json`, so a rotation goes
-on after a restart of any node, the orchestrator included.
+Nobody rotates the cluster key by hand: gammity does it by itself, and the dashboard shows only one line (Cluster,
+Settings and Settings, Link & cluster): **Cluster key: rotated automatically · last rotation *date* · next *date***,
+with **Rotate now** for when you think the key leaked.
 
-`GET /api/v1/cluster/secret/rotation` shows the rotation (`phase`: `accept`, `sign`, `retire`, `done`; per node
-`pending`, `done`, `failed` with the reason, `skipped`), whether one can start (`can_start`, `blocked`), and the two
-interventions: after a phase ran for 60 s an administrator may skip the nodes that did not confirm
-(`POST .../rotation/force`; such a node keeps the old secret and must be fixed by hand or join again), and during the
-accept phase the rotation can be aborted (`DELETE .../rotation`; every node drops `next_secret` again, and a late accept
-of the aborted rotation is refused). Skipping is refused while a node to be skipped holds the `next_secret` of another
-rotation. A rotation needs literal secrets: a secret from `${env:NAME}` is rotated in the variable, by hand, as below.
+**Who and when.** The *rotator* is the controller (in a cluster without controller candidates, such as a hot-standby
+pair, the live node with the lowest id). It rotates:
 
-**A rotation is hygiene, not leak recovery.** Whoever holds the old secret can follow the rotation (the new secret is
-sealed with a key derived from the old one, and a holder of the old secret is a full member until the old secret is
-dropped). When the secret has leaked, or a node is lost or not trusted any more:
+- **every 30 days** after the last rotation. A copy of the key taken off a node (a backup, a disk image, a former
+  colleague) stops working within a month, and 30 days is far longer than the grace period below, so a rotation
+  never cuts the previous grace period short;
+- **one day** after a cluster first runs on its configured `cluster.secret`. That secret was typed, generated or
+  copied into the config, so it also sits in config history and backups: moving off it early shrinks that exposure,
+  and the day leaves time to finish setting the cluster up;
+- when an administrator presses **Rotate now** (`POST /api/v1/cluster/secret/rotate` on any node; a node that is not
+  the rotator forwards it).
+
+**How.** A rotation never needs a restart, and every pair of nodes keeps talking at every moment:
+
+1. **Offer.** The rotator generates a new key (256 random bits) and offers it to every live node over the signed
+   cluster transport (`POST /cluster/v1/secret`, `op: offer`), sealed with a key derived from the *current* key
+   (ChaCha20-Poly1305, so it stays confidential on a plaintext link). A node keeps it as its *next* key: it accepts
+   it, it still signs with the current one.
+2. **Switch.** Once every live node acknowledged, the rotator signs with the new key and orders every node to do the
+   same (`op: switch`). The old key stays accepted for the **grace period of 7 days** (one deadline for the whole
+   cluster), so a node that is off for a long weekend, a holiday or a hardware repair comes back on its own; a node
+   away longer joins again with a code, which takes a minute.
+3. **Grace.** Every node drops the old key at the deadline by itself; no order is needed.
+
+Every order carries the rotator's controller term and is refused when a newer term is known (like every controller
+order), every step is idempotent and keyed by the rotation's *epoch* (the Unix ms at which the key was made), and a
+node that is down does not hold a rotation up (it catches up, see below). An offer or a rotation request is only
+taken when signed with the key in use, a switch only when signed with the key it switches to: a holder of the
+previous key alone can fetch the current key during the grace period, but never plant a key of its own. A live node that refuses holds the switch
+back until it accepts; the block shows which node and why. The rotator keeps its progress in
+`<data_dir>/cluster/key-rotation.json` (no key, only its SHA-256). A controller that takes over in the middle finishes
+the rotation: it was live, so it was offered the key before anyone switched, and its own key ring holds it.
+
+**Where the keys live.** In each node's own state, `<data_dir>/cluster/keyring.json` (mode 0600, written atomically),
+never in the config file: the config stays as written, and no key lands in the config history. The keys never appear
+in logs, in the API or in the audit log; the status documents carry only the epoch.
+
+**Precedence.** `cluster.secret` in the config is the bootstrap value. The key ring remembers the SHA-256 of the
+bootstrap it grew from:
+
+- no key ring yet: the config's secrets are used as written;
+- a key ring that grew from the config's `cluster.secret`: the key ring wins;
+- a changed `cluster.secret` (by hand, by a restore, by a re-join): an **override**. The key ring is dropped and the
+  new secret starts a fresh epoch at once. Do it on every node with the same value (as after a leak, below); until a
+  node has it, it is `unauthorized` to the others.
+
+**A node that was away** signs with the old key, which the others still accept during the grace period. It sees a
+newer key epoch in the status of the nodes it polls and fetches the current key from one of them (`op: sync`); the
+answer is sealed with the key that verified its request, so only a holder of the old key can read it. After the grace
+period every node refuses it: its Cluster key block says **The other nodes no longer accept this node's cluster key**,
+the other nodes list it under *needs to join again*, and the rotator logs it. **Make re-join code** next to it (on
+any member; `POST /api/v1/cluster/join-codes { "node_id", "rejoin": true }`) makes a one-time code for that node id;
+pasted in the node's own block (`POST /api/v1/cluster/join { "code", "url", "rejoin": true }`) it receives the key in
+use, keeps its id, roles, zone, TLS files and standby pair, and talks again at once (no restart).
+
+**`${env:NAME}` secrets are not rotated.** A secret from an environment variable is managed outside gammity (a
+secrets store, an orchestrator). Rotating it in gammity's state would silently diverge from the variable: a node set
+up by hand with the variable would be locked out after the first grace period. So when any node takes the secret
+from a variable, the cluster is not rotated (the block says *managed in an environment variable*, and the view's
+`paused` names the node), an offer is refused by such a node, and Rotate now is refused. Rotate it in the variable
+instead, by hand ([below](#rotating-by-hand)).
+
+**After a leak.** A normal rotation keeps the old key accepted for the grace period, and a holder of the old key can
+fetch the new one during it. Press **Rotate now** and tick **The key may have leaked**
+(`{ "revoke_previous": true }`): the old key is dropped at the switch, with no grace period, so only nodes that were
+live get the new key (the others join again with a re-join code). Over a plaintext link the offer can still be read
+by someone on the path who holds the old key; with TLS between the nodes it cannot. When a node is lost or no longer
+trusted, also:
 
 1. Remove the node from `cluster.nodes` on **every** remaining node (and stop it).
 2. On one node set a new secret by hand: edit `cluster.secret` to a new value made with
@@ -245,7 +309,10 @@ dropped). When the secret has leaked, or a node is lost or not trusted any more:
 The same holds for the gammity link ([link.md](link.md#rotating-a-peers-key)): after a leak remove the peer on the
 publisher **and** the upstream on the subscriber, and pair again with a new code.
 
-By hand, a rotation has three steps. Do each step on every node before starting the next; at every moment of it,
+#### Rotating by hand
+
+A cluster whose secret comes from `${env:NAME}` is rotated by hand, in the variable; the deprecated `next_secret` and
+`previous_secret` keep that seamless. Do each step on every node before starting the next; at every moment of it,
 every pair of nodes keeps talking, in both directions.
 
 1. **Accept the new secret.** Set `next_secret` to the new secret. A node now accepts both secrets and still signs
@@ -1014,8 +1081,9 @@ traffic only (there is no `/cluster/v1/streams` route and no `cluster` input typ
   (`ts`, `meta`, `epg`, `preview`, `dvr`, `dvr_mirror`), whatever the `link` output of the stream says (that output
   and its filter are for peers outside the cluster). The key is derived from the cluster secret: HKDF over
   `cluster.secret` with the purpose `link`, and the link signing key from that, so a server outside the cluster cannot
-  sign for a node (it lacks the secret), and a node's link signature is not a cluster signature. During a rotation the
-  keys of `previous_secret` and `next_secret` are accepted too, exactly like the cluster's own keys.
+  sign for a node (it lacks the secret), and a node's link signature is not a cluster signature. The key in use is
+  the rotated cluster key; during a rotation and its grace period the next and previous keys are accepted too, exactly
+  like the cluster's own keys.
 - **Which listener.** Nodes are answered on `/link/v1/` of listeners with the `cluster` role only, signed to the
   node's id. A `link.peers` id is refused there, and a node id is refused on a listener with only the `link` role (a
   node gets nothing extra on a public link listener). Nodes have no request rate limit and no limit on concurrent

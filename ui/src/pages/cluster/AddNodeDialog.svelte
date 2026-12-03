@@ -9,6 +9,8 @@
   import AddressPicker from '../../lib/components/AddressPicker.svelte';
   import InsecurePairing from '../../lib/components/InsecurePairing.svelte';
   import Modal from '../../lib/components/Modal.svelte';
+  import SearchableSelect from '../../lib/form/SearchableSelect.svelte';
+  import { refOptions } from '../../lib/form/refs';
   import PairingCode from '../../lib/components/PairingCode.svelte';
   import '../link/drawer.css';
 
@@ -102,9 +104,9 @@
         </div>
       </fieldset>
       <div class="ld-field">
-        <label class="ld-label" for="{uid}-zone">Zone <span class="opt">(optional)</span></label>
-        <input id="{uid}-zone" class="field" autocomplete="off" spellcheck="false" bind:value={zone} placeholder="amsterdam" />
-        <p class="ld-hint">Used by the balancer to prefer nodes close to the viewer.</p>
+        <label class="ld-label" for="{uid}-zone">Zone (location) <span class="opt">(optional)</span></label>
+        <SearchableSelect id="{uid}-zone" label="Zone (location)" options={refOptions('zone-names', live.configRaw)} bind:value={zone} placeholder="ams" clearable noneLabel="No zone" free mono />
+        <p class="ld-hint">A site or data centre name, e.g. ams. Used to keep streams, transport and viewers local. <a href="https://gammity.com/docs/cluster#zones" target="_blank" rel="noopener noreferrer">How it works</a></p>
       </div>
       <div class="ld-field">
         <label class="ld-label" for="{uid}-exp">Code is valid for</label>

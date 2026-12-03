@@ -84,3 +84,16 @@
   padding: 4px 8px;
   font: inherit;
 }
+
+/* The zones line of the Nodes page and its filter. */
+.cl-zones {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3, 12px);
+  margin-bottom: var(--s-3, 12px);
+}
+.cl-zones p {
+  margin: 0;
+}
