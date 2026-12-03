@@ -1,6 +1,6 @@
 <script lang="ts" module>
-  /** The eight illustrations (lib/illustrations): one per empty state that teaches a next action. */
-  export type Art = 'streams' | 'adapters' | 'softcams' | 'epg' | 'sessions' | 'all-clear' | 'not-found' | 'transcoded';
+  /** The nine illustrations (lib/illustrations): one per empty state that teaches a next action. */
+  export type Art = 'streams' | 'adapters' | 'softcams' | 'epg' | 'sessions' | 'all-clear' | 'not-found' | 'transcoded' | 'link';
 </script>
 
 <script lang="ts">
@@ -10,6 +10,7 @@
   import AllClear from '../illustrations/AllClear.svelte';
   import NoAdapters from '../illustrations/NoAdapters.svelte';
   import NoEpg from '../illustrations/NoEpg.svelte';
+  import NoLink from '../illustrations/NoLink.svelte';
   import NoSessions from '../illustrations/NoSessions.svelte';
   import NoSoftcams from '../illustrations/NoSoftcams.svelte';
   import NoStreams from '../illustrations/NoStreams.svelte';
@@ -47,6 +48,7 @@
       {:else if art === 'sessions'}<NoSessions />
       {:else if art === 'all-clear'}<AllClear />
       {:else if art === 'transcoded'}<NoTranscoded />
+      {:else if art === 'link'}<NoLink />
       {:else}<NotFound />{/if}
     </div>
   {/if}

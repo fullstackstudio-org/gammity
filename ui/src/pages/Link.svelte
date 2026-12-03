@@ -516,7 +516,7 @@
   {/if}
 
   {#if empty}
-    <EmptyState title="This server shares no streams and pulls from no one." text="A link shares streams between gammity servers; a cluster runs several of them as one.">
+    <EmptyState art="link" title="This server shares no streams and pulls from no one." text="A link shares streams between gammity servers; a cluster runs several of them as one.">
       {#if editable}{@render actions()}{/if}
     </EmptyState>
   {:else if config}
