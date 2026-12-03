@@ -587,7 +587,17 @@ impl Engine {
             let Some(stream) = config.stream(&change.id) else {
                 continue;
             };
-            let (plan, runtime) = self.prepare(stream, &id, settings, &config, change.change);
+            let mut what = change.change;
+            if what == StreamChange::ReconcileInputs
+                && let Some(on_air) = self.on_air_input(&id)
+                && gammity_config::diff::input_changes(&self.applied, &config, &change.id)
+                    .touches(&on_air)
+            {
+                // The input on air itself changes or goes: that needs a new stream task.
+                tracing::info!(stream = %id, input = %on_air, "the input on air changed: restarting the stream");
+                what = StreamChange::Restart;
+            }
+            let (plan, runtime) = self.prepare(stream, &id, settings, &config, what);
             plans.push(plan);
             rebuilt.insert(id);
             built.push(runtime);
@@ -762,6 +772,17 @@ impl Engine {
         }
     }
 
+    /// The id of the input on air of running stream `id`, if any.
+    fn on_air_input(&self, id: &StreamId) -> Option<String> {
+        self.extras
+            .get(id)?
+            .analyzers
+            .backup
+            .status()
+            .on_air
+            .clone()
+    }
+
     /// Builds the plan, the runtime record and the used inputs of one stream.
     fn prepare(
         &mut self,
@@ -838,6 +859,8 @@ impl Engine {
         let plan = match change {
             StreamChange::UpdateMeta => ApplyPlan::UpdateMeta(b.spec),
             StreamChange::ReconcileOutputs => ApplyPlan::ReconcileOutputs(b.spec),
+            StreamChange::ReconcileInputs => ApplyPlan::ReconcileInputs(b.spec),
+            StreamChange::ReconcileProcessing => ApplyPlan::ReconcileProcessing(b.spec),
             StreamChange::Restart => ApplyPlan::Restart(b.spec),
             _ => ApplyPlan::Add(b.spec),
         };

@@ -50,8 +50,10 @@
 //! emits no made-up PSI either.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -68,7 +70,10 @@ use crate::stream::control::{
 };
 use crate::stream::health::{self, HealthProbe, HealthSample, InputMonitor};
 use crate::stream::splice::{CutPoint, EsPlan, Holdback, SpliceBuffer, SpliceGate, SpliceInfo};
-use crate::stream::{InputSlotSpec, Pipeline, StageCtx, StreamCarry, StreamId, StreamSettings};
+use crate::stream::{
+    InputSlotSpec, LiveInputs, Pipeline, StageCtx, StreamCarry, StreamId, StreamSettings,
+    same_input,
+};
 
 /// How late a timer-driven stage may run after its wake-up instant. Steady input usually
 /// runs the stages before this, so the timer rarely fires on busy streams.
@@ -218,6 +223,52 @@ impl StreamCore {
     /// Sets the slot of the first input on air (before any packet; not a switch).
     pub(crate) fn set_first_input(&mut self, input: usize) {
         self.ctx.input = input;
+    }
+
+    /// Replaces the pipeline between two input chunks (a processing change while the stream
+    /// runs). What is pending goes out through the old stages first; they then leave their
+    /// state in the carry (continuity counters, timeline) and the new stages continue from it,
+    /// as after a restart. The selector starts on the program of the input on air at once
+    /// when its PAT/PMT are known (`psi`), as on a hard switch to the same input.
+    pub(crate) fn swap_pipeline(
+        &mut self,
+        pipeline: Pipeline,
+        psi: Option<Arc<crate::analyzer::PsiSnapshot>>,
+        now: Instant,
+    ) {
+        self.flush_pending();
+        let mut old = std::mem::replace(&mut self.pipeline, pipeline);
+        let input = self.ctx.input;
+        let pnr = self.ctx.input_pnr;
+        if let Some(carry) = &self.carry {
+            carry.with(|state| {
+                for stage in &mut old.stages {
+                    stage.suspend(state);
+                }
+            });
+        }
+        drop(old);
+        self.ctx = StageCtx::new(now, input);
+        self.ctx.input_pnr = pnr;
+        if let Some(carry) = &self.carry {
+            let ctx = &mut self.ctx;
+            let stages = &mut self.pipeline.stages;
+            carry.with(|state| {
+                for stage in stages.iter_mut() {
+                    stage.resume(state, ctx);
+                }
+            });
+        }
+        if psi.is_some() {
+            self.switch_input(input, psi, None, now);
+        }
+    }
+
+    /// The input on air got another slot index (inputs in front of it were added or removed
+    /// while the stream runs); the input itself and the pipeline stay as they are.
+    pub(crate) fn renumber_input(&mut self, input: usize) {
+        self.ctx.input = input;
+        self.set_active_input(input as u64);
     }
 
     /// Tells the pipeline that input `input` is on air from now on; `psi` is what is already
@@ -442,6 +493,40 @@ pub(crate) struct StreamTaskCtx {
     pub psi: Arc<PsiSnapshot>,
     pub carry: StreamCarry,
     pub cancel: CancellationToken,
+    /// New input sets from the supervisor (`None`: the inputs never change while it runs).
+    pub live: Option<LiveLink>,
+}
+
+/// The supervisor's side channel to a running stream task: new input sets, and the flag the
+/// task sets when it ends because a new set cannot be applied while it runs (the runner then
+/// starts it again at once, without backoff).
+#[derive(Debug)]
+pub(crate) struct LiveLink {
+    pub rx: watch::Receiver<LiveInputs>,
+    pub reconfigure: Arc<AtomicBool>,
+    /// The processing generation of the pipeline the task runs with.
+    pub processing: u64,
+}
+
+/// Waits for a new input set (never, without a live link).
+async fn live_changed(live: &mut Option<LiveLink>) -> Option<LiveInputs> {
+    match live {
+        Some(link) => {
+            if link.rx.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+            Some(link.rx.borrow_and_update().clone())
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// Ends the task so the runner starts it again with the new inputs.
+fn ask_restart(live: Option<&LiveLink>, id: &StreamId) {
+    if let Some(link) = live {
+        tracing::info!(stream = %id, "inputs changed where the stream cannot follow while it runs (input on air): restarting the stream task");
+        link.reconfigure.store(true, Ordering::Release);
+    }
 }
 
 /// A target input being warmed up: its subscription and what it delivered so far.
@@ -560,6 +645,105 @@ impl Failover {
             preparing: false,
             cancel: cancel.child_token(),
         }
+    }
+
+    /// Applies a new input set while the stream runs (`ApplyPlan::ReconcileInputs`): inputs
+    /// that stay the same ([`same_input`]) keep their monitor, health and index mapping;
+    /// changed and new inputs start fresh (when the controller wants them), removed ones stop.
+    /// The input on air, the subscription, the pipeline and the stream bus are untouched.
+    ///
+    /// Returns false, and changes nothing, when the input on air or the controller's active
+    /// input is not kept: then the stream task has to restart.
+    fn reconcile_inputs(&mut self, mut new: Vec<InputSlotSpec>, core: &mut StreamCore) -> bool {
+        let kept: Vec<Option<usize>> = new
+            .iter()
+            .map(|n| self.inputs.iter().position(|o| same_input(o, n)))
+            .collect();
+        let remap = |old: usize| kept.iter().position(|k| *k == Some(old));
+        let on_air = match self.on_air {
+            Some(o) => match remap(o) {
+                Some(n) => Some(n),
+                None => return false,
+            },
+            None => None,
+        };
+        let descs: Vec<InputDesc> = new
+            .iter()
+            .map(|s| InputDesc {
+                priority: s.priority,
+                initial_delay: s.initial_delay,
+            })
+            .collect();
+        if !self.ctl.reconcile(&descs, &kept) {
+            return false;
+        }
+        let mut monitors = Vec::with_capacity(new.len());
+        let mut probes = Vec::with_capacity(new.len());
+        for (slot, k) in new.iter_mut().zip(&kept) {
+            match k {
+                Some(o) => {
+                    // The running monitor feeds the analyzer of the old slot.
+                    slot.analyzer = self.inputs[*o].analyzer.clone();
+                    monitors.push(self.monitors[*o].take());
+                    probes.push(self.probes[*o].take());
+                }
+                None => {
+                    monitors.push(None);
+                    probes.push(None);
+                }
+            }
+        }
+        let added = kept.iter().filter(|k| k.is_none()).count();
+        let removed = self.inputs.len() + added - new.len();
+        // Dropping the old vectors stops the monitors of the inputs that are gone.
+        self.monitors = monitors;
+        self.probes = probes;
+        if let Some(p) = self.preroll.as_mut() {
+            match remap(p.input) {
+                Some(n) => p.input = n,
+                None => self.preroll = None,
+            }
+        }
+        self.pending = self
+            .pending
+            .and_then(|(t, since)| remap(t).map(|n| (n, since)));
+        self.measure = self.measure.take().and_then(|mut m| {
+            m.to = remap(m.to)?;
+            m.from = m.from.and_then(remap);
+            Some(m)
+        });
+        if let Some(n) = on_air
+            && Some(n) != self.on_air
+        {
+            core.renumber_input(n);
+        }
+        self.on_air = on_air;
+        self.inputs = new;
+        // A stream that has a backup input now needs the holdback around a cut.
+        if self.feed.holdback.is_none()
+            && let Some(plan) = &self.on_air_plan
+        {
+            self.feed.holdback = self.holdback_for(plan);
+        }
+        tracing::info!(stream = %self.id, added, removed, inputs = self.inputs.len(), "inputs updated while the stream runs");
+        self.publish_in = 0;
+        true
+    }
+
+    /// Puts a pipeline built from new processing settings in place of the running one (see
+    /// [`StreamCore::swap_pipeline`]); the input on air stays subscribed.
+    fn swap_pipeline(&mut self, core: &mut StreamCore, pipeline: Pipeline, now: Instant) {
+        let psi = self.on_air.and_then(|i| {
+            let slot = &self.inputs[i];
+            slot.analyzer
+                .psi()
+                .filter(|psi| health::program_known(psi, slot.pnr))
+        });
+        core.swap_pipeline(pipeline, psi, now);
+        // The holdback and gate belong to the old stages' view of the program.
+        self.feed = Feed::default();
+        self.on_air_plan = None;
+        tracing::info!(stream = %self.id, "processing updated while the stream runs");
     }
 
     /// The holdback for the input on air with elementary streams `plan`: only a stream with a
@@ -1179,11 +1363,16 @@ pub(crate) async fn run_stream(ctx: StreamTaskCtx) -> Result<(), StreamError> {
         psi,
         carry,
         cancel,
+        mut live,
     } = ctx;
     stats.active_input.set(NO_INPUT);
     if inputs.is_empty() {
-        // A stream without inputs has nothing to do until it is stopped.
-        cancel.cancelled().await;
+        // A stream without inputs has nothing to do until it is stopped, or until it gets
+        // inputs (then it starts again with them).
+        tokio::select! {
+            () = cancel.cancelled() => {}
+            Some(_) = live_changed(&mut live) => ask_restart(live.as_ref(), &id),
+        }
         return Ok(());
     }
     let mut policy_rx = backup.subscribe_policy();
@@ -1232,6 +1421,21 @@ pub(crate) async fn run_stream(ctx: StreamTaskCtx) -> Result<(), StreamError> {
                 if changed.is_ok() {
                     let policy = *policy_rx.borrow_and_update();
                     failover.ctl.set_policy(policy);
+                }
+            }
+            Some(next) = live_changed(&mut live) => {
+                if !failover.reconcile_inputs(next.inputs, &mut core) {
+                    ask_restart(live.as_ref(), &failover.id);
+                    break Ok(());
+                }
+                if let Some(link) = live.as_mut()
+                    && link.processing != next.processing
+                {
+                    link.processing = next.processing;
+                    failover.swap_pipeline(&mut core, next.pipeline.build(), Instant::now());
+                }
+                if let Err(e) = failover.step(&mut core, Instant::now()) {
+                    break Err(e);
                 }
             }
             changed = manual_rx.changed() => {
@@ -1522,6 +1726,7 @@ mod tests {
             psi: Arc::new(PsiSnapshot::new()),
             carry: StreamCarry::default(),
             cancel: cancel.clone(),
+            live: None,
         };
         let task = tokio::spawn(run_stream(ctx));
         assert!(mock::wait_until(Duration::from_secs(1), || source.is_running()).await);
@@ -1570,6 +1775,7 @@ mod tests {
             psi: Arc::new(PsiSnapshot::new()),
             carry: StreamCarry::default(),
             cancel: cancel.clone(),
+            live: None,
         };
         let task = tokio::spawn(run_stream(ctx));
         assert!(mock::wait_until(Duration::from_secs(1), || source.is_running()).await);
@@ -1611,6 +1817,7 @@ mod tests {
             psi: Arc::new(PsiSnapshot::new()),
             carry: StreamCarry::default(),
             cancel: cancel.clone(),
+            live: None,
         };
         let task = tokio::spawn(run_stream(ctx));
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1913,6 +2120,7 @@ mod tests {
             psi: Arc::new(PsiSnapshot::new()),
             carry: StreamCarry::default(),
             cancel: cancel.clone(),
+            live: None,
         };
         let task = tokio::spawn(run_stream(ctx));
 
@@ -2032,6 +2240,7 @@ mod tests {
             psi: Arc::new(PsiSnapshot::new()),
             carry: StreamCarry::default(),
             cancel: cancel.clone(),
+            live: None,
         };
         let task = tokio::spawn(run_stream(ctx));
         let mut sa = Synth::new(0, 0);
@@ -2114,6 +2323,7 @@ mod tests {
             psi: Arc::new(PsiSnapshot::new()),
             carry: StreamCarry::default(),
             cancel: cancel.clone(),
+            live: None,
         };
         let task = tokio::spawn(run_stream(ctx));
         let mut sa = Synth::new(0, 0);

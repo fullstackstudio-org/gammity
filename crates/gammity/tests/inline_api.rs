@@ -314,8 +314,8 @@ fn an_inline_stream_is_one_stream_in_the_api() {
     let (code, _) = call(&n, "POST", "/api/v1/streams/plain/transcode/restart", None);
     assert_eq!(code, 404);
 
-    // A plan of a change of the renditions restarts only the worker; a change of the inputs
-    // restarts the stream and says what each part does.
+    // A plan of a change of the renditions restarts only the worker; a new backup input is
+    // taken by the running parts, and the plan says what each part does.
     let patch = json!({ "transcode": { "renditions": [rendition("hd", 720, 2000), rendition("sd", 360, 900)] } });
     let (code, plan) = call(
         &n,
@@ -351,9 +351,14 @@ fn an_inline_stream_is_one_stream_in_the_api() {
         .find(|i| i["id"] == "tv")
         .cloned()
         .expect("an item of the stream");
-    assert_eq!(item["action"], "restart", "{plan}");
+    // A new backup input reaches the running parts without a restart.
+    assert_eq!(item["action"], "reconcile_inputs", "{plan}");
+    assert_eq!(item["interrupts"], false, "{plan}");
     let text = item["description"].as_str().unwrap();
-    assert!(text.contains("the source part restarts"), "{text}");
+    assert!(
+        text.contains("the source part updates its inputs while it runs"),
+        "{text}"
+    );
     assert!(!text.contains('~'), "{text}");
 
     // No listing names an internal id.

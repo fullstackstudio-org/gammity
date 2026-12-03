@@ -167,6 +167,45 @@ pub struct StreamSpec {
     pub settings: StreamSettings,
 }
 
+/// The inputs of a running stream as the supervisor hands them to its stream task, which
+/// applies a new set without restarting where it can ([`StreamSpec`] changes that only touch
+/// inputs not on air; see `ApplyPlan::ReconcileInputs`).
+#[derive(Debug, Clone)]
+pub struct LiveInputs {
+    /// Input slots in config order.
+    pub inputs: Vec<InputSlotSpec>,
+    /// The pipeline factory that goes with them (used by the next start of the task).
+    pub pipeline: Arc<dyn PipelineFactory>,
+    /// Bumped when the processing changed: the running task then swaps its pipeline for one
+    /// built from `pipeline`, between two input chunks (`ApplyPlan::ReconcileProcessing`).
+    pub processing: u64,
+}
+
+impl LiveInputs {
+    /// The inputs and pipeline of `spec`, with processing generation `processing`.
+    pub fn of(spec: &StreamSpec, processing: u64) -> Self {
+        Self {
+            inputs: spec.inputs.clone(),
+            pipeline: Arc::clone(&spec.pipeline),
+            processing,
+        }
+    }
+}
+
+/// Whether two input slots are the same input for a running stream: same id, same source
+/// (key), same demand and program, same timings and no descrambling signal. Only the priority
+/// may differ. A kept input keeps its running monitor and health.
+pub(crate) fn same_input(a: &InputSlotSpec, b: &InputSlotSpec) -> bool {
+    a.id == b.id
+        && a.source.key() == b.source.key()
+        && a.demand == b.demand
+        && a.pnr == b.pnr
+        && a.initial_delay == b.initial_delay
+        && a.no_data_after == b.no_data_after
+        && a.health.is_none()
+        && b.health.is_none()
+}
+
 /// Context handed to selectors and stages on every call. The stream task keeps one context
 /// for the life of the pipeline, so it also carries state the selector shares with the stages.
 #[derive(Debug, Clone)]

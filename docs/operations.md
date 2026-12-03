@@ -13,8 +13,10 @@ touched. The dashboard asks for a [change plan](api.md#change-plans) first and s
 dialog. The tables below follow the diff rules and the severities of the plan
 (`crates/gammity-api/src/plan.rs`).
 
-Changing one stream restarts that stream only. Its stream bus and its unchanged outputs stay, so viewers of its
-unchanged HTTP outputs stay connected and see a gap of well under a second (the `edit_isolation` test measures it on
+Changing one stream touches that stream only, and most changes do not restart it at all: a new fallback, a backup
+input added, changed or removed, or new processing settings are taken by the running stream (see the table). When a
+stream does restart, its stream bus and its unchanged outputs stay, so viewers of its unchanged HTTP outputs stay
+connected and see a gap of well under a second (the `edit_isolation` test measures it on
 the stream's own UDP output and checks that two other streams, one of them sharing the same source, never restart,
 show no CC errors and no gap above 100 ms, and that the shared source and their analyzers keep running).
 
@@ -27,8 +29,11 @@ the old URLs lose it. The plan shows it as one `rename` item (`local`, or `wide`
 | Change | Action | Severity |
 |---|---|---|
 | `name`, `description`, `tags`, `category`, `logo`, `image`, `tvg_id`, `play`, `backup`, `processing.service`, the contents of `epg` | `update_meta`: applied live | `meta` |
+| `on_demand` (switched on or off, `idle_timeout_s`) | `update_meta`: applied live; a running stream keeps running (without viewers it stops after the idle timeout), an idle stream that is no longer on demand starts | `meta` |
 | only `outputs` (and maybe the fields above) | `reconcile_outputs`: added outputs start, changed ones restart, removed ones stop; the stream and its other outputs keep running | `local` |
-| anything else: `inputs`, other `processing` fields, `on_demand`, `scramble`, adding or removing `epg`, ... | `restart` of this stream | `local`; `wide` when a multiplex has a service from it or a `stream` input reads it |
+| only `inputs` (added, changed or removed inputs, priorities, the fallback in force: `backup.fallback`, `settings.failover.fallback`, an `image` input last; maybe outputs and the fields above too) | `reconcile_inputs`: the running stream takes the new inputs; the input on air, its source subscription, the pipeline, the stream bus and the continuity counters stay. New inputs start when failover wants them, removed ones stop. It is a `restart` instead when the input on air is one of the changed or removed inputs (the plan of a running server checks which input is on air) or when every input changes | `local`, no interruption |
+| only `processing` fields other than `service` (`pid_map`, `keep_pids`, `drop_pids`, `pid_layout`, `languages`, `set_pnr`/`set_tsid`/`set_onid`, `psi` intervals, `scte35`, `timestamps`, `ca`; maybe outputs and the fields above too) | `reconcile_processing`: the running stream swaps its pipeline between two input chunks; the inputs stay subscribed, continuity counters and PSI versions continue, the output follows the new settings from the next packet | `local`, no interruption |
+| inputs and processing at once; inputs or processing of a stream with a descrambling input (`descramble`, or the adapter's or the global default); `scramble`; adding or removing a generating `epg`; anything else | `restart` of this stream | `local`; `wide` when a multiplex has a service from it or a `stream` input reads it |
 | new or enabled / deleted or disabled | `add` / `remove` | `local`; removing is `wide` when a multiplex or a `stream` input uses it |
 
 **Multiplexes** (matched on `id`):
@@ -545,8 +550,9 @@ An on-demand stream does not use its inputs while nobody watches. Its outputs an
 - Outputs that push data to a destination (`udp`, `srt` in `caller` mode) cannot be combined with `on_demand`:
   the config is rejected, because such an output would need the stream to run for nobody. Disable or remove
   them. Playlist requests never start a stream.
-- `POST /streams/{id}/restart` on an idle stream keeps it idle. Changing `on_demand` restarts the stream task;
-  a stream that was idle stays idle.
+- `POST /streams/{id}/restart` on an idle stream keeps it idle. Changing `on_demand` restarts nothing: a running
+  stream keeps running (and stops after the idle timeout without viewers), an idle stream stays idle, and an idle
+  stream that is no longer on demand starts.
 
 ## On-demand HLS and DASH outputs
 

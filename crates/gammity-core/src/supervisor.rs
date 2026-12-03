@@ -15,6 +15,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
@@ -31,8 +32,8 @@ use crate::publisher::{MuxInfo, Publisher, PublisherDirectory};
 use crate::registry::SourceRegistry;
 use crate::restart::{Backoff, Exit, RestartPolicy, STOP_TIMEOUT, TaskHandle, sleep_or_cancel};
 use crate::stats::{BusStats, OutputStats, StreamStats};
-use crate::stream::task::{StreamTaskCtx, run_stream};
-use crate::stream::{StreamCarry, StreamId, StreamMeta, StreamSpec};
+use crate::stream::task::{LiveLink, StreamTaskCtx, run_stream};
+use crate::stream::{LiveInputs, StreamCarry, StreamId, StreamMeta, StreamSpec};
 
 /// What to do with one stream; produced by the config diff (task 1.8).
 #[derive(Debug, Clone)]
@@ -44,6 +45,18 @@ pub enum ApplyPlan {
     /// Only outputs changed: stop removed or changed outputs (by id and fingerprint), start
     /// new ones. The stream task keeps running.
     ReconcileOutputs(StreamSpec),
+    /// Inputs that are not on air were added, removed or changed (maybe outputs as well): the
+    /// running stream task takes the new input set without restarting (the input on air, the
+    /// pipeline, the stream bus and the continuity counters stay), then outputs are
+    /// reconciled. When the input on air itself is affected, the stream task restarts at once
+    /// with the new inputs (as with [`ApplyPlan::Restart`]).
+    ReconcileInputs(StreamSpec),
+    /// The processing changed (maybe inputs not on air and outputs as well): the running
+    /// stream task swaps its pipeline for a new one between two input chunks. Inputs keep
+    /// running and stay subscribed, the stream bus and the continuity counters stay (the new
+    /// stages continue from the old ones' carried state, as after a restart), outputs are
+    /// reconciled.
+    ReconcileProcessing(StreamSpec),
     /// Inputs or processing changed: restart the stream task (the stream bus and unchanged
     /// outputs stay), then reconcile outputs.
     Restart(StreamSpec),
@@ -164,6 +177,10 @@ struct StreamSlot {
     psi: Arc<PsiSnapshot>,
     /// Carried over from one run of the stream task to the next (lives as long as `bus`).
     carry: StreamCarry,
+    /// The input set the stream task runs with; a new one reaches the running task.
+    live: watch::Sender<LiveInputs>,
+    /// Set by the stream task when it ends to take a new input set (no backoff, no error).
+    reconfigure: Arc<AtomicBool>,
     cancel: CancellationToken,
     runner: Option<TaskHandle>,
     outputs: OutputSet,
@@ -337,6 +354,8 @@ impl Supervisor {
                     None => self.add(spec),
                 }
             }
+            ApplyPlan::ReconcileInputs(spec) => self.reconcile_live(spec, false).await,
+            ApplyPlan::ReconcileProcessing(spec) => self.reconcile_live(spec, true).await,
             ApplyPlan::ReconcileOutputs(spec) => match self.streams.get_mut(&spec.id) {
                 Some(slot) => {
                     slot.spec.meta = spec.meta.clone();
@@ -352,11 +371,38 @@ impl Supervisor {
         }
     }
 
+    /// Hands a new input set (and with `processing` a new pipeline) to the running stream; see
+    /// [`ApplyPlan::ReconcileInputs`] and [`ApplyPlan::ReconcileProcessing`].
+    async fn reconcile_live(&mut self, spec: StreamSpec, processing: bool) {
+        match self.streams.get_mut(&spec.id) {
+            Some(slot) if slot.spec.settings.bus_capacity == spec.settings.bus_capacity => {
+                if processing {
+                    tracing::info!(stream = %spec.id, "updating the processing of the running stream");
+                } else {
+                    tracing::info!(stream = %spec.id, "updating the inputs of the running stream");
+                }
+                slot.spec.meta = spec.meta.clone();
+                Self::reconcile_outputs(&self.tracker, &self.config, slot, &spec.outputs).await;
+                let generation = slot.live.borrow().processing + u64::from(processing);
+                slot.live.send_replace(LiveInputs::of(&spec, generation));
+                slot.spec = spec;
+            }
+            // A new bus capacity needs a new slot.
+            Some(_) => {
+                self.remove(&spec.id).await;
+                self.add(spec);
+            }
+            None => self.add(spec),
+        }
+    }
+
     fn add(&mut self, spec: StreamSpec) {
         tracing::info!(stream = %spec.id, "starting stream");
         let bus = StreamBusTx::new(spec.settings.bus_capacity);
         let cancel = self.cancel.child_token();
         let mut slot = StreamSlot {
+            live: watch::Sender::new(LiveInputs::of(&spec, 0)),
+            reconfigure: Arc::new(AtomicBool::new(false)),
             bus,
             stats: Arc::new(StreamStats::default()),
             psi: Arc::new(PsiSnapshot::new()),
@@ -385,6 +431,8 @@ impl Supervisor {
             runner.stop(timeout).await;
         }
         Self::reconcile_outputs(&self.tracker, &self.config, &mut slot, &spec.outputs).await;
+        let generation = slot.live.borrow().processing;
+        slot.live.send_replace(LiveInputs::of(&spec, generation));
         slot.spec = spec;
         // A stopped on-demand stream stays stopped; it starts with its next viewer.
         if was_started || !self.on_demand.contains(&slot.spec.id) {
@@ -437,6 +485,8 @@ impl Supervisor {
             stats: Arc::clone(&slot.stats),
             psi: Arc::clone(&slot.psi),
             carry: slot.carry.clone(),
+            live: slot.live.subscribe(),
+            reconfigure: Arc::clone(&slot.reconfigure),
             restart: self.config.restart,
             stop_timeout: self.config.stop_timeout,
             cancel: cancel.clone(),
@@ -478,21 +528,26 @@ struct StreamRunner {
     stats: Arc<StreamStats>,
     psi: Arc<PsiSnapshot>,
     carry: StreamCarry,
+    live: watch::Receiver<LiveInputs>,
+    reconfigure: Arc<AtomicBool>,
     restart: RestartPolicy,
     stop_timeout: Duration,
     cancel: CancellationToken,
 }
 
 impl StreamRunner {
-    async fn run(self) {
+    async fn run(mut self) {
         let mut backoff = Backoff::new(self.restart);
         while !self.cancel.is_cancelled() {
             self.stats.starts.inc();
+            // The input set in force now (it may have changed since the stream was planned).
+            let current = self.live.borrow_and_update().clone();
+            self.reconfigure.store(false, Ordering::Release);
             let ctx = StreamTaskCtx {
                 id: self.spec.id.clone(),
-                inputs: self.spec.inputs.clone(),
+                inputs: current.inputs,
                 backup: self.spec.backup.clone(),
-                pipeline: self.spec.pipeline.build(),
+                pipeline: current.pipeline.build(),
                 settings: self.spec.settings,
                 registry: self.registry.clone(),
                 out: self.bus.clone(),
@@ -500,6 +555,11 @@ impl StreamRunner {
                 psi: Arc::clone(&self.psi),
                 carry: self.carry.clone(),
                 cancel: self.cancel.child_token(),
+                live: Some(LiveLink {
+                    rx: self.live.clone(),
+                    reconfigure: Arc::clone(&self.reconfigure),
+                    processing: current.processing,
+                }),
             };
             let started = Instant::now();
             let handle = self.tracker.spawn(run_stream(ctx));
@@ -507,6 +567,11 @@ impl StreamRunner {
             else {
                 break;
             };
+            if matches!(exit, Exit::Ok) && self.reconfigure.swap(false, Ordering::AcqRel) {
+                // Ended to take new inputs: start again at once.
+                self.stats.restarts.inc();
+                continue;
+            }
             let reason = match exit {
                 Exit::Ok => "stream task ended".to_owned(),
                 Exit::Failed(e) => e,
@@ -522,5 +587,195 @@ impl StreamRunner {
             }
             self.stats.restarts.inc();
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::mock::{self, MockOutputFactory, MockOutputMode, MockPipeline, MockSourceFactory};
+    use crate::stream::backup::{BackupMode, BackupPolicy};
+    use crate::stream::{BackupHandle, InputSlotSpec, StreamSettings};
+    use crate::{Demand, OutputId};
+
+    const PID: u16 = 0x100;
+    const WAIT: Duration = Duration::from_secs(20);
+
+    fn input(id: &str, source: &MockSourceFactory, priority: u32) -> InputSlotSpec {
+        InputSlotSpec::new(id, source.as_factory(), Demand::all()).with_priority(priority)
+    }
+
+    fn spec(
+        inputs: Vec<InputSlotSpec>,
+        backup: &BackupHandle,
+        pipeline: &MockPipeline,
+        out: &MockOutputFactory,
+    ) -> StreamSpec {
+        StreamSpec {
+            id: StreamId::new("s"),
+            meta: StreamMeta {
+                name: "s".to_owned(),
+            },
+            inputs,
+            backup: backup.clone(),
+            pipeline: pipeline.as_factory(),
+            outputs: vec![OutputSpec {
+                id: OutputId::new("out"),
+                fingerprint: 1,
+                factory: out.as_factory(),
+                gate: crate::gate::SendGate::open(),
+            }],
+            settings: StreamSettings::default(),
+        }
+    }
+
+    /// Feeds `a` until the output received `more` new packets.
+    async fn flows(a: &MockSourceFactory, out: &MockOutputFactory, n: &mut u64, more: usize) {
+        let before = out.seqs().len();
+        assert!(
+            mock::wait_until(WAIT, || {
+                a.feed(mock::chunk(PID, *n * 7, 7));
+                *n += 1;
+                out.seqs().len() >= before + more
+            })
+            .await,
+            "the input on air keeps reaching the output"
+        );
+    }
+
+    fn assert_continuous(seqs: &[u64]) {
+        let first = seqs.iter().position(|&s| s % 7 == 0).unwrap_or(0);
+        for w in seqs[first..].windows(2) {
+            assert_eq!(w[1], w[0] + 1, "a packet was lost or repeated");
+        }
+    }
+
+    #[tokio::test]
+    async fn backup_inputs_change_without_restarting_the_stream() {
+        let tracker = TaskTracker::new();
+        let registry = SourceRegistry::new(tracker.clone());
+        let mut sup = Supervisor::new(registry, SupervisorConfig::default());
+        let backup = BackupHandle::default();
+        // No automatic switching (the mock inputs carry no PSI); every input runs.
+        backup.set_policy(BackupPolicy {
+            mode: BackupMode::Disabled,
+            warm_standby: true,
+            ..BackupPolicy::default()
+        });
+        let pipeline = MockPipeline::new();
+        let out = MockOutputFactory::new(MockOutputMode::Reading);
+        let a = MockSourceFactory::new("mock://a");
+        let b = MockSourceFactory::new("mock://b");
+        let fallback = MockSourceFactory::new("mock://fallback");
+        sup.apply(ApplyPlan::Add(spec(
+            vec![input("a", &a, 1)],
+            &backup,
+            &pipeline,
+            &out,
+        )))
+        .await;
+        let id = StreamId::new("s");
+        let stats = sup.view().stream(&id).unwrap().stats;
+        let bus = sup.view().stream(&id).unwrap().bus;
+        let mut n = 0;
+        flows(&a, &out, &mut n, 70).await;
+
+        // A backup and a fallback are added: they start, the stream keeps running.
+        sup.apply(ApplyPlan::ReconcileInputs(spec(
+            vec![
+                input("a", &a, 1),
+                input("b", &b, 2),
+                input("fb", &fallback, 3),
+            ],
+            &backup,
+            &pipeline,
+            &out,
+        )))
+        .await;
+        assert!(mock::wait_until(WAIT, || b.is_running() && fallback.is_running()).await);
+        assert!(
+            mock::wait_until(WAIT, || backup.status().inputs.len() == 3).await,
+            "the controller knows the new inputs"
+        );
+        assert_eq!(backup.status().on_air.as_deref(), Some("a"));
+        flows(&a, &out, &mut n, 70).await;
+
+        // The fallback changes (another source, same id), a backup goes in front of `a`, `b` is
+        // removed: still no restart, `a` stays on air at its new index.
+        let fallback2 = MockSourceFactory::new("mock://fallback2");
+        let c = MockSourceFactory::new("mock://c");
+        sup.apply(ApplyPlan::ReconcileInputs(spec(
+            vec![
+                input("c", &c, 2),
+                input("a", &a, 1),
+                input("fb", &fallback2, 3),
+            ],
+            &backup,
+            &pipeline,
+            &out,
+        )))
+        .await;
+        assert!(mock::wait_until(WAIT, || fallback2.is_running() && c.is_running()).await);
+        assert!(
+            mock::wait_until(WAIT, || {
+                let s = backup.status();
+                s.inputs.iter().map(|i| i.id.as_str()).collect::<Vec<_>>() == ["c", "a", "fb"]
+            })
+            .await
+        );
+        assert_eq!(backup.status().on_air.as_deref(), Some("a"));
+        flows(&a, &out, &mut n, 70).await;
+        assert_eq!(stats.active_input.get(), 1);
+
+        // Back to the single input.
+        sup.apply(ApplyPlan::ReconcileInputs(spec(
+            vec![input("a", &a, 1)],
+            &backup,
+            &pipeline,
+            &out,
+        )))
+        .await;
+        assert!(mock::wait_until(WAIT, || backup.status().inputs.len() == 1).await);
+        flows(&a, &out, &mut n, 70).await;
+
+        assert_eq!(pipeline.builds(), 1, "the pipeline was never rebuilt");
+        assert_eq!(stats.starts.get(), 1);
+        assert_eq!(stats.restarts.get(), 0);
+        assert_eq!(a.starts(), 1, "the source on air was never restarted");
+        assert_eq!(out.starts(), 1, "the output kept running");
+        let view = sup.view().stream(&id).unwrap();
+        assert!(view.bus.same_bus(&bus), "the stream bus stayed");
+        assert_continuous(&out.seqs());
+
+        // New processing: the pipeline is swapped in the running task.
+        sup.apply(ApplyPlan::ReconcileProcessing(spec(
+            vec![input("a", &a, 1)],
+            &backup,
+            &pipeline,
+            &out,
+        )))
+        .await;
+        assert!(mock::wait_until(WAIT, || pipeline.builds() == 2).await);
+        flows(&a, &out, &mut n, 70).await;
+        assert_eq!(stats.starts.get(), 1, "the stream task kept running");
+        assert_eq!(stats.restarts.get(), 0);
+        assert_eq!(a.starts(), 1, "the input stayed subscribed");
+        assert_continuous(&out.seqs());
+
+        // The input on air itself changes: now the stream task restarts (once, at once).
+        let a2 = MockSourceFactory::new("mock://a2");
+        sup.apply(ApplyPlan::ReconcileInputs(spec(
+            vec![input("a", &a2, 1)],
+            &backup,
+            &pipeline,
+            &out,
+        )))
+        .await;
+        assert!(mock::wait_until(WAIT, || pipeline.builds() == 3).await);
+        assert!(mock::wait_until(WAIT, || a2.is_running()).await);
+        flows(&a2, &out, &mut 0, 70).await;
+        assert_eq!(stats.restarts.get(), 1);
+        sup.shutdown().await;
     }
 }

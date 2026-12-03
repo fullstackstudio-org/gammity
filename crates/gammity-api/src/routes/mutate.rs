@@ -253,6 +253,16 @@ where
     }
 }
 
+/// The input on air of running stream `id` (for the plan: a change of it restarts the stream).
+fn on_air(runtime: &gammity_core::RuntimeRegistry, id: &str) -> Option<String> {
+    runtime
+        .get(&gammity_core::StreamId::new(id))?
+        .backup
+        .status()
+        .on_air
+        .clone()
+}
+
 /// The validation part of a plan for a config that loaded with `warnings`.
 fn valid_with(warnings: &[gammity_config::Issue]) -> ValidationResult {
     ValidationResult {
@@ -297,18 +307,20 @@ where
     let base = snapshot.revision.clone();
     let store = api.config().clone();
     let cluster = api.cluster().cloned();
+    let runtime = api.runtime().clone();
     let mut draft = Draft::new((*before).clone(), (*snapshot.document).clone());
     let result = tokio::task::spawn_blocking(move || {
         mutate(&mut draft)?;
         let (next, _) = draft.into_parts();
         let plan = match gammity_config::load::finish(next) {
             Ok(loaded) => {
-                let mut plan = crate::plan::build_renamed(
+                let mut plan = crate::plan::build_renamed_live(
                     &store.effective_of(&before),
                     &store.effective_of(&Arc::new(loaded.config.clone())),
                     &base,
                     valid_with(&loaded.warnings),
                     rename.as_ref().map(|(o, n)| (o.as_str(), n.as_str())),
+                    &|id| on_air(&runtime, id),
                 );
                 plan.cluster = cluster
                     .as_ref()
@@ -421,6 +433,7 @@ where
         shared: tag.clone(),
     };
     let cluster = api.cluster().cloned();
+    let runtime = api.runtime().clone();
     let gate_cluster = cluster.clone();
     let gate_actor = meta.actor.clone();
     let written: Arc<std::sync::Mutex<Option<Committed>>> = Arc::default();
@@ -462,12 +475,14 @@ where
         let warnings = store.snapshot().warnings.clone();
         // What the change does at runtime: both sides with the derived overlay in use (the
         // file configs themselves when nothing is derived).
-        let plan = crate::plan::build_renamed(
+        // Read before the change reaches the streams: the input on air it was planned against.
+        let plan = crate::plan::build_renamed_live(
             &store.effective_of(&applied.before),
             &store.effective_of(&applied.after),
             &applied.base,
             valid_with(&warnings),
             rename.as_ref().map(|(o, n)| (o.as_str(), n.as_str())),
+            &|id| on_air(&runtime, id),
         );
         Ok::<_, MutationError>((applied, plan))
     })

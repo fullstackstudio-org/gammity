@@ -3,7 +3,7 @@
 //! Three streams play looping fixture files to UDP outputs on loopback through the full
 //! server (store, API, engine loop). `a` and `b` read the same file, so they share one source
 //! in the `SourceRegistry`; `c` reads another file. The test edits `a` through the per-entity
-//! API (a processing change, which restarts it, then an output-only change, which only
+//! API (a change of its only input, which restarts it, then an output-only change, which only
 //! reconciles its outputs), saves it again unchanged and saves the whole config unchanged. It
 //! checks that:
 //!
@@ -137,14 +137,19 @@ fn file_input(name: &str) -> Value {
     json!([{ "type": "file", "id": "f", "path": fixture(name) }])
 }
 
+/// Stream `a`; `pat_ms` 200 also renames its input (`f2`), which restarts it.
 fn stream_a(port: u16, pat_ms: u32, extra_output: Option<u16>) -> Value {
     let mut outputs = vec![udp("u", port), json!({ "type": "http_ts", "id": "h" })];
     if let Some(p) = extra_output {
         outputs.push(udp("u2", p));
     }
+    let mut inputs = file_input("mpeg2_mp2_spts.ts");
+    if pat_ms == 200 {
+        inputs[0]["id"] = json!("f2");
+    }
     json!({
         "id": "a",
-        "inputs": file_input("mpeg2_mp2_spts.ts"),
+        "inputs": inputs,
         "processing": { "psi": { "pat_interval_ms": pat_ms } },
         "outputs": outputs,
     })
@@ -231,7 +236,7 @@ async fn editing_one_stream_leaves_the_others_alone() {
     let (b_cc, c_cc) = (rb.cc_errors(), rc.cc_errors());
     let b_analyzed = analyzed(&server, "b");
 
-    // 1. A processing change of `a`: only `a` restarts.
+    // 1. Its only input (and its processing) changes: only `a` restarts.
     ra.reset_gap();
     let r = server
         .call_json(

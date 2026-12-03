@@ -36,6 +36,9 @@ use crate::dto::{ChangePlan, PlanItem, PlanItemKind, PlanSeverity, ValidationRes
 /// largest gap on the restarted stream's own UDP output stays well below a second).
 const RESTART_GAP: &str = "a short gap on its outputs, well under a second";
 
+/// The input on air of a running stream, by stream id (`None`: not running, or unknown).
+pub type OnAir<'a> = &'a (dyn Fn(&str) -> Option<String> + Sync);
+
 /// The plan of changing `before` into `after`, valid, with `warnings` of the new config.
 #[must_use]
 pub fn build(
@@ -44,6 +47,20 @@ pub fn build(
     base: &Revision,
     validation: ValidationResult,
 ) -> ChangePlan {
+    build_live(before, after, base, validation, &|_| None)
+}
+
+/// [`build`] for the running process: a stream whose inputs change
+/// ([`StreamChange::ReconcileInputs`]) is a `restart` when its input on air (`on_air`) is one
+/// of the changed or removed inputs, so the plan names exactly the streams that restart.
+#[must_use]
+pub fn build_live(
+    before: &Config,
+    after: &Config,
+    base: &Revision,
+    validation: ValidationResult,
+    on_air: OnAir<'_>,
+) -> ChangePlan {
     // The runtime applies the lowered config (AD-75); callers pass effective configs, which
     // are lowered already, and file configs are lowered here.
     let lowered = lower_pair(before, after);
@@ -51,7 +68,16 @@ pub fn build(
         Some((b, a)) => (&**b, &**a),
         None => (before, after),
     };
-    let diff = gammity_config::diff(before, after);
+    let mut diff = gammity_config::diff(before, after);
+    for d in &mut diff.streams {
+        if d.change == StreamChange::ReconcileInputs
+            && on_air(&d.id).is_some_and(|input| {
+                gammity_config::diff::input_changes(before, after, &d.id).touches(&input)
+            })
+        {
+            d.change = StreamChange::Restart;
+        }
+    }
     let mut items = Vec::new();
     let ctx = Ctx { before, after };
     let inline = InlinePlan::new(before, after, &diff);
@@ -125,7 +151,20 @@ pub fn build_renamed(
     validation: ValidationResult,
     rename: Option<(&str, &str)>,
 ) -> ChangePlan {
-    let mut plan = build(before, after, base, validation);
+    build_renamed_live(before, after, base, validation, rename, &|_| None)
+}
+
+/// [`build_renamed`] with the inputs on air of the running process (see [`build_live`]).
+#[must_use]
+pub fn build_renamed_live(
+    before: &Config,
+    after: &Config,
+    base: &Revision,
+    validation: ValidationResult,
+    rename: Option<(&str, &str)>,
+    on_air: OnAir<'_>,
+) -> ChangePlan {
+    let mut plan = build_live(before, after, base, validation, on_air);
     let Some((old, new)) = rename else {
         return plan;
     };
@@ -689,6 +728,71 @@ impl Ctx<'_> {
                      outputs keep running.",
                     parts.join("; ")
                 );
+            }
+            StreamChange::ReconcileInputs => {
+                let changes = gammity_config::diff::input_changes(self.before, self.after, id);
+                let mut parts = Vec::new();
+                if !changes.added.is_empty() {
+                    parts.push(format!("adds {}", list(&changes.added)));
+                }
+                if !changes.changed.is_empty() {
+                    parts.push(format!("changes {}", list(&changes.changed)));
+                }
+                if !changes.removed.is_empty() {
+                    parts.push(format!("removes {}", list(&changes.removed)));
+                }
+                if parts.is_empty() {
+                    parts.push("changes their priorities".to_owned());
+                }
+                let mut text = format!(
+                    "Updates the inputs of stream `{id}` while it runs ({}); the input on air \
+                     stays, viewers are not interrupted (the stream would restart only if the \
+                     input on air were one of the changed or removed inputs)",
+                    parts.join(", ")
+                );
+                let (o, n) = (json(&old?), json(&new?));
+                if o.get("outputs") != n.get("outputs") {
+                    let (added, changed, removed) = output_changes(&o, &n);
+                    item.interrupts = !changed.is_empty() || !removed.is_empty();
+                    text.push_str(&format!(
+                        "; outputs: {}",
+                        output_phrase(&added, &changed, &removed)
+                    ));
+                }
+                text.push('.');
+                item.description = text;
+            }
+            StreamChange::ReconcileProcessing => {
+                let processing = format!("{prefix}.processing");
+                let changed: Vec<String> = item
+                    .fields
+                    .iter()
+                    .filter(|f| f.starts_with(&processing))
+                    .map(|f| f.replacen(&format!("{prefix}."), "", 1))
+                    .collect();
+                let changed: Vec<String> =
+                    changed.into_iter().filter(|f| f != "processing").collect();
+                let what = if changed.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", changed.join(", "))
+                };
+                let mut text = format!(
+                    "Updates the processing of stream `{id}` while it runs{what}: its inputs keep \
+                     running and the output follows the new settings from the next packet, \
+                     viewers stay connected"
+                );
+                let (o, n) = (json(&old?), json(&new?));
+                if o.get("outputs") != n.get("outputs") {
+                    let (added, changed, removed) = output_changes(&o, &n);
+                    item.interrupts = !changed.is_empty() || !removed.is_empty();
+                    text.push_str(&format!(
+                        "; outputs: {}",
+                        output_phrase(&added, &changed, &removed)
+                    ));
+                }
+                text.push('.');
+                item.description = text;
             }
             StreamChange::Restart => {
                 let (streams, muxes) = Self::dependents(self.after, id);
@@ -1500,8 +1604,9 @@ impl<'a> InlinePlan<'a> {
             StreamChange::Unchanged => 0,
             StreamChange::UpdateMeta => 1,
             StreamChange::ReconcileOutputs => 2,
-            StreamChange::Restart => 3,
-            StreamChange::Add | StreamChange::Remove => 4,
+            StreamChange::ReconcileInputs | StreamChange::ReconcileProcessing => 3,
+            StreamChange::Restart => 4,
+            StreamChange::Add | StreamChange::Remove => 5,
         };
         let changed: Vec<(String, StreamChange)> = self
             .diff
@@ -1542,6 +1647,8 @@ impl<'a> InlinePlan<'a> {
                 let what = match c {
                     StreamChange::UpdateMeta => "updates while it runs",
                     StreamChange::ReconcileOutputs => "reconciles its outputs",
+                    StreamChange::ReconcileInputs => "updates its inputs while it runs",
+                    StreamChange::ReconcileProcessing => "updates its processing while it runs",
                     StreamChange::Restart => "restarts",
                     StreamChange::Add => "starts",
                     StreamChange::Remove => "stops",
@@ -1741,6 +1848,73 @@ mod tests {
     }
 
     #[test]
+    fn a_fallback_or_backup_input_restarts_nothing_unless_it_is_on_air() {
+        let valid = || ValidationResult {
+            valid: true,
+            problems: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let before = base(vec![file_stream("npo1")]);
+        let mut with_fallback = file_stream("npo1");
+        with_fallback["backup"] = json!({ "fallback": { "image": { "path": "/slate.png" } } });
+        let after = base(vec![with_fallback]);
+        let p = plan_of(&before, &after);
+        let i = item(&p, PlanItemKind::Stream, "npo1");
+        assert_eq!(i.action, "reconcile_inputs", "{p:#?}");
+        assert!(!i.interrupts, "{p:#?}");
+        assert!(
+            i.description.contains("adds `fallback`"),
+            "{}",
+            i.description
+        );
+        // With the running stream on its first input: still no restart.
+        let on_f = |_: &str| Some("f".to_owned());
+        let p = build_live(
+            &config(&before),
+            &config(&after),
+            &Revision::of(b"x"),
+            valid(),
+            &on_f,
+        );
+        assert!(!item(&p, PlanItemKind::Stream, "npo1").interrupts);
+        // A backup input added, and the input on air changed: that one restarts.
+        let mut changed = file_stream("npo1");
+        changed["inputs"] = json!([
+            { "type": "file", "id": "f", "path": "/y.ts" },
+            { "type": "file", "id": "b", "path": "/b.ts" }
+        ]);
+        let p = build_live(
+            &config(&before),
+            &config(&base(vec![changed.clone()])),
+            &Revision::of(b"x"),
+            valid(),
+            &on_f,
+        );
+        let i = item(&p, PlanItemKind::Stream, "npo1");
+        assert_eq!(i.action, "restart", "{p:#?}");
+        assert!(i.interrupts);
+        // ... unless the backup is on air at the moment.
+        let on_b = |_: &str| Some("b".to_owned());
+        let p = build_live(
+            &config(&base(vec![changed.clone()])),
+            &config(&base(vec![file_stream("npo1")])),
+            &Revision::of(b"x"),
+            valid(),
+            &on_b,
+        );
+        assert_eq!(item(&p, PlanItemKind::Stream, "npo1").action, "restart");
+        let p = build_live(
+            &config(&base(vec![changed])),
+            &config(&before),
+            &Revision::of(b"x"),
+            valid(),
+            &on_f,
+        );
+        let i = item(&p, PlanItemKind::Stream, "npo1");
+        assert_eq!(i.action, "restart", "f changed back while on air: {p:#?}");
+    }
+
+    #[test]
     fn inline_streams_are_planned_as_their_parts_and_reported_as_one_stream() {
         let ids = |p: &ChangePlan| p.items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
         // Only the transcoding changes: the worker restarts, nothing else.
@@ -1848,8 +2022,27 @@ mod tests {
         assert_eq!(plan.items[0].fields, vec!["settings.quality"]);
         assert!(!plan.items[0].interrupts);
 
+        // New processing: the running stream swaps its pipeline, nothing restarts.
+        let mut processed = file_stream("a");
+        processed["processing"] = json!({ "drop_pids": [256] });
+        let plan = plan_of(
+            &before,
+            &base(vec![processed, file_stream("b"), file_stream("c")]),
+        );
+        assert_eq!(plan.severity, PlanSeverity::Local);
+        let a = item(&plan, PlanItemKind::Stream, "a");
+        assert_eq!(a.action, "reconcile_processing");
+        assert!(!a.interrupts);
+        assert!(
+            a.description
+                .starts_with("Updates the processing of stream `a` while it runs"),
+            "{}",
+            a.description
+        );
+
+        // Its only input changes: it restarts.
         let mut restarted = file_stream("a");
-        restarted["processing"] = json!({ "drop_pids": [256] });
+        restarted["inputs"][0]["path"] = json!("/y.ts");
         let plan = plan_of(
             &before,
             &base(vec![restarted, file_stream("b"), file_stream("c")]),
@@ -1860,7 +2053,7 @@ mod tests {
         assert_eq!(a.action, "restart");
         assert!(a.interrupts);
         assert!(a.affected_streams.is_empty());
-        assert_eq!(a.fields, vec!["streams[a].processing"]);
+        assert_eq!(a.fields, vec!["streams[a].inputs[f]"]);
         assert_eq!(
             plan.summary,
             "Only stream `a` restarts; the other 2 streams keep running."
@@ -2221,7 +2414,7 @@ mod tests {
 
         // A restart of a stream that feeds the multiplex reaches it.
         let mut a = file_stream("a");
-        a["processing"] = json!({ "drop_pids": [256] });
+        a["inputs"][0]["path"] = json!("/y.ts");
         let plan = plan_of(
             &before,
             &muxed(
@@ -2271,7 +2464,7 @@ mod tests {
         });
         let before = base(vec![file_stream("a"), reader.clone()]);
         let mut a = file_stream("a");
-        a["processing"] = json!({ "drop_pids": [256] });
+        a["inputs"][0]["path"] = json!("/y.ts");
         let plan = plan_of(&before, &base(vec![a, reader.clone()]));
         let s = item(&plan, PlanItemKind::Stream, "a");
         assert_eq!(s.severity, PlanSeverity::Wide);

@@ -1203,7 +1203,7 @@ async fn multiplex_and_adapter_plans() {
         .admin(
             Method::POST,
             "/api/v1/streams/a/plan?action=patch",
-            Some(json!({ "processing": { "drop_pids": [256] } })),
+            Some(json!({ "inputs": [{ "type": "file", "id": "f2", "path": fixture("h264_aac_spts.ts") }] })),
         )
         .await;
     let plan = &r.body["data"];

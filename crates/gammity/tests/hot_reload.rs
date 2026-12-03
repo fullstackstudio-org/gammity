@@ -287,31 +287,29 @@ async fn hot_reload_touches_only_what_changed() {
         Some("f".to_owned())
     );
 
-    // 1. Change one stream: only that one restarts.
+    // 1. Change the processing of one stream: its pipeline is swapped while it runs, nothing
+    // restarts and its output stays continuous.
     let v1 = Variant {
         a_pat_ms: 200,
         ..base
     };
+    let a_before = ra.packets();
     let diff = reload_and_apply(&store, &mut engine, &config(&ports, v1)).await;
-    assert_eq!(diff.stream("a"), Some(StreamChange::Restart));
+    assert_eq!(diff.stream("a"), Some(StreamChange::ReconcileProcessing));
     assert_eq!(diff.stream("b"), Some(StreamChange::Unchanged));
     assert_eq!(diff.stream("c"), Some(StreamChange::Unchanged));
     let (b0, c0) = (rb.packets(), rc.packets());
-    // The restart of a finishes (its start counter moves to 2) and all three keep delivering.
-    assert!(
-        wait_until(Duration::from_secs(30), || starts(&engine, "a") >= 2).await,
-        "a restarted"
-    );
     assert!(rb.wait_for(b0 + 100).await && rc.wait_for(c0 + 100).await);
-    assert!(ra.wait_for(ra.packets() + 100).await, "a delivers again");
+    assert!(ra.wait_for(a_before + 300).await, "a keeps delivering");
     assert_eq!(
         (
             starts(&engine, "a"),
             starts(&engine, "b"),
             starts(&engine, "c")
         ),
-        (2, 1, 1)
+        (1, 1, 1)
     );
+    assert_eq!(ra.unexplained(), Vec::new(), "a without CC errors");
     assert_eq!(rb.unexplained(), Vec::new(), "b without CC errors");
     assert_eq!(rc.unexplained(), Vec::new(), "c without CC errors");
 

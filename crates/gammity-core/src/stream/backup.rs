@@ -474,6 +474,86 @@ impl BackupController {
         }
     }
 
+    /// Replaces the inputs while the controller runs: a config change that adds, removes or
+    /// changes inputs other than the active one. `kept[j]` is the former index of new input
+    /// `j` when it is the same input (its state, timers and health stay), `None` for an input
+    /// that is new or changed (it starts fresh, stopped). The active and the manually selected
+    /// input follow their new index; a manual selection whose input is gone ends. Priorities
+    /// come from `inputs` (a new priority takes effect at the next [`tick`](Self::tick)).
+    ///
+    /// Returns false, and changes nothing, when the active input is not kept: that change
+    /// needs a new controller (the stream task restarts).
+    #[must_use]
+    pub fn reconcile(&mut self, inputs: &[InputDesc], kept: &[Option<usize>]) -> bool {
+        debug_assert_eq!(inputs.len(), kept.len());
+        let remap = |old: usize| kept.iter().position(|k| *k == Some(old));
+        let active = match self.active {
+            Some(a) => match remap(a) {
+                Some(n) => Some(n),
+                None => return false,
+            },
+            None => None,
+        };
+        let slots: Vec<Slot> = inputs
+            .iter()
+            .zip(kept)
+            .map(|(&desc, k)| match k.and_then(|o| self.slots.get(o)) {
+                Some(old) => Slot {
+                    desc,
+                    ..old.clone()
+                },
+                None => Slot {
+                    desc,
+                    running: false,
+                    started: None,
+                    cond: None,
+                    bad_since: None,
+                    good_since: None,
+                    stalled_since: None,
+                    reported: None,
+                },
+            })
+            .collect();
+        let manual = self.manual.and_then(remap);
+        if self.manual.is_some() && manual.is_none() {
+            self.events.push(BackupEvent::Manual { input: None });
+        }
+        // Pending events name inputs by index: renumber them, drop those of a removed input.
+        let events = std::mem::take(&mut self.events);
+        self.events = events
+            .into_iter()
+            .filter_map(|e| {
+                Some(match e {
+                    BackupEvent::Switch { from, to, reason } => BackupEvent::Switch {
+                        from: from.and_then(remap),
+                        to: remap(to)?,
+                        reason,
+                    },
+                    BackupEvent::InputDown { input, cause } => BackupEvent::InputDown {
+                        input: remap(input)?,
+                        cause,
+                    },
+                    BackupEvent::InputUp { input } => BackupEvent::InputUp {
+                        input: remap(input)?,
+                    },
+                    BackupEvent::Stopped { from } => BackupEvent::Stopped { from: remap(from)? },
+                    BackupEvent::Manual { input } => BackupEvent::Manual {
+                        input: input.and_then(remap),
+                    },
+                    BackupEvent::AllFailed => BackupEvent::AllFailed,
+                })
+            })
+            .collect();
+        let mut order: Vec<usize> = (0..slots.len()).collect();
+        order.sort_by_key(|&i| (slots[i].desc.priority, i));
+        self.slots = slots;
+        self.order = order;
+        self.active = active;
+        self.manual = manual;
+        self.quiet_failovers = self.quiet_failovers.min(self.order.len());
+        true
+    }
+
     /// True while every input has failed (and the controller keeps trying them).
     #[must_use]
     pub fn all_failed(&self) -> bool {
@@ -1767,5 +1847,52 @@ mod tests {
         let snap = ctl.snapshot(base + Duration::from_secs(4));
         assert_eq!(snap.active, Some(0));
         assert_eq!(snap.inputs[0].since, Some(Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn reconcile_keeps_the_active_input_and_its_state() {
+        let base = Instant::now();
+        let d = |priority| InputDesc {
+            priority,
+            initial_delay: Duration::from_secs(1),
+        };
+        let mut ctl = BackupController::new(&[d(1), d(2)], policy());
+        ctl.tick(base);
+        let t = base + Duration::from_secs(2);
+        ctl.report(0, Conditions::default(), t);
+        ctl.tick(t);
+        assert_eq!(ctl.active(), Some(0));
+        ctl.take_events();
+        // A new input in front of the backup, the backup changed (new), a fallback appended.
+        assert!(ctl.reconcile(&[d(1), d(2), d(3), d(4)], &[Some(0), None, None, None]));
+        assert_eq!(ctl.active(), Some(0));
+        assert_eq!(ctl.health(0, t), Health::Healthy);
+        assert_eq!(ctl.len(), 4);
+        assert!(ctl.take_events().is_empty());
+        // The active input moves to another index when an input in front of it is added.
+        assert!(ctl.reconcile(&[d(1), d(2)], &[None, Some(0)]));
+        assert_eq!(ctl.active(), Some(1));
+        assert_eq!(ctl.health(1, t), Health::Healthy);
+        // Removing or changing the active input is refused and changes nothing.
+        assert!(!ctl.reconcile(&[d(1)], &[Some(0)]));
+        assert_eq!(ctl.active(), Some(1));
+        assert_eq!(ctl.len(), 2);
+    }
+
+    #[test]
+    fn reconcile_ends_a_manual_selection_of_a_removed_input() {
+        let base = Instant::now();
+        let d = |priority| InputDesc {
+            priority,
+            initial_delay: Duration::from_secs(1),
+        };
+        let mut ctl = BackupController::new(&[d(1), d(2)], policy());
+        ctl.tick(base);
+        ctl.set_manual(Some(1));
+        ctl.take_events();
+        // The active input is 0 until the next tick; input 1 (manual) goes away.
+        assert!(ctl.reconcile(&[d(1)], &[Some(0)]));
+        assert_eq!(ctl.manual(), None);
+        assert_eq!(ctl.take_events(), vec![BackupEvent::Manual { input: None }]);
     }
 }

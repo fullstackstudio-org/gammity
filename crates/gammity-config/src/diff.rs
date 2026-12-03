@@ -14,15 +14,29 @@
 //!   but adding or removing `epg` restarts the stream, see [`datapath`]);
 //! - only `outputs` differ (possibly together with the fields above):
 //!   [`StreamChange::ReconcileOutputs`];
-//! - anything else (inputs, processing, on_demand, ...): [`StreamChange::Restart`];
+//! - only inputs differ (added, removed or changed inputs, a new priority, the appended
+//!   fallback; possibly together with the fields above and outputs) and no input of the stream
+//!   descrambles: [`StreamChange::ReconcileInputs`]. The running stream takes the new inputs;
+//!   only when the input on air is one of the changed or removed inputs ([`input_changes`])
+//!   does its task restart. When every input it runs with changes or goes (a stream with one
+//!   input whose settings change), the input on air surely does: [`StreamChange::Restart`];
+//! - only `processing` differs (beyond `processing.service`; possibly together with the fields
+//!   above and outputs) and no input descrambles: [`StreamChange::ReconcileProcessing`], the
+//!   running stream swaps its pipeline;
+//! - `on_demand` is applied live by the engine (the stream keeps running; without viewers it
+//!   stops after the idle timeout): [`StreamChange::UpdateMeta`];
+//! - anything else (inputs and processing at once, inputs or processing of a stream that
+//!   descrambles, adding or removing a generating `epg`, `scramble`, ...):
+//!   [`StreamChange::Restart`];
 //! - new or newly enabled: [`StreamChange::Add`]; gone or disabled: [`StreamChange::Remove`].
 //!
 //! Global sections: `users`, `api_tokens`, `auth`, `logging`, `epg` and `monitoring` are applied
 //! `http` rebinds listeners; `settings.flush_ms` restarts every running stream (it is a
 //! datapath tunable); `settings.failover` is applied live (the failover controllers of the
-//! running streams get the new values), except `settings.failover.fallback`: the fallback in
+//! running streams get the new values), including `settings.failover.fallback`: the fallback in
 //! force is an input appended at runtime ([`crate::fallback`]), so the streams whose fallback
-//! changes (by that setting or by `backup.fallback`) restart, and no other; `settings.service` is applied live (the streams that
+//! changes (by that setting or by `backup.fallback`) are [`StreamChange::ReconcileInputs`]
+//! (a stream that descrambles restarts), and no other stream is touched; `settings.service` is applied live (the streams that
 //! inherit its provider are [`StreamChange::UpdateMeta`]); `settings.threads` and the bus sizes
 //! need a process restart.
 //!
@@ -79,6 +93,17 @@ pub enum StreamChange {
     UpdateMeta,
     /// Only outputs (and maybe descriptive fields) changed; the stream task keeps running.
     ReconcileOutputs,
+    /// Inputs were added, removed or changed (maybe outputs and descriptive fields as well),
+    /// including the appended fallback: the running stream takes the new input set without
+    /// restarting, as long as the input on air is not one of the changed or removed inputs
+    /// (see [`input_changes`]); otherwise its task restarts at once.
+    ReconcileInputs,
+    /// Only `processing` changed (maybe outputs and descriptive fields as well) and no input
+    /// of the stream descrambles: the running stream swaps its pipeline for one with the new
+    /// settings between two input chunks. Inputs stay subscribed and the input on air stays;
+    /// the output follows the new processing from the next packet (continuity counters and
+    /// PSI versions continue).
+    ReconcileProcessing,
     /// The stream task restarts (unchanged outputs and the stream bus stay).
     Restart,
     /// A new (or newly enabled) stream.
@@ -95,6 +120,8 @@ impl StreamChange {
             Self::Unchanged => "unchanged",
             Self::UpdateMeta => "update_meta",
             Self::ReconcileOutputs => "reconcile_outputs",
+            Self::ReconcileInputs => "reconcile_inputs",
+            Self::ReconcileProcessing => "reconcile_processing",
             Self::Restart => "restart",
             Self::Add => "add",
             Self::Remove => "remove",
@@ -398,13 +425,37 @@ pub fn diff(old: &Config, new: &Config) -> ConfigDiff {
         let change = match old.streams.iter().find(|o| o.id == n.id && o.enabled) {
             None => StreamChange::Add,
             Some(o) => {
-                let change = stream_change(o, n);
+                let mut change = stream_change(o, n);
+                // Live only when some input the stream runs with now stays as it is: when every
+                // one of them changes or goes, the input on air surely does.
+                let live_inputs =
+                    inputs_apply_live(old, new, o, n) && keeps_an_input(old, new, o, &n.id);
+                if change == StreamChange::Restart
+                    && live_inputs
+                    && without_inputs(o) == without_inputs(n)
+                {
+                    // Only inputs changed: the running stream takes them (see the variant).
+                    change = StreamChange::ReconcileInputs;
+                } else if change == StreamChange::Restart
+                    && inputs_apply_live(old, new, o, n)
+                    && without_processing(o) == without_processing(n)
+                {
+                    // Only processing changed: the running stream swaps its pipeline.
+                    change = StreamChange::ReconcileProcessing;
+                }
                 let adapter_default = uses_adapter_default(n, &descramble_adapters)
                     || (global_changed && uses_global_default(old, new, n))
-                    || uses_upstream(n, &changed_upstreams)
-                    || new_fallback.contains(&n.id);
+                    || uses_upstream(n, &changed_upstreams);
                 if (restart_all || adapter_default) && change != StreamChange::Restart {
                     StreamChange::Restart
+                } else if new_fallback.contains(&n.id) && change != StreamChange::Restart {
+                    // The appended fallback is an input like the others (inputs and processing
+                    // at once restart).
+                    if live_inputs && change != StreamChange::ReconcileProcessing {
+                        StreamChange::ReconcileInputs
+                    } else {
+                        StreamChange::Restart
+                    }
                 } else if change == StreamChange::Unchanged && uses_provider(n, &changed_providers)
                 {
                     // Its encrypting outputs take the new keys when they restart.
@@ -507,6 +558,110 @@ pub fn stream_change(old: &Stream, new: &Stream) -> StreamChange {
     }
 }
 
+/// The stream without its inputs, as the datapath sees it: what must be equal for an input
+/// change to apply while the stream runs.
+fn without_inputs(s: &Stream) -> Stream {
+    Stream {
+        inputs: Vec::new(),
+        ..datapath(s)
+    }
+}
+
+/// The stream without its processing, as the datapath sees it: what must be equal for a
+/// processing change to apply while the stream runs.
+fn without_processing(s: &Stream) -> Stream {
+    Stream {
+        processing: crate::model::Processing::default(),
+        ..datapath(s)
+    }
+}
+
+/// The inputs a stream runs with: its enabled inputs and the fallback in force appended last.
+fn effective_inputs(config: &Config, stream: &Stream) -> Vec<Input> {
+    let mut inputs: Vec<Input> = stream
+        .inputs
+        .iter()
+        .filter(|i| i.enabled())
+        .cloned()
+        .collect();
+    if let Some(fallback) = crate::fallback::resolve(config, stream).input {
+        inputs.push(fallback);
+    }
+    inputs
+}
+
+/// Whether a change of the inputs of `o` (in `old`) to `n` (in `new`) can be applied while the
+/// stream runs: no input before or after descrambles (the descrambler is part of the pipeline
+/// and is set up per input slot when the stream task starts).
+fn inputs_apply_live(old: &Config, new: &Config, o: &Stream, n: &Stream) -> bool {
+    effective_inputs(old, o)
+        .iter()
+        .all(|i| old.input_descramble(i).is_none())
+        && effective_inputs(new, n)
+            .iter()
+            .all(|i| new.input_descramble(i).is_none())
+}
+
+/// Whether at least one input that stream `o` runs with in `old` is unchanged in `new`.
+fn keeps_an_input(old: &Config, new: &Config, o: &Stream, id: &str) -> bool {
+    let changes = input_changes(old, new, id);
+    effective_inputs(old, o)
+        .iter()
+        .any(|i| !changes.touches(i.id()))
+}
+
+/// What changed in the inputs of one stream, by input id, the appended fallback included
+/// (disabled inputs count as absent; a new priority alone is no change).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InputChanges {
+    /// Inputs that are new.
+    pub added: Vec<String>,
+    /// Inputs whose settings changed.
+    pub changed: Vec<String>,
+    /// Inputs that are gone.
+    pub removed: Vec<String>,
+}
+
+impl InputChanges {
+    /// Whether input `id` (of the running stream) is changed or removed: when it is the
+    /// input on air, a [`StreamChange::ReconcileInputs`] restarts the stream after all.
+    #[must_use]
+    pub fn touches(&self, id: &str) -> bool {
+        self.changed.iter().chain(&self.removed).any(|c| c == id)
+    }
+}
+
+/// The input changes of stream `id` from `old` to `new` (empty when it is missing in either).
+#[must_use]
+pub fn input_changes(old: &Config, new: &Config, id: &str) -> InputChanges {
+    let (Some(o), Some(n)) = (old.stream(id), new.stream(id)) else {
+        return InputChanges::default();
+    };
+    let comparable = |i: &Input| {
+        let mut v = serde_json::to_value(without_mirror(i)).unwrap_or_default();
+        if let Some(map) = v.as_object_mut() {
+            map.remove("priority");
+        }
+        v
+    };
+    let before = effective_inputs(old, o);
+    let after = effective_inputs(new, n);
+    let mut out = InputChanges::default();
+    for b in &before {
+        if !after.iter().any(|a| a.id() == b.id()) {
+            out.removed.push(b.id().to_owned());
+        }
+    }
+    for a in &after {
+        match before.iter().find(|b| b.id() == a.id()) {
+            None => out.added.push(a.id().to_owned()),
+            Some(b) if comparable(a) != comparable(b) => out.changed.push(a.id().to_owned()),
+            Some(_) => {}
+        }
+    }
+    out
+}
+
 /// The outputs that run a task: every output except `link` (which only marks the stream as
 /// offered to the link peers and is read per request).
 fn task_outputs(outputs: &[crate::model::Output]) -> Vec<&crate::model::Output> {
@@ -562,6 +717,9 @@ fn datapath(s: &Stream) -> Stream {
         dvr: None,
         // Read by the controller's scheduler only (task 15.6).
         placement: None,
+        // The engine switches on-demand operation live (the task stops after the idle
+        // timeout without viewers, starts again with the next one).
+        on_demand: None,
         backup: crate::model::Backup::default(),
         quality: crate::model::StreamQuality::default(),
         outputs: Vec::new(),
@@ -1120,7 +1278,7 @@ mod tests {
         assert_eq!(
             changes(&d),
             vec![
-                ("a", StreamChange::Restart),
+                ("a", StreamChange::ReconcileInputs),
                 ("out", StreamChange::Unchanged),
                 ("own", StreamChange::Unchanged)
             ]
@@ -1140,7 +1298,7 @@ mod tests {
         assert_eq!(
             changes(&diff(&with, &opted_out)),
             vec![
-                ("a", StreamChange::Restart),
+                ("a", StreamChange::ReconcileInputs),
                 ("out", StreamChange::Unchanged),
                 ("own", StreamChange::Unchanged)
             ]
@@ -1280,7 +1438,8 @@ mod tests {
             changes(&diff(&a, &disabled)),
             vec![("a", StreamChange::Remove)]
         );
-        // An input switched off restarts the stream; an output switched off only reconciles.
+        // The only input switched off restarts the stream; an output switched off only
+        // reconciles.
         let off = with_input(r#", "enabled": false"#);
         assert_eq!(
             changes(&diff(&with_input(""), &off)),
@@ -1566,16 +1725,63 @@ mod tests {
             ),
             "",
         );
-        assert_eq!(diff(&a, &b).stream("a"), Some(StreamChange::Restart));
+        // Processing (and outputs): the running stream swaps its pipeline.
+        assert_eq!(
+            diff(&a, &b).stream("a"),
+            Some(StreamChange::ReconcileProcessing)
+        );
         let c = config(
             r#"{ "id": "a", "inputs": [{ "type": "file", "id": "a", "path": "/y.ts" }], "outputs": [{ "type": "udp", "id": "u", "address": "127.0.0.1", "port": 5000 }] }"#,
             "",
         );
         assert_eq!(diff(&a, &c).stream("a"), Some(StreamChange::Restart));
+        // Inputs and processing at once restart.
+        let d = config(
+            r#"{ "id": "a", "inputs": [{ "type": "file", "id": "a", "path": "/x.ts" }, { "type": "file", "id": "b", "path": "/b.ts" }], "processing": { "drop_pids": [256] } }"#,
+            "",
+        );
+        assert_eq!(diff(&a, &d).stream("a"), Some(StreamChange::Restart));
+        // Processing of a stream that descrambles restarts.
+        let biss = |processing: &str| {
+            config(
+                &format!(
+                    r#"{{ "id": "a", "inputs": [{{ "type": "file", "id": "a", "path": "/x.ts", "descramble": {{ "type": "biss", "key": "1234561234567812" }} }}]{processing} }}"#
+                ),
+                "",
+            )
+        };
+        assert_eq!(
+            diff(
+                &biss(""),
+                &biss(r#", "processing": { "drop_pids": [256] }"#)
+            )
+            .stream("a"),
+            Some(StreamChange::Restart)
+        );
     }
 
     #[test]
-    fn service_changes_are_live_but_other_processing_restarts() {
+    fn on_demand_applies_while_the_stream_runs() {
+        const OUT_HTTP: &str = r#", "outputs": [{ "type": "http_ts", "id": "h" }]"#;
+        let a = config(&stream("a", OUT_HTTP), "");
+        let b = config(
+            &stream("a", &format!(r#"{OUT_HTTP}, "on_demand": {{}}"#)),
+            "",
+        );
+        let c = config(
+            &stream(
+                "a",
+                &format!(r#"{OUT_HTTP}, "on_demand": {{ "idle_timeout_s": 90 }}"#),
+            ),
+            "",
+        );
+        assert_eq!(diff(&a, &b).stream("a"), Some(StreamChange::UpdateMeta));
+        assert_eq!(diff(&b, &c).stream("a"), Some(StreamChange::UpdateMeta));
+        assert_eq!(diff(&c, &a).stream("a"), Some(StreamChange::UpdateMeta));
+    }
+
+    #[test]
+    fn service_changes_are_meta_and_other_processing_swaps_the_pipeline() {
         let with = |processing: &str| {
             config(
                 &stream("a", &format!(r#"{OUT_UDP}, "processing": {processing}"#)),
@@ -1586,7 +1792,10 @@ mod tests {
         let b = with(r#"{ "set_pnr": 5, "service": { "name": "B", "provider": "P" } }"#);
         assert_eq!(diff(&a, &b).stream("a"), Some(StreamChange::UpdateMeta));
         let c = with(r#"{ "set_pnr": 6, "service": { "name": "A" } }"#);
-        assert_eq!(diff(&a, &c).stream("a"), Some(StreamChange::Restart));
+        assert_eq!(
+            diff(&a, &c).stream("a"),
+            Some(StreamChange::ReconcileProcessing)
+        );
         // Spelling out the default EIT handling is no change.
         let d = with(r#"{ "set_pnr": 5, "service": { "name": "A" }, "psi": { "eit": "pass" } }"#);
         assert_eq!(diff(&a, &d).stream("a"), Some(StreamChange::UpdateMeta));
@@ -1724,12 +1933,15 @@ mod tests {
             "",
         );
         assert_eq!(diff(&a, &c).stream("a"), Some(StreamChange::UpdateMeta));
-        // A new priority is an input change and restarts the stream.
+        // A new priority is an input change; the running stream takes it.
         let e = config(
             r#"{ "id": "a", "inputs": [{ "type": "file", "id": "a", "path": "/x.ts", "priority": 3 }], "outputs": [{ "type": "udp", "id": "u", "address": "127.0.0.1", "port": 5000 }] }"#,
             "",
         );
-        assert_eq!(diff(&a, &e).stream("a"), Some(StreamChange::Restart));
+        assert_eq!(
+            diff(&a, &e).stream("a"),
+            Some(StreamChange::ReconcileInputs)
+        );
     }
 
     #[test]
@@ -1870,5 +2082,143 @@ mod tests {
         );
         assert_eq!(d.sections[0].fields, vec!["settings.clearkey_licence"]);
         assert_eq!(d.sections[0].action, SectionAction::Live);
+    }
+
+    /// Stream `a` with input `a` and the extra inputs `more` (JSON, each with a leading comma)
+    /// and stream fields `body`.
+    fn inputs(more: &str, body: &str) -> Config {
+        config(
+            &format!(
+                r#"{{ "id": "a", "inputs": [{{ "type": "file", "id": "a", "path": "/x.ts" }}{more}]{OUT_UDP}{body} }}"#
+            ),
+            "",
+        )
+    }
+
+    const BACKUP: &str = r#", { "type": "file", "id": "b", "path": "/b.ts" }"#;
+    const PICTURE: &str = r#", { "type": "image", "id": "p", "path": "/slate.png" }"#;
+
+    #[test]
+    fn a_stream_fallback_applies_while_the_stream_runs() {
+        let plain = inputs("", "");
+        let slate = |path: &str| {
+            inputs(
+                "",
+                &format!(r#", "backup": {{ "fallback": {{ "image": {{ "path": "{path}" }} }} }}"#),
+            )
+        };
+        // Set, changed, removed: the running stream takes the new fallback input.
+        for (old, new) in [
+            (&plain, &slate("/s.png")),
+            (&slate("/s.png"), &slate("/t.png")),
+            (&slate("/s.png"), &plain),
+        ] {
+            assert_eq!(
+                changes(&diff(old, new)),
+                vec![("a", StreamChange::ReconcileInputs)]
+            );
+        }
+        let c = input_changes(&plain, &slate("/s.png"), "a");
+        assert_eq!(c.added, vec![crate::fallback::INPUT_ID]);
+        assert!(!c.touches("a"));
+        let c = input_changes(&slate("/s.png"), &slate("/t.png"), "a");
+        assert_eq!(c.changed, vec![crate::fallback::INPUT_ID]);
+        assert!(c.touches(crate::fallback::INPUT_ID));
+        assert!(!c.touches("a"));
+        // A picture input of its own, added, changed and removed: the same.
+        let own = inputs(PICTURE, "");
+        let own2 = inputs(
+            r#", { "type": "image", "id": "p", "path": "/other.png" }"#,
+            "",
+        );
+        for (old, new) in [(&plain, &own), (&own, &own2), (&own, &plain)] {
+            assert_eq!(
+                changes(&diff(old, new)),
+                vec![("a", StreamChange::ReconcileInputs)]
+            );
+        }
+        // The global fallback too.
+        let global = config(
+            &stream("a", OUT_UDP),
+            r#""settings": { "failover": { "fallback": { "image": { "path": "/g.png" } } } },"#,
+        );
+        assert_eq!(
+            changes(&diff(&config(&stream("a", OUT_UDP), ""), &global)),
+            vec![("a", StreamChange::ReconcileInputs)]
+        );
+    }
+
+    #[test]
+    fn backup_inputs_apply_while_the_stream_runs() {
+        let one = inputs("", "");
+        let two = inputs(BACKUP, "");
+        assert_eq!(
+            changes(&diff(&one, &two)),
+            vec![("a", StreamChange::ReconcileInputs)]
+        );
+        assert_eq!(
+            changes(&diff(&two, &one)),
+            vec![("a", StreamChange::ReconcileInputs)]
+        );
+        let c = input_changes(&two, &one, "a");
+        assert_eq!(c.removed, vec!["b"]);
+        assert!(!c.touches("a"));
+        // A backup and an output at once: still live (outputs are reconciled as well).
+        let more = config(
+            r#"{ "id": "a", "inputs": [{ "type": "file", "id": "a", "path": "/x.ts" }, { "type": "file", "id": "b", "path": "/b.ts" }], "outputs": [{ "type": "http_ts", "id": "h" }] }"#,
+            "",
+        );
+        assert_eq!(
+            changes(&diff(&one, &more)),
+            vec![("a", StreamChange::ReconcileInputs)]
+        );
+        // A new priority alone is no input change for the input on air.
+        let prio = inputs(
+            r#", { "type": "file", "id": "b", "path": "/b.ts", "priority": 9 }"#,
+            "",
+        );
+        let c = input_changes(&two, &prio, "a");
+        assert_eq!(c, InputChanges::default());
+    }
+
+    #[test]
+    fn the_active_input_changed_is_named_so_the_stream_restarts() {
+        let a = inputs(BACKUP, "");
+        let changed = config(
+            r#"{ "id": "a", "inputs": [{ "type": "file", "id": "a", "path": "/y.ts" }, { "type": "file", "id": "b", "path": "/b.ts" }], "outputs": [{ "type": "udp", "id": "u", "address": "127.0.0.1", "port": 5000 }] }"#,
+            "",
+        );
+        assert_eq!(
+            changes(&diff(&a, &changed)),
+            vec![("a", StreamChange::ReconcileInputs)]
+        );
+        let c = input_changes(&a, &changed, "a");
+        assert!(
+            c.touches("a"),
+            "input `a` on air: the runtime restarts the stream"
+        );
+        assert!(!c.touches("b"));
+    }
+
+    #[test]
+    fn inputs_with_processing_or_descrambling_still_restart() {
+        let one = inputs("", "");
+        let both = inputs(BACKUP, r#", "processing": { "drop_pids": [256] }"#);
+        assert_eq!(
+            changes(&diff(&one, &both)),
+            vec![("a", StreamChange::Restart)]
+        );
+        let biss = r#", { "type": "file", "id": "b", "path": "/b.ts", "descramble": { "type": "biss", "key": "1234561234567812" } }"#;
+        assert_eq!(
+            changes(&diff(&one, &inputs(biss, ""))),
+            vec![("a", StreamChange::Restart)]
+        );
+        // A stream that descrambles restarts for any input change.
+        let descrambling = inputs(biss, "");
+        let with_backup = inputs(&format!("{biss}{PICTURE}"), "");
+        assert_eq!(
+            changes(&diff(&descrambling, &with_backup)),
+            vec![("a", StreamChange::Restart)]
+        );
     }
 }
