@@ -31,8 +31,10 @@
 {/snippet}
 
 {#if bare}
-  <h3 class="t-label">Overlays</h3>
-  <div class="grid bare">{@render fields()}</div>
+  <section class="grp" aria-labelledby="{uid}-h">
+    <h4 class="gt" id="{uid}-h">Overlays</h4>
+    <div class="stack">{@render fields()}</div>
+  </section>
 {:else}
   <section class="panel" aria-label="Overlays">
     <div class="panel-head">Overlays</div>
@@ -48,10 +50,22 @@
     align-items: start;
     padding: 14px 16px 16px;
   }
-  .grid.bare {
-    padding: 0;
+  /* The same subgroup look as the groups of the Encoder section: heading, then fields --s-5 apart. */
+  .grp {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-3);
   }
-  h3 {
+  .gt {
     margin: 0;
+    font-size: var(--t-body);
+    line-height: 22px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-5);
   }
 </style>

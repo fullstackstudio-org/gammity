@@ -224,12 +224,18 @@ test('the state table shows running, slow and failed renditions', async ({ page 
   await login(page);
   await page.goto('/#/streams/demo/transcoding');
 
+  // The figures strip: state, where it runs (GPU name from the probe, else Software), speed and restarts.
+  const strip = page.getByLabel('State of the transcoder');
+  await expect(strip).toContainText('Running');
+  await expect(strip).toContainText('Software');
+  await expect(strip.locator('[data-slow="true"]')).toHaveText('0.90×');
+  await expect(strip).toContainText('Restarts');
   const table = page.getByRole('table', { name: 'Renditions' });
   await expect(table.locator('tr[data-rendition="hd"]')).toContainText('On air');
-  await expect(table.locator('tr[data-rendition="hd"]')).toContainText('libx264');
-  await expect(table.locator('tr[data-rendition="hd"]')).toContainText('1080p, H.264, 5000 kbit/s');
+  await expect(table.locator('tr[data-rendition="hd"]')).toContainText('x264');
+  await expect(table.locator('tr[data-rendition="hd"]')).toContainText('H.264 · 1080p · 5 Mbit/s');
   // Below 0.95 the speed is flagged; at real time it is not.
-  await expect(table.locator('tr[data-rendition="sd"] td[data-slow="true"]')).toHaveText('0.90x');
+  await expect(table.locator('tr[data-rendition="sd"] td[data-slow="true"]')).toHaveText('0.90×');
   await expect(table.locator('tr[data-rendition="hd"] td[data-slow="true"]')).toHaveCount(0);
   await expect(table.locator('tr[data-rendition="ld"]')).toContainText('No picture');
   await expect(table.locator('tr[data-rendition="ld"]')).toContainText('the encoder stopped');
@@ -436,6 +442,8 @@ test.describe('the plain switch-on saves', () => {
       await expect(page.getByText('nothing is transcoded')).toHaveCount(0);
 
       await page.getByRole('button', { name: 'Save', exact: true }).click();
+      // Without the review dialog a stream that is on air asks once to be restarted by the save.
+      if (!review) await page.getByRole('button', { name: 'Save and restart' }).click();
       if (review) {
         const dialog = page.getByRole('dialog');
         await expect(dialog.getByRole('group', { name: 'Changes' })).toContainText('"h264"');
@@ -451,4 +459,49 @@ test.describe('the plain switch-on saves', () => {
       expect((await stored()).data.transcode?.audio.codec).toBe('copy');
     });
   }
+});
+
+test.describe('changing the codec of a track', () => {
+  const ID = 'tc-codec';
+  test.beforeAll(async ({ playwright }) => {
+    const { api, csrf, rev } = await admin(playwright);
+    const data = {
+      id: ID,
+      name: 'Transcode codec',
+      inputs: [{ type: 'file', id: 'main', path: join(root, 'tests', 'fixtures', 'h264_aac_spts.ts'), loop: true }],
+      outputs: [{ type: 'http_ts', id: 'ts' }],
+    };
+    const reply = await api.post('/api/v1/streams', { data, headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
+    expect(reply.ok(), await reply.text()).toBe(true);
+    await setReview(api, csrf, false);
+    await api.dispose();
+  });
+  test.afterAll(async ({ playwright }) => {
+    const { api, csrf, rev } = await admin(playwright);
+    await api.post('/api/v1/bulk/streams', { data: { action: 'delete', ids: [ID] }, headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
+    await setReview(api, csrf, true);
+    await api.dispose();
+  });
+
+  test('MPEG-2 drops the H.264 profile and the plain switch-on still saves', async ({ page }) => {
+    await login(page);
+    await page.goto(`/#/streams/${ID}/transcoding`);
+    await page.getByRole('switch', { name: 'Transcode this stream' }).click();
+    const tracks = page.getByRole('table', { name: 'Tracks' });
+    await tracks.getByRole('button', { name: 'Edit h264' }).click();
+    const drawer = page.getByRole('dialog').filter({ has: page.getByRole('button', { name: 'Done' }) });
+    // The bit rate is required with variable rate control, and prefilled.
+    await expect(drawer.getByLabel('Bit rate', { exact: true })).not.toHaveValue('');
+    await drawer.getByLabel('Codec', { exact: true }).selectOption('mpeg2');
+    await drawer.getByRole('button', { name: 'Done' }).click();
+    await expect(tracks.locator('tr[data-track="video"]')).toContainText('MPEG-2');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.getByRole('button', { name: 'Save and restart' }).click();
+    await expect(page.getByText(/unsaved change/)).toHaveCount(0, { timeout: 10_000 });
+    const stored = () => page.request.get(`/api/v1/streams/${ID}`).then((r) => r.json() as Promise<{ data: { transcode?: { renditions: { video: Record<string, unknown> }[] } } }>);
+    await expect.poll(async () => (await stored()).data.transcode?.renditions[0]?.video?.codec, { timeout: 10_000 }).toBe('mpeg2');
+    const video = (await stored()).data.transcode?.renditions[0]?.video ?? {};
+    expect(video.profile).toBeUndefined();
+    expect(video.bitrate_kbps).toBeGreaterThan(0);
+  });
 });

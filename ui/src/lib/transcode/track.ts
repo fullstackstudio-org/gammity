@@ -116,3 +116,85 @@ export function audioSource(t: Obj): string {
   if (t.language) parts.push(String(t.language));
   return parts.length > 0 ? parts.join(' · ') : 'Any audio track';
 }
+
+// ---- codec-specific settings ---------------------------------------------------------------------
+// The sets below are the ones the server accepts (`validate/transcode.rs`: H264_PROFILES and so on).
+
+export const PROFILES: Record<string, string[]> = {
+  h264: ['baseline', 'main', 'high', 'high10'],
+  hevc: ['main', 'main10'],
+  mpeg2: ['simple', 'main'],
+  av1: ['main'],
+};
+export const LEVELS: Record<string, string[]> = {
+  h264: ['1', '1b', '1.1', '1.2', '1.3', '2', '2.1', '2.2', '3', '3.1', '3.2', '4', '4.1', '4.2', '5', '5.1', '5.2', '6', '6.1', '6.2'],
+  hevc: ['1', '2', '2.1', '3', '3.1', '4', '4.1', '5', '5.1', '5.2', '6', '6.1', '6.2'],
+  mpeg2: ['low', 'main', 'high1440', 'high'],
+  av1: ['2.0', '2.1', '3.0', '3.1', '4.0', '4.1', '5.0', '5.1', '5.2', '5.3', '6.0', '6.1', '6.2', '6.3'],
+};
+export const PRESETS: string[] = [
+  'ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow', 'placebo',
+  'p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7',
+];
+/** The presets of a codec: the named ones, and the numbers 0 to 13 for AV1. */
+export const presetsOf = (codec: string): string[] => (codec === 'av1' ? [...PRESETS, ...Array.from({ length: 14 }, (_, i) => String(i))] : PRESETS);
+
+const TEN_BIT = ['yuv420p10le', 'yuv422p10le', 'p010le', 'p010'];
+
+/**
+ * Switches a video setup to another codec and drops what the new codec does not accept: a profile,
+ * level or preset of the old codec, settings the new one has no use for (B-frames and interlacing
+ * for AV1, references for MPEG-2 and AV1, a constant-quality mode for MPEG-2) and the private
+ * encoder options and extra arguments, which belong to one encoder family.
+ */
+export function retargetCodec(video: Obj, codec: string): void {
+  const before = video.codec;
+  video.codec = codec;
+  if (video.profile != null && !(PROFILES[codec] ?? []).includes(video.profile)) delete video.profile;
+  if (video.level != null && !(LEVELS[codec] ?? []).includes(video.level)) delete video.level;
+  if (video.preset != null && !presetsOf(codec).includes(String(video.preset))) delete video.preset;
+  if (codec === 'av1') {
+    delete video.b_frames;
+    delete video.interlace;
+  }
+  if (codec === 'av1' || codec === 'mpeg2') delete video.refs;
+  if (video.interlace === 'mbaff' && codec !== 'h264') delete video.interlace;
+  if (codec === 'mpeg2') {
+    delete video.crf;
+    if (video.rc === 'crf') video.rc = 'vbr';
+    if (typeof video.pix_fmt === 'string' && TEN_BIT.includes(video.pix_fmt)) delete video.pix_fmt;
+  }
+  if (typeof video.crf === 'number' && video.crf > (codec === 'av1' ? 63 : 51)) delete video.crf;
+  // 10-bit output asks for the 10-bit profile of its codec; without it the pairing is refused.
+  if (typeof video.pix_fmt === 'string' && TEN_BIT.includes(video.pix_fmt) && video.profile != null && video.profile !== (codec === 'hevc' ? 'main10' : 'high10')) delete video.profile;
+  if (before !== codec) {
+    delete video.encoder_options;
+    delete video.extra_args;
+  }
+  ensureRate(video);
+}
+
+/** A sensible bit rate for a picture height, in kbit/s (the source size counts as 720p). */
+export function defaultRateKbps(height: number | null | undefined, sourceKbps?: number | null): number {
+  if (height == null) return sourceKbps && sourceKbps > 0 ? Math.min(20000, Math.max(1000, Math.round(sourceKbps))) : 3500;
+  if (height >= 1080) return 6000;
+  if (height >= 720) return 3500;
+  if (height >= 576) return 2500;
+  if (height >= 480) return 1500;
+  return 800;
+}
+
+/** The rate control a video setup runs with: the explicit one, else vbr with a bit rate and crf without. */
+export const effectiveRc = (video: Obj): string => String(video.rc ?? (video.bitrate_kbps != null ? 'vbr' : 'crf'));
+
+/** Whether the bit rate is required: every rate control but constant quality needs one. */
+export const rateRequired = (video: Obj): boolean => effectiveRc(video) !== 'crf' || video.codec === 'mpeg2';
+
+/** Makes the bit rate agree with the rate control: filled when it is required, absent for crf. */
+export function ensureRate(video: Obj, sourceKbps?: number | null): void {
+  if (rateRequired(video)) {
+    if (video.bitrate_kbps == null) video.bitrate_kbps = defaultRateKbps(video.height, sourceKbps);
+  } else if (video.bitrate_kbps != null) {
+    delete video.bitrate_kbps;
+  }
+}

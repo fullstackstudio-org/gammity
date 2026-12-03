@@ -30,10 +30,8 @@
     hasLiveText,
     isSlow,
     partState,
-    pipelineOf,
     profileOf,
     renditionIds,
-    renditionSummary,
     renditionsOf,
     sectionState,
     startSection,
@@ -41,7 +39,8 @@
     switchedOn,
     type PresetKey,
   } from '../../lib/transcode/inline';
-  import { fpsText, speedText, STATE_META, type TranscoderState } from '../../lib/transcode/types';
+  import { videoOutput } from '../../lib/transcode/track';
+  import { STATE_META, type TranscoderState } from '../../lib/transcode/types';
   import AdvancedSection from '../../lib/components/AdvancedSection.svelte';
   import ConfirmButton from '../../lib/components/ConfirmButton.svelte';
   import Icon from '../../lib/components/Icon.svelte';
@@ -52,7 +51,6 @@
   import FlagSelect from '../../lib/components/transcode/FlagSelect.svelte';
   import FpsInput from '../../lib/components/transcode/FpsInput.svelte';
   import OverlaysSection from '../../lib/components/transcode/OverlaysSection.svelte';
-  import Segmented from '../../lib/components/transcode/Segmented.svelte';
   import StateBadge from '../../lib/components/transcode/StateBadge.svelte';
   import TracksTable from '../../lib/components/transcode/TracksTable.svelte';
   import WhereItRuns from '../../lib/components/transcode/WhereItRuns.svelte';
@@ -134,13 +132,40 @@
   );
   const workerBad = $derived(!!worker && STATE_META[worker.state as TranscoderState]?.tone === 'bad');
   const lastLine = $derived(worker?.log.at(-1)?.text ?? null);
-  /** The pipeline of the worker in words: `software`, `NVENC on nvidia:0`. */
+  /** The family of the encoder in words. */
   const HW_WORD: Record<string, string> = { nvenc: 'NVENC', qsv: 'Quick Sync', vaapi: 'VAAPI', amf: 'AMF' };
+  /** `NVIDIA GeForce GTX 1080 Ti` as `GTX 1080 Ti`. */
+  const shortGpu = (name: string) => name.replace(/^NVIDIA\s+/i, '').replace(/^GeForce\s+/i, '');
+  /** Where the worker runs, in words: `GPU 0 · GTX 1080 Ti`, `Software`; the device id when the probe does not know it. */
   const runsOn = $derived.by(() => {
     if (!worker) return '';
-    if (!worker.hw || worker.hw === 'none') return 'software';
-    return `${HW_WORD[worker.hw] ?? worker.hw}${worker.device ? ` on ${worker.device}` : ''}`;
+    if (!worker.hw || worker.hw === 'none') return 'Software';
+    const dev = worker.device ? (caps?.devices ?? []).find((d) => d.id === worker.device || d.render_node === worker.device || (d.index != null && `nvidia:${d.index}` === worker.device)) : undefined;
+    if (dev) return dev.vendor === 'nvidia' && dev.index != null ? `GPU ${dev.index} · ${shortGpu(dev.name ?? 'NVIDIA')}` : (dev.name ?? worker.device ?? '');
+    return worker.device ?? HW_WORD[worker.hw] ?? worker.hw;
   });
+  /** The encoder of a track in words: `NVENC`, `x264`; `-` while nothing runs. */
+  function encoderWord(r: { encoder?: string | null; hw?: string | null } | undefined): string {
+    if (!r || (!r.encoder && !r.hw)) return '-';
+    if (r.hw && r.hw !== 'none') return HW_WORD[r.hw] ?? r.hw;
+    return (r.encoder ?? 'Software').replace(/^lib/, '');
+  }
+  /** The frame rate the worker should reach: the one set for all tracks, when it is a plain number or a fraction. */
+  const expectedFps = $derived.by(() => {
+    const f = section?.fps;
+    if (typeof f === 'number') return f;
+    const m = typeof f === 'string' ? /^(\d+)\/(\d+)$/.exec(f) : null;
+    return m ? Number(m[1]) / Number(m[2]) : null;
+  });
+  const fps = $derived(worker?.progress?.fps ?? null);
+  const speed = $derived(worker?.progress?.speed ?? null);
+  /** The encoder is far behind: well below the frame rate it was asked for, or well below real time. */
+  const fpsLow = $derived(running && fps != null && ((expectedFps != null && fps < expectedFps * 0.9) || (speed != null && speed < 0.9)));
+  const speedSlow = $derived(isSlow(worker?.state, speed));
+  /** One line under the strip when the stream has a single track: what it is made into. */
+  const singleOutput = $derived(rows.length === 1 && rows[0].cfg ? (videoOutput(rows[0].cfg) ?? 'Video copied') : null);
+  const upFor = $derived(running && worker?.started_ms ? duration((Date.now() - worker.started_ms) / 1000) : '');
+  const times = (v: number | null | undefined) => (v == null ? '-' : `${v.toFixed(2)}\u00d7`);
 
   // Converting to separate streams rewrites the stored config: it needs a saved section and no
   // unsaved edits in this stream.
@@ -188,10 +213,8 @@
       return !KNOWN.includes(key);
     }),
   );
-  const copyDrop = [
-    { value: 'copy', label: 'Copy' },
-    { value: 'drop', label: 'Drop' },
-  ];
+  const gid = $props.id();
+  let fallbackMore = $state(false);
   const languages = $derived(audioLanguages(liveAnalyzer(st.detail?.inputs)));
   const hwOfTracks = $derived<string | undefined>(section?.hw ?? profileNote?.hw);
 </script>
@@ -282,23 +305,51 @@
 
         {#if mode === 'on' && saved && worker}
           <div class="fs-wide status" aria-label="State of the transcoder">
-            <div class="line">
-              <StateBadge state={worker.state} />
-              {#if running}
-                <span class="t-small">Runs on {runsOn}</span>
-                <span class="t-small num">{fpsText(worker.progress?.fps)}</span>
-                <span class="t-small num" class:slow={isSlow(worker.state, worker.progress?.speed)}>{speedText(worker.progress?.speed)}</span>
-                <span class="t-small" class:slow={worker.restarts > 0}>{worker.restarts} {worker.restarts === 1 ? 'restart' : 'restarts'}</span>
-              {:else if worker.reason && !workerBad}
-                <span class="t-small">{worker.reason}</span>
-              {/if}
-              <span class="sp"></span>
+            <div class="strip">
+              <div class="fig">
+                <span class="fl">State</span>
+                <span class="fv"><StateBadge state={worker.state} /></span>
+                <span class="fs">{#if upFor}Up {upFor}{:else if worker.reason && !workerBad}{worker.reason}{:else}&nbsp;{/if}</span>
+              </div>
+              <div class="fig">
+                <span class="fl">Runs on</span>
+                <span class="fv val" title={runsOn}>{running || worker.hw ? runsOn : '-'}</span>
+                <span class="fs">{encoderWord(rows[0]?.live)}</span>
+              </div>
+              <div class="fig" class:low={fpsLow}>
+                <span class="fl">Frame rate</span>
+                <span class="fv val num" data-fps>{fps == null ? '-' : fps.toFixed(1)}{#if fps != null}<span class="u"> fps</span>{/if}</span>
+                <span class="fs">{#if fpsLow}Below what it should be{:else}&nbsp;{/if}</span>
+              </div>
+              <div class="fig" class:slowfig={speedSlow}>
+                <span class="fl">Speed</span>
+                <span class="fv val num" data-slow={speedSlow ? 'true' : undefined}>{times(speed)}</span>
+                <span class="fs">{#if speed != null && speed >= 0.98}real time{:else if speedSlow}Slower than real time{:else}&nbsp;{/if}</span>
+              </div>
+              <div class="fig" class:slowfig={worker.restarts > 0}>
+                <span class="fl">Restarts</span>
+                <span class="fv val num">{int(worker.restarts)}</span>
+                <span class="fs">{worker.restarts === 1 ? 'restart' : 'restarts'}</span>
+              </div>
               {#if auth.canAdmin}
-                <ConfirmButton label="Restart" confirmText="Restart the transcoder of this stream?" small busy={restartBusy} onconfirm={restart}>
-                  {#snippet icon()}<Icon name="restart" size={14} />{/snippet}
-                </ConfirmButton>
+                <div class="act">
+                  <ConfirmButton label="Restart" confirmText="Restart the transcoder of this stream?" small busy={restartBusy} onconfirm={restart}>
+                    {#snippet icon()}<Icon name="restart" size={14} />{/snippet}
+                  </ConfirmButton>
+                </div>
               {/if}
             </div>
+            {#if singleOutput}
+              <p class="t-small single" data-rendition={rows[0].id}>
+                Output: <strong>{singleOutput}</strong>{#if running && rows[0].live} · {bitrate(rows[0].live.bitrate_kbps * 1000)}{/if}
+                {#if rows[0].live}<span class="t-meta"> · read by {int(rows[0].live.readers)} {rows[0].live.readers === 1 ? 'stream' : 'streams'}</span>{/if}
+                {#if rows.length === 1 && saved && fallbackOf(worker, rows[0].id)}
+                  {@const fb = fallbackOf(worker, rows[0].id)}
+                  {#if fb}<span class="fbtext {fb.tone}" data-fallback={fb.tone}> · <Icon name="check" size={12} /> {fb.label}{#if fb.error}<span class="bad"> {fb.error}</span>{/if}</span>{/if}
+                {/if}
+                {#if rows[0].live?.last_error}<span class="bad"> {rows[0].live.last_error}</span>{/if}
+              </p>
+            {/if}
             {#if workerBad}
               <p class="bad" role="alert">
                 {worker.reason ?? 'The transcoder does not run.'}
@@ -319,36 +370,36 @@
           <p class="fs-wide bad">{inlineLive.error}</p>
         {/if}
 
-        {#if mode === 'on' && showTable}
+        {#if mode === 'on' && showTable && rows.length > 1}
           <div class="fs-wide scroll">
-            <table class="tbl" aria-label="Renditions">
+            <table class="tbl calm" aria-label="Renditions">
               <thead>
                 <tr>
                   <th>Track</th>
-                  <th>Picture</th>
+                  <th>Output</th>
                   {#if showState}<th>State</th>{/if}
-                  <th>Runs on</th>
-                  <th class="r">Frame rate</th>
+                  <th>Encoder</th>
+                  <th class="r">fps</th>
                   <th class="r">Speed</th>
                   <th class="r">Bit rate</th>
-                  <th class="r">Readers</th>
+                  <th class="r">Streams reading</th>
                   {#if showNotes}<th>Notes</th>{/if}
                 </tr>
               </thead>
               <tbody>
                 {#each rows as r (r.id)}
                   {@const p = partState(r.live?.state)}
-                  {@const speed = r.live?.speed}
+                  {@const rspeed = r.live?.speed}
                   {@const fb = saved ? fallbackOf(worker, r.id) : null}
                   <tr data-rendition={r.id}>
-                    <td>{r.id}{#if r.live?.primary || (!r.live && r.id === ids[0])}<span class="t-meta"> first</span>{/if}</td>
-                    <td class="t-small">{r.cfg ? renditionSummary(r.cfg) : '-'}</td>
+                    <td>{r.id}{#if r.live?.primary || (!r.live && r.id === ids[0])}<span class="t-meta"> main</span>{/if}</td>
+                    <td class="t-small">{r.cfg ? (videoOutput(r.cfg) ?? 'Video copied') : '-'}</td>
                     {#if showState}
                       <td>{#if r.live}<span class="pill {p.tone}">{p.label}</span>{:else}<span class="t-meta">-</span>{/if}</td>
                     {/if}
-                    <td class="t-small">{#if r.live}{r.live.encoder ?? ''} · {pipelineOf(r.live)}{:else}-{/if}</td>
-                    <td class="r num">{fpsText(r.live?.fps)}</td>
-                    <td class="r num" class:slow={isSlow(worker?.state, speed)} data-slow={isSlow(worker?.state, speed) ? 'true' : undefined}>{speedText(speed)}</td>
+                    <td class="t-small">{encoderWord(r.live)}</td>
+                    <td class="r num">{r.live?.fps == null ? '-' : r.live.fps.toFixed(1)}</td>
+                    <td class="r num" class:slow={isSlow(worker?.state, rspeed)} data-slow={isSlow(worker?.state, rspeed) ? 'true' : undefined}>{times(rspeed)}</td>
                     <td class="r num">{r.live ? bitrate(r.live.bitrate_kbps * 1000) : '-'}</td>
                     <td class="r num">{r.live ? int(r.live.readers) : '-'}</td>
                     {#if showNotes}
@@ -356,7 +407,7 @@
                         {#if r.live?.last_error}<span class="bad">{r.live.last_error}</span>{/if}
                         {r.live?.notes.join('; ') ?? ''}
                         {#if fb}
-                          <span class="fallback" data-fallback={fb.tone}><span class="pill {fb.tone}">{fb.label}</span>{#if fb.error}<span class="bad"> {fb.error}</span>{/if}</span>
+                          <span class="fbtext {fb.tone}" data-fallback={fb.tone}><Icon name="check" size={12} /> {fb.label}{#if fb.error}<span class="bad"> {fb.error}</span>{/if}</span>
                         {/if}
                       </td>
                     {/if}
@@ -435,47 +486,89 @@
         moreKey="tc-encoder"
       >
         <div class="fs-grid">
-          <div data-setting="transcode.gop_s"><Field node={nodes.gop_s} bind:value={section.gop_s} path="transcode.gop_s" label="Keyframe interval" /></div>
-          <div data-setting="transcode.deinterlace"><Field node={nodes.deinterlace} bind:value={section.deinterlace} path="transcode.deinterlace" label="Deinterlace" /></div>
+          <div data-setting="transcode.gop_s"><Field node={nodes.gop_s} bind:value={section.gop_s} path="transcode.gop_s" label="Keyframe interval" help="Seconds between keyframes; players join and switch at them." /></div>
+          <div data-setting="transcode.deinterlace"><Field node={nodes.deinterlace} bind:value={section.deinterlace} path="transcode.deinterlace" help="What to do with an interlaced source." /></div>
         </div>
         {#snippet more()}
-          <div class="fs-grid">
-            <FpsInput id="tc-fps" label="Frame rate (all tracks)" bind:value={section.fps} error={s.shown.find((i) => i.path === 'transcode.fps')?.message} />
-            <Field node={nodes.gop_frames} bind:value={section.gop_frames} path="transcode.gop_frames" label="Keyframe interval in frames (instead of seconds)" />
-            <Field node={nodes.decode} bind:value={section.decode} path="transcode.decode" />
-            <Field node={nodes.deinterlace_rate} bind:value={section.deinterlace_rate} path="transcode.deinterlace_rate" />
-            <Field node={nodes.on_full} bind:value={section.on_full} path="transcode.on_full" />
-            <Field node={nodes.open_gop} bind:value={section.open_gop} path="transcode.open_gop" label="Open GOPs (software encoders, not in a ladder)" />
-            <Field node={nodes.crop} bind:value={section.crop} path="transcode.crop" />
-            {#if nodes.record}<Field node={nodes.record} bind:value={section.record} path="transcode.record" label="What the archive records" />{/if}
-            {#if nodes.fallback}
-              <div data-setting="transcode.fallback">
-                <Field node={nodes.fallback} bind:value={section.fallback} path="transcode.fallback" label="Fallback picture while the transcoder starts or stops" />
+          <div class="groups">
+            <section class="grp" aria-labelledby="{gid}-picture">
+              <h4 class="gt" id="{gid}-picture">Picture</h4>
+              <div class="fs-grid two">
+                <FpsInput id="tc-fps" label="Frame rate (all tracks)" bind:value={section.fps} note="Default: same as the source" help="A number or a fraction such as 30000/1001." error={s.shown.find((i) => i.path === 'transcode.fps')?.message} />
+                <Field node={nodes.deinterlace_rate} bind:value={section.deinterlace_rate} path="transcode.deinterlace_rate" help="Field doubles the frame rate: one picture per field." />
+                <Field node={nodes.crop} bind:value={section.crop} path="transcode.crop" help="Cut away a border before the picture is scaled." />
               </div>
+            </section>
+
+            <section class="grp" aria-labelledby="{gid}-keyframes">
+              <h4 class="gt" id="{gid}-keyframes">Keyframes</h4>
+              <div class="fs-grid two">
+                <Field node={nodes.gop_frames} bind:value={section.gop_frames} path="transcode.gop_frames" help="Instead of seconds; set one of the two." />
+                <div class="f-switch">
+                  <Toggle
+                    checked={section.open_gop === true}
+                    label="Open GOPs"
+                    help="Software encoders only, and not in a ladder."
+                    note="Default: off"
+                    disabled={!s.editable}
+                    onchange={(next) => (section.open_gop = next ? true : undefined)}
+                  />
+                </div>
+              </div>
+            </section>
+
+            <section class="grp" aria-labelledby="{gid}-decode">
+              <h4 class="gt" id="{gid}-decode">Decoding and placement</h4>
+              <div class="fs-grid two">
+                <Field node={nodes.decode} bind:value={section.decode} path="transcode.decode" help="Where the source is decoded." />
+                <Field node={nodes.on_full} bind:value={section.on_full} path="transcode.on_full" help="What happens to tracks that do not fit on the GPUs." />
+              </div>
+            </section>
+
+            {#if nodes.record}
+              <section class="grp" aria-labelledby="{gid}-archive">
+                <h4 class="gt" id="{gid}-archive">Archive</h4>
+                <div class="fs-grid two">
+                  <Field node={nodes.record} bind:value={section.record} path="transcode.record" help="What the stream's archive keeps." />
+                </div>
+              </section>
             {/if}
-            <Segmented
-              label="Teletext and DVB subtitles"
-              value={section.subtitles ?? 'copy'}
-              options={copyDrop}
-              disabled={!s.editable}
-              onchange={(v) => (section.subtitles = v === 'copy' ? undefined : v)}
-            />
-            <Segmented
-              label="Data tracks (SCTE-35)"
-              value={section.data ?? 'copy'}
-              options={copyDrop}
-              disabled={!s.editable}
-              onchange={(v) => (section.data = v === 'copy' ? undefined : v)}
-            />
+
+            {#if nodes.fallback}
+              <section class="grp" aria-labelledby="{gid}-fallback">
+                <h4 class="gt" id="{gid}-fallback">While the transcoder starts or stops</h4>
+                <div class="fs-grid two">
+                  <div data-setting="transcode.fallback" class="f-more">
+                    <Field node={nodes.fallback} bind:value={section.fallback} path="transcode.fallback" help="Viewers get the stream's fallback picture instead of nothing." />
+                    <button type="button" class="more-link" aria-expanded={fallbackMore} onclick={() => (fallbackMore = !fallbackMore)}>{fallbackMore ? 'Less' : 'More'}</button>
+                    {#if fallbackMore}
+                      <p class="t-meta">
+                        Automatic sends the stream's fallback (its lowest-priority picture or looping file input), rendered once per track in that track's codec, size and bit rate. Off lets the stream go down. A stream without such an input goes down either way.
+                      </p>
+                    {/if}
+                  </div>
+                </div>
+              </section>
+            {/if}
+
+            <section class="grp" aria-labelledby="{gid}-data">
+              <h4 class="gt" id="{gid}-data">Subtitles and data</h4>
+              <div class="fs-grid two">
+                <Field node={nodes.subtitles} bind:value={section.subtitles} path="transcode.subtitles" help="Whether these tracks are passed on to the viewers." />
+                <Field node={nodes.data} bind:value={section.data} path="transcode.data" help="Whether these tracks are passed on to the viewers." />
+              </div>
+            </section>
+
+            <OverlaysSection {s} base="transcode" entry={section} nodes={nodes} bare />
+
+            {#if clustered && nodes.placement}
+              <section class="grp place" data-setting="transcode.placement" aria-labelledby="{gid}-place">
+                <h4 class="gt" id="{gid}-place">Where the cluster runs the transcoder</h4>
+                <p class="t-small">The group of nodes that may run it and what the scheduler counts for it. Without a choice it runs where the stream is ingested.</p>
+                <PlacementForm kind="transcoder" bind:value={section.placement} disabled={!s.editable} />
+              </section>
+            {/if}
           </div>
-          <OverlaysSection {s} base="transcode" entry={section} nodes={nodes} bare />
-          {#if clustered && nodes.placement}
-            <div data-setting="transcode.placement" class="place">
-              <h4 class="t-label">Where the cluster runs the transcoder</h4>
-              <p class="t-small">The group of nodes that may run it and what the scheduler counts for it. Without a choice it runs where the stream is ingested.</p>
-              <PlacementForm kind="transcoder" bind:value={section.placement} disabled={!s.editable} />
-            </div>
-          {/if}
         {/snippet}
       </FormSection>
 
@@ -615,9 +708,109 @@
     font-size: var(--t-meta);
     overflow-wrap: anywhere;
   }
-  .fallback {
-    display: block;
-    margin-top: 2px;
+  /* The figures strip: the look of the key figures of the Overview, smaller. */
+  .strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+  }
+  .fig {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1 1 130px;
+    min-width: 0;
+    padding: var(--s-3) var(--s-5);
+    border-left: 1px solid var(--line);
+  }
+  .fig:first-child {
+    border-left: 0;
+    padding-left: 0;
+  }
+  .fl {
+    font-size: var(--t-meta);
+    line-height: 18px;
+    font-weight: 500;
+    color: var(--ink-2);
+  }
+  .fv {
+    min-height: 30px;
+    display: flex;
+    align-items: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .fv.val {
+    font-size: 20px;
+    line-height: 30px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+  }
+  .fv .u {
+    margin-left: 4px;
+    font-size: var(--t-body);
+    font-weight: 500;
+    color: var(--ink-2);
+  }
+  .fs {
+    font-size: var(--t-meta);
+    line-height: 18px;
+    color: var(--ink-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .fig.low .fv,
+  .fig.low .fs {
+    color: var(--alarm);
+  }
+  .fig.slowfig .fv,
+  .fig.slowfig .fs {
+    color: var(--caution);
+  }
+  .act {
+    display: flex;
+    align-items: center;
+    margin-left: auto;
+    padding-left: var(--s-5);
+    border-left: 1px solid var(--line);
+  }
+  @media (max-width: 640px) {
+    .fig,
+    .fig:first-child {
+      flex-basis: 40%;
+      padding: var(--s-2) var(--s-3);
+      border-left: 0;
+    }
+    .act {
+      border-left: 0;
+      padding: var(--s-2) 0;
+    }
+  }
+  .single strong {
+    font-weight: 500;
+    color: var(--ink);
+  }
+  /* A fallback that is ready is a quiet check, not a pill; only trouble draws attention. */
+  .fbtext {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: var(--t-meta);
+    color: var(--ink-3);
+  }
+  .fbtext.warn {
+    color: var(--caution);
+  }
+  .fbtext.bad {
+    color: var(--alarm);
+  }
+  .calm th {
+    font-weight: 500;
   }
   .scroll {
     overflow-x: auto;
@@ -654,8 +847,54 @@
   .burn {
     padding: var(--fs-space) 0 0;
   }
-  .place {
-    margin-top: var(--s-4);
+  /* The groups of More options: a small heading per topic, two columns of fields. */
+  .groups {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-6);
+  }
+  .grp {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-3);
+  }
+  .gt {
+    margin: 0;
+    font-size: var(--t-body);
+    line-height: 22px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .fs-grid.two {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  @media (max-width: 640px) {
+    .fs-grid.two {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .f-more {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--s-1);
+  }
+  .more-link {
+    all: unset;
+    align-self: flex-start;
+    cursor: pointer;
+    font-size: var(--t-meta);
+    font-weight: 500;
+    color: var(--navy);
+  }
+  .more-link:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .more-link:focus-visible {
+    outline: 2px solid var(--navy);
+    outline-offset: 2px;
+    border-radius: 3px;
   }
   .cmd {
     margin: 0;

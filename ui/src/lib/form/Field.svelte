@@ -29,7 +29,7 @@
   import { IdFollower, numberedId, slugId, uniqueId } from '../ids';
   import { followLabel } from '../descramble';
   import { FORM_SECTION } from './section';
-  import { docLinkOf, enumLabel, fieldLabel, helpOf, itemNoun, placeholderOf, unitOf } from './labels';
+  import { docLinkOf, enumLabel, fieldLabel, helpOf, itemNoun, listWords, placeholderOf, unitOf } from './labels';
 
   let {
     node,
@@ -445,6 +445,8 @@
   /** The list's name inside a sentence: "exporters", but "API tokens" keeps its capitals. */
   const lowered = $derived(text.replace(/^([A-Z])(?=[a-z])/, (c) => c.toLowerCase()));
   const singular = $derived(singularOf(keyName));
+  /** The words of a list that has its own: the add button ("Add text, clock or subtitles") and the empty line. */
+  const words = $derived(listWords(path));
   /** The noun of the add button: a plain word from form/labels.ts, else the singular of the key. */
   const nounOf = $derived.by(() => {
     const named = itemNoun(path);
@@ -970,7 +972,7 @@
       </section>
     {/each}
     {#if (value ?? []).length === 0}
-      <p class="none">{plain ? `No ${lowered}.` : `No ${lowered} yet.`}</p>
+      <p class="none">{words?.empty ?? (plain ? `No ${lowered}.` : `No ${lowered} yet.`)}</p>
     {/if}
     {#if !plain}
     <div class="addrow">
@@ -987,7 +989,7 @@
         </div>
       {/if}
       <button type="button" class="btn" disabled={off} onclick={addItem}>
-        <Icon name="plus" size={15} /> Add {singular}
+        <Icon name="plus" size={15} /> Add {words?.add ?? singular}
       </button>
     </div>
     {/if}

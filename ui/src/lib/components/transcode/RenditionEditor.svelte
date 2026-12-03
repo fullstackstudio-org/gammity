@@ -9,6 +9,7 @@
   import type { FormContext } from '../../form/context.svelte';
   import Field from '../../form/Field.svelte';
   import { audioMode } from '../../transcode/copy';
+  import { retargetCodec } from '../../transcode/track';
   import type { SchemaModel } from '../../schema';
   import AdvancedEncoder from './AdvancedEncoder.svelte';
   import AudioEditor from './AudioEditor.svelte';
@@ -121,7 +122,7 @@
           hint={isCopy ? 'The source video is passed through untouched: no decoding, no encoder settings, the same picture size and keyframes as the source.' : undefined}
         />
         {#if !isCopy && value.video && typeof value.video === 'object'}
-          <FlagSelect id="{uid}-codec" label="Codec" bind:value={value.video.codec} {options} {disabled} />
+          <FlagSelect id="{uid}-codec" label="Codec" value={value.video.codec} onchange={(c) => c && retargetCodec(value.video, c)} {options} {disabled} />
         {/if}
       </div>
       {#if !isCopy && value.video && typeof value.video === 'object'}

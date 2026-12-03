@@ -114,6 +114,25 @@ export const FIELD_LABELS: Record<string, string> = {
       [`${p}.zone`, 'Zone'],
     ]),
   ),
+  // The encoder settings of a transcoded stream (Transcoding tab, Encoder section).
+  'transcode.gop_frames': 'Keyframe every … frames',
+  'transcode.decode': 'Decode on',
+  'transcode.deinterlace': 'Deinterlace',
+  'transcode.deinterlace_rate': 'Output rate after deinterlacing',
+  'transcode.on_full': 'When the GPUs are full',
+  'transcode.open_gop': 'Open GOPs',
+  'transcode.crop': 'Crop',
+  'transcode.crop.x': 'Left edge (px)',
+  'transcode.crop.y': 'Top edge (px)',
+  'transcode.crop.width': 'Width (px)',
+  'transcode.crop.height': 'Height (px)',
+  'transcode.record': 'The archive records',
+  'transcode.fallback': 'Fallback picture',
+  'transcode.subtitles': 'Teletext and DVB subtitles',
+  'transcode.data': 'Data tracks (SCTE-35)',
+  'transcode.burn': 'Burned-in text, clock and subtitles',
+  'transcode.renditions.video.rc': 'Rate control',
+  'transcode.renditions.video.burn': 'Burned-in text, clock and subtitles',
   // The settings every input type shares (the input drawer).
   'inputs.pnr': 'Program number',
   'inputs.priority': 'Priority',
@@ -141,10 +160,29 @@ export const ENUM_LABELS: Record<string, Record<string, string>> = {
   'processing.pid_layout': { preserve: 'Keep the PIDs of the input', normalize: 'Fixed numbering' },
   'processing.ca': { auto: 'Automatic', strip: 'Remove', pass: 'Pass on' },
   'processing.timestamps': { continuous: 'Continuous', passthrough: 'Each input keeps its own clock' },
+  // The encoder of a transcoded stream.
+  'transcode.decode': { auto: 'Automatic', hw: 'GPU', sw: 'Software' },
+  'transcode.deinterlace': { auto: 'Automatic', off: 'Off', on: 'Always', adaptive: 'Only flagged frames' },
+  'transcode.deinterlace_rate': { frame: 'Frame', field: 'Field' },
+  'transcode.on_full': { cpu: 'Use CPU', split: 'Split over GPUs', fail: 'Fail' },
+  'transcode.record': { output: 'Transcoded output', source: 'Source' },
+  'transcode.fallback': { auto: 'Automatic', off: 'Off' },
+  'transcode.subtitles': { copy: 'Copy', drop: 'Drop' },
+  'transcode.data': { copy: 'Copy', drop: 'Drop' },
+  'transcode.renditions.video.rc': { vbr: 'Variable (VBR)', cbr: 'Constant (CBR)', crf: 'Constant quality (CRF)' },
   'backup.mode': { active: 'Automatic, with return', passive: 'Automatic, in turn', disabled: 'Manual only' },
   'backup.on_all_failed': { keep_last: 'Keep sending the last input', stop: 'Stop the outputs' },
   'settings.failover.on_all_failed': { keep_last: 'Keep sending the last input', stop: 'Stop the outputs' },
 };
+
+/** Lists with words of their own: the add button ("Add text, clock or subtitles") and the empty line. */
+const BURN_WORDS = { add: 'text, clock or subtitles', empty: 'Nothing burned in.' };
+export const LIST_WORDS: Record<string, { add?: string; empty?: string }> = {
+  'transcode.burn': BURN_WORDS,
+  'transcode.renditions.video.burn': BURN_WORDS,
+  'transcoders.burn': BURN_WORDS,
+};
+export const listWords = (path: string) => LIST_WORDS[plainPath(path)];
 
 /** Placeholders of list fields by path. */
 export const PLACEHOLDERS: Record<string, string> = {

@@ -6,6 +6,7 @@
   import { api, errorText } from '../../api';
   import { toasts } from '../../toast.svelte';
   import { onMount } from 'svelte';
+  import Toggle from '../Toggle.svelte';
 
   type Logo = { file?: string; position?: string | null; offset?: { x?: number; y?: number } | null; opacity?: number | null; when?: string | null };
 
@@ -47,8 +48,8 @@
   const when = $derived(value?.when ?? 'after_resize');
   const known = $derived(!value?.file || files.some((f) => f.file === value?.file));
 
-  function toggle(e: Event) {
-    value = (e.currentTarget as HTMLInputElement).checked ? { file: files[0]?.file ?? '' } : undefined;
+  function toggle(next: boolean) {
+    value = next ? { file: files[0]?.file ?? '' } : undefined;
   }
   function set<K extends keyof Logo>(key: K, v: Logo[K] | undefined) {
     const next = { ...(value ?? { file: '' }) } as Logo;
@@ -103,98 +104,87 @@
   const preview = $derived(value?.file ? previews[value.file] : undefined);
 </script>
 
-<fieldset class="logo">
-  <legend>
-    <label class="inl"><input type="checkbox" {disabled} checked={on} onchange={toggle} /> Logo</label>
-  </legend>
-  {#if messages.length > 0}<p class="err">{messages.join(' ')}</p>{/if}
-  {#if !on}
-    <p class="hint">A PNG with transparency, burned into the picture of every rendition that has no logo of its own.</p>
-  {:else}
-    <div class="grid">
-      <div class="ctl">
-        <div class="f">
-          <label for="{id}-file">Logo file</label>
-          <div class="row">
-            <select id="{id}-file" class="field" {disabled} onchange={(e) => set('file', e.currentTarget.value)}>
-              <option value="" selected={!value?.file}>Choose a file</option>
-              {#each files as f (f.file)}
-                <option value={f.file} selected={value?.file === f.file}>{f.file} ({Math.max(1, Math.round(f.bytes / 1024))} KiB)</option>
+<div class="logo" data-setting="logo">
+  <Toggle
+    checked={on}
+    label="Logo"
+    help="A PNG with transparency, burned into the picture of every rendition that has no logo of its own."
+    {disabled}
+    invalid={messages.length > 0}
+    onchange={toggle}
+  >
+    {#snippet children()}
+      {#if messages.length > 0}<p class="err">{messages.join(' ')}</p>{/if}
+      <div class="grid">
+        <div class="ctl">
+          <div class="f">
+            <label for="{id}-file">Logo file</label>
+            <div class="row">
+              <select id="{id}-file" class="field" {disabled} onchange={(e) => set('file', e.currentTarget.value)}>
+                <option value="" selected={!value?.file}>Choose a file</option>
+                {#each files as f (f.file)}
+                  <option value={f.file} selected={value?.file === f.file}>{f.file} ({Math.max(1, Math.round(f.bytes / 1024))} KiB)</option>
+                {/each}
+                {#if !known && value?.file}<option value={value.file} selected>{value.file} (not uploaded)</option>{/if}
+              </select>
+              <button type="button" class="btn" disabled={disabled || busy} onclick={() => fileInput?.click()}>{busy ? 'Uploading' : 'Upload PNG'}</button>
+              <input bind:this={fileInput} type="file" accept="image/png" class="sr-only" tabindex="-1" aria-label="Upload a logo PNG" onchange={upload} />
+            </div>
+            {#if loadError}<p class="hint">The file list could not be read: {loadError}</p>
+            {:else if !known}<p class="warn">There is no file {value?.file} in the overlays folder. Upload it or pick another.</p>
+            {:else}<p class="hint">PNG with alpha, at most 1 MiB, from the overlays folder of the data directory.</p>{/if}
+          </div>
+
+          <div class="f">
+            <span class="lab" id="{id}-pos">Position</span>
+            <div class="pos" role="radiogroup" aria-labelledby="{id}-pos">
+              {#each POSITIONS as p (p)}
+                <button type="button" role="radio" aria-checked={position === p} aria-label={LABEL[p]} title={LABEL[p]} {disabled} class:sel={position === p} onclick={() => set('position', p === 'top_right' ? undefined : p)}></button>
               {/each}
-              {#if !known && value?.file}<option value={value.file} selected>{value.file} (not uploaded)</option>{/if}
-            </select>
-            <button type="button" class="btn" disabled={disabled || busy} onclick={() => fileInput?.click()}>{busy ? 'Uploading' : 'Upload PNG'}</button>
-            <input bind:this={fileInput} type="file" accept="image/png" class="sr-only" tabindex="-1" aria-label="Upload a logo PNG" onchange={upload} />
+            </div>
           </div>
-          {#if loadError}<p class="hint">The file list could not be read: {loadError}</p>
-          {:else if !known}<p class="warn">There is no file {value?.file} in the overlays folder. Upload it or pick another.</p>
-          {:else}<p class="hint">PNG with alpha, at most 1 MiB. Files live in the overlays folder of the data directory.</p>{/if}
+
+          <div class="nums">
+            <div class="f">
+              <label for="{id}-x">Offset x (px)</label>
+              <input id="{id}-x" class="field num" type="number" step="1" {disabled} value={value?.offset?.x ?? ''} placeholder="0" oninput={(e) => setOffset('x', e.currentTarget.value)} />
+            </div>
+            <div class="f">
+              <label for="{id}-y">Offset y (px)</label>
+              <input id="{id}-y" class="field num" type="number" step="1" {disabled} value={value?.offset?.y ?? ''} placeholder="0" oninput={(e) => setOffset('y', e.currentTarget.value)} />
+            </div>
+            <div class="f">
+              <label for="{id}-op">Opacity {Math.round(opacity * 100)}%</label>
+              <input id="{id}-op" type="range" min="0" max="1" step="0.05" {disabled} value={opacity} oninput={(e) => set('opacity', Number(e.currentTarget.value) === 1 ? undefined : Number(e.currentTarget.value))} />
+            </div>
+            <div class="f">
+              <label for="{id}-when">Applied</label>
+              <select id="{id}-when" class="field" {disabled} onchange={(e) => set('when', e.currentTarget.value === 'after_resize' ? undefined : e.currentTarget.value)}>
+                <option value="after_resize" selected={when === 'after_resize'}>After scaling (same size in every rendition)</option>
+                <option value="before_resize" selected={when === 'before_resize'}>Before scaling (scales with the picture)</option>
+              </select>
+            </div>
+          </div>
         </div>
 
-        <div class="f">
-          <span class="lab" id="{id}-pos">Position</span>
-          <div class="pos" role="radiogroup" aria-labelledby="{id}-pos">
-            {#each POSITIONS as p (p)}
-              <button type="button" role="radio" aria-checked={position === p} aria-label={LABEL[p]} title={LABEL[p]} {disabled} class:sel={position === p} onclick={() => set('position', p === 'top_right' ? undefined : p)}></button>
-            {/each}
+        <figure class="frame-wrap">
+          <div class="frame" style:width="{FRAME_W}px" style:height="{FRAME_H}px" role="img" aria-label="Position of the logo on a 1920 by 1080 picture: {LABEL[position]}">
+            <span class="grid-h"></span><span class="grid-v"></span>
+            <span class="mark" style:left="{box.x}px" style:top="{box.y}px" style:width="{LOGO_W}px" style:height="{LOGO_H}px" style:opacity={opacity}>
+              {#if preview}<img src={preview} alt="" />{:else}<span>logo</span>{/if}
+            </span>
           </div>
-        </div>
-
-        <div class="nums">
-          <div class="f">
-            <label for="{id}-x">Offset x (px)</label>
-            <input id="{id}-x" class="field num" type="number" step="1" {disabled} value={value?.offset?.x ?? ''} placeholder="0" oninput={(e) => setOffset('x', e.currentTarget.value)} />
-          </div>
-          <div class="f">
-            <label for="{id}-y">Offset y (px)</label>
-            <input id="{id}-y" class="field num" type="number" step="1" {disabled} value={value?.offset?.y ?? ''} placeholder="0" oninput={(e) => setOffset('y', e.currentTarget.value)} />
-          </div>
-          <div class="f">
-            <label for="{id}-op">Opacity {Math.round(opacity * 100)}%</label>
-            <input id="{id}-op" type="range" min="0" max="1" step="0.05" {disabled} value={opacity} oninput={(e) => set('opacity', Number(e.currentTarget.value) === 1 ? undefined : Number(e.currentTarget.value))} />
-          </div>
-          <div class="f">
-            <label for="{id}-when">Applied</label>
-            <select id="{id}-when" class="field" {disabled} onchange={(e) => set('when', e.currentTarget.value === 'after_resize' ? undefined : e.currentTarget.value)}>
-              <option value="after_resize" selected={when === 'after_resize'}>After scaling (same size in every rendition)</option>
-              <option value="before_resize" selected={when === 'before_resize'}>Before scaling (scales with the picture)</option>
-            </select>
-          </div>
-        </div>
+          <figcaption class="hint">Preview on a 1920 x 1080 picture. The mark is only a size guide; the real size is that of the PNG.</figcaption>
+        </figure>
       </div>
-
-      <figure class="frame-wrap">
-        <div class="frame" style:width="{FRAME_W}px" style:height="{FRAME_H}px" role="img" aria-label="Position of the logo on a 1920 by 1080 picture: {LABEL[position]}">
-          <span class="grid-h"></span><span class="grid-v"></span>
-          <span class="mark" style:left="{box.x}px" style:top="{box.y}px" style:width="{LOGO_W}px" style:height="{LOGO_H}px" style:opacity={opacity}>
-            {#if preview}<img src={preview} alt="" />{:else}<span>logo</span>{/if}
-          </span>
-        </div>
-        <figcaption class="hint">Preview on a 1920 x 1080 picture. The mark is only a size guide; the real size is that of the PNG.</figcaption>
-      </figure>
-    </div>
-  {/if}
-</fieldset>
+    {/snippet}
+  </Toggle>
+</div>
 
 <style>
   .logo {
     grid-column: 1 / -1;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    padding: 10px 14px 14px;
-    margin: 0;
     min-width: 0;
-  }
-  legend {
-    padding: 0 6px;
-    font-size: 13.5px;
-    font-weight: 600;
-  }
-  .inl {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    cursor: pointer;
   }
   .grid {
     display: flex;
@@ -206,20 +196,21 @@
     flex: 1 1 380px;
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: var(--s-5);
     min-width: 0;
   }
   .f {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 6px;
     min-width: 0;
   }
   label,
   .lab {
-    font-size: 13px;
+    font-size: var(--t-body);
+    line-height: 20px;
     font-weight: 500;
-    color: var(--muted);
+    color: var(--ink);
   }
   .row {
     display: flex;
@@ -232,7 +223,7 @@
   .nums {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
-    gap: 12px 16px;
+    gap: var(--s-5);
   }
   .pos {
     display: grid;
@@ -312,9 +303,9 @@
   .warn,
   .err {
     margin: 0;
-    font-size: 12px;
-    line-height: 1.35;
-    color: var(--muted);
+    font-size: var(--t-meta);
+    line-height: 18px;
+    color: var(--ink-3);
   }
   .warn {
     color: var(--caution);

@@ -1,14 +1,25 @@
 <script lang="ts">
   // The frame rate of a transcoder or rendition: a whole number (25) or an exact fraction
   // (30000/1001). The generic form cannot draw this setting (it is a number or a string), so it
-  // has its own field. Empty keeps the source rate.
+  // has its own field, drawn like every other field of a form section. Empty keeps the source rate.
   let {
     label = 'Frame rate',
     value = $bindable(),
     disabled = false,
     id,
     error,
-  }: { label?: string; value: number | string | null | undefined; disabled?: boolean; id: string; error?: string } = $props();
+    help = 'A number or a fraction such as 30000/1001.',
+    note,
+  }: {
+    label?: string;
+    value: number | string | null | undefined;
+    disabled?: boolean;
+    id: string;
+    error?: string;
+    help?: string;
+    /** Small text right of the label ("Default: same as the source"). */
+    note?: string;
+  } = $props();
 
   const PRESETS = ['25', '30', '50', '60', '24000/1001', '30000/1001', '60000/1001'];
 
@@ -27,7 +38,10 @@
 </script>
 
 <div class="f">
-  <label for={id}>{label}</label>
+  <div class="cap">
+    <label for={id}>{label}</label>
+    {#if note}<span class="dflt num" data-default>{note}</span>{/if}
+  </div>
   <input
     {id}
     class="field num"
@@ -44,26 +58,40 @@
     oninput={change}
   />
   <datalist id="{id}-l">{#each PRESETS as p (p)}<option value={p}></option>{/each}</datalist>
-  <p class="m" class:err={bad || error} id="{id}-m">{bad ?? error ?? 'A number or a fraction such as 30000/1001.'}</p>
+  <p class="m" class:err={bad || error} id="{id}-m">{bad ?? error ?? help}</p>
 </div>
 
 <style>
   .f {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 6px;
     min-width: 0;
   }
+  .cap {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    column-gap: var(--s-3);
+  }
   label {
-    font-size: 13px;
+    font-size: var(--t-body);
+    line-height: 20px;
     font-weight: 500;
-    color: var(--muted);
+    color: var(--ink);
+  }
+  .dflt {
+    color: var(--ink-3);
+    font-size: var(--t-meta);
+    white-space: nowrap;
   }
   .m {
     margin: 0;
-    font-size: 12px;
-    line-height: 1.35;
-    color: var(--muted);
+    max-width: 62ch;
+    font-size: var(--t-meta);
+    line-height: 18px;
+    color: var(--ink-3);
   }
   .m.err {
     color: var(--alarm);

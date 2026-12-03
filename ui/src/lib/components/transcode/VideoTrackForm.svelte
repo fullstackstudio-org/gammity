@@ -3,11 +3,11 @@
   // source or encode it (codec, picture size, bit rate), the rest under "More options". The
   // rendition id follows the picture size (`720p`) unless it was given a name of its own; it is
   // shown under "More options" for the cases where it must stay as it is.
-  import { setContext } from 'svelte';
+  import { setContext, untrack } from 'svelte';
   import { uniqueId } from '../../ids';
   import { codecChoice, type Caps } from '../../transcode/caps';
   import { audioMode } from '../../transcode/copy';
-  import { SIZES, VIDEO_CODECS, applySize, autoId, sizeKey } from '../../transcode/track';
+  import { LEVELS, PROFILES, SIZES, VIDEO_CODECS, applySize, autoId, defaultRateKbps, effectiveRc, ensureRate, presetsOf, rateRequired, retargetCodec, sizeKey } from '../../transcode/track';
   import type { FormContext } from '../../form/context.svelte';
   import Field from '../../form/Field.svelte';
   import MoreOptions from '../../form/MoreOptions.svelte';
@@ -64,7 +64,7 @@
   }
   function setCopy(copy: boolean) {
     const prev = value.video;
-    value.video = copy ? 'copy' : { codec: 'h264', width: 1280, height: 720, bitrate_kbps: 2800 };
+    value.video = copy ? 'copy' : { codec: 'h264', width: 1280, height: 720, bitrate_kbps: defaultRateKbps(720) };
     custom = false;
     followId(prev);
   }
@@ -77,6 +77,8 @@
     const prev = { ...video };
     custom = key === 'custom';
     applySize(video, key);
+    // A bit rate that is still the suggestion for the old size follows the new size.
+    if (prev.bitrate_kbps != null && prev.bitrate_kbps === defaultRateKbps(prev.height)) video.bitrate_kbps = defaultRateKbps(video.height);
     followId(prev);
   }
 
@@ -88,6 +90,36 @@
     video.bitrate_kbps = text.trim() === '' || !Number.isFinite(n) ? undefined : Math.round(n * 1000);
   }
   const rateProblem = $derived(ctx.at(`${path}.video.bitrate_kbps`).join(' '));
+  /** Every rate control but constant quality (crf) needs a bit rate; MPEG-2 has no constant quality. */
+  const needsRate = $derived(video ? rateRequired(video) : false);
+
+  function setCodec(codec: string | null | undefined) {
+    if (!video || !codec || codec === video.codec) return;
+    const prev = { ...video };
+    retargetCodec(video, codec);
+    followId({ ...prev });
+  }
+
+  // Choosing another rate control (in More options) keeps the bit rate in line with it: filled for
+  // vbr and cbr, gone for crf. Only a change of the choice acts, never opening the editor.
+  let seenRc: string | undefined = untrack(() => (video ? effectiveRc(video) : undefined));
+  $effect(() => {
+    const v = video;
+    if (!v) return;
+    const rc = effectiveRc({ rc: v.rc, bitrate_kbps: untrack(() => v.bitrate_kbps) });
+    if (rc === seenRc) return;
+    seenRc = rc;
+    untrack(() => ensureRate(v));
+  });
+
+  /** Profiles, levels and presets of the chosen codec only: what the server accepts. */
+  const choices = $derived({
+    profile: PROFILES[video?.codec ?? 'h264'] ?? [],
+    level: LEVELS[video?.codec ?? 'h264'] ?? [],
+    preset: presetsOf(video?.codec ?? 'h264'),
+  });
+  const PLAIN: Record<string, string> = { baseline: 'Baseline', main: 'Main', high: 'High', high10: 'High 10', main10: 'Main 10', simple: 'Simple', low: 'Low', high1440: 'High 1440' };
+  const word = (v: string) => PLAIN[v] ?? v;
 
   const MORE_KEYS = ['fps', 'resize', 'rc', 'max_bitrate_kbps', 'crf', 'profile', 'preset', 'level', 'b_frames', 'refs', 'interlace', 'buffer_ms', 'pix_fmt', 'dar', 'sar', 'logo', 'burn', 'background'];
   const moreChanged = $derived(
@@ -97,7 +129,7 @@
   const moreProblems = $derived(
     ctx.under(`${path}.id`) + ctx.under(`${path}.audio`) + Math.max(0, ctx.under(`${path}.video`) - mainPaths.reduce((n, p) => n + ctx.under(p), 0)),
   );
-  const skipMore = ['codec', 'fps', 'encoder_options', 'extra_args', 'width', 'height', 'bitrate_kbps'];
+  const skipMore = ['codec', 'fps', 'encoder_options', 'extra_args', 'width', 'height', 'bitrate_kbps', 'profile', 'level', 'preset'];
 </script>
 
 <div class="vt">
@@ -116,7 +148,7 @@
 
   {#if video}
     <div class="fs-grid">
-      <FlagSelect id="{uid}-codec" label="Codec" bind:value={video.codec} options={codecs} {disabled} />
+      <FlagSelect id="{uid}-codec" label="Codec" value={video.codec} onchange={setCodec} options={codecs} {disabled} />
       <div class="f">
         <label for="{uid}-size">Picture size</label>
         <select id="{uid}-size" class="field" {disabled} value={sizeChoice} onchange={(e) => setSize(e.currentTarget.value)}>
@@ -130,25 +162,33 @@
           <Field node={videoProps.height} bind:value={video.height} path="{path}.video.height" label="Height" />
         </div>
       {/if}
-      <div class="f">
-        <label for="{uid}-rate">Bit rate</label>
-        <div class="unit-box" class:bad={rateProblem !== ''}>
-          <input
-            id="{uid}-rate"
-            class="field"
-            type="number"
-            min="0"
-            step="0.1"
-            inputmode="decimal"
-            {disabled}
-            value={mbit}
-            aria-invalid={rateProblem !== '' ? true : undefined}
-            oninput={(e) => setMbit(e.currentTarget.value)}
-          />
-          <span class="unit" aria-hidden="true">Mbit/s</span>
+      {#if needsRate}
+        <div class="f">
+          <label for="{uid}-rate" class="needed">Bit rate</label>
+          <div class="unit-box" class:bad={rateProblem !== ''}>
+            <input
+              id="{uid}-rate"
+              class="field"
+              type="number"
+              min="0"
+              step="0.1"
+              inputmode="decimal"
+              required
+              {disabled}
+              value={mbit}
+              aria-invalid={rateProblem !== '' ? true : undefined}
+              oninput={(e) => setMbit(e.currentTarget.value)}
+            />
+            <span class="unit" aria-hidden="true">Mbit/s</span>
+          </div>
+          {#if rateProblem}<p class="err">{rateProblem}</p>{:else}<p class="hint">Suggested for this size: {+(defaultRateKbps(video.height) / 1000).toFixed(1)} Mbit/s.</p>{/if}
         </div>
-        {#if rateProblem}<p class="err">{rateProblem}</p>{:else}<p class="hint">Leave empty to let the encoder choose.</p>{/if}
-      </div>
+      {:else}
+        <div class="f">
+          <span class="lab">Bit rate</span>
+          <p class="hint">Not used: constant quality (CRF) sets the quality, and the bit rate follows the picture. Change it under More options, Rate control.</p>
+        </div>
+      {/if}
     </div>
   {/if}
 
@@ -158,6 +198,26 @@
       {#if video}
         <FpsInput id="{uid}-fps" label="Frame rate" bind:value={video.fps} {disabled} error={ctx.at(`${path}.video.fps`).join(' ') || undefined} />
         <Field node={videoNode} bind:value={value.video} path="{path}.video" skip={skipMore} bare flat />
+        {#each [
+          { key: 'profile', label: 'Profile', list: choices.profile, plain: true },
+          { key: 'level', label: 'Level', list: choices.level, plain: true },
+          { key: 'preset', label: 'Speed preset', list: choices.preset, plain: false },
+        ] as c (c.key)}
+          <div class="f" data-setting="{path}.video.{c.key}">
+            <label for="{uid}-{c.key}">{c.label}</label>
+            <select
+              id="{uid}-{c.key}"
+              class="field"
+              {disabled}
+              aria-invalid={ctx.at(`${path}.video.${c.key}`).length > 0 ? true : undefined}
+              onchange={(e) => (video[c.key] = e.currentTarget.value === '' ? undefined : e.currentTarget.value)}
+            >
+              <option value="" selected={video[c.key] == null}>Automatic</option>
+              {#each c.list as o (o)}<option value={o} selected={video[c.key] === o}>{c.plain ? word(o) : o}</option>{/each}
+            </select>
+            {#if ctx.at(`${path}.video.${c.key}`).length > 0}<p class="err">{ctx.at(`${path}.video.${c.key}`).join(' ')}</p>{/if}
+          </div>
+        {/each}
       {/if}
       <div class="fs-wide">
         <AudioEditor bind:value={value.audio} path="{path}.audio" label="Audio of this track" inheritable {caps} {disabled} />
@@ -229,6 +289,16 @@
     font-size: var(--t-meta);
     line-height: 18px;
     color: var(--ink-3);
+  }
+  .needed::after {
+    content: '*';
+    color: var(--alarm);
+    margin-left: 3px;
+  }
+  .lab {
+    font-size: var(--t-body);
+    font-weight: 500;
+    color: var(--ink);
   }
   .err {
     color: var(--alarm);
