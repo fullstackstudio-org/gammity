@@ -99,7 +99,8 @@ pub(super) fn encode(e: &Encode<'_>, args: &mut Vec<String>) -> Result<(), Build
     let v = e.v;
     let preset = e.preset_step()?.unwrap_or(4);
     opt(args, "preset", format!("p{preset}"));
-    if let Some(p) = e.profile() {
+    // av1_nvenc has no profile option: it writes the main profile (8 and 10 bits).
+    if let Some(p) = e.profile().filter(|_| !e.av1()) {
         opt(args, "profile", p);
     }
     if let Some(l) = &v.level {

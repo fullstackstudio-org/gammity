@@ -177,8 +177,8 @@ fn graph_of(command: &FfmpegCommand) -> &str {
 #[test]
 fn the_matrix_covers_every_dimension() {
     let names: Vec<String> = hw_matrix::matrix().into_iter().map(|c| c.name).collect();
-    // 4 families x (H.264: 3 x 3 x 1 x 2 + HEVC: 3 x 3 x 2 x 2).
-    assert_eq!(names.len(), 4 * (18 + 36));
+    // 4 families x (H.264: 3 x 3 x 1 x 2 + HEVC and AV1: 3 x 3 x 2 x 2).
+    assert_eq!(names.len(), 4 * (18 + 36 + 36));
     for part in [
         "nvenc_",
         "qsv_",
@@ -186,6 +186,7 @@ fn the_matrix_covers_every_dimension() {
         "amf_",
         "_h264_",
         "_hevc_",
+        "_av1_",
         "deint-off",
         "deint-frame",
         "deint-field",
@@ -345,14 +346,12 @@ fn ten_bit_renditions_get_p010_and_main10() {
         }
         let graph = graph_of(&command);
         assert!(graph.contains("format=p010le"), "{}: {graph}", case.name);
-        assert!(
-            command
-                .args
-                .windows(2)
-                .any(|w| w[0] == "-profile:v" && w[1] == "main10"),
-            "{}",
-            case.name
-        );
+        // AV1's main profile covers 10 bits: no main10 (and av1_nvenc takes no profile).
+        let main10 = command
+            .args
+            .windows(2)
+            .any(|w| w[0] == "-profile:v" && w[1] == "main10");
+        assert_eq!(main10, !case.name.contains("_av1_"), "{}", case.name);
     }
 }
 
@@ -611,13 +610,36 @@ fn renditions_the_device_cannot_encode_go_to_the_cpu() {
     let s = select(&t, &capabilities(), &src()).unwrap();
     let hw = hardware(&s.pipeline);
     let cpu: Vec<&str> = hw.cpu_renditions.iter().map(|c| c.id.as_str()).collect();
+    // av1_vaapi passed its test on this device: AV1 is encoded on it.
+    assert_eq!(cpu, ["m", "x", "i"]);
+    assert_eq!(s.notes.len(), 3);
+
+    // An AV1 encoder test that failed (a GPU without AV1 encoding) puts AV1 on the CPU,
+    // with a hint about the hardware it needs.
+    let mut caps = capabilities();
+    for t in caps.tests.iter_mut().filter(|t| t.encoder == "av1_vaapi") {
+        t.ok = false;
+        t.error =
+            Some("No usable encoding entrypoint found for profile VAProfileAV1Profile0".into());
+    }
+    let s = select(&t, &caps, &src()).unwrap();
+    let hw = hardware(&s.pipeline);
+    let cpu: Vec<&str> = hw.cpu_renditions.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(cpu, ["m", "a", "x", "i"]);
     assert!(
         hw.cpu_renditions[1]
             .reason
-            .contains("AV1 hardware encoders")
+            .contains("av1_vaapi did not pass")
+            && hw.cpu_renditions[1].reason.contains("AV1 encoding needs"),
+        "{}",
+        hw.cpu_renditions[1].reason
     );
-    assert_eq!(s.notes.len(), 4);
+
+    // An ffmpeg without the AV1 encoder of the family.
+    caps.encoders.retain(|e| e.name != "av1_vaapi");
+    let s = select(&t, &caps, &src()).unwrap();
+    let hw = hardware(&s.pipeline);
+    assert_eq!(hw.cpu_renditions[1].reason, "this ffmpeg has no av1_vaapi");
 
     // Only renditions the device cannot encode: an explicit family fails, auto uses the CPU.
     let t = json!({ "hw": "nvenc", "renditions": [
