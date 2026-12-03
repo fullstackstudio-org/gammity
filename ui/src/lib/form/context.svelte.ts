@@ -24,6 +24,8 @@ export class FormContext {
   pidRules: () => unknown[] = () => [];
   /** The page can save new EPG sources together with the settings (a stream page), so a source field may add one. */
   canAddSource = $state(false);
+  /** The id of the stream being edited (a stream page only), for a new source that reads its EIT. */
+  selfId: (() => string | undefined) | undefined;
   /** EPG sources added in this edit, saved in the same change as the settings. */
   pendingSources = $state.raw<Record<string, unknown>[]>([]);
   /** Called when a field wants a list filled (for example the channels of an EPG source). */

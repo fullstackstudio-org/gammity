@@ -282,6 +282,7 @@ export class EditSession {
       if (!this.ctx) {
         this.ctx = new FormContext(m);
         this.ctx.canAddSource = this.kind.noun === 'stream';
+        this.ctx.selfId = () => (this.kind.noun === 'stream' && typeof this.draft?.id === 'string' && this.draft.id !== '' ? this.draft.id : undefined);
       }
 
       const reply =

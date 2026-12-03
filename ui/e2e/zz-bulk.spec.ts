@@ -237,7 +237,7 @@ test('a URL typed into the EPG source becomes a new source, saved in the same ch
   await source.evaluate((e) => e.scrollIntoView({ block: 'center' }));
   await source.click();
   // The list offers the way to add one.
-  await expect(page.getByRole('option', { name: 'New EPG source from URL…' })).toBeVisible();
+  await expect(page.getByRole('option', { name: '+ New EPG source…' })).toBeVisible();
   await source.fill('http://epg.example.net/guides/npo-1.xml');
   await page.getByRole('option', { name: /Add .* as a new EPG source/ }).click();
   await expect(page.getByText(/New EPG source .*epg-example-net-npo-1.* is added when you save/)).toBeVisible();
@@ -266,6 +266,7 @@ test('a URL typed into the EPG source becomes a new source, saved in the same ch
   await page.getByRole('combobox', { name: 'EPG source' }).click();
   await expect(page.getByRole('option', { name: /epg-example-net-npo-1.*xmltv · http:\/\/epg\.example\.net/ })).toBeVisible();
 });
+
 
 test('the searchable select works from the keyboard and follows the combobox pattern', async ({ page }) => {
   await login(page, 'admin');
@@ -299,25 +300,55 @@ test('the searchable select works from the keyboard and follows the combobox pat
   await expect(source).not.toBeFocused();
 });
 
+test('a stream gets a new XMLTV source from a dialog on its Settings tab, saved in the same change', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/streams/bulk-b/settings');
+  await openAdvanced(page);
+  const guide = page.getByLabel('Add a programme guide (EPG) to this stream');
+  await guide.uncheck();
+  await guide.check();
+  await page.getByRole('button', { name: 'New source', exact: true }).first().click();
+  const dialog = page.getByRole('dialog', { name: 'New EPG source' });
+  await dialog.getByLabel('XMLTV URL').fill('http://epg.example.net/dialog/guide.xml');
+  // The name follows the address until it is typed over.
+  await expect(dialog.getByLabel('Name of this source')).toHaveValue('epg-example-net-guide');
+  await dialog.getByRole('button', { name: 'Create source' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText(/New EPG source .*epg-example-net-guide.* is added when you save/)).toBeVisible();
+  await expect(page.getByText('Channels appear after saving.')).toBeVisible();
+
+  await page.getByRole('combobox', { name: 'Channel in that source', exact: true }).fill('guide1.nl');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  const review = page.getByRole('dialog');
+  await expect(review).toContainText('New EPG source epg-example-net-guide');
+  await review.getByRole('button', { name: /^Save/ }).click();
+  await expect(page.getByText('Stream bulk-b saved.')).toBeVisible();
+  expect(fileConfig().epg?.sources?.map((s) => s.id)).toContain('epg-example-net-guide');
+  expect(fileStream('bulk-b')?.epg).toMatchObject({ source: 'epg-example-net-guide' });
+});
+
 test('a bad reference shows the plain message with a readable place, and Go to field focuses the field', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams/bulk-c/settings');
   await openAdvanced(page);
-  await page.getByText('Raw JSON of this stream').click();
-  const editor = page.locator('.cm-content').first();
-  await expect(editor).toBeVisible();
-  await editor.click();
-  await page.keyboard.press('ControlOrMeta+A');
-  await page.keyboard.insertText(
-    JSON.stringify({
-      id: 'bulk-c',
-      name: 'Bulk C',
-      tags: ['sports'],
-      inputs: [{ type: 'file', id: 'main', path: join(root, 'tests', 'fixtures', 'h264_aac_spts.ts'), loop: true }],
-      outputs: [{ type: 'http_ts', id: 'ts' }],
-      epg: { source: 'http://zenders.example.net/epg/npo1.xml', channel: 'npo1' },
-    }),
-  );
+  // The field turns a typed URL into a source id, so the bad reference is made on the wire: the
+  // plan and the write of this stream carry the URL itself as `epg.source`, with no new source.
+  const url = 'http://zenders.example.net/epg/npo1.xml';
+  await page.getByLabel('Add a programme guide (EPG) to this stream').check();
+  const source = page.getByRole('combobox', { name: 'EPG source' });
+  await source.evaluate((e) => e.scrollIntoView({ block: 'center' }));
+  await source.click();
+  await source.fill(url);
+  await page.getByRole('option', { name: /Add .* as a new EPG source/ }).click();
+  await page.getByRole('combobox', { name: 'Channel in that source', exact: true }).fill('npo1');
+  await page.keyboard.press('Escape');
+  await page.route('**/api/v1/streams/bulk-c/plan*', async (route) => {
+    const body = route.request().postDataJSON() as { epg?: { source?: string }; new_epg_sources?: unknown };
+    delete body.new_epg_sources;
+    body.epg = { ...(body.epg ?? {}), source: url };
+    await route.continue({ postData: JSON.stringify(body) });
+  });
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   const dialog = page.getByRole('dialog');
   const problem = dialog.getByRole('alert');

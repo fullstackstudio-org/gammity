@@ -1,11 +1,13 @@
 <script lang="ts">
-  // The EPG source of a stream: a searchable select of the sources under epg.sources. A URL or a
-  // file path typed into it (or "New EPG source from URL...") becomes a new source that is saved
-  // in the same change as the stream.
+  // The EPG source of a stream: a searchable select of the sources under epg.sources. "New EPG
+  // source" (the list entry or the button beside it) opens a dialog that makes one; a URL or file
+  // path typed into the select becomes one too. A new source is saved in the same change as the
+  // stream.
   import { getContext } from 'svelte';
   import { live } from '../live.svelte';
   import { FORM, type FormContext } from './context.svelte';
   import { epgSourceDetail, looksLikeSource, refOptions, sourceIdFor } from './refs';
+  import EpgSourceDialog from '../components/EpgSourceDialog.svelte';
   import SearchableSelect, { type Choice } from './SearchableSelect.svelte';
 
   let {
@@ -27,7 +29,6 @@
   const ctx = getContext<FormContext>(FORM);
 
   let adding = $state(false);
-  let address = $state('');
 
   const stored = $derived(ctx.options['epg-sources'] ?? refOptions('epg-sources', live.configRaw));
   const pending = $derived(ctx.pendingSources);
@@ -39,8 +40,6 @@
   ]);
   const taken = $derived(options.map((o) => o.value));
   const known = $derived(value === undefined || value === '' || options.some((o) => o.value === value));
-  const typedAddress = $derived(address.trim());
-  const newId = $derived(sourceIdFor(typedAddress, taken));
   const canAdd = $derived(ctx.canAddSource && !disabled);
 
   /** Creates the source for a URL or path and points the field at it. */
@@ -50,62 +49,46 @@
     const sid = sourceIdFor(v, taken);
     ctx.addSource(/^https?:\/\//i.test(v) ? { id: sid, url: v } : { id: sid, path: v });
     value = sid;
-    adding = false;
-    address = '';
+  }
+
+  /** A source the dialog made. */
+  function made(source: Record<string, unknown>) {
+    ctx.addSource(source);
+    value = String(source.id);
   }
 
   const placed = $derived(pending.find((p) => p.id === value));
 </script>
 
-<SearchableSelect
-  {id}
-  {label}
-  {options}
-  bind:value
-  placeholder="Pick an EPG source"
-  {invalid}
-  {describedby}
-  {disabled}
-  mono
-  creatable={canAdd}
-  canCreate={looksLikeSource}
-  createLabel={(q) => `Add “${q}” as a new EPG source`}
-  oncreate={create}
-  extra={canAdd ? { label: 'New EPG source from URL…', onpick: () => (adding = true) } : undefined}
-/>
-
-{#if adding}
-  <div class="add" role="group" aria-label="New EPG source">
-    <label class="t-small" for="{id}-url">XMLTV URL or file path</label>
-    <input
-      id="{id}-url"
-      class="field"
-      type="text"
-      bind:value={address}
-      placeholder="https://example.com/epg.xml"
-      autocomplete="off"
-      spellcheck="false"
-      onkeydown={(e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          create(address);
-        } else if (e.key === 'Escape') {
-          e.stopPropagation();
-          adding = false;
-        }
-      }}
+<div class="with-button">
+  <div class="grow">
+    <SearchableSelect
+      {id}
+      {label}
+      {options}
+      bind:value
+      placeholder="Pick an EPG source"
+      {invalid}
+      {describedby}
+      {disabled}
+      mono
+      creatable={canAdd}
+      canCreate={looksLikeSource}
+      createLabel={(q) => `Add “${q}” as a new EPG source`}
+      oncreate={create}
+      extra={canAdd ? { label: '+ New EPG source…', onpick: () => (adding = true) } : undefined}
     />
-    <div class="row">
-      <button type="button" class="btn small primary" disabled={!looksLikeSource(typedAddress)} onclick={() => create(address)}>Add as new source</button>
-      <button type="button" class="btn small" onclick={() => (adding = false)}>Cancel</button>
-      {#if looksLikeSource(typedAddress)}<span class="t-small">Its id will be <code class="mono">{newId}</code>.</span>{/if}
-    </div>
   </div>
-{/if}
+  {#if canAdd}
+    <button type="button" class="btn small" onclick={() => (adding = true)}>New source</button>
+  {/if}
+</div>
+
+{#if canAdd}<EpgSourceDialog bind:open={adding} {taken} selfId={ctx.selfId?.()} oncreate={made} />{/if}
 
 {#if placed}
   <p class="t-small note" role="status">
-    New EPG source <code class="mono">{placed.id}</code> ({epgSourceDetail(placed)}) is added when you save this stream.
+    New EPG source <code class="mono">{placed.id}</code> ({epgSourceDetail(placed)}) is added when you save this stream. Channels appear after saving.
   </p>
 {:else if !known && value && looksLikeSource(value) && canAdd}
   <div class="warn" role="alert">
@@ -115,20 +98,14 @@
 {/if}
 
 <style>
-  .add {
+  .with-button {
     display: flex;
-    flex-direction: column;
-    gap: 6px;
-    margin-top: 6px;
-    padding: 10px;
-    border-radius: var(--r-panel);
-    background: var(--sunk);
-  }
-  .row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
+    align-items: flex-start;
     gap: 8px;
+  }
+  .grow {
+    flex: 1;
+    min-width: 0;
   }
   .note {
     margin: 4px 0 0;
