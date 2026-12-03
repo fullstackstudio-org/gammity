@@ -2851,19 +2851,41 @@ mod tests {
     async fn the_buffer_survives_a_restart_of_the_stream_task() {
         let handle = align_handle(2000);
         handle.set_schedule(Some(synth_plan(Instant::now(), 3_000)));
+        let mut sa = Synth::new(0, 900_000);
+        let mut seen = Seen::default();
         let mut rig = align_rig(&handle, processor());
-        let _ = run_aligned(&mut rig, 0, 4_000, &[]).await;
-        let held = handle.status().facts.buffer_bytes;
-        assert!(held > 0);
-        // The task stops; a new run of it takes the buffer over.
-        rig.cancel.cancel();
-        assert_eq!(rig.task.await.expect("join"), Ok(()));
-        let run = handle.run(Instant::now());
+        for step in 0..(4_000 / 20) {
+            rig.a.feed(sa.step());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            drain_av(&mut rig.rx, step * 20 + 20, &mut seen);
+        }
+        assert!(handle.status().facts.buffer_bytes > 0);
+        // The task stops; a new run of it takes the buffer over, and the input goes on where
+        // it was.
+        rig.stop().await;
+        let mut rig = align_rig(&handle, processor());
+        for step in (4_000 / 20)..(10_000 / 20) {
+            rig.a.feed(sa.step());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            drain_av(&mut rig.rx, step * 20 + 20, &mut seen);
+        }
+        // What the buffer held went out after the restart, on the plan, nothing twice, the
+        // counters and timestamps continuous across the restart.
         assert!(
-            run.next_wake().is_some(),
-            "the buffer came back with its content"
+            seen.video
+                .iter()
+                .any(|v| v.0 > 4_020 && content_ms(v.1) < 3_900)
         );
-        drop(run);
-        rig.registry.shutdown().await;
+        // The only content missing is what the input sent while the new run was starting it.
+        for w in seen.video.windows(2) {
+            let (a, b) = (content_ms(w[0].1), content_ms(w[1].1));
+            assert!(
+                b - a <= 20 || (3_900..=4_000).contains(&a),
+                "{a} ms to {b} ms"
+            );
+        }
+        let longest = check_on_schedule(&seen, 3_000);
+        assert!(longest <= 200, "{longest} ms of content skipped");
+        rig.stop().await;
     }
 }

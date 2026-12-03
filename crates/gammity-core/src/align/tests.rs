@@ -325,6 +325,40 @@ fn assert_aligned(a: &Sim, b: &Sim, from: u64, tol: Duration) -> usize {
 
 /// Output frames strictly increase, every discontinuity lands on a keyframe, PTS never goes
 /// back and continuity counters never break.
+/// The PCRs of the output, each with the frames of the last tagged packet before it and the
+/// first one after it.
+fn pcr_trace(bytes: &[u8]) -> Vec<(Option<u64>, Option<u64>, gammity_ts::Pcr)> {
+    let mut frame = None;
+    let mut out: Vec<(Option<u64>, Option<u64>, gammity_ts::Pcr)> = Vec::new();
+    let mut open = 0;
+    for p in bytes.as_chunks::<TS_PACKET_SIZE>().0 {
+        if let Some(n) = tag(p) {
+            frame = Some(n);
+            for o in &mut out[open..] {
+                o.1 = Some(n);
+            }
+            open = out.len();
+        }
+        if let Some(pcr) = TsPacket::new(p).pcr() {
+            out.push((frame, None, pcr));
+        }
+    }
+    out
+}
+
+/// Video PTS steps of the output that do not go forward.
+fn pts_backward(bytes: &[u8]) -> Option<(u64, u64)> {
+    let pts: Vec<u64> = bytes
+        .as_chunks::<TS_PACKET_SIZE>()
+        .0
+        .iter()
+        .filter_map(|p| video_pts(p))
+        .collect();
+    pts.windows(2)
+        .find(|w| super::schedule::pts_diff(w[1], w[0]) <= 0)
+        .map(|w| (w[0], w[1]))
+}
+
 fn assert_clean_output(s: &Sim) {
     let frames = s.frames();
     for w in frames.windows(2) {
@@ -340,16 +374,10 @@ fn assert_clean_output(s: &Sim) {
         }
     }
     assert_eq!(cc_errors(&s.bytes), 0, "continuity errors in the output");
-    let pts: Vec<u64> = s
-        .bytes
-        .as_chunks::<TS_PACKET_SIZE>()
-        .0
-        .iter()
-        .filter_map(|p| video_pts(p))
-        .collect();
-    for w in pts.windows(2) {
-        let step = super::schedule::pts_diff(w[1], w[0]);
-        assert!(step > 0, "video PTS went from {} to {}", w[0], w[1]);
+    assert_eq!(pts_backward(&s.bytes), None, "video PTS went back");
+    for w in pcr_trace(&s.bytes).windows(2) {
+        let step = w[1].2.signed_ticks_since(w[0].2);
+        assert!(step > 0, "PCR went back after frame {:?}", w[0].0);
     }
 }
 
@@ -925,6 +953,9 @@ struct Scenario {
     lag_change: Option<(u64, i64)>,
     /// From this frame on the encoder runs on another timeline.
     timeline_jump: Option<u64>,
+    /// After this many frames on the other timeline it comes back on the first (a backup that
+    /// covered for the primary): the buffer returns to the plan.
+    timeline_back: Option<u64>,
     /// The source clock runs this many ppm fast.
     drift_ppm: u64,
     /// The source loops every this many GOPs (a looping file), without an input switch.
@@ -942,7 +973,7 @@ fn scenario() -> impl Strategy<Value = Scenario> {
         prop_oneof![Just(20_000_000u64), 200_000u64..2_000_000],
         proptest::collection::vec(0u64..30, 40),
         proptest::option::of((100u64..1400, -8_000i64..8_000)),
-        proptest::option::of(100u64..1400),
+        proptest::option::of((100u64..1400, proptest::option::of(100u64..600))),
         0u64..300,
         proptest::option::of(4u64..40),
     )
@@ -957,7 +988,7 @@ fn scenario() -> impl Strategy<Value = Scenario> {
                 cap_bps,
                 jitter,
                 lag_change,
-                timeline_jump,
+                timeline,
                 drift_ppm,
                 loop_gops,
             )| Scenario {
@@ -970,7 +1001,8 @@ fn scenario() -> impl Strategy<Value = Scenario> {
                 cap_bps,
                 jitter,
                 lag_change,
-                timeline_jump,
+                timeline_jump: timeline.map(|t| t.0),
+                timeline_back: timeline.and_then(|t| t.1),
                 drift_ppm,
                 loop_gops,
             },
@@ -986,6 +1018,13 @@ fn run_scenario(sc: &Scenario) -> Sim {
     }
     if let Some(from) = sc.timeline_jump {
         feed = feed.switch_encoder(from);
+        if let Some(len) = sc.timeline_back {
+            for f in &mut feed.frames {
+                if f.1 >= from + len {
+                    f.2 = 0;
+                }
+            }
+        }
     }
     // Drift, a change of the lag (another input), and arrival jitter of up to 30 ms (order
     // kept).
@@ -1004,10 +1043,13 @@ fn run_scenario(sc: &Scenario) -> Sim {
         }
         f.0 += ms(sc.jitter[k % sc.jitter.len()]);
         f.0 = f.0.max(last);
-        last = f.0;
         if sc.lag_change.is_some_and(|(from, _)| f.1 == from) {
+            // The switch falls between this frame and the one before, also when the new
+            // input delivers it at the same moment.
+            f.0 = f.0.max(last + Duration::from_nanos(1));
             feed.switches.push(f.0);
         }
+        last = f.0;
     }
     let settings = PlayoutSettings::new(secs(sc.floor_s), secs(sc.max_s), sc.cap_bps, ms(250), 200);
     let encoders = vec![Encoder::new(), Encoder::with_base(900_000 + 90_000 * 7200)];
@@ -1042,22 +1084,90 @@ fn run_scenario(sc: &Scenario) -> Sim {
     s
 }
 
+/// On a plan that fits the window, with a source without gaps or loops, the keyframes on the
+/// planned timeline go out within the tolerance of the plan once it is met (after the first
+/// 20 s), also after a stretch on another timeline (10 s after the return).
+fn on_plan_keyframes(sc: &Scenario, s: &Sim) -> Result<(), TestCaseError> {
+    let delay_ms = sc.plan_ms.map(|p| p as i64 - sc.lag_ms as i64);
+    let fits = delay_ms.is_some_and(|d| {
+        d >= (sc.floor_s * 1000 + 500) as i64 && d <= (sc.max_s * 1000 - 1000) as i64
+    });
+    let steady = sc.outages.is_empty()
+        && sc.change.is_none()
+        && sc.lag_change.is_none()
+        && sc.loop_gops.is_none()
+        && sc.cap_bps == 20_000_000;
+    if let (Some(plan_ms), true, true) = (sc.plan_ms, fits, steady) {
+        let back = match (sc.timeline_jump, sc.timeline_back) {
+            (Some(from), Some(len)) => Some(from + len),
+            _ => None,
+        };
+        let on_plan = |n: u64| match (sc.timeline_jump, back) {
+            (Some(from), Some(back)) => n < from || n >= back + 250,
+            (Some(from), None) => n < from,
+            _ => true,
+        };
+        for (n, t) in s.keyframes() {
+            if n < 500 || !on_plan(n) {
+                continue;
+            }
+            let planned = s.t0 + ms(plan_ms) + FRAME * n as u32;
+            let error = if t > planned {
+                t - planned
+            } else {
+                planned - t
+            };
+            prop_assert!(
+                error <= ms(300),
+                "keyframe {} off the plan by {:?}",
+                n,
+                error
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Scenarios on a plan that fits the window, without gaps, loops or changes: only the
+/// timeline (and a return to it), drift and jitter vary.
+fn steady_scenario() -> impl Strategy<Value = Scenario> {
+    (scenario(), 0u64..30_000).prop_map(|(mut sc, x)| {
+        sc.outages.clear();
+        sc.change = None;
+        sc.lag_change = None;
+        sc.loop_gops = None;
+        sc.cap_bps = 20_000_000;
+        let room = (sc.max_s - sc.floor_s) * 1000 - 1500;
+        sc.plan_ms = Some(sc.lag_ms + sc.floor_s * 1000 + 500 + x % room);
+        sc
+    })
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
 
     #[test]
-    fn the_buffer_never_exceeds_max_never_reorders_and_changes_only_at_keyframes(sc in scenario()) {
+    fn the_buffer_exceeds_max_only_by_1s_at_a_source_jump_never_reorders_and_changes_only_at_keyframes(sc in scenario()) {
         let s = run_scenario(&sc);
         let lost = |n: u64| sc.outages.iter().any(|&(f, l)| n >= f && n < f + l);
-        // Never held longer than the maximum. The frame right before an outage is left out:
-        // the cutter spreads its last packets over the PCR interval that spans the outage (as
-        // in stable mode), so they are timed up to that interval late.
+        // Never held longer than the maximum, with one exception (a product decision): the
+        // frame right before a source jump of more than 1 s (an outage, a switch to an input
+        // that lags) may be held up to a second more. The cutter holds its last packets until
+        // the PCR after the gap, and the buffer catches up in one step instead of dropping
+        // frames.
         for &(n, t) in &s.out {
-            if lost(n + 1) {
-                continue;
-            }
-            let held = t - s.arrivals[&n];
-            prop_assert!(held <= secs(sc.max_s), "frame {} held {:?} > {} s", n, held, sc.max_s);
+            let arrived = s.arrivals[&n];
+            let before_gap = lost(n + 1)
+                || s.arrivals.get(&(n + 1)).is_some_and(|&a| a - arrived > ms(500));
+            let max = secs(sc.max_s) + if before_gap { secs(1) } else { Duration::ZERO };
+            let held = t - arrived;
+            prop_assert!(
+                held <= max,
+                "frame {} held {:?} > {:?} (max, + 1 s only before a source jump)",
+                n,
+                held,
+                max
+            );
         }
         // Never more than the byte cap (plus the GOP being received and played).
         let gop_bytes = 2 * ((PPF + 1) * TS_PACKET_SIZE * GOP as usize + 4 * TS_PACKET_SIZE);
@@ -1073,10 +1183,30 @@ proptest! {
             }
         }
         prop_assert_eq!(cc_errors(&s.bytes), 0);
+        // Timestamps continuous: video PTS always forward, PCR always forward, in steps of at
+        // most a second where the content continues, and never further than the content
+        // left out (lost by the input, or skipped to keep the delay) where it does not.
+        prop_assert_eq!(pts_backward(&s.bytes), None);
+        let played: std::collections::BTreeSet<u64> = frames.iter().copied().collect();
+        for w in pcr_trace(&s.bytes).windows(2) {
+            let step = w[1].2.signed_ticks_since(w[0].2);
+            prop_assert!(step > 0, "PCR went back after frame {:?}", w[0].0);
+            let left_out = match (w[0].0, w[1].1) {
+                (Some(a), Some(b)) if b > a => (a + 1..b).filter(|n| !played.contains(n)).count(),
+                _ => 0,
+            };
+            let limit = 27_000_000 * 11 / 10 + left_out as i64 * 1_080_000;
+            prop_assert!(
+                step <= limit,
+                "PCR step of {} ms after frame {:?} (next {:?})",
+                step / 27_000,
+                w[0].0,
+                w[1].1
+            );
+        }
         // Nothing lost but whole GOPs (or the rest of a GOP the input lost frames of): every
         // GOP that went out starts at its keyframe (unless the input lost it), and is complete
         // when its input was.
-        let played: std::collections::BTreeSet<u64> = frames.iter().copied().collect();
         let last = frames.last().copied().unwrap_or(0);
         for &n in &frames {
             let gop = n - n % GOP;
@@ -1089,7 +1219,11 @@ proptest! {
                 continue;
             }
             // A jump of the source timeline inside a GOP ends it there, like a loss.
-            let jumped = sc.timeline_jump.is_some_and(|j| j > *gop && j < gop + GOP);
+            let jumps = [
+                sc.timeline_jump,
+                sc.timeline_jump.zip(sc.timeline_back).map(|(f, l)| f + l),
+            ];
+            let jumped = jumps.iter().flatten().any(|&j| j > *gop && j < gop + GOP);
             let complete_in = !jumped && (*gop..gop + GOP).all(|n| !lost(n));
             if complete_in && !(*gop..gop + GOP).all(|n| played.contains(&n)) {
                 cut_short += 1;
@@ -1098,7 +1232,8 @@ proptest! {
         prop_assert!(cut_short <= s.p.counters().max_cuts, "{} GOPs incomplete", cut_short);
         // The output never stops for good (a loop, a jump, an overlap): what arrived early
         // enough to be played within the maximum went out, or something at most 12 s of
-        // arrivals before it.
+        // arrivals before it (or the maximum and 2 s: a drop step onto the plan skips the
+        // input for as long as the queue in front of it plays, and the feed may end first).
         // Not checked when the first keyframe after the input switch is a loop point: that
         // looks exactly like a switch to an input that lags by the loop, and such an overlap
         // is dropped for up to the maximum.
@@ -1116,12 +1251,20 @@ proptest! {
         let last_out = s.out.iter().filter_map(|(n, _)| s.arrivals.get(n)).max();
         if let Some(last_in) = last_in.filter(|_| !ambiguous) {
             prop_assert!(
-                last_out.is_some_and(|&o| o + secs(12) >= last_in),
+                last_out.is_some_and(|&o| o + secs(12).max(secs(sc.max_s + 2)) >= last_in),
                 "output stopped: last played arrived {:?}, last in {:?}",
                 last_out.map(|&o| o - s.t0),
                 last_in - s.t0
             );
         }
+        on_plan_keyframes(&sc, &s)?;
+    }
+
+    #[test]
+    fn keyframes_on_the_planned_timeline_go_out_on_the_plan(sc in steady_scenario()) {
+        let s = run_scenario(&sc);
+        on_plan_keyframes(&sc, &s)?;
+        assert_clean_output(&s);
     }
 }
 
@@ -1400,4 +1543,80 @@ fn pat_and_pmt_go_out_during_an_output_gap() {
         "a PCR in the gap"
     );
     assert_clean_output(&s);
+}
+
+#[test]
+fn a_gop_cut_short_is_not_played_again_when_it_comes_again() {
+    // A switch to an input 1.09 s ahead lands on the loop point of a 14 s loop, with a
+    // maximum of 14 s: GOP 325 is cut short at the maximum after two frames, and when the
+    // loop brings that GOP again its keyframe overlaps what went out by less than the
+    // contiguity tolerance. It still counts as an overlap: the output never goes back.
+    let sc = Scenario {
+        lag_ms: 0,
+        floor_s: 1,
+        max_s: 14,
+        plan_ms: Some(13_818),
+        outages: vec![],
+        change: None,
+        cap_bps: 20_000_000,
+        jitter: vec![0; 40],
+        lag_change: Some((326, -1090)),
+        timeline_jump: None,
+        timeline_back: None,
+        drift_ppm: 259,
+        loop_gops: Some(14),
+    };
+    let s = run_scenario(&sc);
+    assert!(s.p.counters().max_cuts >= 1, "{:?}", s.p.counters());
+    assert_clean_output(&s);
+}
+
+#[test]
+fn what_the_cutter_held_through_a_gap_longer_than_the_maximum_is_dropped() {
+    // An outage of 12 s with a maximum of 8 s: the cutter holds the last packets before it
+    // until the PCR after it. They never go out later than the maximum plus the 1 s exception
+    // at a source jump after they arrived.
+    for (from, to) in [(410, 710), (400, 700), (424, 724)] {
+        let t0 = Instant::now();
+        let mut s = Sim::new(
+            settings(2.0, 8),
+            t0,
+            Feed::live(t0, secs(0), 0, 1200).without(from, to),
+        );
+        s.run(t0 + secs(60));
+        for &(n, t) in &s.out {
+            let held = t - s.arrivals[&n];
+            assert!(
+                held <= secs(9),
+                "frame {n} held {held:?} > max + 1 s jump exception"
+            );
+        }
+        let frames = s.frames();
+        assert!(frames.contains(&(from - 2)) && frames.contains(&(to.div_ceil(GOP) * GOP)));
+        assert_clean_output(&s);
+    }
+}
+
+#[test]
+fn zz_probe() {
+    let sc = Scenario {
+        lag_ms: 0,
+        floor_s: 1,
+        max_s: 22,
+        plan_ms: Some(32998),
+        outages: vec![],
+        change: None,
+        cap_bps: 20_000_000,
+        jitter: vec![0; 40],
+        lag_change: None,
+        timeline_jump: Some(276),
+        timeline_back: Some(180),
+        drift_ppm: 40,
+        loop_gops: Some(32),
+    };
+    let s = run_scenario(&sc);
+    for (n, t) in s.keyframes() {
+        eprintln!("key {n} at {:?} arr {:?}", t - s.t0, s.arrivals[&n] - s.t0);
+    }
+    eprintln!("{:?}", s.p.counters());
 }

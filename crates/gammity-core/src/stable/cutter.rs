@@ -122,6 +122,9 @@ pub struct Unit {
     pub jumps: Vec<usize>,
     /// When the unit was handed out.
     pub arrived: Instant,
+    /// When its first packet was pushed (before `arrived` by as long as the cutter held it,
+    /// waiting for the PCR after it).
+    pub received: Instant,
 }
 
 impl Unit {
@@ -169,6 +172,8 @@ pub struct Cutter {
     source: usize,
     streaming: bool,
     cap: usize,
+    /// Index of the first packet of every push not handed out yet, with its moment.
+    pushes: VecDeque<(u64, Instant)>,
     // PSI
     pat: SectionAssembler,
     pmt_pids: HashMap<u16, SectionAssembler>,
@@ -237,6 +242,7 @@ impl Cutter {
             source,
             streaming: false,
             cap: MAX_UNIT_BYTES,
+            pushes: VecDeque::new(),
             pat: SectionAssembler::new(),
             pmt_pids: HashMap::new(),
             pmt_pid: None,
@@ -344,6 +350,13 @@ impl Cutter {
 
     /// Feeds aligned packets; complete units (or pieces, in streaming mode) go to `out`.
     pub fn push(&mut self, packets: &[u8], now: Instant, out: &mut Vec<Unit>) {
+        let index = self.index_of_next();
+        if self.pushes.back().is_none_or(|&(i, _)| i < index) {
+            self.pushes.push_back((index, now));
+        } else if let Some(last) = self.pushes.back_mut() {
+            // Nothing was counted since the last push (only markers): its packets come now.
+            last.1 = now;
+        }
         for packet in packets.as_chunks::<TS_PACKET_SIZE>().0 {
             if is_marker(packet) {
                 self.disc = true;
@@ -728,6 +741,10 @@ impl Cutter {
             let start = self.first;
             let end_index = start + len as u64;
             self.first = end_index;
+            while self.pushes.get(1).is_some_and(|&(i, _)| i <= start) {
+                self.pushes.pop_front();
+            }
+            let received = self.pushes.front().map_or(now, |&(_, at)| at);
 
             let mut clean = take_range(&mut self.dirty, start, end_index).is_empty();
             while let Some(e) = self.cc_errs.front().copied() {
@@ -777,6 +794,7 @@ impl Cutter {
                 unit_start,
                 jumps,
                 arrived: now,
+                received,
             });
         }
     }

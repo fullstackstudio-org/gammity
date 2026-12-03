@@ -93,6 +93,12 @@ const MAX_MARGIN_NS: i128 = 50_000_000;
 /// standard): the window ends this much before the maximum, so no packet is held longer than
 /// the maximum after it arrived.
 const CUTTER_SLACK_NS: i128 = 100_000_000;
+/// The one exception to "never above the maximum" (a product decision): at a source PCR/PTS
+/// jump of more than a second (an input gap, a source restart) the cutter holds the last
+/// packets before it until the PCR after it, and they may go out up to this much above the
+/// maximum, so the buffer catches up in one step instead of dropping frames. Held longer
+/// than the maximum plus this, they are dropped.
+const JUMP_GRACE_NS: i128 = 1_000_000_000;
 /// A piece is never laid out longer than this (a broken clock).
 const MAX_PIECE_TICKS: u64 = 12 * CLOCK_HZ;
 /// A GOP start is held for its keyframe packet up to this many packets.
@@ -258,6 +264,8 @@ impl Mapping {
 struct Tail {
     /// Content time after it (27 MHz, unwrapped).
     content_end: i64,
+    /// Content time of the keyframe queued last (`i64::MIN` after a timeline jump).
+    key: i64,
     /// Output PTS after it (33-bit).
     out_end: u64,
     /// Its moment of sending (ns since the epoch).
@@ -561,10 +569,13 @@ impl Playout {
 
     /// A GOP start; `start` is the cutter's index of its first packet.
     fn push_start(&mut self, unit: Unit, start: u64, source_offset: &mut dyn FnMut(u64) -> i64) {
-        let arrival = self.ns(unit.arrived);
+        let arrival = self.ns(unit.received);
         let Some(out_key) = unit.key else {
             return;
         };
+        if self.stale(&unit) {
+            return;
+        }
         self.finish_sample();
         self.dropping = false;
         let offset = source_offset(out_key);
@@ -584,14 +595,13 @@ impl Playout {
         if switched {
             self.switch_from = None;
         }
+        let tol = ns_ticks(CONTIG_TOL_NS);
         // Content that goes back is the source's own timeline going back (a looping file, an
         // encoder restart), whatever the size of the step, unless an input switch explains
         // it: the first GOP of an input that lags lands on a keyframe seen before. Content
         // played already does not come again.
         let seen = self.recent_keys.contains(&src);
-        let back = self
-            .tail
-            .is_some_and(|t| first < t.content_end - ns_ticks(CONTIG_TOL_NS))
+        let back = self.tail.is_some_and(|t| first < t.content_end - tol)
             && if switched { !seen } else { jumped };
         if self.recent_keys.len() == RECENT_KEYS {
             self.recent_keys.pop_front();
@@ -637,6 +647,20 @@ impl Playout {
         }
     }
 
+    /// Whether the cutter held `unit` longer than the maximum plus [`JUMP_GRACE_NS`] (the
+    /// last packets before an input gap wait for the PCR after it): played now they would go
+    /// out later than the jump exception allows, so they are dropped with the rest of their
+    /// GOP.
+    fn stale(&mut self, unit: &Unit) -> bool {
+        let held = self.ns(unit.arrived) - self.ns(unit.received);
+        if held <= self.settings.max_ns() + JUMP_GRACE_NS {
+            return false;
+        }
+        self.dropping = true;
+        self.counters.max_cuts += 1;
+        true
+    }
+
     /// Source time from the first packet of a GOP start piece to its keyframe packet.
     fn lead(&self, unit: &Unit) -> i64 {
         self.cutter
@@ -674,6 +698,7 @@ impl Playout {
         });
         if let Some(t) = &mut self.tail {
             t.content_end = first;
+            t.key = i64::MIN;
         }
     }
 
@@ -694,7 +719,10 @@ impl Playout {
             }
             truncate(&mut unit, j);
         }
-        let arrival = self.ns(unit.arrived);
+        if self.stale(&unit) {
+            return;
+        }
+        let arrival = self.ns(unit.received);
         if self.fit_max(&mut unit, tail.due_end, tail.rate_ppb, arrival) {
             self.counters.max_cuts += 1;
             self.dropping = true;
@@ -718,6 +746,7 @@ impl Playout {
         self.queue.push_back(piece);
         self.tail = Some(Tail {
             content_end: tail.content_end + span as i64,
+            key: tail.key,
             out_end: pts_add(tail.out_end, (span / 300) as i64),
             due_end: tail.due_end + stretch(ticks_ns(span as i64), tail.rate_ppb),
             rate_ppb: tail.rate_ppb,
@@ -896,9 +925,18 @@ impl Playout {
         let first = content - lead;
         let span = unit.duration().min(MAX_PIECE_TICKS) as i64;
         let tol = ns_ticks(CONTIG_TOL_NS);
+        // A keyframe queued already is an overlap however little of its GOP went out (a GOP
+        // cut short at the maximum ends within the tolerance of its own keyframe).
         if let Some(over) = self
             .tail
-            .map(|t| t.content_end - first)
+            .map(|t| {
+                let over = t.content_end - first;
+                if content <= t.key {
+                    over.max(tol + 1)
+                } else {
+                    over
+                }
+            })
             .filter(|&o| o > tol)
         {
             // This content was queued or played already (an input that lags took over): it is
@@ -998,6 +1036,7 @@ impl Playout {
         self.queue.push_back(piece);
         self.tail = Some(Tail {
             content_end: first + span,
+            key: content,
             out_end: pts_add(out_start, span / 300),
             due_end: start + stretch(ticks_ns(span), rate_ppb),
             rate_ppb,
