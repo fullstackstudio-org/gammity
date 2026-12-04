@@ -22,7 +22,7 @@
 //! Every `unsafe` block states why it is sound. libsrt is thread-safe; socket ids are plain
 //! integers, so a stale id at worst yields an error from libsrt, never memory unsafety.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::mem::size_of;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
