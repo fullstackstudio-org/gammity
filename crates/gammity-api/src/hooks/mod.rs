@@ -215,6 +215,7 @@ impl HookSet {
 /// the provisioning schedule. Called once by the binary, after the alert bus is set; every
 /// task ends with `cancel`.
 pub fn start_background(state: &ApiState, cancel: CancellationToken) {
+    state.hook_notify().start(state, cancel.child_token());
     session::start(state, cancel.child_token());
     crate::provisioning::start(state, cancel);
 }
