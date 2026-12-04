@@ -2696,10 +2696,25 @@ export interface HistoryStream {
   no_signal_seconds: number;
 }
 
+/** Events a notify endpoint lost, by reason. */
+export interface HookDropped {
+  /** Lost to a failing disk. */
+  disk_error: number;
+  /** Older than `max_age_s`. */
+  expired: number;
+  /** The hand-off queue was full: events came in faster than the disk took them. */
+  queue_full: number;
+  /** The receiver refused the batch (a `4xx` other than `408` and `429`). */
+  refused: number;
+  /** The oldest events, dropped to keep the spool within `spool_mb`. */
+  spool_full: number;
+}
+
 /** One endpoint of `hooks.endpoints` with what it did since it was built. */
 export interface HookEndpointStatus {
-  /** What uses it: the inputs that name it (`<stream>/<input>`) and the EPG sources of
-   * type `hook` that name it (`epg:<id>`). */
+  /** What uses it: the inputs and outputs that name it (`<stream>/<input>`,
+   * `<stream>/<output>`), the EPG sources of type `hook` that name it (`epg:<id>`) and the
+   * provisioning sources that name it (`provisioning:<id>`). */
   bindings: string[];
   /** Calls not sent because the breaker was open. */
   breaker_open: number;
@@ -2723,6 +2738,8 @@ export interface HookEndpointStatus {
   last_error?: HookLastError | null;
   /** Calls that were answered (an answer or "no opinion"). */
   ok: number;
+  /** The queue of an endpoint of the notify class (`session_events`); absent for the others. */
+  queue?: HookQueue | null;
   /** Calls the endpoint refused on purpose (a `4xx`). */
   refused: number;
   /** Old answers used because the endpoint failed. */
@@ -2734,7 +2751,8 @@ export interface HookEndpointStatus {
   timeouts: number;
   /** How it is reached: `http` or `script`. */
   transport: string;
-  /** The hook point it serves: `input_resolve`, `config_validate` or `epg_fetch`. */
+  /** The hook point it serves: `input_resolve`, `config_validate`, `epg_fetch`,
+   * `output_resolve`, `session_events` or `source_discover`. */
   type: string;
 }
 
@@ -2754,6 +2772,26 @@ export interface HookLastError {
   at: string;
   /** What went wrong, without addresses, bodies or header values. */
   message: string;
+}
+
+/** The queue of a notify endpoint: events wait here (in memory and in the spool on disk)
+ * until the receiver acknowledges them. */
+export interface HookQueue {
+  /** Why the spool is not on disk or the disk fails (events then wait in memory only, or
+   * are dropped); absent while it works. */
+  degraded?: string | null;
+  /** Events the receiver acknowledged since the endpoint was built. */
+  delivered: number;
+  /** Events lost, by reason. */
+  dropped: HookDropped;
+  /** The `seq` of the last event queued. */
+  last_seq: number;
+  /** Age in seconds of the oldest event not delivered; absent when nothing waits. */
+  oldest_s?: number | null;
+  /** Events not delivered yet (hand-off queue and spool). */
+  queued: number;
+  /** Bytes in the spool on disk. */
+  spooled_bytes: number;
 }
 
 /** The switch for local scripts (`settings.hook_scripts`). It can only be changed in the config
@@ -4495,6 +4533,10 @@ export interface OutputInfo {
   /** On a stream that is transcoded inline: the rendition the output sends (`source` for
    * the stream before the transcoder) when it is not the primary rendition or the ladder. */
   rendition?: string | null;
+  /** What the hook of `resolve` made of the destination of this output (`output.resolve`);
+   * absent for an output without `resolve` and before its first request. Never the
+   * address or a credential. */
+  resolve?: ResolveInfo | null;
   /** Client sessions on this output. */
   sessions: number;
   /** State. */
@@ -4867,6 +4909,14 @@ export interface ProvisioningApplyResult {
   source: string;
 }
 
+/** WebSocket message `provisioning.changed`: some provisioning source changed its state or its
+ * pending proposal. It carries no data: the client fetches `GET /provisioning` (and the
+ * proposal it shows) again. */
+export interface ProvisioningChanged {
+  /** Counts the changes of this process; only a different value matters. */
+  revision: number;
+}
+
 /** The items of a proposal by action. */
 export interface ProvisioningCounts {
   /** New streams. */
@@ -5183,7 +5233,7 @@ export interface ReportItem {
 /** How much attention a report item needs. */
 export type ReportSeverity = "info" | "warning" | "unsupported";
 
-/** What the `resolve` of an input made of its address, in the stream state. */
+/** What the `resolve` of an input or an output made of its address, in the stream state. */
 export interface ResolveInfo {
   /** When the state was set, Unix milliseconds. */
   at: number;
@@ -5191,7 +5241,7 @@ export interface ResolveInfo {
   error?: string | null;
   /** Seconds until the address in use expires. */
   expires_in_s?: number | null;
-  /** The endpoint the input is bound to. */
+  /** The endpoint the input or output is bound to. */
   hook: string;
   /** Host and port of the address in use; never the address itself. */
   host?: string | null;
@@ -5795,6 +5845,8 @@ export type ServerMessage = (Hello & {
   type: "cluster.snapshot";
 }) | (ClusterLive & {
   type: "cluster.update";
+}) | (ProvisioningChanged & {
+  type: "provisioning.changed";
 }) | (AdapterScan & {
   type: "adapter.scan";
 }) | {

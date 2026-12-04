@@ -8532,11 +8532,54 @@
       ],
       "type": "object"
     },
+    "HookDropped": {
+      "description": "Events a notify endpoint lost, by reason.",
+      "properties": {
+        "disk_error": {
+          "description": "Lost to a failing disk.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expired": {
+          "description": "Older than `max_age_s`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "queue_full": {
+          "description": "The hand-off queue was full: events came in faster than the disk took them.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "refused": {
+          "description": "The receiver refused the batch (a `4xx` other than `408` and `429`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "spool_full": {
+          "description": "The oldest events, dropped to keep the spool within `spool_mb`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "queue_full",
+        "spool_full",
+        "expired",
+        "refused",
+        "disk_error"
+      ],
+      "type": "object"
+    },
     "HookEndpointStatus": {
       "description": "One endpoint of `hooks.endpoints` with what it did since it was built.",
       "properties": {
         "bindings": {
-          "description": "What uses it: the inputs that name it (`<stream>/<input>`) and the EPG sources of\ntype `hook` that name it (`epg:<id>`).",
+          "description": "What uses it: the inputs and outputs that name it (`<stream>/<input>`,\n`<stream>/<output>`), the EPG sources of type `hook` that name it (`epg:<id>`) and the\nprovisioning sources that name it (`provisioning:<id>`).",
           "items": {
             "type": "string"
           },
@@ -8615,6 +8658,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "queue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HookQueue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The queue of an endpoint of the notify class (`session_events`); absent for the others."
+        },
         "refused": {
           "description": "Calls the endpoint refused on purpose (a `4xx`).",
           "format": "uint64",
@@ -8642,7 +8696,7 @@
           "type": "string"
         },
         "type": {
-          "description": "The hook point it serves: `input_resolve`, `config_validate` or `epg_fetch`.",
+          "description": "The hook point it serves: `input_resolve`, `config_validate`, `epg_fetch`,\n`output_resolve`, `session_events` or `source_discover`.",
           "type": "string"
         }
       },
@@ -8705,6 +8759,63 @@
       "required": [
         "at",
         "message"
+      ],
+      "type": "object"
+    },
+    "HookQueue": {
+      "description": "The queue of a notify endpoint: events wait here (in memory and in the spool on disk)\nuntil the receiver acknowledges them.",
+      "properties": {
+        "degraded": {
+          "description": "Why the spool is not on disk or the disk fails (events then wait in memory only, or\nare dropped); absent while it works.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "delivered": {
+          "description": "Events the receiver acknowledged since the endpoint was built.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dropped": {
+          "$ref": "#/$defs/HookDropped",
+          "description": "Events lost, by reason."
+        },
+        "last_seq": {
+          "description": "The `seq` of the last event queued.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "oldest_s": {
+          "description": "Age in seconds of the oldest event not delivered; absent when nothing waits.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "queued": {
+          "description": "Events not delivered yet (hand-off queue and spool).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "spooled_bytes": {
+          "description": "Bytes in the spool on disk.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "queued",
+        "spooled_bytes",
+        "delivered",
+        "dropped",
+        "last_seq"
       ],
       "type": "object"
     },
@@ -14005,6 +14116,17 @@
             "null"
           ]
         },
+        "resolve": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResolveInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the hook of `resolve` made of the destination of this output (`output.resolve`);\nabsent for an output without `resolve` and before its first request. Never the\naddress or a credential."
+        },
         "sessions": {
           "description": "Client sessions on this output.",
           "format": "uint32",
@@ -15293,6 +15415,21 @@
       ],
       "type": "object"
     },
+    "ProvisioningChanged": {
+      "description": "WebSocket message `provisioning.changed`: some provisioning source changed its state or its\npending proposal. It carries no data: the client fetches `GET /provisioning` (and the\nproposal it shows) again.",
+      "properties": {
+        "revision": {
+          "description": "Counts the changes of this process; only a different value matters.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "revision"
+      ],
+      "type": "object"
+    },
     "ProvisioningCounts": {
       "description": "The items of a proposal by action.",
       "properties": {
@@ -16294,7 +16431,7 @@
       ]
     },
     "ResolveInfo": {
-      "description": "What the `resolve` of an input made of its address, in the stream state.",
+      "description": "What the `resolve` of an input or an output made of its address, in the stream state.",
       "properties": {
         "at": {
           "description": "When the state was set, Unix milliseconds.",
@@ -16319,7 +16456,7 @@
           ]
         },
         "hook": {
-          "description": "The endpoint the input is bound to.",
+          "description": "The endpoint the input or output is bound to.",
           "type": "string"
         },
         "host": {
@@ -18463,6 +18600,20 @@
           "properties": {
             "type": {
               "const": "cluster.update",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ProvisioningChanged",
+          "description": "A provisioning source changed its state or its pending proposal (topic\n`provisioning`); the client fetches `GET /provisioning` again. Sent once after\nsubscribing and whenever something changed since the last message; \"latest wins\": a\nburst of changes can arrive as one message.",
+          "properties": {
+            "type": {
+              "const": "provisioning.changed",
               "type": "string"
             }
           },

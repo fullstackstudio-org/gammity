@@ -507,6 +507,7 @@ impl StatsHub {
                     sessions: count(sessions.iter().filter(|s| s.output == oid).count()),
                     encryption: None,
                     push: None,
+                    resolve: None,
                     low_latency: None,
                     gate_open: running
                         .filter(|o| o.gate.is_gated())

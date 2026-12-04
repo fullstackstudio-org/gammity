@@ -35,7 +35,6 @@ const MAX_RETRY: Duration = Duration::from_secs(30);
 pub(crate) const REJECT_BODY_LIMIT: usize = 4 * 1024;
 
 /// A push output bound to an `output_resolve` hook.
-#[derive(Debug)]
 pub(crate) struct PushBinding {
     gate: OutputResolveGate,
     hook: String,
@@ -46,6 +45,31 @@ pub(crate) struct PushBinding {
     url: String,
     params: BTreeMap<String, String>,
     report: Arc<ResolveReport>,
+}
+
+impl std::fmt::Debug for PushBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The configured address can hold a secret: an RTMP URL without `key` ends in the
+        // stream name, an upload URL can carry a token in its path. Only the host shows, and
+        // that a path follows.
+        let host = gammity_core::resolve::host_label(&self.url);
+        let has_path = self.url.split_once("://").is_some_and(|(_, rest)| {
+            rest.split(['?', '#'])
+                .next()
+                .is_some_and(|r| r.contains('/'))
+        });
+        f.debug_struct("PushBinding")
+            .field("hook", &self.hook)
+            .field("stream", &self.stream)
+            .field("output", &self.output)
+            .field("kind", &self.kind)
+            .field(
+                "url",
+                &format_args!("{host}{}", if has_path { "/***" } else { "" }),
+            )
+            .field("params", &self.params.keys().collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
 }
 
 /// What the gate said, or why it was not asked to the end.
@@ -424,6 +448,38 @@ mod tests {
             &url("http://127.0.0.1/x"),
             AddressGuard::any()
         ));
+    }
+
+    #[test]
+    fn the_debug_output_of_a_binding_hides_the_path_and_the_query() {
+        let binding = PushBinding::new(
+            &OutputResolveGate::default(),
+            "s",
+            "o",
+            &OutputResolve {
+                hook: "vault".into(),
+                params: BTreeMap::new(),
+            },
+            OutputResolveKind::Rtmp,
+            "rtmp://user:pw@live.example.net:1935/app/stream-key-4711?token=abc",
+        );
+        let shown = format!("{binding:?}");
+        assert!(shown.contains("live.example.net:1935/***"), "{shown}");
+        for secret in ["stream-key-4711", "token", "pw", "app"] {
+            assert!(!shown.contains(secret), "{secret} in {shown}");
+        }
+        let bare = PushBinding::new(
+            &OutputResolveGate::default(),
+            "s",
+            "o",
+            &OutputResolve {
+                hook: "vault".into(),
+                params: BTreeMap::new(),
+            },
+            OutputResolveKind::Srt,
+            "srt://203.0.113.9:9000",
+        );
+        assert!(format!("{bare:?}").contains("203.0.113.9:9000"));
     }
 
     #[tokio::test]

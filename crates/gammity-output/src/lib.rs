@@ -297,16 +297,25 @@ fn plain_factory(
             o,
             play.previews().clone(),
         )?)),
-        Output::Srt(o) => Ok(Arc::new(
-            SrtOutputFactory::new(stream_id, o, play.sessions().clone())?
+        Output::Srt(o) => {
+            let factory = SrtOutputFactory::new(stream_id, o, play.sessions().clone())?
                 .with_shared_port(play.srt_shared().clone())
-                .with_resolve(resolve),
-        )),
-        Output::Rtmp(o) => Ok(Arc::new(
-            RtmpOutputFactory::new(stream_id, o)?
+                .with_resolve(resolve);
+            // The status of the stream shows what the hook made of the destination.
+            if let Some(report) = factory.stats().resolve_report() {
+                play.pushes().register_report(stream_id, &o.id, &report);
+            }
+            Ok(Arc::new(factory))
+        }
+        Output::Rtmp(o) => {
+            let factory = RtmpOutputFactory::new(stream_id, o)?
                 .with_play(play.rtmp().clone(), play.sessions().clone())
-                .with_resolve(resolve),
-        )),
+                .with_resolve(resolve);
+            if let Some(report) = factory.stats().resolve_report() {
+                play.pushes().register_report(stream_id, &o.id, &report);
+            }
+            Ok(Arc::new(factory))
+        }
         Output::Rtsp(o) => Ok(Arc::new(RtspOutputFactory::new(
             stream_id,
             o,

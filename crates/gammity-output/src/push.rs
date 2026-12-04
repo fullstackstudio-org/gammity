@@ -38,7 +38,7 @@ use gammity_core::gate::SendGate;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
@@ -884,7 +884,13 @@ type PushMap = HashMap<(String, String), Arc<PushStats>>;
 #[derive(Debug, Clone, Default)]
 pub struct PushRegistry {
     inner: Arc<RwLock<PushMap>>,
+    /// The `output.resolve` reports of the outputs that are no HTTP push (RTMP push, SRT
+    /// caller), by stream and output id. Held weakly: the factory owns the report.
+    reports: Arc<RwLock<ReportMap>>,
 }
+
+/// Resolve reports by (stream id, output id).
+type ReportMap = HashMap<(String, String), Weak<ResolveReport>>;
 
 impl PushRegistry {
     /// The status of the push of output `output` of stream `stream`, if it runs.
@@ -895,6 +901,41 @@ impl PushRegistry {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&(stream.to_owned(), output.to_owned()))
             .map(|s| s.snapshot())
+    }
+
+    /// The `output.resolve` state of output `output` of stream `stream`: of an HTTP push
+    /// (HLS, DASH, `http_push`) from its push status, of an RTMP push or an SRT caller from
+    /// the report its factory registered. `None` for an output without `resolve` and before
+    /// the first request.
+    #[must_use]
+    pub fn resolve_of(&self, stream: &str, output: &str) -> Option<ResolveSnapshot> {
+        let key = (stream.to_owned(), output.to_owned());
+        if let Some(stats) = self
+            .inner
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+        {
+            return stats.snapshot().resolve;
+        }
+        self.reports
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+            .and_then(Weak::upgrade)
+            .and_then(|r| r.snapshot())
+    }
+
+    /// Lists `report` (the resolve state of an RTMP push or an SRT caller) for
+    /// [`Self::resolve_of`] until its factory is dropped. A report of a removed output ends
+    /// with its factory and is forgotten at the next registration.
+    pub fn register_report(&self, stream: &str, output: &str, report: &Arc<ResolveReport>) {
+        let mut map = self.reports.write().unwrap_or_else(PoisonError::into_inner);
+        map.retain(|_, w| w.strong_count() > 0);
+        map.insert(
+            (stream.to_owned(), output.to_owned()),
+            Arc::downgrade(report),
+        );
     }
 
     pub(crate) fn register(

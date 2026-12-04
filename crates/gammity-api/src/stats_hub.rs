@@ -1038,6 +1038,12 @@ impl StatsHub {
                             last_error: status.last_error,
                         })
                     }),
+                    resolve: self
+                        .inner
+                        .pushes
+                        .get()
+                        .and_then(|p| p.resolve_of(id, oid))
+                        .map(|s| convert::resolve_info(&s)),
                     low_latency: self.output_low_latency(output, id),
                     gate_open: running
                         .filter(|o| o.gate.is_gated())

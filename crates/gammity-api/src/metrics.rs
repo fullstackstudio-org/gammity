@@ -380,7 +380,7 @@ fn render_simulcrypt(cas: &crate::CasHub, out: &mut String) {
 
 /// The exposition of the whole server.
 #[must_use]
-pub fn render(api: &ApiState) -> String {
+pub async fn render(api: &ApiState) -> String {
     let mut out = render_snapshot(&snapshot::collect(api));
     render_sessions(
         &api.session_stats().counters(),
@@ -410,6 +410,7 @@ pub fn render(api: &ApiState) -> String {
     }
     render_link(api, &mut out);
     render_hooks(api, &mut out);
+    render_provisioning(api, &mut out).await;
     if let Some(transcoders) = api.hub().transcoders() {
         render_transcoders(
             &transcoders.list(),
@@ -1057,6 +1058,81 @@ fn render_hooks(api: &ApiState, out: &mut String) {
         in_flight.add(&hook, s.in_flight);
     }
     for family in [&calls, &duration, &cache, &breaker, &in_flight] {
+        family.render(out);
+    }
+    render_hook_queues(api, &hooks, out);
+}
+
+/// The queues of the notify endpoints (`session_events`). Labels: `hook` and, for the drops,
+/// `reason`; both bounded (an id of the config, five fixed reasons).
+fn render_hook_queues(api: &ApiState, hooks: &[crate::hooks::HookSnapshot], out: &mut String) {
+    let mut events = gauge(
+        "gammity_hook_queue_events",
+        "Events of a notify hook endpoint that are not delivered yet (memory and spool).",
+    );
+    let mut bytes = gauge(
+        "gammity_hook_queue_bytes",
+        "Bytes in the on-disk spool of a notify hook endpoint.",
+    );
+    let mut dropped = counter(
+        "gammity_hook_dropped_total",
+        "Events a notify hook endpoint lost, by reason (queue_full, spool_full, expired, refused, disk_error).",
+    );
+    for h in hooks {
+        let Some(q) = api.hook_notify().snapshot(&h.id) else {
+            continue;
+        };
+        let hook = [("hook", h.id.as_str())];
+        events.add(&hook, q.queued);
+        bytes.add(&hook, q.spooled_bytes);
+        for (reason, n) in [
+            ("queue_full", q.dropped.queue_full),
+            ("spool_full", q.dropped.spool_full),
+            ("expired", q.dropped.expired),
+            ("refused", q.dropped.refused),
+            ("disk_error", q.dropped.disk_error),
+        ] {
+            dropped.add(&[("hook", h.id.as_str()), ("reason", reason)], n);
+        }
+    }
+    for family in [&events, &bytes, &dropped] {
+        family.render(out);
+    }
+}
+
+/// Provisioning families. Labels: `source` (an id of `provisioning.sources`) and `action`
+/// (`add`, `update`, `enable`, `disable`, `remove`); both bounded by the config.
+async fn render_provisioning(api: &ApiState, out: &mut String) {
+    let config = api.config().config();
+    let mut pending = gauge(
+        "gammity_provisioning_pending",
+        "Items of the pending proposal of a provisioning source, by action.",
+    );
+    let mut success = gauge(
+        "gammity_provisioning_last_success_timestamp_seconds",
+        "Unix time of the last run of a provisioning source that worked.",
+    );
+    for def in &config.provisioning.sources {
+        let s = api.provisioning().status(api, def).await;
+        let id = s.id.as_str();
+        for (action, n) in [
+            ("add", s.pending.add),
+            ("update", s.pending.update),
+            ("enable", s.pending.enable),
+            ("disable", s.pending.disable),
+            ("remove", s.pending.remove),
+        ] {
+            pending.add(&[("source", id), ("action", action)], n);
+        }
+        if let Some(at) = s
+            .last_success
+            .as_deref()
+            .and_then(|t| t.parse::<jiff::Timestamp>().ok())
+        {
+            success.add(&[("source", id)], at.as_second());
+        }
+    }
+    for family in [&pending, &success] {
         family.render(out);
     }
 }

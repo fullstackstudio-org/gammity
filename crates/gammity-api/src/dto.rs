@@ -1430,6 +1430,11 @@ pub struct OutputInfo {
     /// `push` (never a URL or a credential).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub push: Option<OutputPush>,
+    /// What the hook of `resolve` made of the destination of this output (`output.resolve`);
+    /// absent for an output without `resolve` and before its first request. Never the
+    /// address or a credential.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub resolve: Option<ResolveInfo>,
     /// Low-latency HLS figures of a running HLS output with `low_latency`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub low_latency: Option<OutputLowLatency>,
@@ -2289,6 +2294,12 @@ pub enum ServerMessage {
     /// The cluster, once per second while something changed (topic `cluster`); "latest wins".
     #[serde(rename = "cluster.update")]
     ClusterUpdate(Box<ClusterLive>),
+    /// A provisioning source changed its state or its pending proposal (topic
+    /// `provisioning`); the client fetches `GET /provisioning` again. Sent once after
+    /// subscribing and whenever something changed since the last message; "latest wins": a
+    /// burst of changes can arrive as one message.
+    #[serde(rename = "provisioning.changed")]
+    ProvisioningChanged(ProvisioningChanged),
     /// Progress of a scan of an adapter, at once (topic `adapter:<id>`).
     #[serde(rename = "adapter.scan")]
     AdapterScan(Box<AdapterScan>),

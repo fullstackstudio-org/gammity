@@ -149,3 +149,12 @@ pub struct ProvisioningApplyResult {
     /// Items of the selection that were not applied because they cannot be (with why).
     pub skipped: Vec<ProvisioningItem>,
 }
+
+/// WebSocket message `provisioning.changed`: some provisioning source changed its state or its
+/// pending proposal. It carries no data: the client fetches `GET /provisioning` (and the
+/// proposal it shows) again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProvisioningChanged {
+    /// Counts the changes of this process; only a different value matters.
+    pub revision: u64,
+}
