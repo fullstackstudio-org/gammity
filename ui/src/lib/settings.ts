@@ -294,13 +294,13 @@ export const MENU: { title: string; sections: Section[] }[] = [
         key: 'hooks',
         label: 'Hooks',
         title: 'Hooks',
-        context: 'Your own code that gammity asks for an input address, to check a change or for a programme guide.',
+        context: 'Your own code that gammity asks for an input address or an output key, to check a change or for a programme guide, and that is told about viewer sessions.',
         kind: 'form',
         groups: [
           {
             path: 'hooks',
             title: 'Hook endpoints',
-            intro: 'Your own code, at an address or as a local script, that gammity asks at fixed moments: to get the real address of an input, to check a change before it is saved, or to fetch a programme guide. A hook never slows a stream down.',
+            intro: 'Your own code, at an address or as a local script, that gammity asks at fixed moments: to get the real address of an input or the address and key of a push output, to check a change before it is saved, or to fetch a programme guide; it can also be sent the viewer sessions, for billing or audience figures. A hook never slows a stream down.',
             see: {
               before: 'To be told about events, see',
               links: [
