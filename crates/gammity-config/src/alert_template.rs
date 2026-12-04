@@ -18,6 +18,20 @@ pub const FIELDS: [&str; 12] = [
     "url",
 ];
 
+/// The prefix of the fields an `alert_enrich` hook adds: `{{extra.customer}}`. The key follows
+/// the rules of the keys of a hook answer (`^[a-z][a-z0-9_]{0,31}$`); a key the hook did not
+/// send renders as nothing.
+pub const EXTRA_PREFIX: &str = "extra.";
+
+/// Whether `key` is a valid key of an enrichment field.
+#[must_use]
+pub fn is_extra_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && key.len() <= 32
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
 /// Whether a `Content-Type` names JSON (`application/json`, `text/json`, `application/x+json`):
 /// the values of a template are then escaped as JSON string contents.
 #[must_use]
@@ -58,9 +72,10 @@ pub fn scan(source: &str) -> Result<Vec<Segment<'_>>, String> {
             return Err("a \"{{\" is never closed by \"}}\"".to_owned());
         };
         let name = after[..end].trim();
-        if !FIELDS.contains(&name) {
+        let extra = name.strip_prefix(EXTRA_PREFIX).is_some_and(is_extra_key);
+        if !extra && !FIELDS.contains(&name) {
             return Err(format!(
-                "unknown template field {name:?}; the fields are {}",
+                "unknown template field {name:?}; the fields are {}, and extra.<key> for the fields of an enrich hook",
                 FIELDS.join(", ")
             ));
         }
@@ -109,6 +124,20 @@ mod tests {
         assert!(e.contains("stream_name"), "{e}");
         assert!(scan("x {{event").unwrap_err().contains("never closed"));
         assert!(scan("{{}}").is_err());
+    }
+
+    #[test]
+    fn extra_fields_need_a_valid_key() {
+        assert_eq!(
+            scan("{{extra.customer}}").unwrap(),
+            vec![Segment::Field("extra.customer")]
+        );
+        assert!(scan("{{ extra.a_1 }}").is_ok());
+        for bad in ["extra.", "extra.Customer", "extra.1a", "extra.a-b", "extra"] {
+            assert!(scan(&format!("{{{{{bad}}}}}")).is_err(), "{bad}");
+        }
+        assert!(scan(&format!("{{{{extra.{}}}}}", "a".repeat(33))).is_err());
+        assert!(scan(&format!("{{{{extra.{}}}}}", "a".repeat(32))).is_ok());
     }
 
     #[test]

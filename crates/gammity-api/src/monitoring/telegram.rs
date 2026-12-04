@@ -95,7 +95,7 @@ impl Telegram {
         let fields = self.ctx.fields(event);
         let text = match &self.template {
             Some(t) => t.render(&fields, Escape::None),
-            None => fields.describe(),
+            None => fields.describe_with_extra(),
         };
         json!({
             "chat_id": self.chat_id,
