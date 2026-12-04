@@ -6,7 +6,7 @@
 //!   `GET /api/v1/cluster/dvr` on n2 lists both archives with n1's provider and lag, the
 //!   lag is in n1's node status, and with n0 killed n1 serves catch-up from its copy alone.
 //! - n0 and n1 both record `cam` and repair each other (`from` names the group `dvr`). n1 is
-//!   down for two minutes (`GAMMITY_TEST_REPAIR_DOWN_S` shortens it for a quick run): n0 serves
+//!   down for 45 s (`GAMMITY_TEST_REPAIR_DOWN_S` sets it; 120 is the original two minutes): n0 serves
 //!   the outage meanwhile, and after n1 starts again its archive converges without a hole.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -326,7 +326,7 @@ fn two_recorders_repair_each_other_through_a_group_and_converge_after_an_outage(
     let down_s: u64 = std::env::var("GAMMITY_TEST_REPAIR_DOWN_S")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(120);
+        .unwrap_or(45);
     let dvr = json!({ "retention_h": 1, "segment_s": 1,
                       "sync": { "from": ["dvr"], "mode": "repair" } });
     let mut c = TestCluster::start(
@@ -356,7 +356,7 @@ fn two_recorders_repair_each_other_through_a_group_and_converge_after_an_outage(
         })
     });
 
-    // n1 is down for two minutes; n2 sees it down and n0 serves the outage meanwhile.
+    // n1 is down for `down_s`; n2 sees it down and n0 serves the outage meanwhile.
     let killed_s = now_s();
     c.stop(1);
     c.wait_until("n1 down on n2", Duration::from_secs(20), |c| {

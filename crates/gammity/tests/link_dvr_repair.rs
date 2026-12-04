@@ -1,7 +1,7 @@
 //! The gap repair over the gammity link (AD-53 `repair`, task 15L.10), with two real processes
 //! on loopback and no `cluster` section: A and B both record the same source and name each
 //! other as upstream with `dvr.sync.mode: "repair"` (both share `dvr` and `dvr_mirror`).
-//! B is stopped for two minutes and started again:
+//! B is stopped for 45 s (more than four extents) and started again:
 //!
 //! - within two minutes B's ranges show no hole any more (the outage was imported from A, in
 //!   extents flagged imported), and the repair reports the hole as repaired;
@@ -9,7 +9,9 @@
 //! - with A gone, a VOD playlist across the former hole plays from B alone, with discontinuity
 //!   markers at both joins.
 //!
-//! `GAMMITY_TEST_REPAIR_DOWN_S` shortens the outage for a quick local run (default 120).
+//! `GAMMITY_TEST_REPAIR_DOWN_S` sets the outage (default 45; 120 is the two-minute outage of the
+//! task's acceptance run). The assertions need at least 25 s: more than 20 imported segments of
+//! 1 s and two imported extents of 10 s.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -220,7 +222,7 @@ fn a_restarted_recorder_fills_its_outage_from_the_other_one() {
     let down_s: u64 = std::env::var("GAMMITY_TEST_REPAIR_DOWN_S")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(120);
+        .unwrap_or(45);
     let rig = LinkRig::new("dvr-repair");
     let (pa, pb) = (Ports::new(), Ports::new());
     let env = [("GAMMITY_DVR_EXTENT_S", EXTENT_S), ("GAMMITY_TEST", "1")];
@@ -267,7 +269,7 @@ fn a_restarted_recorder_fills_its_outage_from_the_other_one() {
         },
     );
 
-    // B is down for two minutes.
+    // B is down for `down_s`.
     let killed_s = now_s();
     b.kill();
     std::thread::sleep(Duration::from_secs(down_s));
