@@ -291,3 +291,130 @@ test('against the real archive: ranges render and a click starts a playlist the 
   expect(await response.text()).toContain('#EXTM3U');
   await expect(page.locator('[data-testid="archive-player"] video')).toHaveAttribute('data-playlist', /index-\d+-now\.m3u8$/);
 });
+
+// ---- the picture that follows the pointer over the timeline ----
+
+// A one-pixel picture. It is a PNG served as image/jpeg: browsers decode images by content.
+const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+
+/** The x and y (page pixels) of `minutesAgo` on the hour window of the timeline, in its track. */
+async function trackPoint(page: Page, now: number, minutesAgo: number) {
+  const timeline = page.getByTestId('archive-timeline');
+  await timeline.scrollIntoViewIfNeeded();
+  const box = (await timeline.boundingBox())!;
+  // The window is an hour that ends 2 % after now (see ArchiveTimeline).
+  const end = now + 0.02 * 3_600_000;
+  const frac = (now - minutesAgo * MIN - (end - 3_600_000)) / 3_600_000;
+  return { x: box.x + frac * box.width, y: box.y + box.height - 15 };
+}
+
+test('hovering a recorded moment shows its picture, once the pointer rests', async ({ page }) => {
+  const now = Date.now();
+  await mockArchive(page, now);
+  const asked: number[] = [];
+  await page.route(/\/dvr\/second\/\d+-preview\.jpg/, (route) => {
+    asked.push(Number(new URL(route.request().url()).pathname.match(/(\d+)-preview/)![1]));
+    return route.fulfill({ status: 200, contentType: 'image/jpeg', body: PIXEL });
+  });
+  await login(page, 'operator');
+  await page.goto('/#/streams/second/dvr');
+  await expect(page.getByTestId('timeline-range')).toHaveCount(2);
+
+  // A pointer that sweeps over the first recording asks for the picture where it stops, not on the way.
+  for (const minutes of [48, 46, 44, 42, 40, 38, 36, 34]) {
+    const p = await trackPoint(page, now, minutes);
+    await page.mouse.move(p.x, p.y);
+  }
+  await expect(page.getByTestId('timeline-thumb')).toBeVisible();
+  expect(asked.length).toBeLessThanOrEqual(2);
+  expect(Math.abs(asked[asked.length - 1] * 1000 - (now - 34 * MIN))).toBeLessThan(2 * MIN);
+  // The picture is small and stays inside the timeline's width.
+  const thumb = (await page.getByTestId('timeline-thumb').boundingBox())!;
+  const timeline = (await page.getByTestId('archive-timeline').boundingBox())!;
+  expect(thumb.width).toBeLessThan(200);
+  expect(thumb.x).toBeGreaterThanOrEqual(timeline.x);
+  expect(thumb.x + thumb.width).toBeLessThanOrEqual(timeline.x + timeline.width + 1);
+  // Leaving the timeline takes it away.
+  await page.mouse.move(5, 5);
+  await expect(page.getByTestId('timeline-thumb')).toHaveCount(0);
+});
+
+test('a hole in the recording has no picture and asks for none', async ({ page }) => {
+  const now = Date.now();
+  await mockArchive(page, now);
+  let asked = 0;
+  await page.route(/\/dvr\/second\/\d+-preview\.jpg/, (route) => {
+    asked++;
+    return route.fulfill({ status: 200, contentType: 'image/jpeg', body: PIXEL });
+  });
+  await login(page, 'operator');
+  await page.goto('/#/streams/second/dvr');
+  await expect(page.getByTestId('timeline-hole')).toHaveCount(1);
+  // 25 minutes ago is in the hole.
+  const p = await trackPoint(page, now, 25);
+  await page.mouse.move(p.x, p.y);
+  await page.waitForTimeout(500);
+  await expect(page.getByTestId('timeline-thumb')).toHaveCount(0);
+  expect(asked).toBe(0);
+});
+
+test('a picture the archive cannot make is simply left out', async ({ page }) => {
+  const now = Date.now();
+  await mockArchive(page, now);
+  let asked = 0;
+  // No ffmpeg on the server: the archive answers 503.
+  await page.route(/\/dvr\/second\/\d+-preview\.jpg/, (route) => {
+    asked++;
+    return route.fulfill({ status: 503, contentType: 'text/plain', body: 'preview_unavailable: ffmpeg was not found\n' });
+  });
+  await login(page, 'operator');
+  await page.goto('/#/streams/second/dvr');
+  await expect(page.getByTestId('timeline-range')).toHaveCount(2);
+  const p = await trackPoint(page, now, 40);
+  await page.mouse.move(p.x, p.y);
+  await expect.poll(() => asked).toBe(1);
+  await page.waitForTimeout(400);
+  await expect(page.getByTestId('timeline-thumb')).toHaveCount(0);
+  // The timeline still works: a click plays from there.
+  await expect(page.getByTestId('archive-timeline')).toBeVisible();
+  // It does not hammer the archive: more moves within the pause ask for nothing more.
+  for (const minutes of [38, 36, 10]) {
+    const q = await trackPoint(page, now, minutes);
+    await page.mouse.move(q.x, q.y);
+    await page.waitForTimeout(250);
+  }
+  expect(asked).toBe(1);
+});
+
+test('a request the pointer has left is cancelled', async ({ page }) => {
+  const now = Date.now();
+  await mockArchive(page, now);
+  const asked: string[] = [];
+  const held: (() => void)[] = [];
+  // The first request is held back, the later ones are answered.
+  await page.route(/\/dvr\/second\/\d+-preview\.jpg/, async (route) => {
+    asked.push(new URL(route.request().url()).pathname);
+    if (asked.length === 1) {
+      await new Promise<void>((resolve) => held.push(resolve));
+      return route.abort().catch(() => {});
+    }
+    return route.fulfill({ status: 200, contentType: 'image/jpeg', body: PIXEL });
+  });
+  const failed: string[] = [];
+  page.on('requestfailed', (r) => failed.push(new URL(r.url()).pathname));
+  await login(page, 'operator');
+  await page.goto('/#/streams/second/dvr');
+  await expect(page.getByTestId('timeline-range')).toHaveCount(2);
+  const a = await trackPoint(page, now, 45);
+  await page.mouse.move(a.x, a.y);
+  await expect.poll(() => asked.length).toBe(1);
+  await expect(page.getByTestId('timeline-thumb')).toHaveCount(0);
+  // The pointer moves on: the first request is dropped by the browser, and the new second is asked.
+  const b = await trackPoint(page, now, 15);
+  await page.mouse.move(b.x, b.y);
+  await expect.poll(() => asked.length).toBe(2);
+  await expect(page.getByTestId('timeline-thumb')).toBeVisible();
+  await expect.poll(() => failed.includes(asked[0])).toBe(true);
+  expect(asked[1]).not.toBe(asked[0]);
+  held.forEach((release) => release());
+});

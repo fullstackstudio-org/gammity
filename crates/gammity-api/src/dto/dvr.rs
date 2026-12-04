@@ -270,6 +270,8 @@ pub struct DvrUrlSet {
     pub thumbnail: String,
     /// The same keyframe as a one-frame MP4 (`{from}-preview.mp4`).
     pub thumbnail_mp4: String,
+    /// Flussonic's dated form of `thumbnail` (`YYYY/MM/DD/HH/MM/SS-preview.jpg`, UTC).
+    pub thumbnail_dated: String,
     /// WebVTT thumbnail track of the range (`thumbnails-{from}-{duration}.vtt`), for players
     /// with a scrub bar.
     pub thumbnails: String,
@@ -293,6 +295,11 @@ pub struct DvrUrls {
     /// The same files at `/{stream}/` (`settings.dvr.flussonic_urls`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flussonic: Option<DvrUrlSet>,
+    /// Flussonic's live picture of the stream (`/{stream}/preview.jpg`,
+    /// `settings.dvr.flussonic_urls`): the picture of its preview output, which the stream
+    /// needs (the address answers `404` without one).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_preview: Option<String>,
 }
 
 /// How much of a programme the archive holds.

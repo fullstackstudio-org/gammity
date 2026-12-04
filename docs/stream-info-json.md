@@ -21,6 +21,20 @@ curl -s http://host:8000/news/recording_status.json
 curl -s 'http://host:8000/locked/media_info.json?token=PLAY_TOKEN'
 ```
 
+## Pictures
+
+The same Flussonic switch (`settings.dvr.flussonic_urls`) and the same router order give the pictures of a stream at
+Flussonic's addresses, so a middleware or player that fetches stills from Flussonic works unchanged:
+
+| URL | Answers |
+| --- | --- |
+| `/{stream}/preview.jpg` | the live picture, exactly as `/preview/{id}.jpg` ([api.md](api.md#previews)); the stream needs a `preview` output, not a recording |
+| `/{stream}/YYYY/MM/DD/HH/MM/SS-preview.jpg` | JPEG of the archive at that UTC second (the nearest keyframe at or before it) |
+| `/{stream}/YYYY/MM/DD/HH/MM/SS-preview.mp4` | the same keyframe as a one-frame MP4; a redirect to the keyframe's own second keeps the dated form |
+
+The archive pictures also exist as `/{stream}/{unix}-preview.jpg` and below `/dvr/{stream}/`; see
+[dvr.md](dvr.md#thumbnails) for their limits, caching and access.
+
 ## Access
 
 The access gate decides as for a play request of the stream, as a probe: no session is opened and no connection slot is

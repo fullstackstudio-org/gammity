@@ -5,7 +5,9 @@
   // Shift+drag marks a range for export. It is one slider for the keyboard: arrow keys move the
   // cursor, Enter plays, I and O mark the start and end of a clip, + and - zoom, Home and End jump
   // to the oldest and newest recording.
+  import { onDestroy } from 'svelte';
   import { clockShort, dateTime, duration } from '../format';
+  import { createThumbLoader, thumbLeft, THUMB_WIDTH } from '../thumbs';
   import {
     ZOOMS,
     clampView,
@@ -43,6 +45,7 @@
     selection = $bindable(null),
     playing = null,
     activeKey = null,
+    thumbUrl,
     onplay,
     onprogramme,
   }: {
@@ -63,6 +66,8 @@
     /** The time that is playing now, for its marker. */
     playing?: number | null;
     activeKey?: string | null;
+    /** The address of the archive picture at a Unix second; without it no picture follows the pointer. */
+    thumbUrl?: (sec: number) => string;
     onplay: (ms: number) => void;
     onprogramme: (p: TimelineProgramme) => void;
   } = $props();
@@ -158,6 +163,27 @@
   }
 
   let hoverMs = $state<number | null>(null);
+
+  // A small picture of the recording above the pointer (or, from the keyboard, the cursor). It
+  // is asked for once the pointer rests, a request the pointer has left is dropped, and nothing
+  // is drawn when the archive cannot make the picture (no ffmpeg, no right, nothing there).
+  let focused = $state(false);
+  let thumb = $state<{ sec: number; src: string } | null>(null);
+  const loader = createThumbLoader({
+    url: (sec) => thumbUrl?.(sec) ?? '',
+    show: (shown) => (thumb = shown),
+    make: () => new Image(),
+  });
+  onDestroy(() => loader.destroy());
+  const thumbMs = $derived.by(() => {
+    if (!thumbUrl || drag?.moved) return null;
+    const ms = hoverMs ?? (focused ? cursor : null);
+    return ms !== null && [...ranges, ...remote].some((r) => ms >= r.from && ms < r.to) ? ms : null;
+  });
+  $effect(() => {
+    loader.want(thumbMs === null ? null : Math.floor(thumbMs / 1000));
+  });
+  const thumbX = $derived(thumbMs === null ? 0 : thumbLeft(((thumbMs - view.from) / (view.to - view.from)) * width, width));
 
   // Keyboard.
   function keep(ms: number) {
@@ -273,8 +299,13 @@
       marking = null;
     }}
     onpointerleave={() => (hoverMs = null)}
+    onfocus={() => (focused = true)}
+    onblur={() => (focused = false)}
     onkeydown={key}
   >
+    {#if thumb && thumbMs !== null}
+      <span class="thumb" style:left="{thumbX}px" style:width="{THUMB_WIDTH}px" aria-hidden="true" data-testid="timeline-thumb"><img src={thumb.src} alt="" /></span>
+    {/if}
     <div class="ruler" aria-hidden="true">
       {#each grid as t (t.ms)}
         <span class="tick" class:major={t.major} style:left={at(t.ms)}><span class="lbl">{t.label}</span></span>
@@ -423,6 +454,25 @@
   }
   .surface:focus-visible {
     outline: 2px solid var(--navy);
+  }
+  .thumb {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    z-index: 2;
+    display: block;
+    padding: 2px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-control);
+    background: var(--paper);
+    box-shadow: 0 2px 8px color-mix(in srgb, var(--ink) 14%, transparent);
+    pointer-events: none;
+    box-sizing: content-box;
+  }
+  .thumb img {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: 2px;
   }
   .ruler {
     position: relative;

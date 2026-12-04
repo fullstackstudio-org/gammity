@@ -7212,6 +7212,10 @@
           "description": "JPEG of the keyframe at the start of the range (`{from}-preview.jpg`).",
           "type": "string"
         },
+        "thumbnail_dated": {
+          "description": "Flussonic's dated form of `thumbnail` (`YYYY/MM/DD/HH/MM/SS-preview.jpg`, UTC).",
+          "type": "string"
+        },
         "thumbnail_mp4": {
           "description": "The same keyframe as a one-frame MP4 (`{from}-preview.mp4`).",
           "type": "string"
@@ -7241,6 +7245,7 @@
         "timeshift_ts",
         "thumbnail",
         "thumbnail_mp4",
+        "thumbnail_dated",
         "thumbnails"
       ],
       "type": "object"
@@ -7275,6 +7280,13 @@
           "description": "Start of the range, Unix seconds.",
           "format": "int64",
           "type": "integer"
+        },
+        "live_preview": {
+          "description": "Flussonic's live picture of the stream (`/{stream}/preview.jpg`,\n`settings.dvr.flussonic_urls`): the picture of its preview output, which the stream\nneeds (the address answers `404` without one).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "requires_user": {
           "description": "The policy needs a logged-in user: the URLs only work where that user is logged in.",

@@ -2278,6 +2278,8 @@ export interface DvrUrlSet {
   event: string;
   /** JPEG of the keyframe at the start of the range (`{from}-preview.jpg`). */
   thumbnail: string;
+  /** Flussonic's dated form of `thumbnail` (`YYYY/MM/DD/HH/MM/SS-preview.jpg`, UTC). */
+  thumbnail_dated: string;
   /** The same keyframe as a one-frame MP4 (`{from}-preview.mp4`). */
   thumbnail_mp4: string;
   /** WebVTT thumbnail track of the range (`thumbnails-{from}-{duration}.vtt`), for players
@@ -2302,6 +2304,10 @@ export interface DvrUrls {
   flussonic?: DvrUrlSet | null;
   /** Start of the range, Unix seconds. */
   from: number;
+  /** Flussonic's live picture of the stream (`/{stream}/preview.jpg`,
+   * `settings.dvr.flussonic_urls`): the picture of its preview output, which the stream
+   * needs (the address answers `404` without one). */
+  live_preview?: string | null;
   /** The policy needs a logged-in user: the URLs only work where that user is logged in. */
   requires_user: boolean;
   /** The stream. */
