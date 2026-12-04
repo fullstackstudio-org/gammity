@@ -525,15 +525,13 @@ fn applying_shared_config_keeps_what_each_node_wrote_down() {
     }
 
     // A later shared change keeps the pin of the shared stream on the controller.
-    let rev = revision(&c, ctrl);
-    let r = send(
-        c.nodes[ctrl].api(),
-        "PATCH",
-        "/api/v1/streams/news1",
-        Some(&json!({ "description": "evening" })),
-        &[("If-Match", rev.as_str())],
-    )
-    .unwrap();
+    let r = patch_settled(
+        &c,
+        ctrl,
+        ctrl,
+        "news1",
+        &json!({ "description": "evening" }),
+    );
     assert_eq!(r.status, 200, "{}", r.body);
     wait_for(&c, "the description everywhere", PROPAGATE, |c| {
         all.iter()
@@ -555,28 +553,7 @@ fn applying_shared_config_keeps_what_each_node_wrote_down() {
     );
     // A follower refuses to pin a default in a shared part, although the parsed config would
     // not change; a pin in its local part is fine.
-    let patch = |id: &str, body: Value| {
-        // A `revision_conflict` means the running revision moved between reading it and the
-        // PATCH (the node applied something in between); it changed nothing, so it is asked
-        // again on the new revision. Any other answer is what the test checks.
-        for _ in 0..10 {
-            let rev = revision(&c, f);
-            let r = send(
-                c.nodes[f].api(),
-                "PATCH",
-                &format!("/api/v1/streams/{id}"),
-                Some(&body),
-                &[("If-Match", rev.as_str())],
-            )
-            .unwrap();
-            if r.status != 409 || r.json()["error"]["code"] != "revision_conflict" {
-                return r;
-            }
-            eprintln!("revision_conflict on node {f}, asking again: {}", r.body);
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        panic!("node {f} kept answering revision_conflict");
-    };
+    let patch = |id: &str, body: Value| patch_settled(&c, f, ctrl, id, &body);
     let r = patch("news1", json!({ "enabled": true }));
     assert_eq!(r.status, 409, "{}", r.body);
     assert_eq!(r.json()["error"]["code"], "not_controller", "{}", r.body);
@@ -604,15 +581,7 @@ fn applying_shared_config_keeps_what_each_node_wrote_down() {
         revision(c, f) != before_reload
     });
     assert_eq!(stream_in_file(&c, f, "news1")["enabled"], true);
-    let rev = revision(&c, ctrl);
-    let r = send(
-        c.nodes[ctrl].api(),
-        "PATCH",
-        "/api/v1/streams/news1",
-        Some(&json!({ "description": "late" })),
-        &[("If-Match", rev.as_str())],
-    )
-    .unwrap();
+    let r = patch_settled(&c, ctrl, ctrl, "news1", &json!({ "description": "late" }));
     assert_eq!(r.status, 200, "{}", r.body);
     wait_for(&c, "the change on the follower", PROPAGATE, |c| {
         stream_in_file(c, f, "news1")["description"] == "late"
@@ -621,6 +590,53 @@ fn applying_shared_config_keeps_what_each_node_wrote_down() {
     assert!(news1.get("enabled").is_none(), "{news1}");
     assert_eq!(stream_in_file(&c, f, "mine")["enabled"], true);
     assert_eq!(stream_in_file(&c, ctrl, "news1")["enabled"], true);
+}
+
+/// `PATCH /api/v1/streams/{id}` on node `i` once it is settled: every node applied the
+/// controller's committed shared revision, so the revision read for `If-Match` is not about to
+/// move. Under load a node may still apply something between that read and the PATCH (a late
+/// shared apply, a re-sent revision after a lease hiccup); the `409 revision_conflict` it then
+/// answers changed nothing, so the PATCH is asked again on the new revision until
+/// [`PROPAGATE`] runs out. Any other answer is returned for the test to check.
+fn patch_settled(
+    c: &TestCluster,
+    i: usize,
+    ctrl: usize,
+    id: &str,
+    body: &Value,
+) -> support::cluster::Reply {
+    let started = Instant::now();
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        // Not `wait_for`: running out of time here is reported below with the last answer.
+        while !in_sync(c, ctrl) && started.elapsed() < PROPAGATE {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let rev = revision(c, i);
+        let r = send(
+            c.nodes[i].api(),
+            "PATCH",
+            &format!("/api/v1/streams/{id}"),
+            Some(body),
+            &[("If-Match", rev.as_str())],
+        )
+        .expect("the node answers");
+        if r.status != 409 || r.json()["error"]["code"] != "revision_conflict" {
+            return r;
+        }
+        eprintln!(
+            "revision_conflict on node {i} (attempt {attempt}, shared {}), asking again: {}",
+            shared(c, i),
+            r.body
+        );
+        assert!(
+            started.elapsed() < PROPAGATE,
+            "node {i} kept answering revision_conflict for {PROPAGATE:?} ({attempt} attempts): {}",
+            r.body
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// A signed `POST path` with a JSON body from `from` to node `to` on its cluster listener.

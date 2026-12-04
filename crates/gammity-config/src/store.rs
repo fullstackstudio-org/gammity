@@ -822,8 +822,11 @@ impl ConfigStore {
     ///    ([`crate::document`]: explicit values and key order stay) is written atomically
     ///    ([`write::write_atomic_if_unchanged`], keeps `<name>.bak`); a file edited by someone
     ///    else in the meantime is not overwritten but answered with
-    ///    [`MutationError::Conflict`]. When the document did not change, or
-    ///    its text equals the file on disk byte for byte, nothing is written and the running
+    ///    [`MutationError::Conflict`]. That includes an edit written into the file in place at
+    ///    the moment of the rename: it is put back under the config name (the watcher then
+    ///    loads it); should that fail, the change stays written and the edit is saved as
+    ///    `<name>.conflict-<unix ms>` with an error in the log. When the document did not
+    ///    change, or its text equals the file on disk byte for byte, nothing is written and the running
     ///    revision is returned;
     /// 6. the store records the new hash as its own write, swaps the config and sends
     ///    [`ConfigEvent::Changed`] with the diff and [`ChangeSource::Api`].

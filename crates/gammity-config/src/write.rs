@@ -18,9 +18,15 @@
 //! Then the replaced file is put back under the config name (renamed back from a hard link
 //! kept for this, so an editor still writing keeps writing into the named file; where links
 //! are not possible, its content is written back) and the write is refused like any other
-//! conflict. The backup then already holds the edited file. What remains is an editor that
-//! replaces the file by a rename of its own (`sed -i`) in the moment between the comparison and
-//! our rename: that cannot be told apart afterwards.
+//! conflict (the API answers `409 revision_conflict`, the watcher then loads the edit). The
+//! backup then already holds the edited file. Should putting it back fail, the new file stays
+//! in place and the edit is saved next to it as `<name>.conflict-<unix ms>` (logged as an
+//! error), so neither change is lost silently.
+//!
+//! What remains: an editor that replaces the file by a rename of its own (`sed -i`) in the
+//! moment between the comparison and our rename cannot be told apart afterwards, and an editor
+//! that still holds the old file open and writes into it after the check that follows the
+//! rename writes into the file now kept as `<name>.bak` (where the backup is a hard link).
 //!
 //! A symlinked config path is resolved first, so the link survives and its target is
 //! replaced. Any failure before the rename removes the temporary files and leaves the old
@@ -91,7 +97,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// the change was based on). Returns `Ok(false)` and leaves the file, its backup and the
 /// directory untouched when it does not (or when it is gone). An edit written into the file
 /// in place at the very moment of the rename is put back under the config name and also
-/// answers `Ok(false)`; the backup then holds that edit too. Blocking.
+/// answers `Ok(false)`; the backup then holds that edit too. Should putting it back fail, the
+/// answer is `Ok(true)` (the file holds `bytes`) and the edit is saved as
+/// `<name>.conflict-<unix ms>` next to it, with an error in the log. Blocking.
 pub fn write_atomic_if_unchanged(path: &Path, bytes: &[u8], expected: &[u8]) -> io::Result<bool> {
     write_guarded(path, bytes, Some(expected))
 }
@@ -106,16 +114,20 @@ fn still_holds(target: &Path, expected: &[u8]) -> io::Result<bool> {
 }
 
 fn write_guarded(path: &Path, bytes: &[u8], expected: Option<&[u8]>) -> io::Result<bool> {
-    write_guarded_with(path, bytes, expected, || {})
+    write_guarded_with(path, bytes, expected, || {}, put_back)
 }
 
+/// How a late in-place edit is put back ([`put_back`]; tests make it fail).
+type PutBack = fn(&Path, Option<&Path>, &File, &[u8], Option<&fs::Metadata>) -> io::Result<()>;
+
 /// [`write_guarded`]; `before_rename` runs between the last comparison and the rename (tests
-/// put an edit into that moment).
+/// put an edit into that moment), `put_back` restores such an edit.
 fn write_guarded_with(
     path: &Path,
     bytes: &[u8],
     expected: Option<&[u8]>,
     before_rename: impl FnOnce(),
+    put_back: PutBack,
 ) -> io::Result<bool> {
     // Write through a symlink instead of replacing it.
     let target = match fs::canonicalize(path) {
@@ -179,7 +191,7 @@ fn write_guarded_with(
         if now != expected {
             // Written in place between the comparison and the rename: put it back. Should
             // that fail, the new file stays in place and the write counts as done (that is
-            // what the file holds); the edit is lost, and the log says so.
+            // what the file holds); the edit is saved next to it, and the log says so.
             match put_back(
                 &target,
                 kept.0.as_deref(),
@@ -191,11 +203,21 @@ fn write_guarded_with(
                     sync_directory(&target);
                     return Ok(false);
                 }
-                Err(e) => tracing::error!(
-                    path = %target.display(),
-                    "the config was edited in place while it was being replaced, and putting \
-                     the edit back failed ({e}); the edit is lost"
-                ),
+                Err(e) => match save_conflict_copy(&target, &now, previous.as_ref()) {
+                    Ok(copy) => tracing::error!(
+                        path = %target.display(),
+                        copy = %copy.display(),
+                        "the config was edited in place while it was being replaced, and putting \
+                         the edit back failed ({e}); the edit was saved as {}, merge it by hand",
+                        copy.display()
+                    ),
+                    Err(e2) => tracing::error!(
+                        path = %target.display(),
+                        "the config was edited in place while it was being replaced; putting \
+                         the edit back failed ({e}) and saving it failed too ({e2}); look for \
+                         it in the backup"
+                    ),
+                },
             }
         }
     }
@@ -243,6 +265,49 @@ fn put_back(
         "the config was edited in place while it was being replaced; the edit was put back"
     );
     Ok(())
+}
+
+/// Saves `content` (an edit that could not be put back) as `<name>.conflict-<unix ms>` next to
+/// `target`, with the permissions of the replaced file, durably. Returns its path.
+fn save_conflict_copy(
+    target: &Path,
+    content: &[u8],
+    previous: Option<&fs::Metadata>,
+) -> io::Result<PathBuf> {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    for n in 0..100u32 {
+        let candidate = if n == 0 {
+            target.with_file_name(format!("{name}.conflict-{ms}"))
+        } else {
+            target.with_file_name(format!("{name}.conflict-{ms}-{n}"))
+        };
+        let mut file = match create_private(&candidate) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        // A half-written copy is removed again.
+        let mut guard = TempGuard(Some(candidate.clone()));
+        if let Some(meta) = previous {
+            copy_ownership(&file, meta)?;
+        }
+        file.write_all(content)?;
+        file.sync_all()?;
+        guard.disarm();
+        sync_directory(target);
+        return Ok(candidate);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "no free name for a conflict copy",
+    ))
 }
 
 #[cfg(unix)]
@@ -385,15 +450,21 @@ mod tests {
         let mut editor = None;
         // An editor that rewrites the same inode (truncate and write) after the last
         // comparison: without the check after the rename its edit would be lost.
-        let written = write_guarded_with(&path, b"mine", Some(b"old"), || {
-            let mut f = OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .open(&path)
-                .expect("open in place");
-            f.write_all(b"edited").expect("edit");
-            editor = Some(f);
-        })
+        let written = write_guarded_with(
+            &path,
+            b"mine",
+            Some(b"old"),
+            || {
+                let mut f = OpenOptions::new()
+                    .write(true)
+                    .truncate(true)
+                    .open(&path)
+                    .expect("open in place");
+                f.write_all(b"edited").expect("edit");
+                editor = Some(f);
+            },
+            put_back,
+        )
         .expect("write");
         assert!(!written, "refused as a conflict");
         assert_eq!(fs::read(&path).expect("read"), b"edited");
@@ -409,6 +480,60 @@ mod tests {
         assert_eq!(fs::read(&path).expect("read"), b"mine");
         assert_eq!(fs::read(backup_path(&path)).expect("bak"), b"edited more");
         assert_eq!(entries(&dir.0), ["gammity.json", "gammity.json.bak"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_edit_in_place_that_cannot_be_put_back_is_saved_as_a_conflict_copy() {
+        use std::os::unix::fs::PermissionsExt;
+        fn fail(
+            _: &Path,
+            _: Option<&Path>,
+            _: &File,
+            _: &[u8],
+            _: Option<&fs::Metadata>,
+        ) -> io::Result<()> {
+            Err(io::Error::other("put back fails"))
+        }
+        let dir = Dir::new("conflictcopy");
+        let path = dir.0.join("gammity.json");
+        fs::write(&path, b"old").expect("write");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).expect("chmod");
+        // An in-place edit between the last comparison and the rename, and putting it back
+        // fails: the new file stays (the write counts as done), the edit is saved next to it.
+        let written = write_guarded_with(
+            &path,
+            b"mine",
+            Some(b"old"),
+            || {
+                OpenOptions::new()
+                    .write(true)
+                    .truncate(true)
+                    .open(&path)
+                    .expect("open in place")
+                    .write_all(b"edited")
+                    .expect("edit");
+            },
+            fail,
+        )
+        .expect("write");
+        assert!(written, "the file holds the new content");
+        assert_eq!(fs::read(&path).expect("read"), b"mine");
+        let names = entries(&dir.0);
+        assert_eq!(names.len(), 3, "{names:?}");
+        assert_eq!(&names[..2], ["gammity.json", "gammity.json.bak"]);
+        assert!(names[2].starts_with("gammity.json.conflict-"), "{names:?}");
+        let copy = dir.0.join(&names[2]);
+        assert_eq!(fs::read(&copy).expect("copy"), b"edited");
+        let mode = fs::metadata(&copy).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640, "the copy keeps the permissions of the config");
+        // A second copy in the same millisecond gets a name of its own.
+        let meta = fs::metadata(&path).expect("meta");
+        let a = save_conflict_copy(&path, b"one", Some(&meta)).expect("copy");
+        let b = save_conflict_copy(&path, b"two", Some(&meta)).expect("copy");
+        assert_ne!(a, b);
+        assert_eq!(fs::read(&a).expect("a"), b"one");
+        assert_eq!(fs::read(&b).expect("b"), b"two");
     }
 
     #[test]

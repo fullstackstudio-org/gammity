@@ -2356,7 +2356,14 @@ curl -X POST https://gammity.example:8000/api/v1/streams/news/enable \
   not load back to the changed config, the canonical form is written instead and the answer carries `warnings`
   (also in `GET /config` and `rewritten` of `GET /config/changed-defaults`, shown on the System page). The file is written with two-space indentation, atomically: temporary file in the same directory (mode 0600, then the permissions and, as root, the owner of the
   old file), `fsync`, `rename`, `fsync` of the directory. A symlinked config path stays a symlink. The previous
-  version is kept as `<name>.bak`. When writing fails (500 `config_write_failed`) nothing changes: the running
+  version is kept as `<name>.bak`. The file is compared with the revision the change was based on right before the
+  rename and once more after it (through the replaced file): an edit made by someone else in the meantime, also one
+  an editor writes into the same file in place at that very moment, is never overwritten. The edit is put back under
+  the config name, the answer is 409 `revision_conflict`, and the watcher loads the edit; retry on the new revision.
+  Should putting it back fail, your change stays written and the edit is saved next to the config as
+  `<name>.conflict-<unix ms>`, with an error in the log, to merge by hand. An editor that replaces the file by a
+  rename of its own at that exact moment cannot be told apart, and one that keeps writing into the old file after
+  the check writes into `<name>.bak`. When writing fails (500 `config_write_failed`) nothing changes: the running
   config and the old file stay. Writing back an unchanged config does not touch the file (same revision), whatever
   its layout. The file watcher ignores the store's own writes.
 - **Passwords** are hashed with argon2id on the server; plain passwords are never stored or logged.
