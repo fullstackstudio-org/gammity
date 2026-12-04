@@ -81,7 +81,7 @@
 -i pipe:0
 -i /var/lib/gammity/overlays/station.png
 -i /var/lib/gammity/overlays/station.png
--filter_complex [0:v:0]split=2[s0][s1];[s0]scale_cuda=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa0];[1:v]format=rgba,colorchannelmixer=aa=0.8,format=yuva420p,hwupload[lg0];[oa0][lg0]overlay_cuda=x=main_w-overlay_w-12:y=main_h-overlay_h-10[ob0];[ob0]setsar=sar=1/1[v0];[s1]scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa1];[2:v]format=rgba,colorchannelmixer=aa=0.8,format=yuva420p,hwupload[lg1];[oa1][lg1]overlay_cuda=x=main_w-overlay_w-12:y=main_h-overlay_h-10[ob1];[ob1]setsar=sar=1/1[v1]
+-filter_complex [0:v:0]split=2[s0][s1];[s0]scale_cuda=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,scale_cuda=format=yuv420p[oa0];[1:v]format=rgba,colorchannelmixer=aa=0.8,format=yuva420p,hwupload[lg0];[oa0][lg0]overlay_cuda=x=main_w-overlay_w-12:y=main_h-overlay_h-10[ob0];[ob0]scale_cuda=format=nv12,setsar=sar=1/1[v0];[s1]scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,scale_cuda=format=yuv420p[oa1];[2:v]format=rgba,colorchannelmixer=aa=0.8,format=yuva420p,hwupload[lg1];[oa1][lg1]overlay_cuda=x=main_w-overlay_w-12:y=main_h-overlay_h-10[ob1];[ob1]scale_cuda=format=nv12,setsar=sar=1/1[v1]
 ### nvenc-logo-before
 -hide_banner
 -nostdin
@@ -101,7 +101,7 @@
 -f mpegts
 -i pipe:0
 -i /var/lib/gammity/overlays/station.png
--filter_complex [0:v:0]null[lga];[1:v]format=rgba,format=yuva420p,hwupload[lgb];[lga][lgb]overlay_cuda=x=main_w-overlay_w-12:y=main_h-overlay_h-10[lgc];[lgc]null[lgm];[lgm]split=2[s0][s1];[s0]scale_cuda=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,setsar=sar=1/1[v0];[s1]scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,setsar=sar=1/1[v1]
+-filter_complex [0:v:0]scale_cuda=format=yuv420p[lga];[1:v]format=rgba,format=yuva420p,hwupload[lgb];[lga][lgb]overlay_cuda=x=main_w-overlay_w-12:y=main_h-overlay_h-10[lgc];[lgc]scale_cuda=format=nv12[lgm];[lgm]split=2[s0][s1];[s0]scale_cuda=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,setsar=sar=1/1[v0];[s1]scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,setsar=sar=1/1[v1]
 ### nvenc-burn
 -hide_banner
 -nostdin
@@ -121,7 +121,7 @@
 -canvas_size 1280x720
 -f mpegts
 -i pipe:0
--filter_complex [0:v:0]split=2[s0][s1];[s0]scale_cuda=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa0];[0:#8000]format=yuva420p,hwupload[pl0];[oa0][pl0]overlay_cuda=x=0:y=0:shortest=1[oc0];[oc0]setsar=sar=1/1[v0];[s1]scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa1];[0:#8001]format=yuva420p,hwupload[pl1];[oa1][pl1]overlay_cuda=x=0:y=0:shortest=1[oc1];[oc1]setsar=sar=1/1[v1]
+-filter_complex [0:v:0]split=2[s0][s1];[s0]scale_cuda=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,scale_cuda=format=yuv420p[oa0];[0:#8000]format=yuva420p,hwupload[pl0];[oa0][pl0]overlay_cuda=x=0:y=0:shortest=1[oc0];[oc0]scale_cuda=format=nv12,setsar=sar=1/1[v0];[s1]scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,scale_cuda=format=yuv420p[oa1];[0:#8001]format=yuva420p,hwupload[pl1];[oa1][pl1]overlay_cuda=x=0:y=0:shortest=1[oc1];[oc1]scale_cuda=format=nv12,setsar=sar=1/1[v1]
 ### nvenc-logo-and-burn-per-rendition
 -hide_banner
 -nostdin
@@ -143,7 +143,7 @@
 -i pipe:0
 -i /var/lib/gammity/overlays/station-hd.png
 -i /var/lib/gammity/overlays/station.png
--filter_complex [0:v:0]split=2[s0][s1];[s0]scale_cuda=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa0];[1:v]format=rgba,colorchannelmixer=aa=0.5,format=yuva420p,hwupload[lg0];[oa0][lg0]overlay_cuda=x=12:y=10[ob0];[0:#8000]format=yuva420p,hwupload[pl0];[ob0][pl0]overlay_cuda=x=0:y=0:shortest=1[oc0];[oc0]setsar=sar=1/1[v0];[s1]scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa1];[2:v]format=rgba,format=yuva420p,hwupload[lg1];[oa1][lg1]overlay_cuda=x=main_w-overlay_w-12:y=main_h-overlay_h-10[ob1];[ob1]setsar=sar=1/1[v1]
+-filter_complex [0:v:0]split=2[s0][s1];[s0]scale_cuda=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,scale_cuda=format=yuv420p[oa0];[1:v]format=rgba,colorchannelmixer=aa=0.5,format=yuva420p,hwupload[lg0];[oa0][lg0]overlay_cuda=x=12:y=10[ob0];[0:#8000]format=yuva420p,hwupload[pl0];[ob0][pl0]overlay_cuda=x=0:y=0:shortest=1[oc0];[oc0]scale_cuda=format=nv12,setsar=sar=1/1[v0];[s1]scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,scale_cuda=format=yuv420p[oa1];[2:v]format=rgba,format=yuva420p,hwupload[lg1];[oa1][lg1]overlay_cuda=x=main_w-overlay_w-12:y=main_h-overlay_h-10[ob1];[ob1]scale_cuda=format=nv12,setsar=sar=1/1[v1]
 ### nvenc-logo-and-burn-without-device-overlay
 -hide_banner
 -nostdin
@@ -502,6 +502,27 @@
 -i pipe:0
 -i /var/lib/gammity/overlays/station.png
 -filter_complex [0:v:0]null[lga];[1:v]null[lgb];[lga][lgb]overlay=x=main_w-overlay_w-12:y=main_h-overlay_h-10:format=auto[lgc];[lgc]null[lgm];[lgm]format=nv12,hwupload,split=2[s0][s1];[s0]scale_cuda=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,setsar=sar=1/1[v0];[s1]scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,setsar=sar=1/1[v1]
+### nvenc-burn-10bit
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device cuda=hw:0
+-filter_hw_device hw
+-hwaccel cuda
+-hwaccel_device hw
+-hwaccel_output_format cuda
+-canvas_size 1280x720
+-f mpegts
+-i pipe:0
+-filter_complex [0:v:0]split=2[s0][s1];[s0]scale_cuda=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,scale_cuda=format=p010le,hwdownload,format=p010le,format=yuv420p10le,pad=w=1280:h=720:x=(ow-iw)/2:y=(oh-ih)/2:color=0x000000,format=p010le,hwupload,hwdownload,format=p010le[oa0];[oa0][0:#8000]overlay=x=0:y=0:format=auto:shortest=1[oc0];[oc0]format=p010le,hwupload,setsar=sar=1/1[v0];[s1]scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,scale_cuda=format=yuv420p[oa1];[0:#8001]format=yuva420p,hwupload[pl1];[oa1][pl1]overlay_cuda=x=0:y=0:shortest=1[oc1];[oc1]scale_cuda=format=nv12,setsar=sar=1/1[v1]
+# hop: overlay (hd): overlay_cuda has no 10-bit format: download, overlay on the CPU, upload
 ### nvenc-burn-mixed-ladder
 -hide_banner
 -nostdin
@@ -521,4 +542,4 @@
 -canvas_size 1280x720
 -f mpegts
 -i pipe:0
--filter_complex [0:v:0]split=2[s1][s2];[s1]scale_cuda=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000[oa0];[0:#8000]format=yuva420p,hwupload[pl0];[oa0][pl0]overlay_cuda=x=0:y=0:shortest=1[oc0];[oc0]setsar=sar=1/1[v0];[s2]scale_cuda=format=nv12,hwdownload,format=nv12[d0];[d0]scale=w=720:h=576:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=w=720:h=576:x=(ow-iw)/2:y=(oh-ih)/2:color=0x000000[oa1];[oa1][0:#8001]overlay=x=0:y=0:format=auto:shortest=1[oc1];[oc1]setsar=sar=1/1,format=yuv420p[v1]
+-filter_complex [0:v:0]split=2[s1][s2];[s1]scale_cuda=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,scale_cuda=format=yuv420p[oa0];[0:#8000]format=yuva420p,hwupload[pl0];[oa0][pl0]overlay_cuda=x=0:y=0:shortest=1[oc0];[oc0]scale_cuda=format=nv12,setsar=sar=1/1[v0];[s2]scale_cuda=format=nv12,hwdownload,format=nv12[d0];[d0]scale=w=720:h=576:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=w=720:h=576:x=(ow-iw)/2:y=(oh-ih)/2:color=0x000000[oa1];[oa1][0:#8001]overlay=x=0:y=0:format=auto:shortest=1[oc1];[oc1]setsar=sar=1/1,format=yuv420p[v1]

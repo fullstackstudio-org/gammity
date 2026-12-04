@@ -22,6 +22,12 @@
 //!   `overlay_qsv`) with the logo and the plane uploaded to the device; a build without that
 //!   filter downloads the picture, overlays on the CPU and uploads again, and says so as a
 //!   software hop.
+//! - `overlay_cuda` only blends `yuva420p` or `yuv420p` onto a `yuv420p` picture (never onto
+//!   `nv12`, the format of the device scaler and the decoder), so on a CUDA side the picture is
+//!   turned into `yuv420p` (`scale_cuda=format=yuv420p`) before the first overlay and back into
+//!   `nv12` after the last one; the encoder input stays as it is without overlays. A 10-bit
+//!   rendition (`p010le`) has no CUDA overlay format at all, and the `scale_cuda` of ffmpeg 4.4
+//!   cannot convert formats: both overlay through system memory.
 //!
 //! Only numbers, the fixed variable names of the overlay filters and PIDs end up in the graph:
 //! the text of a burn-in never does (gammity draws it, see [`crate::overlay::render`]), and the
@@ -57,6 +63,18 @@ impl Side {
     }
 
     /// The upload of an overlay image to this side.
+    /// Whether the overlay filter of this side needs the picture in `yuv420p` (see the module
+    /// docs): only `overlay_cuda` does.
+    fn wants_planar(self) -> bool {
+        matches!(
+            self,
+            Self::Device {
+                api: HwApi::Cuda,
+                ..
+            }
+        )
+    }
+
     fn upload(self) -> String {
         match self {
             Self::Device {
@@ -179,6 +197,25 @@ fn logo_input(n: usize, logo: &LogoPlan, side: Side, label: &str) -> String {
     format!("[{n}:v]{}[{label}]", f.join(","))
 }
 
+/// Why an overlay on `side` goes through system memory, or `None` when the device overlays it.
+fn hop_reason(side: Side, caps: &crate::probe::Capabilities, ten_bit: bool) -> Option<String> {
+    let filter = side.filter()?;
+    if !caps.has_filter(filter) {
+        return Some(format!("this ffmpeg has no {filter} filter"));
+    }
+    if side.wants_planar() {
+        if ten_bit {
+            return Some(format!("{filter} has no 10-bit format"));
+        }
+        if !caps.filter_takes("scale_cuda", "format") {
+            return Some(format!(
+                "this ffmpeg's scale_cuda cannot make the yuv420p picture {filter} needs"
+            ));
+        }
+    }
+    None
+}
+
 /// The two-input overlay filter at `(x, y)`. A plane ends with the picture (`shortest`): the
 /// subtitle stream a plane travels on carries a page time-out that outlasts the video.
 fn overlay_filter(side: Side, x: &str, y: &str, plane: bool) -> String {
@@ -261,8 +298,10 @@ pub(super) fn apply(
     // The logo on the decoded picture: in front of everything else.
     if let Some(logo) = &plan.shared_logo {
         let side = side_of(req, None);
-        let hop = side.filter().is_some_and(|f| !caps.has_filter(f));
+        let reason = hop_reason(side, caps, false);
+        let hop = reason.is_some();
         let eff = if hop { Side::Cpu } else { side };
+        let planar = eff.wants_planar();
         let first =
             segments
                 .iter_mut()
@@ -276,6 +315,8 @@ pub(super) fn apply(
             "[0:v:0]{}[lga]",
             if hop {
                 "hwdownload,format=nv12"
+            } else if planar {
+                "scale_cuda=format=yuv420p"
             } else {
                 "null"
             }
@@ -287,19 +328,18 @@ pub(super) fn apply(
         ));
         extra.push(if hop {
             format!("[lgc]format=nv12,{}[lgm]", side.upload())
+        } else if planar {
+            "[lgc]scale_cuda=format=nv12[lgm]".to_owned()
         } else {
             "[lgc]null[lgm]".to_owned()
         });
         inputs.extend(["-i".into(), logo.path.display().to_string()]);
         next_input += 1;
-        if hop {
+        if let Some(reason) = reason {
             hops.push(SwHop {
                 stage: "overlay",
                 rendition: None,
-                detail: format!(
-                    "this ffmpeg has no {} filter: the logo is drawn on the downloaded picture",
-                    side.filter().unwrap_or("overlay")
-                ),
+                detail: format!("{reason}: the logo is drawn on the downloaded picture"),
             });
         }
     }
@@ -323,9 +363,10 @@ pub(super) fn apply(
                 "a rendition has no chain in the graph",
             ))?;
         let side = side_of(req, Some((&r.id, v)));
-        let logo_missing = side.filter().is_some_and(|f| !caps.has_filter(f));
-        let hop = side.filter().is_some() && logo_missing;
+        let reason = hop_reason(side, caps, v.pix_fmt.is_some_and(PixFmt::is_10bit));
+        let hop = reason.is_some();
         let eff = if hop { Side::Cpu } else { side };
+        let planar = eff.wants_planar();
         let stage = Stage {
             id: &r.id,
             side,
@@ -347,6 +388,9 @@ pub(super) fn apply(
         if stage.hop {
             head.filters.push("hwdownload".into());
             head.filters.push(format!("format={}", stage.format));
+        }
+        if planar {
+            head.filters.push("scale_cuda=format=yuv420p".into());
         }
         let mut path = format!("oa{n}");
         let mut stages: Vec<String> = Vec::new();
@@ -387,10 +431,13 @@ pub(super) fn apply(
                 stage: "overlay",
                 rendition: Some(stage.id.to_owned()),
                 detail: format!(
-                    "this ffmpeg has no {} filter: download, overlay on the CPU, upload",
-                    stage.side.filter().unwrap_or("overlay")
+                    "{}: download, overlay on the CPU, upload",
+                    reason.as_deref().unwrap_or("no device overlay")
                 ),
             });
+        }
+        if planar {
+            closing.filters.push("scale_cuda=format=nv12".into());
         }
         closing.filters.extend(tail);
         let mut at = at;

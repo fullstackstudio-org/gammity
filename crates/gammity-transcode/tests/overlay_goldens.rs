@@ -181,6 +181,18 @@ fn cases() -> Vec<Case> {
         ),
         without: &[],
     });
+    // A 10-bit rendition: `overlay_cuda` has no 10-bit format, so it overlays on the CPU.
+    cases.push(Case {
+        name: "nvenc-burn-10bit".into(),
+        transcoder: merged(
+            "nvenc",
+            &[
+                json!({ "burn": burns() }),
+                json!({ "renditions": ladder(json!({ "codec": "hevc", "pix_fmt": "yuv420p10le" })) }),
+            ],
+        ),
+        without: &[],
+    });
     // A ladder that mixes the device and the CPU: the MPEG-2 rendition is encoded in software.
     cases.push(Case {
         name: "nvenc-burn-mixed-ladder".into(),
@@ -226,8 +238,16 @@ fn caps_for(case: &Case) -> gammity_transcode::Capabilities {
 }
 
 fn build_case(case: &Case) -> (OverlayPlan, Result<FfmpegCommand, BuildError>) {
+    build_case_with(case, |_| {})
+}
+
+fn build_case_with(
+    case: &Case,
+    adjust: fn(&mut gammity_transcode::Capabilities),
+) -> (OverlayPlan, Result<FfmpegCommand, BuildError>) {
     let t = resolved(&case.transcoder);
-    let caps = caps_for(case);
+    let mut caps = caps_for(case);
+    adjust(&mut caps);
     let source = facts();
     let selection = select(&t, &caps, &source).unwrap();
     let plan = plan(&t, Path::new(LOGO_DIR), &[256, 257]).unwrap();
@@ -584,4 +604,146 @@ fn without_a_plan_nothing_changes() {
     let with_empty = build_with(&request, Some(&OverlayPlan::default())).unwrap();
     assert_eq!(plain.args, with_empty.args);
     assert!(!graph_of(&plain).contains("overlay"));
+}
+
+/// The chains of a graph as `(inputs, filters, outputs)`.
+fn chains(graph: &str) -> Vec<(Vec<String>, String, Vec<String>)> {
+    graph
+        .split(';')
+        .map(|c| {
+            let mut rest = c;
+            let mut inputs = Vec::new();
+            while let Some(r) = rest.strip_prefix('[') {
+                let (label, tail) = r.split_once(']').unwrap();
+                inputs.push(label.to_owned());
+                rest = tail;
+            }
+            let mut outputs = Vec::new();
+            while rest.ends_with(']') {
+                let open = rest.rfind('[').unwrap();
+                outputs.insert(0, rest[open + 1..rest.len() - 1].to_owned());
+                rest = &rest[..open];
+            }
+            (inputs, rest.to_owned(), outputs)
+        })
+        .collect()
+}
+
+/// `overlay_cuda` blends only onto `yuv420p` (ffmpeg's `vf_overlay_cuda.c` rejects `nv12`
+/// with "Can't overlay yuva420p on nv12"): every main input must leave a `yuv420p` converter
+/// or another `overlay_cuda`, and the picture returns to `nv12` before the encoder.
+#[test]
+fn cuda_overlays_blend_onto_yuv420p_and_return_to_nv12() {
+    let mut checked = 0;
+    for case in cases().into_iter().filter(|c| c.name.starts_with("nvenc-")) {
+        let (_, command) = build_case(&case);
+        let command = command.unwrap();
+        let graph = graph_of(&command).to_owned();
+        let all = chains(&graph);
+        let producer = |label: &str| {
+            all.iter()
+                .find(|(_, _, outs)| outs.iter().any(|o| o == label))
+                .unwrap_or_else(|| panic!("{}: no chain makes [{label}]: {graph}", case.name))
+        };
+        for (inputs, filters, outputs) in &all {
+            if !filters.starts_with("overlay_cuda=") {
+                continue;
+            }
+            checked += 1;
+            let (_, main, _) = producer(&inputs[0]);
+            assert!(
+                main.ends_with("scale_cuda=format=yuv420p") || main.starts_with("overlay_cuda="),
+                "{}: [{}] feeds overlay_cuda as {main:?}: {graph}",
+                case.name,
+                inputs[0]
+            );
+            let (_, overlay, _) = producer(&inputs[1]);
+            assert!(
+                overlay.ends_with("format=yuva420p,hwupload"),
+                "{}: {overlay:?}",
+                case.name
+            );
+            let consumer = all
+                .iter()
+                .find(|(ins, _, _)| ins.first() == Some(&outputs[0]))
+                .unwrap();
+            assert!(
+                consumer.1.starts_with("overlay_cuda=")
+                    || consumer.1.starts_with("scale_cuda=format=nv12"),
+                "{}: overlay_cuda output goes to {:?}: {graph}",
+                case.name,
+                consumer.1
+            );
+        }
+    }
+    assert!(checked >= 8, "only {checked} overlay_cuda stages checked");
+    // Without overlays the device chain keeps its own format: no extra conversion.
+    let plain = resolved(&merged(
+        "nvenc",
+        &[json!({ "renditions": ladder(json!({})) })],
+    ));
+    let caps = caps_for(&Case {
+        name: String::new(),
+        transcoder: json!({}),
+        without: &[],
+    });
+    let source = facts();
+    let outputs = targets(&plain);
+    let command = build_with(
+        &BuildRequest {
+            transcoder: &plain,
+            capabilities: &caps,
+            source: &source,
+            outputs: &outputs,
+            pipeline: select(&plain, &caps, &source).unwrap().pipeline,
+        },
+        None,
+    )
+    .unwrap();
+    let graph = graph_of(&command);
+    assert!(!graph.contains("yuv420p"), "{graph}");
+    assert!(graph.contains("format=nv12"), "{graph}");
+}
+
+#[test]
+fn cuda_overlays_without_a_yuv420p_path_go_through_the_cpu() {
+    // 10-bit: overlay_cuda has no 10-bit format.
+    let case = cases()
+        .into_iter()
+        .find(|c| c.name == "nvenc-burn-10bit")
+        .unwrap();
+    let (_, command) = build_case(&case);
+    let command = command.unwrap();
+    let graph = graph_of(&command);
+    let hops: Vec<String> = command
+        .pipeline
+        .sw_hops
+        .iter()
+        .filter(|h| h.stage == "overlay" && h.rendition.as_deref() == Some("hd"))
+        .map(|h| h.detail.clone())
+        .collect();
+    assert_eq!(hops.len(), 1, "{hops:?}");
+    assert!(hops[0].contains("no 10-bit format"), "{hops:?}");
+    assert!(graph.contains("hwdownload,format=p010le[oa0]"), "{graph}");
+    // The 8-bit rendition of the same ladder stays on the device.
+    assert!(graph.contains("[oa1][pl1]overlay_cuda"), "{graph}");
+    // ffmpeg 4.4: its scale_cuda cannot convert to yuv420p.
+    let case = cases()
+        .into_iter()
+        .find(|c| c.name == "nvenc-logo-and-burn-per-rendition")
+        .unwrap();
+    let (_, command) = build_case_with(&case, hw_matrix::ffmpeg44);
+    let command = command.unwrap();
+    let graph = graph_of(&command);
+    assert!(!graph.contains("overlay_cuda"), "{graph}");
+    assert!(!graph.contains("scale_cuda=format=yuv420p"), "{graph}");
+    assert!(
+        command
+            .pipeline
+            .sw_hops
+            .iter()
+            .any(|h| h.stage == "overlay" && h.detail.contains("scale_cuda cannot")),
+        "{:?}",
+        command.pipeline.sw_hops
+    );
 }
