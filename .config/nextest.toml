@@ -123,6 +123,13 @@ realtime-encode = { max-threads = 2 }
 filter = "package(gammity-e2e) & binary(=transcode_matrix)"
 test-group = "realtime-encode"
 
+# Two wall-clock benchmarks (the scheduler placing 5000 jobs on 64 nodes, the link deriving 5000 streams on
+# 64 nodes) check a time bound; next to 31 other tests they miss it (CI and the build server, 2026-12-04),
+# alone they take 1 to 8 s. They take every slot, so they run on their own.
+[[profile.default.overrides]]
+filter = "test(=cluster::scheduler::tests::scheduling_5000_jobs_over_64_nodes_is_fast) | test(=link::derive::cluster_tests::five_thousand_streams_on_sixty_four_nodes_derive_in_bounded_time)"
+threads-required = "num-test-threads"
+
 # The longest tests start first, so none of them begins near the end of the run and sets its length alone.
 [[profile.default.overrides]]
 filter = "binary_id(gammity::cluster_dvr) | binary_id(gammity::cluster_dvr_catchup) | binary_id(gammity::link_dvr_repair) | binary_id(gammity::link_dvr) | binary_id(gammity::link_dvr_mirror) | binary_id(gammity::link_mirror) | binary_id(gammity::link_filter) | binary_id(gammity::link_epg) | binary_id(gammity::inline_transcode) | binary_id(gammity::quality) | binary_id(gammity::abr_ladder_e2e) | (package(gammity-e2e) & binary(/^(seamless|ll_hls|transcode_matrix|subtitles)$/)) | test(/placement_sim::exclusive_jobs_never_run_twice_in_3000_schedules::/)"
