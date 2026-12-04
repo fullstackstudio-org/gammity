@@ -138,7 +138,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
             only: ['listeners'],
           },
           { path: 'srt', title: 'SRT', intro: 'One port for all SRT outputs; callers pick the stream by stream id.', only: ['port'] },
-          { path: 'srt', title: 'Shared SRT port', only: ['interface', 'default_stream'], advanced: true, parent: 'SRT' },
+          { path: 'srt', title: 'Shared SRT port', only: ['interface', 'ip_version', 'link_local', 'default_stream'], advanced: true, parent: 'SRT' },
           { path: 'http', title: 'Playlist', intro: 'An M3U playlist of the streams that players and middleware can load.', only: ['playlist'] },
           { path: 'http', title: 'Cross-origin and proxies', intro: 'Reverse proxies in front of gammity, and which other websites may call the API or embed the player.', only: ['trusted_proxies', 'cors_origins', 'embed_origins', 'metrics_public'], advanced: true, parent: 'Listeners' },
           { path: 'rtmp', title: 'RTMP publishing', only: ['app', 'max_connections', 'max_connections_per_ip'], advanced: true, parent: 'RTMP server' },
