@@ -97,6 +97,8 @@ pub struct HookSet {
     alerts: AlertSlot,
     /// The script switch of the process, from the boot settings (`None`: off).
     scripts: Option<Arc<exec::Scripts>>,
+    /// The state of the `input.select` tasks, for the status route.
+    select: Arc<select::SelectStates>,
 }
 
 #[derive(Default)]
@@ -150,6 +152,12 @@ impl HookSet {
     #[must_use]
     pub fn scripts(&self) -> Option<&Arc<exec::Scripts>> {
         self.scripts.as_ref()
+    }
+
+    /// The state of the `input.select` task of every stream that carries the binding.
+    #[must_use]
+    pub fn select_states(&self) -> &Arc<select::SelectStates> {
+        &self.select
     }
 
     /// Publishes `hook_failing` and `hook_recovered` on `bus` from now on.
