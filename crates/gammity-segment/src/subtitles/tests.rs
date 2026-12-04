@@ -353,3 +353,56 @@ fn fixture_cues_match_the_schedule() {
         ]
     );
 }
+
+/// Cost of the subtitle pass of an HLS/DASH output (auto selection) per TS packet. Uses the
+/// file in `GAMMITY_SUB_BENCH_TS` when set (for example a real 8 Mbit/s H.264 stream), else
+/// the subtitle fixture. See docs/perf.md.
+/// `cargo test --release -p gammity-segment pipeline_throughput -- --ignored --nocapture`.
+#[test]
+#[ignore = "timing, run in release by hand"]
+fn pipeline_throughput() {
+    let path = std::env::var("GAMMITY_SUB_BENCH_TS").map_or_else(
+        |_| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/fixtures/subtitles_spts.ts")
+        },
+        std::path::PathBuf::from,
+    );
+    let data = std::fs::read(path).unwrap();
+    let mut cutter = Cutter::new(CutterConfig::new(Duration::from_secs(4)));
+    let mut segments = Vec::new();
+    let now = Instant::now();
+    for c in chunks(&data) {
+        cutter.push(&c, now, &mut segments);
+    }
+    let packets: usize = segments.iter().map(Segment::packet_count).sum();
+    let rounds = std::env::var("GAMMITY_SUB_BENCH_ROUNDS").map_or(5, |r| r.parse().unwrap());
+    for round in 0..rounds {
+        let store = Arc::new(SubtitleStore::new(SubtitleStoreConfig::new(10)));
+        let mut pipeline = SubtitlePipeline::new(Selection::Auto, Arc::clone(&store));
+        let start = Instant::now();
+        for (seq, seg) in segments.iter().enumerate() {
+            let w = seg.start_pts.map(|p| Window {
+                raw_start: p,
+                duration_90k: seg.duration_90k,
+                local_start: p,
+                discontinuity: seg.discontinuity,
+            });
+            pipeline.push(seg, seq as u64, w);
+        }
+        let ns = start.elapsed().as_secs_f64() * 1e9 / packets as f64;
+        let start = Instant::now();
+        let mut x = 0u64;
+        for seg in &segments {
+            for part in &seg.parts {
+                for raw in part.as_chunks::<TS_PACKET_SIZE>().0 {
+                    x = x.wrapping_add(u64::from(raw[1] & 0x1f) << 8 | u64::from(raw[2]));
+                }
+            }
+        }
+        let floor = start.elapsed().as_secs_f64() * 1e9 / packets as f64;
+        println!(
+            "round {round}: {ns:.1} ns/packet over {packets} packets (header read floor {floor:.1}, {x})"
+        );
+    }
+}

@@ -12,7 +12,15 @@
 //! its change on, once before the backup and once more right before the rename, and writes
 //! nothing when it differs: an edit made by someone else while the change was being prepared
 //! is not overwritten. (An advisory lock would not help here: editors and `sed -i` do not take
-//! one. What remains is the moment between the last comparison and the rename.)
+//! one.) The last comparison reads the file through a handle it keeps open, and that handle is
+//! read once more after the rename: an editor that writes the file in place (into the same
+//! inode) between the comparison and the rename wrote into the file that was just replaced.
+//! Then the replaced file is put back under the config name (renamed back from a hard link
+//! kept for this, so an editor still writing keeps writing into the named file; where links
+//! are not possible, its content is written back) and the write is refused like any other
+//! conflict. The backup then already holds the edited file. What remains is an editor that
+//! replaces the file by a rename of its own (`sed -i`) in the moment between the comparison and
+//! our rename: that cannot be told apart afterwards.
 //!
 //! A symlinked config path is resolved first, so the link survives and its target is
 //! replaced. Any failure before the rename removes the temporary files and leaves the old
@@ -22,7 +30,7 @@
 //! file is already in place and is what a reload would read.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -81,7 +89,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Like [`write_atomic`], but only while the file still holds exactly `expected` (the content
 /// the change was based on). Returns `Ok(false)` and leaves the file, its backup and the
-/// directory untouched when it does not (or when it is gone). Blocking.
+/// directory untouched when it does not (or when it is gone). An edit written into the file
+/// in place at the very moment of the rename is put back under the config name and also
+/// answers `Ok(false)`; the backup then holds that edit too. Blocking.
 pub fn write_atomic_if_unchanged(path: &Path, bytes: &[u8], expected: &[u8]) -> io::Result<bool> {
     write_guarded(path, bytes, Some(expected))
 }
@@ -96,6 +106,17 @@ fn still_holds(target: &Path, expected: &[u8]) -> io::Result<bool> {
 }
 
 fn write_guarded(path: &Path, bytes: &[u8], expected: Option<&[u8]>) -> io::Result<bool> {
+    write_guarded_with(path, bytes, expected, || {})
+}
+
+/// [`write_guarded`]; `before_rename` runs between the last comparison and the rename (tests
+/// put an edit into that moment).
+fn write_guarded_with(
+    path: &Path,
+    bytes: &[u8],
+    expected: Option<&[u8]>,
+    before_rename: impl FnOnce(),
+) -> io::Result<bool> {
     // Write through a symlink instead of replacing it.
     let target = match fs::canonicalize(path) {
         Ok(real) => real,
@@ -112,6 +133,15 @@ fn write_guarded(path: &Path, bytes: &[u8], expected: Option<&[u8]>) -> io::Resu
     {
         return Ok(false);
     }
+    // A guarded write keeps a hard link to the file it replaces under a temporary name, so a
+    // late conflict can put that very file back (see the module docs). Removed on every path.
+    let mut kept = TempGuard(None);
+    if expected.is_some() && previous.is_some() {
+        let link = temp_path(&target, "old");
+        if fs::hard_link(&target, &link).is_ok() {
+            kept.0 = Some(link);
+        }
+    }
     if previous.is_some() {
         backup(&target)?;
     }
@@ -125,33 +155,130 @@ fn write_guarded(path: &Path, bytes: &[u8], expected: Option<&[u8]>) -> io::Resu
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
-    // Checked again as late as possible: the backup and the temporary file took time.
-    if let Some(expected) = expected
-        && !still_holds(&target, expected)?
-    {
-        return Ok(false);
-    }
+    // Checked again as late as possible (the backup and the temporary file took time), through
+    // a handle that still reads the replaced file after the rename.
+    let watched = match expected {
+        Some(expected) => {
+            let mut current = match File::open(&target) {
+                Ok(f) => f,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(e) => return Err(e),
+            };
+            if read_from_start(&mut current)? != expected {
+                return Ok(false);
+            }
+            Some((current, expected))
+        }
+        None => None,
+    };
+    before_rename();
     fs::rename(&temp, &target)?;
     guard.disarm();
-    if let Err(e) = File::open(directory_of(&target)).and_then(|d| d.sync_all()) {
+    if let Some((mut replaced, expected)) = watched {
+        let now = read_from_start(&mut replaced)?;
+        if now != expected {
+            // Written in place between the comparison and the rename: put it back. Should
+            // that fail, the new file stays in place and the write counts as done (that is
+            // what the file holds); the edit is lost, and the log says so.
+            match put_back(
+                &target,
+                kept.0.as_deref(),
+                &replaced,
+                &now,
+                previous.as_ref(),
+            ) {
+                Ok(()) => {
+                    sync_directory(&target);
+                    return Ok(false);
+                }
+                Err(e) => tracing::error!(
+                    path = %target.display(),
+                    "the config was edited in place while it was being replaced, and putting \
+                     the edit back failed ({e}); the edit is lost"
+                ),
+            }
+        }
+    }
+    sync_directory(&target);
+    Ok(true)
+}
+
+/// The whole content of `file`, read from its start.
+fn read_from_start(file: &mut File) -> io::Result<Vec<u8>> {
+    file.rewind()?;
+    let mut out = Vec::new();
+    file.read_to_end(&mut out)?;
+    Ok(out)
+}
+
+/// Puts the file a guarded write replaced (`replaced`, now holding `content`) back under
+/// `target`: by renaming the hard link `kept` to it back when that is the same file, else by
+/// writing `content` atomically.
+fn put_back(
+    target: &Path,
+    kept: Option<&Path>,
+    replaced: &File,
+    content: &[u8],
+    previous: Option<&fs::Metadata>,
+) -> io::Result<()> {
+    if let Some(kept) = kept
+        && same_file(&replaced.metadata()?, &fs::metadata(kept)?)
+    {
+        fs::rename(kept, target)?;
+    } else {
+        let temp = temp_path(target, "tmp");
+        let mut guard = TempGuard(Some(temp.clone()));
+        let mut file = create_private(&temp)?;
+        if let Some(meta) = previous {
+            copy_ownership(&file, meta)?;
+        }
+        file.write_all(content)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, target)?;
+        guard.disarm();
+    }
+    tracing::warn!(
+        path = %target.display(),
+        "the config was edited in place while it was being replaced; the edit was put back"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+#[cfg(not(unix))]
+fn same_file(_: &fs::Metadata, _: &fs::Metadata) -> bool {
+    false
+}
+
+/// `fsync`s the directory of `target` so a rename in it is durable; a failure is only logged.
+fn sync_directory(target: &Path) {
+    if let Err(e) = File::open(directory_of(target)).and_then(|d| d.sync_all()) {
         tracing::warn!(
             path = %target.display(),
             "config written, but syncing its directory failed: {e}"
         );
     }
-    Ok(true)
 }
 
 /// Makes `<name>.bak` a complete copy of the current file (hard link, or copy as fallback).
 fn backup(target: &Path) -> io::Result<()> {
     let temp = temp_path(target, "bak");
-    let mut guard = TempGuard(Some(temp.clone()));
+    // Not disarmed: when the backup already is a hard link to the current file (a guarded
+    // write refused after its backup), `rename` of two links to one file does nothing and
+    // leaves the temporary name behind; the guard removes it. After a real rename there is
+    // nothing left to remove.
+    let _guard = TempGuard(Some(temp.clone()));
     if fs::hard_link(target, &temp).is_err() {
         fs::copy(target, &temp)?;
         File::open(&temp)?.sync_all()?;
     }
     fs::rename(&temp, backup_path(target))?;
-    guard.disarm();
     Ok(())
 }
 
@@ -247,6 +374,54 @@ mod tests {
         fs::remove_file(&path).expect("remove");
         assert!(!write_atomic_if_unchanged(&path, b"mine", b"edited").expect("write"));
         assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_edit_in_place_at_the_moment_of_the_rename_is_put_back_and_refused() {
+        let dir = Dir::new("inplace");
+        let path = dir.0.join("gammity.json");
+        fs::write(&path, b"old").expect("write");
+        let mut editor = None;
+        // An editor that rewrites the same inode (truncate and write) after the last
+        // comparison: without the check after the rename its edit would be lost.
+        let written = write_guarded_with(&path, b"mine", Some(b"old"), || {
+            let mut f = OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&path)
+                .expect("open in place");
+            f.write_all(b"edited").expect("edit");
+            editor = Some(f);
+        })
+        .expect("write");
+        assert!(!written, "refused as a conflict");
+        assert_eq!(fs::read(&path).expect("read"), b"edited");
+        // The very file is back under the name: the editor, still writing, writes into it.
+        editor
+            .expect("the editor ran")
+            .write_all(b" more")
+            .expect("write on");
+        assert_eq!(fs::read(&path).expect("read"), b"edited more");
+        assert_eq!(entries(&dir.0), ["gammity.json", "gammity.json.bak"]);
+        // Without an edit the guarded write goes through and leaves no temporary link.
+        assert!(write_atomic_if_unchanged(&path, b"mine", b"edited more").expect("write"));
+        assert_eq!(fs::read(&path).expect("read"), b"mine");
+        assert_eq!(fs::read(backup_path(&path)).expect("bak"), b"edited more");
+        assert_eq!(entries(&dir.0), ["gammity.json", "gammity.json.bak"]);
+    }
+
+    #[test]
+    fn without_a_link_the_edited_content_is_written_back() {
+        let dir = Dir::new("putback");
+        let path = dir.0.join("gammity.json");
+        let replaced_path = dir.0.join("replaced");
+        fs::write(&replaced_path, b"edited").expect("write");
+        fs::write(&path, b"mine").expect("write");
+        let replaced = File::open(&replaced_path).expect("open");
+        put_back(&path, None, &replaced, b"edited", None).expect("put back");
+        assert_eq!(fs::read(&path).expect("read"), b"edited");
+        assert_eq!(entries(&dir.0), ["gammity.json", "replaced"]);
     }
 
     #[cfg(unix)]

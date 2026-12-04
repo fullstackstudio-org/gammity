@@ -852,10 +852,14 @@ impl Output for DashTask {
         };
         let mut sweep = tokio::time::interval(SWEEP_INTERVAL);
         sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Created once: a new cancellation future per chunk registers and removes a waiter
+        // under a lock every time.
+        let cancelled = cancel.clone().cancelled_owned();
+        tokio::pin!(cancelled);
         loop {
             tokio::select! {
                 biased;
-                () = cancel.cancelled() => break,
+                () = &mut cancelled => break,
                 _ = push_tick.tick(), if pusher.is_some() => {
                     if let Some(p) = pusher.as_mut() {
                         p.sync(&*endpoint);

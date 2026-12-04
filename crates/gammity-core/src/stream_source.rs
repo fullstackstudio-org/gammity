@@ -120,10 +120,14 @@ impl Source for StreamSource {
             let mut joined = false;
             let mut check = tokio::time::interval(LOOKUP_INTERVAL);
             check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Created once: a new cancellation future per chunk registers and removes a
+            // waiter under a lock every time.
+            let cancelled = ctx.cancel.clone().cancelled_owned();
+            tokio::pin!(cancelled);
             loop {
                 tokio::select! {
                     biased;
-                    () = ctx.cancel.cancelled() => return Ok(()),
+                    () = &mut cancelled => return Ok(()),
                     _ = check.tick() => {
                         let same = self
                             .factory

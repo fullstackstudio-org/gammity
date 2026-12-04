@@ -30,6 +30,29 @@ All notable changes to gammity are documented in this file. The format is based 
 - Hook answers are untrusted: `input.resolve` refuses answers that point at loopback, link-local, unspecified or multicast addresses (also through DNS) unless the host is in `allowed_hosts`, sends the headers and credentials of an input only to its own host or to `allowed_hosts`, and the API, the logs and the status never show a resolved address. Requests to hooks carry the config and addresses in redacted form only, so a hook cannot read what the API hides.
 - `settings.hook_scripts` cannot be changed through the dashboard, the API, an import, a restore or the cluster: a stolen token can not switch on code execution.
 
+### Fixed
+
+- Dashboard: the dialog for a new EPG source no longer clears what you typed when the list of streams updates.
+- A config save from the dashboard or API no longer loses an edit made in place to the config file (for example by an
+  editor that writes into the file) in the moment between the check and the rename: the save is refused as a conflict
+  and the edited file is kept.
+- SRT: a caller with a wrong passphrase is reported as such again on a listener that also refuses many other callers
+  (the reason no longer drops out of a shared list of reasons).
+
+### Performance
+
+- **HLS and DASH outputs: the caption search of the subtitle pass is about 2.5 times faster.** With `subtitles: "auto"`
+  (the default) every output scans each video frame for CEA-608 captions; the start code search now looks at eight
+  bytes at a time. The subtitle pass drops from about 26 to 11 ns per TS packet (-58 %), about 3 % of the CPU of an
+  HLS relay. Same captions as before. Measurements of this round (relay with HLS, idle streams, dashboard, DVR) and
+  what was measured but not changed: [docs/perf.md](docs/perf.md#profiling-round-2026-12-03-relay-with-hls-idle-streams-dashboard-dvr).
+- **Fewer lock round trips in the datapath loops.** The UDP input, the stream task, the HTTP-TS fan-out, the HLS and
+  DASH outputs and stream inputs keep one cancellation future per loop instead of creating one per chunk, and the UDP
+  read window and the HTTP-TS window re-arm one timer instead of creating one per window. Behaviour is unchanged.
+  The gain is small: in a 100-stream HTTP-TS + HLS relay the registration atomics on aarch64 halve (4.6 to 2.3 % of
+  the samples) and the waiter and timer removal mostly disappear on x86, but whole-process CPU moves within the
+  run-to-run spread (x86 mean -0.9 %). See [docs/perf.md](docs/perf.md#cancellation-futures-and-window-timers-2026-12-04).
+
 ## [0.8.1] - 2026-12-04
 
 A fix release: servers on 0.7.0 can update with `gammity update` again.

@@ -1325,6 +1325,7 @@ dependencies = [
  "gammity-config",
  "gammity-srt-sys",
  "libc",
+ "rustix",
  "serde_json",
  "thiserror",
  "tokio",
