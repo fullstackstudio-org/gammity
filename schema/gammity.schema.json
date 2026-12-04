@@ -283,6 +283,21 @@
         }
       ]
     },
+    "AllOrNone": {
+      "description": "The keyword `all` or `none` of a node's `dvr.record`.",
+      "oneOf": [
+        {
+          "const": "all",
+          "description": "Every channel.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No channel.",
+          "type": "string"
+        }
+      ]
+    },
     "Annex": {
       "description": "ITU-T J.83 annex of a cable channel.",
       "oneOf": [
@@ -1594,9 +1609,16 @@
           "type": "integer"
         },
         "dvr_fallback": {
-          "$ref": "#/$defs/DvrFallback",
-          "default": "redirect",
-          "description": "What a node does with a catch-up (DVR) request for a range its own archive lacks when\nanother node's archive holds it: `redirect` (default) answers `302`\nto that node's `play_url`; `proxy` authorises the viewer here and relays the answer of\nthat node over the cluster link (for nodes viewers cannot reach); `off` answers `404`.\nRead per request, so a change applies live."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DvrFallback"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "proxy",
+          "description": "What a node does with a catch-up (DVR) request for a range its own archive lacks when\nanother node's archive holds it: `proxy` (default) authorises the viewer here and\nrelays the answer of that node over the cluster link (it works for nodes viewers\ncannot reach and needs no `play_url`); `redirect` answers `302` to that node's\n`play_url`; `off` answers `404`. A node's own `dvr.fallback` wins over it. While it is\nleft out (and the node has none of its own), an archive with `dvr.encryption` is\nredirected instead, because the relay is clear. Read per request, so a change applies\nlive. Before 0.8.1 the default was `redirect`."
         },
         "groups": {
           "description": "Sets of nodes that share work for some roles. A role in a group must be held by every\nmember.",
@@ -1772,6 +1794,17 @@
         "capacity": {
           "$ref": "#/$defs/NodeCapacity",
           "description": "Declared limits per resource; what is not declared is probed or unlimited."
+        },
+        "dvr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeDvr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The DVR policy of this node: which channels it records, how long it keeps them at\nmost, whether it exchanges archive data with other nodes and what it does with a\ncatch-up request it cannot answer. Controller-managed like `sync`."
         },
         "fingerprint": {
           "description": "The SHA-256 fingerprint of the certificate the node's cluster listener presents (64\nhex digits, `:` between the bytes allowed). Filled in by joining with a join code:\nthe cluster client accepts that certificate from any node even when the\nsystem does not trust it (a self-signed one); a certificate the system trusts is\naccepted as well, so a renewal by a trusted CA needs no change. Ignored with `tls`.",
@@ -3008,12 +3041,12 @@
       "oneOf": [
         {
           "const": "redirect",
-          "description": "`302` to the `play_url` of a node that has the range, same path and query, marked\nwith `_r=1` so the other node never redirects again (the default).",
+          "description": "`302` to the `play_url` of a node that has the range, same path and query, marked\nwith `_r=1` so the other node never redirects again.",
           "type": "string"
         },
         {
           "const": "proxy",
-          "description": "Authorise the viewer on this node and relay the answer of a node that has the range\nover the cluster link.",
+          "description": "Authorise the viewer on this node and relay the answer of a node that has the range\nover the cluster link (the default).",
           "type": "string"
         },
         {
@@ -9022,6 +9055,17 @@
               "$ref": "#/$defs/NodeCapacity",
               "description": "Declared limits per resource; what is not declared is probed or unlimited."
             },
+            "dvr": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeDvr"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The DVR policy of this node: which channels it records, how long it keeps them at\nmost, whether it exchanges archive data with other nodes and what it does with a\ncatch-up request it cannot answer. Controller-managed like `sync`."
+            },
             "fingerprint": {
               "description": "The SHA-256 fingerprint of the certificate the node's cluster listener presents (64\nhex digits, `:` between the bytes allowed). Filled in by joining with a join code:\nthe cluster client accepts that certificate from any node even when the\nsystem does not trust it (a self-signed one); a certificate the system trusts is\naccepted as well, so a renewal by a trusted CA needs no change. Ignored with `tls`.",
               "type": [
@@ -9188,6 +9232,52 @@
       },
       "type": "object"
     },
+    "NodeDvr": {
+      "additionalProperties": false,
+      "description": "The DVR policy of one node (`cluster.nodes[].dvr`, the `dvr` of a neighbor node). It is\napplied on top of the streams' own `dvr` sections; stream configs are not rewritten.\nWritten by the controller into every node's file; change it on the controller. Needs\ncluster protocol 1.2 on every node.",
+      "properties": {
+        "fallback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DvrFallback"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What this node does with a catch-up request for a range only another node holds.\nAbsent: `cluster.dvr_fallback`."
+        },
+        "record": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeRecord"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which channels this node records. Absent: every channel with `dvr`. A channel it\ndoes not record keeps its catch-up through `fallback` (from the nodes that record it),\nand the scheduler places no DVR replica of it here."
+        },
+        "retention_h": {
+          "description": "The most hours this node keeps any archive: the lower of this and the stream's\n`dvr.retention_h`.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "storage_sync": {
+          "default": true,
+          "description": "Whether this node exchanges archive data with other nodes (`dvr.sync` with `repair` or\n`mirror`). `false` works both ways: it copies nothing from other nodes and is no\nsource for theirs. Default: `true`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "NodeManage": {
       "additionalProperties": false,
       "description": "Dashboard access to a node (`manage`): it is also listed in the server switcher and on\nAll servers. An API token is a different trust class than a link key or the cluster\nsecret; pairing never creates one.",
@@ -9219,6 +9309,19 @@
         }
       },
       "type": "object"
+    },
+    "NodeRecord": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AllOrNone",
+          "description": "`\"all\"` or `\"none\"`."
+        },
+        {
+          "$ref": "#/$defs/LinkSelector",
+          "description": "The channels that match the selector."
+        }
+      ],
+      "description": "Which channels a node records (`dvr.record` of a node): `\"all\"`, `\"none\"` or a selector\nby id, category or tag (a channel that matches any list is recorded)."
     },
     "NodeSelection": {
       "anyOf": [

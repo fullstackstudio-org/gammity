@@ -26,6 +26,9 @@ pub struct ChangedDefault {
     pub since: &'static str,
     /// What the change means for a config that leaves the setting out.
     pub effect: &'static str,
+    /// The setting only matters when the section that holds it is there (`cluster`): a config
+    /// without the section is not exposed to the change.
+    pub needs_section: bool,
 }
 
 /// Every default that changed in a release, oldest first.
@@ -36,6 +39,7 @@ pub const CHANGED_DEFAULTS: &[ChangedDefault] = &[
         to: "false",
         since: "0.2.0",
         effect: "A backup input is started only when the input on air is failing, no longer for a short blip.",
+        needs_section: false,
     },
     ChangedDefault {
         path: "settings.update.api",
@@ -43,6 +47,15 @@ pub const CHANGED_DEFAULTS: &[ChangedDefault] = &[
         to: "true",
         since: "0.5.0",
         effect: "Admins can update gammity from the dashboard.",
+        needs_section: false,
+    },
+    ChangedDefault {
+        path: "cluster.dvr_fallback",
+        from: "\"redirect\"",
+        to: "\"proxy\"",
+        since: "0.8.1",
+        effect: "Catch-up of a recording on another node is fetched through the node the viewer asked instead of redirecting the viewer to that node's play_url (an encrypted archive is still redirected).",
+        needs_section: true,
     },
 ];
 
@@ -119,8 +132,11 @@ fn visit(
             }
         }
         (Some(v @ Value::Object(_)), false) => visit(v, rest, &at, change, out),
-        // A section that is not there leaves every setting in it out.
-        (None | Some(Value::Null), false) => visit(&Value::Null, rest, &at, change, out),
+        // A section that is not there leaves every setting in it out, unless the change only
+        // matters with the section.
+        (None | Some(Value::Null), false) if !change.needs_section => {
+            visit(&Value::Null, rest, &at, change, out);
+        }
         _ => {}
     }
 }
@@ -175,7 +191,35 @@ mod tests {
 
     #[test]
     fn a_missing_section_leaves_its_settings_out() {
-        assert_eq!(findings(&json!({})).len(), CHANGED_DEFAULTS.len());
+        assert_eq!(
+            findings(&json!({})).len(),
+            CHANGED_DEFAULTS.iter().filter(|c| !c.needs_section).count()
+        );
+    }
+
+    #[test]
+    fn the_catch_up_fallback_is_a_finding_only_in_a_cluster() {
+        let paths =
+            |v: Value| -> Vec<String> { findings(&v).into_iter().map(|f| f.path).collect() };
+        assert!(!paths(json!({})).iter().any(|p| p == "cluster.dvr_fallback"));
+        let cluster = json!({ "cluster": { "id": "a" } });
+        assert!(paths(cluster).iter().any(|p| p == "cluster.dvr_fallback"));
+        for pinned in ["redirect", "proxy", "off"] {
+            let c = json!({ "cluster": { "id": "a", "dvr_fallback": pinned } });
+            assert!(
+                !paths(c).iter().any(|p| p == "cluster.dvr_fallback"),
+                "{pinned}"
+            );
+        }
+        let f = findings(&json!({ "cluster": {} }))
+            .into_iter()
+            .find(|f| f.path == "cluster.dvr_fallback")
+            .unwrap();
+        let m = f.message();
+        assert!(
+            m.contains("Set it to \"redirect\" to keep the old behaviour"),
+            "{m}"
+        );
     }
 
     #[test]
@@ -202,6 +246,9 @@ mod tests {
     fn only_changes_since_the_previous_release_count_when_it_is_known() {
         let root = json!({});
         assert_eq!(findings_since(&root, None).len(), 2);
+        let cluster = json!({ "cluster": {} });
+        assert_eq!(findings_since(&cluster, None).len(), 3);
+        assert_eq!(findings_since(&cluster, Some("0.8.0")).len(), 1);
         assert_eq!(findings_since(&root, Some("0.4.0")).len(), 1);
         assert_eq!(findings_since(&root, Some("0.5.0")).len(), 0);
     }
@@ -214,6 +261,7 @@ mod tests {
             to: "b",
             since: "9.9.9",
             effect: "",
+            needs_section: false,
         };
         let mut out = Vec::new();
         visit(

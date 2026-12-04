@@ -1350,7 +1350,8 @@ fn not_every_node(what: &str, old: &[String]) -> String {
 }
 
 /// The version gate of node-level sharing (AD-N15): a change of shared config that brings in
-/// a node policy (`cluster.nodes[].sync`, the `sync` of a neighbor node) or `own` (of the
+/// a node policy (`cluster.nodes[].sync` or `.dvr`, the `sync` or `dvr` of a neighbor node) or
+/// `own` (of the
 /// cluster or a group), or changes one, is refused while a node of the cluster may run a
 /// build before cluster protocol 1.2: such a node ignores the policies of the manifest (it
 /// would take what it should not) and refuses a document with `own` as a whole. Fails closed
@@ -1397,17 +1398,27 @@ pub fn node_policy_gate(
         }
     }
     for (j, n) in a.nodes.iter().enumerate() {
-        if n.sync.is_none() || b.node(&n.id).and_then(|p| p.sync.as_ref()) == n.sync.as_ref() {
-            continue;
+        let at = || {
+            n.node.made().map_or_else(
+                || format!("cluster.nodes[{j}]"),
+                gammity_config::model::Made::path,
+            )
+        };
+        let prior = b.node(&n.id);
+        if n.sync.is_some() && prior.and_then(|p| p.sync.as_ref()) != n.sync.as_ref() {
+            problems.push(problem(
+                format!("{}.sync", at()),
+                "a node that takes less of the shared config (sync of a node)",
+            ));
         }
-        let at = n.node.made().map_or_else(
-            || format!("cluster.nodes[{j}]"),
-            gammity_config::model::Made::path,
-        );
-        problems.push(problem(
-            format!("{at}.sync"),
-            "a node that takes less of the shared config (sync of a node)",
-        ));
+        // A DVR policy fails closed the same way (AD-N11): an older node would record, keep
+        // and copy what the policy says it must not.
+        if n.dvr.is_some() && prior.and_then(|p| p.dvr.as_ref()) != n.dvr.as_ref() {
+            problems.push(problem(
+                format!("{}.dvr", at()),
+                "a DVR policy of a node (dvr of a node)",
+            ));
+        }
     }
     if problems.is_empty() {
         Ok(())
@@ -1552,6 +1563,39 @@ mod tests {
         assert!(node_policy_gate(&narrowed, &narrowed, &old).is_ok());
         assert!(node_policy_gate(&narrowed, &plain, &old).is_ok());
         assert!(node_policy_gate(&own, &plain, &old).is_ok());
+    }
+
+    #[test]
+    fn a_dvr_policy_of_a_node_waits_until_every_node_speaks_1_2() {
+        let plain = policy("");
+        let mut recording = plain.clone();
+        recording.nodes[0] = serde_json::from_value(serde_json::json!({
+            "id": "b", "relation": "neighbor", "url": "http://127.0.0.1:2",
+            "dvr": { "record": { "tags": ["important"] }, "retention_h": 120,
+                     "storage_sync": false, "fallback": "redirect" } }))
+        .unwrap();
+        recording.resolve();
+        let new = [("b".to_owned(), Some("1.2".to_owned()))];
+        let old = [("b".to_owned(), Some("1.1".to_owned()))];
+        assert!(node_policy_gate(&plain, &recording, &new).is_ok());
+        let p = node_policy_gate(&plain, &recording, &old).unwrap_err();
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].path, "nodes[0].dvr");
+        assert!(
+            p[0].message.contains("b (cluster protocol 1.1)"),
+            "{}",
+            p[0].message
+        );
+        // A changed policy is gated too; an unchanged or removed one passes.
+        let mut changed = recording.clone();
+        changed.nodes[0] = serde_json::from_value(serde_json::json!({
+            "id": "b", "relation": "neighbor", "url": "http://127.0.0.1:2",
+            "dvr": { "record": "none" } }))
+        .unwrap();
+        changed.resolve();
+        assert!(node_policy_gate(&recording, &changed, &old).is_err());
+        assert!(node_policy_gate(&recording, &recording, &old).is_ok());
+        assert!(node_policy_gate(&recording, &plain, &old).is_ok());
     }
 
     #[test]

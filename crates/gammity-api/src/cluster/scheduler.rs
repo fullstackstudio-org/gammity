@@ -585,6 +585,7 @@ impl<'a> Round<'a> {
     /// Whether `node` is a member of `job`'s group and meets its constraints.
     fn meets(job: &Job, node: &NodeFacts) -> bool {
         job.candidates.contains(&node.id)
+            && !job.refused.contains_key(&node.id)
             && job.adapters.iter().all(|a| node.tuners.contains(a))
             && job
                 .zone
@@ -736,7 +737,9 @@ impl<'a> Round<'a> {
                 reasons.insert(format!("{id}: not a cluster node"));
                 continue;
             };
-            if node.health != Health::Up {
+            if let Some(why) = job.refused.get(id) {
+                reasons.insert(format!("{id}: {why}"));
+            } else if node.health != Health::Up {
                 reasons.insert(format!("{id}: not up"));
             } else if node.draining {
                 reasons.insert(format!("{id}: draining"));

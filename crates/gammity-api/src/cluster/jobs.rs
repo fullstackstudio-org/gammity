@@ -23,7 +23,7 @@
 //! node can no longer run it (AD-49).
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use gammity_config::inline::{self, SOURCE};
 use gammity_config::model::{
@@ -193,6 +193,10 @@ pub struct Job {
     /// ingest and transcoding). A tie-break only, never at the cost of a worse fit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub near: Option<String>,
+    /// Members of the group that may never run it, with the reason (a hard constraint): the
+    /// nodes whose DVR policy does not record the stream of a DVR job (AD-N11).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub refused: BTreeMap<String, String>,
 }
 
 impl Job {
@@ -278,9 +282,16 @@ pub fn extract(config: &Config) -> Vec<Job> {
             slow_stop: super::stage::stops_when_fenced(stream),
             transcode: None,
             near: None,
+            refused: BTreeMap::new(),
         });
         if let Some(dvr) = &p.dvr {
             let gb = archive_gb(recording(config, stream), bitrate);
+            // Members whose DVR policy does not record the stream never get a replica.
+            let refused: BTreeMap<String, String> = members(&dvr.group)
+                .into_iter()
+                .filter(|m| !gammity_config::nodes::policy::records(config, m, &stream.id))
+                .map(|m| (m, "its DVR policy does not record this stream".to_owned()))
+                .collect();
             for n in 1..=dvr.replicas.max(1) {
                 jobs.push(Job {
                     id: format!("dvr:{}#{n}", stream.id),
@@ -302,6 +313,7 @@ pub fn extract(config: &Config) -> Vec<Job> {
                     slow_stop: false,
                     transcode: None,
                     near: None,
+                    refused: refused.clone(),
                 });
             }
         }
@@ -351,6 +363,7 @@ pub fn extract(config: &Config) -> Vec<Job> {
             // Only inline transcoders: standalone ladders keep the placement they had.
             near: (inline::split_part(&tc.id).is_some() && source_placement.is_some())
                 .then(|| format!("ingest:{}", tc.source)),
+            refused: BTreeMap::new(),
         });
     }
     for m in config.multiplexes.iter().filter(|m| m.enabled) {
@@ -395,6 +408,7 @@ fn mux_job(m: &Multiplex, members: &dyn Fn(&str) -> Vec<String>) -> Option<Job> 
         slow_stop: mux_stops_slowly(m),
         transcode: None,
         near: None,
+        refused: BTreeMap::new(),
     })
 }
 

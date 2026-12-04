@@ -392,8 +392,8 @@ impl DvrProxy {
     }
 
     /// The ranges of `stream` the other nodes of the cluster hold, for a programme lookup
-    /// (task 15.11): only the ranges the fallback can serve: none outside a cluster or with
-    /// `cluster.dvr_fallback: "off"`, only nodes with a `play_url` for `redirect`, and nothing for
+    /// (task 15.11): only the ranges the fallback of this node can serve
+    /// (`nodes::policy::dvr_fallback`): none outside a cluster or with `off`, only nodes with a `play_url` for `redirect`, and nothing for
     /// an encrypted archive with `proxy`.
     #[must_use]
     pub fn cluster_ranges(&self, stream: &str) -> Vec<(i64, i64)> {
@@ -402,10 +402,10 @@ impl DvrProxy {
             return Vec::new();
         };
         let config = self.store.effective();
-        let Some(mode) = config.cluster.as_ref().map(|c| c.dvr_fallback) else {
+        let Some(own) = config.cluster.as_ref().map(|c| c.id.as_str()) else {
             return Vec::new();
         };
-        match mode {
+        match gammity_config::nodes::policy::dvr_fallback(&config, own, stream) {
             DvrFallback::Off => Vec::new(),
             // Only nodes a viewer can be sent to.
             DvrFallback::Redirect => cluster.dvr_remote_ranges(stream, true),

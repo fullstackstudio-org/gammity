@@ -1349,7 +1349,8 @@ impl ClusterService {
     /// Orders the sources (`(node or upstream id, the stream's id there)`) a DVR replication
     /// of `stream` may copy from (task 15.10): the cluster nodes among them first, ranked by
     /// how much of `[from_ms, to_ms)` their archive holds (their range tables), the least
-    /// loaded first among equals; nodes that do not answer are left out. Other upstreams
+    /// loaded first among equals; nodes that do not answer, and nodes whose DVR policy says
+    /// `storage_sync: false`, are left out. Other upstreams
     /// follow in their order. No I/O: it reads the view.
     #[must_use]
     pub fn order_dvr_sources(
@@ -1381,6 +1382,7 @@ impl ClusterService {
                             .and_then(|p| p.dvr.as_ref())
                             .and_then(|t| t.streams.iter().find(|s| s.stream == stream))
                             .map_or(0, |s| dvr_ranges::coverage_ms(&s.ranges, from_ms, to_ms)),
+                        storage_sync: cluster.syncs_storage(id),
                     }
                 })
                 .collect()

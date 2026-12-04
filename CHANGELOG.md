@@ -7,6 +7,25 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Added
+
+- **DVR policy per node**: `cluster.nodes[].dvr` (the `dvr` of a neighbor node) with `record` (`"all"`, `"none"` or a
+  selection by id, category or tag), `retention_h` (a ceiling over the streams' own retention), `storage_sync` (`false`:
+  no archive data is copied to or from the node) and `fallback` (its own catch-up fallback). Every node applies its
+  own policy to its effective config without rewriting the streams (only the recorder restarts); the scheduler never
+  places a DVR replica on a node whose policy does not record the stream and says why in the pending reason; a node
+  without storage sync gets no repair sync and is never a replication source. Distributed by the controller like a
+  node's `sync`; needs cluster protocol 1.2 on every node. Validation warns about streams no node records, replicas
+  that outnumber the recording members, and fallbacks that cannot work. See
+  [docs/cluster.md](docs/cluster.md#dvr-policy-per-node).
+
+### Changed behaviour
+
+- Catch-up of a recording on another node is now fetched through the node the viewer asked (`proxy`) instead of
+  redirecting; set `cluster.dvr_fallback: "redirect"` to keep the old behaviour. While the setting is left out, an
+  archive with `dvr.encryption` is still redirected (the relay is clear). `GET /api/v1/config/changed-defaults`
+  (System, Defaults) lists the setting for a cluster config that leaves it out.
+
 ## [0.8.0] - 2026-12-03
 
 A large release: the dashboard is redesigned page by page, and Let's Encrypt, the shared SRT port, global

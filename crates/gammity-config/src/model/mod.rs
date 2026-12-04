@@ -59,14 +59,14 @@ pub use clients::{
     MAX_PLAYER_PATTERN, MAX_PLAYER_PATTERNS, MatchCombine,
 };
 pub use cluster::{
-    BalancerSettings, BalancerZone, Cluster, ClusterGroup, ClusterNode, ClusterRole,
+    AllOrNone, BalancerSettings, BalancerZone, Cluster, ClusterGroup, ClusterNode, ClusterRole,
     ClusterStandby, ClusterSync, ClusterTls, ClusterTransport, DvrFallback, DvrPlacement, Hop,
     HopSource, MAX_BALANCER_ZONES, MAX_CLUSTER_NODES, MAX_DVR_REPLICAS, MAX_LEASE_MS,
     MAX_PLACEMENT_PRIORITY, MAX_STANDBY_DEAD_AFTER_MS, MAX_STANDBY_PREEMPT_DELAY_MS,
     MAX_STANDBY_WITNESSES, MAX_TRANSPORT_RULES, MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS,
-    MIN_STANDBY_DEAD_AFTER_MS, MuxPlacement, NodeCapacity, NodeSelection, NodeSync, NoneKeyword,
-    RebalanceMode, SchedulerSettings, StreamPart, StreamPlacement, TranscoderPlacement,
-    TransportRule, WitnessTarget, ZONE_SELECTOR,
+    MIN_STANDBY_DEAD_AFTER_MS, MuxPlacement, NodeCapacity, NodeDvr, NodeRecord, NodeSelection,
+    NodeSync, NoneKeyword, RebalanceMode, SchedulerSettings, StreamPart, StreamPlacement,
+    TranscoderPlacement, TransportRule, WitnessTarget, ZONE_SELECTOR,
 };
 pub use drm::{
     ClearKeyLicence, CpixDrmProvider, CpixPreset, DrmConfig, DrmProvider, DrmScheme, DrmSystem,
