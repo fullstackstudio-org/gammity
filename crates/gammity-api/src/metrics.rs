@@ -410,7 +410,7 @@ pub async fn render(api: &ApiState) -> String {
     }
     render_link(api, &mut out);
     render_hooks(api, &mut out);
-    render_provisioning(api, &mut out).await;
+    render_provisioning(api, &mut out);
     if let Some(transcoders) = api.hub().transcoders() {
         render_transcoders(
             &transcoders.list(),
@@ -1102,7 +1102,7 @@ fn render_hook_queues(api: &ApiState, hooks: &[crate::hooks::HookSnapshot], out:
 
 /// Provisioning families. Labels: `source` (an id of `provisioning.sources`) and `action`
 /// (`add`, `update`, `enable`, `disable`, `remove`); both bounded by the config.
-async fn render_provisioning(api: &ApiState, out: &mut String) {
+fn render_provisioning(api: &ApiState, out: &mut String) {
     let config = api.config().config();
     let mut pending = gauge(
         "gammity_provisioning_pending",
@@ -1113,7 +1113,8 @@ async fn render_provisioning(api: &ApiState, out: &mut String) {
         "Unix time of the last run of a provisioning source that worked.",
     );
     for def in &config.provisioning.sources {
-        let s = api.provisioning().status(api, def).await;
+        // Only what is already known: a scrape never parses, proposes or validates.
+        let s = api.provisioning().cached_status(api, def);
         let id = s.id.as_str();
         for (action, n) in [
             ("add", s.pending.add),

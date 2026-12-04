@@ -4,13 +4,14 @@
 //! skipped and counted with the first reason; it never fails the run. Only a broken answer as
 //! a whole (not JSON, too large, too many channels) is an error.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 
 use gammity_config::model::{Config, DiscoverSource, HookEndpoint, Input, RtmpMode, SrtMode};
-use gammity_core::ResolveKind;
+use gammity_core::{AddressGuard, ResolveKind};
 use serde_json::{Map, Value};
 
-use crate::hooks::resolve::{check_input_url, check_udp_address};
+use crate::hooks::resolve::{HostOf, HostPatterns, check_input_url, check_udp_address};
 
 /// Largest answer, in bytes.
 pub const MAX_ANSWER_BYTES: usize = 8 * 1024 * 1024;
@@ -124,6 +125,9 @@ pub fn parse(bytes: &[u8], config: &Config, source: &DiscoverSource) -> Result<P
     }
     let etag = match map.get("etag") {
         None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.contains("${") => {
+            return Err("`etag` may not contain a `${...}` reference".to_owned());
+        }
         Some(Value::String(s)) if s.len() <= MAX_TEXT_LEN => Some(s.clone()),
         Some(_) => {
             return Err(format!(
@@ -144,13 +148,7 @@ pub fn parse(bytes: &[u8], config: &Config, source: &DiscoverSource) -> Result<P
             source.max_channels
         ));
     }
-    let allowed_hosts = config
-        .hooks
-        .endpoints
-        .iter()
-        .find(|e| e.id() == source.hook)
-        .map(HookEndpoint::allowed_hosts)
-        .unwrap_or_default();
+    let allowed_hosts = allowed_hosts_of(config, source);
     let mut channels = Vec::new();
     let mut skipped = Skipped::default();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -182,6 +180,18 @@ pub fn parse(bytes: &[u8], config: &Config, source: &DiscoverSource) -> Result<P
         channels,
         skipped,
     }))
+}
+
+/// The `allowed_hosts` of the hook endpoint of `source` (empty when it has none).
+#[must_use]
+pub(crate) fn allowed_hosts_of<'a>(config: &'a Config, source: &DiscoverSource) -> &'a [String] {
+    config
+        .hooks
+        .endpoints
+        .iter()
+        .find(|e| e.id() == source.hook)
+        .map(HookEndpoint::allowed_hosts)
+        .unwrap_or_default()
 }
 
 /// A boolean top-level field; absent or `null` is `false`.
@@ -223,6 +233,15 @@ fn check_channel(
         ));
     }
     let fail = |reason: String| (Some(key.clone()), reason);
+    // No `${...}` anywhere: a provisioned input is parsed with the config model, whose secret
+    // fields resolve `${env:NAME}` when used, so a reference would make gammity send one of
+    // its own environment variables to a host the provider chose.
+    if let Some(at) = reference_path(raw) {
+        return Err(fail(format!(
+            "`{at}` contains a `${{...}}` reference; env and file references are not allowed in \
+             a hook answer"
+        )));
+    }
     let mut channel = Channel {
         key: key.clone(),
         name: text(map, "name", MAX_TEXT_LEN).map_err(fail)?,
@@ -310,8 +329,18 @@ fn inputs(
     let mut out: Vec<Input> = Vec::new();
     for (i, raw) in list.iter().enumerate() {
         let what = format!("inputs[{i}]");
-        let input: Input = serde_json::from_value(raw.clone())
-            .map_err(|e| format!("`{what}` is not a valid input: {e}"))?;
+        let input: Input = serde_path_to_error::deserialize(raw).map_err(|e| {
+            let path = e.path().to_string();
+            let at = if path.is_empty() || path == "." || !safe_path(&path) {
+                what.clone()
+            } else {
+                format!("{what}.{path}")
+            };
+            format!(
+                "`{at}` is not a valid input: {}",
+                error_kind(&e.into_inner().to_string())
+            )
+        })?;
         check_input(&input, config, allowed_hosts, &what)?;
         if !valid_input_id(input.id()) {
             return Err(format!(
@@ -336,6 +365,199 @@ fn valid_input_id(id: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-'))
 }
 
+/// The kind of a serde error without the value it may quote: `missing field `port``,
+/// `invalid type`, `unknown field`, ... The names of missing fields come from the model, so
+/// they stay; everything else from the answer is dropped.
+fn error_kind(message: &str) -> String {
+    if let Some(rest) = message.strip_prefix("missing field `")
+        && let Some((field, _)) = rest.split_once('`')
+        && safe_path(field)
+    {
+        return format!("missing field `{field}`");
+    }
+    for kind in [
+        "invalid type",
+        "invalid value",
+        "invalid length",
+        "unknown variant",
+        "unknown field",
+        "duplicate field",
+    ] {
+        if message.starts_with(kind) {
+            return kind.to_owned();
+        }
+    }
+    "invalid value".to_owned()
+}
+
+/// Whether a path (or a field name) is plain enough to show: letters, digits, `_`, `-`, `.`,
+/// `[`, `]`, at most 128 characters.
+fn safe_path(path: &str) -> bool {
+    path.len() <= 128
+        && path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '[' | ']'))
+}
+
+/// The path of the first string or object key in `value` that contains `${` (keys that are
+/// not plain show as `?`, so the reference itself is never echoed).
+fn reference_path(value: &Value) -> Option<String> {
+    fn walk(value: &Value, path: &mut Vec<String>) -> bool {
+        match value {
+            Value::String(s) => s.contains("${"),
+            Value::Array(list) => list.iter().enumerate().any(|(i, v)| {
+                path.push(format!("[{i}]"));
+                let found = walk(v, path);
+                if !found {
+                    path.pop();
+                }
+                found
+            }),
+            Value::Object(map) => map.iter().any(|(k, v)| {
+                let segment = if k.len() <= 64 && safe_path(k) && !k.contains(['[', ']']) {
+                    k.clone()
+                } else {
+                    "?".to_owned()
+                };
+                path.push(format!(".{segment}"));
+                let found = k.contains("${") || walk(v, path);
+                if !found {
+                    path.pop();
+                }
+                found
+            }),
+            _ => false,
+        }
+    }
+    let mut path = Vec::new();
+    walk(value, &mut path).then(|| {
+        let joined = path.concat();
+        joined.trim_start_matches('.').to_owned()
+    })
+}
+
+/// The host names (never literal addresses) the inputs of `answer` name that `allowed_hosts`
+/// does not list: the names [`screen_names`] needs resolved.
+#[must_use]
+pub(crate) fn names_to_resolve(answer: &Answer, allowed_hosts: &[String]) -> BTreeSet<String> {
+    let patterns = HostPatterns::new(allowed_hosts);
+    answer
+        .channels
+        .iter()
+        .flat_map(|c| c.inputs.iter().flatten())
+        .flat_map(input_hosts)
+        .filter_map(|(_, host)| match HostOf::parse(&host) {
+            HostOf::Name(name) if !patterns.matches(&HostOf::Name(name.clone())) => Some(name),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Skips the channels with an input whose host name `allowed_hosts` does not list and that
+/// resolved to a loopback, link-local, unspecified or multicast address, or did not resolve
+/// at all (`resolved` lacks it or holds `None`): the address policy of `input.resolve`,
+/// applied when the answer is checked. The literal-address policy already ran in [`parse`].
+pub(crate) fn screen_names(
+    answer: &mut Answer,
+    allowed_hosts: &[String],
+    resolved: &BTreeMap<String, Option<Vec<IpAddr>>>,
+) {
+    let patterns = HostPatterns::new(allowed_hosts);
+    let mut kept = Vec::with_capacity(answer.channels.len());
+    for channel in std::mem::take(&mut answer.channels) {
+        let refused = channel
+            .inputs
+            .iter()
+            .flatten()
+            .enumerate()
+            .find_map(|(i, input)| {
+                input_hosts(input).into_iter().find_map(|(field, host)| {
+                    let HostOf::Name(name) = HostOf::parse(&host) else {
+                        return None;
+                    };
+                    if patterns.matches(&HostOf::Name(name.clone())) {
+                        return None;
+                    }
+                    let what = format!("inputs[{i}].{field}");
+                    match resolved.get(&name) {
+                        Some(Some(ips))
+                            if ips.iter().any(|ip| !AddressGuard::strict().allows(*ip)) =>
+                        {
+                            Some(format!(
+                                "the host of `{what}` resolves to a local, link-local or \
+                                 multicast address that allowed_hosts does not list"
+                            ))
+                        }
+                        Some(Some(ips)) if !ips.is_empty() => None,
+                        _ => Some(format!("the host of `{what}` could not be resolved")),
+                    }
+                })
+            });
+        match refused {
+            None => kept.push(channel),
+            Some(reason) => {
+                answer.skipped.count += 1;
+                answer
+                    .skipped
+                    .first_reason
+                    .get_or_insert_with(|| format!("channel {:?}: {reason}", channel.key));
+                answer.skipped.keys.insert(channel.key);
+            }
+        }
+    }
+    answer.channels = kept;
+}
+
+/// The hosts an input connects to, with the field that names each (`url`, `mirrors[0]`,
+/// `host`). `udp` inputs name literal addresses only.
+fn input_hosts(input: &Input) -> Vec<(String, String)> {
+    let of_url = |field: String, raw: &str| {
+        reqwest::Url::parse(raw)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .map(|h| (field, h))
+    };
+    let mut out = Vec::new();
+    match input {
+        Input::Http(i) => {
+            out.extend(of_url("url".to_owned(), &i.url));
+            for (k, m) in i.mirrors.iter().enumerate() {
+                out.extend(of_url(format!("mirrors[{k}]"), m));
+            }
+        }
+        Input::Hls(i) => {
+            out.extend(of_url("url".to_owned(), &i.url));
+            for (k, m) in i.mirrors.iter().enumerate() {
+                out.extend(of_url(format!("mirrors[{k}]"), m));
+            }
+        }
+        Input::Rtsp(i) => out.extend(of_url("url".to_owned(), &i.url)),
+        Input::Rtmp(i) => {
+            if let Some(url) = &i.url {
+                out.extend(of_url("url".to_owned(), url));
+            }
+        }
+        Input::Srt(i) => {
+            if let Some(host) = i.host.as_deref().filter(|h| !h.is_empty()) {
+                out.push(("host".to_owned(), host.to_owned()));
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Refuses an address with options after `#`: the config loader would turn them into fields
+/// the check above never saw, and the stream would not load back as applied.
+fn no_fragment(raw: &str, what: &str) -> Result<(), String> {
+    if raw.contains('#') {
+        return Err(format!(
+            "`{what}` may not carry options after `#`; use the fields of the input"
+        ));
+    }
+    Ok(())
+}
+
 /// The input types and caller modes a hook may create, and the host policy on every address.
 fn check_input(
     input: &Input,
@@ -346,6 +568,7 @@ fn check_input(
     match input {
         Input::Udp(i) => check_udp_address(i.address, allowed_hosts, &format!("{what}.address"))?,
         Input::Http(i) => {
+            no_fragment(&i.url, &format!("{what}.url"))?;
             check_input_url(
                 &i.url,
                 ResolveKind::Http,
@@ -353,6 +576,7 @@ fn check_input(
                 &format!("{what}.url"),
             )?;
             for (k, m) in i.mirrors.iter().enumerate() {
+                no_fragment(m, &format!("{what}.mirrors[{k}]"))?;
                 check_input_url(
                     m,
                     ResolveKind::Http,
@@ -362,6 +586,7 @@ fn check_input(
             }
         }
         Input::Hls(i) => {
+            no_fragment(&i.url, &format!("{what}.url"))?;
             check_input_url(
                 &i.url,
                 ResolveKind::Hls,
@@ -369,6 +594,7 @@ fn check_input(
                 &format!("{what}.url"),
             )?;
             for (k, m) in i.mirrors.iter().enumerate() {
+                no_fragment(m, &format!("{what}.mirrors[{k}]"))?;
                 check_input_url(
                     m,
                     ResolveKind::Hls,
@@ -378,6 +604,7 @@ fn check_input(
             }
         }
         Input::Rtsp(i) => {
+            no_fragment(&i.url, &format!("{what}.url"))?;
             check_input_url(
                 &i.url,
                 ResolveKind::Rtsp,
@@ -415,6 +642,7 @@ fn check_input(
             let Some(url) = i.url.as_deref() else {
                 return Err(format!("`{what}.url` is required for an rtmp caller"));
             };
+            no_fragment(url, &format!("{what}.url"))?;
             check_input_url(
                 url,
                 ResolveKind::Rtmp,
