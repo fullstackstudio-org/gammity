@@ -9,6 +9,7 @@
   import { api, ApiFailure, errorText } from '../lib/api';
   import type { ConfigView, NodeRow as NodeRowInfo, NodesConvertResult, NodesOverview, ServerOverview } from '../lib/api-types';
   import { auth } from '../lib/auth.svelte';
+  import { reviewChangesOn } from '../lib/directsave';
   import { live } from '../lib/live.svelte';
   import { maskKeys } from '../lib/link';
   import { nodesTabs } from '../lib/nav';
@@ -45,7 +46,7 @@
   import ClusterSettings from './ClusterSettings.svelte';
   import ClusterShared from './ClusterShared.svelte';
   import ClusterTopology from './ClusterTopology.svelte';
-  import AddNodeChooser from './nodes/AddNodeChooser.svelte';
+  import AddNodeWizard from './nodes/AddNodeWizard.svelte';
   import NodeRow from './nodes/NodeRow.svelte';
 
   type Obj = Record<string, unknown>;
@@ -114,6 +115,7 @@
   const warnings = $derived(warningsOf(overview));
   const legacy = $derived(legacySentence(overview?.legacy));
   const taken = $derived({
+    all: (overview?.nodes ?? []).map((n) => n.id),
     upstream: (overview?.nodes ?? []).filter((n) => n.relation === 'upstream' || n.relation === 'neighbor').map((n) => n.id),
     downstream: (overview?.nodes ?? []).filter((n) => n.relation === 'downstream' || n.relation === 'neighbor').map((n) => n.id),
     neighbor: (overview?.nodes ?? []).filter((n) => n.relation === 'neighbor').map((n) => n.id),
@@ -214,6 +216,44 @@
       redo: () => reviewEntry(title, row, change),
     };
     reviewing = true;
+  }
+
+  /**
+   * Adds an entry to `nodes` (a managed server, an upstream entered by hand). With review on it opens
+   * the review dialog and the wizard closes; otherwise the entry is written at once.
+   */
+  async function saveEntry(entry: Obj, title: string): Promise<{ error?: string; review?: boolean }> {
+    let reply;
+    try {
+      reply = await api.read<ConfigView>('/config');
+    } catch (e) {
+      return { error: errorText(e) };
+    }
+    const config = (reply.data.config ?? {}) as Obj;
+    const before = Array.isArray(config.nodes) ? (config.nodes as Obj[]) : [];
+    const next: Obj = { ...config, nodes: [...before, entry] };
+    const change: Pending = {
+      title,
+      verb: 'Add',
+      rev: reply.data.status.revision,
+      body: next,
+      before: stableJson(maskKeys(before), 2),
+      after: stableJson(maskKeys([...before, { ...entry, ...(entry.token ? { token: '(new token)' } : {}) }]), 2),
+      redo: () => saveEntry(entry, title).then(() => undefined),
+    };
+    if (reviewChangesOn()) {
+      pending = change;
+      reviewing = true;
+      return { review: true };
+    }
+    try {
+      await api.change('PUT', '/config', change.rev, next);
+    } catch (e) {
+      return { error: errorText(e) };
+    }
+    toasts.show('ok', 'Saved.');
+    await loadOverview();
+    return {};
   }
 
   const turnOff = (row: NodeRowInfo, on: boolean) => reviewEntry(`${on ? 'Turn on' : 'Turn off'} ${row.relation} ${row.id}`, row, { enabled: on });
@@ -359,7 +399,7 @@
   </div>
 {/if}
 
-<AddNodeChooser bind:open={adding} {clustered} {taken} />
+<AddNodeWizard bind:open={adding} {clustered} {taken} {overview} onsave={saveEntry} />
 
 {#snippet entryNote()}
   <p class="t-small">Keys are never shown here.</p>
