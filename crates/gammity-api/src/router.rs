@@ -1664,10 +1664,13 @@ async fn fallback(State(state): State<AppState>, request: Request) -> Response {
     if let Some(denied) = host_denied {
         return denied;
     }
-    let csp = state
-        .api
-        .as_ref()
-        .map(|api| ui::csp_for(&api.config().config()));
+    let csp = state.api.as_ref().map(|api| {
+        let host = parts
+            .headers
+            .get(axum::http::header::HOST)
+            .and_then(|v| v.to_str().ok());
+        ui::csp_for(&api.config().config(), host)
+    });
     ui::serve(&parts.method, path, &parts.headers, csp.as_deref())
 }
 
