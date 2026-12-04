@@ -403,7 +403,6 @@ export const KEY_LABELS: Record<string, string> = {
   bonding: 'Bonding',
   ip_version: 'Listen on',
   link_local: 'Also on the link-local address',
-  weight: 'Weight',
   reconnect_s: 'Reconnect after',
   attenuation_db: 'Attenuation',
   // Logging, monitoring
