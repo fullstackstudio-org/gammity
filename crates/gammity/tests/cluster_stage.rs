@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use support::cluster::{Options, TestCluster, get, send};
+use support::one_sender;
 
 /// `dead_after_ms` of the harness.
 const DEAD_AFTER: Duration = Duration::from_millis(2000);
@@ -306,80 +307,16 @@ impl Receiver {
     }
 
     /// Whether a datagram arrived in the last `window` from a source first heard at or after
-    /// `since`. After a move the old node's push goes on until it applied the table, so
-    /// [`Receiver::hearing`] alone can still be the old sender.
+    /// `since` (see [`one_sender::hearing_new`]).
     fn hearing_new(&self, window: Duration, since: Instant) -> bool {
-        let seen = self.seen.lock().unwrap();
-        let Some((last, from)) = seen.last() else {
-            return false;
-        };
-        last.elapsed() < window
-            && seen
-                .iter()
-                .find(|(_, f)| f == from)
-                .is_some_and(|(first, _)| *first >= since)
+        one_sender::hearing_new(&self.seen.lock().unwrap(), window, since)
     }
 
-    /// Asserts that the push is never sent by two nodes at once: no datagram of another source
-    /// lies between two datagrams of one source that arrived less than 200 ms apart (the
-    /// source was sending on both sides of it).
-    ///
-    /// The check reads the order of the datagrams, not the gap between two senders: the socket
-    /// queue keeps the order in which the kernel received them even when this thread is
-    /// starved, and a move is break-before-make with no minimum gap (under load the old node
-    /// can apply the table late and its report then reach the controller within 100 ms, so
-    /// the new sender follows the old one's last datagram by about 100 ms). An overlap of the
-    /// two senders longer than the push's datagram interval (tens of ms) interleaves them.
+    /// Asserts that the push is never sent by two nodes at once (see
+    /// [`one_sender::assert_one_sender`]).
     fn assert_one_sender(&self) {
-        let seen = self.seen.lock().unwrap();
-        let window = Duration::from_millis(200);
-        for (i, (t, from)) in seen.iter().enumerate() {
-            let Some(next) = seen[i + 1..].iter().position(|(_, f)| f == from) else {
-                continue;
-            };
-            let (u, _) = seen[i + 1 + next];
-            if next > 0 && u.duration_since(*t) <= window {
-                panic!(
-                    "two nodes sent the exclusive push at once: {} between two datagrams of {from} \
-                     {:?} apart; runs:\n{}",
-                    seen[i + 1].1,
-                    u.duration_since(*t),
-                    runs(&seen)
-                );
-            }
-        }
+        one_sender::assert_one_sender(&self.seen.lock().unwrap(), "the exclusive push");
     }
-}
-
-/// The datagrams as runs of one source: first and last arrival (ms after the first datagram),
-/// source, count, and the longest gap between two reads inside the run, for a failure message.
-fn runs(seen: &[(Instant, SocketAddr)]) -> String {
-    let Some((start, _)) = seen.first() else {
-        return String::new();
-    };
-    let ms = |t: &Instant| t.duration_since(*start).as_millis();
-    let mut out = String::new();
-    let mut i = 0;
-    while i < seen.len() {
-        let mut j = i;
-        let mut gap = Duration::ZERO;
-        while j + 1 < seen.len() && seen[j + 1].1 == seen[i].1 {
-            gap = gap.max(seen[j + 1].0.duration_since(seen[j].0));
-            j += 1;
-        }
-        let before = (i > 0).then(|| seen[i].0.duration_since(seen[i - 1].0));
-        out.push_str(&format!(
-            "  {}..{} ms from {}: {} datagrams, longest gap {:?}, {:?} after the previous run\n",
-            ms(&seen[i].0),
-            ms(&seen[j].0),
-            seen[i].1,
-            j - i + 1,
-            gap,
-            before
-        ));
-        i = j + 1;
-    }
-    out
 }
 
 impl Drop for Receiver {
@@ -767,34 +704,8 @@ fn a_partitioned_ingest_node_stops_its_push_before_another_node_starts() {
     );
 }
 
-/// The one-sender check passes the handover seen under load (the new sender's first datagram
-/// 111 ms after the old one's last) and fails two senders whose datagrams interleave.
+/// The one-sender check passes the handover seen under load and fails an overlap.
 #[test]
 fn the_one_sender_check_tells_a_handover_from_an_overlap() {
-    let a: SocketAddr = "127.0.0.1:49645".parse().unwrap();
-    let b: SocketAddr = "127.0.0.1:55912".parse().unwrap();
-    let t0 = Instant::now();
-    let at = |ms: u64| t0 + Duration::from_millis(ms);
-    let receiver = |seen: Vec<(Instant, SocketAddr)>| Receiver {
-        port: 0,
-        seen: Arc::new(Mutex::new(seen)),
-        stop: Arc::new(AtomicBool::new(true)),
-    };
-    let handover = receiver(
-        (0..10)
-            .map(|i| (at(i * 30), a))
-            .chain((0..10).map(|i| (at(270 + 111 + i * 30), b)))
-            .collect(),
-    );
-    handover.assert_one_sender();
-    let overlap = receiver(
-        (0..10)
-            .map(|i| (at(i * 30), a))
-            .chain([(at(285), b), (at(300), a), (at(315), b)])
-            .collect(),
-    );
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        overlap.assert_one_sender();
-    }));
-    assert!(caught.is_err(), "interleaved senders pass the check");
+    one_sender::self_test_handover_vs_overlap();
 }
