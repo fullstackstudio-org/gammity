@@ -130,6 +130,9 @@ pub enum Reason {
     PeerUnreachable,
     /// The peer did not answer and the witnesses were down: this node is isolated.
     Isolated,
+    /// The peer did not answer and the witnesses have not answered yet (not probed yet, or a
+    /// single failed round): the node stays passive until they do. Not an isolation.
+    WaitingForWitness,
     /// Two actives: the peer ranks higher.
     DualActive,
     /// Both passive; the peer handed the role over by hand.
@@ -156,6 +159,7 @@ impl Reason {
             Self::Rank => "both nodes started together and the rank decided",
             Self::PeerUnreachable => "the peer does not answer and the witnesses are reachable",
             Self::Isolated => "the peer does not answer and the witnesses are not reachable",
+            Self::WaitingForWitness => "waiting for the first answer of the witnesses",
             Self::DualActive => "both nodes were active and the peer ranks higher",
             Self::PeerYielded => "the peer handed the role over",
             Self::BothPassive => "both nodes were passive and this node ranks higher",
@@ -163,6 +167,28 @@ impl Reason {
             Self::Preempt => "the peer handed the role back to this node",
             Self::ManualDemote => "switched by hand",
             Self::ManualPromote => "switched by hand",
+        }
+    }
+}
+
+impl Reason {
+    /// A short label for the dashboard.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PeerActive => "Peer is active",
+            Self::PeerPassive => "Peer is passive",
+            Self::Rank => "Rank",
+            Self::PeerUnreachable => "Peer unreachable",
+            Self::Isolated => "Isolated",
+            Self::WaitingForWitness => "Waiting for the witness",
+            Self::DualActive => "Dual active",
+            Self::PeerYielded => "Peer yielded",
+            Self::BothPassive => "Both passive",
+            Self::Preempted => "Preempted",
+            Self::Preempt => "Preempt",
+            Self::ManualDemote => "Demoted by hand",
+            Self::ManualPromote => "Promoted by hand",
         }
     }
 }
@@ -427,6 +453,9 @@ impl Machine {
                 }
                 if witness.allows_promotion() {
                     self.set(Role::Active, Reason::PeerUnreachable, now_ms)
+                } else if witness == Witness::Unknown {
+                    // Never heard from the witnesses yet: not an isolation, just not decided.
+                    self.set(Role::Passive, Reason::WaitingForWitness, now_ms)
                 } else {
                     self.set(Role::Passive, Reason::Isolated, now_ms)
                 }
@@ -713,7 +742,13 @@ mod tests {
         let c = m.step(DEAD, Witness::Down).unwrap();
         assert_eq!((c.to, c.reason), (Role::Passive, Reason::Isolated));
         let mut m = machine("a", 100, false);
-        assert_eq!(m.step(DEAD, Witness::Unknown).unwrap().to, Role::Passive);
+        let c = m.step(DEAD, Witness::Unknown).unwrap();
+        assert_eq!((c.to, c.reason), (Role::Passive, Reason::WaitingForWitness));
+        assert_eq!(c.reason.label(), "Waiting for the witness");
+        assert_eq!(
+            c.reason.describe(),
+            "waiting for the first answer of the witnesses"
+        );
         // An isolated passive node stays passive until the witnesses come back.
         assert_eq!(m.step(DEAD + 5000, Witness::Down), None);
         assert_eq!(m.step(DEAD + 5000, Witness::Unknown), None);

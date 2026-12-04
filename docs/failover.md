@@ -302,3 +302,8 @@ run two servers as a hot-standby pair (`cluster.standby`): both run every stream
 modulators, SRT callers, RTMP and HTTP push, Simulcrypt) send only from the active one; when it fails, the other takes
 over within `dead_after_ms` (default 1.5 s). See [The hot-standby pair](cluster.md#the-hot-standby-pair), including
 what viewers see at a switch and how keepalived moves a virtual address along.
+
+To make several servers send the same channel at the same moment, so that a viewer who moves to another server (or a
+balancer that sends one there) sees neither a jump nor a repeat, use [cluster alignment](alignment.md). A failover between
+inputs of one stream happens in front of its alignment buffer: the buffer absorbs the difference as a wait or a skip at
+the next keyframe and puts the server back on the group's schedule.

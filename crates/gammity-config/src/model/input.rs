@@ -219,6 +219,17 @@ impl Input {
         }
     }
 
+    /// The stable mode of the input, to change it.
+    pub fn stable_mut(&mut self) -> Option<&mut StableMode> {
+        match self {
+            Self::Udp(i) => i.stable.as_mut(),
+            Self::Http(i) => i.stable.as_mut(),
+            Self::Hls(i) => i.stable.as_mut(),
+            Self::Srt(i) => i.stable.as_mut(),
+            _ => None,
+        }
+    }
+
     /// The hook that gives the input its address, if bound (`http`, `hls`, `rtsp`, and `rtmp`
     /// and `srt` in caller mode).
     #[must_use]

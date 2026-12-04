@@ -459,6 +459,17 @@ pub enum WebhookEvent {
     /// or a listener change that was not confirmed in time was rolled back. The stream is
     /// empty, `input` names the listener, `reason` what happened.
     ListenerFailed,
+    /// A stream with `align` has not held the plan of its group for 10 s (it is behind, ahead,
+    /// without a plan or on another timeline); sent once, until it is aligned again. `reason`
+    /// names the state and why.
+    AlignLost,
+    /// A stream that was reported with `align_lost` is aligned (or converging) again.
+    AlignRestored,
+    /// The decider moved the group target of an align set, by an operator's request or by the
+    /// automatic rise. `stream` is the stream of the controller with that align key (empty
+    /// when it has none: `input` then names the key), `reason` the old and new target, the
+    /// pause or skip that makes in the output, and who asked.
+    AlignRetarget,
     /// A hook endpoint (`hooks.endpoints`) stopped working: its circuit breaker opened after
     /// repeated failures. Once per episode. The stream is empty, `input` names the hook id,
     /// `reason` what failed.
@@ -537,6 +548,9 @@ impl WebhookEvent {
             Self::DvrSyncLag => "dvr_sync_lag",
             Self::TlsCertExpiring => "tls_cert_expiring",
             Self::ListenerFailed => "listener_failed",
+            Self::AlignLost => "align_lost",
+            Self::AlignRestored => "align_restored",
+            Self::AlignRetarget => "align_retarget",
             Self::HookFailing => "hook_failing",
             Self::HookRecovered => "hook_recovered",
             Self::ConfigChanged => "config_changed",
@@ -565,7 +579,7 @@ impl WebhookEvent {
     }
 
     /// Every event.
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 54] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -610,6 +624,9 @@ impl WebhookEvent {
         Self::DvrSyncLag,
         Self::TlsCertExpiring,
         Self::ListenerFailed,
+        Self::AlignLost,
+        Self::AlignRestored,
+        Self::AlignRetarget,
         Self::HookFailing,
         Self::HookRecovered,
         Self::ConfigChanged,

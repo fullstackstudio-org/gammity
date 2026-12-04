@@ -8,7 +8,7 @@
 //! ```text
 //! streams[] { id: "npo1", inputs, processing, transcode { renditions: [hd, sd] }, outputs }
 //!   | lower()
-//! stream     npo1~source     inputs, backup, the input side of processing     (hidden)
+//! stream     npo1~source     inputs, backup, align, the input side of processing     (hidden)
 //! transcoder npo1~transcode  source npo1~source, renditions hd, sd            (hidden)
 //! stream     npo1            transcode input (hd), outputs, ladder variants   (the stream)
 //! stream     npo1~sd         transcode input (sd), member outputs             (hidden)
@@ -543,6 +543,7 @@ fn bare_part(s: &Stream, id: String) -> Stream {
         on_demand: s.on_demand.clone(),
         inputs: Vec::new(),
         backup: crate::model::Backup::default(),
+        align: None,
         processing: Processing::default(),
         transcode: None,
         epg: None,
@@ -573,6 +574,8 @@ fn lower_stream(config: &Config, s: &Stream, t: &StreamTranscode) -> LoweredStre
     let mut source = bare_part(s, source_id.clone());
     source.inputs.clone_from(&s.inputs);
     source.backup = s.backup.clone();
+    // Alignment sits on the input side, in front of the transcoder (never on a rendition).
+    source.align.clone_from(&s.align);
     source.processing = Processing {
         ca: p.ca,
         keep_pids: p.keep_pids.clone(),

@@ -34,6 +34,39 @@ pub fn now_ms() -> u64 {
     secs.saturating_mul(1000).saturating_add(millis)
 }
 
+/// Microseconds on the same clock as [`now_ms`]: the clock of cluster alignment, whose
+/// exchanges carry it in both directions so the decider can fit the offset of every member
+/// (see `align::clockfit`). The wall clock plays no part in alignment.
+///
+/// With the cargo feature `test-faults` it is shifted by [`CLUSTER_CLOCK_OFFSET_ENV`]
+/// (milliseconds, may be negative), so the integration tests can give nodes different clocks.
+#[must_use]
+pub fn now_us() -> i64 {
+    let t = clock_gettime(CLOCK);
+    let us = t
+        .tv_sec
+        .saturating_mul(1_000_000)
+        .saturating_add(t.tv_nsec / 1000);
+    #[cfg(feature = "test-faults")]
+    let us = us.saturating_add(test_offset_ms().saturating_mul(1000));
+    us
+}
+
+/// Environment variable of the test-only offset of [`now_us`] (milliseconds, may be
+/// negative). A release build has no such code.
+pub const CLUSTER_CLOCK_OFFSET_ENV: &str = "GAMMITY_TEST_CLUSTER_CLOCK_OFFSET_MS";
+
+#[cfg(feature = "test-faults")]
+fn test_offset_ms() -> i64 {
+    static OFFSET: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *OFFSET.get_or_init(|| {
+        std::env::var(CLUSTER_CLOCK_OFFSET_ENV)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -45,6 +78,19 @@ mod tests {
         let b = now_ms();
         assert!(b >= a + 20, "{a} -> {b}");
         assert!(b < a + 5_000, "{a} -> {b}");
+    }
+
+    #[test]
+    fn the_microsecond_clock_agrees_with_the_millisecond_clock() {
+        let a = now_ms();
+        let us = now_us();
+        let b = now_ms();
+        #[cfg(not(feature = "test-faults"))]
+        {
+            let ms = u64::try_from(us / 1000).unwrap();
+            assert!(a <= ms && ms <= b, "{a} <= {ms} <= {b}");
+        }
+        let _ = (a, us, b);
     }
 
     /// On Linux the election clock is `CLOCK_BOOTTIME`: it is never behind

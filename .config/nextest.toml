@@ -18,7 +18,7 @@ experimental = ["setup-scripts"]
 [profile.default]
 default-filter = """
 all()
-- (package(gammity-e2e) & binary(/^(seamless|ll_hls|dvb|cas|epg|subtitles|subtitles_ocr|multiplex|external_peers|scte35|preview|failover|transcode_matrix|component_filter)$/))
+- (package(gammity-e2e) & binary(/^(seamless|ll_hls|dvb|cas|epg|subtitles|subtitles_ocr|multiplex|external_peers|scte35|preview|failover|transcode_matrix|component_filter|align)$/))
 - binary_id(gammity::cluster_election)
 - binary_id(gammity::cluster_shared)
 - binary_id(gammity::cluster_placement)
@@ -29,6 +29,7 @@ all()
 - binary_id(gammity::cluster_mirror)
 - binary_id(gammity::cluster_dvr)
 - binary_id(gammity::cluster_dvr_catchup)
+- binary_id(gammity::cluster_align)
 - binary_id(gammity::link_filter)
 - binary_id(gammity::link_dvr_mirror)
 - binary_id(gammity::link_dvr_repair)
@@ -97,6 +98,8 @@ setup = "build-gammity"
 # - the cluster tests (election, partitions) use lease times of a few seconds and wait on timers; on a fully
 #   loaded machine an election can move to a newer term between two requests of one test, or a partition
 #   is detected too late for the test's wait;
+# - the alignment scenarios (cluster_align) run two or three gammity processes and measure output spread
+#   against wall-clock targets; a starved machine delays a keyframe past the tolerance or a set forms late;
 # - the softcam request tests (gammity-cas ecm_requests) count requests and time key arrival in real time;
 # - the link SRT scenarios (link_srt) run two or three gammity processes with libsrt on loopback and wait on
 #   wall-clock timers (provider failover, the descriptor following a config change); on a fully loaded machine a
@@ -111,7 +114,7 @@ setup = "build-gammity"
 # - the small-receive-buffer UDP test sends ~5 MB/s into a 32 KiB socket buffer and wants no loss; on a starved
 #   4-vCPU runner the kernel dropped 2 % once (CI 2026-12-04).
 [[profile.default.overrides]]
-filter = "(package(gammity-e2e) & binary(/^(mpts|spts|seamless|multiplex|transcode_matrix|ll_hls)$/)) | binary_id(gammity::fallback_e2e) | binary_id(gammity::inline_transcode_e2e) | binary_id(gammity-output::srt) | binary_id(gammity::cluster_election) | binary_id(gammity::cluster) | binary_id(gammity::cluster_shared) | binary_id(gammity::cluster_placement) | binary_id(gammity::cluster_dvr) | binary_id(gammity::cluster_dvr_catchup) | binary_id(gammity::cluster_stage) | binary_id(gammity::cluster_mux) | (binary_id(gammity-input::srt) & test(/^interop_/)) | binary_id(gammity::link_srt) | binary_id(gammity-cas::ci) | binary_id(gammity-cas::mux_scramble) | binary_id(gammity-cas::ecm_requests) | (binary_id(gammity-cas::softcam) & test(=shift_covers_a_slow_softcam)) | (binary_id(gammity-dvb::satip_adapter) & test(/^a_scan_of_the_current_transponder/)) | binary_id(gammity::transcode_copy_e2e) | (binary_id(gammity-input) & test(=udp::tests::every_read_window_holds_and_a_late_cancel_returns_at_once)) | (binary_id(gammity-input::udp) & test(=a_small_receive_buffer_shortens_the_window_without_loss)) | (binary_id(gammity::rtmp_play) & test(=a_player_that_reads_nothing_is_dropped_and_the_others_go_on)) | binary_id(gammity::transcode_stream) | binary_id(gammity-dvb::t2mi) | (package(gammity-e2e) & binary(/^(dvb|scte35)$/)) | binary_id(gammity::link_rename)"
+filter = "(package(gammity-e2e) & binary(/^(mpts|spts|seamless|multiplex|transcode_matrix|ll_hls)$/)) | binary_id(gammity::fallback_e2e) | binary_id(gammity::inline_transcode_e2e) | binary_id(gammity-output::srt) | binary_id(gammity::cluster_election) | binary_id(gammity::cluster) | binary_id(gammity::cluster_shared) | binary_id(gammity::cluster_placement) | binary_id(gammity::cluster_dvr) | binary_id(gammity::cluster_dvr_catchup) | binary_id(gammity::cluster_align) | binary_id(gammity::cluster_stage) | binary_id(gammity::cluster_mux) | (binary_id(gammity-input::srt) & test(/^interop_/)) | binary_id(gammity::link_srt) | binary_id(gammity-cas::ci) | binary_id(gammity-cas::mux_scramble) | binary_id(gammity-cas::ecm_requests) | (binary_id(gammity-cas::softcam) & test(=shift_covers_a_slow_softcam)) | (binary_id(gammity-dvb::satip_adapter) & test(/^a_scan_of_the_current_transponder/)) | binary_id(gammity::transcode_copy_e2e) | (binary_id(gammity-input) & test(=udp::tests::every_read_window_holds_and_a_late_cancel_returns_at_once)) | (binary_id(gammity-input::udp) & test(=a_small_receive_buffer_shortens_the_window_without_loss)) | (binary_id(gammity::rtmp_play) & test(=a_player_that_reads_nothing_is_dropped_and_the_others_go_on)) | binary_id(gammity::transcode_stream) | binary_id(gammity-dvb::t2mi) | (package(gammity-e2e) & binary(/^(dvb|scte35)$/)) | binary_id(gammity::link_rename)"
 retries = 2
 
 # The transcode matrix encodes up to about 14 renditions in real time per test; two of its four tests at once
@@ -136,7 +139,7 @@ threads-required = "num-test-threads"
 
 # The longest tests start first, so none of them begins near the end of the run and sets its length alone.
 [[profile.default.overrides]]
-filter = "binary_id(gammity::cluster_dvr) | binary_id(gammity::cluster_dvr_catchup) | binary_id(gammity::link_dvr_repair) | binary_id(gammity::link_dvr) | binary_id(gammity::link_dvr_mirror) | binary_id(gammity::link_mirror) | binary_id(gammity::link_filter) | binary_id(gammity::link_epg) | binary_id(gammity::inline_transcode) | binary_id(gammity::quality) | binary_id(gammity::abr_ladder_e2e) | (package(gammity-e2e) & binary(/^(seamless|ll_hls|transcode_matrix|subtitles)$/)) | test(/placement_sim::exclusive_jobs_never_run_twice_in_3000_schedules::/)"
+filter = "binary_id(gammity::cluster_dvr) | binary_id(gammity::cluster_dvr_catchup) | binary_id(gammity::link_dvr_repair) | binary_id(gammity::link_dvr) | binary_id(gammity::link_dvr_mirror) | binary_id(gammity::link_mirror) | binary_id(gammity::link_filter) | binary_id(gammity::link_epg) | binary_id(gammity::inline_transcode) | binary_id(gammity::quality) | binary_id(gammity::abr_ladder_e2e) | (package(gammity-e2e) & binary(/^(seamless|ll_hls|transcode_matrix|subtitles|align)$/)) | test(/placement_sim::exclusive_jobs_never_run_twice_in_3000_schedules::/)"
 priority = 50
 
 # ---------------------------------------------------------------------------------------------------------
@@ -149,6 +152,11 @@ fail-fast = false
 # The longest tests are the one-minute LL-HLS reloads (~70 s under load) and the 20 seamless switches
 # (~90 s under load); a test that takes ten minutes is hung.
 slow-timeout = { period = "120s", terminate-after = 5 }
+
+# The alignment measurement runs a ten-minute window (about twelve minutes in all).
+[[profile.full.overrides]]
+filter = "package(gammity-e2e) & binary(=align)"
+slow-timeout = { period = "300s", terminate-after = 4 }
 
 [profile.full.junit]
 path = "junit.xml"

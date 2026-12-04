@@ -46,6 +46,20 @@ export const FIELD_LABELS: Record<string, string> = {
       [`${a}.allow`, 'Allowed addresses'],
     ]),
   ),
+  // Cluster alignment: the same words in the stream section and in the defaults of Settings.
+  ...Object.fromEntries(
+    ['align', 'settings.align'].flatMap((a) => [
+      [`${a}.min_s`, 'Shortest delay'],
+      [`${a}.max_s`, 'Longest delay'],
+      [`${a}.retarget`, 'When a server stays behind'],
+      [`${a}.raise_after_s`, 'Raise the delay after a server was behind for'],
+      [`${a}.tolerance_ms`, 'Counts as aligned within'],
+      [`${a}.slew_ppm`, 'Largest clock correction'],
+      [`${a}.max_bitrate_mbps`, 'Bit-rate cap of the buffer'],
+    ]),
+  ),
+  'align.with': 'Align with',
+  'align.key': 'Name of the channel in the group',
   // Known clients and players: addresses and user agents, either or both.
   'settings.known_clients.match': 'Addresses',
   'settings.known_clients.user_agents': 'User agents',
@@ -671,6 +685,7 @@ export const ENUM_WORDS: Record<string, string> = {
   cluster_node_down: 'A node goes down', standby_active: 'The standby takes over', standby_passive: 'The standby steps back', input_stalled: 'An input stalls',
   mirror_down: 'A mirror stops', buffer_underrun: 'A buffer runs empty', softcam_failover: 'A softcam fails over', softcam_recovered: 'A softcam recovers',
   dvr_sync_lag: 'Recording mirror falls behind', tls_cert_expiring: 'A certificate is about to expire', listener_failed: 'A listener fails to start',
+  align_lost: 'A stream loses its alignment', align_restored: 'A stream is aligned again', align_retarget: 'The alignment target moves',
   // Hooks
   hook: 'Hook (your own service)', input_resolve: 'Resolve an input address', config_validate: 'Check config changes', epg_fetch: 'Fetch the programme guide', output_resolve: 'Resolve an output address and key', session_events: 'Send session events', source_discover: 'List channels for provisioning',
   configured: 'Use the configured address', hook_failing: 'A hook starts failing', hook_queue_dropping: 'A hook loses events', start: 'Start', update: 'Progress', end: 'End', hook_recovered: 'A hook recovers', config_changed: 'The config is changed',

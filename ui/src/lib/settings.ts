@@ -286,6 +286,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
         groups: [
           { path: 'link', title: 'Link', intro: 'The name of this server towards linked servers, the address they reach it at, and how they may pull streams over SRT. Everything fills itself in; type only to change it.', only: ['id', 'advertise', 'srt', 'srt_passphrase'] },
           { path: 'link', title: 'SRT port (automatic when empty)', intro: 'One UDP port serves every stream, because a caller names the stream it wants; without a port gammity picks one and tells the other servers.', only: ['srt_port'], advanced: true, parent: 'Link' },
+          { path: 'settings', title: 'Alignment defaults', intro: 'The delays and limits every stream with Align across servers starts from. A stream can set its own on its Settings tab.', only: ['align'], advanced: true },
         ],
       },
       {

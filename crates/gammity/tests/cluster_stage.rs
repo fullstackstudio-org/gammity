@@ -11,7 +11,8 @@
 //! ingests it; a drain moves the ingest with at most one discontinuity for the viewers and no
 //! reconnect; killing the ingest node moves the job and the viewers recover within
 //! `dead_after_ms` + 5 s; with the controller down every viewer keeps playing. Throughout, the
-//! UDP receiver never hears the push from two nodes within 200 ms.
+//! UDP receiver never hears the push from two nodes at once (their datagrams never
+//! interleave).
 
 #![allow(
     clippy::unwrap_used,
@@ -31,6 +32,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use support::cluster::{Options, TestCluster, get, send};
+use support::one_sender;
 
 /// `dead_after_ms` of the harness.
 const DEAD_AFTER: Duration = Duration::from_millis(2000);
@@ -96,7 +98,7 @@ fn index(node: &str) -> usize {
 /// What a viewer saw.
 #[derive(Default)]
 struct ViewerLog {
-    /// When bytes arrived.
+    /// When stream bytes arrived (not the response head).
     arrivals: Vec<Instant>,
     /// Times the connection ended.
     reconnects: usize,
@@ -141,6 +143,7 @@ impl Viewer {
                         Ok(0) => break,
                         Ok(n) => {
                             let mut data = &buf[..n];
+                            let had = pending.len();
                             if !in_body {
                                 head.extend_from_slice(data);
                                 let Some(p) = head.windows(4).position(|w| w == b"\r\n\r\n") else {
@@ -156,6 +159,12 @@ impl Viewer {
                                 }
                             }
                             pending.extend_from_slice(data);
+                            // Only stream bytes count as playing: the deliver node answers
+                            // 200 at once and holds the body until its pull of the ingest
+                            // node is on air, which can take seconds after a move.
+                            if pending.len() == had {
+                                continue;
+                            }
                             let now = Instant::now();
                             let mut log = l.lock().unwrap();
                             log.arrivals.push(now);
@@ -297,22 +306,16 @@ impl Receiver {
             .is_some_and(|(t, _)| t.elapsed() < window)
     }
 
-    /// Asserts that no 200 ms window holds datagrams of two sources: the push is never sent
-    /// by two nodes at once.
+    /// Whether a datagram arrived in the last `window` from a source first heard at or after
+    /// `since` (see [`one_sender::hearing_new`]).
+    fn hearing_new(&self, window: Duration, since: Instant) -> bool {
+        one_sender::hearing_new(&self.seen.lock().unwrap(), window, since)
+    }
+
+    /// Asserts that the push is never sent by two nodes at once (see
+    /// [`one_sender::assert_one_sender`]).
     fn assert_one_sender(&self) {
-        let seen = self.seen.lock().unwrap();
-        let window = Duration::from_millis(200);
-        for (i, (t, from)) in seen.iter().enumerate() {
-            for (u, other) in seen[i + 1..].iter() {
-                if u.duration_since(*t) > window {
-                    break;
-                }
-                assert_eq!(
-                    from, other,
-                    "two nodes sent the exclusive push within 200 ms"
-                );
-            }
-        }
+        one_sender::assert_one_sender(&self.seen.lock().unwrap(), "the exclusive push");
     }
 }
 
@@ -477,11 +480,18 @@ fn a_placed_stream_plays_on_the_deliver_nodes_and_a_drain_moves_its_ingest() {
 
 #[test]
 fn a_killed_ingest_node_moves_its_jobs_and_the_viewers_recover() {
+    let began = Instant::now();
     let rx = Receiver::start();
     let mut c = start("stage-kill", rx.port);
     let (ctl, ingest) = settled(&c, &[0, 1, 2, 3]);
     // Both jobs on the ingest node that is not the controller (if one of them is).
     let victim = if ctl < 2 { 1 - ctl } else { ingest["web"] };
+    // The push to wait for: the victim's, a new sender when tv has to move there.
+    let push_since = if ingest["tv"] == victim {
+        began
+    } else {
+        Instant::now()
+    };
     for job in ["ingest:tv", "ingest:web"] {
         if placement(&c, ctl)[job].0 != format!("n{victim}") {
             let path = format!("/api/v1/cluster/jobs/{job}/move");
@@ -505,8 +515,8 @@ fn a_killed_ingest_node_moves_its_jobs_and_the_viewers_recover() {
     });
     let web = viewers(&c, "web");
     let tv = viewers(&c, "tv");
-    c.wait_until("the push arrives", Duration::from_secs(20), |_| {
-        rx.hearing(Duration::from_millis(500))
+    c.wait_until("the push from the victim", Duration::from_secs(20), |_| {
+        rx.hearing_new(Duration::from_millis(500), push_since)
     });
     std::thread::sleep(Duration::from_secs(1));
     let killed = Instant::now();
@@ -524,16 +534,19 @@ fn a_killed_ingest_node_moves_its_jobs_and_the_viewers_recover() {
             .duration_since(killed);
         assert!(back <= budget, "web came back after {back:?}");
     }
-    // The exclusive job moves after the fence; its viewers follow.
-    c.wait_until("tv plays again", Duration::from_secs(30), |_| {
-        tv.iter()
-            .all(|v| v.first_after(killed + Duration::from_millis(300)).is_some())
-    });
+    // The exclusive job moves after the fence; its viewers follow. The survivor is a source
+    // first heard after the kill: the victim's last datagrams (sent while it was being killed,
+    // or still queued at a starved receiver) also arrive after `killed`, and so do bytes a
+    // loaded deliver node had not passed on yet.
     c.wait_until(
         "the push from the survivor",
         Duration::from_secs(30),
-        |_| rx.sources(killed).len() == 1 && rx.hearing(Duration::from_millis(500)),
+        |_| rx.hearing_new(Duration::from_millis(500), killed),
     );
+    let pushed = Instant::now();
+    c.wait_until("tv plays again", Duration::from_secs(30), |_| {
+        tv.iter().all(|v| v.first_after(pushed).is_some())
+    });
     let survivor = 1 - victim;
     let ctl = controller(&c, &[survivor, 2, 3]).unwrap_or(ctl);
     assert_eq!(
@@ -628,11 +641,20 @@ fn with_the_controller_down_everything_keeps_playing() {
 /// ingest node send. After the heal there is still one sender.
 #[test]
 fn a_partitioned_ingest_node_stops_its_push_before_another_node_starts() {
+    let began = Instant::now();
     let rx = Receiver::start();
     let c = start_with("stage-part", rx.port, json!({ "cbr_kbps": 4000 }));
     let (ctl, ingest) = settled(&c, &[0, 1, 2, 3]);
     // tv on the ingest node that is not the controller.
     let victim = if ctl < 2 { 1 - ctl } else { ingest["tv"] };
+    // The push to wait for: the victim's, a new sender when tv has to move there (the old
+    // node's push goes on until it applied the table; a victim cut off before it ever sent
+    // leaves one sender after the cut, not two).
+    let push_since = if ingest["tv"] == victim {
+        began
+    } else {
+        Instant::now()
+    };
     if ingest["tv"] != victim {
         let r = send(
             c.nodes[ctl].api(),
@@ -649,8 +671,8 @@ fn a_partitioned_ingest_node_stops_its_push_before_another_node_starts() {
             .get("ingest:tv")
             .is_some_and(|(n, from)| *n == format!("n{victim}") && from.is_none())
     });
-    c.wait_until("the push arrives", Duration::from_secs(20), |_| {
-        rx.hearing(Duration::from_millis(500))
+    c.wait_until("the push from the victim", Duration::from_secs(20), |_| {
+        rx.hearing_new(Duration::from_millis(500), push_since)
     });
     let others: Vec<usize> = (0..4).filter(|&i| i != victim).collect();
     let cut = Instant::now();
@@ -680,4 +702,10 @@ fn a_partitioned_ingest_node_stops_its_push_before_another_node_starts() {
         rx.hearing(Duration::from_millis(500)),
         "still one sender after the heal"
     );
+}
+
+/// The one-sender check passes the handover seen under load and fails an overlap.
+#[test]
+fn the_one_sender_check_tells_a_handover_from_an_overlap() {
+    one_sender::self_test_handover_vs_overlap();
 }

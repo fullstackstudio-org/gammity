@@ -1544,6 +1544,15 @@ What counts against it:
 
 The Nodes tab shows per node `Out 3.2 / 10 Gbit/s` with a bar (a detected capacity says so in its tooltip).
 
+## Alignment
+
+Servers of a cluster that carry the same channel receive it at different moments, so a viewer or a balancer that changes
+server sees a jump or a repeat. `streams[].align` makes the servers you choose send the same picture at the same moment:
+each holds the channel back by what it needs, between a minimum and a maximum you set, and the controller works out the
+common target and hands every server its plan once a second. It needs nothing more than the cluster itself (one new
+signed route between the nodes, no change to the heartbeat, the election or the shared configuration) and is described
+on [its own page](alignment.md): the min/max model, what viewers see at a change, the states, memory and clocks.
+
 ## The hot-standby pair
 
 Two servers can run as a hot-standby pair instead of a cluster with a controller: both run every stream warm (inputs,
@@ -1589,7 +1598,9 @@ between nodes; each exchange informs both sides). The rules are a pure state mac
 - **At start** a node is `init` and waits up to `dead_after_ms` for its peer. Peer active: passive. Peer passive:
   active. Both deciding: the higher `priority` becomes active, then the lower id. No answer in time: active, but only
   while a majority of the witnesses answers; without that majority the node stays passive (an isolated node never
-  becomes active on a timeout alone).
+  becomes active on a timeout alone). While the witnesses have not answered at all yet (the first probe is still
+  running), the node is passive with the reason "waiting for the first answer of the witnesses", not "isolated";
+  "isolated" means the witnesses were probed and did not answer.
 - **Peer lost** (no heartbeat for `dead_after_ms`): a passive node becomes active while the witnesses answer. An
   active node that loses both its peer and the witnesses becomes passive: it is the isolated one. Without witnesses a
   node that cannot hear its peer is always active.
@@ -1755,6 +1766,8 @@ and an observer sees exactly the same, read only). The tabs, with a cluster conf
   copy, the holes of a repair, and the time held.
 - **Balancer**: per node the status, load, weight and share of the viewers, the redirect counters per reason and the
   last decisions (see [The balancer](#the-balancer)).
+- **Alignment**: every channel that is aligned across servers, with the number of servers that are aligned, the target,
+  the spread and the clock bound of every server; see [Cluster alignment](alignment.md#in-the-dashboard).
 - **Shared configuration**: what the cluster shares, as the defaults per component, and what each node takes of it
   (the per-node choices are on the page of the node, see [nodes.md](nodes.md#sharing-and-inheritance));
   **Settings**: the `cluster` section (groups, scheduler, balancer, standby, the catch-up fallback, the rest
@@ -1811,6 +1824,9 @@ cores (a transcoder). Settings left at their default are not written, so the rev
   `dvr_gen` and `dvr_lag_ms` in every status document.
 - Balancer (see [The balancer](#the-balancer)): `GET /api/v1/cluster/balancer` and the counter
   `gammity_cluster_balancer_redirects_total` (labels `node`, `reason`).
+- Alignment (see [Cluster alignment](alignment.md)): `GET /api/v1/cluster/align`, `GET /api/v1/streams/{id}/align`,
+  the `align` block of the stream status, `POST .../align/retarget`, the WebSocket topic `align`, the `gammity_stream_align_*`
+  metrics and the alert events `align_lost`, `align_restored` and `align_retarget`.
 - `gammity cluster status [-c CONFIG | --url URL] [--token TOKEN] [--json]` prints the nodes as the running gammity
   sees them, from its API (the first api listener of the config, or `--url`, default `http://127.0.0.1:8000`; an API
   token from `--token` or `GAMMITY_TOKEN` when users are configured). Exit code 0 when every node is up, 2 when not,
@@ -1857,7 +1873,7 @@ with a gate that closes and lapses on the wire, and with four real processes in
 `crates/gammity/tests/cluster_stage.rs` (two ingest and two deliver nodes): a placed stream plays on both deliver
 nodes, a drain moves its ingest with at most one discontinuity and no reconnect, a killed ingest node's shared job
 plays again within `dead_after_ms` + 5 s, the controller going down stops no viewer, and a UDP receiver never hears the
-exclusive push from two nodes within 200 ms. `crates/gammity/tests/cluster_placement.rs` places jobs with real
+exclusive push from two nodes at once (their datagrams never interleave). `crates/gammity/tests/cluster_placement.rs` places jobs with real
 processes: every node gets the same table, a job of a killed node moves (the exclusive one after the fence), a drain
 asked on another node empties the drained node, moves are refused off the controller, and a new controller adopts the
 table without moving a job.

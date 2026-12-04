@@ -485,6 +485,8 @@ listed again), `sessions` are those of every part, and two blocks are added: `tr
 (`id`, `role`: `source` or `rendition`, `rendition`, `primary`, `state`, `bitrate_kbps`, `sessions`; first rendition,
 source, then the other renditions).
 
+A stream with `align` that runs on this server also has an `align` block (see [Cluster alignment](#cluster-alignment)).
+
 `?part=source` or `?part=<rendition id>` answers the status of that part as a stream of its own (also on
 `/quality`, `/psi`, `/pids`, `/preview.jpg` and `/capture`); without it these routes show the first rendition, and
 `?input=` on `/psi` and `/pids` names an input of the part before the transcoder. `400 not_transcoded` when the
@@ -1789,6 +1791,62 @@ Any dashboard role. The balancer of this node (see [cluster.md](cluster.md#the-b
 `status`), `counters` (`node`, `reason`, `count`) and `decisions` (the last 32, newest first: `at_ms`, `family`,
 `stream`, `client_zone`, `node`, `reason`). `404` without a `cluster` section.
 
+#### Cluster alignment
+
+Streams with `align` send the same channel at the same moment on every server of a set (see
+[alignment.md](alignment.md)). Everything below is read from memory (what the streams last reported and the last plan of
+every align key); no request waits for another server. Answers only gain fields.
+
+`GET /api/v1/streams/{id}/status` has an `align` block for a stream with `align` that runs here: `key`, `state`
+(`aligned`, `converging`, `behind`, `ahead`, `alone`, `no_plan`, `different_source`, `unsupported`, `fed_by_member`,
+`off`), `reason` (`too_far_behind`, `max_reached`, `byte_cap`, `no_video`, `timeline_jump`) with `reason_ms`,
+`generation` of the plan applied, `delay_ms` (the buffer now), `target_delay_ms` (what the plan asks), `error_ms`
+(when it sends against the plan, positive: later), `floor_ms`, `max_ms`, `lag_ms` (how much later than the earliest
+member of the set this server receives the content), `buffer_bytes`, `clock_uncertain_ms` (bound of the error of this
+server's clock against the decider's), `decider` (the node whose plans it follows), `plan_age_ms`, the counters
+`steps_wait`, `steps_drop`, `gaps` and `retargets` (moves of the group target it was told of since it started) and
+`last_change` (Unix milliseconds of the last change of `state`, as far as this run saw). The block is also in the
+`stream.detail` message of the WebSocket.
+
+`GET /api/v1/streams/{id}/align`
+
+Any dashboard role. `stream`, `align` (the block above) and `set`: every member of the set as the plan's member table
+has it, with `target_ms`, `aligned` (members that are present and aligned), `present`, `spread_ms` (largest minus
+smallest `error_ms` of the present members), `worst_error_ms` and `members` (`node`, `state`, `reason`, `lag_ms`,
+`delay_ms`, `error_ms`, `floor_ms`, `max_ms`, `clock_uncertain_ms`, `present`). A member that did not answer the
+decider's last exchange, or that was only restored from the file of a controller that stopped, has `state: "absent"`
+and keeps nothing but its node, its lag and its window. `set` is absent until a plan came in. `404` for a stream that
+has no `align` or does not run here.
+
+`GET /api/v1/cluster/align[?state=]`
+
+Any dashboard role. `node`, `controller`, `decider` (this server runs the decider), `streams` (every aligned stream of
+this server: `stream`, `input` and the block above) and `sets` (every set this server knows, as above; complete on the
+controller). `?state=` keeps the streams in that state and the sets with a member in it (also `absent`); `400
+invalid` for another name. Without a `cluster` section the lists are empty.
+
+`POST /api/v1/streams/{id}/align/retarget` and `POST /api/v1/cluster/align/retarget`
+
+Operator. Ask the decider to move the group target of a set: `{ "action": "tighten" }` (the smallest target inside the
+most intervals, it may fall) or `{ "action": "fit" }` (the target inside the most intervals, the current one on a tie).
+The cluster route takes `ids` too (`{ "ids": ["news", "sport"], "action": "fit" }`): stream ids of this server, or
+align keys this server has a table for. The request is queued at the decider of this node, or forwarded to the
+controller, and carried out at the decider's next step (within a second; the servers then pause or skip at a
+keyframe, coordinated). Answer: `keys`, `action`. `404` for an id that is no aligned stream or key, `400` for an empty
+`ids` or a body that does not parse, `409 no_decider` without a controller that runs the decider (or without a
+cluster), `502 unreachable` when the controller did not take it. Audited as `align.retarget` with the keys as target;
+the move is an `align_retarget` event.
+
+WebSocket topic `align`: `align.snapshot` after subscribing, then `align.update` once per second while something
+changed, each as `GET /cluster/align` answers it (latest wins).
+
+Events (see [alerts.md](alerts.md)): `align_lost`, `align_restored`, `align_retarget`. Metrics (see
+[operations.md](operations.md#prometheus-metrics-get-metrics)): `gammity_stream_align_state{stream,state}`,
+`gammity_stream_align_delay_seconds`, `gammity_stream_align_target_delay_seconds`,
+`gammity_stream_align_error_seconds`, `gammity_stream_align_lag_seconds`, `gammity_stream_align_buffer_bytes`,
+`gammity_stream_align_steps_total{kind}` (`wait`, `drop`, `gap`), `gammity_stream_align_retargets_total` and
+`gammity_cluster_align_clock_bound_seconds{node}`.
+
 `GET /api/v1/cluster/standby`
 
 Any dashboard role. The hot-standby pair as this node sees it (see [cluster.md](cluster.md#the-hot-standby-pair)):
@@ -2673,7 +2731,7 @@ Server to client: `hello`, `streams.snapshot`, `streams.update` (1 Hz, full rows
 `stream.preview` (topic `streams`, a new preview picture: `stream`, `etag`, `time_ms`),
 `history.tick` (1 per minute, only with topic `history`), `adapters.snapshot`, `adapters.update`, `adapter.detail`,
 `adapter.event` and `adapter.scan` (topics `adapters` and `adapter:<id>`, see below), `cas.snapshot` and `cas.update`
-(topic `cas`, see [Conditional access](#conditional-access)), `cluster.snapshot` and `cluster.update` (topic `cluster`: `overview`, `jobs`, `dvr` and `balancer`, each as the matching `GET /cluster...` answers it; once per second while something changed, latest wins; see [the dashboard](cluster.md#the-dashboard)), `nodes.snapshot` and `nodes.update` (topic `nodes`: the whole answer of `GET /nodes`, once per second while something changed; latest wins), `link.snapshot` and `link.update` (topic `link`: the whole
+(topic `cas`, see [Conditional access](#conditional-access)), `cluster.snapshot` and `cluster.update` (topic `cluster`: `overview`, `jobs`, `dvr` and `balancer`, each as the matching `GET /cluster...` answers it; once per second while something changed, latest wins; see [the dashboard](cluster.md#the-dashboard)), `align.snapshot` and `align.update` (topic `align`: what `GET /cluster/align` answers, sent after subscribing and then once per second while something changed; latest wins, see [Cluster alignment](#cluster-alignment)), `nodes.snapshot` and `nodes.update` (topic `nodes`: the whole answer of `GET /nodes`, once per second while something changed; latest wins), `link.snapshot` and `link.update` (topic `link`: the whole
 answer of `GET /link`, sent after subscribing and then once per second while something changed; latest wins, a dropped
 message is replaced by the next one), `config.changed`, `config.invalid`, `error`, `pong`. `history.tick` (1 per minute, only with topic `history`),
 `multiplexes.snapshot` and `multiplexes.update` (topic `multiplexes`), `multiplex.detail` and `multiplex.psi` (topic

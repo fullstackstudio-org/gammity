@@ -1357,6 +1357,142 @@ mod tests {
         assert_eq!(verified.sender, "n1");
     }
 
+    /// The wire format of the alignment exchange (`POST /cluster/v1/align/exchange`), fixed
+    /// next to the cluster one: the JSON of a request and an answer and the signature of the
+    /// request. A change here breaks alignment between versions.
+    #[test]
+    fn align_exchange_wire_format_test_vector() {
+        use crate::cluster::align::exchange::{
+            ExchangeAnswer, ExchangeRequest, RetargetWire, WireAnchor, WireApplied, WireCounters,
+            WireFacts, WireMember, WireNext, WirePlan, WirePolicy, WireSample,
+        };
+        let request = ExchangeRequest {
+            term: 7,
+            page: 1,
+            clock_us: 1_800_000_000_000_000,
+            after: Some("news".to_owned()),
+            plans: vec![WirePlan {
+                key: "sport".to_owned(),
+                generation: 3,
+                anchor: Some(WireAnchor {
+                    pts: 8_589_000_000,
+                    at_us: 1_800_000_033_000_000,
+                    rate_ppb: -1200,
+                }),
+                next: Some(WireNext {
+                    from_pts: 900_000,
+                    anchor: WireAnchor {
+                        pts: 8_589_000_000,
+                        at_us: 1_800_000_035_000_000,
+                        rate_ppb: 0,
+                    },
+                }),
+                pts_shift: 0,
+                state: "behind".to_owned(),
+                reason: Some("too_far_behind".to_owned()),
+                reason_ms: Some(1500),
+                target_us: Some(33_000_000),
+                members: vec![WireMember {
+                    node: "n2".to_owned(),
+                    state: "aligned".to_owned(),
+                    reason: None,
+                    lag_us: Some(12_000_000),
+                    delay_us: Some(21_000_000),
+                    error_us: Some(-40),
+                    floor_us: None,
+                    max_us: None,
+                    present: true,
+                    clock_bound_us: None,
+                }],
+            }],
+        };
+        let body = serde_json::to_vec(&request).unwrap();
+        assert_eq!(
+            std::str::from_utf8(&body).unwrap(),
+            concat!(
+                r#"{"term":7,"page":1,"clock_us":1800000000000000,"after":"news","plans":[{"key":"sport","#,
+                r#""generation":3,"anchor":{"pts":8589000000,"at_us":1800000033000000,"rate_ppb":-1200},"#,
+                r#""next":{"from_pts":900000,"anchor":{"pts":8589000000,"at_us":1800000035000000}},"#,
+                r#""state":"behind","reason":"too_far_behind","reason_ms":1500,"target_us":33000000,"#,
+                r#""members":[{"node":"n2","state":"aligned","lag_us":12000000,"delay_us":21000000,"#,
+                r#""error_us":-40,"present":true}]}]}"#
+            )
+        );
+        let answer = ExchangeAnswer {
+            clock_us: 1_800_000_000_000_250,
+            facts: vec![WireFacts {
+                key: "sport".to_owned(),
+                stream: "sport".to_owned(),
+                state: "aligned".to_owned(),
+                reason: None,
+                reason_ms: None,
+                input: Some("a".to_owned()),
+                fed_from: Vec::new(),
+                samples: vec![WireSample {
+                    pts: 900_000,
+                    digest: 0x0123_4567_89ab_cdef,
+                    arrival_us: 1_799_999_990_000_000,
+                }],
+                edge: None,
+                floor_us: 2_000_000,
+                max_us: 30_000_000,
+                delay_us: Some(21_000_000),
+                target_delay_us: Some(21_000_000),
+                error_us: Some(-40),
+                buffer_bytes: 42_000_000,
+                applied: Some(WireApplied {
+                    generation: 3,
+                    anchor: WireAnchor {
+                        pts: 8_589_000_000,
+                        at_us: 1_800_000_033_000_000,
+                        rate_ppb: -1200,
+                    },
+                    next: None,
+                }),
+                policy: WirePolicy {
+                    retarget: RetargetWire::Auto,
+                    raise_after_s: 60,
+                    tolerance_ms: 250,
+                },
+                counters: WireCounters {
+                    steps_wait: 1,
+                    steps_drop: 0,
+                    gaps: 2,
+                },
+            }],
+            more: false,
+        };
+        assert_eq!(
+            serde_json::to_string(&answer).unwrap(),
+            concat!(
+                r#"{"clock_us":1800000000000250,"facts":[{"key":"sport","stream":"sport","state":"aligned","#,
+                r#""input":"a","samples":[{"pts":900000,"digest":"0123456789abcdef","arrival_us":1799999990000000}],"#,
+                r#""floor_us":2000000,"max_us":30000000,"delay_us":21000000,"target_delay_us":21000000,"#,
+                r#""error_us":-40,"buffer_bytes":42000000,"applied":{"generation":3,"anchor":{"pts":8589000000,"#,
+                r#""at_us":1800000033000000,"rate_ppb":-1200}},"policy":{"retarget":"auto","raise_after_s":60,"#,
+                r#""tolerance_ms":250},"counters":{"steps_wait":1,"steps_drop":0,"gaps":2}}],"more":false}"#
+            )
+        );
+        let keys = SigningKeys::single(CLUSTER, b"test-vector-secret-0123456789abcdef");
+        let h = keys.sign_request(
+            "n0",
+            &RequestFacts {
+                method: "POST",
+                path_and_query: "/cluster/v1/align/exchange",
+                body_hash: &body_hash(&body),
+                audience: "n1",
+                range: "",
+                if_none_match: "",
+            },
+            1_800_000_000_000,
+            "000102030405060708090a0b0c0d0e0f",
+        );
+        assert_eq!(
+            h.signature,
+            "7dc1282d11cedb7e64a3f95703024e35f192cb2996a03532516ab1d44145fb8b"
+        );
+    }
+
     #[test]
     fn the_nonce_cache_has_a_quota_per_sender_and_expires_without_scans() {
         let mut cache = NonceCache::new(4);

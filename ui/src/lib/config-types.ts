@@ -156,6 +156,35 @@ export interface AlertRule {
 /** How serious an alert is. Ordered: `info` < `warning` < `critical`. */
 export type AlertSeverity = "info" | "warning" | "critical";
 
+/** Alignment defaults for every aligned stream (`settings.align`); `streams[].align` overrides
+ * any of them per stream. Changes apply live. */
+export interface AlignDefaults {
+  /** Bit-rate cap (Mbit/s) that bounds the memory of the alignment buffer: it never holds
+   * more than `max_s` times this rate. 1 to 200. */
+  max_bitrate_mbps?: number;
+  /** The most a server buffers to wait for the others (seconds). A server never buffers
+   * more than this: when it would have to, it runs ahead of the group instead. Must be
+   * above `min_s`. 2 to 120. */
+  max_s?: number;
+  /** The buffer (seconds) of the server that receives the channel last: the least delay the
+   * whole group plays with. 1 to 60. */
+  min_s?: number;
+  /** How long (seconds) a server must stay behind before the group target rises (with
+   * `retarget: auto`). 10 to 3600. */
+  raise_after_s?: number;
+  /** Whether the group target may rise for a server that stays behind: `auto` (it may; it
+   * never falls by itself) or `manual` (only on request). */
+  retarget?: AlignRetarget;
+  /** The most the clock servo may speed up or slow down playback to hold the schedule, in
+   * parts per million. 0 turns the servo off. 0 to 20000. */
+  slew_ppm?: number;
+  /** A server within this many milliseconds of the schedule counts as aligned. 50 to 2000. */
+  tolerance_ms?: number;
+}
+
+/** How the group target of an aligned channel follows a server that stays behind. */
+export type AlignRetarget = "auto" | "manual";
+
 /** The keyword `all`, used where either a list or everything can be given. */
 export type AllKeyword = "all";
 
@@ -5959,6 +5988,9 @@ export interface SessionStats {
 
 /** Process-wide tuning. Changing `threads` or the bus sizes needs a process restart. */
 export interface Settings {
+  /** Cluster alignment defaults for every stream with an `align` section;
+   * `streams[].align` overrides them per stream. Changes apply live. */
+  align?: AlignDefaults;
   /** The audit log: who changed what, when and from where, kept as JSON Lines files under
    * `data_dir/audit/` (one per month). Applies live. */
   audit?: AuditSettings;
@@ -6273,6 +6305,10 @@ export interface StaticUser {
 
 /** One stream: a set of redundant inputs, processing, and outputs. */
 export interface Stream {
+  /** Cluster alignment: play this channel at the same moment as on the other servers of the
+   * cluster. Its presence turns alignment on (`{}` uses the defaults of `settings.align`).
+   * With inline `transcode` the alignment sits in front of the transcoder. */
+  align?: StreamAlign | null;
   /** Redundancy between the inputs: overrides of `settings.failover` for this stream. */
   backup?: Backup;
   /** Category (group) of the stream in M3U playlists (`group-title`). */
@@ -6338,6 +6374,37 @@ export interface Stream {
   /** Channel id of the stream in M3U playlists (`tvg-id`). Default: `epg.xmltv_id`, else
    * the stream id. */
   tvg_id?: string | null;
+}
+
+/** Alignment of one stream (`streams[].align`). Its presence turns alignment on; the empty
+ * section `{}` aligns with every server that runs the channel with `align`, with the
+ * defaults of `settings.align`. Every value left out comes from `settings.align`. */
+export interface StreamAlign {
+  /** Channels with the same key are the same channel on every server. Default: the stream
+   * id. */
+  key?: string | null;
+  /** Override of `settings.align.max_bitrate_mbps`: the memory bound of the buffer. */
+  max_bitrate_mbps?: number | null;
+  /** Override of `settings.align.max_s`: the most a server buffers to wait for the others;
+   * it never buffers more and runs ahead instead. */
+  max_s?: number | null;
+  /** Override of `settings.align.min_s`: the buffer of the server that receives the channel
+   * last. */
+  min_s?: number | null;
+  /** Override of `settings.align.raise_after_s`: how long a server must be behind before the
+   * group target rises. */
+  raise_after_s?: number | null;
+  /** Override of `settings.align.retarget`: `auto` lets the group target rise for a server
+   * that stays behind, `manual` only on request. It never falls by itself. */
+  retarget?: AlignRetarget | null;
+  /** Override of `settings.align.slew_ppm`: the limit of the clock servo. */
+  slew_ppm?: number | null;
+  /** Override of `settings.align.tolerance_ms`: within this of the schedule a server counts
+   * as aligned. */
+  tolerance_ms?: number | null;
+  /** The nodes and groups to align with: ids of `cluster.nodes` and `cluster.groups` (this
+   * node's own id is ignored). Empty: every server that runs the channel with `align`. */
+  with?: string[];
 }
 
 /** The per-stream cluster settings (`streams[].cluster`): the hook of intra-cluster
@@ -7363,7 +7430,7 @@ export interface WebRtcConfig {
 }
 
 /** An event a webhook can be told about. */
-export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "tr101290_p1" | "tr101290_p2" | "tr101290_p3" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag" | "tls_cert_expiring" | "listener_failed" | "hook_failing" | "hook_recovered" | "config_changed" | "rule_firing" | "rule_resolved" | "hook_queue_dropping" | "provisioning_pending";
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "tr101290_p1" | "tr101290_p2" | "tr101290_p3" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag" | "tls_cert_expiring" | "listener_failed" | "align_lost" | "align_restored" | "align_retarget" | "hook_failing" | "hook_recovered" | "config_changed" | "rule_firing" | "rule_resolved" | "hook_queue_dropping" | "provisioning_pending";
 
 /** Orbital position side. */
 export type WestEast = "west" | "east";

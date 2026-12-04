@@ -40,6 +40,12 @@ tab, so leave the switch off unless you make separate transcoded streams.
   you are on it.
 - A server older than this setting does not know `ui.features`; the dashboard then treats every feature as off.
 
+## Alignment needs no switch
+
+Cluster alignment is not a feature switch. The **Alignment** tab under Nodes is there whenever the config has a cluster,
+and alignment itself is turned on per stream (`streams[].align`, the **Align across servers** section on the stream's
+Cluster tab, or the bulk recipe of the same name). See [alignment.md](alignment.md).
+
 ## Provisioning tab
 
 The **Provisioning** tab under Streams, where streams that follow a provider's channel list are reviewed (see

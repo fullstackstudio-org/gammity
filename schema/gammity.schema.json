@@ -448,6 +448,81 @@
         }
       ]
     },
+    "AlignDefaults": {
+      "additionalProperties": false,
+      "description": "Alignment defaults for every aligned stream (`settings.align`); `streams[].align` overrides\nany of them per stream. Changes apply live.",
+      "properties": {
+        "max_bitrate_mbps": {
+          "default": 20,
+          "description": "Bit-rate cap (Mbit/s) that bounds the memory of the alignment buffer: it never holds\nmore than `max_s` times this rate. 1 to 200.",
+          "format": "uint32",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_s": {
+          "default": 30,
+          "description": "The most a server buffers to wait for the others (seconds). A server never buffers\nmore than this: when it would have to, it runs ahead of the group instead. Must be\nabove `min_s`. 2 to 120.",
+          "format": "uint32",
+          "maximum": 120,
+          "minimum": 2,
+          "type": "integer"
+        },
+        "min_s": {
+          "default": 2,
+          "description": "The buffer (seconds) of the server that receives the channel last: the least delay the\nwhole group plays with. 1 to 60.",
+          "format": "uint32",
+          "maximum": 60,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "raise_after_s": {
+          "default": 60,
+          "description": "How long (seconds) a server must stay behind before the group target rises (with\n`retarget: auto`). 10 to 3600.",
+          "format": "uint32",
+          "maximum": 3600,
+          "minimum": 10,
+          "type": "integer"
+        },
+        "retarget": {
+          "$ref": "#/$defs/AlignRetarget",
+          "default": "auto",
+          "description": "Whether the group target may rise for a server that stays behind: `auto` (it may; it\nnever falls by itself) or `manual` (only on request)."
+        },
+        "slew_ppm": {
+          "default": 200,
+          "description": "The most the clock servo may speed up or slow down playback to hold the schedule, in\nparts per million. 0 turns the servo off. 0 to 20000.",
+          "format": "uint32",
+          "maximum": 20000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tolerance_ms": {
+          "default": 100,
+          "description": "A server within this many milliseconds of the schedule counts as aligned. 50 to 2000.",
+          "format": "uint32",
+          "maximum": 2000,
+          "minimum": 50,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "AlignRetarget": {
+      "description": "How the group target of an aligned channel follows a server that stays behind.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "The group target may rise by itself for a server that stays behind (never above\n`max_s`, and it never falls by itself).",
+          "type": "string"
+        },
+        {
+          "const": "manual",
+          "description": "The target rises only when the operator asks for it.",
+          "type": "string"
+        }
+      ]
+    },
     "AllKeyword": {
       "description": "The keyword `all`, used where either a list or everything can be given.",
       "oneOf": [
@@ -17984,6 +18059,11 @@
       "additionalProperties": false,
       "description": "Process-wide tuning. Changing `threads` or the bus sizes needs a process restart.",
       "properties": {
+        "align": {
+          "$ref": "#/$defs/AlignDefaults",
+          "default": {},
+          "description": "Cluster alignment defaults for every stream with an `align` section;\n`streams[].align` overrides them per stream. Changes apply live."
+        },
         "audit": {
           "$ref": "#/$defs/AuditSettings",
           "default": {},
@@ -18734,6 +18814,17 @@
       "additionalProperties": false,
       "description": "One stream: a set of redundant inputs, processing, and outputs.",
       "properties": {
+        "align": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamAlign"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Cluster alignment: play this channel at the same moment as on the other servers of the\ncluster. Its presence turns alignment on (`{}` uses the defaults of `settings.align`).\nWith inline `transcode` the alignment sits in front of the transcoder."
+        },
         "backup": {
           "$ref": "#/$defs/Backup",
           "default": {},
@@ -18928,6 +19019,98 @@
       "required": [
         "id"
       ],
+      "type": "object"
+    },
+    "StreamAlign": {
+      "additionalProperties": false,
+      "description": "Alignment of one stream (`streams[].align`). Its presence turns alignment on; the empty\nsection `{}` aligns with every server that runs the channel with `align`, with the\ndefaults of `settings.align`. Every value left out comes from `settings.align`.",
+      "properties": {
+        "key": {
+          "description": "Channels with the same key are the same channel on every server. Default: the stream\nid.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_bitrate_mbps": {
+          "description": "Override of `settings.align.max_bitrate_mbps`: the memory bound of the buffer.",
+          "format": "uint32",
+          "maximum": 200,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_s": {
+          "description": "Override of `settings.align.max_s`: the most a server buffers to wait for the others;\nit never buffers more and runs ahead instead.",
+          "format": "uint32",
+          "maximum": 120,
+          "minimum": 2,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "min_s": {
+          "description": "Override of `settings.align.min_s`: the buffer of the server that receives the channel\nlast.",
+          "format": "uint32",
+          "maximum": 60,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "raise_after_s": {
+          "description": "Override of `settings.align.raise_after_s`: how long a server must be behind before the\ngroup target rises.",
+          "format": "uint32",
+          "maximum": 3600,
+          "minimum": 10,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "retarget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AlignRetarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Override of `settings.align.retarget`: `auto` lets the group target rise for a server\nthat stays behind, `manual` only on request. It never falls by itself."
+        },
+        "slew_ppm": {
+          "description": "Override of `settings.align.slew_ppm`: the limit of the clock servo.",
+          "format": "uint32",
+          "maximum": 20000,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tolerance_ms": {
+          "description": "Override of `settings.align.tolerance_ms`: within this of the schedule a server counts\nas aligned.",
+          "format": "uint32",
+          "maximum": 2000,
+          "minimum": 50,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "with": {
+          "description": "The nodes and groups to align with: ids of `cluster.nodes` and `cluster.groups` (this\nnode's own id is ignored). Empty: every server that runs the channel with `align`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
       "type": "object"
     },
     "StreamCluster": {
@@ -22536,6 +22719,21 @@
         {
           "const": "listener_failed",
           "description": "An HTTP listener problem that gammity worked around: a changed listener could not\nstart (bind or TLS) and the previous one keeps running, a renewed certificate could not\nbe loaded (the previous one stays in use), a config with unusable TLS files was refused,\nor a listener change that was not confirmed in time was rolled back. The stream is\nempty, `input` names the listener, `reason` what happened.",
+          "type": "string"
+        },
+        {
+          "const": "align_lost",
+          "description": "A stream with `align` has not held the plan of its group for 10 s (it is behind, ahead,\nwithout a plan or on another timeline); sent once, until it is aligned again. `reason`\nnames the state and why.",
+          "type": "string"
+        },
+        {
+          "const": "align_restored",
+          "description": "A stream that was reported with `align_lost` is aligned (or converging) again.",
+          "type": "string"
+        },
+        {
+          "const": "align_retarget",
+          "description": "The decider moved the group target of an align set, by an operator's request or by the\nautomatic rise. `stream` is the stream of the controller with that align key (empty\nwhen it has none: `input` then names the key), `reason` the old and new target, the\npause or skip that makes in the output, and who asked.",
           "type": "string"
         },
         {

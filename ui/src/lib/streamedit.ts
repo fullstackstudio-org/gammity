@@ -28,6 +28,7 @@ export const STREAM_PLACEMENT: Record<string, Placement> = {
   image: { tab: 'settings', area: 'key' },
   quality: { tab: 'settings', area: 'key' },
   placement: { tab: 'cluster', area: 'key' },
+  align: { tab: 'cluster', area: 'key' },
   enabled: { tab: 'settings', area: 'header' },
   inputs: { tab: 'inputs', area: 'key' },
   backup: { tab: 'inputs', area: 'key' },

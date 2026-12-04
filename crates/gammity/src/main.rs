@@ -1153,6 +1153,8 @@ fn main() -> ExitCode {
             config,
             read_only_config,
         } => {
+            // Raise first (no thread yet); `run` logs the outcome once its logger exists.
+            gammity::rlimit::raise();
             limit_ocr_threads(&config);
             keep_cuda_kernels(&config);
             report(gammity::run::run(&config, read_only_config))

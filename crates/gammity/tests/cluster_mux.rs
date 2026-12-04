@@ -7,7 +7,7 @@
 //! The multiplex runs on one node, pulling `tv` from the node that ingests it; the node that
 //! runs it is killed; the multiplex moves to another node after the fence and the packets
 //! then arrive from that node only. Throughout, the receiver never hears the multiplex from
-//! two nodes within 200 ms, also when the node is partitioned instead of killed.
+//! two nodes at once (their datagrams never interleave), also when the node is partitioned instead of killed.
 
 #![allow(
     clippy::unwrap_used,
@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use support::cluster::{Options, TestCluster, get, send};
+use support::one_sender;
 
 fn fixture() -> String {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -128,19 +129,16 @@ impl Receiver {
             .is_some_and(|(t, _)| t.elapsed() < window)
     }
 
-    /// Asserts that no 200 ms window holds datagrams of two sources: the multiplex is never
-    /// sent by two nodes at once.
+    /// Whether a datagram arrived in the last `window` from a source first heard at or after
+    /// `since` (see [`one_sender::hearing_new`]).
+    fn hearing_new(&self, window: Duration, since: Instant) -> bool {
+        one_sender::hearing_new(&self.seen.lock().unwrap(), window, since)
+    }
+
+    /// Asserts that the multiplex is never sent by two nodes at once (see
+    /// [`one_sender::assert_one_sender`]).
     fn assert_one_sender(&self) {
-        let seen = self.seen.lock().unwrap();
-        let window = Duration::from_millis(200);
-        for (i, (t, from)) in seen.iter().enumerate() {
-            for (u, other) in seen[i + 1..].iter() {
-                if u.duration_since(*t) > window {
-                    break;
-                }
-                assert_eq!(from, other, "two nodes sent the multiplex within 200 ms");
-            }
-        }
+        one_sender::assert_one_sender(&self.seen.lock().unwrap(), "the multiplex");
     }
 }
 
@@ -206,11 +204,20 @@ fn settled(c: &TestCluster, alive: &[usize]) -> usize {
 
 #[test]
 fn a_killed_node_moves_its_multiplex_and_only_the_new_node_sends() {
+    let began = Instant::now();
     let rx = Receiver::start();
     let mut c = start("mux-kill", rx.port);
     let ctl = settled(&c, &[0, 1, 2]);
     // The multiplex on a node that is not the controller (so its loss moves nothing else).
     let victim = (0..3).find(|&i| i != ctl).unwrap();
+    // The push to wait for: the victim's, a new sender when the multiplex has to move there
+    // (the old node's push goes on until it applied the table, and a victim cut off or killed
+    // before it ever sent would leave the survivors' sender as the only one).
+    let push_since = if placement(&c, ctl)["mux:m"].0 == format!("n{victim}") {
+        began
+    } else {
+        Instant::now()
+    };
     if placement(&c, ctl)["mux:m"].0 != format!("n{victim}") {
         let r = send(
             c.nodes[ctl].api(),
@@ -231,9 +238,11 @@ fn a_killed_node_moves_its_multiplex_and_only_the_new_node_sends() {
                 .is_some_and(|(n, from)| *n == format!("n{victim}") && from.is_none())
         },
     );
-    c.wait_until("the multiplex arrives", Duration::from_secs(30), |_| {
-        rx.hearing(Duration::from_millis(500))
-    });
+    c.wait_until(
+        "the multiplex from the victim",
+        Duration::from_secs(30),
+        |_| rx.hearing_new(Duration::from_millis(500), push_since),
+    );
     // The multiplex page of any node says where it runs.
     let status = api(&c, ctl, "/api/v1/multiplexes/m/status")["data"].clone();
     assert_eq!(status["cluster"]["id"], "mux:m", "{status}");
@@ -298,10 +307,19 @@ fn a_killed_node_moves_its_multiplex_and_only_the_new_node_sends() {
 /// the multiplex. After the heal there is still one sender.
 #[test]
 fn a_partitioned_node_stops_its_multiplex_before_another_node_sends_it() {
+    let began = Instant::now();
     let rx = Receiver::start();
     let c = start("mux-part", rx.port);
     let ctl = settled(&c, &[0, 1, 2]);
     let victim = (0..3).find(|&i| i != ctl).unwrap();
+    // The push to wait for: the victim's, a new sender when the multiplex has to move there
+    // (the old node's push goes on until it applied the table, and a victim cut off or killed
+    // before it ever sent would leave the survivors' sender as the only one).
+    let push_since = if placement(&c, ctl)["mux:m"].0 == format!("n{victim}") {
+        began
+    } else {
+        Instant::now()
+    };
     if placement(&c, ctl)["mux:m"].0 != format!("n{victim}") {
         let r = send(
             c.nodes[ctl].api(),
@@ -322,9 +340,11 @@ fn a_partitioned_node_stops_its_multiplex_before_another_node_sends_it() {
                 .is_some_and(|(n, from)| *n == format!("n{victim}") && from.is_none())
         },
     );
-    c.wait_until("the multiplex arrives", Duration::from_secs(30), |_| {
-        rx.hearing(Duration::from_millis(500))
-    });
+    c.wait_until(
+        "the multiplex from the victim",
+        Duration::from_secs(30),
+        |_| rx.hearing_new(Duration::from_millis(500), push_since),
+    );
     let others: Vec<usize> = (0..3).filter(|&i| i != victim).collect();
     let cut = Instant::now();
     c.partition(&[victim], &others);
@@ -412,4 +432,10 @@ fn a_moved_multiplex_is_sent_by_one_node_at_a_time() {
         "the target sends, not the old node"
     );
     rx.assert_one_sender();
+}
+
+/// The one-sender check passes the handover seen under load and fails an overlap.
+#[test]
+fn the_one_sender_check_tells_a_handover_from_an_overlap() {
+    one_sender::self_test_handover_vs_overlap();
 }

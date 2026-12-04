@@ -24,6 +24,7 @@ use crate::{
 };
 
 mod adapters;
+mod align;
 mod av1;
 mod cas;
 mod clients;
@@ -470,6 +471,7 @@ impl Validator {
         self.ladders(c);
         self.av1_outputs(c);
         self.cluster(c);
+        self.aligns(c);
         self.link(c);
         self.nodes(c);
         self.dvr(c);

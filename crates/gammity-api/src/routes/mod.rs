@@ -2,6 +2,7 @@
 
 pub mod access;
 pub(crate) mod adapters;
+pub(crate) mod align;
 pub(crate) mod audit;
 pub(crate) mod bulk;
 pub(crate) mod bulk_edit;
