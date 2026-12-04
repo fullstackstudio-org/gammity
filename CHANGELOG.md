@@ -7,6 +7,10 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-04
+
+A fix release: servers on 0.7.0 can update with `gammity update` again.
+
 ### Fixed
 
 - **`gammity update` from 0.7.0 refused 0.8.0** ("the new binary failed its smoke test"): 0.8.0 prints the commit,
