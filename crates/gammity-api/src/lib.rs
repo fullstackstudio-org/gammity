@@ -41,6 +41,7 @@ pub mod plan;
 pub mod play;
 mod playlist;
 mod preview_http;
+pub mod provisioning;
 mod psi_detail;
 pub mod quality;
 mod router;

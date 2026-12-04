@@ -526,20 +526,72 @@ fn check_url(
     if kind == ResolveKind::Srt && url.port().is_none() {
         return Err(format!("`{what}` must be srt://host:port"));
     }
-    let listed = patterns.matches(&host);
-    if !patterns.is_empty() && !listed {
+    let listed = host_policy(&host, patterns, what, false)?;
+    Ok((url, listed))
+}
+
+/// The host policy shared by every address a hook names: with `allowed_hosts` the host must
+/// match an entry; loopback, link-local, unspecified and (unless `multicast_ok`) multicast
+/// literals and `localhost` only when listed. Returns whether the host is listed.
+fn host_policy(
+    host: &HostOf,
+    patterns: &HostPatterns,
+    what: &str,
+    multicast_ok: bool,
+) -> Result<bool, String> {
+    let listed = patterns.matches(host);
+    // A multicast group has no owner to list: where the type takes one, it always passes.
+    let free_multicast = multicast_ok && matches!(host, HostOf::Ip(ip) if ip.is_multicast());
+    if !patterns.is_empty() && !listed && !free_multicast {
         return Err(format!("the host of `{what}` is not in allowed_hosts"));
     }
-    let special = match &host {
+    let special = match host {
         HostOf::Name(d) => d == "localhost" || d.ends_with(".localhost"),
-        HostOf::Ip(ip) => is_special(*ip),
+        HostOf::Ip(ip) => is_special(*ip) && !(multicast_ok && ip.is_multicast()),
     };
     if special && !listed {
         return Err(format!(
             "the host of `{what}` is a local, link-local or multicast address that allowed_hosts does not list"
         ));
     }
-    Ok((url, listed))
+    Ok(listed)
+}
+
+/// Checks the address of an input a provisioning answer names (`url` for `http`, `hls`,
+/// `rtsp`, `rtmp`; `srt://host:port` for `srt`) against the scheme of the type, the length
+/// limit and the host policy of `input.resolve`, with the `allowed_hosts` of the endpoint.
+///
+/// # Errors
+///
+/// The rule the address breaks (never the address).
+pub(crate) fn check_input_url(
+    raw: &str,
+    kind: ResolveKind,
+    allowed_hosts: &[String],
+    what: &str,
+) -> Result<(), String> {
+    check_url(raw, kind, &HostPatterns::new(allowed_hosts), what).map(|_| ())
+}
+
+/// Checks the address of a `udp` input against the host policy of `input.resolve`: a
+/// multicast group is fine (even with `allowed_hosts`), loopback, link-local and unspecified addresses only when listed
+/// in `allowed_hosts`.
+///
+/// # Errors
+///
+/// The rule the address breaks (never the address).
+pub(crate) fn check_udp_address(
+    ip: IpAddr,
+    allowed_hosts: &[String],
+    what: &str,
+) -> Result<(), String> {
+    host_policy(
+        &HostOf::Ip(ip),
+        &HostPatterns::new(allowed_hosts),
+        what,
+        true,
+    )
+    .map(|_| ())
 }
 
 /// The entries of `allowed_hosts`.
