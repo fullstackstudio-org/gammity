@@ -5,8 +5,10 @@
 //! - [`answer`]: turns the answer of a `source.discover` hook into a checked channel list.
 //! - [`propose`]: turns (config, source, channels) into a proposal and applies it to a config
 //!   draft. Both are pure: no I/O, no clock, no global state.
+//! - [`metadata`]: the sources of type `metadata` (`stream.metadata`): their answer, their
+//!   `update`-only proposal and their precedence over `discover` sources.
 //! - [`run`]: the schedule, the last good answer on disk, the proposals, review and
-//!   automatic apply.
+//!   automatic apply, for both source types.
 //!
 //! A source that leaves the config stops managing its streams: they keep their `provisioned`
 //! marker (the config check warns that nothing keeps them in step) and stay as they are; the
@@ -27,6 +29,5 @@ use crate::ApiState;
 /// Starts the provisioning runner of the running config (once per process; every task ends
 /// with `cancel`).
 pub fn start(state: &ApiState, cancel: CancellationToken) {
-    metadata::start(state, cancel.child_token());
     run::start(state, cancel);
 }
