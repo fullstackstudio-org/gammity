@@ -366,10 +366,18 @@ fn check_url(
     if kind == OutputResolveKind::Srt && url.port().is_none() {
         return Err("`url` must be srt://host:port".to_owned());
     }
-    let configured = Url::parse(&request.url)
-        .ok()
-        .and_then(|u| u.host_str().map(HostOf::parse));
-    if configured.is_some_and(|c| same_host(&c, &host)) {
+    let configured_url = Url::parse(&request.url).ok();
+    let on_host = configured_url
+        .as_ref()
+        .and_then(|u| u.host_str().map(HostOf::parse))
+        .is_some_and(|c| same_host(&c, &host));
+    // The configured credentials only travel the way they were configured: an answer for the
+    // configured host that drops its TLS (https to http, rtmps to rtmp) does not count as the
+    // configured host, so they are never sent over it.
+    let downgrade = configured_url
+        .as_ref()
+        .is_some_and(|c| secure_scheme(c.scheme()) && !secure_scheme(url.scheme()));
+    if on_host && !downgrade {
         return Ok((url.to_string(), AddressGuard::any(), true));
     }
     // A lone `*` allows every host (the config check warns about it).
@@ -381,6 +389,13 @@ fn check_url(
         .cloned()
         .collect();
     let patterns = HostPatterns::new(&entries);
+    if on_host && !star && !patterns.matches(&host) {
+        return Err(
+            "`url` drops the TLS of the configured scheme; the configured credentials are only \
+             sent over it (list the host in allowed_hosts to push there without them)"
+                .to_owned(),
+        );
+    }
     if !star && patterns.is_empty() {
         return Err(
             "the host of `url` is not the configured host and allowed_hosts lists no other"
@@ -405,6 +420,11 @@ fn check_url(
         AddressGuard::strict()
     };
     Ok((url.to_string(), guard, false))
+}
+
+/// Whether `scheme` runs over TLS.
+fn secure_scheme(scheme: &str) -> bool {
+    matches!(scheme, "https" | "rtmps")
 }
 
 fn same_host(a: &HostOf, b: &HostOf) -> bool {

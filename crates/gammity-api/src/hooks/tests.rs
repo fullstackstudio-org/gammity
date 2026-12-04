@@ -20,6 +20,8 @@ pub(super) struct Reply {
     headers: Vec<(&'static str, String)>,
     body: Vec<u8>,
     delay: Duration,
+    /// Answered only once the gate has a permit (it stays open after that).
+    gate: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl Reply {
@@ -29,11 +31,18 @@ impl Reply {
             headers: Vec::new(),
             body: body.into(),
             delay: Duration::ZERO,
+            gate: None,
         }
     }
 
     pub(super) fn delayed(mut self, delay: Duration) -> Self {
         self.delay = delay;
+        self
+    }
+
+    /// Holds the answer until `gate` gets a permit (`add_permits(1)` opens it for good).
+    pub(super) fn held(mut self, gate: Arc<tokio::sync::Semaphore>) -> Self {
+        self.gate = Some(gate);
         self
     }
 
@@ -106,6 +115,9 @@ impl Server {
                             .push(request);
                         let r = reply(count.fetch_add(1, Ordering::SeqCst));
                         tokio::time::sleep(r.delay).await;
+                        if let Some(gate) = &r.gate {
+                            let _ = gate.acquire().await;
+                        }
                         let mut head = format!(
                             "HTTP/1.1 {} X\r\ncontent-length: {}\r\nconnection: close\r\n",
                             r.status,

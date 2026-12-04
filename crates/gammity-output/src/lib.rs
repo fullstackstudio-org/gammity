@@ -202,7 +202,7 @@ pub(crate) fn variant_stream_ok(stream: &str) -> bool {
 /// CBR transport stream of `bitrate_bps`. Only `udp` (paced pre-shaped: no padding, no PCR
 /// restamping), `http_ts` and `srt` are possible; validation keeps the others out. A
 /// multiplex is no stream, so no `output.resolve` binding: its outputs use their configured
-/// destination.
+/// destination (validation refuses `resolve` on them).
 pub fn factory_for_mux(
     mux_id: &str,
     name: Option<&str>,
