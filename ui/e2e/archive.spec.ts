@@ -260,7 +260,10 @@ test('a range marked by hand is exported with its own start and length, and warn
   const pad = (n: number) => String(n).padStart(2, '0');
   const local = (ms: number) => {
     const d = new Date(ms);
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    // Chromium stores a datetime-local value without ":00" seconds, and fill() refuses a value that
+    // does not read back the same, so whole minutes leave the seconds out.
+    const secs = d.getSeconds() === 0 ? '' : `:${pad(d.getSeconds())}`;
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}${secs}`;
   };
   await page.getByLabel('Clip to').fill(local(now - 35 * MIN));
   await expect(estimate).not.toContainText('gap');
