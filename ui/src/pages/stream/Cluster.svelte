@@ -9,6 +9,7 @@
   import { live } from '../../lib/live.svelte';
   import Field from '../../lib/form/Field.svelte';
   import FormSection from '../../lib/form/FormSection.svelte';
+  import AlignSection from '../../lib/components/AlignSection.svelte';
   import ForwardPanel from '../../lib/components/ForwardPanel.svelte';
   import PlacementForm from '../../lib/components/PlacementForm.svelte';
   import StatusMark from '../../lib/components/StatusMark.svelte';
@@ -90,6 +91,8 @@
         </div>
       </FormSection>
     {/if}
+
+    <AlignSection {st} />
 
     <FormSection
       title="Forward downstream"

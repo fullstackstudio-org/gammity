@@ -148,3 +148,33 @@ test('category sets or clears, tags and on/off are plain bulk actions', () => {
   assert.deepEqual(recipe('disable').action, { action: 'disable' });
   assert.equal(recipe('enable').operations, undefined);
 });
+
+test('align across servers: turn on sets who to align with and the delays that were given', () => {
+  const r = recipe('align', { mode: 'on', min_s: '3', max_s: '45' });
+  assert.deepEqual(r.errors, []);
+  const after = run(stream('a'), r.operations);
+  assert.deepEqual(after.align, { with: [], min_s: 3, max_s: 45 });
+  const some = recipe('align', { mode: 'on', with: 'pick', servers: ['edge', 'n2'] });
+  assert.deepEqual(run(stream('a'), some.operations).align, { with: ['edge', 'n2'] });
+  assert.match(recipe('align', { mode: 'on', with: 'pick' }).errors[0], /pick at least one/);
+  assert.match(recipe('align', { mode: 'on', min_s: '10', max_s: '5' }).errors[0], /more than the shortest/);
+});
+
+test('align across servers: change keeps what is not given and leaves out streams that do not align', () => {
+  const r = recipe('align', { mode: 'change', max_s: '60' });
+  assert.deepEqual(r.errors, []);
+  const s = stream('a', [], { align: { with: ['edge'], min_s: 3 } });
+  assert.deepEqual(run(s, r.operations).align, { with: ['edge'], min_s: 3, max_s: 60 });
+  const { keep, skipped } = splitStreams({ streams: [s, stream('b')] }, ['a', 'b'], r);
+  assert.deepEqual(keep, ['a']);
+  assert.deepEqual(skipped, [{ id: 'b', reason: 'it does not align' }]);
+  assert.match(recipe('align', { mode: 'change' }).errors[0], /shortest or a longest/);
+});
+
+test('align across servers: turn off removes the section from streams that have it', () => {
+  const r = recipe('align', { mode: 'off' });
+  assert.equal('align' in run(stream('a', [], { align: { min_s: 3 } }), r.operations), false);
+  const { keep, skipped } = splitStreams({ streams: [stream('a', [], { align: {} }), stream('b')] }, ['a', 'b'], r);
+  assert.deepEqual(keep, ['a']);
+  assert.equal(skipped[0].reason, 'alignment is off already');
+});

@@ -8,6 +8,7 @@ import type {
   AdapterRow,
   AdapterSample,
   AdapterScan,
+  ClusterAlign,
   ClusterLive,
   ConfigStatus,
   ConfigView,
@@ -173,6 +174,9 @@ class LiveState {
   /** The cluster (topic `cluster`, while a page watches it): overview, jobs, DVR and balancer of this node. Last wins. */
   cluster = $state.raw<ClusterLive | null>(null);
 
+  /** The alignment sets and aligned streams (topic `align`, while a page watches it). Last wins. */
+  align = $state.raw<ClusterAlign | null>(null);
+
   /** The DVB adapters in config order (topic `adapters`, while a page watches it). */
   adapterOrder = $state<string[]>([]);
   adapterRows = $state<Record<string, AdapterRow>>({});
@@ -203,6 +207,8 @@ class LiveState {
   private linkWatchers = 0;
   /** Pages that watch the cluster. */
   private clusterWatchers = 0;
+  /** Pages that watch the alignment sets. */
+  private alignWatchers = 0;
   /** Pages that watch the adapter list. */
   private adapterListWatchers = 0;
   /** Adapters with an open detail page, with how many pages watch them. */
@@ -276,6 +282,7 @@ class LiveState {
     this.muxPsi = {};
     this.configRaw = null;
     this.cluster = null;
+    this.align = null;
     this.loaded = false;
     this.sessions = [];
     this.sessionsLoaded = false;
@@ -366,6 +373,18 @@ class LiveState {
   unwatchCluster() {
     this.clusterWatchers = Math.max(0, this.clusterWatchers - 1);
     if (this.clusterWatchers === 0) this.sendTopics('unsubscribe', ['cluster']);
+  }
+
+  /** Starts the alignment updates (`align`); pair with `unwatchAlign`. */
+  watchAlign() {
+    this.alignWatchers += 1;
+    if (this.alignWatchers === 1) this.sendTopics('subscribe', ['align']);
+  }
+
+  /** Stops the alignment updates when no page watches them any more. */
+  unwatchAlign() {
+    this.alignWatchers = Math.max(0, this.alignWatchers - 1);
+    if (this.alignWatchers === 0) this.sendTopics('unsubscribe', ['align']);
   }
 
   /** The adapters in config order. */
@@ -548,6 +567,7 @@ class LiveState {
       if (this.casWatchers > 0) details.push('cas');
       if (this.linkWatchers > 0) details.push('link');
       if (this.clusterWatchers > 0) details.push('cluster');
+      if (this.alignWatchers > 0) details.push('align');
       if (this.adapterListWatchers > 0) details.push('adapters');
       for (const id of this.watchedAdapters.keys()) details.push(`adapter:${id}`);
       if (details.length > 0) ws.send(JSON.stringify({ type: 'subscribe', topics: details }));
@@ -735,6 +755,13 @@ class LiveState {
         // Latest wins: the message is the whole state, never a delta.
         const { type: _type, ...state } = m;
         this.cluster = state as ClusterLive;
+        break;
+      }
+      case 'align.snapshot':
+      case 'align.update': {
+        // Latest wins: the message is the whole state, never a delta.
+        const { type: _type, ...state } = m;
+        this.align = state as ClusterAlign;
         break;
       }
       case 'adapters.snapshot': {

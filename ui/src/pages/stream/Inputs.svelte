@@ -259,7 +259,11 @@
       {#key openAt}
         <ItemEditor {s} list="inputs" index={openAt} showDescramble={!!li?.analyzer?.scrambled || !!li?.descramble} sections>
           {#snippet status()}
-            {#if li?.stable || li?.fetch}<StableLine stable={li.stable} fetch={li.fetch} />{/if}
+            {#if li?.stable || li?.fetch}<StableLine
+                stable={li.stable}
+                fetch={li.fetch}
+                followMs={li.stable && st.cfg?.align && (current.stable as { delay_s?: number } | undefined)?.delay_s == null ? (st.detail?.align?.floor_ms ?? null) : null}
+              />{/if}
             {#if current.type === 'gammity'}<LinkInputPanel stream={st.id} input={String(current.id)} />{/if}
             {#if li?.t2mi}<T2miPanel t2mi={li.t2mi} subject="input {li.id}" />{/if}
             {#if li?.descramble}<DescramblePanel input={li.id} d={li.descramble} active={li.active} />{/if}

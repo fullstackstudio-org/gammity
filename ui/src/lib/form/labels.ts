@@ -46,6 +46,20 @@ export const FIELD_LABELS: Record<string, string> = {
       [`${a}.allow`, 'Allowed addresses'],
     ]),
   ),
+  // Cluster alignment: the same words in the stream section and in the defaults of Settings.
+  ...Object.fromEntries(
+    ['align', 'settings.align'].flatMap((a) => [
+      [`${a}.min_s`, 'Shortest delay'],
+      [`${a}.max_s`, 'Longest delay'],
+      [`${a}.retarget`, 'When a server stays behind'],
+      [`${a}.raise_after_s`, 'Raise the delay after a server was behind for'],
+      [`${a}.tolerance_ms`, 'Counts as aligned within'],
+      [`${a}.slew_ppm`, 'Largest clock correction'],
+      [`${a}.max_bitrate_mbps`, 'Bit-rate cap of the buffer'],
+    ]),
+  ),
+  'align.with': 'Align with',
+  'align.key': 'Name of the channel in the group',
   // Known clients and players: addresses and user agents, either or both.
   'settings.known_clients.match': 'Addresses',
   'settings.known_clients.user_agents': 'User agents',

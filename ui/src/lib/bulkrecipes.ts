@@ -11,11 +11,11 @@ import { typeBase } from './ids.ts';
 
 type Obj = Record<string, unknown>;
 
-export type RecipeGroup = 'Previews' | 'Outputs' | 'Recording' | 'Inputs' | 'Guide and labels' | 'State';
+export type RecipeGroup = 'Previews' | 'Outputs' | 'Recording' | 'Inputs' | 'Guide and labels' | 'Cluster' | 'State';
 
-export const RECIPE_GROUPS: RecipeGroup[] = ['Previews', 'Outputs', 'Recording', 'Inputs', 'Guide and labels', 'State'];
+export const RECIPE_GROUPS: RecipeGroup[] = ['Previews', 'Outputs', 'Recording', 'Inputs', 'Guide and labels', 'Cluster', 'State'];
 
-export type RecipeFieldKind = 'text' | 'number' | 'select' | 'softcams' | 'tags' | 'epg-source' | 'media';
+export type RecipeFieldKind = 'text' | 'number' | 'select' | 'softcams' | 'tags' | 'epg-source' | 'media' | 'servers';
 
 export interface RecipeField {
   key: string;
@@ -492,6 +492,76 @@ const RECIPES_LIST: RecipeDef[] = [
     },
   },
   {
+    key: 'align',
+    group: 'Cluster',
+    label: 'Align across servers',
+    title: 'Align across servers',
+    hint: 'Servers that carry the same channel play it at the same moment. Turn it on, change the delays, or turn it off.',
+    fields: [
+      {
+        key: 'mode',
+        label: 'What to do',
+        kind: 'select',
+        initial: 'on',
+        options: [
+          { value: 'on', label: 'Turn alignment on' },
+          { value: 'change', label: 'Change the values of streams that align' },
+          { value: 'off', label: 'Turn alignment off' },
+        ],
+      },
+      {
+        key: 'with',
+        label: 'Align with',
+        kind: 'select',
+        initial: 'all',
+        options: [
+          { value: 'all', label: 'All servers that run the channel' },
+          { value: 'pick', label: 'Only these servers and groups' },
+        ],
+        when: (v) => text(v, 'mode') === 'on',
+      },
+      { key: 'servers', label: 'Servers and groups', kind: 'servers', when: (v) => text(v, 'mode') === 'on' && text(v, 'with') === 'pick' },
+      {
+        key: 'min_s',
+        label: 'Shortest delay',
+        kind: 'text',
+        unit: 's',
+        placeholder: 'default',
+        hint: 'The server that receives the channel last plays it with this delay. Leave empty to keep the default (or the value the stream has).',
+        when: (v) => text(v, 'mode') !== 'off',
+      },
+      {
+        key: 'max_s',
+        label: 'Longest delay',
+        kind: 'text',
+        unit: 's',
+        placeholder: 'default',
+        hint: 'The most any server holds the channel to wait for the others.',
+        when: (v) => text(v, 'mode') !== 'off',
+      },
+    ],
+    build(v) {
+      const errors: string[] = [];
+      const mode = text(v, 'mode');
+      if (mode === 'off') {
+        return { operations: [{ op: 'unset', path: 'align' }], errors, skip: (stream) => (stream.align ? undefined : 'alignment is off already') };
+      }
+      const ops: BulkOp[] = [];
+      if (mode === 'on') {
+        const servers = text(v, 'with') === 'pick' ? list(v, 'servers') : [];
+        if (text(v, 'with') === 'pick' && servers.length === 0) errors.push('Servers and groups: pick at least one, or align with all servers');
+        ops.push({ op: 'set', path: 'align.with', value: servers });
+      }
+      const min = whole(v, 'min_s', 'Shortest delay', errors, 1, 60);
+      const max = whole(v, 'max_s', 'Longest delay', errors, 2, 120);
+      if (min !== undefined && max !== undefined && max <= min) errors.push('Longest delay: it must be more than the shortest delay');
+      if (min !== undefined) ops.push({ op: 'set', path: 'align.min_s', value: min });
+      if (max !== undefined) ops.push({ op: 'set', path: 'align.max_s', value: max });
+      if (mode === 'change' && ops.length === 0) errors.push('Give a shortest or a longest delay to change');
+      return { operations: ops, errors, ...(mode === 'change' ? { skip: (stream: Obj) => (stream.align ? undefined : 'it does not align') } : {}) };
+    },
+  },
+  {
     key: 'enable',
     group: 'State',
     label: 'Turn streams on',
@@ -517,7 +587,7 @@ export const recipeOf = (key: string): RecipeDef | undefined => RECIPES.find((r)
 
 /** The answers a form starts with. */
 export function initialValues(def: RecipeDef): RecipeValues {
-  return Object.fromEntries(def.fields.map((f) => [f.key, f.kind === 'softcams' || f.kind === 'tags' ? [] : (f.initial ?? '')]));
+  return Object.fromEntries(def.fields.map((f) => [f.key, f.kind === 'softcams' || f.kind === 'tags' || f.kind === 'servers' ? [] : (f.initial ?? '')]));
 }
 
 /**

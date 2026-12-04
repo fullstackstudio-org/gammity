@@ -9,7 +9,14 @@
     stable,
     fetch,
     inline = false,
-  }: { stable?: StableInfo | null; fetch?: FetchInfo | null; inline?: boolean } = $props();
+    followMs = null,
+  }: {
+    stable?: StableInfo | null;
+    fetch?: FetchInfo | null;
+    inline?: boolean;
+    /** The stream aligns across servers and this input has no delay of its own: its delay is the alignment minimum (milliseconds). */
+    followMs?: number | null;
+  } = $props();
 
   // Retries per minute from two samples a while apart.
   let last: { at: number; retries: number } | null = null;
@@ -63,6 +70,7 @@
         {#if stable.state === 'filling'}filling {(stable.buffer_ms / 1000).toFixed(1)} of {(stable.delay_ms / 1000).toFixed(0)} s{:else if stable.state === 'holding'}buffer empty, holding{:else}buffer {(stable.buffer_ms / 1000).toFixed(1)} s{/if}
       </span>
     {/if}
+    {#if followMs != null}<span data-align="follows">· delay follows the alignment minimum ({(followMs / 1000).toFixed(0)} s)</span>{/if}
     {#if stable?.capped}<span class="warn">· bit-rate cap limits the delay</span>{/if}
     {#if fetch}
       <span>· {perMin ?? 0} retries/min</span>
