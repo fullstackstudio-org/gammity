@@ -535,3 +535,86 @@ fn the_ingest_preference_never_costs_a_gpu_tier_or_clearly_more_load() {
     let out = run(&jobs, &nodes, &Table::default(), 0);
     assert_eq!(node_of(&out, "transcode:tv~transcode"), Some("a"));
 }
+
+/// A cluster of `a` and the weak node `b` with the ladder `web-ladder` (profile `hd`: 1080p and
+/// 720p on NVENC, `on_full: fail`) placed in the group of `b` alone. `policy` is the
+/// `transcoding` of `b` (`null`: none).
+fn node_policy_config(policy: &str) -> gammity_config::model::Config {
+    let text = format!(
+        r#"{{ "version": 1,
+          "transcode_profiles": [ {{ "id": "hd", "hw": "nvenc", "on_full": "fail",
+            "renditions": [
+              {{ "id": "hd", "video": {{ "codec": "h264", "width": 1920, "height": 1080, "bitrate_kbps": 6000 }} }},
+              {{ "id": "sd", "video": {{ "codec": "h264", "width": 1280, "height": 720, "bitrate_kbps": 3000 }} }} ] }} ],
+          "streams": [ {{ "id": "web", "inputs": [ {{ "id": "i", "type": "udp", "address": "239.255.0.1" }} ] }} ],
+          "transcoders": [ {{ "id": "web-ladder", "source": "web", "profile": "hd",
+                              "placement": {{ "group": "weak" }} }} ],
+          "cluster": {{ "id": "a", "secret": "0123456789abcdef0123456789abcdef", "allow_plaintext": true,
+            "nodes": [ {{ "id": "a", "url": "http://127.0.0.1:1", "roles": ["transcode"] }},
+                       {{ "id": "b", "url": "http://127.0.0.1:2", "roles": ["transcode"],
+                          "transcoding": {policy} }} ],
+            "groups": [ {{ "id": "weak", "nodes": ["b"], "roles": ["transcode"] }} ] }} }}"#
+    );
+    serde_json::from_str(&text).unwrap()
+}
+
+#[test]
+fn a_ladder_too_heavy_for_the_weak_node_fits_with_its_override() {
+    // One GPU with room for sessions but 450 MiB of video memory: the decode (155 MiB), 1080p
+    // (199 MiB) and 720p (159 MiB) of the profile need 513 MiB.
+    let mut weak = gpu_node("b", 1, 8);
+    weak.transcode.as_mut().unwrap().gpus[0].memory_max_mb = Some(450);
+    let nodes = [weak];
+
+    let plain = crate::cluster::jobs::extract(&node_policy_config("null"));
+    let job = plain
+        .iter()
+        .find(|j| j.id == "transcode:web-ladder")
+        .unwrap();
+    assert!(
+        job.transcode_by_node.is_empty(),
+        "no policy, no per-node demand"
+    );
+    let out = run(&plain, &nodes, &Table::default(), 0);
+    let pending = &out.table.pending["transcode:web-ladder"];
+    assert_eq!(pending.code, PendingCode::NoCapacity);
+    assert!(pending.message.contains("on_full"), "{}", pending.message);
+
+    // The weak node runs the same renditions at 540p and 360p: 155 + 145 + 135 MiB fit.
+    let lighter = crate::cluster::jobs::extract(&node_policy_config(
+        r#"{ "profiles": [ { "id": "hd", "rendition_overrides": [
+              { "id": "hd", "video": { "width": 960, "height": 540, "bitrate_kbps": 2500 } },
+              { "id": "sd", "video": { "width": 640, "height": 360, "bitrate_kbps": 1200 } } ] } ] }"#,
+    ));
+    let job = lighter
+        .iter()
+        .find(|j| j.id == "transcode:web-ladder")
+        .unwrap();
+    // The profile's demand stays for every other node; the weak node has its own, with the
+    // same rendition ids.
+    assert_eq!(job.transcode.as_ref().unwrap().renditions[0].memory_mb, 199);
+    let on_b = job.transcode_on("b").unwrap();
+    let ids: Vec<&str> = on_b.renditions.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["hd", "sd"]);
+    assert_eq!(
+        on_b.renditions
+            .iter()
+            .map(|r| r.memory_mb)
+            .collect::<Vec<_>>(),
+        [145, 135]
+    );
+    assert_eq!(job.transcode_on("a"), job.transcode.as_ref());
+    let out = run(&lighter, &nodes, &Table::default(), 0);
+    assert!(out.table.pending.is_empty(), "{:?}", out.table.pending);
+    assert_eq!(node_of(&out, "transcode:web-ladder"), Some("b"));
+
+    // A node override of `hw` works the same way: in software on a node without a GPU.
+    let cpu_only = [cpu_node("b", 16.0)];
+    let out = run(&plain, &cpu_only, &Table::default(), 0);
+    assert!(out.table.pending.contains_key("transcode:web-ladder"));
+    let software = crate::cluster::jobs::extract(&node_policy_config(
+        r#"{ "profiles": [ { "id": "hd", "hw": "none" } ] }"#,
+    ));
+    let out = run(&software, &cpu_only, &Table::default(), 0);
+    assert_eq!(node_of(&out, "transcode:web-ladder"), Some("b"));
+}

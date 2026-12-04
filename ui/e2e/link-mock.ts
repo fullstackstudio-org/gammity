@@ -124,6 +124,66 @@ export interface Mock {
   stream: Record<string, (data: Obj) => Obj>;
 }
 
+const NO_LEGACY = { peers: 0, upstreams: 0, mirrors: 0, cluster_nodes: 0, servers: 0 };
+
+/** The Nodes list as the link state and the config of the mock say it: one row per peer (downstream) and upstream. */
+export function nodesOverviewOf(mock: Pick<Mock, 'link' | 'overview'>): Obj {
+  const cfg = (mock.link ?? {}) as { peers?: Obj[]; upstreams?: Obj[] };
+  const ov = mock.overview as { peers: Obj[]; upstreams: Obj[] };
+  const rows: Obj[] = [];
+  for (const u of cfg.upstreams ?? []) {
+    const view = ov.upstreams.find((v) => v.id === u.id) as Obj | undefined;
+    const state = u.enabled === false ? 'disabled' : String(view?.state ?? 'connecting');
+    rows.push({
+      id: u.id,
+      relation: 'upstream',
+      spelling: 'link.upstreams',
+      this_server: false,
+      name: null,
+      address: u.url,
+      roles: [],
+      state,
+      state_reason: view?.error ?? null,
+      summary: '',
+      version: view?.version ?? null,
+      live: { kind: 'upstream', state, clock_skew_ms: view?.clock_skew_ms ?? null, streams: ((view?.streams as unknown[]) ?? []).length, pulls: 0 },
+    });
+  }
+  for (const p of cfg.peers ?? []) {
+    const view = ov.peers.find((v) => v.id === p.id) as Obj | undefined;
+    const sessions = Number(view?.sessions ?? 0);
+    rows.push({
+      id: p.id,
+      relation: 'downstream',
+      spelling: 'link.peers',
+      this_server: false,
+      name: null,
+      address: null,
+      roles: [],
+      state: p.enabled === false ? 'disabled' : sessions > 0 ? 'active' : 'idle',
+      summary: '',
+      live: { kind: 'downstream', usable: true, sessions, bytes: Number(view?.bytes_out ?? 0) },
+    });
+  }
+  return { self: { id: null, cluster: false, link_id: (mock.overview as Obj).id }, legacy: { ...NO_LEGACY, peers: (cfg.peers ?? []).length, upstreams: (cfg.upstreams ?? []).length }, nodes: rows };
+}
+
+/** `GET /nodes/{id}`: the row, the entry as written (keys as `***`) and what flows. */
+export function nodeDetailOf(mock: Pick<Mock, 'link' | 'overview'>, id: string): Obj | null {
+  const overview = nodesOverviewOf(mock);
+  const entries = (overview.nodes as Obj[])
+    .filter((r) => r.id === id)
+    .map((row) => {
+      const list = ((mock.link ?? {}) as Obj)[row.relation === 'upstream' ? 'upstreams' : 'peers'] as Obj[];
+      const entry = list.find((e) => e.id === id);
+      const ov = mock.overview as { sessions: Obj[]; upstreams: Obj[] };
+      return row.relation === 'downstream'
+        ? { row, entry, sessions: ov.sessions.filter((x) => x.peer === id) }
+        : { row, entry, streams: (ov.upstreams.find((u) => u.id === id)?.streams as unknown[]) ?? [] };
+    });
+  return entries.length > 0 ? { id, entries } : null;
+}
+
 export async function mockLink(page: Page, init: { link?: Obj; overview?: Obj } = {}): Promise<Mock> {
   const requests: { method: string; url: string; body: string }[] = [];
   const mock: Mock = {
@@ -143,7 +203,10 @@ export async function mockLink(page: Page, init: { link?: Obj; overview?: Obj } 
   const sockets: { send: (m: string) => void }[] = [];
   mock.push = (o) => {
     mock.overview = o;
-    for (const s of sockets) s.send(JSON.stringify({ type: 'link.update', ...o }));
+    for (const s of sockets) {
+      s.send(JSON.stringify({ type: 'link.update', ...o }));
+      s.send(JSON.stringify({ type: 'nodes.update', ...nodesOverviewOf(mock) }));
+    }
   };
   await page.routeWebSocket(/\/api\/v1\/ws/, (ws) => {
     const server = ws.connectToServer();
@@ -153,6 +216,7 @@ export async function mockLink(page: Page, init: { link?: Obj; overview?: Obj } 
       try {
         const j = JSON.parse(String(m)) as { type?: string; topics?: string[] };
         if (j.type === 'subscribe' && j.topics?.includes('link')) ws.send(JSON.stringify({ type: 'link.snapshot', ...mock.overview }));
+        if (j.type === 'subscribe' && j.topics?.includes('nodes')) ws.send(JSON.stringify({ type: 'nodes.snapshot', ...nodesOverviewOf(mock) }));
       } catch {
         // Not JSON: nothing to answer.
       }
@@ -160,8 +224,8 @@ export async function mockLink(page: Page, init: { link?: Obj; overview?: Obj } 
     server.onMessage((m) => {
       try {
         const j = JSON.parse(String(m)) as { type?: string; streams?: Obj[]; changed?: Obj[] };
-        // The server under test has no link: its own (empty) link messages never reach the page.
-        if (String(j.type).startsWith('link.')) return;
+        // The server under test has no link: its own (empty) link and nodes messages never reach the page.
+        if (String(j.type).startsWith('link.') || String(j.type).startsWith('nodes.')) return;
         const patch = (rows: Obj[] | undefined) => rows?.forEach((r) => Object.assign(r, mock.rows[String(r.id)] ?? {}));
         if (j.type === 'streams.snapshot') patch(j.streams);
         if (j.type === 'streams.update') patch(j.changed);
@@ -175,6 +239,15 @@ export async function mockLink(page: Page, init: { link?: Obj; overview?: Obj } 
   });
 
   await page.route('**/api/v1/link', (route) => route.fulfill(envelope(mock.overview)));
+  await page.route('**/api/v1/nodes', (route) => (route.request().method() === 'GET' ? route.fulfill(envelope(nodesOverviewOf(mock))) : route.fallback()));
+  await page.route(/\/api\/v1\/nodes\/[^/]+$/, (route) => {
+    const detail = nodeDetailOf(mock, decodeURIComponent(new URL(route.request().url()).pathname.split('/').pop() ?? ''));
+    return route.request().method() === 'GET' && detail ? route.fulfill(envelope(detail)) : route.fallback();
+  });
+  await page.route('**/api/v1/nodes/test', (route) => {
+    mock.tests.push({ path: new URL(route.request().url()).pathname, body: route.request().postDataJSON() });
+    return route.fulfill(envelope({ ok: true, summary: 'Connected to gammity 0.4.0 (link protocol 1)', details: [{ label: 'Clock skew', value: '120 ms' }], latency_ms: 42 }));
+  });
   // A key is made by the server (POST /secrets/generate): 64 hex digits here.
   await page.route('**/api/v1/secrets/generate', (route) => route.fulfill(envelope({ secret: randomBytes(32).toString('hex') })));
   await page.route('**/api/v1/config', async (route) => {

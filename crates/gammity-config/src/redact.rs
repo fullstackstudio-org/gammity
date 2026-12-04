@@ -584,18 +584,21 @@ fn key_server_origin(map: &Map<String, Value>) -> Option<String> {
 /// matches nothing never falls through to the `name` (a new entry must not take the secrets of
 /// a stored one by copying its name). Entries with neither key are matched by position, only
 /// when the list kept or grew its length. A renamed entry is matched through an explicit
-/// rename (see [`restore_renamed`]), never by position.
+/// rename (see [`restore_renamed`]), never by position. Entries of `nodes[]` are matched by
+/// `relation` and `id` together: an upstream and a downstream with one id are two entries
+/// with different secrets.
 fn counterpart<'a>(
     item: &Value,
     stored: &'a [Value],
     index: usize,
     same_len: bool,
 ) -> Option<&'a Value> {
+    let relation = item.get("relation");
     for key in ["id", "name"] {
         if let Some(wanted) = item.get(key).and_then(Value::as_str) {
-            return stored
-                .iter()
-                .find(|s| s.get(key).and_then(Value::as_str) == Some(wanted));
+            return stored.iter().find(|s| {
+                s.get(key).and_then(Value::as_str) == Some(wanted) && s.get("relation") == relation
+            });
         }
     }
     if same_len { stored.get(index) } else { None }

@@ -61,6 +61,7 @@
   import Field from '../../lib/form/Field.svelte';
   import FormSection from '../../lib/form/FormSection.svelte';
   import type { Node } from '../../lib/schema';
+  import OwnFieldNote from './OwnFieldNote.svelte';
   import SettingsBoundary from './SettingsBoundary.svelte';
   import type { StreamState } from './state.svelte';
 
@@ -247,6 +248,7 @@
 
 
 <SettingsBoundary {s}>
+  <OwnFieldNote field="transcode" />
   <div class="fs-list">
     <FormSection
       title="Transcoding"

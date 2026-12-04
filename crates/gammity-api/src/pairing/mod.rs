@@ -20,7 +20,12 @@
 //!   the code was made, and answers B with the key; B adds A as an upstream.
 //!
 //! Both sides write through the normal config write path (a config version and an audit
-//! record each). A plain HTTP listener has no certificate to pin: pairing over it is refused
+//! record each). Where a new entry goes depends on the route: the Nodes routes
+//! (`POST /nodes/codes`, `/nodes/join`, `/nodes/cluster`) write it in `nodes[]` on every side
+//! (a code made there carries `"nodes": true` in its scope, and a cluster member told about the
+//! new node gets the same hint); the older routes keep writing the older spelling. Changes of
+//! an existing entry (a rotated key, a re-join) are made where it is written
+//! (`gammity_config::nodes::edit`). A plain HTTP listener has no certificate to pin: pairing over it is refused
 //! unless *both* sides explicitly allow it (`allow_insecure`), because the code and the secret
 //! then cross the network readable to anyone on the path.
 //!

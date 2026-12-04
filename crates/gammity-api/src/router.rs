@@ -306,6 +306,14 @@ pub fn router_with_api(
                     "/cluster/standby/switch",
                     post(routes::cluster::standby_switch),
                 )
+                .route("/nodes", get(routes::nodes::list))
+                .route("/nodes/convert", post(routes::nodes::convert_route))
+                .route("/nodes/codes", post(routes::nodes::codes))
+                .route("/nodes/join", post(routes::nodes::join))
+                .route("/nodes/cluster", post(routes::nodes::start_cluster))
+                .route("/nodes/test", post(routes::nodes::test))
+                .route("/nodes/{id}", get(routes::nodes::get))
+                .route("/nodes/{id}/rotate", post(routes::nodes::rotate))
                 .route("/servers", get(routes::servers::list))
                 .route("/servers/overview", get(routes::servers::overview))
                 .route("/streams/{id}/restart", post(restart_stream))

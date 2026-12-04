@@ -13,10 +13,7 @@ import {
   maskKeys,
   notShared,
   notSharedText,
-  peerMark,
   ratesFrom,
-  skewText,
-  upstreamMark,
   urlProblem,
 } from '../src/lib/link.ts';
 
@@ -46,18 +43,6 @@ test('ids and addresses are checked in words', () => {
   assert.match(urlProblem('https://origin.example.com/api', false) ?? '', /without a path/);
   assert.match(urlProblem('https://user:pw@origin.example.com', false) ?? '', /user name/);
   assert.match(urlProblem('origin', false) ?? '', /not an address/);
-});
-
-test('states are named for what is wrong, with a shape for each', () => {
-  assert.deepEqual(upstreamMark('unauthorized'), { mark: 'error', label: 'Key refused' });
-  assert.deepEqual(upstreamMark('up'), { mark: 'onair', label: 'Connected' });
-  assert.equal(peerMark({ enabled: false, usable: true, sessions: 0 }).label, 'Disabled');
-  assert.equal(peerMark({ enabled: true, usable: false, sessions: 0 }).label, 'Key unusable');
-  assert.equal(peerMark({ enabled: true, usable: true, sessions: 2 }).label, 'Pulling 2 streams');
-  assert.equal(skewText(120), 'in step');
-  assert.equal(skewText(2400), '2.4 s ahead');
-  assert.equal(skewText(-31_000), '31 s behind');
-  assert.equal(skewText(null), null);
 });
 
 test('the hand-over holds what the other server needs and the entry to add there', () => {

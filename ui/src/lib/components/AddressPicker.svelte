@@ -7,7 +7,7 @@
   import { live } from '../live.svelte';
   import { addressOptions, addressProblem, isLoopbackUrl, listenersOf, type AddressOption } from '../pairing';
   import type { NetInterfaces } from '../api-types';
-  import '../../pages/link/drawer.css';
+  import '../drawer.css';
 
   let {
     value = $bindable(''),

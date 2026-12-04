@@ -4341,6 +4341,38 @@
         }
       ]
     },
+    "ComponentCount": {
+      "description": "How many entries of a list the node takes.",
+      "properties": {
+        "noun": {
+          "description": "What the entries are called (`channels`).",
+          "type": "string"
+        },
+        "section": {
+          "description": "The config section (`streams`).",
+          "type": "string"
+        },
+        "taken": {
+          "description": "Entries the node takes.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "Entries the shared document holds for it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "section",
+        "noun",
+        "taken",
+        "total"
+      ],
+      "type": "object"
+    },
     "ComponentOptions": {
       "description": "The options one encoder or filter takes, from `ffmpeg -h encoder=<name>` or\n`-h filter=<name>`.",
       "properties": {
@@ -4359,6 +4391,74 @@
       "required": [
         "name",
         "options"
+      ],
+      "type": "object"
+    },
+    "ComponentState": {
+      "description": "What one node effectively shares of one component.",
+      "properties": {
+        "counts": {
+          "description": "Counts per list section, when the shared documents are known.",
+          "items": {
+            "$ref": "#/$defs/ComponentCount"
+          },
+          "type": "array"
+        },
+        "detail": {
+          "description": "One line for people (\"42 of 182 channels\").",
+          "type": "string"
+        },
+        "field": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamPart"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The field of every shared stream the component stands for, when it is one (what `own`\nlists)."
+        },
+        "id": {
+          "description": "The component id (`channels`, `inputs`, ...).",
+          "type": "string"
+        },
+        "inherited": {
+          "$ref": "#/$defs/InheritedSharing",
+          "description": "The state without the node's override."
+        },
+        "label": {
+          "description": "The name people read.",
+          "type": "string"
+        },
+        "overridden": {
+          "description": "The node's own `sync` changes this component (the dashboard offers Reset).",
+          "type": "boolean"
+        },
+        "sections": {
+          "description": "The shared config sections the component consists of (the one table, for the dashboard\nto write a node's `local` with).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "source": {
+          "$ref": "#/$defs/SharingSource",
+          "description": "Where that comes from: the cluster, a group, or the node itself."
+        },
+        "state": {
+          "$ref": "#/$defs/SharingState",
+          "description": "What the node does with it."
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "state",
+        "source",
+        "overridden",
+        "inherited",
+        "detail"
       ],
       "type": "object"
     },
@@ -5586,6 +5686,33 @@
       "required": [
         "user",
         "revoked"
+      ],
+      "type": "object"
+    },
+    "DownstreamLive": {
+      "description": "Live state of a downstream.",
+      "properties": {
+        "bytes": {
+          "description": "Bytes sent to it since the start.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessions": {
+          "description": "Its running pulls.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "usable": {
+          "description": "Whether its keys could be resolved.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "usable",
+        "sessions",
+        "bytes"
       ],
       "type": "object"
     },
@@ -9306,6 +9433,24 @@
       ],
       "type": "object"
     },
+    "InheritedSharing": {
+      "description": "The state and source a component would have without the node's own `sync`: what \"Reset\"\nbrings back.",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/SharingSource",
+          "description": "Where it comes from (`cluster`, `group` or `none`)."
+        },
+        "state": {
+          "$ref": "#/$defs/SharingState",
+          "description": "The inherited state."
+        }
+      },
+      "required": [
+        "state",
+        "source"
+      ],
+      "type": "object"
+    },
     "InputHealth": {
       "description": "Health of an input as the failover controller sees it.",
       "oneOf": [
@@ -11461,6 +11606,37 @@
       ],
       "type": "object"
     },
+    "ManagedLive": {
+      "description": "Live state of a managed server.",
+      "properties": {
+        "off_air": {
+          "description": "Streams that are not on air.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reachable": {
+          "description": "Whether it answered the last summary request (`null`: not asked yet).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "streams": {
+          "description": "Configured streams.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "MeInfo": {
       "description": "`GET /auth/me` and `POST /auth/login`: who the client is.",
       "properties": {
@@ -13421,6 +13597,53 @@
       ],
       "type": "object"
     },
+    "NeighborLive": {
+      "description": "Live state of a neighbor.",
+      "properties": {
+        "capacity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeResources"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its capacity per resource."
+        },
+        "load": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeLoad"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its load, from its last status."
+        },
+        "maintenance": {
+          "$ref": "#/$defs/NodeMaintenance",
+          "description": "Maintenance of the node."
+        },
+        "shared": {
+          "description": "Whether it runs the shared config of the cluster (`true`), refused the newest revision\n(`false`), or the cluster shares nothing / the node did not report (`null`).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/NodeState",
+          "description": "State as this node sees it."
+        }
+      },
+      "required": [
+        "state",
+        "maintenance"
+      ],
+      "type": "object"
+    },
     "NetInterfaceInfo": {
       "description": "A network interface of this machine.",
       "properties": {
@@ -13606,6 +13829,146 @@
       ],
       "type": "object"
     },
+    "NodeDetail": {
+      "description": "Answer of `GET /nodes/{id}`.",
+      "properties": {
+        "entries": {
+          "description": "One entry per relation the id has here.",
+          "items": {
+            "$ref": "#/$defs/NodeEntryDetail"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "The node id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "entries"
+      ],
+      "type": "object"
+    },
+    "NodeEntryDetail": {
+      "description": "One entry of a node with its live detail.",
+      "properties": {
+        "cluster": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClusterNodeView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Neighbor: everything `GET /cluster/nodes/{id}` shows."
+        },
+        "component_problems": {
+          "description": "Why `components` is empty although the cluster shares config (a conflict in the\ngroups of the node).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "components": {
+          "description": "Neighbor: what it effectively takes of the shared config, per component, with the\nsource (cluster, group or the node) and counts from the shared documents this server\nholds. Read-only: the policy is written on the controller.",
+          "items": {
+            "$ref": "#/$defs/ComponentState"
+          },
+          "type": "array"
+        },
+        "entry": {
+          "description": "The entry as it is written, secrets shown as `***`."
+        },
+        "row": {
+          "$ref": "#/$defs/NodeRow",
+          "description": "The row of the list."
+        },
+        "sessions": {
+          "default": [],
+          "description": "Downstream: its running pulls.",
+          "items": {
+            "$ref": "#/$defs/LinkSessionView"
+          },
+          "type": "array"
+        },
+        "streams": {
+          "default": [],
+          "description": "Upstream: the streams it offers that inputs of this server use, with what is known of\nthem.",
+          "items": {
+            "$ref": "#/$defs/LinkUpstreamStream"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "row",
+        "entry"
+      ],
+      "type": "object"
+    },
+    "NodeLive": {
+      "description": "What is live about a node, by relation.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/UpstreamLive",
+          "description": "This server pulls from it.",
+          "properties": {
+            "kind": {
+              "const": "upstream",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/DownstreamLive",
+          "description": "It pulls from this server.",
+          "properties": {
+            "kind": {
+              "const": "downstream",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/NeighborLive",
+          "description": "A member of the cluster.",
+          "properties": {
+            "kind": {
+              "const": "neighbor",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ManagedLive",
+          "description": "Only opened from this dashboard.",
+          "properties": {
+            "kind": {
+              "const": "managed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "NodeLoad": {
       "description": "Load of a node.",
       "properties": {
@@ -13707,6 +14070,26 @@
       },
       "type": "object"
     },
+    "NodeManageView": {
+      "description": "Dashboard access of a node (`manage`), without the token.",
+      "properties": {
+        "has_token": {
+          "description": "An API token is stored; it is never shown here (admins read it from `GET /servers`).",
+          "type": "boolean"
+        },
+        "url": {
+          "description": "The address of its API listener, without credentials.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "has_token"
+      ],
+      "type": "object"
+    },
     "NodeResources": {
       "description": "An amount per resource, as capacity or as usage. Absent values are unknown or\nunlimited.",
       "properties": {
@@ -13779,6 +14162,103 @@
           "type": "array"
         }
       },
+      "type": "object"
+    },
+    "NodeRow": {
+      "description": "One node as the list shows it.",
+      "properties": {
+        "address": {
+          "description": "Where the other server is reached (its link or cluster address, or its API address for\na managed one), without credentials; absent for a downstream (it connects to us).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The node id (for an entry of `ui.servers`: its name).",
+          "type": "string"
+        },
+        "live": {
+          "$ref": "#/$defs/NodeLive",
+          "description": "What the relation shows live."
+        },
+        "manage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeManageView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Dashboard access of the node."
+        },
+        "name": {
+          "description": "The name it is shown with, when it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "relation": {
+          "description": "`upstream`, `downstream`, `neighbor` or `managed`.",
+          "type": "string"
+        },
+        "roles": {
+          "description": "Cluster roles of a neighbor.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "spelling": {
+          "description": "Where the entry is written: `nodes`, or `link.upstreams`, `link.peers`,\n`cluster.nodes`, `ui.servers` in the older spelling.",
+          "type": "string"
+        },
+        "state": {
+          "description": "`up`, `connecting`, `down`, ... (the states of the relation, see `live`).",
+          "type": "string"
+        },
+        "state_reason": {
+          "description": "Why, when the state is not a healthy one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "description": "One line for the list.",
+          "type": "string"
+        },
+        "this_server": {
+          "description": "This row is this server itself (a neighbor that is the node answering).",
+          "type": "boolean"
+        },
+        "version": {
+          "description": "The gammity version of the other server, when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "zone": {
+          "description": "Zone of a neighbor.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "relation",
+        "spelling",
+        "this_server",
+        "state",
+        "roles",
+        "summary",
+        "live"
+      ],
       "type": "object"
     },
     "NodeState": {
@@ -14005,6 +14485,209 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "NodesConvertNote": {
+      "description": "Something the conversion left as it was.",
+      "properties": {
+        "message": {
+          "description": "What stays and why.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Where it is written.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "message"
+      ],
+      "type": "object"
+    },
+    "NodesConvertResult": {
+      "description": "Answer of `POST /nodes/convert`.",
+      "properties": {
+        "changes": {
+          "default": [],
+          "description": "The change to the config document, secrets shown as `***`; only in a preview.",
+          "items": {
+            "$ref": "#/$defs/AuditChange"
+          },
+          "type": "array"
+        },
+        "lossless": {
+          "description": "Whether the converted config loads and resolves to the same servers as now.",
+          "type": "boolean"
+        },
+        "moved": {
+          "$ref": "#/$defs/NodesMoved",
+          "description": "What moved (or would move)."
+        },
+        "notes": {
+          "description": "What stays as it is.",
+          "items": {
+            "$ref": "#/$defs/NodesConvertNote"
+          },
+          "type": "array"
+        },
+        "preview": {
+          "description": "Nothing was written (`?preview=1`).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "preview",
+        "moved",
+        "notes",
+        "lossless"
+      ],
+      "type": "object"
+    },
+    "NodesLegacy": {
+      "description": "Counts of the entries written in the older spelling.",
+      "properties": {
+        "cluster_nodes": {
+          "description": "Entries of `cluster.nodes`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mirrors": {
+          "description": "Hand-written rules of `link.mirrors`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "peers": {
+          "description": "Entries of `link.peers`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "servers": {
+          "description": "Entries of `ui.servers`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "upstreams": {
+          "description": "Entries of `link.upstreams`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "peers",
+        "upstreams",
+        "mirrors",
+        "cluster_nodes",
+        "servers"
+      ],
+      "type": "object"
+    },
+    "NodesMoved": {
+      "description": "What `POST /nodes/convert` moved.",
+      "properties": {
+        "downstreams": {
+          "description": "Entries of `link.peers` that became `downstream` nodes.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "manage": {
+          "description": "Entries of `ui.servers` that became the `manage` of a node.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "managed": {
+          "description": "Entries of `ui.servers` that became `managed` nodes.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "neighbors": {
+          "description": "Entries of `cluster.nodes` that became `neighbor` nodes.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "takes": {
+          "description": "Mirror rules that became the `take` of an upstream.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "upstreams": {
+          "description": "Entries of `link.upstreams` that became `upstream` nodes.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "upstreams",
+        "downstreams",
+        "neighbors",
+        "managed",
+        "manage",
+        "takes"
+      ],
+      "type": "object"
+    },
+    "NodesOverview": {
+      "description": "Answer of `GET /nodes` and the `nodes` topic.",
+      "properties": {
+        "legacy": {
+          "$ref": "#/$defs/NodesLegacy",
+          "description": "How many entries are still written in the older spelling (`link.peers`,\n`link.upstreams`, `link.mirrors`, `cluster.nodes`, `ui.servers`); the conversion\nmoves them to `nodes[]`."
+        },
+        "nodes": {
+          "description": "Every node, one row per entry: a server that is both an upstream and a downstream is\ntwo rows with the same id.",
+          "items": {
+            "$ref": "#/$defs/NodeRow"
+          },
+          "type": "array"
+        },
+        "self": {
+          "$ref": "#/$defs/NodesSelf",
+          "description": "This server."
+        }
+      },
+      "required": [
+        "self",
+        "legacy",
+        "nodes"
+      ],
+      "type": "object"
+    },
+    "NodesSelf": {
+      "description": "This server as the Nodes pages need it.",
+      "properties": {
+        "cluster": {
+          "description": "Whether this server has a `cluster` section.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "The id of this server in its cluster; absent without a `cluster` section.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "link_id": {
+          "description": "The id other servers sign their link requests to (see `GET /link`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "cluster"
+      ],
       "type": "object"
     },
     "OcrInfo": {
@@ -18584,6 +19267,34 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/NodesOverview",
+          "description": "The other servers (what `GET /nodes` answers); sent after subscribing to `nodes`.",
+          "properties": {
+            "type": {
+              "const": "nodes.snapshot",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/NodesOverview",
+          "description": "The other servers, once per second while something changed (topic `nodes`); \"latest\nwins\": a dropped message is replaced by the next one.",
+          "properties": {
+            "type": {
+              "const": "nodes.update",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/AdapterScan",
           "description": "Progress of a scan of an adapter, at once (topic `adapter:<id>`).",
           "properties": {
@@ -19244,6 +19955,51 @@
       },
       "type": "object"
     },
+    "SharingSource": {
+      "description": "The origin of a [`SharingState`].",
+      "properties": {
+        "id": {
+          "description": "The group id, for `group`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/SourceKind",
+          "description": "`cluster`, `group`, `node` or `none`."
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "SharingState": {
+      "description": "What a node does with a component.",
+      "oneOf": [
+        {
+          "const": "shared",
+          "description": "It takes all of what is shared.",
+          "type": "string"
+        },
+        {
+          "const": "selection",
+          "description": "It takes part of it: a selection of the entries, or without some parts.",
+          "type": "string"
+        },
+        {
+          "const": "own",
+          "description": "It takes the shared streams but keeps this field of them for itself.",
+          "type": "string"
+        },
+        {
+          "const": "local",
+          "description": "It takes none of it (or nothing is shared).",
+          "type": "string"
+        }
+      ]
+    },
     "SoftcamEcmStats": {
       "description": "ECM numbers of a softcam (all its connections).",
       "properties": {
@@ -19627,6 +20383,31 @@
         "transports"
       ],
       "type": "object"
+    },
+    "SourceKind": {
+      "description": "Where the state of a component comes from.",
+      "oneOf": [
+        {
+          "const": "cluster",
+          "description": "The cluster-wide `sync`.",
+          "type": "string"
+        },
+        {
+          "const": "group",
+          "description": "A group the node is in (see `SharingSource::id`).",
+          "type": "string"
+        },
+        {
+          "const": "node",
+          "description": "The node's own `sync`: an override.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "Nobody shares it.",
+          "type": "string"
+        }
+      ]
     },
     "SourceProvider": {
       "description": "One provider of [`SourceCatalogue`].",
@@ -20761,6 +21542,36 @@
         "output"
       ],
       "type": "object"
+    },
+    "StreamPart": {
+      "description": "A field of a shared stream that a node can keep for itself (`own`).",
+      "oneOf": [
+        {
+          "const": "inputs",
+          "description": "`inputs` and `backup`.",
+          "type": "string"
+        },
+        {
+          "const": "outputs",
+          "description": "`outputs`.",
+          "type": "string"
+        },
+        {
+          "const": "dvr",
+          "description": "`dvr`.",
+          "type": "string"
+        },
+        {
+          "const": "transcode",
+          "description": "`transcode`.",
+          "type": "string"
+        },
+        {
+          "const": "epg",
+          "description": "`epg`.",
+          "type": "string"
+        }
+      ]
     },
     "StreamPartInfo": {
       "description": "A part of a stream that is transcoded inline (`parts` of `GET /streams/{id}/status`).",
@@ -23274,6 +24085,41 @@
       },
       "type": "object"
     },
+    "UpstreamLive": {
+      "description": "Live state of an upstream.",
+      "properties": {
+        "clock_skew_ms": {
+          "description": "Its clock minus this server's, in milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pulls": {
+          "description": "Pulls from it that run now.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "description": "`connecting`, `up`, `unauthorized`, `incompatible`, `down` or `disabled`.",
+          "type": "string"
+        },
+        "streams": {
+          "description": "Streams of it that inputs of this server pull.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "state",
+        "streams",
+        "pulls"
+      ],
+      "type": "object"
+    },
     "UserInfo": {
       "description": "A dashboard user as `GET /users` shows it (never the password hash).",
       "properties": {
@@ -23837,6 +24683,15 @@
     "net_interfaces": {
       "$ref": "#/$defs/NetInterfaces"
     },
+    "node_detail": {
+      "$ref": "#/$defs/NodeDetail"
+    },
+    "nodes": {
+      "$ref": "#/$defs/NodesOverview"
+    },
+    "nodes_convert": {
+      "$ref": "#/$defs/NodesConvertResult"
+    },
     "optimize_report": {
       "$ref": "#/$defs/OptimizeReport"
     },
@@ -24125,6 +24980,9 @@
     "cluster_moves",
     "cluster_standby",
     "link",
+    "nodes",
+    "node_detail",
+    "nodes_convert",
     "link_descriptor",
     "link_catalogue",
     "link_watch",

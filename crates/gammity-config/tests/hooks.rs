@@ -861,6 +861,7 @@ fn hooks_can_be_shared_but_the_script_switch_never() {
     let sync = gammity_config::model::ClusterSync {
         share: vec!["settings.hook_scripts".to_owned()],
         exclude: Vec::new(),
+        own: Vec::new(),
     };
     let problems = check_sync(&sync);
     assert!(
@@ -870,6 +871,7 @@ fn hooks_can_be_shared_but_the_script_switch_never() {
     let sync = gammity_config::model::ClusterSync {
         share: vec!["hooks".to_owned()],
         exclude: Vec::new(),
+        own: Vec::new(),
     };
     assert!(check_sync(&sync).is_empty());
 }
@@ -881,6 +883,8 @@ fn a_shared_hooks_section_travels_whole_and_leaves_the_switch_alone() {
         scope: "*".to_owned(),
         section: "hooks",
         part: Part::Whole { except: Vec::new() },
+        narrow: None,
+        local_fields: Vec::new(),
     };
     let controller = serde_json::to_value(parsed(&with_endpoints(vec![
         url_endpoint("input_resolve", "p"),

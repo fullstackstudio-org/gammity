@@ -180,10 +180,20 @@ pub(crate) async fn node(State(api): State<ApiState>, Path(id): Path<String>) ->
     }
 }
 
+/// Per component what the node effectively takes (`effective_sync`), for `GET /cluster/shared`.
+fn components_of(
+    cluster: &gammity_config::model::Cluster,
+    id: &str,
+    docs: Option<&gammity_config::shared::Docs>,
+) -> Vec<gammity_config::nodes::components::ComponentState> {
+    gammity_config::nodes::components::effective_sync(cluster, id, docs).unwrap_or_default()
+}
+
 /// `GET /cluster/shared` (task 15.3): the shared config as this node has it: its sync state,
 /// the revision it applied with the manifest and the documents (secrets redacted), and per
 /// node the shared parts (`scope`: `*` for the whole cluster, else the group that shares
-/// it), computed from this node's cluster section.
+/// it) and `components[]` (what the node effectively takes of each component, with its source
+/// and counts), computed from this node's cluster section and the documents it holds.
 pub(crate) async fn shared(State(api): State<ApiState>) -> Response {
     let Some(c) = api.cluster() else {
         return fail(
@@ -195,6 +205,8 @@ pub(crate) async fn shared(State(api): State<ApiState>) -> Response {
     };
     let config = api.config().config();
     let cluster = c.current();
+    let state = c.shared().shown_state();
+    let docs = state.as_ref().map(|s| &s.docs);
     let nodes: Vec<serde_json::Value> = cluster
         .nodes
         .iter()
@@ -207,6 +219,7 @@ pub(crate) async fn shared(State(api): State<ApiState>) -> Response {
                         "section": p.section,
                         "key": p.key(),
                     })).collect::<Vec<_>>(),
+                    "components": components_of(&cluster, &n.id, docs),
                 }),
                 Err(problems) => {
                     serde_json::json!({ "id": n.id, "parts": [], "problems": problems })

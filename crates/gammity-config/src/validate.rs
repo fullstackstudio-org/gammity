@@ -38,6 +38,7 @@ mod ladder;
 mod link;
 mod modulator;
 mod monitoring;
+mod nodes;
 mod push;
 mod rtmp;
 mod rtsp;
@@ -165,6 +166,38 @@ pub fn has_errors(issues: &[Issue]) -> bool {
 /// for the internal ids.
 #[must_use]
 pub fn validate(config: &Config) -> Vec<Issue> {
+    // A config that was not resolved yet (built in code, not parsed) is checked as resolved:
+    // the checks of the link, the cluster and the dashboard servers run on the runtime lists.
+    let resolved;
+    let config = if nodes_authored(config) && !config.is_resolved() {
+        resolved = config.clone().resolved();
+        &resolved
+    } else {
+        config
+    };
+    let issues = validate_resolved(config);
+    if nodes_authored(config) {
+        nodes::at_authored_paths(config, issues)
+    } else {
+        issues
+    }
+}
+
+/// Whether the config writes anything that [`Config::resolve`] turns into entries of the
+/// runtime lists.
+fn nodes_authored(c: &Config) -> bool {
+    !c.nodes.is_empty()
+        || c.link
+            .upstreams
+            .iter()
+            .any(|u| u.take.is_some() || u.manage.is_some())
+        || c.link.peers.iter().any(|p| p.manage.is_some())
+        || c.cluster
+            .as_ref()
+            .is_some_and(|cl| cl.nodes.iter().any(|n| n.manage.is_some()))
+}
+
+fn validate_resolved(config: &Config) -> Vec<Issue> {
     let mut file = Validator::default();
     file.inline_transcoding(config);
     let Some((lowered, map)) = crate::inline::lower_config(config) else {
@@ -429,6 +462,7 @@ impl Validator {
         self.cluster(c);
         self.aligns(c);
         self.link(c);
+        self.nodes(c);
         self.dvr(c);
     }
 

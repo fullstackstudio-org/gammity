@@ -1400,6 +1400,18 @@ export interface CodecEntry {
 /** Kind of an ffmpeg codec entry. */
 export type CodecKind = "video" | "audio" | "subtitle" | "other";
 
+/** How many entries of a list the node takes. */
+export interface ComponentCount {
+  /** What the entries are called (`channels`). */
+  noun: string;
+  /** The config section (`streams`). */
+  section: string;
+  /** Entries the node takes. */
+  taken: number;
+  /** Entries the shared document holds for it. */
+  total: number;
+}
+
 /** The options one encoder or filter takes, from `ffmpeg -h encoder=<name>` or
  * `-h filter=<name>`. */
 export interface ComponentOptions {
@@ -1407,6 +1419,32 @@ export interface ComponentOptions {
   name: string;
   /** Names of its options (`preset`, `cbr_padding`, `format`). */
   options: string[];
+}
+
+/** What one node effectively shares of one component. */
+export interface ComponentState {
+  /** Counts per list section, when the shared documents are known. */
+  counts?: ComponentCount[];
+  /** One line for people ("42 of 182 channels"). */
+  detail: string;
+  /** The field of every shared stream the component stands for, when it is one (what `own`
+   * lists). */
+  field?: StreamPart | null;
+  /** The component id (`channels`, `inputs`, ...). */
+  id: string;
+  /** The state without the node's override. */
+  inherited: InheritedSharing;
+  /** The name people read. */
+  label: string;
+  /** The node's own `sync` changes this component (the dashboard offers Reset). */
+  overridden: boolean;
+  /** The shared config sections the component consists of (the one table, for the dashboard
+   * to write a node's `local` with). */
+  sections?: string[];
+  /** Where that comes from: the cluster, a group, or the node itself. */
+  source: SharingSource;
+  /** What the node does with it. */
+  state: SharingState;
 }
 
 /** A new config is running (`config.changed`). */
@@ -1814,6 +1852,16 @@ export interface DevicesRevoked {
   revoked: number;
   /** The user. */
   user: string;
+}
+
+/** Live state of a downstream. */
+export interface DownstreamLive {
+  /** Bytes sent to it since the start. */
+  bytes: number;
+  /** Its running pulls. */
+  sessions: number;
+  /** Whether its keys could be resolved. */
+  usable: boolean;
 }
 
 /** One key provider and how it is doing. */
@@ -2955,6 +3003,15 @@ export interface ImportResponse {
   report: ReportItem[];
 }
 
+/** The state and source a component would have without the node's own `sync`: what "Reset"
+ * brings back. */
+export interface InheritedSharing {
+  /** Where it comes from (`cluster`, `group` or `none`). */
+  source: SharingSource;
+  /** The inherited state. */
+  state: SharingState;
+}
+
 /** Health of an input as the failover controller sees it. */
 export type InputHealth = "stopped" | "starting" | "healthy" | "unhealthy";
 
@@ -3693,6 +3750,16 @@ export interface LufsSeries {
   points: LufsPoint[];
 }
 
+/** Live state of a managed server. */
+export interface ManagedLive {
+  /** Streams that are not on air. */
+  off_air?: number | null;
+  /** Whether it answered the last summary request (`null`: not asked yet). */
+  reachable?: boolean | null;
+  /** Configured streams. */
+  streams?: number | null;
+}
+
 /** `GET /auth/me` and `POST /auth/login`: who the client is. */
 export interface MeInfo {
   /** Whether the config has users (always true once the default account exists). */
@@ -4308,6 +4375,21 @@ export interface MuxesUpdate {
   seq: number;
 }
 
+/** Live state of a neighbor. */
+export interface NeighborLive {
+  /** Its capacity per resource. */
+  capacity?: NodeResources | null;
+  /** Its load, from its last status. */
+  load?: NodeLoad | null;
+  /** Maintenance of the node. */
+  maintenance: NodeMaintenance;
+  /** Whether it runs the shared config of the cluster (`true`), refused the newest revision
+   * (`false`), or the cluster shares nothing / the node did not report (`null`). */
+  shared?: boolean | null;
+  /** State as this node sees it. */
+  state: NodeState;
+}
+
 /** A network interface of this machine. */
 export interface NetInterfaceInfo {
   /** IPv4 addresses. */
@@ -4370,6 +4452,47 @@ export interface NitTransportInfo {
   transport_stream_id: number;
 }
 
+/** Answer of `GET /nodes/{id}`. */
+export interface NodeDetail {
+  /** One entry per relation the id has here. */
+  entries: NodeEntryDetail[];
+  /** The node id. */
+  id: string;
+}
+
+/** One entry of a node with its live detail. */
+export interface NodeEntryDetail {
+  /** Neighbor: everything `GET /cluster/nodes/{id}` shows. */
+  cluster?: ClusterNodeView | null;
+  /** Why `components` is empty although the cluster shares config (a conflict in the
+   * groups of the node). */
+  component_problems?: string[];
+  /** Neighbor: what it effectively takes of the shared config, per component, with the
+   * source (cluster, group or the node) and counts from the shared documents this server
+   * holds. Read-only: the policy is written on the controller. */
+  components?: ComponentState[];
+  /** The entry as it is written, secrets shown as `***`. */
+  entry: unknown;
+  /** The row of the list. */
+  row: NodeRow;
+  /** Downstream: its running pulls. */
+  sessions?: LinkSessionView[];
+  /** Upstream: the streams it offers that inputs of this server use, with what is known of
+   * them. */
+  streams?: LinkUpstreamStream[];
+}
+
+/** What is live about a node, by relation. */
+export type NodeLive = (UpstreamLive & {
+  kind: "upstream";
+}) | (DownstreamLive & {
+  kind: "downstream";
+}) | (NeighborLive & {
+  kind: "neighbor";
+}) | (ManagedLive & {
+  kind: "managed";
+});
+
 /** Load of a node. */
 export interface NodeLoad {
   /** CPU use of gammity, percent of the whole machine. */
@@ -4404,6 +4527,14 @@ export interface NodeMaintenance {
   streams?: number;
 }
 
+/** Dashboard access of a node (`manage`), without the token. */
+export interface NodeManageView {
+  /** An API token is stored; it is never shown here (admins read it from `GET /servers`). */
+  has_token: boolean;
+  /** The address of its API listener, without credentials. */
+  url?: string | null;
+}
+
 /** An amount per resource, as capacity or as usage. Absent values are unknown or
  * unlimited. */
 export interface NodeResources {
@@ -4426,6 +4557,40 @@ export interface NodeResources {
   /** Tuners by adapter id (capacity: the node's enabled adapters; usage: those that
    * enabled streams use). */
   tuners?: string[];
+}
+
+/** One node as the list shows it. */
+export interface NodeRow {
+  /** Where the other server is reached (its link or cluster address, or its API address for
+   * a managed one), without credentials; absent for a downstream (it connects to us). */
+  address?: string | null;
+  /** The node id (for an entry of `ui.servers`: its name). */
+  id: string;
+  /** What the relation shows live. */
+  live: NodeLive;
+  /** Dashboard access of the node. */
+  manage?: NodeManageView | null;
+  /** The name it is shown with, when it has one. */
+  name?: string | null;
+  /** `upstream`, `downstream`, `neighbor` or `managed`. */
+  relation: string;
+  /** Cluster roles of a neighbor. */
+  roles: string[];
+  /** Where the entry is written: `nodes`, or `link.upstreams`, `link.peers`,
+   * `cluster.nodes`, `ui.servers` in the older spelling. */
+  spelling: string;
+  /** `up`, `connecting`, `down`, ... (the states of the relation, see `live`). */
+  state: string;
+  /** Why, when the state is not a healthy one. */
+  state_reason?: string | null;
+  /** One line for the list. */
+  summary: string;
+  /** This row is this server itself (a neighbor that is the node answering). */
+  this_server: boolean;
+  /** The gammity version of the other server, when known. */
+  version?: string | null;
+  /** Zone of a neighbor. */
+  zone?: string | null;
 }
 
 /** State of a node as seen from this node. */
@@ -4496,6 +4661,81 @@ export interface NodeStatus {
   version?: string;
   /** Location label. */
   zone?: string | null;
+}
+
+/** Something the conversion left as it was. */
+export interface NodesConvertNote {
+  /** What stays and why. */
+  message: string;
+  /** Where it is written. */
+  path: string;
+}
+
+/** Answer of `POST /nodes/convert`. */
+export interface NodesConvertResult {
+  /** The change to the config document, secrets shown as `***`; only in a preview. */
+  changes?: AuditChange[];
+  /** Whether the converted config loads and resolves to the same servers as now. */
+  lossless: boolean;
+  /** What moved (or would move). */
+  moved: NodesMoved;
+  /** What stays as it is. */
+  notes: NodesConvertNote[];
+  /** Nothing was written (`?preview=1`). */
+  preview: boolean;
+}
+
+/** Counts of the entries written in the older spelling. */
+export interface NodesLegacy {
+  /** Entries of `cluster.nodes`. */
+  cluster_nodes: number;
+  /** Hand-written rules of `link.mirrors`. */
+  mirrors: number;
+  /** Entries of `link.peers`. */
+  peers: number;
+  /** Entries of `ui.servers`. */
+  servers: number;
+  /** Entries of `link.upstreams`. */
+  upstreams: number;
+}
+
+/** What `POST /nodes/convert` moved. */
+export interface NodesMoved {
+  /** Entries of `link.peers` that became `downstream` nodes. */
+  downstreams: number;
+  /** Entries of `ui.servers` that became the `manage` of a node. */
+  manage: number;
+  /** Entries of `ui.servers` that became `managed` nodes. */
+  managed: number;
+  /** Entries of `cluster.nodes` that became `neighbor` nodes. */
+  neighbors: number;
+  /** Mirror rules that became the `take` of an upstream. */
+  takes: number;
+  /** Entries of `link.upstreams` that became `upstream` nodes. */
+  upstreams: number;
+}
+
+/** Answer of `GET /nodes` and the `nodes` topic. */
+export interface NodesOverview {
+  /** How many entries are still written in the older spelling (`link.peers`,
+   * `link.upstreams`, `link.mirrors`, `cluster.nodes`, `ui.servers`); the conversion
+   * moves them to `nodes[]`. */
+  legacy: NodesLegacy;
+  /** Every node, one row per entry: a server that is both an upstream and a downstream is
+   * two rows with the same id. */
+  nodes: NodeRow[];
+  /** This server. */
+  self: NodesSelf;
+}
+
+/** This server as the Nodes pages need it. */
+export interface NodesSelf {
+  /** Whether this server has a `cluster` section. */
+  cluster: boolean;
+  /** The id of this server in its cluster; absent without a `cluster` section. */
+  id?: string | null;
+  /** The id other servers sign their link requests to (see `GET /link`). */
+  link_id?: string | null;
 }
 
 /** OCR of a DVB subtitle track. */
@@ -5812,6 +6052,10 @@ export type ServerMessage = (Hello & {
   type: "align.snapshot";
 }) | (ClusterAlign & {
   type: "align.update";
+}) | (NodesOverview & {
+  type: "nodes.snapshot";
+}) | (NodesOverview & {
+  type: "nodes.update";
 }) | (AdapterScan & {
   type: "adapter.scan";
 }) | {
@@ -6048,6 +6292,17 @@ export interface SharedSync {
   refused?: SharedRev | null;
 }
 
+/** The origin of a [`SharingState`]. */
+export interface SharingSource {
+  /** The group id, for `group`. */
+  id?: string | null;
+  /** `cluster`, `group`, `node` or `none`. */
+  kind: SourceKind;
+}
+
+/** What a node does with a component. */
+export type SharingState = "shared" | "selection" | "own" | "local";
+
 /** ECM numbers of a softcam (all its connections). */
 export interface SoftcamEcmStats {
   /** Mean response time, in ms. */
@@ -6169,6 +6424,9 @@ export interface SourceEntry {
    * (HTTP-TS over the link). */
   transports: string[];
 }
+
+/** Where the state of a component comes from. */
+export type SourceKind = "cluster" | "group" | "node" | "none";
 
 /** One provider of [`SourceCatalogue`]. */
 export interface SourceProvider {
@@ -6553,6 +6811,9 @@ export interface StreamMedia {
   /** Stream id. */
   stream: string;
 }
+
+/** A field of a shared stream that a node can keep for itself (`own`). */
+export type StreamPart = "inputs" | "outputs" | "dvr" | "transcode" | "epg";
 
 /** A part of a stream that is transcoded inline (`parts` of `GET /streams/{id}/status`). */
 export interface StreamPartInfo {
@@ -7334,6 +7595,18 @@ export interface UpdateUserRequest {
   password?: string | null;
   /** New role. */
   role?: Role | null;
+}
+
+/** Live state of an upstream. */
+export interface UpstreamLive {
+  /** Its clock minus this server's, in milliseconds. */
+  clock_skew_ms?: number | null;
+  /** Pulls from it that run now. */
+  pulls: number;
+  /** `connecting`, `up`, `unauthorized`, `incompatible`, `down` or `disabled`. */
+  state: string;
+  /** Streams of it that inputs of this server pull. */
+  streams: number;
 }
 
 /** A dashboard user as `GET /users` shows it (never the password hash). */

@@ -19,6 +19,7 @@ mod link;
 mod monitoring;
 mod multiplex;
 mod net;
+mod node;
 mod output;
 mod pid;
 mod push;
@@ -64,13 +65,14 @@ pub use clients::{
     MAX_PLAYER_PATTERN, MAX_PLAYER_PATTERNS, MatchCombine,
 };
 pub use cluster::{
-    BalancerSettings, BalancerZone, Cluster, ClusterGroup, ClusterNode, ClusterRole,
+    AllOrNone, BalancerSettings, BalancerZone, Cluster, ClusterGroup, ClusterNode, ClusterRole,
     ClusterStandby, ClusterSync, ClusterTls, ClusterTransport, DvrFallback, DvrPlacement, Hop,
     HopSource, MAX_BALANCER_ZONES, MAX_CLUSTER_NODES, MAX_DVR_REPLICAS, MAX_LEASE_MS,
     MAX_PLACEMENT_PRIORITY, MAX_STANDBY_DEAD_AFTER_MS, MAX_STANDBY_PREEMPT_DELAY_MS,
     MAX_STANDBY_WITNESSES, MAX_TRANSPORT_RULES, MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS,
-    MIN_STANDBY_DEAD_AFTER_MS, MuxPlacement, NodeCapacity, RebalanceMode, SchedulerSettings,
-    StreamPlacement, TranscoderPlacement, TransportRule, WitnessTarget, ZONE_SELECTOR,
+    MIN_STANDBY_DEAD_AFTER_MS, MuxPlacement, NodeCapacity, NodeDvr, NodeRecord, NodeSelection,
+    NodeSync, NoneKeyword, RebalanceMode, SchedulerSettings, StreamPart, StreamPlacement,
+    TranscoderPlacement, TransportRule, WitnessTarget, ZONE_SELECTOR,
 };
 pub use drm::{
     ClearKeyLicence, CpixDrmProvider, CpixPreset, DrmConfig, DrmProvider, DrmScheme, DrmSystem,
@@ -117,6 +119,10 @@ pub use multiplex::{
     ServiceEit, TerrestrialDelivery, TransmissionMode as MuxTransmissionMode, WestEast,
 };
 pub use net::{Cidr, IpRule, RtpMode};
+pub use node::{
+    Authored, Made, ManagedNode, Marked, MirrorCeiling, Node, NodeManage, NodeMark, NodeTake,
+    NodeTakeStreams, Relation, TAKE_RULE_PREFIX,
+};
 pub use output::{
     DashAdMarkers, DashOutput, HlsAdMarkers, HlsContainer, HlsEncryption, HlsEncryptionMethod,
     HlsKeyServer, HlsLowLatency, HlsOutput, HttpTsOutput, IcecastOutput, ModulatorBackendKind,
@@ -154,10 +160,10 @@ pub use t2mi::{T2MI_PID_MAX, T2MI_PID_MIN, T2mi};
 pub use transcode::{
     AudioCodec, AudioLoudness, AudioProfile, AudioTrack, Burn, BurnBox, BurnKind, ChannelLayout,
     CopyMarker, Crop, DecodeMode, Deinterlace, DeinterlaceRate, Fps, GpuLimit, HwKind, Interlace,
-    Logo, LogoWhen, Offset, OnFull, PassThrough, PixFmt, Position, RateControl, Rendition,
-    RenditionOverride, Resize, StreamTranscode, TranscodeFallback, TranscodeProfile,
-    TranscodeRecord, Transcoder, TranscodingSettings, Video, VideoCodec, VideoEncode,
-    VideoOverride,
+    Logo, LogoWhen, NodeProfileOverride, NodeTranscoding, Offset, OnFull, PassThrough, PixFmt,
+    Position, RateControl, Rendition, RenditionOverride, Resize, StreamTranscode,
+    TranscodeFallback, TranscodeProfile, TranscodeRecord, Transcoder, TranscodingSettings, Video,
+    VideoCodec, VideoEncode, VideoOverride,
 };
 pub use ui::{UiConfig, UiFeatures, UiServer};
 
@@ -231,7 +237,7 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub multiplexes: Vec<Multiplex>,
     /// Dashboard settings.
-    #[serde(default, skip_serializing_if = "defaults::is_default")]
+    #[serde(default, skip_serializing_if = "crate::nodes::ui_unwritten")]
     #[schemars(transform = defaults::default_schema::<UiConfig>)]
     pub ui: UiConfig,
     /// The RTMP server that publishers connect to (inputs of type `rtmp`, mode `listener`).
@@ -254,13 +260,20 @@ pub struct Config {
     /// Reusable transcoder settings that `transcoders[].profile` points at.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transcode_profiles: Vec<TranscodeProfile>,
+    /// Every other gammity server and what it is to this one (`relation`): `upstream` (this
+    /// server takes channels from it), `downstream` (it takes channels from this server),
+    /// `neighbor` (a member of this server's cluster, this server included) or `managed` (only
+    /// opened from this dashboard). See docs/nodes.md. The older spelling (`link.upstreams`,
+    /// `link.peers`, `cluster.nodes`, `ui.servers`) stays valid.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<Node>,
     /// The cluster this node belongs to. Without it gammity is a single
     /// server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster: Option<Cluster>,
     /// The gammity link: which peers may read which streams of this server over
     /// `/link/v1/`. Without peers nothing is offered.
-    #[serde(default, skip_serializing_if = "defaults::is_default")]
+    #[serde(default, skip_serializing_if = "crate::nodes::link_unwritten")]
     pub link: Link,
     /// DRM: the key providers that HLS (fMP4) and DASH outputs with `drm` take their
     /// keys from. See docs/drm.md.
@@ -272,6 +285,12 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "defaults::is_default")]
     #[schemars(transform = defaults::default_schema::<Hooks>)]
     pub hooks: Hooks,
+    /// `nodes` as [`Config::resolve`] last resolved it: what tells a change made on a runtime
+    /// list apart from one made on `nodes[]`. Not part of the config's value.
+    #[serde(skip)]
+    #[schemars(skip)]
+    #[doc(hidden)]
+    pub resolved: crate::nodes::Baseline,
 }
 
 impl Default for Config {
@@ -299,10 +318,12 @@ impl Default for Config {
             srt: SrtSharedConfig::default(),
             transcoders: Vec::new(),
             transcode_profiles: Vec::new(),
+            nodes: Vec::new(),
             cluster: None,
             link: Link::default(),
             drm: DrmConfig::default(),
             hooks: Hooks::default(),
+            resolved: crate::nodes::Baseline::default(),
         }
     }
 }

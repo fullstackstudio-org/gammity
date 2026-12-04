@@ -159,6 +159,41 @@ export const balancer = (): Obj => ({
   decisions: [{ at_ms: now - 5000, family: 'hls', node: 'n5', reason: 'weighted', stream: 'news', client_zone: 'ams' }],
 });
 
+/** The cluster nodes as the list of nodes shows them: one neighbor row per node (`GET /nodes`, the `nodes` topic). */
+export function nodesOf(ov: Obj): Obj {
+  const rows = (ov.nodes as Obj[]).map((n) => ({
+    id: n.id,
+    relation: 'neighbor',
+    spelling: 'cluster.nodes',
+    this_server: n.self === true,
+    name: null,
+    address: n.url,
+    roles: n.roles,
+    zone: n.zone ?? null,
+    state: n.state,
+    summary: n.status?.shared?.out_of_sync ? 'Out of sync' : 'In sync',
+    version: n.status?.version ?? null,
+    live: {
+      kind: 'neighbor',
+      state: n.state,
+      maintenance: n.maintenance ?? (n.state === 'draining' || n.status?.draining ? { active: true } : {}),
+      shared: n.status?.shared?.out_of_sync ? false : true,
+      load: n.status?.load,
+      capacity: n.status?.capacity,
+    },
+  }));
+  return { self: { id: ov.node, cluster: true, link_id: ov.node }, legacy: { peers: 0, upstreams: 0, mirrors: 0, cluster_nodes: 0, servers: 0 }, nodes: rows };
+}
+
+/** `GET /nodes/{id}` of a neighbor: its row, its entry and the cluster's view of it. */
+export function nodeDetail(ov: Obj, id: string): Obj | null {
+  const n = (ov.nodes as Obj[]).find((x) => x.id === id);
+  if (!n) return null;
+  const row = (nodesOf(ov).nodes as Obj[]).find((x) => x.id === id);
+  const cfg = (clusterConfig().nodes as Obj[]).find((x) => x.id === id) ?? {};
+  return { id, entries: [{ row, entry: { id, ...cfg }, cluster: n, components: [] }] };
+}
+
 export interface Mock {
   live: Obj;
   config: { cluster: Obj | undefined };
@@ -182,7 +217,10 @@ export async function mockCluster(page: Page, init: { overview?: Obj; jobs?: Obj
   const sockets: { send: (m: string) => void }[] = [];
   mock.push = (l) => {
     mock.live = l;
-    for (const s of sockets) s.send(JSON.stringify({ type: 'cluster.update', ...l }));
+    for (const s of sockets) {
+      s.send(JSON.stringify({ type: 'cluster.update', ...l }));
+      s.send(JSON.stringify({ type: 'nodes.update', ...nodesOf(l.overview) }));
+    }
   };
   await page.routeWebSocket(/\/api\/v1\/ws/, (ws) => {
     const server = ws.connectToServer();
@@ -192,14 +230,16 @@ export async function mockCluster(page: Page, init: { overview?: Obj; jobs?: Obj
       try {
         const j = JSON.parse(String(m)) as { type?: string; topics?: string[] };
         if (j.type === 'subscribe' && j.topics?.includes('cluster')) ws.send(JSON.stringify({ type: 'cluster.snapshot', ...mock.live }));
+        if (j.type === 'subscribe' && j.topics?.includes('nodes')) ws.send(JSON.stringify({ type: 'nodes.snapshot', ...nodesOf(mock.live.overview) }));
       } catch {
         // Not JSON: nothing to answer.
       }
     });
     server.onMessage((m) => {
-      // The server under test has no cluster: its own (empty) cluster messages never reach the page.
+      // The server under test has no cluster: its own (empty) cluster and nodes messages never reach the page.
       try {
-        if (String((JSON.parse(String(m)) as { type?: string }).type).startsWith('cluster.')) return;
+        const type = String((JSON.parse(String(m)) as { type?: string }).type);
+        if (type.startsWith('cluster.') || type.startsWith('nodes.')) return;
       } catch {
         // Passed on as it is.
       }
@@ -207,6 +247,11 @@ export async function mockCluster(page: Page, init: { overview?: Obj; jobs?: Obj
     });
   });
 
+  await page.route('**/api/v1/nodes', (route) => (route.request().method() === 'GET' ? route.fulfill(envelope(nodesOf(mock.live.overview))) : route.fallback()));
+  await page.route(/\/api\/v1\/nodes\/[^/]+$/, (route) => {
+    const detail = nodeDetail(mock.live.overview, decodeURIComponent(new URL(route.request().url()).pathname.split('/').pop() ?? ''));
+    return route.request().method() === 'GET' && detail ? route.fulfill(envelope(detail)) : route.fallback();
+  });
   await page.route('**/api/v1/config', async (route) => {
     if (route.request().method() !== 'GET') return route.continue();
     const response = await route.fetch();

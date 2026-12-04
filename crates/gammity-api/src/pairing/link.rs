@@ -20,12 +20,13 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use gammity_config::MutationError;
-use gammity_config::model::{LinkPeer, LinkUpstream, ListenerRole};
+use gammity_config::model::{LinkPeer, LinkUpstream, ListenerRole, MirrorCeiling, NodeTake};
+use gammity_config::nodes::{self, Spelling};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::cluster::{listener_fingerprint, no_store, parse};
-use super::code::{CodeKind, fingerprint_text};
+use super::code::{CodeKind, JoinCode, fingerprint_text};
 use super::{
     CodeCreated, PairProof, admit, call_a, describe_error, make_code, pending_targets, read_code,
     write_config,
@@ -58,12 +59,59 @@ struct CreateBody {
     allow_insecure: bool,
 }
 
-/// `POST /api/v1/link/join-codes`: a join code for a new peer of this server.
+/// What a link join code is made for: the request of `POST /link/join-codes` or of
+/// `POST /nodes/codes` with `relation: "downstream"`.
+#[derive(Debug)]
+pub(crate) struct LinkCodeRequest {
+    /// The base URL of this server's link listener as the other server reaches it.
+    pub url: Option<String>,
+    /// The id of the new peer.
+    pub peer_id: Option<String>,
+    /// Which streams it may see (as `link.peers[].streams`).
+    pub streams: Option<Value>,
+    /// What it may read (as `link.peers[].share`).
+    pub share: Option<Value>,
+    /// Lifetime of the code in seconds.
+    pub expires_in_s: Option<u64>,
+    /// Allow pairing over a plain HTTP link listener.
+    pub allow_insecure: bool,
+    /// Where the new peer is written when the code is used.
+    pub spelling: Spelling,
+}
+
+/// `POST /api/v1/link/join-codes`: a join code for a new peer of this server (written in
+/// `link.peers` when it is used).
 pub(crate) async fn create_code(State(api): State<ApiState>, body: Bytes) -> Response {
     let body: CreateBody = match parse(&body) {
         Ok(b) => b,
         Err(r) => return r,
     };
+    make_link_code(
+        &api,
+        LinkCodeRequest {
+            url: body.url,
+            peer_id: body.peer_id,
+            streams: body.streams,
+            share: body.share,
+            expires_in_s: body.expires_in_s,
+            allow_insecure: body.allow_insecure,
+            spelling: Spelling::Older,
+        },
+    )
+    .await
+}
+
+/// Whether the code's scope says the new entry is written in `nodes[]`.
+pub(crate) fn scope_spelling(scope: &Value) -> Spelling {
+    if scope.get("nodes").and_then(Value::as_bool) == Some(true) {
+        Spelling::Nodes
+    } else {
+        Spelling::Older
+    }
+}
+
+/// A join code for a new peer of this server, with the grant bound to it.
+pub(crate) async fn make_link_code(api: &ApiState, body: LinkCodeRequest) -> Response {
     let config = api.config().config();
     if !config
         .http
@@ -113,12 +161,19 @@ pub(crate) async fn create_code(State(api): State<ApiState>, body: Bytes) -> Res
             &[],
         );
     }
-    let pending = pending_targets(&api, CodeKind::Link);
+    let pending = pending_targets(api, CodeKind::Link);
+    // Ids of who may sign to this server: peers and cluster nodes, either spelling.
     let taken: Vec<&str> = config
         .link
         .peers
         .iter()
         .map(|p| p.id.as_str())
+        .chain(
+            config
+                .cluster
+                .iter()
+                .flat_map(|c| c.nodes.iter().map(|n| n.id.as_str())),
+        )
         .chain(pending.iter().map(String::as_str))
         .collect();
     let target = match body.peer_id.filter(|s| !s.is_empty()) {
@@ -144,12 +199,15 @@ pub(crate) async fn create_code(State(api): State<ApiState>, body: Bytes) -> Res
         None => gammity_config::ids::numbered_id("peer", taken.iter().copied()),
     };
     // The grant must make a valid peer entry; checked now, not when the code is used.
-    let scope = json!({ "streams": body.streams, "share": body.share });
+    let mut scope = json!({ "streams": body.streams, "share": body.share });
+    if body.spelling == Spelling::Nodes {
+        scope["nodes"] = Value::Bool(true);
+    }
     if let Err(e) = peer_entry(&target, "x".repeat(43).as_str(), &scope) {
         return fail(StatusCode::BAD_REQUEST, "bad_grant", &e, &[]);
     }
     match make_code(
-        &api,
+        api,
         CodeKind::Link,
         &target,
         &url,
@@ -160,7 +218,7 @@ pub(crate) async fn create_code(State(api): State<ApiState>, body: Bytes) -> Res
     )
     .await
     {
-        Ok((code, _)) => no_store(ok(&api, &CodeCreated::of(&code))),
+        Ok((code, _)) => no_store(ok(api, &CodeCreated::of(&code))),
         Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, "code_failed", &e, &[]),
     }
 }
@@ -241,6 +299,7 @@ pub(crate) async fn serve_pair(api: ApiState, request: Request) -> Response {
         Err(e) => return refuse(StatusCode::BAD_REQUEST, "bad_grant", &e),
     };
     let id = peer.id.clone();
+    let spelling = scope_spelling(&entry.scope);
     let written = write_config(
         &api,
         "pairing",
@@ -254,7 +313,7 @@ pub(crate) async fn serve_pair(api: ApiState, request: Request) -> Response {
                     format!("peer '{}' exists already", peer.id),
                 ));
             }
-            c.link.peers.push(peer.clone());
+            nodes::insert(c, peer.clone(), spelling);
             Ok(())
         },
     )
@@ -318,7 +377,7 @@ pub struct LinkJoined {
     pub pinned: bool,
 }
 
-/// `POST /api/v1/link/join`.
+/// `POST /api/v1/link/join`: the upstream is written in `link.upstreams`.
 pub(crate) async fn join(State(api): State<ApiState>, body: Bytes) -> Response {
     let body: JoinBody = match parse(&body) {
         Ok(b) => b,
@@ -328,24 +387,67 @@ pub(crate) async fn join(State(api): State<ApiState>, body: Bytes) -> Response {
         Ok(c) => c,
         Err(r) => return r,
     };
+    match join_link(
+        &api,
+        &code,
+        LinkJoin {
+            upstream_id: body.upstream_id,
+            take: None,
+            mirror: None,
+            spelling: Spelling::Older,
+        },
+    )
+    .await
+    {
+        Ok(joined) => ok(&api, &joined),
+        Err(r) => r,
+    }
+}
+
+/// How the subscriber writes the upstream of a link code.
+#[derive(Debug)]
+pub(crate) struct LinkJoin {
+    /// The id of the new upstream (default: A's link id, else `upstream-<n>`).
+    pub upstream_id: Option<String>,
+    /// Channels taken from it by themselves (`take` of an upstream node).
+    pub take: Option<NodeTake>,
+    /// The most the channels take over from it (`mirror` of an upstream node).
+    pub mirror: Option<MirrorCeiling>,
+    /// Where the upstream is written.
+    pub spelling: Spelling,
+}
+
+/// Uses link code `code` at its publisher A and writes A as an upstream of this server.
+pub(crate) async fn join_link(
+    api: &ApiState,
+    code: &JoinCode,
+    join: LinkJoin,
+) -> Result<LinkJoined, Response> {
     let config = api.config().config();
-    let taken = |id: &str| config.link.upstream(id).is_some();
-    if let Some(id) = body.upstream_id.as_deref().filter(|s| !s.is_empty()) {
+    // Ids `from` can name: upstreams, cluster nodes and groups, either spelling.
+    let taken = |config: &gammity_config::model::Config, id: &str| {
+        config.link.upstream(id).is_some()
+            || config
+                .cluster
+                .as_ref()
+                .is_some_and(|c| c.node(id).is_some() || c.groups.iter().any(|g| g.id == id))
+    };
+    if let Some(id) = join.upstream_id.as_deref().filter(|s| !s.is_empty()) {
         if !gammity_config::ids::is_valid_id(id) {
-            return fail(
+            return Err(fail(
                 StatusCode::BAD_REQUEST,
                 "bad_id",
                 "an upstream id has lowercase letters, digits, - and _ (at most 64)",
                 &[],
-            );
+            ));
         }
-        if taken(id) {
-            return fail(
+        if taken(&config, id) {
+            return Err(fail(
                 StatusCode::CONFLICT,
                 "id_taken",
                 &format!("upstream '{id}' exists already"),
                 &[],
-            );
+            ));
         }
     }
     let request = PairRequest {
@@ -356,21 +458,25 @@ pub(crate) async fn join(State(api): State<ApiState>, body: Bytes) -> Response {
         peer_id: code.target.clone(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
     };
-    let answer: PairAnswer = match call_a(&code, "link", &request).await {
-        Ok(a) => a,
-        Err(e) => return e.response(),
-    };
+    let answer: PairAnswer = call_a(code, "link", &request)
+        .await
+        .map_err(|e| e.response())?;
     let config = api.config().config();
-    let upstream_id = match body.upstream_id.filter(|s| !s.is_empty()) {
+    let upstream_id = match join.upstream_id.filter(|s| !s.is_empty()) {
         Some(id) => id,
         None => {
             let slug = gammity_config::ids::slug_id(&answer.publisher);
-            if !slug.is_empty() && config.link.upstream(&slug).is_none() {
+            if !slug.is_empty() && !taken(&config, &slug) {
                 slug
             } else {
                 gammity_config::ids::numbered_id(
                     "upstream",
-                    config.link.upstreams.iter().map(|u| u.id.as_str()),
+                    config.link.upstreams.iter().map(|u| u.id.as_str()).chain(
+                        config
+                            .cluster
+                            .iter()
+                            .flat_map(|c| c.nodes.iter().map(|n| n.id.as_str())),
+                    ),
                 )
             }
         }
@@ -397,15 +503,25 @@ pub(crate) async fn join(State(api): State<ApiState>, body: Bytes) -> Response {
     if let Some(fp) = &pinned {
         entry["fingerprint"] = Value::String(fp.clone());
     }
-    let upstream: LinkUpstream = match serde_json::from_value(entry) {
+    let mut upstream: LinkUpstream = match serde_json::from_value(entry) {
         Ok(u) => u,
         Err(e) => {
-            return fail(StatusCode::BAD_GATEWAY, "bad_answer", &e.to_string(), &[]);
+            return Err(fail(
+                StatusCode::BAD_GATEWAY,
+                "bad_answer",
+                &e.to_string(),
+                &[],
+            ));
         }
     };
+    upstream.take = join.take;
+    if let Some(mirror) = join.mirror {
+        upstream.mirror = mirror;
+    }
     let id = upstream.id.clone();
+    let spelling = join.spelling;
     let detail = json!({ "upstream": id, "via": code.url, "pinned": pinned.is_some() });
-    let written = write_config(&api, "pairing", "link.join", detail, move |c| {
+    let written = write_config(api, "pairing", "link.join", detail, move |c| {
         if c.link.upstream(&upstream.id).is_some() {
             return Err(MutationError::rejected(
                 409,
@@ -413,22 +529,19 @@ pub(crate) async fn join(State(api): State<ApiState>, body: Bytes) -> Response {
                 format!("upstream '{}' exists already", upstream.id),
             ));
         }
-        c.link.upstreams.push(upstream.clone());
+        nodes::insert(c, upstream.clone(), spelling);
         Ok(())
     })
     .await;
     match written {
-        Ok(()) => ok(
-            &api,
-            &LinkJoined {
-                upstream_id: id,
-                peer_id: answer.peer_id,
-                publisher: answer.publisher,
-                pinned: pinned.is_some(),
-            },
-        ),
-        Err(e) => super::write_failed(
-            &api,
+        Ok(()) => Ok(LinkJoined {
+            upstream_id: id,
+            peer_id: answer.peer_id,
+            publisher: answer.publisher,
+            pinned: pinned.is_some(),
+        }),
+        Err(e) => Err(super::write_failed(
+            api,
             &e,
             StatusCode::UNPROCESSABLE_ENTITY,
             "join_not_written",
@@ -436,6 +549,6 @@ pub(crate) async fn join(State(api): State<ApiState>, body: Bytes) -> Response {
                 "the other server added this server as peer '{}', but the upstream cannot be written here: ",
                 code.target
             ),
-        ),
+        )),
     }
 }

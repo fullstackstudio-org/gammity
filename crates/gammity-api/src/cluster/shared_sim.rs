@@ -20,6 +20,17 @@
 //!
 //! A controller that adopts from fewer than a majority must break the first check in some
 //! schedules, to show that the check can fail.
+//!
+//! With node policies (task 9, AD-N8 to AD-N10) the states also carry real shared documents:
+//! every node takes less in its own way (a selection of the streams, inputs kept for itself,
+//! both, or everything), and a controller writes as the driver does: it applies the
+//! acknowledged documents to its own config, adds a stream it takes (and a node that keeps
+//! its inputs changes the inputs of a stream it takes), and rebuilds the documents
+//! ([`gammity_config::shared::rebuild`]). Checked as well: every stream of an acknowledged
+//! write is in the final documents whoever was controller after it (a controller that takes
+//! less never shrinks a document), no stream of a failed write is, and no field a controller
+//! keeps for itself ever reaches them. A controller that writes only what it takes itself
+//! must break that check.
 
 #![allow(
     clippy::unwrap_used,
@@ -31,6 +42,10 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+
+use gammity_config::model::Config;
+use gammity_config::shared::{self, Docs, Manifest};
+use serde_json::{Value, json};
 
 use super::shared_store::{SharedRev, Voter, is_majority};
 
@@ -55,8 +70,95 @@ impl Rng {
     }
 }
 
-/// The content of a state: the ids of the writes it holds.
-type Content = Vec<u64>;
+/// The content of a state: the ids of the writes it holds and, with node policies, the
+/// shared documents.
+#[derive(Debug, Clone, Default)]
+struct Content {
+    writes: Vec<u64>,
+    docs: Option<Docs>,
+}
+
+impl Content {
+    fn contains(&self, id: &u64) -> bool {
+        self.writes.contains(id)
+    }
+}
+
+/// What node `i` of the policy simulation takes of the shared streams.
+fn node_policy(i: usize) -> Value {
+    match i % 5 {
+        0 => json!({ "streams": { "tags": ["a"] } }),
+        1 => json!({ "own": ["inputs"] }),
+        2 => json!({}),
+        3 => json!({ "streams": { "tags": ["b"] }, "own": ["inputs"] }),
+        _ => json!({ "streams": { "tags": ["a", "b"] } }),
+    }
+}
+
+/// The tag of the streams node `i` adds (one it takes).
+fn node_tag(i: usize) -> &'static str {
+    match i % 5 {
+        0 | 4 => "a",
+        1 | 3 => "b",
+        _ => "c",
+    }
+}
+
+/// The config of node `i` of `n` without streams: every node shares the streams and
+/// carries the policy of every node.
+fn policy_config(n: usize, i: usize) -> Config {
+    let nodes: Vec<Value> = (0..n)
+        .map(|k| {
+            json!({ "id": format!("n{k}"), "url": format!("http://127.0.0.1:{}", 1 + k),
+                    "roles": ["controller"], "sync": node_policy(k) })
+        })
+        .collect();
+    gammity_config::load::parse_value(&json!({
+        "version": 1,
+        "cluster": { "id": format!("n{i}"), "secret": "test-cluster-secret-0123456789abcdef",
+                     "allow_plaintext": true, "sync": { "share": ["streams"] }, "nodes": nodes }
+    }))
+    .unwrap()
+}
+
+/// The documents after write `id` of controller `node` on top of `base`, as the driver
+/// makes them; `naive`: the controller writes only what it takes (no merge with `base`).
+fn policy_write(n: usize, node: usize, base: &Docs, id: u64, naive: bool) -> Docs {
+    let local = policy_config(n, node);
+    let cluster = local.cluster.clone().unwrap();
+    let mut config = shared::overlay(&local, &Manifest::of(&cluster), base).unwrap();
+    let mut json = serde_json::to_value(&config).unwrap();
+    let mut streams = json["streams"].as_array().cloned().unwrap_or_default();
+    if node_policy(node).get("own").is_some()
+        && let Some(first) = streams.first_mut()
+    {
+        // Its own inputs: a local change that must never reach the documents.
+        first["inputs"] = json!([{ "type": "file", "id": "f", "path": format!("/own-n{node}") }]);
+    }
+    streams.push(json!({ "id": format!("w{id}"), "tags": [node_tag(node)],
+        "inputs": [{ "type": "file", "id": "f", "path": format!("/n{node}/w{id}") }] }));
+    json["streams"] = Value::Array(streams);
+    config = gammity_config::load::parse_value(&json).unwrap();
+    let pieces = shared::node_pieces(&cluster, &cluster.id).unwrap();
+    if naive {
+        return shared::extract(&config, &pieces);
+    }
+    shared::rebuild(base, &config, &pieces, &shared::all_pieces(&cluster))
+}
+
+/// The stream ids and input paths of `docs`.
+fn doc_streams(docs: &Docs) -> Vec<(String, String)> {
+    docs.values()
+        .flat_map(|d| d.values())
+        .flat_map(|v| v.as_array().cloned().unwrap_or_default())
+        .map(|e| {
+            (
+                e["id"].as_str().unwrap_or("").to_owned(),
+                e["inputs"][0]["path"].as_str().unwrap_or("").to_owned(),
+            )
+        })
+        .collect()
+}
 
 #[derive(Debug, Clone)]
 enum Msg {
@@ -162,6 +264,10 @@ struct Knobs {
     max_delay: u64,
     /// Adopt with fewer than a majority of answers (must break durability).
     minority_adopt: bool,
+    /// Carry real documents written under node policies.
+    policies: bool,
+    /// With `policies`: controllers write only what they take (must break durability).
+    naive: bool,
 }
 
 struct Sim {
@@ -332,9 +438,14 @@ impl Sim {
             return;
         }
         let mut content = c.base.as_ref().map(|b| b.1.clone()).unwrap_or_default();
+        let node = c.node;
         let id = self.next_write;
         self.next_write += 1;
-        content.push(id);
+        content.writes.push(id);
+        if self.k.policies {
+            let base = content.docs.take().unwrap_or_default();
+            content.docs = Some(policy_write(self.k.n, node, &base, id, self.k.naive));
+        }
         self.ctrls[i].writes_left -= 1;
         self.write(i, content, Some(id));
     }
@@ -412,7 +523,7 @@ impl Sim {
         match newest {
             None => {
                 // Nothing committed anywhere: seed an empty state.
-                self.write(i, Vec::new(), None);
+                self.write(i, Content::default(), None);
             }
             Some((rev, holder)) => {
                 let (node, term) = (self.ctrls[i].node, self.ctrls[i].term);
@@ -638,7 +749,29 @@ fn schedule(seed: u64, k: Knobs) -> Result<(), String> {
         if !fin.1.contains(id) {
             return Err(format!(
                 "seed {seed}: acknowledged write {id} ({rev}) is lost; final {} holds {:?}",
-                fin.0, fin.1
+                fin.0, fin.1.writes
+            ));
+        }
+    }
+    if k.policies {
+        let streams = doc_streams(&fin.1.docs.clone().unwrap_or_default());
+        for (id, rev) in &sim.acked {
+            if !streams.iter().any(|(s, _)| *s == format!("w{id}")) {
+                return Err(format!(
+                    "seed {seed}: the stream of acknowledged write {id} ({rev}) is not in the final documents {streams:?}"
+                ));
+            }
+        }
+        for id in &sim.failed {
+            if streams.iter().any(|(s, _)| *s == format!("w{id}")) {
+                return Err(format!(
+                    "seed {seed}: the stream of failed write {id} is in the final documents"
+                ));
+            }
+        }
+        if let Some((s, path)) = streams.iter().find(|(_, p)| p.starts_with("/own-")) {
+            return Err(format!(
+                "seed {seed}: the inputs {path} a controller kept for itself reached stream {s}"
             ));
         }
     }
@@ -646,7 +779,7 @@ fn schedule(seed: u64, k: Knobs) -> Result<(), String> {
         if fin.1.contains(id) {
             return Err(format!(
                 "seed {seed}: failed write {id} took effect; final {} holds {:?}",
-                fin.0, fin.1
+                fin.0, fin.1.writes
             ));
         }
     }
@@ -669,7 +802,38 @@ fn knobs(seed: u64, minority_adopt: bool) -> Knobs {
         dup: [0.0, 0.05, 0.2][r.below(3) as usize],
         max_delay: [10, 100, 600][r.below(3) as usize],
         minority_adopt,
+        policies: false,
+        naive: false,
     }
+}
+
+fn policy_knobs(seed: u64, naive: bool) -> Knobs {
+    Knobs {
+        policies: true,
+        naive,
+        ..knobs(seed, false)
+    }
+}
+
+#[test]
+fn writes_of_controllers_that_take_less_survive_every_failover_schedule() {
+    for seed in 0..400u64 {
+        let k = policy_knobs(seed, false);
+        if let Err(e) = schedule(seed, k) {
+            panic!(
+                "{e} (n {}, drop {}, dup {}, delay {})",
+                k.n, k.drop, k.dup, k.max_delay
+            );
+        }
+    }
+}
+
+#[test]
+fn a_controller_that_writes_only_what_it_takes_loses_writes() {
+    let broken = (0..400u64)
+        .filter(|&seed| schedule(seed, policy_knobs(seed, true)).is_err())
+        .count();
+    assert!(broken > 0, "the checks never fail: they test nothing");
 }
 
 #[test]

@@ -17,9 +17,33 @@ All notable changes to gammity are documented in this file. The format is based 
 - **`GET /hooks` and `POST /hooks/test`**: the state, counters, bindings and last error of every endpoint and a one-call test of a candidate definition, plus the metric families `gammity_hook_calls_total`, `gammity_hook_call_duration_seconds`, `gammity_hook_cache_total`, `gammity_hook_breaker_open` and `gammity_hook_in_flight`.
 - **Alert events `hook_failing` and `hook_recovered`** (on by default, once per episode) and **`config_changed`** (opt-in; the new revision, the origin and the actor, no config content; edits of the file itself are not announced).
 - **Signing for the webhook exporter and the HTTP access backend**: an optional `secret` adds `X-Gammity-Signature` to every request; both now also send `X-Gammity-Hook`, `X-Gammity-Hook-Version` and a delivery id that stays the same on every retry. See [hooks.md](hooks.md#signing-requests) for verification code in PHP and Python.
+- **DVR policy per node**: `cluster.nodes[].dvr` (the `dvr` of a neighbor node) with `record` (`"all"`, `"none"` or a
+  selection by id, category or tag), `retention_h` (a ceiling over the streams' own retention), `storage_sync` (`false`:
+  no archive data is copied to or from the node) and `fallback` (its own catch-up fallback). Every node applies its
+  own policy to its effective config without rewriting the streams (only the recorder restarts); the scheduler never
+  places a DVR replica on a node whose policy does not record the stream and says why in the pending reason; a node
+  without storage sync gets no repair sync and is never a replication source. Distributed by the controller like a
+  node's `sync`; needs cluster protocol 1.2 on every node. Validation warns about streams no node records, replicas
+  that outnumber the recording members, and fallbacks that cannot work. See
+  [docs/cluster.md](docs/cluster.md#dvr-policy-per-node).
+
+- **Transcoding per node**: `cluster.nodes[].transcoding` (the `transcoding` of a neighbor node) runs shared
+  transcode profiles with lighter settings on that node: `profiles[] { id, hw, on_full, rendition_overrides }`, the
+  same rendition ids, merged profile, then node, then user with the existing profile merge. The scheduler computes the
+  demand of a ladder per candidate node, so a ladder too heavy for a weak node at the profile's settings is placed
+  there with its override. Each node applies its own policy (only the transcoders whose settings change restart);
+  the effective-settings routes show what the answering node runs. Overrides of a profile or rendition that does not
+  exist, the same profile twice and a switch between copying and encoding are validation errors at the node.
+  Distributed by the controller like a node's `sync`; needs cluster protocol 1.2 on every node. The node page of a
+  neighbor gets a Transcoding section with its GPUs, the ladders it runs and its lighter profiles. See
+  [docs/cluster.md](docs/cluster.md#transcoding-per-node).
 
 ### Changed
 
+- Catch-up of a recording on another node is now fetched through the node the viewer asked (`proxy`) instead of
+  redirecting; set `cluster.dvr_fallback: "redirect"` to keep the old behaviour. While the setting is left out, an
+  archive with `dvr.encryption` is still redirected (the relay is clear). `GET /api/v1/config/changed-defaults`
+  (System, Defaults) lists the setting for a cluster config that leaves it out.
 - **Config files with `hooks`, `resolve` or `secret` do not load in an older gammity** (unknown keys are refused, as for any new key); remove them before you downgrade. Request and body formats of the webhook exporter and the access backend are unchanged apart from the added headers.
 
 ### Security

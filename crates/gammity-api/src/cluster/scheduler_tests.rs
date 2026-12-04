@@ -32,7 +32,9 @@ pub(crate) fn job(id: &str, group: &[&str]) -> Job {
         spread: None,
         slow_stop: false,
         transcode: None,
+        transcode_by_node: BTreeMap::new(),
         near: None,
+        refused: std::collections::BTreeMap::new(),
     }
 }
 
@@ -1187,4 +1189,89 @@ fn a_tuner_job_of_a_silent_node_waits_the_longer_fence() {
     );
     let after = later(s.fence_ms + SLOW_STOP_MS + 1, &mut nodes);
     assert_eq!(node_of(&after, "dvb"), Some("b"));
+}
+
+/// A DVR job never lands on a node whose DVR policy does not record its stream (AD-N11): the
+/// node is refused outright, with its reason in the pending message when nobody else can take
+/// the job.
+#[test]
+fn a_dvr_job_never_lands_on_a_node_whose_policy_does_not_record_the_stream() {
+    let config = |policy_b: &str| -> gammity_config::Config {
+        serde_json::from_str(&format!(
+            r#"{{ "version": 1,
+              "streams": [ {{ "id": "tv", "category": "tv",
+                "inputs": [ {{ "id": "i", "type": "udp", "address": "239.255.0.1" }} ],
+                "dvr": {{ "retention_h": 2 }},
+                "placement": {{ "ingest": "in", "dvr": {{ "group": "rec", "replicas": 2 }} }} }} ],
+              "cluster": {{ "id": "a", "secret": "0123456789abcdef0123456789abcdef", "allow_plaintext": true,
+                "nodes": [ {{ "id": "a", "url": "http://127.0.0.1:1", "roles": ["ingest", "dvr"] }},
+                           {{ "id": "b", "url": "http://127.0.0.1:2", "roles": ["ingest", "dvr"], "dvr": {policy_b} }},
+                           {{ "id": "c", "url": "http://127.0.0.1:3", "roles": ["ingest", "dvr"] }} ],
+                "groups": [ {{ "id": "in", "nodes": ["a"], "roles": ["ingest"] }},
+                            {{ "id": "rec", "nodes": ["a", "b", "c"], "roles": ["dvr"] }} ] }} }}"#
+        ))
+        .unwrap()
+    };
+    let nodes = [capped("a", 8.0), capped("b", 64.0), capped("c", 8.0)];
+    // Without a policy b (most room) takes a replica.
+    let jobs = crate::cluster::jobs::extract(&config("null"));
+    let out = run(&jobs, &nodes, &Table::default(), 0);
+    assert!(
+        ["dvr:tv#1", "dvr:tv#2"]
+            .iter()
+            .any(|j| node_of(&out, j) == Some("b"))
+    );
+    // b records only tagged channels: the replicas go to a and c, never b.
+    let jobs = crate::cluster::jobs::extract(&config(r#"{ "record": { "tags": ["important"] } }"#));
+    let dvr = jobs.iter().find(|j| j.id == "dvr:tv#1").unwrap();
+    assert!(dvr.refused.contains_key("b"), "{:?}", dvr.refused);
+    let ingest = jobs.iter().find(|j| j.id == "ingest:tv").unwrap();
+    assert!(ingest.refused.is_empty(), "only DVR jobs are refused");
+    let out = run(&jobs, &nodes, &Table::default(), 0);
+    let placed: BTreeSet<_> = ["dvr:tv#1", "dvr:tv#2"]
+        .iter()
+        .filter_map(|j| node_of(&out, j))
+        .collect();
+    assert_eq!(placed, BTreeSet::from(["a", "c"]));
+    // A replica already on b moves off when the policy arrives.
+    let before = run(
+        &crate::cluster::jobs::extract(&config("null")),
+        &nodes,
+        &Table::default(),
+        0,
+    );
+    let out = run(&jobs, &nodes, &before.table, 1000);
+    assert!(
+        ["dvr:tv#1", "dvr:tv#2"]
+            .iter()
+            .all(|j| node_of(&out, j) != Some("b")),
+        "{:?}",
+        out.table.entries
+    );
+    // With c down, the second replica waits, and the pending message names b's policy.
+    let mut down = capped("c", 8.0);
+    down.health = Health::Down;
+    let nodes = [capped("a", 8.0), capped("b", 64.0), down];
+    let out = run(&jobs, &nodes, &Table::default(), 0);
+    let pending: Vec<_> = out
+        .table
+        .pending
+        .iter()
+        .filter(|(id, _)| id.starts_with("dvr:"))
+        .collect();
+    assert_eq!(pending.len(), 1, "{:?}", out.table.pending);
+    let p = pending[0].1;
+    assert_eq!(p.code, PendingCode::NoCandidates);
+    assert!(
+        p.message
+            .contains("b: its DVR policy does not record this stream"),
+        "{}",
+        p.message
+    );
+    assert!(
+        out.table
+            .entries
+            .iter()
+            .all(|(id, e)| !id.starts_with("dvr:") || e.node != "b")
+    );
 }

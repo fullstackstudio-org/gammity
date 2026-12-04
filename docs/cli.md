@@ -100,6 +100,26 @@ Every finding is listed by its path in the file, grouped by severity, with a lin
 file is not usable the whole report goes to stderr and the exit code is 1. `--verbose` also lists every input as gammity
 understands it after URL options are applied (secrets hidden).
 
+## `gammity config convert-nodes`
+
+Writes the other servers of a config in the `nodes` spelling: the entries of `link.upstreams`, `link.peers`,
+`cluster.nodes` and `ui.servers` become entries of `nodes[]` (relations `upstream`, `downstream`, `neighbor` and
+`managed`), and a mirror rule that is the only one of its upstream becomes the `take` of that upstream. Without
+`--write` it only prints what would change, as a unified diff; with `--write` it writes the file atomically and keeps
+the old one as `<name>.bak`.
+
+```text
+$ gammity config convert-nodes -c /etc/gammity/gammity.json
+$ gammity config convert-nodes -c /etc/gammity/gammity.json --write
+```
+
+Nothing is lost: gammity checks that the converted config resolves to exactly the same peers, upstreams, mirror rules,
+cluster nodes and dashboard servers before it writes, and converting a converted file changes nothing. Secrets are
+moved as written (`${env:NAME}` references stay references) and are hidden in the diff. What stays where it is is
+listed with the reason: a mirror rule that the cluster shares, that applies to other nodes, or that shares its
+upstreams with another rule. Exit code 0 when the config was converted (or had nothing to convert), 1 when it could
+not be.
+
 ## `gammity doctor`
 
 `doctor net` checks the host's network settings against what the datapath wants, `doctor tls` what Let's Encrypt needs.

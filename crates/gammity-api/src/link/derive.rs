@@ -54,8 +54,8 @@ use std::time::Duration;
 
 use gammity_config::model::{
     Config, DvrSync, DvrSyncFrom, DvrSyncMode, EpgCharset, EpgSource, GammityDvrMirror,
-    GammityInput, Input, LinkMirror, LinkSelector, Output, Stream, StreamDvr, StreamEpg,
-    inline_upstream_id,
+    GammityInput, GammityMirror, Input, LinkMirror, LinkSelector, MirrorCeiling, Output, Stream,
+    StreamDvr, StreamEpg, inline_upstream_id,
 };
 use gammity_config::{
     ConfigStore, DerivedEpgSource, DerivedPart, DerivedStream, MetaFill, Origin, Overlay, Part,
@@ -85,6 +85,17 @@ pub struct UpstreamSnapshot {
     pub catalogue: Option<Vec<LinkCatalogueEntry>>,
     /// The descriptors cached from it, by stream id at the upstream.
     pub descriptors: BTreeMap<String, Arc<LinkDescriptor>>,
+    /// The most the streams take over from it (`mirror` of its entry); everything allowed
+    /// unless the entry says otherwise.
+    pub ceiling: MirrorCeiling,
+}
+
+/// What the `gammity` input `input` really takes over from `upstream`: its own `mirror`,
+/// capped by the ceiling of the upstream's entry. The ceiling never widens what the input
+/// asks for; an upstream without a ceiling (the default) changes nothing.
+#[must_use]
+pub fn effective_mirror(input: &GammityInput, upstream: &UpstreamSnapshot) -> GammityMirror {
+    upstream.ceiling.cap(input.mirror)
 }
 
 /// What derivation knows of the link: one entry per running upstream.
@@ -395,6 +406,7 @@ fn meta_parts(file: &Config, link: &LinkSnapshot, overlay: &mut Overlay) {
         let Some((provider, d)) = providers.iter().find_map(|p| {
             link.upstreams
                 .get(p)
+                .filter(|u| effective_mirror(g, u).meta)
                 .and_then(|u| u.descriptors.get(at))
                 .map(|d| (p, d))
         }) else {
@@ -475,15 +487,21 @@ fn mirrored_epg(
         return None;
     }
     let at = g.upstream_stream(own);
-    let (upstream, descriptor, block) = providers_of(g, own, link).into_iter().find_map(|p| {
-        let descriptor = link.upstreams.get(&p)?.descriptors.get(at)?;
-        let block = descriptor.epg.as_ref().filter(|b| !b.channel.is_empty())?;
-        Some((p, descriptor, block))
-    })?;
+    let (upstream, descriptor, block, mirror) =
+        providers_of(g, own, link).into_iter().find_map(|p| {
+            let up = link.upstreams.get(&p)?;
+            let mirror = effective_mirror(g, up);
+            if !mirror.epg {
+                return None;
+            }
+            let descriptor = up.descriptors.get(at)?;
+            let block = descriptor.epg.as_ref().filter(|b| !b.channel.is_empty())?;
+            Some((p, descriptor, block, mirror))
+        })?;
     // The id the stream has in the playlist (`tvg-id`): its own, the upstream's (with
     // `mirror.meta`), else its id. The export writes the channel under it.
     let tvg = tvg
-        .or(if g.mirror.meta {
+        .or(if mirror.meta {
             descriptor.stream.tvg_id.as_deref()
         } else {
             None
@@ -594,10 +612,10 @@ fn mirrored_preview(g: &GammityInput, own: &str, link: &LinkSnapshot) -> Option<
     }
     let at = g.upstream_stream(own);
     providers_of(g, own, link).into_iter().find(|p| {
-        link.upstreams
-            .get(p)
-            .and_then(|u| u.descriptors.get(at))
-            .is_some_and(|d| d.preview.is_some())
+        link.upstreams.get(p).is_some_and(|u| {
+            effective_mirror(g, u).preview
+                && u.descriptors.get(at).is_some_and(|d| d.preview.is_some())
+        })
     })
 }
 
@@ -718,8 +736,13 @@ fn mirrored_dvr(g: &GammityInput, own: &str, link: &LinkSnapshot) -> Option<(Str
     }
     let at = g.upstream_stream(own);
     providers_of(g, own, link).into_iter().find_map(|p| {
-        let block = link.upstreams.get(&p)?.descriptors.get(at)?.dvr.as_ref()?;
-        let section = match g.mirror.dvr {
+        let up = link.upstreams.get(&p)?;
+        let dvr = effective_mirror(g, up).dvr;
+        if dvr == GammityDvrMirror::Off {
+            return None;
+        }
+        let block = up.descriptors.get(at)?.dvr.as_ref()?;
+        let section = match dvr {
             GammityDvrMirror::Mirror => mirror_dvr(block.retention_h),
             _ => proxy_dvr(),
         };
@@ -1009,6 +1032,9 @@ pub fn streams_per_rule(markers: &gammity_config::Markers) -> HashMap<String, us
     out
 }
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod ceiling_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod cluster_tests;

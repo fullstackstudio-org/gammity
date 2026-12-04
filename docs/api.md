@@ -1791,6 +1791,123 @@ true`) `ingest` and `dvr` are the jobs of its source part, `transcoders` its wor
 node to the transcoding node and from there to the deliver and DVR nodes. `404 not_found` for an unknown or unplaced
 stream, an internal part id, or without a `cluster` section.
 
+### Nodes endpoints
+
+Every other gammity server in one list, whatever it is to this one: an `upstream` (this server pulls from it), a
+`downstream` (it pulls from this server), a `neighbor` (a member of this server's cluster) or a `managed` server (only
+opened from this dashboard). The list is built from the config (the `nodes` list and the older `link.upstreams`,
+`link.peers`, `cluster.nodes` and `ui.servers`), the link state, the cluster view and the cached summaries of
+`GET /servers/overview`; it adds no request to another server beyond what that overview does. No key, token or secret
+is in any answer, and addresses lose their credentials. The older routes (`/link`, `/cluster`, `/servers`, pairing)
+keep their shape.
+
+`GET /api/v1/nodes` (any dashboard role)
+
+```json
+{
+  "self": { "id": "hub", "cluster": true, "link_id": "hub" },
+  "legacy": { "peers": 0, "upstreams": 1, "mirrors": 0, "cluster_nodes": 0, "servers": 0 },
+  "nodes": [
+    { "id": "origin", "relation": "upstream", "spelling": "link.upstreams", "this_server": false,
+      "name": null, "address": "https://origin.example.net:8443", "state": "up", "state_reason": null,
+      "roles": [], "zone": null, "version": "0.8.1", "manage": null,
+      "summary": "12 streams used, 12 running",
+      "live": { "kind": "upstream", "state": "up", "clock_skew_ms": 3, "streams": 12, "pulls": 12 } }
+  ]
+}
+```
+
+One row per entry, so a server that is both an upstream and a downstream is two rows with the same `id`. `legacy` counts
+what is still written in the older spelling (the dashboard offers to convert it). `spelling` says where an entry is
+written: `nodes`, `link.upstreams`, `link.peers`, `cluster.nodes` or `ui.servers`. `state` by relation: upstream
+`connecting`, `up`, `unauthorized`, `incompatible`, `down` or `disabled`; downstream `idle`, `active`, `unusable` or
+`disabled`; neighbor the cluster states (`up`, `suspect`, `down`, `draining`, `incompatible`, `unauthorized`) or
+`unavailable` without a cluster section; managed `up`, `unreachable` or `unknown` (not fetched yet). `live` has a `kind`
+(the relation) and by relation: upstream `state`, `clock_skew_ms`, `streams`, `pulls`; downstream `usable`, `sessions`,
+`bytes`; neighbor `state`, `load`, `capacity`, `maintenance` and `shared` (`true`: runs the shared config, `false`:
+refused the newest revision, `null`: nothing shared); managed `reachable`, `streams`, `off_air`. `manage` is the
+dashboard access (`url`, `has_token`); the token itself is never shown here (admins read it from `GET /servers`).
+
+`GET /api/v1/nodes/{id}` (any dashboard role)
+
+`{ "id", "entries": [ { "row", "entry", "streams", "sessions", "cluster" } ] }`: one entry per relation the id has, each
+with its list row, the entry as it is written (secrets shown as `***`), for an upstream the streams of it that inputs
+use, for a downstream its running pulls, and for a neighbor what `GET /cluster/nodes/{id}` shows. `404 node_not_found`
+for an unknown id.
+
+`POST /api/v1/nodes/convert[?preview=1]` (admin)
+
+Moves what is still written in the older spelling into `nodes` (the same as `gammity config convert-nodes`): `link.upstreams`
+and `link.peers` become `upstream` and `downstream` nodes, `cluster.nodes` entries `neighbor` nodes, `ui.servers` entries
+the `manage` of the node they belong to or `managed` nodes, and a mirror rule that is only an upstream's own becomes its `take`.
+Shared parts stay where they are. With `preview=1` nothing is written and nothing is recorded; the answer is
+`{ "preview": true, "moved": { upstreams, downstreams, neighbors, managed, manage, takes }, "notes": [ { path, message } ],
+"changes": [ { path, before, after } ], "lossless": true }` (`notes` say what stays and why; `changes` are the config
+changes with secrets shown as `***`; `lossless` is whether the converted config loads and resolves to the same servers).
+Without `preview` the change is written as one config version (it needs the revision like every change: `If-Match`, or
+`revision` in the body), is recorded as `nodes.converted` and answers with the same fields (`preview: false`, no `changes`),
+the new `revision` and the usual change plan. It is refused with `409 nothing_to_convert` when nothing is left to move and
+with `422 conversion_not_lossless` when the result would not resolve to the same servers.
+
+`POST /api/v1/nodes/test` (admin)
+
+`{ "relation": "upstream" | "downstream" | "managed", "id": "origin", "node": { ..the entry.. } }`. An upstream and a
+downstream run the tests of `POST /link/upstreams/test` and `POST /link/peers/test`; a managed server is asked for
+`GET /api/v1/system` with its token. A secret shown as `***` is taken from the stored entry with the same id. The answer is
+the usual test answer (`ok`, `summary`, `details`, `latency_ms`). A neighbor is checked by the cluster
+(`GET /cluster/nodes/{id}`).
+
+`POST /api/v1/nodes/{id}/rotate[?relation=upstream|downstream]` (admin)
+
+The key rotation of `POST /link/peers/{id}/rotate` and `POST /link/upstreams/{id}/rotate`. `relation` may be left out
+when the id has one entry with a link key. Answers `{ "id", "relation", "rotating" }`; `409 rotation_refused` as the
+older routes.
+
+`POST /api/v1/nodes/codes` (admin)
+
+A join code for a new node, the same code as `POST /link/join-codes` and `POST /cluster/join-codes` (same store, lifetime,
+lockout, pinning, `allow_insecure` rules and audit records), but the new node is written in `nodes` when the code is used:
+
+```json
+{ "relation": "downstream", "id": "edge", "url": "https://origin.example.net:8443", "expires_in_s": 900,
+  "allow_insecure": false, "grant": { "streams": "linked", "share": ["ts", "epg"] } }
+{ "relation": "neighbor", "id": "edge-2", "url": "https://10.0.0.11:8443",
+  "policy": { "roles": ["deliver"], "zone": "ams", "sync": { "streams": "none" } } }
+```
+
+`relation` is `downstream` (a link code; `grant` as `link.peers[].streams` and `share`) or `neighbor` (a cluster code;
+`policy` with `roles`, `zone` and `sync` of the node entry). Everything else is optional: the id is generated, the address
+is derived as for the older routes. The grant or policy is bound to the code; the joining side cannot change it. A policy
+with `sync` decides what a node takes of the shared config, so it is only accepted on the controller (`409
+not_controller` elsewhere) and needs cluster protocol 1.2 on every node when the code is used. The answer is the one of the
+older routes (`code`, `id`, `kind`, `target`, `expires_ms`, `url`, `fingerprint`). `400 bad_relation` for another relation,
+`400 bad_policy` for a policy that does not make a valid node entry.
+
+`POST /api/v1/nodes/join` (admin)
+
+`{ "code", "id"?, "url"?, "play_url"?, "api_url"?, "take"?, "mirror"?, "allow_insecure"? }`. Uses a join code of another
+server; the kind is read from the code. A link code adds that server as an `upstream` node (`id`: the upstream id, default
+its link id; `take` and `mirror` as in an upstream node), a cluster code joins its cluster (`url`: this server's cluster
+address, required; every member is written as a `neighbor` node, members this server lists already stay where they are
+written; a member joins again with a re-join code for its own id). The answer is the one of `POST /link/join` or
+`POST /cluster/join` with `kind` (`link` or `cluster`), `relation` (`upstream` or `neighbor`) and `id` in front. A joined
+cluster starts after a restart (`restart_required`). The other server writes this server in `nodes` as well, and a cluster
+member tells the other members to do the same.
+
+`POST /api/v1/nodes/cluster` (admin)
+
+"Start a cluster here": `{ "url", "id"?, "play_url"?, "api_url"?, "roles"?, "zone"?, "share"?, "allow_plaintext"? }`. Writes a
+`cluster` section with a generated secret and this server as its first `neighbor` node: `id` defaults to the link id (so
+peers keep signing to the same id), `roles` to every role but `balancer`, `share` (`cluster.sync.share`) to
+`["epg.sources", "transcode_profiles"]` (an empty list shares nothing; access is never shared by default). A `http://`
+address needs `allow_plaintext: true` (`400 plaintext_refused`). Answers `{ "kind": "cluster", "relation": "neighbor", "id",
+"node_id", "nodes": 1, "restart_required": true }`; `409 already_member` when there is a `cluster` section already, `400
+no_cluster_listener` without a listener with the `cluster` role. Recorded as `cluster.start`.
+
+WebSocket topic `nodes` (any dashboard role): `nodes.snapshot` after subscribing, then `nodes.update` once per second
+while something changed; both carry the whole answer of `GET /nodes`, latest wins (a dropped message is replaced by the
+next one). The managed servers are read from the cache of the servers overview, which a subscription keeps fresh.
+
 ### Server, session and statistics endpoints
 
 `GET /api/v1/servers`
@@ -2515,7 +2632,7 @@ Server to client: `hello`, `streams.snapshot`, `streams.update` (1 Hz, full rows
 `stream.preview` (topic `streams`, a new preview picture: `stream`, `etag`, `time_ms`),
 `history.tick` (1 per minute, only with topic `history`), `adapters.snapshot`, `adapters.update`, `adapter.detail`,
 `adapter.event` and `adapter.scan` (topics `adapters` and `adapter:<id>`, see below), `cas.snapshot` and `cas.update`
-(topic `cas`, see [Conditional access](#conditional-access)), `cluster.snapshot` and `cluster.update` (topic `cluster`: `overview`, `jobs`, `dvr` and `balancer`, each as the matching `GET /cluster...` answers it; once per second while something changed, latest wins; see [the dashboard](cluster.md#the-dashboard)), `align.snapshot` and `align.update` (topic `align`: what `GET /cluster/align` answers, sent after subscribing and then once per second while something changed; latest wins, see [Cluster alignment](#cluster-alignment)), `link.snapshot` and `link.update` (topic `link`: the whole
+(topic `cas`, see [Conditional access](#conditional-access)), `cluster.snapshot` and `cluster.update` (topic `cluster`: `overview`, `jobs`, `dvr` and `balancer`, each as the matching `GET /cluster...` answers it; once per second while something changed, latest wins; see [the dashboard](cluster.md#the-dashboard)), `align.snapshot` and `align.update` (topic `align`: what `GET /cluster/align` answers, sent after subscribing and then once per second while something changed; latest wins, see [Cluster alignment](#cluster-alignment)), `nodes.snapshot` and `nodes.update` (topic `nodes`: the whole answer of `GET /nodes`, once per second while something changed; latest wins), `link.snapshot` and `link.update` (topic `link`: the whole
 answer of `GET /link`, sent after subscribing and then once per second while something changed; latest wins, a dropped
 message is replaced by the next one), `config.changed`, `config.invalid`, `error`, `pong`. `history.tick` (1 per minute, only with topic `history`),
 `multiplexes.snapshot` and `multiplexes.update` (topic `multiplexes`), `multiplex.detail` and `multiplex.psi` (topic

@@ -358,6 +358,21 @@
         }
       ]
     },
+    "AllOrNone": {
+      "description": "The keyword `all` or `none` of a node's `dvr.record`.",
+      "oneOf": [
+        {
+          "const": "all",
+          "description": "Every channel.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No channel.",
+          "type": "string"
+        }
+      ]
+    },
     "Annex": {
       "description": "ITU-T J.83 annex of a cable channel.",
       "oneOf": [
@@ -1680,9 +1695,16 @@
           "type": "integer"
         },
         "dvr_fallback": {
-          "$ref": "#/$defs/DvrFallback",
-          "default": "redirect",
-          "description": "What a node does with a catch-up (DVR) request for a range its own archive lacks when\nanother node's archive holds it: `redirect` (default) answers `302`\nto that node's `play_url`; `proxy` authorises the viewer here and relays the answer of\nthat node over the cluster link (for nodes viewers cannot reach); `off` answers `404`.\nRead per request, so a change applies live."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DvrFallback"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "proxy",
+          "description": "What a node does with a catch-up (DVR) request for a range its own archive lacks when\nanother node's archive holds it: `proxy` (default) authorises the viewer here and\nrelays the answer of that node over the cluster link (it works for nodes viewers\ncannot reach and needs no `play_url`); `redirect` answers `302` to that node's\n`play_url`; `off` answers `404`. A node's own `dvr.fallback` wins over it. While it is\nleft out (and the node has none of its own), an archive with `dvr.encryption` is\nredirected instead, because the relay is clear. Read per request, so a change applies\nlive. Before 0.8.1 the default was `redirect`."
         },
         "groups": {
           "description": "Sets of nodes that share work for some roles. A role in a group must be held by every\nmember.",
@@ -1716,7 +1738,7 @@
           "description": "Deprecated (advanced): a secret already accepted for a rotation by hand. gammity\nrotates the cluster key by itself; this stays valid for clusters that rotate by hand."
         },
         "nodes": {
-          "description": "Every node of the cluster, this one included (at most 64).",
+          "description": "Every node of the cluster, this one included (at most 64). They may also be written\nin `nodes[]` with `\"relation\": \"neighbor\"`.",
           "items": {
             "$ref": "#/$defs/ClusterNode"
           },
@@ -1800,8 +1822,7 @@
       },
       "required": [
         "id",
-        "secret",
-        "nodes"
+        "secret"
       ],
       "type": "object"
     },
@@ -1860,6 +1881,17 @@
           "$ref": "#/$defs/NodeCapacity",
           "description": "Declared limits per resource; what is not declared is probed or unlimited."
         },
+        "dvr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeDvr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The DVR policy of this node: which channels it records, how long it keeps them at\nmost, whether it exchanges archive data with other nodes and what it does with a\ncatch-up request it cannot answer. Controller-managed like `sync`."
+        },
         "fingerprint": {
           "description": "The SHA-256 fingerprint of the certificate the node's cluster listener presents (64\nhex digits, `:` between the bytes allowed). Filled in by joining with a join code:\nthe cluster client accepts that certificate from any node even when the\nsystem does not trust it (a self-signed one); a certificate the system trusts is\naccepted as well, so a renewal by a trusted CA needs no change. Ignored with `tls`.",
           "type": [
@@ -1870,6 +1902,17 @@
         "id": {
           "description": "Node id, unique in the cluster (letters, digits, `-`, `_`, `.`).",
           "type": "string"
+        },
+        "manage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeManage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Dashboard access: also list this node in the server switcher and on All servers\n(`url` defaults to `api_url`)."
         },
         "play_url": {
           "description": "Base URL viewers use to reach the node (redirects of the balancer and of catch-up);\ndefault: none.",
@@ -1884,6 +1927,28 @@
             "$ref": "#/$defs/ClusterRole"
           },
           "type": "array"
+        },
+        "sync": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeSync"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What this node takes of the shared config: less than its cluster and groups share.\nController-managed: the controller writes it into every node's file."
+        },
+        "transcoding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeTranscoding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The transcoding policy of this node: lighter settings of shared transcode profiles\nfor this node (same rendition ids). Controller-managed like `sync`."
         },
         "url": {
           "description": "Base URL of the node's cluster listener, for example `https://10.0.0.11:8443`.",
@@ -2001,6 +2066,13 @@
           "description": "Parts of what `share` names that stay local: a part of a shared section\n(`\"epg.sources\"`) or entries of a shared list (`\"streams:tag=local\"`).",
           "items": {
             "type": "string"
+          },
+          "type": "array"
+        },
+        "own": {
+          "description": "Fields of the shared streams that every node of the cluster (or of the group) keeps\nfor itself: `inputs` (with `backup`), `outputs`, `dvr`, `transcode`, `epg`. A stream\nthat arrives new starts with the controller's value; after that each node changes its\nown. Needs cluster protocol 1.2 on every node.",
+          "items": {
+            "$ref": "#/$defs/StreamPart"
           },
           "type": "array"
         },
@@ -3066,12 +3138,12 @@
       "oneOf": [
         {
           "const": "redirect",
-          "description": "`302` to the `play_url` of a node that has the range, same path and query, marked\nwith `_r=1` so the other node never redirects again (the default).",
+          "description": "`302` to the `play_url` of a node that has the range, same path and query, marked\nwith `_r=1` so the other node never redirects again.",
           "type": "string"
         },
         {
           "const": "proxy",
-          "description": "Authorise the viewer on this node and relay the answer of a node that has the range\nover the cluster link.",
+          "description": "Authorise the viewer on this node and relay the answer of a node that has the range\nover the cluster link (the default).",
           "type": "string"
         },
         {
@@ -7805,6 +7877,17 @@
           "$ref": "#/$defs/Secret",
           "description": "The key this peer signs with (`${env:NAME}` recommended), at least 32 characters. One\nkey per peer, never shared between peers."
         },
+        "manage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeManage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Dashboard access: also list this server in the server switcher and on All servers."
+        },
         "max_streams": {
           "default": 1000,
           "description": "Concurrent TS pulls of this peer. Default: 1000.",
@@ -8030,6 +8113,22 @@
           "$ref": "#/$defs/Secret",
           "description": "The key of that peer entry (`${env:NAME}` recommended), at least 32 characters."
         },
+        "manage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeManage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Dashboard access: also list this server in the server switcher and on All servers."
+        },
+        "mirror": {
+          "$ref": "#/$defs/MirrorCeiling",
+          "default": {},
+          "description": "The most any channel takes over from this upstream (name and logos, guide, preview,\narchive), whatever its input or mirror rule asks for. Default: no limit (everything\non, archive `mirror`)."
+        },
         "peer": {
           "description": "The id this server has at the other one: the `id` of its entry in the other server's\n`link.peers`. Sent as `X-Gammity-Node`.",
           "type": "string"
@@ -8082,6 +8181,17 @@
             "integer",
             "null"
           ]
+        },
+        "take": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeTake"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Channels of this upstream that this server takes by itself (one mirror rule\n`_node_<id>`). Absent: none; a `gammity` input names the channels."
         },
         "transport": {
           "$ref": "#/$defs/LinkPull",
@@ -8596,6 +8706,33 @@
           "maximum": 102400,
           "minimum": 1,
           "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "MirrorCeiling": {
+      "additionalProperties": false,
+      "description": "The most the channels of an upstream take over from it (`link.upstreams[].mirror`, the\n`mirror` of an upstream node): a ceiling over the `mirror` of each `gammity` input and\nmirror rule. Unlike an input's `mirror`, every field defaults to the most (the archive to\n`mirror`), so an upstream that sets nothing limits nothing.",
+      "properties": {
+        "dvr": {
+          "$ref": "#/$defs/GammityDvrMirror",
+          "default": "mirror",
+          "description": "The most of the archive: `mirror` (default: a copy may be kept), `proxy` (only\nrelayed) or `off`."
+        },
+        "epg": {
+          "default": true,
+          "description": "The programme guide may be taken over.",
+          "type": "boolean"
+        },
+        "meta": {
+          "default": true,
+          "description": "Name, description, category, tags, guide id and logo may be taken over.",
+          "type": "boolean"
+        },
+        "preview": {
+          "default": true,
+          "description": "The preview picture may be taken over.",
+          "type": "boolean"
         }
       },
       "type": "object"
@@ -9240,6 +9377,386 @@
         }
       ]
     },
+    "Node": {
+      "description": "One other gammity server and what it is to this one. The `relation` key selects the\nvariant; it cannot change in place (remove the entry and add it again).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "This server takes channels from it: the fields of `link.upstreams[]`.",
+          "properties": {
+            "allow_plaintext": {
+              "description": "Allow an `http://` URL. Requests and answers are signed either way, but over plain\nHTTP anyone on the path can read the streams.",
+              "type": "boolean"
+            },
+            "ca": {
+              "description": "A PEM file with the CA certificates that sign the other server's certificate (for a\nprivate CA); only these are trusted for this upstream. Default: the system roots.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "enabled": {
+              "default": true,
+              "description": "A disabled upstream is not contacted.",
+              "type": "boolean"
+            },
+            "fingerprint": {
+              "description": "The SHA-256 fingerprint of the other server's certificate (64 hex digits, `:` between\nthe bytes allowed): only that certificate is accepted, whoever issued it. Set by\npairing with a join code when the other server's certificate is not trusted by the\nsystem (a self-signed one). A renewed certificate has another fingerprint: pair again,\nor remove the pin once the certificate is signed by a trusted CA. Wins over `ca`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "Upstream id, unique among the upstreams (a-z, 0-9, `_`, `-`); `gammity` inputs name\nit in `from`.",
+              "type": "string"
+            },
+            "key": {
+              "$ref": "#/$defs/Secret",
+              "description": "The key of that peer entry (`${env:NAME}` recommended), at least 32 characters."
+            },
+            "manage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeManage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Dashboard access: also list this server in the server switcher and on All servers."
+            },
+            "mirror": {
+              "$ref": "#/$defs/MirrorCeiling",
+              "default": {},
+              "description": "The most any channel takes over from this upstream (name and logos, guide, preview,\narchive), whatever its input or mirror rule asks for. Default: no limit (everything\non, archive `mirror`)."
+            },
+            "peer": {
+              "description": "The id this server has at the other one: the `id` of its entry in the other server's\n`link.peers`. Sent as `X-Gammity-Node`.",
+              "type": "string"
+            },
+            "previous_key": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The key before a rotation: tried once when the current key is refused, so either\nside can be switched first."
+            },
+            "publisher": {
+              "description": "The link id of the other server (its `link.id`): what every request is signed to.\nDefault: the upstream's own `id`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "relation": {
+              "const": "upstream",
+              "type": "string"
+            },
+            "srt_latency_ms": {
+              "description": "SRT latency in milliseconds for pulls from this upstream; the pull uses the largest\nof this, the input's `latency_ms` and what the upstream offers. Default: what the\nupstream offers.",
+              "format": "uint32",
+              "maximum": 10000,
+              "minimum": 20,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "srt_passphrase": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The SRT passphrase of the other server's link (its `link.srt_passphrase`, 10 to 79\ncharacters), for SRT pulls when it has one. Default: this server's own\n`link.srt_passphrase` (the one of the cluster)."
+            },
+            "srt_port": {
+              "description": "The UDP port to call for SRT pulls when the upstream's SRT listener is reached on\nanother port than the one it announces (a port forward). Default: the port in the\nupstream's descriptor.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "take": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeTake"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Channels of this upstream that this server takes by itself (one mirror rule\n`_node_<id>`). Absent: none; a `gammity` input names the channels."
+            },
+            "transport": {
+              "$ref": "#/$defs/LinkPull",
+              "default": "auto",
+              "description": "How the transport stream is pulled from this upstream: `http`, `srt`, or `auto`\n(HTTP-TS). A `gammity` input's own `transport` wins over this one. Default: `auto`."
+            },
+            "url": {
+              "description": "Base URL of the other server's link listener: `https://host:port`, without user info,\npath or query. `http://` needs `allow_plaintext`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "relation",
+            "id",
+            "url",
+            "peer",
+            "key"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "It takes channels from this server, within its grant: the fields of `link.peers[]`.",
+          "properties": {
+            "allow": {
+              "description": "Addresses the peer may connect from (addresses, CIDR networks or ranges, after `http.trusted_proxies`); empty: any.",
+              "items": {
+                "$ref": "#/$defs/IpRule"
+              },
+              "type": "array"
+            },
+            "enabled": {
+              "default": true,
+              "description": "A disabled peer is refused like an unknown one, and its running pulls end.",
+              "type": "boolean"
+            },
+            "filter": {
+              "$ref": "#/$defs/ComponentFilter",
+              "description": "Which components of every stream this peer reads travel to it, by type. Applied on\ntop of the filter of the stream's `link` output (a component passes only when both let\nit through)."
+            },
+            "id": {
+              "description": "Peer id, unique among the peers (a-z, 0-9, `_`, `-`); the peer sends it in\n`X-Gammity-Node`.",
+              "type": "string"
+            },
+            "key": {
+              "$ref": "#/$defs/Secret",
+              "description": "The key this peer signs with (`${env:NAME}` recommended), at least 32 characters. One\nkey per peer, never shared between peers."
+            },
+            "manage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeManage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Dashboard access: also list this server in the server switcher and on All servers."
+            },
+            "max_streams": {
+              "default": 1000,
+              "description": "Concurrent TS pulls of this peer. Default: 1000.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "previous_key": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The key before a rotation: still accepted (answers are signed with the key that\nverified the request), so the peer can be switched later."
+            },
+            "relation": {
+              "const": "downstream",
+              "type": "string"
+            },
+            "share": {
+              "default": [
+                "ts",
+                "meta",
+                "epg",
+                "preview",
+                "dvr"
+              ],
+              "description": "What the peer may read of a granted stream. Default: `ts`, `meta`, `epg`, `preview`,\n`dvr`; `dvr_mirror` (raw archive copy) must be named explicitly.",
+              "items": {
+                "$ref": "#/$defs/LinkShare"
+              },
+              "type": "array"
+            },
+            "streams": {
+              "$ref": "#/$defs/LinkStreams",
+              "default": "linked",
+              "description": "Which streams the peer may see: `\"linked\"` (the streams with an enabled `link`\noutput, default), `\"all\"`, or a selector. A stream outside the grant does not exist\nfor the peer."
+            }
+          },
+          "required": [
+            "relation",
+            "id",
+            "key"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A member of this server's cluster (this server included): the fields of\n`cluster.nodes[]`. Needs a `cluster` section.",
+          "properties": {
+            "api_url": {
+              "description": "Base URL of the node's dashboard and API, for example `https://n1.example:8000`. A\nnode that refuses a change of shared config (`409 not_controller`) names the\ncontroller's `api_url`, so the dashboard can send the operator there.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "capacity": {
+              "$ref": "#/$defs/NodeCapacity",
+              "description": "Declared limits per resource; what is not declared is probed or unlimited."
+            },
+            "dvr": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeDvr"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The DVR policy of this node: which channels it records, how long it keeps them at\nmost, whether it exchanges archive data with other nodes and what it does with a\ncatch-up request it cannot answer. Controller-managed like `sync`."
+            },
+            "fingerprint": {
+              "description": "The SHA-256 fingerprint of the certificate the node's cluster listener presents (64\nhex digits, `:` between the bytes allowed). Filled in by joining with a join code:\nthe cluster client accepts that certificate from any node even when the\nsystem does not trust it (a self-signed one); a certificate the system trusts is\naccepted as well, so a renewal by a trusted CA needs no change. Ignored with `tls`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "Node id, unique in the cluster (letters, digits, `-`, `_`, `.`).",
+              "type": "string"
+            },
+            "manage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeManage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Dashboard access: also list this node in the server switcher and on All servers\n(`url` defaults to `api_url`)."
+            },
+            "play_url": {
+              "description": "Base URL viewers use to reach the node (redirects of the balancer and of catch-up);\ndefault: none.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "relation": {
+              "const": "neighbor",
+              "type": "string"
+            },
+            "roles": {
+              "description": "What the node may do.",
+              "items": {
+                "$ref": "#/$defs/ClusterRole"
+              },
+              "type": "array"
+            },
+            "sync": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeSync"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What this node takes of the shared config: less than its cluster and groups share.\nController-managed: the controller writes it into every node's file."
+            },
+            "transcoding": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeTranscoding"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The transcoding policy of this node: lighter settings of shared transcode profiles\nfor this node (same rendition ids). Controller-managed like `sync`."
+            },
+            "url": {
+              "description": "Base URL of the node's cluster listener, for example `https://10.0.0.11:8443`.",
+              "type": "string"
+            },
+            "zone": {
+              "description": "Location label (a site or a data centre), for placement and the balancer.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "relation",
+            "id",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Only opened from this dashboard (server switcher, All servers); shares nothing.",
+          "properties": {
+            "id": {
+              "description": "Node id, unique among the nodes (a-z, 0-9, `_`, `-`).",
+              "type": "string"
+            },
+            "name": {
+              "description": "Display name in the server switcher and on All servers. Default: the id.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "relation": {
+              "const": "managed",
+              "type": "string"
+            },
+            "token": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "API token of the other server (`gammity token create` there): what the All servers\nsummary uses; dashboard users with the operator or admin role receive it to talk to\nthe other API directly, observers never do. Use a token with the lowest role that is\nenough."
+            },
+            "url": {
+              "description": "Base URL of the other server's API listener, for example\n`https://tv2.example.net:8000`. The other server must list the origin of this\ndashboard in its `http.cors_origins`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "relation",
+            "id",
+            "url"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "NodeCapacity": {
       "additionalProperties": false,
       "description": "Declared capacity of a node. Every field is optional.",
@@ -9291,6 +9808,318 @@
         }
       },
       "type": "object"
+    },
+    "NodeDvr": {
+      "additionalProperties": false,
+      "description": "The DVR policy of one node (`cluster.nodes[].dvr`, the `dvr` of a neighbor node). It is\napplied on top of the streams' own `dvr` sections; stream configs are not rewritten.\nWritten by the controller into every node's file; change it on the controller. Needs\ncluster protocol 1.2 on every node.",
+      "properties": {
+        "fallback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DvrFallback"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What this node does with a catch-up request for a range only another node holds.\nAbsent: `cluster.dvr_fallback`."
+        },
+        "record": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeRecord"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which channels this node records. Absent: every channel with `dvr`. A channel it\ndoes not record keeps its catch-up through `fallback` (from the nodes that record it),\nand the scheduler places no DVR replica of it here."
+        },
+        "retention_h": {
+          "description": "The most hours this node keeps any archive: the lower of this and the stream's\n`dvr.retention_h`.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "storage_sync": {
+          "default": true,
+          "description": "Whether this node exchanges archive data with other nodes (`dvr.sync` with `repair` or\n`mirror`). `false` works both ways: it copies nothing from other nodes and is no\nsource for theirs. Default: `true`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "NodeManage": {
+      "additionalProperties": false,
+      "description": "Dashboard access to a node (`manage`): it is also listed in the server switcher and on\nAll servers. An API token is a different trust class than a link key or the cluster\nsecret; pairing never creates one.",
+      "properties": {
+        "name": {
+          "description": "Display name in the server switcher. Default: the node's id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "token": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "API token of the node (`gammity token create` there); see `ui.servers[].token`."
+        },
+        "url": {
+          "description": "Base URL of the node's API listener. Default for a neighbor: its `api_url`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "NodeProfileOverride": {
+      "additionalProperties": false,
+      "description": "The changes one node makes to one profile (`transcoding.profiles[]` of a node).",
+      "properties": {
+        "hw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HwKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Hardware pipeline on this node, instead of the profile's."
+        },
+        "id": {
+          "description": "Id of the `transcode_profiles[]` entry this changes.",
+          "type": "string"
+        },
+        "on_full": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OnFull"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What happens to renditions that do not fit on a GPU of this node, instead of the\nprofile's."
+        },
+        "rendition_overrides": {
+          "description": "Changes to renditions of the profile on this node, by rendition id, like a transcoder's\n`rendition_overrides`. A node override cannot switch a rendition between copying and\nencoding its video (the streams of the ladder are the same on every node).",
+          "items": {
+            "$ref": "#/$defs/RenditionOverride"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "NodeRecord": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AllOrNone",
+          "description": "`\"all\"` or `\"none\"`."
+        },
+        {
+          "$ref": "#/$defs/LinkSelector",
+          "description": "The channels that match the selector."
+        }
+      ],
+      "description": "Which channels a node records (`dvr.record` of a node): `\"all\"`, `\"none\"` or a selector\nby id, category or tag (a channel that matches any list is recorded)."
+    },
+    "NodeSelection": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NoneKeyword",
+          "description": "None of the shared entries."
+        },
+        {
+          "$ref": "#/$defs/LinkSelector",
+          "description": "The shared entries that match the selector."
+        }
+      ],
+      "description": "Which of the shared entries of a list a node takes: `\"none\"` or a selector by id,\ncategory or tag (an entry that matches any list is taken)."
+    },
+    "NodeSync": {
+      "additionalProperties": false,
+      "description": "What one node takes of what its cluster and groups share (`cluster.nodes[].sync`, the\n`sync` of a neighbor node). A node can only take less: it narrows lists, keeps parts\nlocal and keeps fields of the shared streams for itself. Written by the controller into\nevery node's file, so every node agrees on who takes what; change it on the controller.\nNeeds cluster protocol 1.2 on every node.",
+      "properties": {
+        "local": {
+          "description": "Shared parts the node keeps local: a section (`\"users\"`, `\"transcode_profiles\"`) or\na part of one (`\"epg.sources\"`, `\"settings.failover\"`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "multiplexes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which shared multiplexes the node takes (absent: every one)."
+        },
+        "own": {
+          "description": "Fields of the shared streams the node keeps for itself. Absent: those of the cluster\nor group (`own` there); `[]`: none.",
+          "items": {
+            "$ref": "#/$defs/StreamPart"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "streams": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which shared streams the node takes. Absent: every shared stream. A shared stream\nit does not take is removed from the node when the node's copy equals the shared one\n(fields it keeps for itself aside); a different stream with that id stays."
+        },
+        "transcoders": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which shared transcoders the node takes, by id (absent: every one)."
+        }
+      },
+      "type": "object"
+    },
+    "NodeTake": {
+      "additionalProperties": false,
+      "description": "Channels of an upstream that this server takes by itself (`take`): one mirror rule\n`_node_<id>` in `link.mirrors` that mirrors this upstream, then the `failover` ones.\nAbsent: no channel is taken by itself (a `gammity` input names the channels).",
+      "properties": {
+        "dvr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamDvr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The archive of every taken channel (like `streams[].dvr`): it records locally."
+        },
+        "enabled": {
+          "default": true,
+          "description": "Off: no channel is taken by itself (the rule derives nothing).",
+          "type": "boolean"
+        },
+        "exclude": {
+          "$ref": "#/$defs/LinkSelector",
+          "description": "Channels that match this selector are left out (applied after `streams`)."
+        },
+        "failover": {
+          "description": "Further upstreams (ids of upstream nodes or `link.upstreams`) the channels are pulled\nfrom when this one fails, best first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "filter": {
+          "$ref": "#/$defs/ComponentFilter",
+          "description": "Which components the taken channels accept from the upstream."
+        },
+        "mirror": {
+          "$ref": "#/$defs/GammityMirror",
+          "default": {},
+          "description": "Which facilities of the upstream the taken channels take over (like the `mirror` of a\n`gammity` input)."
+        },
+        "on_demand": {
+          "$ref": "#/$defs/MirrorOnDemand",
+          "default": {},
+          "description": "Whether the taken channels run on demand (like `link.mirrors[].on_demand`)."
+        },
+        "outputs": {
+          "description": "The outputs of every taken channel (like `link.mirrors[].outputs`).",
+          "items": {
+            "$ref": "#/$defs/Output"
+          },
+          "type": "array"
+        },
+        "play": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlayPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The play policy of every taken channel (like `streams[].play`)."
+        },
+        "streams": {
+          "$ref": "#/$defs/NodeTakeStreams",
+          "default": "all",
+          "description": "Which channels: `\"all\"` (default) or a selector by id, category or tag."
+        }
+      },
+      "type": "object"
+    },
+    "NodeTakeStreams": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AllKeyword",
+          "description": "Every channel the upstream offers this server."
+        },
+        {
+          "$ref": "#/$defs/LinkSelector",
+          "description": "The channels that match any list of the selector."
+        }
+      ],
+      "description": "Which channels of an upstream `take` adds by itself: `\"all\"` or a selector."
+    },
+    "NodeTranscoding": {
+      "additionalProperties": false,
+      "description": "The transcoding policy of one cluster node (`cluster.nodes[].transcoding`, the\n`transcoding` of a neighbor node, AD-N13): lighter settings of shared profiles for this\nnode only. Every user of a profile (a transcoder, a stream's `transcode`, a capture input)\nthat runs on the node gets the profile with the node's changes; what the user sets itself\nstill wins (profile, then node, then user). Rendition ids never change per node.\nController-managed like `sync`; needs cluster protocol 1.2 on every node.",
+      "properties": {
+        "profiles": {
+          "description": "The profiles this node runs with other settings, at most one entry per profile.",
+          "items": {
+            "$ref": "#/$defs/NodeProfileOverride"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "NoneKeyword": {
+      "description": "The keyword `none`, used where either a selection or nothing can be given.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Nothing.",
+          "type": "string"
+        }
+      ]
     },
     "Offset": {
       "additionalProperties": false,
@@ -13695,6 +14524,36 @@
       ],
       "type": "object"
     },
+    "StreamPart": {
+      "description": "A field of a shared stream that a node can keep for itself (`own`).",
+      "oneOf": [
+        {
+          "const": "inputs",
+          "description": "`inputs` and `backup`.",
+          "type": "string"
+        },
+        {
+          "const": "outputs",
+          "description": "`outputs`.",
+          "type": "string"
+        },
+        {
+          "const": "dvr",
+          "description": "`dvr`.",
+          "type": "string"
+        },
+        {
+          "const": "transcode",
+          "description": "`transcode`.",
+          "type": "string"
+        },
+        {
+          "const": "epg",
+          "description": "`epg`.",
+          "type": "string"
+        }
+      ]
+    },
     "StreamPlacement": {
       "additionalProperties": false,
       "description": "Where the stages of a stream run in a cluster (`streams[].placement`). The\ncontroller's scheduler places the ingest stage on one node of the `ingest` group and each\nDVR replica on a node of the DVR group. Without `placement` a stream runs on\nevery node that has it in its config, as without a cluster.",
@@ -16582,6 +17441,13 @@
       "description": "Multiplexes: several streams combined into one constant-bitrate MPTS.",
       "items": {
         "$ref": "#/$defs/Multiplex"
+      },
+      "type": "array"
+    },
+    "nodes": {
+      "description": "Every other gammity server and what it is to this one (`relation`): `upstream` (this\nserver takes channels from it), `downstream` (it takes channels from this server),\n`neighbor` (a member of this server's cluster, this server included) or `managed` (only\nopened from this dashboard). See docs/nodes.md. The older spelling (`link.upstreams`,\n`link.peers`, `cluster.nodes`, `ui.servers`) stays valid.",
+      "items": {
+        "$ref": "#/$defs/Node"
       },
       "type": "array"
     },

@@ -69,6 +69,7 @@ impl Validator {
         self.cluster_transport(c, cluster);
         self.transport_rules(c, cluster);
         self.dvr_fallback(c, cluster);
+        self.node_dvr(c, cluster);
         self.balancer(c, cluster);
         self.cluster_standby(c, cluster);
         self.range(
@@ -376,10 +377,187 @@ impl Validator {
             return;
         }
         for node in &cluster.nodes {
-            if let Err(conflicts) = crate::shared::node_pieces(cluster, &node.id) {
+            if let Err(conflicts) = crate::shared::inherited_pieces(cluster, &node.id) {
                 for message in conflicts {
                     self.error("cluster.groups", message);
                 }
+            }
+        }
+        self.sync_own(cluster);
+        for (j, node) in cluster.nodes.iter().enumerate() {
+            self.node_sync(cluster, j, node);
+        }
+    }
+
+    /// `cluster.sync.own` and `cluster.groups[].sync.own`: fields of shared streams every
+    /// member keeps for itself, the controller as well.
+    fn sync_own(&mut self, cluster: &Cluster) {
+        let specs = std::iter::once(("cluster.sync".to_owned(), "*", cluster.sync.as_ref())).chain(
+            cluster.groups.iter().enumerate().map(|(i, g)| {
+                (
+                    format!("cluster.groups[{i}].sync"),
+                    g.id.as_str(),
+                    g.sync.as_ref(),
+                )
+            }),
+        );
+        for (path, scope, spec) in specs {
+            let Some(spec) = spec.filter(|s| !s.own.is_empty()) else {
+                continue;
+            };
+            let shares_streams = crate::shared::all_pieces(cluster)
+                .iter()
+                .any(|p| p.scope == scope && p.section == "streams");
+            if shares_streams {
+                self.warn(
+                    &format!("{path}.own"),
+                    "the controller keeps these fields for itself as well: a change of them on the controller changes only the controller (a stream created there starts on every node with the controller's value)",
+                );
+            } else {
+                self.warn(
+                    &format!("{path}.own"),
+                    "has no effect: this list shares no streams",
+                );
+            }
+            for (k, part) in spec.own.iter().enumerate() {
+                if spec.own[..k].contains(part) {
+                    self.error(
+                        &format!("{path}.own[{k}]"),
+                        format!("{} is listed twice", part.as_str()),
+                    );
+                }
+            }
+        }
+    }
+
+    /// `cluster.nodes[j].sync` (the `sync` of a neighbor node): what one node takes of what
+    /// its cluster and groups share (AD-N8). It can only take less: naming a part that is not
+    /// shared with it has no effect, and a controller candidate that takes less cannot change
+    /// what it does not take while it is the controller (AD-N9).
+    fn node_sync(&mut self, cluster: &Cluster, j: usize, node: &crate::model::ClusterNode) {
+        use crate::model::NodeSelection;
+        use crate::shared::{Part, Selector};
+        let Some(spec) = &node.sync else {
+            return;
+        };
+        let base = format!("cluster.nodes[{j}].sync");
+        let inherited = crate::shared::inherited_pieces(cluster, &node.id).unwrap_or_default();
+        let has_entries = |section: &str| {
+            inherited
+                .iter()
+                .any(|p| p.section == section && matches!(p.part, Part::Entries { .. }))
+        };
+        for (k, text) in spec.local.iter().enumerate() {
+            let path = format!("{base}.local[{k}]");
+            if spec.local[..k].contains(text) {
+                self.error(&path, format!("\"{text}\" is listed twice"));
+                continue;
+            }
+            let one = crate::model::NodeSync {
+                local: vec![text.clone()],
+                ..crate::model::NodeSync::default()
+            };
+            let selectors = match crate::shared::local_selectors(&one) {
+                Ok(s) => s,
+                Err(e) => {
+                    for message in e {
+                        self.error(&path, message);
+                    }
+                    continue;
+                }
+            };
+            let shared = selectors.iter().any(|s| match s {
+                Selector::Section(section) => inherited.iter().any(|p| p.section == *section),
+                Selector::Part(section, key) => inherited.iter().any(|p| {
+                    p.section == *section
+                        && match &p.part {
+                            Part::Key(k) => k == key,
+                            Part::Whole { except } => !except.contains(key),
+                            Part::Entries { .. } => false,
+                        }
+                }),
+                Selector::Entries(..) | Selector::None(_) => false,
+            });
+            if !shared {
+                self.warn(
+                    &path,
+                    format!(
+                        "\"{text}\" is not shared with node {}: keeping it local has no effect",
+                        node.id
+                    ),
+                );
+            }
+        }
+        for (field, section, sel) in [
+            ("streams", "streams", &spec.streams),
+            ("multiplexes", "multiplexes", &spec.multiplexes),
+            ("transcoders", "transcoders", &spec.transcoders),
+        ] {
+            let Some(sel) = sel else { continue };
+            let path = format!("{base}.{field}");
+            if section == "transcoders"
+                && let NodeSelection::Selector(s) = sel
+                && (!s.categories.is_empty() || !s.tags.is_empty())
+            {
+                self.error(&path, "transcoders are chosen by id (ids)");
+            }
+            if let NodeSelection::Selector(s) = sel
+                && s.is_empty()
+            {
+                self.warn(
+                    &path,
+                    "an empty selection takes none of the shared entries; write \"none\" to say so",
+                );
+            }
+            if !has_entries(section) {
+                self.warn(
+                    &path,
+                    format!(
+                        "no {section} are shared with node {}: the selection has no effect",
+                        node.id
+                    ),
+                );
+            }
+        }
+        if let Some(own) = &spec.own {
+            for (k, part) in own.iter().enumerate() {
+                if own[..k].contains(part) {
+                    self.error(
+                        &format!("{base}.own[{k}]"),
+                        format!("{} is listed twice", part.as_str()),
+                    );
+                }
+            }
+            if !own.is_empty() && !has_entries("streams") {
+                self.warn(
+                    &format!("{base}.own"),
+                    format!(
+                        "no streams are shared with node {}: keeping fields of them has no effect",
+                        node.id
+                    ),
+                );
+            }
+        }
+        if node.has_role(ClusterRole::Controller) {
+            let pieces = crate::shared::node_pieces(cluster, &node.id).unwrap_or_default();
+            let narrows = pieces.iter().any(|p| p.narrow.is_some());
+            let keeps = !spec.local.is_empty() || spec.own.as_ref().is_some_and(|o| !o.is_empty());
+            let mut what = Vec::new();
+            if narrows {
+                what.push("does not take all shared channels");
+            }
+            if keeps {
+                what.push("keeps shared parts for itself");
+            }
+            if !what.is_empty() {
+                self.warn(
+                    &base,
+                    format!(
+                        "controller candidate {} {}: while it is the controller it cannot change what it does not take, which keeps its last shared value; prefer controller candidates that take everything",
+                        node.id,
+                        what.join(" and ")
+                    ),
+                );
             }
         }
     }
@@ -951,31 +1129,148 @@ impl Validator {
         }
     }
 
-    /// `cluster.dvr_fallback` (task 15.11): `proxy` relays clear segments, which a stream with
-    /// `dvr.encryption` never answers from another node; `redirect` needs a `play_url`.
+    /// `cluster.dvr_fallback` (task 15.11) and the `fallback` of the nodes' DVR policies
+    /// (AD-N16): `proxy` relays clear segments, which a stream with `dvr.encryption` never
+    /// answers from another node; `redirect` needs a `play_url`. While neither is written an
+    /// encrypted archive is redirected, which needs a `play_url` as well.
     fn dvr_fallback(&mut self, c: &Config, cluster: &Cluster) {
-        match cluster.dvr_fallback {
-            DvrFallback::Proxy => {
-                for (i, s) in c.streams.iter().enumerate() {
-                    if s.dvr.as_ref().is_some_and(|d| d.encryption.is_some()) {
+        let any_play_url = cluster.nodes.iter().any(|n| n.play_url.is_some());
+        let has_dvr = c.streams.iter().any(|s| s.dvr.is_some());
+        let encrypted: Vec<usize> = c
+            .streams
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.dvr.as_ref().is_some_and(|d| d.encryption.is_some()))
+            .map(|(i, _)| i)
+            .collect();
+        let mut written: Vec<(String, DvrFallback)> = Vec::new();
+        if let Some(mode) = cluster.dvr_fallback {
+            written.push(("cluster.dvr_fallback".to_owned(), mode));
+        }
+        for (j, n) in cluster.nodes.iter().enumerate() {
+            if let Some(mode) = n.dvr.as_ref().and_then(|d| d.fallback) {
+                written.push((format!("cluster.nodes[{j}].dvr.fallback"), mode));
+            }
+        }
+        for (path, mode) in &written {
+            match mode {
+                DvrFallback::Proxy => {
+                    for i in &encrypted {
                         self.warn(
                             &format!("streams[{i}].dvr.encryption"),
-                            "cluster.dvr_fallback is proxy: ranges recorded on another node are not relayed for an encrypted archive (the relay is clear); use redirect",
+                            format!(
+                                "{path} is proxy: ranges recorded on another node are not relayed for an encrypted archive (the relay is clear); use redirect"
+                            ),
                         );
                     }
                 }
-            }
-            DvrFallback::Redirect => {
-                if !cluster.nodes.iter().any(|n| n.play_url.is_some())
-                    && c.streams.iter().any(|s| s.dvr.is_some())
-                {
-                    self.warn(
-                        "cluster.dvr_fallback",
-                        "redirect needs the play_url of the nodes that record: without one, catch-up of a range recorded elsewhere answers 404",
-                    );
+                DvrFallback::Redirect => {
+                    if !any_play_url && has_dvr {
+                        self.warn(
+                            path,
+                            "redirect needs the play_url of the nodes that record: without one, catch-up of a range recorded elsewhere answers 404",
+                        );
+                    }
                 }
+                DvrFallback::Off => {}
             }
-            DvrFallback::Off => {}
+        }
+        let some_node_unwritten = cluster.dvr_fallback.is_none()
+            && cluster
+                .nodes
+                .iter()
+                .any(|n| n.dvr.as_ref().and_then(|d| d.fallback).is_none());
+        if some_node_unwritten && !any_play_url {
+            for i in &encrypted {
+                self.warn(
+                    &format!("streams[{i}].dvr.encryption"),
+                    "cluster.dvr_fallback is left out, so catch-up of an encrypted archive recorded on another node is redirected (the relay is clear), but no node has a play_url: such a request answers 404; give the recording nodes a play_url",
+                );
+            }
+        }
+    }
+
+    /// The DVR policies of the nodes (`cluster.nodes[].dvr`, AD-N11): their own values, DVR
+    /// replicas that more nodes must record than the policies allow, and streams with `dvr`
+    /// that no node records.
+    fn node_dvr(&mut self, c: &Config, cluster: &Cluster) {
+        use crate::model::NodeRecord;
+        use crate::nodes::policy::records;
+        for (j, n) in cluster.nodes.iter().enumerate() {
+            let Some(policy) = &n.dvr else { continue };
+            let base = format!("cluster.nodes[{j}].dvr");
+            if let Some(NodeRecord::Selector(sel)) = &policy.record
+                && sel.is_empty()
+            {
+                self.warn(
+                    &format!("{base}.record"),
+                    "an empty selection records no channel; write \"none\" to say so",
+                );
+            }
+            if policy.retention_h == Some(0) {
+                self.error(&format!("{base}.retention_h"), "must be at least 1");
+            }
+        }
+        if !cluster
+            .nodes
+            .iter()
+            .any(|n| n.dvr.as_ref().is_some_and(|d| d.record.is_some()))
+        {
+            return;
+        }
+        let members = |group: &str| -> Vec<&str> {
+            let mut out: Vec<&str> = cluster
+                .groups
+                .iter()
+                .filter(|g| g.id == group)
+                .flat_map(|g| g.nodes.iter().map(String::as_str))
+                .collect();
+            out.sort_unstable();
+            out.dedup();
+            out
+        };
+        for (i, s) in c.streams.iter().enumerate() {
+            let Some(dvr) = s.dvr.as_ref().filter(|d| d.enabled) else {
+                continue;
+            };
+            if dvr.mirrors() {
+                continue;
+            }
+            let placed_dvr = s.placement.as_ref().and_then(|p| p.dvr.as_ref());
+            let candidates: Vec<&str> = if let Some(d) = placed_dvr {
+                members(&d.group)
+            } else if let Some(p) = &s.placement {
+                // Recorded where it is ingested.
+                members(&p.ingest)
+            } else if let Some(nodes) = s
+                .cluster
+                .as_ref()
+                .map(|k| &k.nodes)
+                .filter(|n| !n.is_empty())
+            {
+                nodes.iter().map(String::as_str).collect()
+            } else {
+                cluster.nodes.iter().map(|n| n.id.as_str()).collect()
+            };
+            let recording = candidates.iter().filter(|n| records(c, n, &s.id)).count();
+            if let Some(d) = placed_dvr
+                && recording > 0
+                && u32::try_from(recording).unwrap_or(u32::MAX) < d.replicas
+            {
+                self.warn(
+                    &format!("streams[{i}].placement.dvr.replicas"),
+                    format!(
+                        "{} replicas, but only {recording} member(s) of group \"{}\" record this stream by their dvr.record policy: the other replicas stay pending",
+                        d.replicas, d.group
+                    ),
+                );
+            }
+            if recording == 0 && !candidates.is_empty() {
+                self.warn(
+                    &format!("streams[{i}].dvr"),
+                    "no node that could record this stream does by its dvr.record policy: nothing of it is recorded in the cluster",
+                );
+            }
         }
     }
 
@@ -1258,7 +1553,7 @@ mod tests {
     }
 
     #[test]
-    fn dvr_fallback_defaults_to_redirect_and_warns_where_it_cannot_work() {
+    fn dvr_fallback_defaults_to_proxy_and_warns_where_it_cannot_work() {
         let dvr = r#"[ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
                          "dvr": { "retention_h": 24 } } ]"#;
         let enc = r#"[ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
@@ -1272,12 +1567,32 @@ mod tests {
         let config: crate::Config =
             serde_json::from_str(&format!(r#"{{ "version": 1, "cluster": {} }}"#, three("")))
                 .unwrap();
+        // Left out: nothing is written, the default is proxy (AD-N16).
+        assert_eq!(config.cluster.as_ref().unwrap().dvr_fallback, None);
         assert_eq!(
-            config.cluster.as_ref().unwrap().dvr_fallback,
+            crate::nodes::policy::fallback_for(&config, "a", false),
+            crate::model::DvrFallback::Proxy
+        );
+        // Left out, an encrypted archive is redirected; without any play_url that is a 404.
+        assert_eq!(
+            crate::nodes::policy::fallback_for(&config, "a", true),
             crate::model::DvrFallback::Redirect
         );
-        // redirect without a play_url on any node: a warning on the setting.
-        let w = warnings(&placed("", dvr, "[]")).join("\n");
+        assert!(
+            warnings(&placed("", dvr, "[]"))
+                .iter()
+                .all(|w| !w.contains("dvr_fallback") && !w.contains("play_url"))
+        );
+        let w = warnings(&placed("", enc, "[]")).join("\n");
+        assert!(
+            w.contains("streams[0].dvr.encryption")
+                && w.contains("left out")
+                && w.contains("play_url"),
+            "{w}"
+        );
+        // A written redirect without a play_url on any node: a warning on the setting.
+        let redirect = r#""dvr_fallback": "redirect","#;
+        let w = warnings(&placed(redirect, dvr, "[]")).join("\n");
         assert!(
             w.contains("cluster.dvr_fallback") && w.contains("play_url"),
             "{w}"
@@ -1285,11 +1600,12 @@ mod tests {
         // A stream without archive has nothing to redirect.
         let none = r#"[ { "id": "s1", "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ] } ]"#;
         assert!(
-            !warnings(&placed("", none, "[]"))
+            !warnings(&placed(redirect, none, "[]"))
                 .join("\n")
                 .contains("dvr_fallback")
         );
-        // proxy needs no play_url but cannot relay an encrypted archive; off warns about nothing.
+        // A written proxy needs no play_url but cannot relay an encrypted archive; off warns
+        // about nothing.
         let proxy = r#""dvr_fallback": "proxy","#;
         assert!(
             !warnings(&placed(proxy, dvr, "[]"))
@@ -1298,14 +1614,14 @@ mod tests {
         );
         let w = warnings(&placed(proxy, enc, "[]")).join("\n");
         assert!(
-            w.contains("streams[0].dvr.encryption") && w.contains("redirect"),
+            w.contains("streams[0].dvr.encryption") && w.contains("use redirect"),
             "{w}"
         );
         let off = r#""dvr_fallback": "off","#;
         assert!(
             warnings(&placed(off, enc, "[]"))
                 .iter()
-                .all(|w| !w.contains("dvr_fallback"))
+                .all(|w| !w.contains("dvr_fallback") && !w.contains("play_url"))
         );
         // An unknown value is refused when the file is read.
         assert!(
@@ -1315,6 +1631,101 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    /// A cluster of `a`, `b` and `c` (all in group `rec`, role `dvr`) with the DVR policy
+    /// `policy_b` on `b` and `policy_c` on `c`, and `streams`.
+    fn with_node_dvr(policy_b: &str, policy_c: &str, streams: &str) -> Vec<Issue> {
+        let text = format!(
+            r#"{{ "version": 1, "http": {{ "listeners": {LISTENERS} }}, "streams": {streams},
+                "cluster": {{ "id": "a", "secret": "{SECRET}", "allow_plaintext": true,
+                  "groups": [ {{ "id": "rec", "nodes": ["a", "b", "c"], "roles": ["dvr", "ingest"] }} ],
+                  "nodes": [
+                    {{ "id": "a", "url": "http://127.0.0.1:18001", "roles": ["controller", "dvr", "ingest"] }},
+                    {{ "id": "b", "url": "http://127.0.0.1:18011", "roles": ["controller", "dvr", "ingest"],
+                       "dvr": {policy_b} }},
+                    {{ "id": "c", "url": "http://127.0.0.1:18021", "roles": ["controller", "dvr", "ingest"],
+                       "dvr": {policy_c} }}
+                  ] }} }}"#
+        );
+        let config: crate::Config = serde_json::from_str(&text).expect("model");
+        crate::validate(&config)
+    }
+
+    #[test]
+    fn node_dvr_policies_warn_where_they_cannot_work() {
+        let warnings = |list: &[Issue]| -> String {
+            list.iter()
+                .filter(|i| !i.is_error())
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let tagged = r#"[ { "id": "s1", "tags": ["important"],
+                "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+                "dvr": { "retention_h": 24 },
+                "placement": { "ingest": "rec", "dvr": { "group": "rec", "replicas": 3 } } } ]"#;
+        let plain = r#"[ { "id": "s1",
+                "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+                "dvr": { "retention_h": 24 },
+                "placement": { "ingest": "rec", "dvr": { "group": "rec", "replicas": 2 } } } ]"#;
+        let enc = r#"[ { "id": "s1",
+                "inputs": [ { "id": "i", "type": "udp", "address": "239.255.0.1" } ],
+                "dvr": { "retention_h": 24, "encryption": { "method": "aes-128" } } } ]"#;
+        // Every member records a tagged stream: no warning.
+        let only_tagged = r#"{ "record": { "tags": ["important"] }, "retention_h": 120 }"#;
+        let ok = with_node_dvr(only_tagged, only_tagged, tagged);
+        assert!(errors(&ok).is_empty() && warnings(&ok).is_empty(), "{ok:?}");
+        // Three replicas, only `a` records an untagged stream.
+        let w = warnings(&with_node_dvr(only_tagged, only_tagged, plain));
+        assert!(
+            w.contains("streams[0].placement.dvr.replicas") && w.contains("only 1 member"),
+            "{w}"
+        );
+        // Nobody records it.
+        let w = warnings(&with_node_dvr(
+            only_tagged,
+            r#"{ "record": "none" }"#,
+            plain,
+        ));
+        assert!(w.contains("streams[0].placement.dvr.replicas"), "{w}");
+        let none = r#"{ "record": "none" }"#;
+        let three_none = format!(
+            r#"{{ "version": 1, "http": {{ "listeners": {LISTENERS} }}, "streams": {plain},
+                "cluster": {{ "id": "a", "secret": "{SECRET}", "allow_plaintext": true,
+                  "groups": [ {{ "id": "rec", "nodes": ["b", "c"], "roles": ["dvr", "ingest"] }} ],
+                  "nodes": [
+                    {{ "id": "a", "url": "http://127.0.0.1:18001", "roles": ["controller"] }},
+                    {{ "id": "b", "url": "http://127.0.0.1:18011", "roles": ["controller", "dvr", "ingest"], "dvr": {none} }},
+                    {{ "id": "c", "url": "http://127.0.0.1:18021", "roles": ["controller", "dvr", "ingest"], "dvr": {none} }}
+                  ] }} }}"#
+        );
+        let config: crate::Config = serde_json::from_str(&three_none).expect("model");
+        let w = warnings(&crate::validate(&config));
+        assert!(
+            w.contains("streams[0].dvr") && w.contains("nothing of it is recorded"),
+            "{w}"
+        );
+        // A written node proxy with an encrypted archive, a written node redirect without a
+        // play_url, an empty selection and a retention of 0.
+        let found = with_node_dvr(
+            r#"{ "fallback": "proxy", "record": {} }"#,
+            r#"{ "fallback": "redirect", "retention_h": 0 }"#,
+            enc,
+        );
+        let w = warnings(&found);
+        assert!(
+            w.contains("streams[0].dvr.encryption")
+                && w.contains("cluster.nodes[1].dvr.fallback is proxy"),
+            "{w}"
+        );
+        assert!(
+            w.contains("cluster.nodes[2].dvr.fallback") && w.contains("play_url"),
+            "{w}"
+        );
+        assert!(w.contains("cluster.nodes[1].dvr.record"), "{w}");
+        let e = errors(&found).join("\n");
+        assert!(e.contains("cluster.nodes[2].dvr.retention_h"), "{e}");
     }
 
     #[test]
@@ -1740,6 +2151,87 @@ mod tests {
                 .any(|m| m.starts_with("streams[0].cluster.nodes[1]")),
             "{e:?}"
         );
+    }
+
+    fn with_node_sync(share: &str, sync_b: &str, roles_b: &str) -> Vec<Issue> {
+        // An odd number of controller candidates.
+        let roles_c = if roles_b.contains("controller") {
+            r#"["controller"]"#
+        } else {
+            r#"["ingest"]"#
+        };
+        let text = format!(
+            r#"{{ "version": 1, "http": {{ "listeners": {LISTENERS} }},
+                "cluster": {{ "id": "a", "secret": "{SECRET}", "allow_plaintext": true,
+                  "sync": {share},
+                  "nodes": [
+                    {{ "id": "a", "url": "http://127.0.0.1:18001", "roles": ["controller"] }},
+                    {{ "id": "c", "url": "http://127.0.0.1:18021", "roles": {roles_c} }}
+                  ] }},
+                "nodes": [ {{ "id": "b", "relation": "neighbor", "url": "http://127.0.0.1:18011",
+                  "roles": {roles_b}, "sync": {sync_b} }} ] }}"#
+        );
+        let config = crate::parse_str(&text).expect("model");
+        crate::validate(&config)
+    }
+
+    fn at<'a>(list: &'a [Issue], path: &str) -> Vec<&'a Issue> {
+        list.iter().filter(|i| i.path == path).collect()
+    }
+
+    #[test]
+    fn a_node_sync_takes_less_and_says_what_has_no_effect() {
+        let share = r#"{ "share": ["streams", "users", "epg"] }"#;
+        let ok = with_node_sync(
+            share,
+            r#"{ "streams": { "tags": ["hd"] }, "local": ["users", "epg.sources"], "own": ["inputs"] }"#,
+            r#"["ingest"]"#,
+        );
+        assert!(ok.is_empty(), "{ok:?}");
+        // Parts that are not shared with the node, and entries named in `local`.
+        let found = with_node_sync(
+            share,
+            r#"{ "multiplexes": "none", "transcoders": { "tags": ["x"] },
+                 "local": ["auth", "streams:tag=x", "epg.nope"] }"#,
+            r#"["ingest"]"#,
+        );
+        assert!(
+            !at(&found, "nodes[0].sync.multiplexes")[0].is_error(),
+            "{found:?}"
+        );
+        assert!(
+            at(&found, "nodes[0].sync.transcoders")[0].is_error(),
+            "{found:?}"
+        );
+        assert!(
+            !at(&found, "nodes[0].sync.local[0]")[0].is_error(),
+            "{found:?}"
+        );
+        assert!(
+            at(&found, "nodes[0].sync.local[1]")[0].is_error(),
+            "{found:?}"
+        );
+        assert!(
+            at(&found, "nodes[0].sync.local[2]")[0].is_error(),
+            "{found:?}"
+        );
+        // A controller candidate that takes less is warned about.
+        let found = with_node_sync(share, r#"{ "streams": "none" }"#, r#"["controller"]"#);
+        let w = at(&found, "nodes[0].sync");
+        assert!(
+            w[0].message
+                .contains("controller candidate b does not take all shared channels"),
+            "{found:?}"
+        );
+        assert!(!w[0].is_error());
+        // `own` of the cluster: the controller keeps the fields too.
+        let found = with_node_sync(
+            r#"{ "share": ["streams"], "own": ["inputs", "inputs"] }"#,
+            "{}",
+            r#"["ingest"]"#,
+        );
+        assert!(!at(&found, "cluster.sync.own")[0].is_error(), "{found:?}");
+        assert!(at(&found, "cluster.sync.own[1]")[0].is_error(), "{found:?}");
     }
 
     fn pair(standby: &str, roles: &str, streams: &str) -> Vec<Issue> {

@@ -9,14 +9,20 @@
 //! lists (`burn`, `audio_tracks`) replace as a whole. The ladder: own `renditions` replace the
 //! profile's; otherwise the profile's renditions apply with `rendition_overrides` merged into
 //! them by rendition id.
+//!
+//! A cluster node can change a profile for itself (`cluster.nodes[].transcoding.profiles[]`,
+//! AD-N13): [`node_profile`] applies those changes to the profile with the same merge
+//! ([`merge_rendition`]), and the user's own settings are merged on top of that result as
+//! usual. The merge order is profile, then node, then user.
 
 use std::{borrow::Cow, collections::BTreeMap, fmt};
 
 use serde_json::{Map, Value};
 
 use crate::model::{
-    AudioCodec, AudioLoudness, AudioProfile, Config, Input, Rendition, RenditionOverride,
-    StreamTranscode, TranscodeProfile, Transcoder, Video, VideoEncode, VideoOverride,
+    AudioCodec, AudioLoudness, AudioProfile, Config, Input, NodeProfileOverride, NodeTranscoding,
+    Rendition, RenditionOverride, StreamTranscode, TranscodeProfile, Transcoder, Video,
+    VideoEncode, VideoOverride,
 };
 
 /// Why the effective settings of a profile user cannot be made.
@@ -329,6 +335,97 @@ pub fn renditions_lenient<'a>(
             })
             .collect(),
     )
+}
+
+/// Why a node's override of a rendition of `profile` cannot apply on that node, before any
+/// merge: it would switch the rendition between copying and encoding its video. The streams
+/// of a ladder (and their fallbacks) are made from the profile the same way on every node, so
+/// a node may only change how a rendition is encoded, not whether.
+#[must_use]
+pub fn node_override_problem(profile: &TranscodeProfile, o: &RenditionOverride) -> Option<String> {
+    let base = profile.renditions.iter().find(|r| r.id == o.id)?;
+    match (&base.video, &o.video) {
+        (Video::Encode(_), Some(VideoOverride::Copy(_))) => Some(format!(
+            "rendition {:?} of profile {:?} is encoded; a node cannot make it copy the video \
+             (the streams of the ladder are the same on every node)",
+            o.id, profile.id
+        )),
+        (Video::Copy(_), Some(_)) => Some(format!(
+            "rendition {:?} of profile {:?} copies the video; a node cannot encode it \
+             (the streams of the ladder are the same on every node)",
+            o.id, profile.id
+        )),
+        _ => None,
+    }
+}
+
+/// `profile` with the changes of one node applied (AD-N13): `hw` and `on_full` replace the
+/// profile's, `rendition_overrides` merge into its renditions by id ([`renditions`], so the
+/// same rules and messages as a user's overrides). The id, the rendition ids and every other
+/// setting stay the profile's.
+///
+/// # Errors
+/// [`ProfileError::Override`] for the first rendition override that does not apply (also
+/// one that switches between copying and encoding, [`node_override_problem`]).
+pub fn node_profile(
+    profile: &TranscodeProfile,
+    over: &NodeProfileOverride,
+) -> Result<TranscodeProfile, ProfileError> {
+    for (index, o) in over.rendition_overrides.iter().enumerate() {
+        if let Some(message) = node_override_problem(profile, o) {
+            return Err(ProfileError::Override { index, message });
+        }
+    }
+    let renditions = renditions(&[], Some(profile), &over.rendition_overrides)?;
+    Ok(with_node(profile, over, renditions))
+}
+
+/// [`node_profile`], with every override that does not apply left out (validation reports it).
+#[must_use]
+pub fn node_profile_lenient(
+    profile: &TranscodeProfile,
+    over: &NodeProfileOverride,
+) -> TranscodeProfile {
+    let usable: Vec<RenditionOverride> = over
+        .rendition_overrides
+        .iter()
+        .filter(|o| node_override_problem(profile, o).is_none())
+        .cloned()
+        .collect();
+    let renditions = renditions_lenient(&[], Some(profile), &usable).into_owned();
+    with_node(profile, over, renditions)
+}
+
+fn with_node(
+    profile: &TranscodeProfile,
+    over: &NodeProfileOverride,
+    renditions: Vec<Rendition>,
+) -> TranscodeProfile {
+    let mut out = profile.clone();
+    out.hw = over.hw.or(profile.hw);
+    out.on_full = over.on_full.or(profile.on_full);
+    out.renditions = renditions;
+    out
+}
+
+/// The profiles of `config` as node `policy` runs them (lenient). `None` when the policy
+/// changes no profile of `config`, so a node without overrides is unaffected.
+#[must_use]
+pub fn node_profiles(config: &Config, policy: &NodeTranscoding) -> Option<Vec<TranscodeProfile>> {
+    let mut changed = false;
+    let profiles = config
+        .transcode_profiles
+        .iter()
+        .map(|p| match policy.profile(&p.id) {
+            Some(over) => {
+                let next = node_profile_lenient(p, over);
+                changed |= next != *p;
+                next
+            }
+            None => p.clone(),
+        })
+        .collect();
+    changed.then_some(profiles)
 }
 
 /// The effective settings of `t`: the profile applied, `profile` kept as the name of where the

@@ -70,7 +70,7 @@
       {#if dvr && dvr.nodes.length > 0}
         <p class="t-meta">Archive on {dvr.nodes.map((n) => `${n.node} (${n.mode})`).join(', ')}.</p>
       {/if}
-      <p class="t-meta"><a href="#/cluster/jobs">Open the Cluster page</a> for every node and job.</p>
+      <p class="t-meta"><a href="#/nodes/jobs">Open the cluster jobs</a> for every node and job.</p>
     </FormSection>
 
     {#if s.props.placement}

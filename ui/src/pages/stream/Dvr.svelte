@@ -11,6 +11,7 @@
   import { hasValue } from '../../lib/streamkeys';
   import Field from '../../lib/form/Field.svelte';
   import FormSection from '../../lib/form/FormSection.svelte';
+  import OwnFieldNote from './OwnFieldNote.svelte';
   import SettingsBoundary from './SettingsBoundary.svelte';
   import Archive from './Archive.svelte';
   import type { StreamState } from './state.svelte';
@@ -53,6 +54,7 @@
 </script>
 
 <SettingsBoundary {s}>
+  <OwnFieldNote field="dvr" />
   <header class="tab-head">
     <h2 class="t-section">DVR</h2>
     <p class="t-meta">Records what this stream sends, so viewers can watch a programme again (catch-up) or from a moment ago (timeshift).</p>

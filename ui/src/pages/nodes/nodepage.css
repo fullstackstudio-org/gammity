@@ -1,0 +1,109 @@
+/* Shared by the node page and its sections: one column of labelled fields inside a form section. */
+.np-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+  min-width: 0;
+}
+.np-two {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s-4);
+}
+@media (max-width: 720px) {
+  .np-two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.np-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--s-3) var(--s-5);
+  align-items: start;
+}
+@media (max-width: 720px) {
+  .np-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.np-row .seg {
+  justify-self: end;
+}
+.np-sel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  padding-left: var(--s-4);
+  border-left: 2px solid var(--line);
+}
+.np-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2) var(--s-5);
+}
+.np-facts .np-bad {
+  color: var(--alarm);
+}
+.np-note {
+  margin: 0;
+  font-size: var(--t-meta);
+  color: var(--ink-2);
+}
+.np-count {
+  margin: 0;
+  font-size: var(--t-meta);
+  color: var(--ink-3);
+}
+.np-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--t-body);
+}
+.np-table th {
+  text-align: left;
+  font-weight: 500;
+  font-size: var(--t-meta);
+  color: var(--ink-3);
+  padding: 0 var(--s-3) var(--s-2) 0;
+}
+.np-table td {
+  padding: var(--s-2) var(--s-3) var(--s-2) 0;
+  border-top: 1px solid var(--line);
+  vertical-align: top;
+}
+.np-table .r {
+  text-align: right;
+}
+.np-table .sub {
+  display: block;
+  font-size: var(--t-meta);
+  color: var(--ink-3);
+}
+.np-table .bad {
+  color: var(--alarm);
+}
+.np-empty {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--t-body);
+}
+.np-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--s-2) var(--s-5);
+  margin: 0;
+  font-size: var(--t-body);
+}
+.np-facts dt {
+  color: var(--ink-3);
+}
+.np-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.np-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}

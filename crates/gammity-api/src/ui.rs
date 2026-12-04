@@ -273,6 +273,7 @@ mod tests {
             name: "b".into(),
             url: "https://TV2.example.net:8443/".into(),
             token: None,
+            node: gammity_config::model::NodeMark::default(),
         });
         let csp = csp_for(&config);
         assert!(

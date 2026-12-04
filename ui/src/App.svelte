@@ -9,6 +9,7 @@
   import { mosaic } from './lib/mosaic.svelte';
   import { router } from './lib/router.svelte';
   import { servers } from './lib/servers.svelte';
+  import { target } from './lib/target.svelte';
   import Login from './pages/Login.svelte';
   import Banners from './lib/components/Banners.svelte';
   import Rail from './lib/components/Rail.svelte';
@@ -55,9 +56,14 @@
     else if (auth.status === 'login') live.stop();
   });
 
-  // The other servers of `ui.servers` (the switcher may reopen the one of the last visit).
+  // The other servers the switcher offers (it may reopen the one of the last visit), asked again
+  // after a config change (a node was added, removed or given dashboard access).
   $effect(() => {
     if (usable && !servers.loaded) void servers.load();
+  });
+  $effect(() => {
+    void live.configChange.seq;
+    if (usable && servers.loaded && !target.remote) void servers.refresh();
   });
 
   /** Kiosk mode of the mosaic: nothing but the wall. */
@@ -92,18 +98,22 @@
             <page.default />
           {/await}
         {/if}
-      {:else if router.path === '/cluster'}
-        {#await import('./pages/Cluster.svelte')}
-          <div class="loading" aria-busy="true">Loading the cluster.</div>
-        {:then page}
-          <page.default />
-        {/await}
-      {:else if router.path === '/servers'}
-        {#await import('./pages/Servers.svelte')}
-          <div class="loading" aria-busy="true">Loading the servers.</div>
-        {:then page}
-          <page.default />
-        {/await}
+      {:else if router.path === '/nodes'}
+        {#if router.nodeId}
+          {#await import('./pages/nodes/NodePage.svelte')}
+            <div class="loading" aria-busy="true">Loading the node.</div>
+          {:then page}
+            {#key router.nodeId}
+              <page.default id={router.nodeId} />
+            {/key}
+          {/await}
+        {:else}
+          {#await import('./pages/Nodes.svelte')}
+            <div class="loading" aria-busy="true">Loading the nodes.</div>
+          {:then page}
+            <page.default />
+          {/await}
+        {/if}
       {:else if router.path === '/streams'}
         {#if router.bulk}
           {#await import('./pages/BulkStreams.svelte')}

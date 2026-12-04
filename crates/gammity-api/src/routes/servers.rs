@@ -9,6 +9,7 @@
 //!   remote server itself (with its token, 4 s timeout, all in parallel), so observers see
 //!   the overview without ever seeing a token. Results are cached for a few seconds.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -132,7 +133,7 @@ fn unreachable(server: &UiServer, error: String) -> ServerOverview {
 }
 
 /// Asks one remote server for its system summary.
-async fn fetch(server: &UiServer) -> ServerOverview {
+pub(crate) async fn fetch(server: &UiServer) -> ServerOverview {
     let Some(client) = client() else {
         return unreachable(server, "the HTTP client could not be built".into());
     };
@@ -182,25 +183,75 @@ async fn fetch(server: &UiServer) -> ServerOverview {
     }
 }
 
-/// `GET /servers/overview`.
-pub(crate) async fn overview(State(api): State<ApiState>) -> Response {
-    let config = api.config().config();
+/// The other servers' summaries, from the cache while it is fresh, else fetched (all in
+/// parallel, 4 s timeout each) and cached. Shared by `GET /servers/overview` and the Nodes
+/// answers.
+pub(crate) async fn remote_overviews(servers: &[UiServer]) -> Arc<Vec<ServerOverview>> {
     let fresh = cache()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
         .filter(|(at, _)| at.elapsed() < CACHE_FOR)
         .map(|(_, v)| Arc::clone(v));
-    let remote = match fresh {
+    match fresh {
         Some(v) => v,
         None => {
-            let results = futures_util::future::join_all(config.ui.servers.iter().map(fetch)).await;
+            let results = futures_util::future::join_all(servers.iter().map(fetch)).await;
             let results = Arc::new(results);
             *cache().lock().unwrap_or_else(PoisonError::into_inner) =
                 Some((Instant::now(), Arc::clone(&results)));
             results
         }
-    };
+    }
+}
+
+/// The last fetched summaries, however old, without any I/O (`None` before the first fetch).
+pub(crate) fn cached_overviews() -> Option<Arc<Vec<ServerOverview>>> {
+    cache()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map(|(_, v)| Arc::clone(v))
+}
+
+/// Whether the cached summaries are older than their lifetime (or there are none).
+pub(crate) fn overviews_stale() -> bool {
+    cache()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .is_none_or(|(at, _)| at.elapsed() >= CACHE_FOR)
+}
+
+/// Starts a fetch of the summaries in the background when they are stale and none runs, so a
+/// topic that only reads [`cached_overviews`] still gets fresh numbers.
+pub(crate) fn refresh_in_background(servers: Vec<UiServer>) {
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if servers.is_empty() || !overviews_stale() || BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    tokio::spawn(async move {
+        let _ = remote_overviews(&servers).await;
+        BUSY.store(false, Ordering::Release);
+    });
+}
+
+/// The summary of the server `name` at `url` among `overviews` (a config change may have
+/// removed or changed servers since the cached round).
+pub(crate) fn overview_of<'a>(
+    overviews: &'a [ServerOverview],
+    name: &str,
+    url: &str,
+) -> Option<&'a ServerOverview> {
+    overviews
+        .iter()
+        .find(|o| o.name.as_deref() == Some(name) && o.url == base(url))
+}
+
+/// `GET /servers/overview`.
+pub(crate) async fn overview(State(api): State<ApiState>) -> Response {
+    let config = api.config().config();
+    let remote = remote_overviews(&config.ui.servers).await;
     let mut all = Vec::with_capacity(remote.len() + 1);
     all.push(summary(None, "", true, &api.hub().system_info()));
     // A config change may have removed servers since the cached round.

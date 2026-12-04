@@ -6,9 +6,8 @@
   import { api } from '../api';
   import { auth } from '../auth.svelte';
   import { live } from '../live.svelte';
-  import { RAIL, clusterPresent, featureOn, railOf } from '../nav';
+  import { RAIL, featureOn, railOf } from '../nav';
   import { router } from '../router.svelte';
-  import { servers } from '../servers.svelte';
   import { tally } from '../status';
   import { shell } from '../shell.svelte';
   import Brand from './Brand.svelte';
@@ -28,9 +27,7 @@
 
   const current = $derived(railOf(router.path));
 
-  /** The cluster page only shows when this server is in a cluster or has link peers. */
-  const clustered = $derived(clusterPresent(live.configRaw));
-  const visible = $derived(RAIL.filter((r) => (!r.servers || servers.list.length > 0) && (!r.cluster || clustered) && (!r.feature || featureOn(live.configRaw, r.feature) || railOf(router.path) === r.key)));
+  const visible = $derived(RAIL.filter((r) => (!r.feature || featureOn(live.configRaw, r.feature) || railOf(router.path) === r.key)));
   const main = $derived(visible.filter((r) => !r.bottom));
   const bottom = $derived(visible.filter((r) => r.bottom));
 

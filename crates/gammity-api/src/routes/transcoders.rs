@@ -27,6 +27,8 @@
 //! the conversion and what to know. They write nothing; the operator reviews the result and
 //! saves it through the normal config write, which audits it once.
 
+use std::sync::Arc;
+
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -644,21 +646,32 @@ fn effective_of(config: &Config, t: &Transcoder) -> EffectiveTranscode {
     }
 }
 
-/// `GET /transcoders/{id}/effective`: the settings in force of an entry of `transcoders[]`.
+/// The file config with the transcoding policy of this node applied (AD-N13): the profiles
+/// as this node runs them. The file itself outside a cluster or without a policy.
+fn on_this_node(file: Arc<Config>) -> Arc<Config> {
+    match file.cluster.as_ref().map(|c| c.id.clone()) {
+        Some(own) => gammity_config::nodes::policy::apply_transcoding_policy(&file, &own),
+        None => file,
+    }
+}
+
+/// `GET /transcoders/{id}/effective`: the settings in force on this node of an entry of
+/// `transcoders[]` (its profile with this node's changes, then its own settings).
 pub(crate) async fn effective(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
-    let file = api.config().effective_state().file.clone();
+    let file = on_this_node(api.config().effective_state().file.clone());
     match file.transcoders.iter().find(|t| t.id == id) {
         Some(t) => ok(&api, &effective_of(&file, t)),
         None => not_found(&id),
     }
 }
 
-/// `GET /streams/{id}/transcode/effective`: the settings in force of a stream's `transcode`.
+/// `GET /streams/{id}/transcode/effective`: the settings in force on this node of a stream's
+/// `transcode`.
 pub(crate) async fn stream_effective(
     State(api): State<ApiState>,
     Path(id): Path<String>,
 ) -> Response {
-    let file = api.config().effective_state().file.clone();
+    let file = on_this_node(api.config().effective_state().file.clone());
     let Some(stream) = file.stream(&id) else {
         return crate::router::stream_not_found(&id);
     };

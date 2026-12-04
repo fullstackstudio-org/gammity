@@ -13,7 +13,10 @@ pub struct UiConfig {
     /// Other gammity instances the dashboard can switch to (server switcher in the top bar)
     /// and that the "All servers" page summarises. Each remote server must list the origin of
     /// this dashboard in its `http.cors_origins`.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        serialize_with = "super::node::serialize_written",
+        skip_serializing_if = "super::node::none_written"
+    )]
     pub servers: Vec<UiServer>,
     /// Optional dashboard features that are hidden until switched on. They only change what the
     /// dashboard shows; nothing here starts, stops or restarts a stream.
@@ -80,6 +83,11 @@ pub struct UiServer {
     /// lowest role that is enough.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<Secret>,
+    /// Set by `Config::resolve` on an entry made from `nodes[]` or `manage`; never from a
+    /// config file.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub node: super::NodeMark,
 }
 
 #[cfg(test)]

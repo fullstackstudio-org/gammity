@@ -20,6 +20,7 @@ mod media;
 mod media_library;
 mod monitoring;
 mod mux;
+mod nodes;
 mod rtmp;
 mod scte35;
 mod srt;
@@ -38,6 +39,7 @@ pub use media::*;
 pub use media_library::*;
 pub use monitoring::*;
 pub use mux::*;
+pub use nodes::*;
 pub use rtmp::*;
 pub use scte35::*;
 pub use srt::*;
@@ -2297,6 +2299,13 @@ pub enum ServerMessage {
     /// The same, once per second while something changed (topic `align`); "latest wins".
     #[serde(rename = "align.update")]
     AlignUpdate(Box<ClusterAlign>),
+    /// The other servers (what `GET /nodes` answers); sent after subscribing to `nodes`.
+    #[serde(rename = "nodes.snapshot")]
+    NodesSnapshot(Box<NodesOverview>),
+    /// The other servers, once per second while something changed (topic `nodes`); "latest
+    /// wins": a dropped message is replaced by the next one.
+    #[serde(rename = "nodes.update")]
+    NodesUpdate(Box<NodesOverview>),
     /// Progress of a scan of an adapter, at once (topic `adapter:<id>`).
     #[serde(rename = "adapter.scan")]
     AdapterScan(Box<AdapterScan>),
@@ -4126,6 +4135,9 @@ struct ApiTypes {
     cluster_moves: ClusterMoves,
     cluster_standby: StandbyView,
     link: LinkOverview,
+    nodes: NodesOverview,
+    node_detail: NodeDetail,
+    nodes_convert: NodesConvertResult,
     link_descriptor: LinkDescriptor,
     link_catalogue: LinkCataloguePage,
     link_watch: LinkWatchAnswer,

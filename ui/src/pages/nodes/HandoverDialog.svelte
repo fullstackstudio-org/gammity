@@ -7,7 +7,7 @@
   import Icon from '../../lib/components/Icon.svelte';
   import Modal from '../../lib/components/Modal.svelte';
   import { handoverFor, type Handover } from '../../lib/link';
-  import './drawer.css';
+  import '../../lib/drawer.css';
 
   let { open = $bindable(false), handover }: { open: boolean; handover: Handover | null } = $props();
 

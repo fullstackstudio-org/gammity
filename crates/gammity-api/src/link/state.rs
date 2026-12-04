@@ -659,6 +659,10 @@ pub fn node_upstreams(config: &Config) -> BTreeMap<String, LinkUpstream> {
                     ca: None,
                     fingerprint: None,
                     enabled: true,
+                    take: None,
+                    mirror: gammity_config::model::MirrorCeiling::default(),
+                    manage: None,
+                    node: gammity_config::model::NodeMark::default(),
                 },
             )
         })
@@ -1223,6 +1227,7 @@ impl LinkState {
                     url: up.spec.url.clone(),
                     catalogue,
                     descriptors,
+                    ceiling: up.spec.mirror,
                 },
             );
         }

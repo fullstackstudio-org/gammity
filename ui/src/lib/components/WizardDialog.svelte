@@ -15,6 +15,10 @@
     onclose,
     canNext = () => true,
     finishLabel = 'Review',
+    busy = false,
+    finished = false,
+    doneLabel = 'Done',
+    done,
     children,
   }: {
     title: string;
@@ -28,6 +32,13 @@
     /** Whether the step at this index is complete enough to go on. */
     canNext?: (index: number) => boolean;
     finishLabel?: string;
+    /** The finish action is running: its button waits. */
+    busy?: boolean;
+    /** The finish action is done: `done` replaces the steps and the footer is one button that closes. */
+    finished?: boolean;
+    doneLabel?: string;
+    /** What the dialog shows once finished (a result that needs to be read, a code to copy). */
+    done?: Snippet;
     /** The content of the current step. */
     children: Snippet<[number]>;
   } = $props();
@@ -43,13 +54,22 @@
 </script>
 
 <Modal {title} bind:open {onclose} wide>
-  <WizardSteps {steps} {step} />
-  <div class="content">{@render children(step)}</div>
+  {#if finished && done}
+    <div class="content">{@render done()}</div>
+  {:else}
+    <WizardSteps {steps} {step} />
+    <div class="content">{@render children(step)}</div>
+  {/if}
   {#snippet footer()}
-    <button type="button" class="btn ghost" onclick={() => (open = false)}>Cancel</button>
-    <span class="sp"></span>
-    {#if step > 0}<button type="button" class="btn" onclick={() => (step -= 1)}>Back</button>{/if}
-    <button type="button" class="btn primary" disabled={!ok} onclick={next}>{last ? finishLabel : 'Next'}</button>
+    {#if finished && done}
+      <span class="sp"></span>
+      <button type="button" class="btn primary" onclick={() => (open = false)}>{doneLabel}</button>
+    {:else}
+      <button type="button" class="btn ghost" onclick={() => (open = false)}>Cancel</button>
+      <span class="sp"></span>
+      {#if step > 0}<button type="button" class="btn" disabled={busy} onclick={() => (step -= 1)}>Back</button>{/if}
+      <button type="button" class="btn primary" disabled={!ok || busy} onclick={next}>{busy ? 'Working' : last ? finishLabel : 'Next'}</button>
+    {/if}
   {/snippet}
 </Modal>
 

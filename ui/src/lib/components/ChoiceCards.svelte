@@ -1,4 +1,5 @@
 <script lang="ts" module>
+  import type { Component } from 'svelte';
   /** One choice of a wizard step: a title, one line, and optionally an illustration. */
   export interface Card {
     value: string;
@@ -6,6 +7,8 @@
     text?: string;
     /** URL of the illustration (src/assets/illustrations); decorative, so it has no alt text. */
     art?: string;
+    /** A drawn illustration (lib/illustrations) instead of an image file; decorative as well. */
+    drawing?: Component<{ width?: number }>;
     /** Shown greyed out, with the reason as its text. */
     disabled?: boolean;
   }
@@ -59,7 +62,7 @@
       onclick={() => pick(c)}
       onkeydown={(e) => key(e, i)}
     >
-      {#if c.art}<img src={c.art} alt="" width="96" height="96" loading="lazy" />{/if}
+      {#if c.art}<img src={c.art} alt="" width="96" height="96" loading="lazy" />{:else if c.drawing}<span class="draw"><c.drawing width={128} /></span>{/if}
       <span class="t">{c.title}</span>
       {#if c.text}<span class="d">{c.text}</span>{/if}
     </button>
@@ -109,6 +112,10 @@
     height: 96px;
     margin-bottom: var(--s-1);
     mix-blend-mode: multiply;
+  }
+  .draw {
+    display: block;
+    margin-bottom: var(--s-1);
   }
   .t {
     font-weight: 600;

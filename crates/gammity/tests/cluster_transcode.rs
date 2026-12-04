@@ -13,6 +13,10 @@
 //! The node reports show the GPU and the capability set; the ladder holds sessions on the GPU;
 //! when `n1` is killed the ladder starts on `n2` (in software: the CPU is the last resort, and
 //! the only one left) and the ABR master of `n3` keeps serving playlists that advance.
+//!
+//! A transcoding policy per node (AD-N13): the ladder uses a profile, and the weak node `n2`
+//! runs it with its own lighter settings (software, a lower bitrate and size) under the same
+//! rendition ids, while the profile keeps its settings everywhere else.
 
 #![allow(
     clippy::unwrap_used,
@@ -293,4 +297,135 @@ fn a_ladder_that_needs_an_encoder_no_node_has_waits_and_says_why() {
             })
     });
     c.stop(0);
+}
+
+/// The arguments of the ffmpeg command of `id` on node `i`.
+fn command(c: &TestCluster, i: usize, id: &str) -> Vec<String> {
+    api(c, i, &format!("/api/v1/transcoders/{id}"))["data"]["command"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_weak_node_runs_the_profile_with_its_lighter_settings() {
+    // n2 has no GPU and changes the profile `ladder` for itself: software, and the rendition
+    // `hd` at 540p and 1200 kbit/s. The ladder is placed in a group of n2 alone.
+    let policy = json!({ "transcoding": { "profiles": [ { "id": "ladder", "hw": "none",
+        "rendition_overrides": [
+            { "id": "hd", "video": { "height": 540, "bitrate_kbps": 1200 } } ] } ] } });
+    let groups = json!({ "groups": [
+        { "id": "in", "nodes": ["n0"], "roles": ["ingest"] },
+        { "id": "weak", "nodes": ["n2"], "roles": ["transcode"] },
+    ] });
+    let profiles = json!([{
+        "id": "ladder", "hw": "nvenc", "gop_s": 2,
+        "renditions": [
+            { "id": "hd", "video": { "codec": "h264", "height": 720, "bitrate_kbps": 2000 } },
+            { "id": "sd", "video": { "codec": "h264", "height": 360, "bitrate_kbps": 600 } },
+        ],
+    }]);
+    let options = Options {
+        roles: vec![
+            (0, json!(["controller", "ingest"])),
+            (1, json!(["transcode"])),
+            (2, json!(["transcode"])),
+        ],
+        cluster_extra: (0..3).map(|i| (i, groups.clone())).collect(),
+        node_extra: vec![(2, policy)],
+        // The profile is in every file from the start: the policy names it.
+        extra: (0..3)
+            .map(|i| (i, json!({ "transcode_profiles": profiles })))
+            .collect(),
+        env: vec![
+            (
+                1,
+                "GAMMITY_TRANSCODE_BACKEND".to_owned(),
+                r#"fake:{"gpus":1,"memory_mb":11264}"#.to_owned(),
+            ),
+            (
+                2,
+                "GAMMITY_TRANSCODE_BACKEND".to_owned(),
+                r#"fake:{"gpus":0}"#.to_owned(),
+            ),
+        ],
+        ..Options::default()
+    };
+    let c = TestCluster::start("transcode-node-policy", 3, &options);
+    c.wait_ready_for_ladders(0, &[1, 2]);
+    // The rendition streams keep the ladder running (an HLS output pulls all the time).
+    let rendition = |id: &str| {
+        json!({
+            "id": id,
+            "inputs": [ { "id": "r", "type": "transcode", "transcoder": "ladder", "rendition": id } ],
+            "outputs": [ { "type": "hls", "id": "hls", "segment_s": 2, "window": 6 } ],
+        })
+    };
+    let streams = json!([
+        {
+            "id": "src",
+            "inputs": [ { "id": "f", "type": "file", "path": fixture(), "loop": true } ],
+            "outputs": [ { "type": "http_ts", "id": "ts" } ],
+            "placement": { "ingest": "in", "bitrate_mbps": 2 },
+        },
+        rendition("hd"),
+        rendition("sd"),
+    ]);
+    let transcoders = json!([{
+        "id": "ladder", "source": "src", "profile": "ladder", "placement": { "group": "weak" },
+    }]);
+    for i in 0..3 {
+        c.apply_config(
+            i,
+            &json!({ "transcode_profiles": profiles, "streams": streams, "transcoders": transcoders }),
+        );
+    }
+    // The profile wants NVENC, which n2 lacks: only its own `hw: none` lets the ladder go there.
+    c.wait_until(
+        "the ladder on the weak node",
+        Duration::from_secs(40),
+        |c| job_node(c, 0, "transcode:ladder").as_deref() == Some("n2"),
+    );
+    c.wait_until(
+        "the ladder runs in software",
+        Duration::from_secs(40),
+        |c| {
+            let t = &api(c, 2, "/api/v1/transcoders/ladder")["data"];
+            t["state"] == "running" && t["hw"] == "none"
+        },
+    );
+    // The worker of n2 encodes `hd` at the node's bitrate; `sd` keeps the profile's.
+    let cmd = command(&c, 2, "ladder");
+    assert!(cmd.iter().any(|a| a == "1200k"), "{cmd:?}");
+    assert!(cmd.iter().any(|a| a == "600k"), "{cmd:?}");
+    assert!(!cmd.iter().any(|a| a == "2000k"), "{cmd:?}");
+    // The same rendition ids.
+    let ids: Vec<String> = api(&c, 2, "/api/v1/transcoders/ladder")["data"]["renditions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["id"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(ids, ["hd", "sd"]);
+    // The settings in force: n2 has its own, n1 the profile's.
+    let on =
+        |i: usize| api(&c, i, "/api/v1/transcoders/ladder/effective")["data"]["settings"].clone();
+    let weak = on(2);
+    assert_eq!(weak["hw"], "none", "{weak}");
+    assert_eq!(
+        weak["renditions"][0]["video"]["bitrate_kbps"], 1200,
+        "{weak}"
+    );
+    assert_eq!(weak["renditions"][0]["video"]["height"], 540, "{weak}");
+    let strong = on(1);
+    assert_eq!(strong["hw"], "nvenc", "{strong}");
+    assert_eq!(
+        strong["renditions"][0]["video"]["bitrate_kbps"], 2000,
+        "{strong}"
+    );
 }

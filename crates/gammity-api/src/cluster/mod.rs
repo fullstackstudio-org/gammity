@@ -526,11 +526,13 @@ impl ClusterService {
         &self.inner.rotation
     }
 
-    /// Tells node `to` about the new member `node` (task 18.6).
+    /// Tells node `to` about the new member `node` (task 18.6); `in_nodes`: this node wrote
+    /// it in `nodes[]`.
     pub(crate) async fn add_member_at(
         &self,
         to: &str,
         node: &gammity_config::model::ClusterNode,
+        in_nodes: bool,
     ) -> Result<(), String> {
         let cluster = self.current();
         let url = cluster
@@ -539,7 +541,10 @@ impl ClusterService {
             .ok_or("not in the cluster any more")?;
         let path = format!("{PREFIX}/members/add");
         let call = self.call(to, &url, &path, 4096, Duration::from_secs(5));
-        let body = crate::pairing::cluster::MemberAdd { node: node.clone() };
+        let body = crate::pairing::cluster::MemberAdd {
+            node: node.clone(),
+            in_nodes,
+        };
         let (answer, _) = self
             .client()
             .post_json::<_, rotation::OpAnswer>(&call, &body)
@@ -1388,7 +1393,8 @@ impl ClusterService {
     /// Orders the sources (`(node or upstream id, the stream's id there)`) a DVR replication
     /// of `stream` may copy from (task 15.10): the cluster nodes among them first, ranked by
     /// how much of `[from_ms, to_ms)` their archive holds (their range tables), the least
-    /// loaded first among equals; nodes that do not answer are left out. Other upstreams
+    /// loaded first among equals; nodes that do not answer, and nodes whose DVR policy says
+    /// `storage_sync: false`, are left out. Other upstreams
     /// follow in their order. No I/O: it reads the view.
     #[must_use]
     pub fn order_dvr_sources(
@@ -1420,6 +1426,7 @@ impl ClusterService {
                             .and_then(|p| p.dvr.as_ref())
                             .and_then(|t| t.streams.iter().find(|s| s.stream == stream))
                             .map_or(0, |s| dvr_ranges::coverage_ms(&s.ranges, from_ms, to_ms)),
+                        storage_sync: cluster.syncs_storage(id),
                     }
                 })
                 .collect()

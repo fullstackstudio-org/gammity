@@ -384,6 +384,69 @@ impl Validator {
         }
         self.transcoder_cycles(c);
         self.rendition_backups(c);
+        self.node_transcoding(c);
+    }
+
+    /// The transcoding policies of the cluster nodes (`cluster.nodes[].transcoding`, AD-N13):
+    /// each entry names a profile that exists, once per node, and its rendition overrides
+    /// apply to that profile like a user's would (same messages), without switching a
+    /// rendition between copying and encoding.
+    fn node_transcoding(&mut self, c: &Config) {
+        let Some(cluster) = c.cluster.as_ref() else {
+            return;
+        };
+        for (j, n) in cluster.nodes.iter().enumerate() {
+            let Some(policy) = &n.transcoding else {
+                continue;
+            };
+            let mut seen: HashMap<&str, usize> = HashMap::new();
+            for (k, o) in policy.profiles.iter().enumerate() {
+                let base = format!("cluster.nodes[{j}].transcoding.profiles[{k}]");
+                let Some(p) = c.transcode_profile(&o.id) else {
+                    let ids: Vec<&str> =
+                        c.transcode_profiles.iter().map(|p| p.id.as_str()).collect();
+                    let message = super::unknown_reference(
+                        &o.id,
+                        "a transcode profile",
+                        "Transcode profiles",
+                        &ids,
+                    );
+                    self.error(&format!("{base}.id"), message);
+                    continue;
+                };
+                if let Some(first) = seen.insert(&o.id, k) {
+                    self.error(
+                        &format!("{base}.id"),
+                        format!(
+                            "profile {:?} is already changed for this node in profiles[{first}]",
+                            o.id
+                        ),
+                    );
+                    continue;
+                }
+                if o.is_empty() {
+                    self.warn(
+                        &base,
+                        format!("changes nothing of profile {:?}; remove it", o.id),
+                    );
+                    continue;
+                }
+                let switched: Vec<(usize, String)> = o
+                    .rendition_overrides
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, r)| {
+                        crate::profile::node_override_problem(p, r).map(|m| (i, m))
+                    })
+                    .collect();
+                if switched.is_empty() {
+                    self.rendition_overrides(c, &base, Some(&o.id), &[], &o.rendition_overrides);
+                }
+                for (i, message) in switched {
+                    self.error(&format!("{base}.rendition_overrides[{i}]"), message);
+                }
+            }
+        }
     }
 
     /// A rendition stream (with a `transcode` input) whose backup is not a rendition: while

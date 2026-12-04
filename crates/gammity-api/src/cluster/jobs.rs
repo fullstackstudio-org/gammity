@@ -23,7 +23,7 @@
 //! node can no longer run it (AD-49).
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use gammity_config::inline::{self, SOURCE};
 use gammity_config::model::{
@@ -185,14 +185,24 @@ pub struct Job {
     /// scrambles with Simulcrypt (the predicate of `stage::stops_when_fenced`, task 15.7).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub slow_stop: bool,
-    /// A transcode job: what its ladder needs of the node's ffmpeg and GPUs (task 15.8).
+    /// A transcode job: what its ladder needs of the node's ffmpeg and GPUs (task 15.8), at
+    /// the settings of its profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcode: Option<TranscodeDemand>,
+    /// What the ladder needs on the candidates whose transcoding policy changes its profile
+    /// (`cluster.nodes[].transcoding`, AD-N13), by node; a candidate that is not listed runs
+    /// it at the profile's settings ([`Job::transcode_on`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub transcode_by_node: BTreeMap<String, TranscodeDemand>,
     /// The job whose node this one prefers among equally good candidates: the ingest job of
     /// the source of the transcoder of a stream that is transcoded inline (no link hop between
     /// ingest and transcoding). A tie-break only, never at the cost of a worse fit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub near: Option<String>,
+    /// Members of the group that may never run it, with the reason (a hard constraint): the
+    /// nodes whose DVR policy does not record the stream of a DVR job (AD-N11).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub refused: BTreeMap<String, String>,
 }
 
 impl Job {
@@ -208,6 +218,14 @@ impl Job {
     #[must_use]
     pub fn stops_slowly(&self) -> bool {
         self.is_exclusive() && self.slow_stop
+    }
+
+    /// What the ladder of the job needs on `node`: the node's own demand when its
+    /// transcoding policy changes the ladder, else the profile's. `None` for a job that is
+    /// not a ladder.
+    #[must_use]
+    pub fn transcode_on(&self, node: &str) -> Option<&TranscodeDemand> {
+        self.transcode_by_node.get(node).or(self.transcode.as_ref())
     }
 }
 
@@ -277,10 +295,18 @@ pub fn extract(config: &Config) -> Vec<Job> {
             spread: None,
             slow_stop: super::stage::stops_when_fenced(stream),
             transcode: None,
+            transcode_by_node: BTreeMap::new(),
             near: None,
+            refused: BTreeMap::new(),
         });
         if let Some(dvr) = &p.dvr {
             let gb = archive_gb(recording(config, stream), bitrate);
+            // Members whose DVR policy does not record the stream never get a replica.
+            let refused: BTreeMap<String, String> = members(&dvr.group)
+                .into_iter()
+                .filter(|m| !gammity_config::nodes::policy::records(config, m, &stream.id))
+                .map(|m| (m, "its DVR policy does not record this stream".to_owned()))
+                .collect();
             for n in 1..=dvr.replicas.max(1) {
                 jobs.push(Job {
                     id: format!("dvr:{}#{n}", stream.id),
@@ -301,11 +327,21 @@ pub fn extract(config: &Config) -> Vec<Job> {
                     spread: Some(format!("dvr:{}", stream.id)),
                     slow_stop: false,
                     transcode: None,
+                    transcode_by_node: BTreeMap::new(),
                     near: None,
+                    refused: refused.clone(),
                 });
             }
         }
     }
+    // The config as each node with a transcoding policy runs its profiles (AD-N13), made once.
+    let views: BTreeMap<&str, Config> = cluster
+        .nodes
+        .iter()
+        .filter_map(|n| {
+            gammity_config::nodes::policy::for_node(config, &n.id).map(|c| (n.id.as_str(), c))
+        })
+        .collect();
     for tc in config.transcoders.iter().filter(|t| t.enabled) {
         let Some(p) = &tc.placement else {
             continue;
@@ -319,7 +355,16 @@ pub fn extract(config: &Config) -> Vec<Job> {
             .and_then(|p| p.bitrate_mbps)
             .filter(|b| b.is_finite() && *b > 0.0)
             .unwrap_or(DEFAULT_BITRATE_MBPS);
-        let ladder = ladder_demand(config, tc, p.cpu);
+        let ladder = ladder_demand(config, &views, tc, p.cpu, None);
+        let candidates = members(&p.group);
+        let transcode_by_node: BTreeMap<String, TranscodeDemand> = candidates
+            .iter()
+            .filter(|n| views.contains_key(n.as_str()))
+            .filter_map(|n| {
+                let on = ladder_demand(config, &views, tc, p.cpu, Some(n));
+                (on != ladder).then(|| (n.clone(), on))
+            })
+            .collect();
         let cpu = ladder
             .cpu_override
             .unwrap_or_else(|| BASE_CORES + ladder.renditions.iter().map(|r| r.cores).sum::<f64>());
@@ -328,7 +373,7 @@ pub fn extract(config: &Config) -> Vec<Job> {
             kind: JobKind::Transcode,
             subject: inline::owner_id(&tc.id).to_owned(),
             group: p.group.clone(),
-            candidates: members(&p.group),
+            candidates,
             priority: p.priority,
             demand: Demand {
                 cpu,
@@ -348,9 +393,11 @@ pub fn extract(config: &Config) -> Vec<Job> {
                 })
                 .any(super::stage::stops_when_fenced),
             transcode: Some(ladder),
+            transcode_by_node,
             // Only inline transcoders: standalone ladders keep the placement they had.
             near: (inline::split_part(&tc.id).is_some() && source_placement.is_some())
                 .then(|| format!("ingest:{}", tc.source)),
+            refused: BTreeMap::new(),
         });
     }
     for m in config.multiplexes.iter().filter(|m| m.enabled) {
@@ -394,7 +441,9 @@ fn mux_job(m: &Multiplex, members: &dyn Fn(&str) -> Vec<String>) -> Option<Job> 
         spread: None,
         slow_stop: mux_stops_slowly(m),
         transcode: None,
+        transcode_by_node: BTreeMap::new(),
         near: None,
+        refused: BTreeMap::new(),
     })
 }
 
@@ -506,11 +555,20 @@ fn archive_gb(stream: &Stream, bitrate: f64) -> f64 {
     }
 }
 
-/// What the ladder of `tc` asks of a node (resolved: its profile and the defaults count).
-/// A transcoder that cannot be resolved (a validated config never has one) asks for nothing
-/// special.
-fn ladder_demand(config: &Config, tc: &Transcoder, cpu: Option<f64>) -> TranscodeDemand {
+/// What the ladder of `tc` asks of node `node` (resolved: its profile, the node's changes to
+/// that profile and the defaults count; AD-N13), or at the profile's settings without a
+/// node. `views` holds the config as each node with a transcoding policy runs its profiles
+/// ([`gammity_config::nodes::policy::for_node`]). A transcoder that cannot be resolved (a validated config never has one) asks for
+/// nothing special.
+fn ladder_demand(
+    config: &Config,
+    views: &BTreeMap<&str, Config>,
+    tc: &Transcoder,
+    cpu: Option<f64>,
+    node: Option<&str>,
+) -> TranscodeDemand {
     let cpu_override = cpu.filter(|c| c.is_finite() && *c >= 0.0);
+    let config = node.and_then(|n| views.get(n)).unwrap_or(config);
     let Ok(r) = gammity_transcode::resolve(config, tc) else {
         return TranscodeDemand {
             hw: HwKind::None,
