@@ -151,6 +151,8 @@ struct ApiInner {
     listener_guard: listener_guard::ListenerGuard,
     /// The built-in ACME client (Let's Encrypt certificates of the listeners).
     letsencrypt: letsencrypt::Manager,
+    /// The provisioning sources: last good answers, proposals, the schedule.
+    provisioning: Arc<provisioning::run::Registry>,
     /// The hook callers of the running config (`hooks.endpoints`).
     hooks: Arc<hooks::HookSet>,
     /// `input.resolve` over those hooks, for the engine's inputs and the probe route.
@@ -239,6 +241,7 @@ impl ApiState {
                 media_variants: Arc::default(),
                 listener_guard: listener_guard::ListenerGuard::default(),
                 letsencrypt: letsencrypt::Manager::default(),
+                provisioning: Arc::default(),
                 hooks,
                 resolver,
                 output_resolver,
@@ -285,6 +288,7 @@ impl ApiState {
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
+                provisioning: Arc::clone(&inner.provisioning),
                 hooks: Arc::clone(&inner.hooks),
                 resolver: Arc::clone(&inner.resolver),
                 output_resolver: Arc::clone(&inner.output_resolver),
@@ -331,6 +335,7 @@ impl ApiState {
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
+                provisioning: Arc::clone(&inner.provisioning),
                 hooks: Arc::clone(&inner.hooks),
                 resolver: Arc::clone(&inner.resolver),
                 output_resolver: Arc::clone(&inner.output_resolver),
@@ -394,6 +399,7 @@ impl ApiState {
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
+                provisioning: Arc::clone(&inner.provisioning),
                 hooks: Arc::clone(&inner.hooks),
                 resolver: Arc::clone(&inner.resolver),
                 output_resolver: Arc::clone(&inner.output_resolver),
@@ -441,6 +447,7 @@ impl ApiState {
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
+                provisioning: Arc::clone(&inner.provisioning),
                 hooks: Arc::clone(&inner.hooks),
                 resolver: Arc::clone(&inner.resolver),
                 output_resolver: Arc::clone(&inner.output_resolver),
@@ -486,6 +493,7 @@ impl ApiState {
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
+                provisioning: Arc::clone(&inner.provisioning),
                 hooks: Arc::clone(&inner.hooks),
                 resolver: Arc::clone(&inner.resolver),
                 output_resolver: Arc::clone(&inner.output_resolver),
@@ -532,6 +540,7 @@ impl ApiState {
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
+                provisioning: Arc::clone(&inner.provisioning),
                 hooks: Arc::clone(&inner.hooks),
                 resolver: Arc::clone(&inner.resolver),
                 output_resolver: Arc::clone(&inner.output_resolver),
@@ -605,6 +614,7 @@ impl ApiState {
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
+                provisioning: Arc::clone(&inner.provisioning),
                 hooks: Arc::clone(&inner.hooks),
                 resolver: Arc::clone(&inner.resolver),
                 output_resolver: Arc::clone(&inner.output_resolver),
@@ -703,6 +713,7 @@ impl ApiState {
                 media_variants: Arc::clone(&inner.media_variants),
                 listener_guard: inner.listener_guard.clone(),
                 letsencrypt: inner.letsencrypt.clone(),
+                provisioning: Arc::clone(&inner.provisioning),
                 hooks: Arc::clone(&inner.hooks),
                 resolver: Arc::clone(&inner.resolver),
                 output_resolver: Arc::clone(&inner.output_resolver),
@@ -852,6 +863,12 @@ impl ApiState {
     #[must_use]
     pub fn letsencrypt(&self) -> &letsencrypt::Manager {
         &self.inner.letsencrypt
+    }
+
+    /// The provisioning sources (`provisioning.sources`): state, proposals, the schedule.
+    #[must_use]
+    pub fn provisioning(&self) -> &Arc<provisioning::run::Registry> {
+        &self.inner.provisioning
     }
 
     /// The jobs that make variants of media library files.

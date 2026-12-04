@@ -328,6 +328,13 @@ pub fn router_with_api(
                 .route("/monitoring/test", post(routes::testing::exporter))
                 .route("/hooks", get(routes::hooks::get))
                 .route("/hooks/test", post(routes::testing::hook))
+                .route("/provisioning", get(routes::provisioning::list))
+                .route("/provisioning/{id}", get(routes::provisioning::get))
+                .route("/provisioning/{id}/run", post(routes::provisioning::run))
+                .route(
+                    "/provisioning/{id}/apply",
+                    post(routes::provisioning::apply),
+                )
                 .route("/inputs/probe", post(routes::probe::input))
                 .route("/outputs/test", post(routes::probe::output))
                 .route("/streams/{id}/capture", get(routes::capture::get))

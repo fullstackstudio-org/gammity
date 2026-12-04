@@ -43,7 +43,7 @@ pub fn validators(set: &HookSet, config: &Arc<Config>) -> Vec<Arc<HookCaller>> {
 /// What the change is, apart from the config itself.
 #[derive(Debug, Clone)]
 pub struct Request {
-    /// `api` or `restore`.
+    /// `api`, `restore` or `provision`.
     pub origin: &'static str,
     /// The user or token name, `loopback`, ...
     pub actor: Option<String>,
@@ -59,6 +59,7 @@ impl Request {
     pub fn origin_of(source: VersionSource) -> &'static str {
         match source {
             VersionSource::Restore => "restore",
+            VersionSource::Provision => "provision",
             _ => "api",
         }
     }
