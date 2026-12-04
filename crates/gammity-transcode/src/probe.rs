@@ -238,7 +238,7 @@ pub struct OptionProbe {
 }
 
 /// Encoders whose options are probed.
-const PROBED_ENCODERS: [&str; 2] = ["h264_nvenc", "hevc_nvenc"];
+const PROBED_ENCODERS: [&str; 3] = ["h264_nvenc", "hevc_nvenc", "av1_nvenc"];
 
 /// Filters whose options are probed.
 const PROBED_FILTERS: [&str; 1] = ["scale_cuda"];

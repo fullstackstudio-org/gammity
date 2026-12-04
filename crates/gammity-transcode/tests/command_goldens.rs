@@ -260,6 +260,158 @@ fn av1_is_refused_when_ts_cannot_carry_it() {
     assert_eq!(err, BuildError::Av1NotCarried);
 }
 
+/// The video arguments of a software build of `fields` with changed capabilities.
+fn video_args_with_caps(
+    fields: &serde_json::Value,
+    tweak: impl FnOnce(&mut gammity_transcode::probe::Capabilities),
+) -> Result<(Vec<String>, Vec<BuildNote>), BuildError> {
+    let t = matrix::resolved(fields);
+    let mut caps = matrix::capabilities();
+    tweak(&mut caps);
+    let outputs = matrix::targets(&t);
+    let command = build(&BuildRequest {
+        transcoder: &t,
+        capabilities: &caps,
+        source: &progressive(),
+        outputs: &outputs,
+        pipeline: Pipeline::Software,
+    })?;
+    let start = command.args.iter().position(|a| a == "-c:v").unwrap();
+    let end = command.args[start..]
+        .iter()
+        .position(|a| a == "-c:d" || a == "-c:a" || a == "-c:s" || a == "-map")
+        .map_or(command.args.len(), |n| start + n);
+    let notes = command
+        .renditions
+        .iter()
+        .flat_map(|r| r.notes.clone())
+        .collect();
+    Ok((command.args[start..end].to_vec(), notes))
+}
+
+fn without_svt(caps: &mut gammity_transcode::probe::Capabilities) {
+    caps.encoders.retain(|e| e.name != "libsvtav1");
+    caps.encoders.push(gammity_transcode::probe::CodecEntry {
+        name: "libaom-av1".into(),
+        kind: gammity_transcode::probe::CodecKind::Video,
+        description: String::new(),
+    });
+}
+
+#[test]
+fn av1_falls_back_to_libaom_without_libsvtav1() {
+    // Constant quality: crf with -b:v 0; the preset through the SVT-AV1 scale.
+    let (args, _) = video_args_with_caps(
+        &video(json!({ "codec": "av1", "rc": "crf", "crf": 30, "preset": "12" })),
+        without_svt,
+    )
+    .unwrap();
+    assert_eq!(
+        args.join(" "),
+        "-c:v libaom-av1 -usage:v realtime -cpu-used:v 8 -row-mt:v 1 -crf:v 30 -b:v 0 \
+         -g:v 51 -force_key_frames:v \
+         expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))"
+    );
+
+    // CBR: equal b, minrate and maxrate (libaom's CBR), the default preset (veryfast, 7);
+    // a level is noted as not applied.
+    let (args, notes) = video_args_with_caps(
+        &video(json!({ "codec": "av1", "rc": "cbr", "bitrate_kbps": 2000, "level": "4.0" })),
+        without_svt,
+    )
+    .unwrap();
+    let joined = args.join(" ");
+    assert!(
+        joined.starts_with(
+            "-c:v libaom-av1 -usage:v realtime -cpu-used:v 7 -row-mt:v 1 -b:v 2000k \
+             -minrate:v 2000k -maxrate:v 2000k -bufsize:v 4000k"
+        ),
+        "{joined}"
+    );
+    assert!(!joined.contains("svtav1-params"), "{joined}");
+    assert!(notes.iter().any(|n| matches!(
+        n,
+        BuildNote::Ignored {
+            setting: "level",
+            ..
+        }
+    )));
+
+    // Capped constant quality: crf with the peak as the bitrate (constrained quality).
+    let (args, _) = video_args_with_caps(
+        &video(json!({ "codec": "av1", "rc": "crf", "crf": 40, "max_bitrate_kbps": 1500 })),
+        without_svt,
+    )
+    .unwrap();
+    assert!(
+        args.join(" ")
+            .contains("-crf:v 40 -b:v 1500k -bufsize:v 3000k"),
+        "{args:?}"
+    );
+
+    // libaom options from encoder_options and extra_args apply; SVT-AV1 ones are skipped.
+    let (args, notes) = video_args_with_caps(
+        &video(json!({ "codec": "av1", "bitrate_kbps": 1000,
+            "encoder_options": { "svtav1-params": "tune=0" },
+            "extra_args": ["-tile-columns", "2", "-preset", "8"] })),
+        without_svt,
+    )
+    .unwrap();
+    let joined = args.join(" ");
+    assert!(joined.ends_with("-tile-columns:v 2"), "{joined}");
+    assert!(!joined.contains("tune=0"), "{joined}");
+    assert!(
+        notes
+            .iter()
+            .filter(|n| matches!(n, BuildNote::ExtraArgSkipped { .. }))
+            .count()
+            == 2,
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn av1_prefers_libsvtav1_unless_its_test_failed() {
+    let fields = video(json!({ "codec": "av1", "bitrate_kbps": 1000 }));
+    let both = |caps: &mut gammity_transcode::probe::Capabilities| {
+        caps.encoders.push(gammity_transcode::probe::CodecEntry {
+            name: "libaom-av1".into(),
+            kind: gammity_transcode::probe::CodecKind::Video,
+            description: String::new(),
+        });
+    };
+    let (args, _) = video_args_with_caps(&fields, both).unwrap();
+    assert_eq!(args[1], "libsvtav1");
+
+    let failed = |caps: &mut gammity_transcode::probe::Capabilities| {
+        both(caps);
+        caps.tests.push(gammity_transcode::probe::EncodeTest {
+            device: "cpu".into(),
+            family: gammity_transcode::probe::EncoderFamily::Software,
+            codec: "av1".into(),
+            encoder: "libsvtav1".into(),
+            ok: false,
+            error: Some("Svt[error]: instance init failed".into()),
+            took_ms: 3,
+        });
+    };
+    let (args, _) = video_args_with_caps(&fields, failed).unwrap();
+    assert_eq!(args[1], "libaom-av1");
+
+    // Neither encoder: the preferred one is reported missing.
+    let err = video_args_with_caps(&fields, |caps| {
+        caps.encoders.retain(|e| e.name != "libsvtav1");
+    })
+    .unwrap_err();
+    assert_eq!(
+        err,
+        BuildError::EncoderUnavailable {
+            rendition: "a".into(),
+            encoder: "libsvtav1"
+        }
+    );
+}
+
 #[test]
 fn open_gop_is_refused_in_a_ladder_only() {
     let facts = progressive();

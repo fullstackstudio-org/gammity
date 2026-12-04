@@ -91,19 +91,23 @@ pub fn capabilities() -> Capabilities {
         "hevc_vaapi",
         "h264_amf",
         "hevc_amf",
+        "av1_nvenc",
+        "av1_qsv",
+        "av1_vaapi",
+        "av1_amf",
     ];
     let mut tests = Vec::new();
-    for e in ["h264_nvenc", "hevc_nvenc"] {
+    for e in ["h264_nvenc", "hevc_nvenc", "av1_nvenc"] {
         tests.push(encode_test(NVIDIA, EncoderFamily::Nvenc, e));
     }
-    for e in ["h264_qsv", "hevc_qsv"] {
+    for e in ["h264_qsv", "hevc_qsv", "av1_qsv"] {
         tests.push(encode_test(INTEL, EncoderFamily::Qsv, e));
     }
-    for e in ["h264_vaapi", "hevc_vaapi"] {
+    for e in ["h264_vaapi", "hevc_vaapi", "av1_vaapi"] {
         tests.push(encode_test(INTEL, EncoderFamily::Vaapi, e));
         tests.push(encode_test(AMD, EncoderFamily::Vaapi, e));
     }
-    for e in ["h264_amf", "hevc_amf"] {
+    for e in ["h264_amf", "hevc_amf", "av1_amf"] {
         tests.push(encode_test(AMD, EncoderFamily::Amf, e));
     }
     let mut device_tests_all = device_tests(
@@ -397,15 +401,34 @@ fn family(name: &str) -> (&'static str, &'static str) {
     }
 }
 
+/// A Pascal card (GTX 1080 Ti): `av1_nvenc` is in the build but its test fails, as NVENC
+/// has no AV1 before Ada.
+pub fn pascal(c: &mut Capabilities) {
+    for t in c.tests.iter_mut().filter(|t| t.encoder == "av1_nvenc") {
+        t.ok = false;
+        t.error = Some("OpenEncodeSessionEx failed: unsupported device (2): (no details)".into());
+    }
+}
+
+/// An ffmpeg without libsvtav1 (libaom-av1 is the software AV1 encoder).
+pub fn aom_only(c: &mut Capabilities) {
+    c.encoders.retain(|e| e.name != "libsvtav1");
+    c.encoders.push(CodecEntry {
+        name: "libaom-av1".into(),
+        kind: CodecKind::Video,
+        description: String::new(),
+    });
+}
+
 /// The cartesian matrix: family x codec x deinterlace x resize x bit depth x ladder size.
 pub fn matrix() -> Vec<Case> {
     let mut cases = Vec::new();
     for fam in ["nvenc", "qsv", "vaapi", "amf"] {
         let (hw, device) = family(fam);
-        for codec in ["h264", "hevc"] {
+        for codec in ["h264", "hevc", "av1"] {
             for deint in ["off", "frame", "field"] {
                 for resize in ["scale", "fit", "crop"] {
-                    let depths: &[u8] = if codec == "hevc" { &[8, 10] } else { &[8] };
+                    let depths: &[u8] = if codec == "h264" { &[8] } else { &[8, 10] };
                     for &depth in depths {
                         for ladder in [1_usize, 3] {
                             let sizes: &[(u32, u32)] = if ladder == 1 {
@@ -512,7 +535,7 @@ pub fn curated() -> Vec<Case> {
             Src::Progressive,
             json!({ "hw": "nvenc", "renditions": one("a", json!({ "codec": "hevc", "pix_fmt": "p010le", "width": 800, "height": 600, "resize": "fit", "bitrate_kbps": 3000 })) }),
         ),
-        case(
+        with(
             "nvenc_mixed_ladder_device_decode",
             Src::Progressive,
             json!({ "hw": "nvenc", "renditions": [
@@ -521,6 +544,7 @@ pub fn curated() -> Vec<Case> {
                 { "id": "av", "video": { "codec": "av1", "width": 640, "height": 360, "bitrate_kbps": 900 } },
                 { "id": "copy", "video": "copy" }
             ] }),
+            pascal,
         ),
         case(
             "nvenc_mixed_ladder_software_decode",
@@ -649,6 +673,51 @@ pub fn curated() -> Vec<Case> {
                 { "id": "hd", "video": { "codec": "h264", "width": 1280, "height": 720, "rc": "crf", "crf": 23 } },
                 { "id": "m2", "video": { "codec": "mpeg2", "width": 720, "height": 576, "rc": "cbr", "bitrate_kbps": 5000 } }
             ] }),
+        ),
+        case(
+            "nvenc_av1_ladder",
+            Src::Progressive,
+            json!({ "hw": "nvenc", "renditions": [
+                { "id": "hd", "video": { "codec": "av1", "width": 1920, "height": 1080, "rc": "cbr", "bitrate_kbps": 4500, "level": "4.1", "preset": "fast" } },
+                { "id": "sd", "video": { "codec": "av1", "width": 960, "height": 540, "rc": "crf", "crf": 32, "max_bitrate_kbps": 2000 } },
+                { "id": "ten", "video": { "codec": "av1", "pix_fmt": "yuv420p10le", "width": 1280, "height": 720, "bitrate_kbps": 2500, "profile": "main" } }
+            ] }),
+        ),
+        case(
+            "qsv_av1",
+            Src::Progressive,
+            json!({ "hw": "qsv", "renditions": [
+                { "id": "hd", "video": { "codec": "av1", "width": 1280, "height": 720, "rc": "cbr", "bitrate_kbps": 3000, "level": "4.0", "profile": "main" } },
+                { "id": "sd", "video": { "codec": "av1", "width": 640, "height": 360, "rc": "crf", "crf": 30 } }
+            ] }),
+        ),
+        case(
+            "vaapi_av1",
+            Src::Progressive,
+            json!({ "hw": "vaapi", "device": AMD, "renditions": [
+                { "id": "hd", "video": { "codec": "av1", "width": 1280, "height": 720, "rc": "vbr", "bitrate_kbps": 3000, "max_bitrate_kbps": 4000, "level": "4.1", "preset": "slow" } },
+                { "id": "sd", "video": { "codec": "av1", "width": 640, "height": 360, "rc": "crf", "crf": 30 } }
+            ] }),
+        ),
+        case(
+            "amf_av1",
+            Src::Progressive,
+            json!({ "hw": "amf", "renditions": [
+                { "id": "hd", "video": { "codec": "av1", "width": 1280, "height": 720, "rc": "cbr", "bitrate_kbps": 3000, "preset": "p6" } },
+                { "id": "sd", "video": { "codec": "av1", "pix_fmt": "yuv420p10le", "width": 640, "height": 360, "rc": "crf", "crf": 63 } }
+            ] }),
+        ),
+        with(
+            "nvenc_pascal_av1_on_the_cpu_with_libaom",
+            Src::Progressive,
+            json!({ "hw": "nvenc", "renditions": [
+                { "id": "hd", "video": { "codec": "h264", "width": 1280, "height": 720, "rc": "cbr", "bitrate_kbps": 4000 } },
+                { "id": "av", "video": { "codec": "av1", "width": 960, "height": 540, "rc": "crf", "crf": 34, "preset": "8" } }
+            ] }),
+            |c| {
+                pascal(c);
+                aom_only(c);
+            },
         ),
         case(
             "auto_prefers_nvenc",

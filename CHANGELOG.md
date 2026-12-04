@@ -48,6 +48,16 @@ All notable changes to gammity are documented in this file. The format is based 
   burst). The templates have `{{rule}}` and `{{severity}}`; `GET /monitoring` lists the rules with what fires now. In the
   dashboard, Settings, Alerts starts with the rules (a wizard with templates). See [docs/alert-rules.md](docs/alert-rules.md)
   and [docs/alerts.md](docs/alerts.md).
+- **AV1 encoding** (`"codec": "av1"`) on the CPU and on GPUs: libsvtav1, with libaom-av1 as the fallback when the
+  build has no working libsvtav1; `av1_nvenc` (Ada and newer), `av1_qsv`, `av1_vaapi` and `av1_amf`, placed by the GPU
+  manager like H.264 and HEVC. A GPU without AV1 encoding (a GTX 1080, an RTX 30) encodes the AV1 renditions on the CPU
+  in the same transcoder, with a note that says which hardware AV1 needs. Rate control (crf, capped crf, vbr, cbr),
+  presets, levels, 10 bit and the keyframe grid are mapped per encoder. AV1 renditions are rewritten into the AOM
+  AV1-in-MPEG-TS format (ffmpeg 8 writes plain private data) and reach TS outputs, HLS (fMP4, and TS with a warning),
+  DASH with `av01` codecs strings and ABR ladders, and enhanced RTMP. Validation refuses AV1 with `drm` and on RTSP
+  outputs and warns for HLS TS segments, RTMP push and previews. The dashboard offers AV1 where the node can encode it,
+  with a line on browser support; a ladder made with AV1 gets fMP4 HLS outputs. See [docs/av1.md](docs/av1.md).
+  The GPU command lines are built from the ffmpeg 8.0 option tables and have not run on an AV1-capable GPU.
 
 ### Changed
 

@@ -492,6 +492,8 @@ impl CmafStore {
         let codec = match &t.entry {
             super::boxes::SampleEntry::Avc(_) => super::encrypt::SampleCodec::Avc,
             super::boxes::SampleEntry::Hevc(_) => super::encrypt::SampleCodec::Hevc,
+            // A protected packager refuses AV1: it has no protected init segment.
+            super::boxes::SampleEntry::Av1(_) => return None,
             super::boxes::SampleEntry::Audio { .. } => super::encrypt::SampleCodec::Audio,
         };
         // A key period whose key is not known has no init segment (never a clear one).

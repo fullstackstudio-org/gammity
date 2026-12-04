@@ -2255,6 +2255,7 @@ impl WorkerRun<'_> {
                 sig_tx.clone(),
                 token.clone(),
                 command.scte35_pids.clone(),
+                command.av1,
                 capture_log,
             ));
         }
@@ -2894,6 +2895,7 @@ async fn read_rendition(
     signals: mpsc::Sender<Signal>,
     token: CancellationToken,
     scte35_pids: Vec<u16>,
+    av1: bool,
     capture: bool,
 ) {
     let accepted = tokio::select! {
@@ -2924,6 +2926,9 @@ async fn read_rendition(
     // ffmpeg writes SCTE-35 as private PES; the PMT and the cue packets are put right.
     let mut restorer = crate::scte35::Scte35Restorer::new(&scte35_pids);
     let mut restored = Vec::new();
+    // ffmpeg writes AV1 as private data in section 5 format: it is put into the AOM format.
+    let mut av1 = crate::av1ts::Av1Restorer::new(av1);
+    let mut converted = Vec::new();
     // A capture rendition follows the audio/video offset of what it delivers.
     let mut av = capture.then(AvTracker::default);
     stats.av_drift_known.store(false, Ordering::Relaxed);
@@ -2947,6 +2952,17 @@ async fn read_rendition(
             let bytes = match run {
                 Aligned::Input { offset, packets } => data.slice(offset..offset + packets.len()),
                 Aligned::Carried(carried) => Bytes::copy_from_slice(carried),
+            };
+            let bytes = match av1.as_mut() {
+                Some(av1) => {
+                    converted.clear();
+                    av1.process(&bytes, &mut converted);
+                    if converted.is_empty() {
+                        return;
+                    }
+                    Bytes::copy_from_slice(&converted)
+                }
+                None => bytes,
             };
             let bytes = mark.mark(bytes);
             let bytes = match restorer.as_mut() {

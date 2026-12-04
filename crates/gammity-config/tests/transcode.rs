@@ -266,6 +266,54 @@ fn transcode_inputs_name_an_existing_rendition() {
 }
 
 #[test]
+fn outputs_of_an_av1_rendition_are_checked() {
+    let mut c = transcode_input_config();
+    c["transcoders"][0]["renditions"][0]["video"] =
+        json!({ "codec": "av1", "width": 1280, "height": 720, "bitrate_kbps": 2000 });
+    c["streams"][1]["outputs"] = json!([
+        { "id": "ts", "type": "http_ts" },
+        { "id": "hls", "type": "hls", "container": "fmp4" },
+        { "id": "hlsts", "type": "hls", "path": "/hlsts/a_hd" },
+        { "id": "dash", "type": "dash" },
+        { "id": "push", "type": "rtmp", "mode": "listener" },
+        { "id": "rtsp", "type": "rtsp" },
+        { "id": "jpg", "type": "preview" }
+    ]);
+    c["rtsp"] = json!({ "listeners": [{ "bind": "127.0.0.1:8554" }] });
+    // TS, fMP4 HLS and DASH carry AV1 as they are.
+    for i in [0, 1, 3] {
+        let path = format!("streams[1].outputs[{i}]");
+        assert!(
+            support::warnings(&c)
+                .iter()
+                .all(|w| !w.path.starts_with(&path))
+                && errors(&c).iter().all(|e| !e.path.starts_with(&path)),
+            "{path}"
+        );
+    }
+    assert_warning(
+        &c,
+        "streams[1].outputs[2].container",
+        "use container \"fmp4\"",
+    );
+    assert_warning(&c, "streams[1].outputs[4]", "enhanced RTMP (av01)");
+    assert_error(&c, "streams[1].outputs[5]", "RTSP server cannot send");
+    assert_warning(&c, "streams[1].outputs[6]", "no preview images");
+
+    // Encryption is refused; H.264 renditions are not concerned.
+    c["drm"] = json!({ "providers": [
+        { "id": "p", "type": "static", "keys": [
+            { "key_id": "0123456789abcdef0123456789abcdef", "key": "00112233445566778899aabbccddeeff" }
+        ] }
+    ] });
+    c["settings"] = json!({ "clearkey_licence": {} });
+    c["streams"][1]["outputs"][3]["drm"] = json!({ "provider": "p", "systems": ["clearkey"] });
+    assert_error(&c, "streams[1].outputs[3].drm", "cannot encrypt");
+    c["transcoders"][0]["renditions"][0]["video"]["codec"] = json!("h264");
+    assert!(errors(&c).iter().all(|e| !e.message.contains("AV1")));
+}
+
+#[test]
 fn a_rendition_stream_with_a_plain_backup_gets_a_warning() {
     // A fallback on the rendition stream bypasses the transcoder (task 13.12).
     let mut c = transcode_input_config();

@@ -273,8 +273,15 @@ fn validate_with(segs: &[CmafSegment], chunked: bool) {
                     .flat_map(|b| b.payload.iter().copied())
                     .collect();
                 let mut at = 0;
+                let av1 = matches!(t.entry, boxes::SampleEntry::Av1(_));
                 for size in &info.sizes {
-                    check_length_prefixed(&payload[at..at + *size as usize]).unwrap();
+                    let sample = &payload[at..at + *size as usize];
+                    // AV1 samples are section 5 OBUs instead.
+                    if av1 {
+                        assert!(gammity_ts::av1::parse_obus(sample).is_some());
+                    } else {
+                        check_length_prefixed(sample).unwrap();
+                    }
                     at += *size as usize;
                 }
             }
@@ -427,6 +434,104 @@ fn mpeg2_video_is_unsupported() {
     for r in &results {
         match r {
             Packaged::Unsupported(reason) => assert!(reason.contains("MPEG-2 video"), "{reason}"),
+            other => panic!("expected unsupported, got {other:?}"),
+        }
+    }
+}
+
+/// 50 AV1 pictures at 25 Hz (two seconds, key frames at 0 and 25) in the AOM transport
+/// stream format, as gammity's muxer writes them: a sequence header in front of every key
+/// frame, frame OBUs with made-up tile data (the packager does not decode).
+fn av1_fixture() -> Vec<u8> {
+    use gammity_ts::av1;
+    use gammity_ts::es_mux::{EsCodec, EsFrame, EsMuxer};
+    // The sequence header ffmpeg's libsvtav1 writes for 160x90 main profile 8-bit 4:2:0.
+    const SEQ: [u8; 13] = [
+        0x0a, 0x0b, 0x02, 0x00, 0x00, 0x05, 0x1d, 0xa7, 0xec, 0x80, 0x5f, 0x00, 0x08,
+    ];
+    let seq = av1::SequenceHeader::parse(&SEQ[2..]).unwrap();
+    let mut mux = EsMuxer::new(&[EsCodec::Av1 {
+        descriptor: seq.ts_descriptor(),
+    }])
+    .unwrap();
+    let mut out = Vec::new();
+    for i in 0..50_u64 {
+        let key = i % 25 == 0;
+        let mut tu = Vec::new();
+        if key {
+            tu.extend_from_slice(&SEQ);
+        }
+        let mut frame = vec![if key { 0x10 } else { 0x30 }];
+        frame.resize(if key { 3000 } else { 400 }, (i % 200) as u8 + 1);
+        av1::write_obu(&[av1::OBU_FRAME << 3], &frame, &mut tu);
+        let obus = av1::parse_obus(&tu).unwrap();
+        let mut payload = Vec::new();
+        av1::to_start_code(&obus, &mut payload);
+        let ts = 90_000 + i * 3600;
+        assert!(mux.write(
+            &EsFrame {
+                track: 0,
+                pts: ts,
+                dts: ts,
+                keyframe: key,
+                data: &payload,
+            },
+            ts,
+            &mut out,
+        ));
+    }
+    out
+}
+
+#[test]
+fn av1_remux_has_an_av01_sample_entry_and_sync_samples_at_key_frames() {
+    let segs = segments(run_timed(
+        Looper::new(av1_fixture(), PASS_90K, 0),
+        6,
+        1,
+        2.0,
+    ));
+    validate(&segs);
+    let p = &segs[0].period;
+    assert_eq!(p.tracks.len(), 1);
+    let codecs = &p.tracks[0].codecs;
+    assert!(
+        codecs.starts_with("av01.0.") && codecs.ends_with("M.08"),
+        "{codecs}"
+    );
+    let init = check_init(&p.tracks[0].init).unwrap();
+    assert_eq!(init.sample_entry, "av01");
+    assert_eq!(p.tracks[0].entry.dimensions(), Some((160, 90)));
+    // Every segment starts with a key frame (cut on the AV1 keyframe scanner) and the samples
+    // are section 5 OBUs without temporal delimiters, the sequence header kept in the key
+    // frames.
+    for s in &segs {
+        let info = check_fragment(&s.fragments[0].data).unwrap();
+        assert!(!info.sizes.is_empty());
+        assert_eq!(info.flags.first(), Some(&boxes::FLAGS_SYNC));
+        let mdat = &s.fragments[0].data;
+        let start = mdat.len() - info.sizes.iter().map(|n| *n as usize).sum::<usize>();
+        let first = &mdat[start..start + info.sizes[0] as usize];
+        let obus = gammity_ts::av1::parse_obus(first).unwrap();
+        assert_eq!(obus[0].obu_type, gammity_ts::av1::OBU_SEQUENCE_HEADER);
+        assert!(gammity_ts::av1::is_key_frame(&obus, false));
+    }
+}
+
+#[test]
+fn av1_is_refused_when_encrypted() {
+    let results = run_encrypted(
+        Looper::new(av1_fixture(), PASS_90K, 0),
+        3,
+        1,
+        2.0,
+        None,
+        Some(test_encryptor(encrypt::Scheme::Cenc, 1, 0)),
+    );
+    assert!(!results.is_empty());
+    for r in &results {
+        match r {
+            Packaged::Unsupported(reason) => assert!(reason.contains("AV1"), "{reason}"),
             other => panic!("expected unsupported, got {other:?}"),
         }
     }

@@ -94,7 +94,12 @@ pub(super) fn encode(
         RateControl::Crf => {
             opt(args, "rc_mode", "CQP");
             if let Some(crf) = e.rc.crf {
-                opt(args, "qp", crf);
+                // av1_vaapi has no `qp`: it reads the constant qindex from `global_quality`.
+                if e.av1() {
+                    opt(args, "global_quality", Encode::av1_qindex(crf));
+                } else {
+                    opt(args, "qp", crf);
+                }
             }
         }
     }
