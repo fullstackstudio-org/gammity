@@ -173,6 +173,9 @@ class LiveState {
   /** The cluster (topic `cluster`, while a page watches it): overview, jobs, DVR and balancer of this node. Last wins. */
   cluster = $state.raw<ClusterLive | null>(null);
 
+  /** The last `provisioning.changed` revision (topic `provisioning`, while a page watches it); only a different value matters. */
+  provisioningRevision = $state<number | null>(null);
+
   /** The DVB adapters in config order (topic `adapters`, while a page watches it). */
   adapterOrder = $state<string[]>([]);
   adapterRows = $state<Record<string, AdapterRow>>({});
@@ -203,6 +206,8 @@ class LiveState {
   private linkWatchers = 0;
   /** Pages that watch the cluster. */
   private clusterWatchers = 0;
+  /** Pages that watch the provisioning sources. */
+  private provisioningWatchers = 0;
   /** Pages that watch the adapter list. */
   private adapterListWatchers = 0;
   /** Adapters with an open detail page, with how many pages watch them. */
@@ -354,6 +359,18 @@ class LiveState {
   unwatchLink() {
     this.linkWatchers = Math.max(0, this.linkWatchers - 1);
     if (this.linkWatchers === 0) this.sendTopics('unsubscribe', ['link']);
+  }
+
+  /** Starts the provisioning updates (`provisioning`); pair with `unwatchProvisioning`. */
+  watchProvisioning() {
+    this.provisioningWatchers += 1;
+    if (this.provisioningWatchers === 1) this.sendTopics('subscribe', ['provisioning']);
+  }
+
+  /** Stops the provisioning updates when no page watches them any more. */
+  unwatchProvisioning() {
+    this.provisioningWatchers = Math.max(0, this.provisioningWatchers - 1);
+    if (this.provisioningWatchers === 0) this.sendTopics('unsubscribe', ['provisioning']);
   }
 
   /** Starts the cluster updates (`cluster`); pair with `unwatchCluster`. */
@@ -548,6 +565,7 @@ class LiveState {
       if (this.casWatchers > 0) details.push('cas');
       if (this.linkWatchers > 0) details.push('link');
       if (this.clusterWatchers > 0) details.push('cluster');
+      if (this.provisioningWatchers > 0) details.push('provisioning');
       if (this.adapterListWatchers > 0) details.push('adapters');
       for (const id of this.watchedAdapters.keys()) details.push(`adapter:${id}`);
       if (details.length > 0) ws.send(JSON.stringify({ type: 'subscribe', topics: details }));
@@ -730,6 +748,9 @@ class LiveState {
         this.link = overview as LinkOverview;
         break;
       }
+      case 'provisioning.changed':
+        this.provisioningRevision = m.revision;
+        break;
       case 'cluster.snapshot':
       case 'cluster.update': {
         // Latest wins: the message is the whole state, never a delta.

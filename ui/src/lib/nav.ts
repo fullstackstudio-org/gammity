@@ -25,7 +25,7 @@ export interface RailItem {
 
 export const RAIL: RailItem[] = [
   { key: 'overview', label: 'Overview', icon: 'overview', href: '#/overview', paths: ['/overview'] },
-  { key: 'streams', label: 'Streams', icon: 'streams', href: '#/streams', paths: ['/streams', '/multiplexes', '/transcoders', '/media'] },
+  { key: 'streams', label: 'Streams', icon: 'streams', href: '#/streams', paths: ['/streams', '/multiplexes', '/transcoders', '/media', '/provisioning'] },
   { key: 'dvb', label: 'DVB', icon: 'adapter', href: '#/adapters', paths: ['/adapters'] },
   { key: 'sessions', label: 'Sessions', icon: 'sessions', href: '#/sessions', paths: ['/sessions'] },
   { key: 'epg', label: 'EPG', icon: 'epg', href: '#/epg', paths: ['/epg'] },
@@ -104,6 +104,7 @@ export function streamsTabs(path: string, showTranscoders = false, showMultiplex
     tabs.push({ key: 'transcoders', label: 'Transcoded streams', href: '#/transcoders', active: path === '/transcoders' });
   }
   tabs.push({ key: 'media', label: 'Media', href: '#/media', active: path === '/media' });
+  tabs.push({ key: 'provisioning', label: 'Provisioning', href: '#/provisioning', active: path === '/provisioning' });
   return tabs;
 }
 

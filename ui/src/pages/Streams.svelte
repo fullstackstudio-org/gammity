@@ -15,7 +15,8 @@
   import { prefs, type TileSize } from '../lib/prefs.svelte';
   import { bulkStreamsHref, newStreamHref, streamHref } from '../lib/router.svelte';
   import { inputWords, kindWord } from '../lib/streaminput';
-  import { dvrSummary, inputLines, inputStateWord, modeOf, onBackup, outputKindLabels, outputLines, transcodeSummary } from '../lib/streamrow';
+  import { dvrSummary, inputLines, inputStateWord, managedBy, modeOf, onBackup, outputKindLabels, outputLines, transcodeSummary } from '../lib/streamrow';
+  import { badgeTitle, badgeWords } from '../lib/provisionview';
   import { kindLabel, processingLines, targetOf } from '../lib/streamcfg';
   import { toasts } from '../lib/toast.svelte';
   import { restartStream, setStreamEnabled, switchReason } from '../lib/streamactions';
@@ -626,6 +627,7 @@
           {#each visible as s (s.id)}
             {@const key = keyOf(s)}
             {@const cfg = live.streamConfig[s.id]}
+            {@const managed = managedBy(cfg)}
             {@const lines = inputLines(cfg?.inputs, s.active_input?.id, s.status === 'error')}
             {@const shown = lines.find((l) => l.state === 'active') ?? (s.active_input ? undefined : lines[0])}
             {@const backup = onBackup(lines)}
@@ -643,6 +645,7 @@
                   <span class="nm">
                     <a href={streamHref(s.id)} class="name" title={s.id} onclick={(e) => e.stopPropagation()}>{s.name}</a>
                     {#if s.origin}<span class="tag derived" title="Derived by {s.origin.reason} of the gammity link (read-only)">from link</span>{/if}
+                    {#if managed}<span class="tag managed" title={badgeTitle(managed)}>{badgeWords(managed)}</span>{/if}
                   </span>
                   <span class="meta">{modeOf(cfg)}{#if tagsOn && s.tags.length > 0}<span class="tags">{#each s.tags.slice(0, 3) as tag (tag)}<span class="tag">{tag}</span>{/each}{#if s.tags.length > 3}<span class="t-meta" title={s.tags.slice(3).join(', ')}>+{s.tags.length - 3}</span>{/if}</span>{/if}</span>
                   <span class="state k-{key}">
@@ -853,6 +856,7 @@
         <tbody>
           {#each visible as s (s.id)}
             {@const key = keyOf(s)}
+            {@const managed = managedBy(live.streamConfig[s.id])}
             {@const where = inputWords(s)}
             {@const inputDots = dots(s)}
             {@const why = cause(s, key)}
@@ -867,6 +871,7 @@
                   <span class="lamp" title={STATUS_WORD[key]}><Lamp state={markOf(s)} size={10} /><span class="sr-only">{STATUS_WORD[key]}</span></span>
                   <a href={streamHref(s.id)} class="name narrow" title={s.id} onclick={(e) => e.stopPropagation()}>{s.name}</a>
                   {#if s.origin}<span class="tag derived" title="Derived by {s.origin.reason} of the gammity link (read-only)">from link</span>{/if}
+                  {#if managed}<span class="tag managed" title={badgeTitle(managed)}>{badgeWords(managed)}</span>{/if}
                   {#each s.tags.slice(0, 2) as tag (tag)}<span class="tag">{tag}</span>{/each}
                   {#if s.tags.length > 2}<span class="t-meta" title={s.tags.slice(2).join(', ')}>+{s.tags.length - 2}</span>{/if}
                 </span>
