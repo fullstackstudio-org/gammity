@@ -308,3 +308,43 @@ fn the_start_up_warning_names_directory_user_and_root() {
         "{text}"
     );
 }
+
+#[tokio::test]
+async fn a_notify_script_acknowledges_with_exit_status_0() {
+    let dir = Dir::new("notify");
+    dir.script("ack.sh", "cat >/dev/null; echo 'not json'");
+    dir.script("drop.sh", "cat >/dev/null; exit 10");
+    dir.script("fail.sh", "cat >/dev/null; exit 3");
+    let notify = |file: &str| -> HookEndpoint {
+        serde_json::from_value(json!({
+            "type": "session_events", "id": "billing", "exec": { "file": file }, "timeout_ms": 2000
+        }))
+        .unwrap()
+    };
+    let call = |file: &'static str| {
+        let c = caller(&dir, &notify(file));
+        async move {
+            for _ in 0..20 {
+                let got = c
+                    .call(&json!({ "events": [] }), CallOpts::notify().as_test())
+                    .await;
+                match &got {
+                    Err(HookFailure::Transport(m)) if m.contains("Text file busy") => {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    _ => return got,
+                }
+            }
+            panic!("the script stayed busy");
+        }
+    };
+    assert_eq!(call("ack.sh").await, Ok(HookAnswer::NoOpinion));
+    assert!(matches!(
+        call("drop.sh").await,
+        Ok(HookAnswer::Refused { status: 403, .. })
+    ));
+    assert!(matches!(
+        call("fail.sh").await,
+        Err(HookFailure::Transport(_))
+    ));
+}

@@ -270,6 +270,8 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         gammity_api::monitoring::MonitoringManager::new(api.clone(), cancel.child_token());
     // The hooks publish `hook_failing` and `hook_recovered` on the alert bus.
     api.hooks().set_alerts(monitoring.bus().clone());
+    // The background work of the hooks: session event deliveries, the provisioning schedule.
+    gammity_api::hooks::start_background(&api, cancel.child_token());
     // The certificates of the TLS listeners: `tls_cert_expiring` before they run out.
     gammity_api::tls_status::spawn_expiry_watch(api.clone(), cancel.child_token());
     // The built-in ACME client: certificates of listeners with `tls.acme`, and their renewals.

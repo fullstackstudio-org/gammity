@@ -651,3 +651,115 @@ fn the_set_keeps_unchanged_callers_and_rebuilds_changed_ones() {
     assert!(set.get(&fourth, "b").is_none());
     assert!(Arc::ptr_eq(&a1, &set.get(&fourth, "a").unwrap()));
 }
+
+/// A `session_events` endpoint at `url`.
+fn session_hook(url: &str) -> HookEndpoint {
+    serde_json::from_value(json!({ "type": "session_events", "id": "billing", "url": url }))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_notify_call_is_acknowledged_by_any_2xx() {
+    for status in [200, 201, 202, 204] {
+        // Whatever the body: it is ignored.
+        let srv = Server::fixed(Reply::new(status, "not json")).await;
+        let c = caller(&session_hook(&srv.url()));
+        assert_eq!(
+            c.call(&json!({ "events": [] }), CallOpts::notify()).await,
+            Ok(HookAnswer::NoOpinion),
+            "{status}"
+        );
+        let seen = &srv.seen()[0];
+        assert_eq!(seen.header("x-gammity-hook"), Some("session.events"));
+        assert_eq!(seen.json()["hook"], "session.events");
+        assert_eq!(c.stats().snapshot().ok, 1);
+    }
+}
+
+#[tokio::test]
+async fn a_notify_call_retries_408_429_and_5xx_and_drops_on_other_4xx() {
+    for status in [408, 429, 500, 503] {
+        let srv = Server::fixed(Reply::new(status, "")).await;
+        let c = caller(&session_hook(&srv.url()));
+        assert_eq!(
+            c.call(&json!({ "events": [] }), CallOpts::notify()).await,
+            Err(HookFailure::Status(status)),
+            "{status}"
+        );
+        assert_eq!(
+            c.state(),
+            HookState::Failing,
+            "{status} counts as a failure"
+        );
+    }
+    let srv = Server::fixed(Reply::new(400, r#"{"reason":"bad batch"}"#)).await;
+    let c = caller(&session_hook(&srv.url()));
+    assert_eq!(
+        c.call(&json!({ "events": [] }), CallOpts::notify()).await,
+        Ok(HookAnswer::Refused {
+            status: 400,
+            reason: Some("bad batch".to_owned())
+        })
+    );
+    // A decision call keeps the round 1 table: 429 is a refusal, a 2xx other than 200 and
+    // 204 is a failure.
+    let srv = Server::fixed(Reply::new(429, "")).await;
+    let c = caller(&resolve_hook(&srv.url(), json!({})));
+    assert!(matches!(
+        c.call(&fields(), CallOpts::resolve()).await,
+        Ok(HookAnswer::Refused { status: 429, .. })
+    ));
+    let srv = Server::fixed(Reply::new(202, "")).await;
+    let c = caller(&resolve_hook(&srv.url(), json!({})));
+    assert_eq!(
+        c.call(&fields(), CallOpts::resolve()).await,
+        Err(HookFailure::Status(202))
+    );
+}
+
+#[tokio::test]
+async fn the_new_call_options() {
+    assert_eq!(CallOpts::output_resolve(), CallOpts::resolve());
+    let notify = CallOpts::notify();
+    assert!(notify.notify && !notify.test);
+    assert_eq!(notify.slot_wait, SlotWait::WithinTimeout);
+    assert_eq!(notify.answer_cap, DEFAULT_ANSWER_CAP);
+    let discover = CallOpts::discover();
+    assert!(!discover.notify);
+    assert_eq!(discover.slot_wait, SlotWait::WithinTimeout);
+    assert_eq!(discover.answer_cap, DISCOVER_ANSWER_CAP);
+    assert!(!CallOpts::resolve().notify && !CallOpts::epg().notify);
+    // A `source_discover` answer above the default cap comes back unparsed.
+    let big = format!(r#"{{"channels":[],"pad":"{}"}}"#, "x".repeat(70 * 1024));
+    let srv = Server::fixed(Reply::new(200, big.clone())).await;
+    let def: HookEndpoint = serde_json::from_value(
+        json!({ "type": "source_discover", "id": "channels", "url": srv.url() }),
+    )
+    .unwrap();
+    let c = caller(&def);
+    assert_eq!(
+        c.call(&json!({ "source": "a" }), CallOpts::discover())
+            .await,
+        Ok(HookAnswer::Answer(big.into_bytes()))
+    );
+    assert_eq!(
+        srv.seen()[0].header("x-gammity-hook"),
+        Some("source.discover")
+    );
+    // An `output_resolve` endpoint names its own hook point.
+    let srv = Server::fixed(Reply::new(204, "")).await;
+    let def: HookEndpoint = serde_json::from_value(
+        json!({ "type": "output_resolve", "id": "vault", "url": srv.url() }),
+    )
+    .unwrap();
+    assert_eq!(
+        caller(&def)
+            .call(&json!({ "stream": "news" }), CallOpts::output_resolve())
+            .await,
+        Ok(HookAnswer::NoOpinion)
+    );
+    assert_eq!(
+        srv.seen()[0].header("x-gammity-hook"),
+        Some("output.resolve")
+    );
+}
