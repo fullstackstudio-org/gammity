@@ -422,12 +422,15 @@ pub fn placed(file: &Arc<Config>) -> Arc<Config> {
 }
 
 /// [`placed`] of a config that is lowered already. The DVR policy of this node
-/// (`cluster.nodes[].dvr`, AD-N11) is applied last.
+/// (`cluster.nodes[].dvr`, AD-N11) and its transcoding policy (`cluster.nodes[].transcoding`,
+/// AD-N13) are applied last. The transcoding policy changes only profiles, never rendition
+/// ids, so the lowering of inline transcoding before it is the same on every node.
 fn placed_lowered(file: &Arc<Config>) -> Arc<Config> {
     let Some(own) = file.cluster.as_ref().map(|c| c.id.as_str()) else {
         return Arc::clone(file);
     };
-    crate::nodes::policy::apply_dvr_policy(&placed_nodes(file, own), own)
+    let placed = crate::nodes::policy::apply_dvr_policy(&placed_nodes(file, own), own);
+    crate::nodes::policy::apply_transcoding_policy(&placed, own)
 }
 
 /// The streams, transcoders and multiplexes of `file` that do not run on `own` disabled.

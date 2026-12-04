@@ -294,3 +294,57 @@ test('a neighbor: roles, place and capacity are edited and written to the node e
   await expect(page.getByRole('region', { name: 'Unsaved changes' })).toHaveCount(0);
   await expect(page.getByRole('checkbox', { name: 'Archive' })).not.toBeChecked();
 });
+
+test('a neighbor: its GPUs and ladders are shown and a profile is made lighter for it', async ({ page }) => {
+  // Made-up answers as above; the profile list is made up too. Only the draft is checked: this server
+  // has no cluster (and no such profile), so the change is discarded, not saved.
+  const neighbor = {
+    id: 'n3',
+    relation: 'neighbor',
+    spelling: 'nodes',
+    this_server: false,
+    name: null,
+    address: 'https://n3.test:8443',
+    roles: ['transcode'],
+    state: 'up',
+    summary: 'In sync',
+    version: '0.8.2',
+    live: { kind: 'neighbor', state: 'up', maintenance: {}, shared: true, load: { cpu_percent: 50 }, capacity: { cpu: 16 } },
+  };
+  const status = {
+    capacity: { gpus: [{ id: 'nvidia:0', name: 'NVIDIA T4', vendor: 'nvidia', sessions: 3, max_sessions: 8, memory_used_mb: 600, memory_max_mb: 15360 }] },
+    jobs: [{ id: 'transcode:tv~transcode', state: 'running', cpu_cores: 1, gpu: [{ device: 'nvidia:0', decode_sessions: 1, encode_sessions: 2 }] }],
+  };
+  const detail = {
+    id: 'n3',
+    entries: [
+      {
+        row: neighbor,
+        entry: { id: 'n3', relation: 'neighbor', url: 'https://n3.test:8443', roles: ['transcode'] },
+        cluster: { id: 'n3', self: false, state: 'up', url: 'https://n3.test:8443', groups: ['tc'], roles: ['transcode'], clock_warning: false, clock_skew_ms: 3, rtt_ms: 2, last_seen_ms_ago: 500, state_since_ms: 0, status },
+      },
+    ],
+  };
+  const profiles = { profiles: [{ id: 'hd', description: 'Full HD ladder', renditions: ['1080p', '720p'], users: [] }] };
+  await mockNodes(page, overview());
+  await page.route('**/api/v1/nodes/n3', (route) => route.fulfill(envelope(detail)));
+  await page.route('**/api/v1/transcoding/profiles', (route) => route.fulfill(envelope(profiles)));
+  await login(page, 'admin');
+  await page.goto('/#/nodes/n3');
+  const section = page.locator('[data-section="transcoding"]');
+  await expect(page.getByRole('heading', { name: 'Transcoding' })).toBeVisible();
+  await expect(section.getByRole('table', { name: 'GPUs of the node' })).toContainText('NVIDIA T4');
+  await expect(section).toContainText('3 of 8 sessions in use');
+  await expect(section.getByRole('table', { name: 'Ladders on the node' })).toContainText('nvidia:0: 1 decode, 2 encode');
+  await expect(section).toContainText('This node runs every profile as it is.');
+  await section.getByLabel('Run a profile lighter here').selectOption('hd');
+  const change = section.locator('[data-profile="hd"]');
+  await change.getByLabel('Hardware').selectOption('none');
+  await change.getByLabel('Bit rate of 1080p').fill('3000');
+  await expect(change).toContainText('Software (CPU), 1 rendition lighter');
+  await expect(page.getByRole('region', { name: 'Unsaved changes' })).toContainText('1 unsaved change');
+  await shot(page, 'neighbor-transcoding');
+  await page.getByRole('region', { name: 'Unsaved changes' }).getByRole('button', { name: 'Discard' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Discard' }).click();
+  await expect(section).toContainText('This node runs every profile as it is.');
+});

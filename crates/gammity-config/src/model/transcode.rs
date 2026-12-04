@@ -1028,6 +1028,56 @@ transcode_params! {
     }
 }
 
+/// The transcoding policy of one cluster node (`cluster.nodes[].transcoding`, the
+/// `transcoding` of a neighbor node, AD-N13): lighter settings of shared profiles for this
+/// node only. Every user of a profile (a transcoder, a stream's `transcode`, a capture input)
+/// that runs on the node gets the profile with the node's changes; what the user sets itself
+/// still wins (profile, then node, then user). Rendition ids never change per node.
+/// Controller-managed like `sync`; needs cluster protocol 1.2 on every node.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeTranscoding {
+    /// The profiles this node runs with other settings, at most one entry per profile.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<NodeProfileOverride>,
+}
+
+impl NodeTranscoding {
+    /// The entry for profile `id`.
+    #[must_use]
+    pub fn profile(&self, id: &str) -> Option<&NodeProfileOverride> {
+        self.profiles.iter().find(|p| p.id == id)
+    }
+}
+
+/// The changes one node makes to one profile (`transcoding.profiles[]` of a node).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeProfileOverride {
+    /// Id of the `transcode_profiles[]` entry this changes.
+    pub id: String,
+    /// Hardware pipeline on this node, instead of the profile's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hw: Option<HwKind>,
+    /// What happens to renditions that do not fit on a GPU of this node, instead of the
+    /// profile's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_full: Option<OnFull>,
+    /// Changes to renditions of the profile on this node, by rendition id, like a transcoder's
+    /// `rendition_overrides`. A node override cannot switch a rendition between copying and
+    /// encoding its video (the streams of the ladder are the same on every node).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rendition_overrides: Vec<RenditionOverride>,
+}
+
+impl NodeProfileOverride {
+    /// Whether it changes nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.hw.is_none() && self.on_full.is_none() && self.rendition_overrides.is_empty()
+    }
+}
+
 /// A GPU limit and switch (`settings.transcoding.gpus[]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

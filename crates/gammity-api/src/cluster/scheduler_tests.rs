@@ -32,6 +32,7 @@ pub(crate) fn job(id: &str, group: &[&str]) -> Job {
         spread: None,
         slow_stop: false,
         transcode: None,
+        transcode_by_node: BTreeMap::new(),
         near: None,
         refused: std::collections::BTreeMap::new(),
     }

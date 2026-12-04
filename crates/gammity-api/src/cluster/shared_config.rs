@@ -1355,7 +1355,8 @@ fn not_every_node(what: &str, old: &[String]) -> String {
 }
 
 /// The version gate of node-level sharing (AD-N15): a change of shared config that brings in
-/// a node policy (`cluster.nodes[].sync` or `.dvr`, the `sync` or `dvr` of a neighbor node) or
+/// a node policy (`cluster.nodes[].sync`, `.dvr` or `.transcoding`, the same keys of a neighbor
+/// node) or
 /// `own` (of the
 /// cluster or a group), or changes one, is refused while a node of the cluster may run a
 /// build before cluster protocol 1.2: such a node ignores the policies of the manifest (it
@@ -1422,6 +1423,16 @@ pub fn node_policy_gate(
             problems.push(problem(
                 format!("{}.dvr", at()),
                 "a DVR policy of a node (dvr of a node)",
+            ));
+        }
+        // So does a transcoding policy (AD-N13): an older node would run the profile's
+        // settings, which the policy says are too heavy for it.
+        if n.transcoding.is_some()
+            && prior.and_then(|p| p.transcoding.as_ref()) != n.transcoding.as_ref()
+        {
+            problems.push(problem(
+                format!("{}.transcoding", at()),
+                "a transcoding policy of a node (transcoding of a node)",
             ));
         }
     }
@@ -1652,6 +1663,39 @@ mod tests {
         assert!(node_policy_gate(&recording, &changed, &old).is_err());
         assert!(node_policy_gate(&recording, &recording, &old).is_ok());
         assert!(node_policy_gate(&recording, &plain, &old).is_ok());
+    }
+
+    #[test]
+    fn a_transcoding_policy_of_a_node_waits_until_every_node_speaks_1_2() {
+        let plain = policy("");
+        let mut lighter = plain.clone();
+        lighter.nodes[0] = serde_json::from_value(serde_json::json!({
+            "id": "b", "relation": "neighbor", "url": "http://127.0.0.1:2",
+            "transcoding": { "profiles": [ { "id": "hd", "hw": "none",
+                "rendition_overrides": [ { "id": "1080p", "video": { "bitrate_kbps": 3000 } } ] } ] } }))
+        .unwrap();
+        lighter.resolve();
+        let new = [("b".to_owned(), Some("1.2".to_owned()))];
+        let old = [("b".to_owned(), Some("1.1".to_owned()))];
+        assert!(node_policy_gate(&plain, &lighter, &new).is_ok());
+        let p = node_policy_gate(&plain, &lighter, &old).unwrap_err();
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].path, "nodes[0].transcoding");
+        assert!(
+            p[0].message.contains("b (cluster protocol 1.1)"),
+            "{}",
+            p[0].message
+        );
+        // A changed policy is gated too; an unchanged or removed one passes.
+        let mut changed = lighter.clone();
+        changed.nodes[0] = serde_json::from_value(serde_json::json!({
+            "id": "b", "relation": "neighbor", "url": "http://127.0.0.1:2",
+            "transcoding": { "profiles": [ { "id": "hd", "on_full": "cpu" } ] } }))
+        .unwrap();
+        changed.resolve();
+        assert!(node_policy_gate(&lighter, &changed, &old).is_err());
+        assert!(node_policy_gate(&lighter, &lighter, &old).is_ok());
+        assert!(node_policy_gate(&lighter, &plain, &old).is_ok());
     }
 
     #[test]

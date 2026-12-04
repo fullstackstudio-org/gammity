@@ -27,6 +27,17 @@ All notable changes to gammity are documented in this file. The format is based 
   that outnumber the recording members, and fallbacks that cannot work. See
   [docs/cluster.md](docs/cluster.md#dvr-policy-per-node).
 
+- **Transcoding per node**: `cluster.nodes[].transcoding` (the `transcoding` of a neighbor node) runs shared
+  transcode profiles with lighter settings on that node: `profiles[] { id, hw, on_full, rendition_overrides }`, the
+  same rendition ids, merged profile, then node, then user with the existing profile merge. The scheduler computes the
+  demand of a ladder per candidate node, so a ladder too heavy for a weak node at the profile's settings is placed
+  there with its override. Each node applies its own policy (only the transcoders whose settings change restart);
+  the effective-settings routes show what the answering node runs. Overrides of a profile or rendition that does not
+  exist, the same profile twice and a switch between copying and encoding are validation errors at the node.
+  Distributed by the controller like a node's `sync`; needs cluster protocol 1.2 on every node. The node page of a
+  neighbor gets a Transcoding section with its GPUs, the ladders it runs and its lighter profiles. See
+  [docs/cluster.md](docs/cluster.md#transcoding-per-node).
+
 ### Changed
 
 - Catch-up of a recording on another node is now fetched through the node the viewer asked (`proxy`) instead of

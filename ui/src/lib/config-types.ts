@@ -599,6 +599,9 @@ export interface ClusterNode {
   /** What this node takes of the shared config: less than its cluster and groups share.
    * Controller-managed: the controller writes it into every node's file. */
   sync?: NodeSync | null;
+  /** The transcoding policy of this node: lighter settings of shared transcode profiles
+   * for this node (same rendition ids). Controller-managed like `sync`. */
+  transcoding?: NodeTranscoding | null;
   /** Base URL of the node's cluster listener, for example `https://10.0.0.11:8443`. */
   url: string;
   /** Location label (a site or a data centre), for placement and the balancer. */
@@ -3170,6 +3173,9 @@ export type Node = {
   /** What this node takes of the shared config: less than its cluster and groups share.
    * Controller-managed: the controller writes it into every node's file. */
   sync?: NodeSync | null;
+  /** The transcoding policy of this node: lighter settings of shared transcode profiles
+   * for this node (same rendition ids). Controller-managed like `sync`. */
+  transcoding?: NodeTranscoding | null;
   /** Base URL of the node's cluster listener, for example `https://10.0.0.11:8443`. */
   url: string;
   /** Location label (a site or a data centre), for placement and the balancer. */
@@ -3242,6 +3248,21 @@ export interface NodeManage {
   url?: string | null;
 }
 
+/** The changes one node makes to one profile (`transcoding.profiles[]` of a node). */
+export interface NodeProfileOverride {
+  /** Hardware pipeline on this node, instead of the profile's. */
+  hw?: HwKind | null;
+  /** Id of the `transcode_profiles[]` entry this changes. */
+  id: string;
+  /** What happens to renditions that do not fit on a GPU of this node, instead of the
+   * profile's. */
+  on_full?: OnFull | null;
+  /** Changes to renditions of the profile on this node, by rendition id, like a transcoder's
+   * `rendition_overrides`. A node override cannot switch a rendition between copying and
+   * encoding its video (the streams of the ladder are the same on every node). */
+  rendition_overrides?: RenditionOverride[];
+}
+
 /** Which channels a node records (`dvr.record` of a node): `"all"`, `"none"` or a selector
  * by id, category or tag (a channel that matches any list is recorded). */
 export type NodeRecord = AllOrNone | LinkSelector;
@@ -3302,6 +3323,17 @@ export interface NodeTake {
 
 /** Which channels of an upstream `take` adds by itself: `"all"` or a selector. */
 export type NodeTakeStreams = AllKeyword | LinkSelector;
+
+/** The transcoding policy of one cluster node (`cluster.nodes[].transcoding`, the
+ * `transcoding` of a neighbor node, AD-N13): lighter settings of shared profiles for this
+ * node only. Every user of a profile (a transcoder, a stream's `transcode`, a capture input)
+ * that runs on the node gets the profile with the node's changes; what the user sets itself
+ * still wins (profile, then node, then user). Rendition ids never change per node.
+ * Controller-managed like `sync`; needs cluster protocol 1.2 on every node. */
+export interface NodeTranscoding {
+  /** The profiles this node runs with other settings, at most one entry per profile. */
+  profiles?: NodeProfileOverride[];
+}
 
 /** The keyword `none`, used where either a selection or nothing can be given. */
 export type NoneKeyword = "none";

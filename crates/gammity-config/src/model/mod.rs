@@ -155,10 +155,10 @@ pub use t2mi::{T2MI_PID_MAX, T2MI_PID_MIN, T2mi};
 pub use transcode::{
     AudioCodec, AudioLoudness, AudioProfile, AudioTrack, Burn, BurnBox, BurnKind, ChannelLayout,
     CopyMarker, Crop, DecodeMode, Deinterlace, DeinterlaceRate, Fps, GpuLimit, HwKind, Interlace,
-    Logo, LogoWhen, Offset, OnFull, PassThrough, PixFmt, Position, RateControl, Rendition,
-    RenditionOverride, Resize, StreamTranscode, TranscodeFallback, TranscodeProfile,
-    TranscodeRecord, Transcoder, TranscodingSettings, Video, VideoCodec, VideoEncode,
-    VideoOverride,
+    Logo, LogoWhen, NodeProfileOverride, NodeTranscoding, Offset, OnFull, PassThrough, PixFmt,
+    Position, RateControl, Rendition, RenditionOverride, Resize, StreamTranscode,
+    TranscodeFallback, TranscodeProfile, TranscodeRecord, Transcoder, TranscodingSettings, Video,
+    VideoCodec, VideoEncode, VideoOverride,
 };
 pub use ui::{UiConfig, UiFeatures, UiServer};
 

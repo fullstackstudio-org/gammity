@@ -846,6 +846,34 @@ ingest node when the node does not ingest it; the deliver nodes of the source pu
 group, and follow the job to its new node at once ([Stage derivation](#stage-derivation)). An ABR master on a deliver
 node (an HLS output with `variants`) keeps serving while the ladder restarts elsewhere.
 
+### Transcoding per node
+
+`cluster.nodes[].transcoding` (the `transcoding` of a neighbor in `nodes[]`) gives one node lighter settings of
+shared transcode profiles: `profiles[] { id, hw?, on_full?, rendition_overrides[] }`, with the same rendition ids.
+The merge order is profile, then node, then user; the details are in
+[transcoding-profiles.md](transcoding-profiles.md#per-node-in-a-cluster).
+
+```json
+{ "id": "n3", "url": "https://192.0.2.33:8443", "roles": ["transcode"],
+  "transcoding": { "profiles": [ { "id": "hd", "hw": "none",
+    "rendition_overrides": [ { "id": "1080p", "video": { "height": 720, "bitrate_kbps": 3000 } } ] } ] } }
+```
+
+- **The scheduler counts it.** The demand of a ladder (`transcode:<id>`) is computed per candidate node: the node's
+  `hw`, `on_full` and rendition sizes decide which encoders it needs, how many sessions and how much video memory.
+  A ladder that does not fit a weak node at the profile's settings (no NVENC there, too little video memory) fits
+  with the node's override; every other node is asked for the profile's settings.
+- **Applied per node.** Every node applies its own policy to its effective config (only profiles change); its
+  transcoders run with the node's settings, and a change restarts only the transcoders whose settings change, never
+  a stream or its input. `GET /api/v1/transcoders/{id}/effective` and `GET /api/v1/streams/{id}/transcode/effective`
+  show the settings in force on the node that answers.
+- **Controller-managed** like a node's `sync` and `dvr`: the controller writes it into every node's file, and it
+  needs cluster protocol 1.2 on every node (the controller refuses to introduce or change one while a node may run
+  an older build).
+- **On the node page** (Nodes, a neighbor, Transcoding) you see its GPUs with their sessions, the ladders it runs
+  and where, and the profiles it runs lighter, with hardware, a full GPU and bit rate, width and height per
+  rendition.
+
 ### Streams that are transcoded inline
 
 The stream-side settings and what they mean are in [transcoding.md](transcoding.md#two-ways-to-transcode).

@@ -1864,6 +1864,17 @@
           ],
           "description": "What this node takes of the shared config: less than its cluster and groups share.\nController-managed: the controller writes it into every node's file."
         },
+        "transcoding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeTranscoding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The transcoding policy of this node: lighter settings of shared transcode profiles\nfor this node (same rendition ids). Controller-managed like `sync`."
+        },
         "url": {
           "description": "Base URL of the node's cluster listener, for example `https://10.0.0.11:8443`.",
           "type": "string"
@@ -9597,6 +9608,17 @@
               ],
               "description": "What this node takes of the shared config: less than its cluster and groups share.\nController-managed: the controller writes it into every node's file."
             },
+            "transcoding": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeTranscoding"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The transcoding policy of this node: lighter settings of shared transcode profiles\nfor this node (same rendition ids). Controller-managed like `sync`."
+            },
             "url": {
               "description": "Base URL of the node's cluster listener, for example `https://10.0.0.11:8443`.",
               "type": "string"
@@ -9790,6 +9812,49 @@
       },
       "type": "object"
     },
+    "NodeProfileOverride": {
+      "additionalProperties": false,
+      "description": "The changes one node makes to one profile (`transcoding.profiles[]` of a node).",
+      "properties": {
+        "hw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HwKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Hardware pipeline on this node, instead of the profile's."
+        },
+        "id": {
+          "description": "Id of the `transcode_profiles[]` entry this changes.",
+          "type": "string"
+        },
+        "on_full": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OnFull"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What happens to renditions that do not fit on a GPU of this node, instead of the\nprofile's."
+        },
+        "rendition_overrides": {
+          "description": "Changes to renditions of the profile on this node, by rendition id, like a transcoder's\n`rendition_overrides`. A node override cannot switch a rendition between copying and\nencoding its video (the streams of the ladder are the same on every node).",
+          "items": {
+            "$ref": "#/$defs/RenditionOverride"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "NodeRecord": {
       "anyOf": [
         {
@@ -9956,6 +10021,20 @@
         }
       ],
       "description": "Which channels of an upstream `take` adds by itself: `\"all\"` or a selector."
+    },
+    "NodeTranscoding": {
+      "additionalProperties": false,
+      "description": "The transcoding policy of one cluster node (`cluster.nodes[].transcoding`, the\n`transcoding` of a neighbor node, AD-N13): lighter settings of shared profiles for this\nnode only. Every user of a profile (a transcoder, a stream's `transcode`, a capture input)\nthat runs on the node gets the profile with the node's changes; what the user sets itself\nstill wins (profile, then node, then user). Rendition ids never change per node.\nController-managed like `sync`; needs cluster protocol 1.2 on every node.",
+      "properties": {
+        "profiles": {
+          "description": "The profiles this node runs with other settings, at most one entry per profile.",
+          "items": {
+            "$ref": "#/$defs/NodeProfileOverride"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
     },
     "NoneKeyword": {
       "description": "The keyword `none`, used where either a selection or nothing can be given.",

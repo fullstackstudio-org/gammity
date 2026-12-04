@@ -344,6 +344,7 @@ export const KEY_LABELS: Record<string, string> = {
   max_load: 'Most load before a node is skipped',
   dead_after_ms: 'A node counts as down after',
   dvr_fallback: 'Recording fallback',
+  storage_sync: 'Exchange recordings with other nodes',
   dvr_gb: 'Recording space',
   mbps_in: 'Incoming capacity',
   mbps_out: 'Outgoing capacity',

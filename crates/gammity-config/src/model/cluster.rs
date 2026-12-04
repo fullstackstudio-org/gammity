@@ -978,6 +978,10 @@ pub struct ClusterNode {
     /// catch-up request it cannot answer. Controller-managed like `sync`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dvr: Option<NodeDvr>,
+    /// The transcoding policy of this node: lighter settings of shared transcode profiles
+    /// for this node (same rendition ids). Controller-managed like `sync`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcoding: Option<super::NodeTranscoding>,
     /// Set by `Config::resolve` on an entry made from `nodes[]`; never from a config file.
     #[serde(skip)]
     #[schemars(skip)]

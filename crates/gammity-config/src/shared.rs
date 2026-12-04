@@ -29,7 +29,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::model::{
-    Cluster, ClusterGroup, ClusterSync, Config, NodeDvr, NodeSelection, NodeSync, StreamPart,
+    Cluster, ClusterGroup, ClusterSync, Config, NodeDvr, NodeSelection, NodeSync, NodeTranscoding,
+    StreamPart,
 };
 
 /// The scope of the cluster-wide selectors (`cluster.sync`).
@@ -915,7 +916,7 @@ pub type Docs = BTreeMap<String, BTreeMap<String, Value>>;
 
 /// The parts of the cluster section that every node takes from the controller: what is
 /// shared and by whom.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Manifest {
     /// `cluster.sync`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -923,8 +924,8 @@ pub struct Manifest {
     /// `cluster.groups`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<ClusterGroup>,
-    /// The policy of every node that has one (`cluster.nodes[].sync` and `.dvr`, the `sync`
-    /// and `dvr` of a neighbor node), in the order of the controller's node list (AD-N7).
+    /// The policy of every node that has one (`cluster.nodes[].sync`, `.dvr` and
+    /// `.transcoding`, the same keys of a neighbor node), in the order of the controller's node list (AD-N7).
     /// Only nodes of cluster protocol 1.2 know it; the controller refuses to introduce one
     /// before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -932,7 +933,7 @@ pub struct Manifest {
 }
 
 /// The policy of one node in the [`Manifest`].
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct NodePolicy {
     /// The node id.
     pub id: String,
@@ -942,6 +943,9 @@ pub struct NodePolicy {
     /// The node's DVR policy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dvr: Option<NodeDvr>,
+    /// The node's transcoding policy (its changes to shared profiles).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcoding: Option<NodeTranscoding>,
 }
 
 impl Manifest {
@@ -954,11 +958,12 @@ impl Manifest {
             nodes: cluster
                 .nodes
                 .iter()
-                .filter(|n| n.sync.is_some() || n.dvr.is_some())
+                .filter(|n| n.sync.is_some() || n.dvr.is_some() || n.transcoding.is_some())
                 .map(|n| NodePolicy {
                     id: n.id.clone(),
                     sync: n.sync.clone(),
                     dvr: n.dvr.clone(),
+                    transcoding: n.transcoding.clone(),
                 })
                 .collect(),
         }
@@ -971,6 +976,15 @@ impl Manifest {
             .iter()
             .find(|n| n.id == id)
             .and_then(|n| n.sync.clone())
+    }
+
+    /// The transcoding policy of node `id` (`None`: it has none).
+    #[must_use]
+    pub fn node_transcoding(&self, id: &str) -> Option<NodeTranscoding> {
+        self.nodes
+            .iter()
+            .find(|n| n.id == id)
+            .and_then(|n| n.transcoding.clone())
     }
 
     /// The DVR policy of node `id` (`None`: it has none).
@@ -993,6 +1007,7 @@ impl Manifest {
         cluster.groups.clone_from(&self.groups);
         crate::nodes::policy::set_node_syncs(config, |id| self.node_sync(id));
         crate::nodes::policy::set_node_dvrs(config, |id| self.node_dvr(id));
+        crate::nodes::policy::set_node_transcodings(config, |id| self.node_transcoding(id));
     }
 
     /// Whether anything is shared.

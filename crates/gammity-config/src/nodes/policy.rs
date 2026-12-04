@@ -1,6 +1,6 @@
-//! Per-node policy of a neighbor (`sync`, `dvr`): where it lives in a config, how the
-//! controller's manifest writes it there, and what the DVR policy means for the node that
-//! applies it (AD-N11, AD-N16).
+//! Per-node policy of a neighbor (`sync`, `dvr`, `transcoding`): where it lives in a config,
+//! how the controller's manifest writes it there, and what the DVR and transcoding policies
+//! mean for the node that applies them (AD-N11, AD-N13, AD-N16).
 //!
 //! The policy of every neighbor is controller-managed (AD-N7): the controller distributes it
 //! in the manifest of the shared config and every node writes it into the matching entry of
@@ -8,7 +8,9 @@
 
 use std::sync::Arc;
 
-use crate::model::{ClusterNode, Config, DvrFallback, DvrSyncMode, Node, NodeDvr, NodeSync};
+use crate::model::{
+    ClusterNode, Config, DvrFallback, DvrSyncMode, Node, NodeDvr, NodeSync, NodeTranscoding,
+};
 
 pub use super::components::effective_sync;
 
@@ -165,6 +167,51 @@ pub fn apply_dvr_policy(config: &Arc<Config>, own: &str) -> Arc<Config> {
         }
     }
     changed.map_or_else(|| Arc::clone(config), Arc::new)
+}
+
+/// Sets the `transcoding` of every neighbor of `config` to `policy(id)` (in either spelling).
+/// Returns whether anything changed.
+pub fn set_node_transcodings(
+    config: &mut Config,
+    policy: impl Fn(&str) -> Option<NodeTranscoding>,
+) -> bool {
+    let mut changed = false;
+    for_each_neighbor_mut(config, |n| {
+        let next = policy(&n.id);
+        if n.transcoding != next {
+            n.transcoding = next;
+            changed = true;
+        }
+    });
+    changed
+}
+
+/// The transcoding policy of node `id` of the cluster section of `config`.
+#[must_use]
+pub fn node_transcoding<'a>(config: &'a Config, id: &str) -> Option<&'a NodeTranscoding> {
+    config.cluster.as_ref()?.node(id)?.transcoding.as_ref()
+}
+
+/// `config` as node `node` runs its transcoding (AD-N13): every profile the node's policy
+/// changes, changed ([`crate::profile::node_profiles`]). Users of the profiles then merge their
+/// own settings on top, as anywhere. `None` when the node changes nothing (no policy, or
+/// none that changes a profile of `config`).
+#[must_use]
+pub fn for_node(config: &Config, node: &str) -> Option<Config> {
+    let policy = node_transcoding(config, node)?;
+    let profiles = crate::profile::node_profiles(config, policy)?;
+    let mut out = config.clone();
+    out.transcode_profiles = profiles;
+    Some(out)
+}
+
+/// The transcoding policy of node `own` applied to `config`: the profiles as the node runs
+/// them ([`for_node`]). Only profiles change, never a stream or a transcoder, so a change of
+/// the policy restarts the transcoders whose settings change and nothing else. Pure; the same
+/// `Arc` when nothing changes (always without a policy).
+#[must_use]
+pub fn apply_transcoding_policy(config: &Arc<Config>, own: &str) -> Arc<Config> {
+    for_node(config, own).map_or_else(|| Arc::clone(config), Arc::new)
 }
 
 #[cfg(test)]
@@ -351,6 +398,119 @@ mod tests {
         manifest.write_into(&mut other);
         assert_eq!(node_dvr(&other, "b"), Some(&policy));
         assert!(!syncs_storage(&other, "b"));
+    }
+
+    /// Node `b` (this node) of a two-node cluster with transcoding policy `policy` (`null`:
+    /// none), a profile `hd` and a stream `tv` transcoded inline with it.
+    fn transcoding_config(policy: &str) -> Arc<Config> {
+        Arc::new(
+            crate::parse_str(&format!(
+                r#"{{ "version": 1,
+                "transcode_profiles": [ {{ "id": "hd", "hw": "nvenc", "renditions": [
+                    {{ "id": "hd", "video": {{ "codec": "h264", "height": 1080, "bitrate_kbps": 6000 }} }},
+                    {{ "id": "sd", "video": {{ "codec": "h264", "height": 360, "bitrate_kbps": 900 }} }} ] }} ],
+                "cluster": {{ "id": "b", "secret": "test-cluster-secret-0123456789abcdef",
+                  "allow_plaintext": true,
+                  "nodes": [ {{ "id": "a", "url": "http://127.0.0.1:1" }},
+                             {{ "id": "b", "url": "http://127.0.0.1:2", "transcoding": {policy} }} ] }},
+                "streams": [
+                  {{ "id": "tv", "inputs": [ {{ "id": "i", "type": "udp", "address": "239.255.0.1" }} ],
+                     "transcode": {{ "profile": "hd" }} }} ] }}"#
+            ))
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn without_a_transcoding_policy_the_config_is_the_same_arc() {
+        let c = transcoding_config("null");
+        assert!(Arc::ptr_eq(&apply_transcoding_policy(&c, "b"), &c));
+        // The policy of another node does not apply here.
+        let c = transcoding_config(r#"{ "profiles": [ { "id": "hd", "hw": "none" } ] }"#);
+        assert!(Arc::ptr_eq(&apply_transcoding_policy(&c, "a"), &c));
+        // A policy that changes nothing keeps the same Arc, so does one for a missing profile.
+        let c = transcoding_config(r#"{ "profiles": [ { "id": "hd", "hw": "nvenc" } ] }"#);
+        assert!(Arc::ptr_eq(&apply_transcoding_policy(&c, "b"), &c));
+        let c = transcoding_config(r#"{ "profiles": [ { "id": "gone", "hw": "none" } ] }"#);
+        assert!(Arc::ptr_eq(&apply_transcoding_policy(&c, "b"), &c));
+    }
+
+    #[test]
+    fn the_merge_applies_the_transcoding_policy_of_this_node_and_restarts_only_transcoders() {
+        let before = transcoding_config("null");
+        let after = transcoding_config(
+            r#"{ "profiles": [ { "id": "hd", "hw": "none",
+                 "rendition_overrides": [ { "id": "hd", "video": { "height": 720, "bitrate_kbps": 3000 } } ] } ] }"#,
+        );
+        let e = crate::effective::merge(&after, &crate::Overlay::default());
+        let p = e.config.transcode_profile("hd").unwrap();
+        assert_eq!(p.hw, Some(crate::model::HwKind::None));
+        let crate::model::Video::Encode(hd) = &p.renditions[0].video else {
+            panic!("hd copies");
+        };
+        assert_eq!((hd.height, hd.bitrate_kbps), (Some(720), Some(3000)));
+        // The file is untouched.
+        assert_eq!(
+            e.file.transcode_profile("hd").unwrap().hw,
+            Some(crate::model::HwKind::Nvenc)
+        );
+        // The diff of the node's effective configs: the transcoders (and the cluster section,
+        // live), no stream and no input.
+        let old = crate::effective::merge(&before, &crate::Overlay::default());
+        let d = crate::diff::diff(&old.config, &e.config);
+        assert_eq!(d.changed_streams().count(), 0, "{:?}", d.streams);
+        assert!(
+            d.sections
+                .iter()
+                .all(|s| s.action == crate::diff::SectionAction::Live),
+            "{:?}",
+            d.sections
+        );
+        assert!(
+            d.sections
+                .iter()
+                .any(|s| s.fields.contains(&"transcode_profiles".to_owned())),
+            "{:?}",
+            d.sections
+        );
+        // The parts of the inline stream are the same: rendition ids never change per node.
+        let ids = |c: &Config| c.streams.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&old.config), ids(&e.config));
+    }
+
+    #[test]
+    fn a_transcoding_policy_lands_in_either_spelling_and_travels_in_the_manifest() {
+        let mut c = crate::parse_str(
+            r#"{ "version": 1,
+                "cluster": { "id": "a", "secret": "test-cluster-secret-0123456789abcdef",
+                  "allow_plaintext": true,
+                  "nodes": [ { "id": "a", "url": "http://127.0.0.1:1" } ] },
+                "nodes": [ { "id": "b", "relation": "neighbor", "url": "http://127.0.0.1:2" } ] }"#,
+        )
+        .unwrap();
+        let policy: NodeTranscoding = serde_json::from_value(
+            serde_json::json!({ "profiles": [ { "id": "hd", "hw": "none" } ] }),
+        )
+        .unwrap();
+        assert!(set_node_transcodings(&mut c, |id| (id == "b").then(|| policy.clone())));
+        assert!(!set_node_transcodings(&mut c, |id| (id == "b").then(|| policy.clone())));
+        let json = serde_json::to_value(&c).unwrap();
+        assert_eq!(json["nodes"][0]["transcoding"]["profiles"][0]["hw"], "none");
+        let manifest = crate::shared::Manifest::of(c.cluster.as_ref().unwrap());
+        assert_eq!(manifest.node_transcoding("b"), Some(policy.clone()));
+        let mut other = crate::parse_str(
+            r#"{ "version": 1,
+                "cluster": { "id": "b", "secret": "test-cluster-secret-0123456789abcdef",
+                  "allow_plaintext": true,
+                  "nodes": [ { "id": "a", "url": "http://127.0.0.1:1" },
+                             { "id": "b", "url": "http://127.0.0.1:2" } ] } }"#,
+        )
+        .unwrap();
+        manifest.write_into(&mut other);
+        assert_eq!(node_transcoding(&other, "b"), Some(&policy));
+        // A manifest without it removes it again.
+        crate::shared::Manifest::default().write_into(&mut other);
+        assert_eq!(node_transcoding(&other, "b"), None);
     }
 
     #[test]

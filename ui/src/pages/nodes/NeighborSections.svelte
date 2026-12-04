@@ -1,12 +1,13 @@
 <script lang="ts">
   // The sections of a neighbor (another node of this server's cluster): its addresses, what it does
   // (roles), where it is and what it can take (zone, declared limits), and what is live about it: its
-  // load, GPUs, clock, the shared configuration it follows and, in maintenance, how far the move is.
+  // load, clock, the shared configuration it follows and, in maintenance, how far the move is; then its
+  // transcoding (GPUs, ladders and the profiles it runs lighter).
   import type { NodeEntryDetail } from '../../lib/api-types';
   import Meter from '../../lib/components/Meter.svelte';
   import FormSection from '../../lib/form/FormSection.svelte';
   import { barsOf, inMaintenance } from '../../lib/nodes';
-  import { BLOCKED_REASON, gpuLines, linkSpeed, maintenanceProgress, skewWord, syncWord } from '../../lib/cluster';
+  import { BLOCKED_REASON, linkSpeed, maintenanceProgress, skewWord, syncWord } from '../../lib/cluster';
   import { duration, int } from '../../lib/format';
   import {
     capacityOf,
@@ -16,6 +17,7 @@
     type Capacity,
   } from '../../lib/nodepage';
   import { CLUSTER_ROLES, ROLE_TEXT, type ClusterRoleName } from '../../lib/pairing';
+  import TranscodingSection from './TranscodingSection.svelte';
   import '../../lib/drawer.css';
   import './nodepage.css';
 
@@ -42,7 +44,6 @@
   const cluster = $derived(part.cluster ?? null);
   const status = $derived(cluster?.status ?? null);
   const bars = $derived(barsOf(part.row));
-  const gpus = $derived(gpuLines(status?.capacity?.gpus));
   const maintenance = $derived(part.row.live.kind === 'neighbor' ? part.row.live.maintenance : undefined);
   const sync = $derived(syncWord(status?.shared));
 
@@ -189,21 +190,6 @@
       </div>
     {/if}
 
-    {#if gpus.length > 0}
-      <table class="np-table" aria-label="GPUs of the node">
-        <thead><tr><th>GPU</th><th>Sessions</th><th>Memory</th></tr></thead>
-        <tbody>
-          {#each gpus as g (g.id)}
-            <tr>
-              <td>{g.name}{#if g.degraded}<span class="sub bad">Avoided after an error</span>{/if}</td>
-              <td class="num">{g.sessions}</td>
-              <td class="num">{g.memory ?? '–'}</td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-    {/if}
-
     {#if inMaintenance(part.row)}
       <div data-section="maintenance">
         <h4 class="np-h">Maintenance</h4>
@@ -222,6 +208,8 @@
     {/if}
   </div>
 </FormSection>
+
+<TranscodingSection bind:entry {part} {canEdit} />
 
 {#if (part.components ?? []).length > 0 || (part.component_problems ?? []).length > 0}
   <FormSection title="Shared configuration" intro="What the node takes over from the cluster and its groups. The controller decides this; here you only read it.">
