@@ -190,6 +190,14 @@ pub struct ComponentState {
     pub id: String,
     /// The name people read.
     pub label: String,
+    /// The shared config sections the component consists of (the one table, for the dashboard
+    /// to write a node's `local` with).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<String>,
+    /// The field of every shared stream the component stands for, when it is one (what `own`
+    /// lists).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<StreamPart>,
     /// What the node does with it.
     pub state: SharingState,
     /// Where that comes from: the cluster, a group, or the node itself.
@@ -446,6 +454,8 @@ pub fn effective_sync(
             ComponentState {
                 id: c.id.to_owned(),
                 label: c.label.to_owned(),
+                sections: c.sections.iter().map(|s| (*s).to_owned()).collect(),
+                field: c.field,
                 detail: detail_of(now.state, &now.source, &counts),
                 state: now.state,
                 source: now.source,
@@ -500,6 +510,18 @@ mod tests {
             .or_default()
             .insert("streams".to_owned(), json!(streams));
         docs
+    }
+
+    #[test]
+    fn a_component_state_carries_its_sections_and_field() {
+        let states = effective_sync(&cluster(json!({})), "b", None).unwrap();
+        let channels = get(&states, "channels");
+        assert_eq!(channels.sections, ["streams", "multiplexes"]);
+        assert_eq!(channels.field, None);
+        assert_eq!(get(&states, "inputs").field, Some(StreamPart::Inputs));
+        let transcoding = get(&states, "transcoding");
+        assert_eq!(transcoding.sections, ["transcoders", "transcode_profiles"]);
+        assert_eq!(transcoding.field, Some(StreamPart::Transcode));
     }
 
     #[test]

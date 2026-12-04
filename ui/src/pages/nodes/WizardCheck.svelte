@@ -14,7 +14,7 @@
   // Step 4 of Add node, "Check": the name (generated, editable), one sentence that says what is
   // about to happen and, for a server that is written in the config (an upstream by hand, a managed
   // server), the result of testing it. Nothing is made or saved until the finish button.
-  import { asksName, checkProblem, nodeId, suggestedName, summaryOf, testLine, writesEntry, type Context, type WizardForm } from '../../lib/nodewizard';
+  import { asksName, checkProblem, nodeId, sharingLines, suggestedName, summaryOf, testLine, writesEntry, type Context, type WizardForm } from '../../lib/nodewizard';
   import StatusMark from '../../lib/components/StatusMark.svelte';
   import '../../lib/drawer.css';
 
@@ -62,6 +62,7 @@
   {/if}
 
   <p class="sum" data-summary>{summaryOf(form, ctx)}</p>
+  {#each sharingLines(form, ctx, nodeId(form, ctx)) as line (line)}<p class="sum" data-sharing-line>{line}</p>{/each}
 
   {#if writesEntry(form)}
     <div class="test" role="status" aria-label="Test result" aria-busy={test.running}>

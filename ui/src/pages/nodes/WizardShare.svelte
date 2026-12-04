@@ -5,7 +5,7 @@
   // does (roles); on a new cluster, what the nodes share. Sharing and recording per neighbor come
   // with the node page.
   import { CLUSTER_ROLES, ROLE_TEXT } from '../../lib/pairing';
-  import { neighborWay, type ArchiveMode, type Context, type SeeMode, type TakeMode, type WizardForm } from '../../lib/nodewizard';
+  import { editsSharing, neighborWay, type ArchiveMode, type ChannelsMode, type Context, type SeeMode, type TakeMode, type WizardForm } from '../../lib/nodewizard';
   import Toggle from '../../lib/components/Toggle.svelte';
   import SearchableSelect from '../../lib/form/SearchableSelect.svelte';
   import { refOptions } from '../../lib/form/refs';
@@ -34,6 +34,14 @@
     { value: 'copy', label: 'Copy', hint: 'This server keeps a copy of the archive of the other server.' },
     { value: 'off', label: 'Off', hint: 'No catch-up from the other server.' },
   ];
+  const CHANNELS: { value: ChannelsMode; label: string; hint: string }[] = [
+    { value: 'none', label: 'None, choose later', hint: 'The node starts without the shared channels. You pick the ones it runs on its page.' },
+    { value: 'selection', label: 'A selection', hint: 'Only the shared channels with these ids, categories or tags.' },
+    { value: 'all', label: 'All', hint: 'Every shared channel runs on it, also the ones added later.' },
+  ];
+  const sharing = $derived(ctx.sharing ?? null);
+  const editing = $derived(editsSharing(form, ctx));
+  const channelsHint = $derived(CHANNELS.find((t) => t.value === form.channels)?.hint);
   const takeHint = $derived(TAKE.find((t) => t.value === form.take)?.hint);
   const seeHint = $derived(SEE.find((t) => t.value === form.see)?.hint);
   const archiveHint = $derived(ARCHIVE.find((t) => t.value === form.archive)?.hint);
@@ -100,6 +108,50 @@
         {/each}
       </div>
     </fieldset>
+    {#if sharing}
+      <div class="rows" data-section="sharing">
+        <h4 class="h">What it takes of the cluster</h4>
+        {#if !sharing.controller}
+          <p class="ld-hint" role="note" data-readonly>
+            Only the controller decides what a node takes.
+            {#if sharing.controllerId && sharing.controllerHref}<a href="{sharing.controllerHref}/#/nodes" target="_blank" rel="noopener">Open {sharing.controllerId}, the controller</a>, to change it.{/if}
+            The new node takes what the cluster shares.
+          </p>
+        {/if}
+        <div class="row" role="group" aria-labelledby="{uid}-chan" data-row="channels">
+          <div class="what">
+            <span class="ld-label" id="{uid}-chan">Channels</span>
+            <p class="ld-hint">{#if !sharing.channelsShared}The cluster does not share channels, so every node keeps its own.{:else if !sharing.controller}Takes the shared channels.{:else}{channelsHint}{/if}</p>
+          </div>
+          {#if editing}
+            <div class="seg" role="group" aria-label="Channels the new node takes">
+              {#each CHANNELS as t (t.value)}<button type="button" aria-pressed={form.channels === t.value} onclick={() => (form.channels = t.value)}>{t.label}</button>{/each}
+            </div>
+          {/if}
+        </div>
+        {#if editing && form.channels === 'selection'}
+          <div class="ld-field sel">
+            <label class="ld-label" for="{uid}-nids">Channel ids</label>
+            <TagList bind:items={form.nodeIds} id="{uid}-nids" label="Channel ids" placeholder="npo1" />
+            <label class="ld-label" for="{uid}-ncat">Categories</label>
+            <TagList bind:items={form.nodeCategories} id="{uid}-ncat" label="Categories" placeholder="news" />
+            <label class="ld-label" for="{uid}-ntag">Tags</label>
+            <TagList bind:items={form.nodeTags} id="{uid}-ntag" label="Tags" placeholder="hd" />
+          </div>
+        {/if}
+        {#if sharing.controller && sharing.lacksGuide}
+          <Toggle checked={form.shareGuideSources} onchange={(v) => (form.shareGuideSources = v)} label="Guide sources" help="The cluster does not share them yet. Share them with every server, so a source is set up once." />
+        {:else}
+          <div class="row" data-row="guide"><div class="what"><span class="ld-label">Guide sources</span><p class="ld-hint">{sharing.lacksGuide ? 'Not shared by the cluster.' : 'Shared, all.'}</p></div></div>
+        {/if}
+        {#if sharing.controller && sharing.lacksProfiles}
+          <Toggle checked={form.shareProfiles} onchange={(v) => (form.shareProfiles = v)} label="Transcoding profiles" help="The cluster does not share them yet. Share them with every server." />
+        {:else}
+          <div class="row" data-row="profiles"><div class="what"><span class="ld-label">Transcoding profiles</span><p class="ld-hint">{sharing.lacksProfiles ? 'Not shared by the cluster.' : 'Shared, all.'}</p></div></div>
+        {/if}
+        <div class="row" data-row="access"><div class="what"><span class="ld-label">Access and settings</span><p class="ld-hint">Same as the cluster.</p></div></div>
+      </div>
+    {/if}
     <MoreOptions changed={form.zone.trim() !== '' ? 1 : 0} storageKey="node-wizard-share">
       <div class="ld-field">
         <label class="ld-label" for="{uid}-zone">Zone (location)</label>
@@ -136,6 +188,16 @@
   }
   .seg {
     flex: 0 0 auto;
+  }
+  .rows {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-4);
+  }
+  .h {
+    margin: 0;
+    font-size: var(--t-body);
+    font-weight: 600;
   }
   .sel {
     padding-left: var(--s-3);

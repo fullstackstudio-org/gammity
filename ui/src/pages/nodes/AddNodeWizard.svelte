@@ -7,7 +7,8 @@
   // an upstream by hand) goes through the page, which saves it or opens the review dialog.
   import { untrack } from 'svelte';
   import { api, ApiFailure, errorText } from '../../lib/api';
-  import type { LinkOverview, NodesOverview, TestResponse } from '../../lib/api-types';
+  import type { ConfigView, LinkOverview, NodesOverview, TestResponse } from '../../lib/api-types';
+  import { controllerOf, loadSharedView } from '../../lib/sharingview';
   import { saveLinkAdvertise } from '../../lib/advertise';
   import { live } from '../../lib/live.svelte';
   import { RELATION_HINT, RELATION_WORD } from '../../lib/nodes';
@@ -15,6 +16,7 @@
     codesBody,
     connectProblem,
     checkProblem,
+    clusterShareToAdd,
     finishLabel,
     isInsecureRefusal,
     joinBody,
@@ -27,8 +29,10 @@
     stepsFor,
     testBody,
     upstreamEntry,
+    withClusterShare,
     writesEntry,
     type Context,
+    type SharingContext,
     type Relation,
     type Taken,
     type WizardForm,
@@ -80,7 +84,9 @@
   let touched = $state(false);
   let test = $state<TestState>({ running: false, result: null, failure: null });
 
-  const ctx = $derived<Context>({ clustered, taken });
+  /** What the cluster shares and who decides it, once the Sharing rows of a new neighbor need it. */
+  let sharing = $state.raw<SharingContext | null>(null);
+  const ctx = $derived<Context>({ clustered, taken, sharing });
   const steps = $derived(stepsFor(form, ctx));
   const keyAt = (i: number) => steps[i]?.key;
 
@@ -99,7 +105,30 @@
       advertised = null;
       touched = false;
       test = { running: false, result: null, failure: null };
+      sharing = null;
     });
+  });
+
+  // A new neighbor of a cluster this server is in: what the cluster shares and who decides it.
+  $effect(() => {
+    if (!open || form.relation !== 'neighbor' || !clustered) return;
+    let alive = true;
+    void (async () => {
+      try {
+        const v = await loadSharedView();
+        const own = untrack(() => (live.configRaw as { cluster?: { id?: string } } | null)?.cluster?.id);
+        const parts = (v.nodes.find((n) => n.id === own) ?? v.nodes[0])?.parts ?? [];
+        const has = (section: string) => parts.some((p) => p.section === section);
+        const controller = await controllerOf(v);
+        if (alive) sharing = { controller: controller.self, controllerId: controller.id, controllerHref: controller.href, channelsShared: has('streams'), lacksGuide: !has('epg'), lacksProfiles: !has('transcode_profiles') };
+      } catch {
+        // Without the answer the rows are not shown and the new node takes what the cluster shares.
+        if (alive) sharing = null;
+      }
+    })();
+    return () => {
+      alive = false;
+    };
   });
 
   // This server's address as the other one reaches it: what the config says, else the one used last in this browser, else the dashboard's own.
@@ -203,6 +232,12 @@
       const reply = await api.post<{ node_id: string; nodes: unknown }>('/nodes/join', joinBody(form, ctx));
       rememberAddress('cluster', form.ownUrl);
       return { kind: 'cluster', id: reply.node_id, nodes: nodeCount(reply.nodes), started: false };
+    }
+    // The suggestion to share guide sources and transcoding profiles for every node is written first; a refusal stops before a code is made.
+    const adds = clusterShareToAdd(form, ctx);
+    if (adds.length > 0) {
+      const config = await api.read<ConfigView>('/config');
+      await api.change('PUT', '/config', config.data.status.revision, withClusterShare(config.data.config as Record<string, unknown>, adds));
     }
     const created = await api.post<CreatedCode>('/nodes/codes', codesBody(form, ctx));
     if (form.relation === 'downstream') {

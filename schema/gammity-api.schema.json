@@ -3992,6 +3992,17 @@
           "description": "One line for people (\"42 of 182 channels\").",
           "type": "string"
         },
+        "field": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamPart"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The field of every shared stream the component stands for, when it is one (what `own`\nlists)."
+        },
         "id": {
           "description": "The component id (`channels`, `inputs`, ...).",
           "type": "string"
@@ -4007,6 +4018,13 @@
         "overridden": {
           "description": "The node's own `sync` changes this component (the dashboard offers Reset).",
           "type": "boolean"
+        },
+        "sections": {
+          "description": "The shared config sections the component consists of (the one table, for the dashboard\nto write a node's `local` with).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "source": {
           "$ref": "#/$defs/SharingSource",
@@ -20892,6 +20910,36 @@
         "output"
       ],
       "type": "object"
+    },
+    "StreamPart": {
+      "description": "A field of a shared stream that a node can keep for itself (`own`).",
+      "oneOf": [
+        {
+          "const": "inputs",
+          "description": "`inputs` and `backup`.",
+          "type": "string"
+        },
+        {
+          "const": "outputs",
+          "description": "`outputs`.",
+          "type": "string"
+        },
+        {
+          "const": "dvr",
+          "description": "`dvr`.",
+          "type": "string"
+        },
+        {
+          "const": "transcode",
+          "description": "`transcode`.",
+          "type": "string"
+        },
+        {
+          "const": "epg",
+          "description": "`epg`.",
+          "type": "string"
+        }
+      ]
     },
     "StreamPartInfo": {
       "description": "A part of a stream that is transcoded inline (`parts` of `GET /streams/{id}/status`).",
