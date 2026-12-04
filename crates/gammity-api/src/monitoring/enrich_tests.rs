@@ -142,7 +142,7 @@ async fn slack_and_telegram_text_has_the_lines() {
     let rig = start(
         json!({
             "type": "slack", "id": "s", "url": slack.url("/services/T/B/x"),
-            "enrich": { "hook": "cmdb" }
+            "style": "plain", "enrich": { "hook": "cmdb" }
         }),
         &config,
         |_| {},
