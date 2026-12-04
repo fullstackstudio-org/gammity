@@ -125,9 +125,11 @@ test-group = "realtime-encode"
 
 # Two wall-clock benchmarks (the scheduler placing 5000 jobs on 64 nodes, the link deriving 5000 streams on
 # 64 nodes) check a time bound; next to 31 other tests they miss it (CI and the build server, 2026-12-04),
-# alone they take 1 to 8 s. They take every slot, so they run on their own.
+# alone they take 1 to 8 s. The balancer scenario (14 s) counts host CPU in each edge's load: on a busy 4-vCPU
+# runner both edges read 100 % and are "overloaded", so the free edge it expects does not exist (CI 2026-12-04).
+# They take every slot, so they run on their own.
 [[profile.default.overrides]]
-filter = "test(=cluster::scheduler::tests::scheduling_5000_jobs_over_64_nodes_is_fast) | test(=link::derive::cluster_tests::five_thousand_streams_on_sixty_four_nodes_derive_in_bounded_time)"
+filter = "test(=cluster::scheduler::tests::scheduling_5000_jobs_over_64_nodes_is_fast) | test(=link::derive::cluster_tests::five_thousand_streams_on_sixty_four_nodes_derive_in_bounded_time) | binary_id(gammity::cluster_balancer)"
 threads-required = "num-test-threads"
 
 # The longest tests start first, so none of them begins near the end of the run and sets its length alone.
