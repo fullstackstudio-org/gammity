@@ -49,6 +49,7 @@
 //! empty until the input's own PAT/PMT was seen, so a stream that never received its program
 //! emits no made-up PSI either.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -63,10 +64,12 @@ use crate::chunk::TsChunk;
 use crate::psi_snapshot::{PsiSnapshot, PsiTracker};
 use crate::registry::{RegistryError, SourceRegistry, SourceSubscription};
 use crate::stats::StreamStats;
-use crate::stream::backup::{BackupController, BackupEvent, InputDesc, SwitchReason};
+use crate::stream::backup::{
+    BackupController, BackupEvent, InputDesc, OverrideEndCause, SwitchReason,
+};
 use crate::stream::control::{
-    BackupHandle, BackupStatus, InputBackupStatus, StreamEvent, StreamEventKind, SwitchMetrics,
-    SwitchRecord, unix_ms,
+    BackupHandle, BackupStatus, InputBackupStatus, OverrideStatus, PreferenceStatus, StreamEvent,
+    StreamEventKind, SwitchMetrics, SwitchRecord, unix_ms,
 };
 use crate::stream::health::{self, HealthProbe, HealthSample, InputMonitor};
 use crate::stream::splice::{CutPoint, EsPlan, Holdback, SpliceBuffer, SpliceGate, SpliceInfo};
@@ -544,6 +547,8 @@ struct Measure {
     from: Option<usize>,
     to: usize,
     reason: Option<SwitchReason>,
+    /// The reason for people, when it differs from the display of `reason`.
+    reason_text: Option<String>,
     /// The last packet of the old input went into the pipeline then.
     last_old: Option<Instant>,
     /// The cut was made then.
@@ -580,6 +585,12 @@ struct Failover {
     pending: Option<(usize, Instant)>,
     /// Why the controller picked its active input (the latest switch decision).
     reason: Option<SwitchReason>,
+    /// `reason` for people, when it differs from its display (the external layer).
+    reason_text: Option<String>,
+    /// The sequence numbers of the external preference and timed override applied to the
+    /// controller, with their sources.
+    applied_pref: Option<(u64, String)>,
+    applied_ovr: Option<(u64, String)>,
     /// A switch whose gap is being measured.
     measure: Option<Measure>,
     last_switch: Option<SwitchRecord>,
@@ -599,6 +610,9 @@ fn cause_label(reason: Option<SwitchReason>) -> &'static str {
         Some(SwitchReason::Manual) => "manual",
         Some(SwitchReason::Recovered) => "recovered",
         Some(SwitchReason::Maintenance) => "maintenance",
+        Some(SwitchReason::Advice) => "hook",
+        Some(SwitchReason::Override) => "override",
+        Some(SwitchReason::OverrideEnd) => "override_end",
         Some(SwitchReason::Start) | None => "start",
     }
 }
@@ -624,7 +638,7 @@ impl Failover {
         // The initial manual selection is not news.
         ctl.take_events();
         let n = inputs.len();
-        Self {
+        let mut failover = Self {
             id,
             inputs,
             backup,
@@ -640,12 +654,78 @@ impl Failover {
             had_input: false,
             pending: None,
             reason: None,
+            reason_text: None,
+            applied_pref: None,
+            applied_ovr: None,
             measure: None,
             last_switch: None,
             publish_in: 0,
             preparing: false,
             cancel: cancel.child_token(),
+        };
+        failover.apply_external();
+        failover
+    }
+
+    /// Applies what changed in the external layer of the handle (preference, timed override)
+    /// to the controller. Input ids that the stream does not have are left out.
+    fn apply_external(&mut self) {
+        let ext = self.backup.external();
+        let index = |id: &str| self.inputs.iter().position(|s| s.id == id);
+        let pref_seq = ext.preference.as_ref().map(|s| s.seq);
+        if pref_seq != self.applied_pref.as_ref().map(|a| a.0) {
+            match &ext.preference {
+                Some(s) => {
+                    let p = &s.value;
+                    let prefer = p.prefer.as_deref().and_then(index);
+                    let avoid: BTreeSet<usize> =
+                        p.avoid.iter().filter_map(|id| index(id)).collect();
+                    self.ctl.set_preference(prefer, &avoid, p.until.into_std());
+                    self.applied_pref = Some((s.seq, p.source.clone()));
+                }
+                None => {
+                    self.ctl.clear_preference();
+                    self.applied_pref = None;
+                }
+            }
         }
+        let ovr_seq = ext.timed_override.as_ref().map(|s| s.seq);
+        if ovr_seq != self.applied_ovr.as_ref().map(|a| a.0) {
+            match &ext.timed_override {
+                Some(s) => {
+                    let o = &s.value;
+                    match index(&o.input) {
+                        Some(i) => {
+                            self.ctl
+                                .set_override(i, o.from.into_std(), o.until.into_std());
+                        }
+                        None => {
+                            tracing::warn!(stream = %self.id, input = %o.input, source = %o.source, "timed override for an input the stream does not have: ignored");
+                            self.ctl.clear_override();
+                        }
+                    }
+                    self.applied_ovr = Some((s.seq, o.source.clone()));
+                }
+                None => {
+                    self.ctl.clear_override();
+                    self.applied_ovr = None;
+                }
+            }
+        }
+    }
+
+    /// The text of a switch reason; the external layer names its source.
+    fn reason_text(&self, reason: SwitchReason) -> String {
+        let source = |a: &Option<(u64, String)>| {
+            a.as_ref().map(|(_, s)| s.clone()).filter(|s| !s.is_empty())
+        };
+        match reason {
+            SwitchReason::Advice => source(&self.applied_pref),
+            SwitchReason::Override => source(&self.applied_ovr),
+            SwitchReason::OverrideEnd => source(&self.applied_ovr).map(|s| format!("end of {s}")),
+            _ => None,
+        }
+        .unwrap_or_else(|| reason.to_string())
     }
 
     /// Applies a new input set while the stream runs (`ApplyPlan::ReconcileInputs`): inputs
@@ -1115,6 +1195,7 @@ impl Failover {
             from: self.on_air,
             to: t,
             reason: self.reason.take(),
+            reason_text: self.reason_text.take(),
             last_old: if first { None } else { last_old },
             cut_at: now,
             aligned,
@@ -1151,9 +1232,10 @@ impl Failover {
             keyframe_aligned: m.aligned,
             wait_ms: u64::try_from(m.wait.as_millis()).unwrap_or(u64::MAX),
         };
-        let reason = m
-            .reason
-            .map_or_else(|| SwitchReason::Start.to_string(), |r| r.to_string());
+        let reason = m.reason_text.clone().unwrap_or_else(|| {
+            m.reason
+                .map_or_else(|| SwitchReason::Start.to_string(), |r| r.to_string())
+        });
         self.last_switch = Some(SwitchRecord {
             from: from.clone(),
             to: to.clone(),
@@ -1199,11 +1281,44 @@ impl Failover {
         if let BackupEvent::Switch { from, to, reason } = event {
             // The switch itself happens (and is reported) when the target is ready.
             self.reason = Some(reason);
+            let text = self.reason_text(reason);
             if !self.ctl.all_failed() {
                 let from_id = from.map(|i| self.input_id(i));
-                tracing::debug!(stream = %self.id, from = from_id.as_deref().unwrap_or("-"), to = %self.input_id(to), reason = %reason, "switch decided");
+                tracing::debug!(stream = %self.id, from = from_id.as_deref().unwrap_or("-"), to = %self.input_id(to), reason = %text, "switch decided");
             }
+            self.reason_text = Some(text);
             return;
+        }
+        // The external layer: logged; its own stream events belong to the hooks that set it.
+        match event {
+            BackupEvent::PreferenceLapsed => {
+                let source = self.applied_pref.as_ref().map_or("", |a| a.1.as_str());
+                tracing::info!(stream = %self.id, source, "input preference lapsed: automatic input selection");
+                if let Some((seq, _)) = self.applied_pref {
+                    self.backup.drop_preference(seq);
+                }
+                return;
+            }
+            BackupEvent::OverrideStart { input } => {
+                let source = self.applied_ovr.as_ref().map_or("", |a| a.1.as_str());
+                tracing::info!(stream = %self.id, input = %self.input_id(input), source, "timed override started");
+                return;
+            }
+            BackupEvent::OverrideEnd { cause } => {
+                let source = self.applied_ovr.as_ref().map_or("", |a| a.1.as_str());
+                tracing::info!(stream = %self.id, %cause, source, "timed override ended");
+                // Ended by the stream (not by the handle): forget it, so a restarted stream
+                // task does not apply it again.
+                if !matches!(
+                    cause,
+                    OverrideEndCause::Replaced | OverrideEndCause::Cleared
+                ) && let Some((seq, _)) = self.applied_ovr
+                {
+                    self.backup.drop_override(seq);
+                }
+                return;
+            }
+            _ => {}
         }
         // While every input has failed, the controller keeps cycling through them; each try
         // is an input-down event. Log those at debug and send no stream events, so an outage
@@ -1215,7 +1330,10 @@ impl Failover {
             return;
         }
         let (kind, input, from, reason) = match event {
-            BackupEvent::Switch { .. } => return,
+            BackupEvent::Switch { .. }
+            | BackupEvent::PreferenceLapsed
+            | BackupEvent::OverrideStart { .. }
+            | BackupEvent::OverrideEnd { .. } => return,
             BackupEvent::InputDown { input, cause } => {
                 let id = self.input_id(input);
                 match health_log_level(self.is_in_use(input), false) {
@@ -1306,8 +1424,33 @@ impl Failover {
                 avoided: s.avoided,
             })
             .collect();
+        let ext = self.backup.external();
+        let preference = snap.preference.as_ref().map(|p| PreferenceStatus {
+            source: self
+                .applied_pref
+                .as_ref()
+                .map(|a| a.1.clone())
+                .unwrap_or_default(),
+            prefer: p.prefer.map(|i| self.input_id(i)),
+            avoid: p.avoid.iter().map(|&i| self.input_id(i)).collect(),
+            until_ms: ext.preference.as_ref().map_or(0, |s| s.until_ms),
+            on_air: p.on_air,
+        });
+        let timed_override = snap.timed_override.map(|o| OverrideStatus {
+            source: self
+                .applied_ovr
+                .as_ref()
+                .map(|a| a.1.clone())
+                .unwrap_or_default(),
+            input: self.input_id(o.input),
+            from_ms: ext.timed_override.as_ref().map_or(0, |s| s.from_ms),
+            until_ms: ext.timed_override.as_ref().map_or(0, |s| s.until_ms),
+            on_air: o.on_air,
+        });
         self.backup.publish(BackupStatus {
             mode: Some(snap.mode),
+            preference,
+            timed_override,
             manual: snap.manual.map(|i| self.input_id(i)),
             active: snap.active.map(|i| self.input_id(i)),
             on_air: self.on_air.map(|i| self.input_id(i)),
@@ -1384,8 +1527,10 @@ pub(crate) async fn run_stream(ctx: StreamTaskCtx) -> Result<(), StreamError> {
     }
     let mut policy_rx = backup.subscribe_policy();
     let mut manual_rx = backup.subscribe_manual();
+    let mut external_rx = backup.subscribe_external();
     policy_rx.borrow_and_update();
     manual_rx.borrow_and_update();
+    external_rx.borrow_and_update();
     let mut failover = Failover::new(id, inputs, backup, registry, &cancel);
 
     let budget = settings.budget.max(1);
@@ -1449,6 +1594,15 @@ pub(crate) async fn run_stream(ctx: StreamTaskCtx) -> Result<(), StreamError> {
                 if changed.is_ok() {
                     let manual = manual_rx.borrow_and_update().clone();
                     failover.set_manual(manual);
+                    if let Err(e) = failover.step(&mut core, Instant::now()) {
+                        break Err(e);
+                    }
+                }
+            }
+            changed = external_rx.changed() => {
+                if changed.is_ok() {
+                    external_rx.borrow_and_update();
+                    failover.apply_external();
                     if let Err(e) = failover.step(&mut core, Instant::now()) {
                         break Err(e);
                     }
@@ -2384,6 +2538,121 @@ mod tests {
             assert!(g.keyframe_aligned, "{g:?}");
             assert!(g.gap_us.is_some_and(|us| us <= 20_000), "{g:?}");
         }
+        cancel.cancel();
+        assert_eq!(task.await.expect("join"), Ok(()));
+        registry.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timed_override_and_preference_through_the_handle() {
+        use crate::stream::control::{Preference, TimedOverride};
+        let tracker = tokio_util::task::TaskTracker::new();
+        let registry = SourceRegistry::new(tracker.clone());
+        let a = mock::MockSourceFactory::new("mock://ext-a");
+        let b = mock::MockSourceFactory::new("mock://ext-b");
+        let out = BusTx::new(8192);
+        let mut rx = out.subscribe();
+        let cancel = CancellationToken::new();
+        let backup = BackupHandle::default();
+        backup.set_policy(crate::stream::backup::BackupPolicy {
+            return_after: Duration::from_secs(2),
+            initial_delay: Some(Duration::from_secs(1)),
+            ..Default::default()
+        });
+        let mut events = backup.events().subscribe();
+        let ctx = StreamTaskCtx {
+            id: StreamId::new("ext"),
+            inputs: vec![
+                InputSlotSpec::new("a", a.as_factory(), crate::Demand::all()).with_priority(1),
+                InputSlotSpec::new("b", b.as_factory(), crate::Demand::all()).with_priority(2),
+            ],
+            backup: backup.clone(),
+            pipeline: processor(),
+            settings: StreamSettings::default(),
+            registry: registry.clone(),
+            out,
+            stats: Arc::new(StreamStats::default()),
+            psi: Arc::new(PsiSnapshot::new()),
+            carry: StreamCarry::default(),
+            cancel: cancel.clone(),
+            live: None,
+        };
+        let task = tokio::spawn(run_stream(ctx));
+        let mut sa = Synth::new(0, 0);
+        let mut sb = Synth::new(B_BASE, 5_000_000);
+        let mut seen = Seen::default();
+        let ms = Duration::from_millis;
+        for step in 0..(16_000 / 20) {
+            let t = step * 20;
+            let now = Instant::now();
+            match t {
+                2_000 => {
+                    assert!(backup.set_override(TimedOverride {
+                        source: "ad break".to_owned(),
+                        input: "b".to_owned(),
+                        from: now + ms(1_000),
+                        until: now + ms(5_000),
+                    }));
+                }
+                5_000 => {
+                    let st = backup.status();
+                    let o = st.timed_override.as_ref().expect("override in the status");
+                    assert!(
+                        o.on_air && o.input == "b" && o.source == "ad break",
+                        "{o:?}"
+                    );
+                    assert!(o.until_ms > o.from_ms);
+                    assert_eq!(st.active.as_deref(), Some("b"));
+                }
+                8_000 => {
+                    // The override ended and the stream dropped it from the handle.
+                    assert_eq!(backup.timed_override(), None);
+                    assert_eq!(backup.status().timed_override, None);
+                    assert_eq!(backup.status().active.as_deref(), Some("a"));
+                    assert!(backup.set_preference(Some(Preference {
+                        source: "hook noc".to_owned(),
+                        prefer: Some("b".to_owned()),
+                        avoid: std::collections::BTreeSet::new(),
+                        until: now + ms(4_500),
+                    })));
+                }
+                9_000 => {
+                    let st = backup.status();
+                    let p = st.preference.as_ref().expect("preference in the status");
+                    assert_eq!(p.prefer.as_deref(), Some("b"));
+                    assert_eq!(p.source, "hook noc");
+                }
+                14_000 => {
+                    // Lapsed: dropped, and automatic return to a.
+                    assert_eq!(backup.preference(), None);
+                    assert_eq!(backup.status().preference, None);
+                }
+                _ => {}
+            }
+            a.feed(sa.step());
+            b.feed(sb.step());
+            tokio::time::sleep(ms(20)).await;
+            drain_av(&mut rx, t + 20, &mut seen);
+        }
+        assert!(seen.video.last().is_some_and(|v| v.1 < B_BASE), "back on a");
+        let switches: Vec<(String, &'static str)> = std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|e| {
+                let m = e.switch.filter(|_| e.from.is_some())?;
+                Some((e.reason, m.cause))
+            })
+            .collect();
+        let causes: Vec<&str> = switches.iter().map(|s| s.1).collect();
+        assert_eq!(
+            causes,
+            vec!["override", "override_end", "hook", "return"],
+            "{switches:?}"
+        );
+        assert!(switches[0].0.starts_with("ad break;"), "{switches:?}");
+        assert!(
+            switches[1].0.starts_with("end of ad break;"),
+            "{switches:?}"
+        );
+        assert!(switches[2].0.starts_with("hook noc;"), "{switches:?}");
         cancel.cancel();
         assert_eq!(task.await.expect("join"), Ok(()));
         registry.shutdown().await;

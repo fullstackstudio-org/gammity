@@ -115,8 +115,8 @@ pub use source::{
 };
 pub use stream::backup::{BackupMode, BackupPolicy, Health};
 pub use stream::control::{
-    BackupHandle, BackupStatus, InputBackupStatus, StreamEvent, StreamEventKind, StreamEvents,
-    SwitchMetrics, SwitchRecord,
+    BackupHandle, BackupStatus, InputBackupStatus, OverrideStatus, Preference, PreferenceStatus,
+    StreamEvent, StreamEventKind, StreamEvents, SwitchMetrics, SwitchRecord, TimedOverride,
 };
 pub use stream::health::HealthSignal;
 pub use stream::on_demand::{DemandHold, OnDemand, Wake};
