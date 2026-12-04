@@ -28,6 +28,7 @@ All notable changes to gammity are documented in this file. The format is based 
 ### Security
 
 - Hook answers are untrusted: `input.resolve` refuses answers that point at loopback, link-local, unspecified or multicast addresses (also through DNS) unless the host is in `allowed_hosts`, sends the headers and credentials of an input only to its own host or to `allowed_hosts`, and the API, the logs and the status never show a resolved address. Requests to hooks carry the config and addresses in redacted form only, so a hook cannot read what the API hides.
+- Provisioning answers are untrusted too: a channel whose answer contains a `${...}` reference anywhere (secret fields such as `headers`, `password`, `passphrase` and `key` included) or an address with options after `#` is skipped, so a channel list can not make gammity send its own environment to a provider's host; the host names of provisioned inputs are resolved when the answer is checked (short timeout) and a name that points at a loopback, link-local, unspecified or multicast address, or does not resolve, skips its channel unless `allowed_hosts` lists it; skip reasons never quote the refused value.
 - `settings.hook_scripts` cannot be changed through the dashboard, the API, an import, a restore or the cluster: a stolen token can not switch on code execution.
 
 ### Fixed
