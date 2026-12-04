@@ -1042,13 +1042,21 @@ fn schedules(default: u64) {
 }
 
 fn schedules_with(default: u64, setup: impl Fn(&mut Sim)) {
+    schedules_part(default, (1, 1), setup);
+}
+
+/// Part `part.0` of `part.1` of the schedules `1..=default`: the schedules whose number
+/// leaves remainder `part.0 - 1` divided by `part.1`. The parts of one schedule set are
+/// separate tests, so a long set runs in parallel; together they run every schedule once.
+fn schedules_part(default: u64, part: (u64, u64), setup: impl Fn(&mut Sim)) {
     let schedules: u64 = std::env::var("GAMMITY_PLACEMENT_SIM_SCHEDULES")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(default);
+    let (k, of) = part;
     let mut moves = 0;
     let mut seeds = BTreeSet::new();
-    for seed in 1..=schedules {
+    for seed in (1..=schedules).filter(|s| s % of == k - 1) {
         let seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         seeds.insert(seed);
         let mut sim = Sim::new(seed);
@@ -1067,10 +1075,42 @@ fn exclusive_jobs_never_run_twice_through_failures_and_controller_changes() {
     schedules(300);
 }
 
-/// The same with 3,000 schedules (the slow set of `.config/nextest.toml`).
-#[test]
-fn exclusive_jobs_never_run_twice_in_3000_schedules() {
-    schedules(3000);
+/// The same with 3,000 schedules (the slow set of `.config/nextest.toml`), in six parts of 500
+/// that run in parallel.
+mod exclusive_jobs_never_run_twice_in_3000_schedules {
+    use super::schedules_part;
+
+    const PARTS: u64 = 6;
+
+    #[test]
+    fn part_1() {
+        schedules_part(3000, (1, PARTS), |_| {});
+    }
+
+    #[test]
+    fn part_2() {
+        schedules_part(3000, (2, PARTS), |_| {});
+    }
+
+    #[test]
+    fn part_3() {
+        schedules_part(3000, (3, PARTS), |_| {});
+    }
+
+    #[test]
+    fn part_4() {
+        schedules_part(3000, (4, PARTS), |_| {});
+    }
+
+    #[test]
+    fn part_5() {
+        schedules_part(3000, (5, PARTS), |_| {});
+    }
+
+    #[test]
+    fn part_6() {
+        schedules_part(3000, (6, PARTS), |_| {});
+    }
 }
 
 /// The abstract model of task 15.6 (reports from the table plus what still sends, outputs
