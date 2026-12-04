@@ -12,6 +12,7 @@ import {
   inFilter,
   legacySentence,
   listModels,
+  maintenanceLine,
   rowModel,
   rowState,
   warningsOf,
@@ -204,4 +205,13 @@ test('the Nodes tabs: the list alone, and with a cluster the cluster views', () 
   assert.equal(nodesTabs(null, true)[0].active, true);
   assert.equal(tabs[0].href, '#/nodes');
   assert.equal(tabs[1].href, '#/nodes/topology');
+});
+
+test('the line under a maintenance state adds only what the state does not say', () => {
+  const moving = neighbor({ state: 'draining' }, { maintenance: { active: true, streams: 12, moved: 8, moving: 2, blocked: [{ stream: 'a' }, { stream: 'b' }] } });
+  assert.equal(rowState(moving).word, 'Maintenance: moved 8 of 12');
+  assert.equal(maintenanceLine(moving), '2 moving, 2 cannot move');
+  // Nothing more to say: no second "moved 8 of 12".
+  assert.equal(maintenanceLine(neighbor({ state: 'draining' }, { maintenance: { active: true, streams: 12, moved: 12 } })), null);
+  assert.equal(maintenanceLine(neighbor()), null);
 });

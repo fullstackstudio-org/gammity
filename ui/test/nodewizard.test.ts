@@ -10,6 +10,7 @@ import {
   checkCode,
   checkProblem,
   codesBody,
+  testLine,
   connectProblem,
   downstreamGrant,
   downstreamShare,
@@ -218,4 +219,12 @@ test('the answers that ask for insecure pairing are recognised', () => {
   assert.equal(isInsecureRefusal('plaintext_listener'), true);
   assert.equal(isInsecureRefusal('bad_code'), false);
   assert.equal(isInsecureRefusal(undefined), false);
+});
+
+test('a test answer is one capitalised line with the time inside its bracket', () => {
+  assert.equal(testLine('the token was refused (401)', 1), 'The token was refused (401, 1 ms)');
+  assert.equal(testLine('connected', 12), 'Connected (12 ms)');
+  assert.equal(testLine('Connected', null), 'Connected');
+  assert.equal(testLine('', 5), '5 ms');
+  assert.equal(testLine('  version 0.8.1 (compatible)  ', 7), 'Version 0.8.1 (compatible, 7 ms)');
 });

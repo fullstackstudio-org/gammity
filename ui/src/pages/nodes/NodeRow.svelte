@@ -71,7 +71,11 @@
   <span class="icon" aria-hidden="true" title={RELATION_HINT[first]}><Icon name={model.thisServer ? 'system' : RELATION_ICON[first]} size={18} /></span>
   <div class="main">
     <div class="l1">
-      <strong class="title">{model.title}</strong>
+      {#if model.thisServer}
+        <strong class="title">{model.title}</strong>
+      {:else}
+        <a class="title" href="#/nodes/{encodeURIComponent(model.id)}">{model.title}</a>
+      {/if}
       {#if model.idLine}<span class="id mono">{model.idLine}</span>{/if}
       {#if model.thisServer}<span class="tag">This server</span>{/if}
       {#each model.relations as r (r)}<span class="tag kind rel" title={RELATION_HINT[r]}>{RELATION_WORD[r]}</span>{/each}
@@ -164,9 +168,12 @@
 {/if}
 
 <style>
+  /* The columns belong to the list (a grid); a row takes them over, so the state and the load bars
+     start at the same place in every row, whether the row has bars or not. */
   .nrow {
     display: grid;
-    grid-template-columns: 2.25rem minmax(0, 1fr) 13.5rem 13.5rem auto;
+    grid-template-columns: subgrid;
+    grid-column: 1 / -1;
     column-gap: var(--s-3);
     align-items: center;
     min-height: 64px;
@@ -201,6 +208,15 @@
   }
   .title {
     font-weight: 600;
+    color: var(--ink);
+    text-decoration: none;
+  }
+  a.title:hover {
+    text-decoration: underline;
+  }
+  a.title:focus-visible {
+    outline: 2px solid var(--navy);
+    outline-offset: 2px;
   }
   .id {
     font-size: 12.5px;
@@ -341,6 +357,7 @@
   }
   @media (max-width: 1100px) {
     .nrow {
+      grid-column: auto;
       grid-template-columns: 2.25rem minmax(0, 1fr) auto;
       grid-template-areas:
         'icon main acts'

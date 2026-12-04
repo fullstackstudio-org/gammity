@@ -5,7 +5,7 @@
 
 import type { NodeRow, NodesLegacy, NodesOverview, ServerOverview } from './api-types';
 import { bytes, int } from './format.ts';
-import { loadBars, maintenanceProgress, skewWord, type LoadBar } from './cluster.ts';
+import { loadBars, skewWord, type LoadBar } from './cluster.ts';
 import type { MarkState } from './components/StatusMark.svelte';
 
 export type Relation = 'upstream' | 'downstream' | 'neighbor' | 'managed';
@@ -238,10 +238,18 @@ export function barsOf(row: NodeRow): LoadBar[] {
   return loadBars({ status: { load: row.live.load, capacity: row.live.capacity ?? undefined } });
 }
 
-/** The line under the state of a neighbor in maintenance (how far the move is). */
+/**
+ * The line under the state of a neighbor in maintenance. The state already says how far the move is
+ * ("Maintenance: moved 8 of 12"), so this adds only what it does not: streams still moving and
+ * streams that cannot move. Null when there is nothing to add.
+ */
 export function maintenanceLine(row: NodeRow): string | null {
   if (row.live.kind !== 'neighbor' || !inMaintenance(row)) return null;
-  return maintenanceProgress(row.live.maintenance);
+  const m = row.live.maintenance;
+  const parts: string[] = [];
+  if (m?.moving) parts.push(`${int(m.moving)} moving`);
+  if (m?.blocked && m.blocked.length > 0) parts.push(`${int(m.blocked.length)} cannot move`);
+  return parts.length > 0 ? parts.join(', ') : null;
 }
 
 // ---- the row ---------------------------------------------------------------------------------------

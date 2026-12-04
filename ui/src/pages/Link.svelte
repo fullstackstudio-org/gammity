@@ -48,7 +48,7 @@
   import AddPeerDialog from './link/AddPeerDialog.svelte';
   import HandoverDialog from './link/HandoverDialog.svelte';
   import ConnectDialog from './link/ConnectDialog.svelte';
-  import MirrorDrawer from './link/MirrorDrawer.svelte';
+  import MirrorDrawer from './nodes/MirrorDrawer.svelte';
   import PeerDrawer from './link/PeerDrawer.svelte';
   import UpstreamDrawer from './link/UpstreamDrawer.svelte';
 

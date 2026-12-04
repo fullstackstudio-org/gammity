@@ -444,3 +444,15 @@ export function appeared(overview: NodesOverview | null, relation: Relation, id:
 export function isInsecureRefusal(code: string | undefined): boolean {
   return code === 'insecure_refused' || code === 'plaintext_listener' || code === 'plaintext_refused';
 }
+
+/**
+ * The answer of a test as one line: it starts with a capital and the time sits inside the bracket the
+ * summary may already end with, so there is never a second one: "The token was refused (401, 1 ms)".
+ */
+export function testLine(summary: string, latencyMs?: number | null): string {
+  const text = summary.trim();
+  const line = text === '' ? '' : text[0].toUpperCase() + text.slice(1);
+  if (!latencyMs || latencyMs <= 0) return line;
+  if (line === '') return `${latencyMs} ms`;
+  return line.endsWith(')') ? `${line.slice(0, -1)}, ${latencyMs} ms)` : `${line} (${latencyMs} ms)`;
+}

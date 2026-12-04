@@ -99,11 +99,21 @@
           {/await}
         {/if}
       {:else if router.path === '/nodes'}
-        {#await import('./pages/Nodes.svelte')}
-          <div class="loading" aria-busy="true">Loading the nodes.</div>
-        {:then page}
-          <page.default />
-        {/await}
+        {#if router.nodeId}
+          {#await import('./pages/nodes/NodePage.svelte')}
+            <div class="loading" aria-busy="true">Loading the node.</div>
+          {:then page}
+            {#key router.nodeId}
+              <page.default id={router.nodeId} />
+            {/key}
+          {/await}
+        {:else}
+          {#await import('./pages/Nodes.svelte')}
+            <div class="loading" aria-busy="true">Loading the nodes.</div>
+          {:then page}
+            <page.default />
+          {/await}
+        {/if}
       {:else if router.path === '/cluster'}
         {#await import('./pages/Cluster.svelte')}
           <div class="loading" aria-busy="true">Loading the cluster.</div>

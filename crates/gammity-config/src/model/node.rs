@@ -258,6 +258,34 @@ fn is_ceiling_dvr(v: &GammityDvrMirror) -> bool {
     *v == GammityDvrMirror::Mirror
 }
 
+impl MirrorCeiling {
+    /// What a `gammity` input with `mirror` really takes over from an upstream with this
+    /// ceiling: a facility the ceiling switches off is off, and the archive is the lower of
+    /// the two (`off` < `proxy` < `mirror`). The ceiling never widens what the input asks
+    /// for, and the default ceiling (everything allowed) returns `mirror` unchanged.
+    #[must_use]
+    pub fn cap(&self, mirror: GammityMirror) -> GammityMirror {
+        GammityMirror {
+            meta: mirror.meta && self.meta,
+            epg: mirror.epg && self.epg,
+            preview: mirror.preview && self.preview,
+            dvr: lower_dvr(mirror.dvr, self.dvr),
+        }
+    }
+}
+
+/// The lower of two archive modes in the order `off` < `proxy` < `mirror`.
+fn lower_dvr(a: GammityDvrMirror, b: GammityDvrMirror) -> GammityDvrMirror {
+    fn rank(m: GammityDvrMirror) -> u8 {
+        match m {
+            GammityDvrMirror::Off => 0,
+            GammityDvrMirror::Proxy => 1,
+            GammityDvrMirror::Mirror => 2,
+        }
+    }
+    if rank(a) <= rank(b) { a } else { b }
+}
+
 impl Default for MirrorCeiling {
     fn default() -> Self {
         Self {
@@ -456,6 +484,58 @@ mod tests {
         let all: NodeTake = serde_json::from_value(json!({ "streams": "all" })).unwrap();
         assert_eq!(all.streams, NodeTakeStreams::default());
         assert!(serde_json::from_value::<NodeTake>(json!({ "streams": "some" })).is_err());
+    }
+
+    #[test]
+    fn the_ceiling_never_widens_and_the_default_changes_nothing() {
+        use GammityDvrMirror::{Mirror, Off, Proxy};
+        let asks = |dvr| GammityMirror {
+            meta: true,
+            epg: true,
+            preview: true,
+            dvr,
+        };
+        // The default ceiling lets everything through, whatever the input asks for.
+        for mirror in [
+            GammityMirror::default(),
+            asks(Off),
+            asks(Proxy),
+            asks(Mirror),
+            GammityMirror {
+                meta: false,
+                epg: false,
+                preview: false,
+                dvr: Off,
+            },
+        ] {
+            assert_eq!(MirrorCeiling::default().cap(mirror), mirror);
+        }
+        // A ceiling switches facilities off and lowers the archive, never raises it.
+        let ceiling = MirrorCeiling {
+            meta: true,
+            epg: false,
+            preview: true,
+            dvr: Proxy,
+        };
+        let capped = ceiling.cap(asks(Mirror));
+        assert!(capped.meta && !capped.epg && capped.preview);
+        assert_eq!(capped.dvr, Proxy);
+        assert_eq!(ceiling.cap(asks(Off)).dvr, Off, "off stays off");
+        let off = MirrorCeiling {
+            dvr: Off,
+            ..MirrorCeiling::default()
+        };
+        assert_eq!(off.cap(asks(Proxy)).dvr, Off);
+        // An input that already asks for less keeps it.
+        let narrow = GammityMirror {
+            meta: false,
+            epg: true,
+            preview: false,
+            dvr: Proxy,
+        };
+        let all = MirrorCeiling::default();
+        assert_eq!(all.cap(narrow), narrow);
+        assert!(!ceiling.cap(narrow).meta && !ceiling.cap(narrow).preview);
     }
 
     #[test]

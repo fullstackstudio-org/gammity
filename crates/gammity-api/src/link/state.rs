@@ -1227,6 +1227,7 @@ impl LinkState {
                     url: up.spec.url.clone(),
                     catalogue,
                     descriptors,
+                    ceiling: up.spec.mirror,
                 },
             );
         }

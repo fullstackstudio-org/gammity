@@ -12,7 +12,7 @@
   import { idProblem, selectorOf } from '../../lib/link';
   import { numberedId } from '../../lib/ids';
   import { clone } from '../../lib/streamedit';
-  import './drawer.css';
+  import '../link/drawer.css';
 
   type Obj = Record<string, unknown>;
   type Sel = { ids?: string[]; categories?: string[]; tags?: string[] };
@@ -22,6 +22,7 @@
     entry,
     taken,
     upstreams,
+    defaultFrom = [],
     busy = false,
     onsubmit,
   }: {
@@ -30,6 +31,8 @@
     taken: string[];
     /** The upstreams this server has (ids), for the picker. */
     upstreams: string[];
+    /** The upstreams a new rule starts with (a rule made from the page of an upstream). */
+    defaultFrom?: string[];
     busy?: boolean;
     onsubmit: (entry: Obj) => void;
   } = $props();
@@ -71,7 +74,7 @@
     const e = entry;
     // A new entry starts with a free id (`rule-1`) to type over.
     id = typeof e?.id === 'string' ? e.id : numberedId('rule', taken);
-    from = Array.isArray(e?.from) ? [...(e.from as string[])] : upstreams.length === 1 ? [upstreams[0]] : [];
+    from = Array.isArray(e?.from) ? [...(e.from as string[])] : defaultFrom.length > 0 ? [...defaultFrom] : upstreams.length === 1 ? [upstreams[0]] : [];
     const inc = (e?.include ?? null) as Sel | null;
     includeAll = !inc;
     incIds = [...(inc?.ids ?? [])];

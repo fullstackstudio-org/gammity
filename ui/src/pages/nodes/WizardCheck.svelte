@@ -14,7 +14,7 @@
   // Step 4 of Add node, "Check": the name (generated, editable), one sentence that says what is
   // about to happen and, for a server that is written in the config (an upstream by hand, a managed
   // server), the result of testing it. Nothing is made or saved until the finish button.
-  import { asksName, checkProblem, nodeId, suggestedName, summaryOf, writesEntry, type Context, type WizardForm } from '../../lib/nodewizard';
+  import { asksName, checkProblem, nodeId, suggestedName, summaryOf, testLine, writesEntry, type Context, type WizardForm } from '../../lib/nodewizard';
   import StatusMark from '../../lib/components/StatusMark.svelte';
   import '../link/drawer.css';
 
@@ -72,10 +72,10 @@
         <p class="ld-err">{test.failure}</p>
       {:else if test.result}
         <StatusMark status={test.result.ok ? 'onair' : 'error'} label={test.result.ok ? 'Works' : 'Does not work'} />
-        <p class="ld-hint">{test.result.summary}{test.result.latency_ms ? ` (${test.result.latency_ms} ms)` : ''}</p>
+        <p class="ld-hint">{testLine(test.result.summary, test.result.latency_ms)}</p>
         {#if !test.result.ok}<p class="ld-hint">You can still save it and fix it later.</p>{/if}
       {/if}
-      {#if !test.running}<button type="button" class="btn ghost small" onclick={onretest}>Test again</button>{/if}
+      {#if !test.running}<button type="button" class="btn small" onclick={onretest}>Test again</button>{/if}
     </div>
   {/if}
 

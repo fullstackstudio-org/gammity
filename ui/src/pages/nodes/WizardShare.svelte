@@ -25,7 +25,7 @@
     { value: 'all', label: 'All', hint: 'Every channel that server offers, also the ones it adds later.' },
   ];
   const SEE: { value: SeeMode; label: string; hint: string }[] = [
-    { value: 'linked', label: 'With a link output', hint: 'Each channel says itself that it is offered to other servers.' },
+    { value: 'linked', label: 'With a link output', hint: 'Only channels marked as offered to other servers.' },
     { value: 'selection', label: 'A selection', hint: 'Every channel that matches an id, a category or a tag.' },
     { value: 'all', label: 'All', hint: 'Every channel of this server, with or without a link output.' },
   ];

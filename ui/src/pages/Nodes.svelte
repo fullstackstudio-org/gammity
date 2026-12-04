@@ -5,8 +5,10 @@
   // configuration, Settings) are tabs of this page. The list comes over the WebSocket topic `nodes`
   // (latest wins). Entries still written the older way show a banner that converts them through the
   // review dialog; every other write (turn off, remove) goes through it too, nothing is saved unseen.
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { api, ApiFailure, errorText } from '../lib/api';
+  import { ConfigEdit } from '../lib/configedit.svelte';
+  import { int } from '../lib/format';
   import type { ConfigView, NodeRow as NodeRowInfo, NodesConvertResult, NodesOverview, ServerOverview } from '../lib/api-types';
   import { auth } from '../lib/auth.svelte';
   import { reviewChangesOn } from '../lib/directsave';
@@ -34,7 +36,9 @@
   import { stableJson } from '../lib/streamedit';
   import { target } from '../lib/target.svelte';
   import { toasts } from '../lib/toast.svelte';
+  import ConfigEditDialogs from '../lib/components/ConfigEditDialogs.svelte';
   import EmptyState from '../lib/components/EmptyState.svelte';
+  import JoinCodes from '../lib/components/JoinCodes.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
   import ReviewDialog from '../lib/components/ReviewDialog.svelte';
@@ -45,8 +49,10 @@
   import ClusterJobs from './ClusterJobs.svelte';
   import ClusterSettings from './ClusterSettings.svelte';
   import ClusterShared from './ClusterShared.svelte';
+  import ClusterStandby from './ClusterStandby.svelte';
   import ClusterTopology from './ClusterTopology.svelte';
   import AddNodeWizard from './nodes/AddNodeWizard.svelte';
+  import MirrorRules from './nodes/MirrorRules.svelte';
   import NodeRow from './nodes/NodeRow.svelte';
 
   type Obj = Record<string, unknown>;
@@ -55,9 +61,11 @@
   onMount(() => {
     live.watchNodes();
     live.watchCluster();
+    live.watchLink();
     return () => {
       live.unwatchNodes();
       live.unwatchCluster();
+      live.unwatchLink();
     };
   });
 
@@ -91,14 +99,19 @@
 
   /** The other servers' own numbers (streams, errors) for the nodes that have dashboard access. */
   let summaries = $state.raw(new Map<string, ServerOverview>());
-  const wantsSummary = $derived((overview?.nodes ?? []).some((n) => n.manage?.url && n.relation !== 'managed'));
+  /** Every server `GET /servers/overview` lists (this one first), for the totals line. */
+  let serverRows = $state.raw<ServerOverview[]>([]);
+  const wantsSummary = $derived((overview?.nodes ?? []).some((n) => n.manage?.url || n.relation === 'managed'));
   $effect(() => {
     if (!wantsSummary || tab !== null) return;
     let alive = true;
     const load = async () => {
       try {
         const rows = await api.get<ServerOverview[]>('/servers/overview');
-        if (alive) summaries = new Map(rows.filter((r) => !r.local && r.name).map((r) => [r.name as string, r]));
+        if (alive) {
+          serverRows = rows;
+          summaries = new Map(rows.filter((r) => !r.local && r.name).map((r) => [r.name as string, r]));
+        }
       } catch {
         // The columns stay as they were; the list itself does not depend on them.
       }
@@ -111,7 +124,37 @@
     };
   });
 
-  const models = $derived(listModels(overview, filter, summaries));
+  // The zones the neighbors are in, with a filter when there are several.
+  const zones = $derived.by(() => {
+    const by = new Map<string, number>();
+    for (const n of overview?.nodes ?? []) if (n.relation === 'neighbor' && n.zone) by.set(n.zone, (by.get(n.zone) ?? 0) + 1);
+    return [...by.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([name, count]) => ({ name, count }));
+  });
+  let zoneFilter = $state('');
+  const zoneShown = $derived(zoneFilter !== '' && zones.some((z) => z.name === zoneFilter) ? zoneFilter : '');
+  const models = $derived(listModels(overview, filter, summaries).filter((m) => zoneShown === '' || m.rows.some((r) => r.zone === zoneShown)));
+
+  /** One line over every server this dashboard knows: how many, how many streams are online and with errors, viewers. */
+  const totals = $derived.by(() => {
+    if (serverRows.length < 2) return null;
+    const up = serverRows.filter((r) => r.reachable);
+    return {
+      servers: serverRows.length,
+      down: serverRows.length - up.length,
+      streams: up.reduce((n, r) => n + (r.streams_total ?? 0), 0),
+      onair: up.reduce((n, r) => n + (r.streams_onair ?? 0), 0),
+      errors: up.reduce((n, r) => n + (r.streams_error ?? 0), 0),
+      sessions: up.reduce((n, r) => n + (r.sessions ?? 0), 0),
+    };
+  });
+  const standby = $derived(live.cluster?.overview?.standby ?? null);
+  const linkId = $derived(overview?.self.link_id ?? live.link?.id ?? null);
+  const refusals = $derived(live.link?.refusals ?? []);
+  const derivedWarnings = $derived(live.link?.derived_warnings ?? []);
+  const upstreamIds = $derived((overview?.nodes ?? []).filter((n) => n.relation === 'upstream').map((n) => n.id));
+  const edit = new ConfigEdit();
+  /** Bumped when the wizard closes, so the lists of join codes load again. */
+  let codesSeq = $state(0);
   const warnings = $derived(warningsOf(overview));
   const legacy = $derived(legacySentence(overview?.legacy));
   const taken = $derived({
@@ -135,6 +178,9 @@
 
   let busy = $state<string | null>(null);
   let adding = $state(false);
+  $effect(() => {
+    if (!adding) untrack(() => (codesSeq += 1));
+  });
 
   /** Shows the other server's dashboard in this one (the server switcher does the same). */
   async function openDashboard(model: RowModel) {
@@ -355,11 +401,13 @@
         </div>
       {/if}
 
-      {#if warnings.length > 0}
+      {#if warnings.length > 0 || derivedWarnings.length > 0}
         <ul class="cl-note" aria-label="Warnings">
-          {#each warnings as w (w)}<li>{w}</li>{/each}
+          {#each [...warnings, ...derivedWarnings] as w (w)}<li>{w}</li>{/each}
         </ul>
       {/if}
+
+      {#if standby}<ClusterStandby {standby} />{/if}
 
       {#if groups.length === 0}
         <EmptyState art="cluster" title="No other servers yet." text="Nodes are the other gammity servers: take channels from one, let one take yours, run several as one cluster, or open their dashboards from here.">
@@ -377,6 +425,22 @@
           </div>
           {#if auth.canAdmin}<button type="button" class="btn primary" onclick={() => (adding = true)}><Icon name="plus" size={15} /> Add node</button>{/if}
         </div>
+        {#if zones.length > 1}
+          <div class="zones">
+            <p class="t-meta">{zones.length} zones: {zones.map((z) => `${z.name} (${z.count} ${z.count === 1 ? 'node' : 'nodes'})`).join(', ')}.</p>
+            <div class="seg" role="group" aria-label="Show nodes of a zone">
+              <button type="button" aria-pressed={zoneShown === ''} onclick={() => (zoneFilter = '')}>All</button>
+              {#each zones as z (z.name)}<button type="button" aria-pressed={zoneShown === z.name} onclick={() => (zoneFilter = z.name)}>{z.name}</button>{/each}
+            </div>
+          </div>
+        {/if}
+        {#if totals}
+          <p class="sum num" role="status" data-totals>
+            {totals.servers} {totals.servers === 1 ? 'server' : 'servers'}{#if totals.down > 0}, <span class="cl-bad">{totals.down} unreachable</span>{/if}.
+            {int(totals.onair)} of {int(totals.streams)} streams online{#if totals.errors > 0}, <span class="cl-bad">{int(totals.errors)} with errors</span>{/if},
+            {int(totals.sessions)} sessions.
+          </p>
+        {/if}
         <ul class="list" aria-label="Nodes">
           {#each models as model (model.key)}
             <NodeRow
@@ -395,10 +459,29 @@
         </ul>
         {#if !auth.canAdmin}<p class="t-meta cl-none">Your role can look at the nodes{auth.canOperate ? ' and put neighbors in maintenance' : ''}, not change them.</p>{/if}
       {/if}
+
+      {#if linkId}<p class="t-meta idline">Link id of this server <strong class="mono">{linkId}</strong>. The other servers sign their requests to it.</p>{/if}
+
+      <MirrorRules {edit} upstreams={upstreamIds} canEdit={auth.canAdmin} orphans />
+
+      {#if refusals.length > 0}
+        <details class="refusals">
+          <summary>Refused requests since the start</summary>
+          <ul>
+            {#each refusals as r (r.reason)}<li><span class="mono">{r.reason}</span> <span class="num">{int(r.count)}</span></li>{/each}
+          </ul>
+        </details>
+      {/if}
+
+      {#if auth.canAdmin}
+        <JoinCodes kind="link" refresh={codesSeq} heading="Join codes for new peers" />
+        {#if clustered}<JoinCodes kind="cluster" refresh={codesSeq} heading="Join codes for new nodes" />{/if}
+      {/if}
     {/if}
   </div>
 {/if}
 
+<ConfigEditDialogs {edit} />
 <AddNodeWizard bind:open={adding} {clustered} {taken} {overview} onsave={saveEntry} />
 
 {#snippet entryNote()}
@@ -437,7 +520,7 @@
         {#each conversion.notes as n (n.path)}<li><span class="mono">{n.path}</span>: {n.message}</li>{/each}
       </ul>
     {/if}
-    {#if !conversion.lossless}<p class="t-small cl-bad">The convertOpen configuration would not resolve to the same servers, so it is not saved.</p>{/if}
+    {#if !conversion.lossless}<p class="t-small cl-bad">The converted configuration would not resolve to the same servers, so it is not saved.</p>{/if}
   {/if}
 {/snippet}
 <ReviewDialog
@@ -477,9 +560,41 @@
     gap: var(--s-2);
   }
   .list {
+    display: grid;
+    grid-template-columns: 2.25rem minmax(0, 1fr) 13.5rem 13.5rem auto;
     margin: 0;
     padding: 0;
     border-top: 1px solid var(--line);
+  }
+  @media (max-width: 1100px) {
+    .list {
+      display: block;
+    }
+  }
+  .zones {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s-3);
+    flex-wrap: wrap;
+  }
+  .zones p,
+  .idline {
+    margin: 0;
+  }
+  .sum {
+    margin: 0;
+    font-size: var(--t-body);
+    color: var(--ink-2);
+  }
+  .refusals ul {
+    margin: var(--s-2) 0 0;
+    padding-left: var(--s-4);
+  }
+  .refusals summary {
+    cursor: pointer;
+    font-size: var(--t-meta);
+    color: var(--ink-2);
   }
   .notes {
     margin: var(--s-2) 0 0;
