@@ -363,6 +363,7 @@ fn derived_stream(
         logo: web_url(meta.and_then(|m| m.logo_url.as_ref())),
         image: None,
         tvg_id: meta.and_then(|m| m.tvg_id.clone()),
+        provisioned: None,
         enabled: true,
         on_demand: rule.on_demand.resolve(),
         inputs: vec![Input::Gammity(input)],

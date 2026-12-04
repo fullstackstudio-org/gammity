@@ -356,6 +356,12 @@ pub(crate) async fn test_endpoint(
             }
             HookEndpoint::ConfigValidate(_) => test_validate(run, api, &caller, &config).await,
             HookEndpoint::EpgFetch(_) => test_epg(run, &caller, &config, endpoint.id()).await,
+            // The engines of these hook points follow in later tasks (round 2).
+            HookEndpoint::OutputResolve(_)
+            | HookEndpoint::SessionEvents(_)
+            | HookEndpoint::SourceDiscover(_) => {
+                run.failed("Testing this hook type is not available yet.")
+            }
         }
     };
     Ok(tokio::time::timeout(limit, test)

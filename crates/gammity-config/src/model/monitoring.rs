@@ -345,6 +345,15 @@ pub enum WebhookEvent {
     /// `events`. The stream is empty, `input` is the new short revision and `reason` the
     /// origin and the actor; the event carries no config content.
     ConfigChanged,
+    /// A hook endpoint of the notify kind (`session_events`) is dropping events because its
+    /// on-disk spool is full or its events grew too old while the receiver was away. Once
+    /// per episode. The stream is empty, `input` names the hook id, `reason` what was
+    /// dropped.
+    HookQueueDropping,
+    /// A provisioning source has a proposal that waits for review: an automatic apply was
+    /// held back (too many channels gone, or an item that does not validate). The stream is
+    /// empty, `input` names the source, `reason` why.
+    ProvisioningPending,
 }
 
 impl WebhookEvent {
@@ -396,6 +405,8 @@ impl WebhookEvent {
             Self::HookFailing => "hook_failing",
             Self::HookRecovered => "hook_recovered",
             Self::ConfigChanged => "config_changed",
+            Self::HookQueueDropping => "hook_queue_dropping",
+            Self::ProvisioningPending => "provisioning_pending",
         }
     }
 
@@ -417,7 +428,7 @@ impl WebhookEvent {
     }
 
     /// Every event.
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 46] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -462,6 +473,8 @@ impl WebhookEvent {
         Self::HookFailing,
         Self::HookRecovered,
         Self::ConfigChanged,
+        Self::HookQueueDropping,
+        Self::ProvisioningPending,
     ];
 }
 

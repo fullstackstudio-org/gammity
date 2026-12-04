@@ -1747,6 +1747,114 @@ export type HookEndpoint = {
   /** `http://` or `https://` URL that receives the request. Exactly one of `url` and
    * `exec`. Redirects are never followed. */
   url?: string | null;
+} | {
+  /** Host names the endpoint may point an output at: names, `*.suffix` patterns or IP
+   * addresses. Without it, an answer's `url` must have the host of the configured address
+   * (the key, the credentials, the path and the query may change), so a mistaken or
+   * compromised hook cannot send the stream elsewhere. Loopback, link-local, unspecified
+   * and multicast addresses and `localhost` are refused unless listed here. */
+  allowed_hosts?: string[];
+  /** Seconds an answer is reused when it carries no `ttl_s` of its own. 0 (default) asks
+   * on every connect. */
+  cache_s?: number;
+  /** Disabled endpoints are not called: an output bound to one connects to its configured
+   * address with its configured credentials. */
+  enabled?: boolean;
+  /** A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`
+   * is set in the config file. */
+  exec?: HookExec | null;
+  /** Extra request headers (for example `Authorization`); the values are secrets. For a URL
+   * endpoint only. */
+  headers?: Record<string, Secret>;
+  /** Unique id; `outputs[].resolve.hook` and `outputs[].push.resolve.hook` refer to it. */
+  id: string;
+  /** Most calls in flight at the same time; further calls wait. Without a value a URL
+   * endpoint allows 8 and a script 2 (at most 256, and 16 for a script). */
+  max_concurrency?: number | null;
+  /** Seconds past its time-to-live an earlier answer may still be used while the endpoint
+   * fails (never after the destination refused the credentials). Default: 300. */
+  max_stale_s?: number;
+  /** What happens when the endpoint fails or does not answer and no earlier answer can be
+   * used. `fail` (default): the output does not connect and its normal reconnect backoff
+   * is the retry. `configured`: the output connects with its configured address and
+   * credentials, as if it had no hook. */
+  on_error?: ResolveOnError;
+  /** Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+   * timestamp and the body. For a URL endpoint only. */
+  secret?: Secret | null;
+  /** Timeout of one call, in milliseconds. Default: 3000. */
+  timeout_ms?: number;
+  type: "output_resolve";
+  /** `http://` or `https://` URL that receives the request. Exactly one of `url` and
+   * `exec`. Redirects are never followed. */
+  url?: string | null;
+} | {
+  /** Most events in one batch. Default: 200. */
+  batch_max?: number;
+  /** Longest wait, in milliseconds, for a batch to fill before it is sent. Default: 1000. */
+  batch_ms?: number;
+  /** Disabled endpoints receive nothing and keep no spool. */
+  enabled?: boolean;
+  /** Which events to deliver: a list of `start`, `update` and `end`. Empty (default):
+   * `start` and `end`. `update` needs `update_s`. */
+  events?: SessionHookEvent[];
+  /** A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`
+   * is set in the config file. */
+  exec?: HookExec | null;
+  /** Extra request headers (for example `Authorization`); the values are secrets. For a URL
+   * endpoint only. */
+  headers?: Record<string, Secret>;
+  /** Unique id; also the name of its spool directory below `settings.data_dir`. */
+  id: string;
+  /** Seconds an undelivered event is kept; older events are dropped (and counted).
+   * Default: 86400. */
+  max_age_s?: number;
+  /** Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+   * timestamp and the body. For a URL endpoint only. */
+  secret?: Secret | null;
+  /** Size of the on-disk spool in MiB. When the receiver stays away and the spool is full,
+   * the oldest events are dropped (and counted). Default: 64. */
+  spool_mb?: number;
+  /** Only the sessions of these streams: stream ids or `tag:<tag>`. Empty (default): every
+   * stream. */
+  streams?: string[];
+  /** Timeout of one batch, in milliseconds. Default: 10000. */
+  timeout_ms?: number;
+  type: "session_events";
+  /** Seconds between the progress records (`session.update`) of every session still open.
+   * 0 (default) is off, else 60 to 86400. */
+  update_s?: number;
+  /** `http://` or `https://` URL that receives the batches. Exactly one of `url` and
+   * `exec`. Redirects are never followed. Sessions are personal data: use `https://` and
+   * a `secret`. */
+  url?: string | null;
+} | {
+  /** Host names the channels' inputs may point at: names, `*.suffix` patterns or IP
+   * addresses. When set, a channel with an input on any other host is refused. Loopback,
+   * link-local and unspecified addresses and `localhost` are refused unless listed here. */
+  allowed_hosts?: string[];
+  /** Disabled endpoints are not called: a source that names one keeps its last answer. */
+  enabled?: boolean;
+  /** A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`
+   * is set in the config file. */
+  exec?: HookExec | null;
+  /** Extra request headers (for example `Authorization`); the values are secrets. For a URL
+   * endpoint only. */
+  headers?: Record<string, Secret>;
+  /** Unique id; `provisioning.sources[].hook` refers to it. */
+  id: string;
+  /** Most calls in flight at the same time; further calls wait. Without a value a URL
+   * endpoint allows 8 and a script 2 (at most 256, and 16 for a script). */
+  max_concurrency?: number | null;
+  /** Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+   * timestamp and the body. For a URL endpoint only. */
+  secret?: Secret | null;
+  /** Timeout of one call, in milliseconds. Default: 30000. */
+  timeout_ms?: number;
+  type: "source_discover";
+  /** `http://` or `https://` URL that receives the request. Exactly one of `url` and
+   * `exec`. Redirects are never followed. */
+  url?: string | null;
 };
 
 /** A local script that serves a hook instead of a URL. **Insecure**: the script runs with the
@@ -1834,6 +1942,11 @@ export interface HttpPush {
   /** Largest number of uploads waiting. When the destination is slower than the stream,
    * the oldest waiting upload is dropped (and counted). Default: 64. */
   queue?: number;
+  /** Ask a hook for the destination and the credentials (`url`, `headers`, `auth`) before
+   * the first upload and again when they expire or the server refuses them, for example
+   * temporary S3 credentials. The configured `url` stays required: it is the fallback and
+   * the host the answer is checked against. See docs/hooks.md. */
+  resolve?: OutputResolve | null;
   /** Retries of a failed upload (connection errors, 408, 429 and 5xx), with a growing
    * pause. Default: 3. */
   retries?: number;
@@ -3365,6 +3478,10 @@ export type Output = {
    * rendition id or `source` (the stream before transcoding). Default: the whole ABR
    * ladder for `hls` and `dash`, the primary (first) rendition for the other types. */
   rendition?: string | null;
+  /** Ask a hook for the destination, the stream id and the passphrase every time the
+   * output connects. Caller mode only. The configured `host` and `port` stay required:
+   * they are the fallback and what the answer is checked against. See docs/hooks.md. */
+  resolve?: OutputResolve | null;
   /** Scramble the output with BISS. Not supported yet by the runtime: validation rejects it. */
   scramble?: OutputScramble | null;
   /** Listener only: serve the callers on the shared SRT port of the server (`srt.port`)
@@ -3467,6 +3584,10 @@ export type Output = {
    * rendition id or `source` (the stream before transcoding). Default: the whole ABR
    * ladder for `hls` and `dash`, the primary (first) rendition for the other types. */
   rendition?: string | null;
+  /** Ask a hook for the destination and the stream key every time the output connects, for
+   * example a key from a vault. Push mode only. The configured `url` stays required: it
+   * is the fallback and the host the answer is checked against. See docs/hooks.md. */
+  resolve?: OutputResolve | null;
   /** The stage of a placed stream this output runs with: `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
@@ -3590,6 +3711,11 @@ export type Output = {
    * rendition id or `source` (the stream before transcoding). Default: the whole ABR
    * ladder for `hls` and `dash`, the primary (first) rendition for the other types. */
   rendition?: string | null;
+  /** Ask a hook for the destination and the credentials (`url`, `headers`, `auth`) every
+   * time the output connects, for example a short-lived token. The configured `url` stays
+   * required: it is the fallback and the host the answer is checked against. See
+   * docs/hooks.md. */
+  resolve?: OutputResolve | null;
   /** The stage of a placed stream this output runs with: `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
@@ -3649,6 +3775,20 @@ export interface OutputDrm {
   scheme?: DrmScheme;
   /** The DRM systems signalled in the manifest or playlists. Default: `["clearkey"]`. */
   systems?: DrmSystem[];
+}
+
+/** The binding of a push output to an `output_resolve` endpoint: the output's destination and
+ * credentials are asked from the hook when it connects. For `rtmp` outputs in push mode,
+ * `srt` outputs in caller mode and `http_push` outputs, and (as `push.resolve`) for the
+ * upload of `hls` and `dash` outputs. The configured address stays required: it is the label,
+ * the fallback and the host the answer is checked against. */
+export interface OutputResolve {
+  /** Id of an `output_resolve` endpoint in `hooks.endpoints`. */
+  hook: string;
+  /** Values sent to the hook with every call (at most 16 entries of 256 characters), for
+   * example the channel at the platform. They are shown in the dashboard and the API: do
+   * not put credentials here. */
+  params?: Record<string, string>;
 }
 
 /** How an output is scrambled. The `type` key selects the variant. */
@@ -3821,6 +3961,85 @@ export interface ProviderTls {
   key?: string | null;
 }
 
+/** How a proposal is applied. */
+export type ProvisionApply = "review" | "auto";
+
+/** A stream field that a provisioning source may own: the source sets it when the stream is
+ * made and keeps it in step afterwards (only when the answer carries it). */
+export type ProvisionField = "name" | "category" | "logo" | "tvg_id" | "inputs" | "description" | "tags" | "service_name" | "provider";
+
+/** What happens to a stream whose channel is no longer in the provider's list. Only judged
+ * when the answer says it is `complete`. */
+export type ProvisionOnMissing = "disable" | "remove" | "keep";
+
+/** The marker on a stream that a provisioning source made. It, not the stream id, links the
+ * stream to its channel at the provider, so an operator may rename the stream. */
+export interface Provisioned {
+  /** The channel's key at the provider (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`). */
+  key: string;
+  /** Set by provisioning when the channel is no longer in the provider's list and the
+   * stream was disabled for it; cleared again when the channel returns. */
+  missing?: boolean;
+  /** Id of the provisioning source. */
+  source: string;
+}
+
+/** The `provisioning` section: the sources that create and update streams from a list. */
+export interface Provisioning {
+  /** The sources. Each one asks its hook for a list and turns it into a proposal; what is
+   * done with the proposal depends on its `apply` setting. Applies live: nothing
+   * restarts, and only an applied proposal changes streams. */
+  sources?: ProvisioningSource[];
+}
+
+/** One provisioning source. The `type` key selects what it does. */
+export type ProvisioningSource = {
+  /** `review` (default): the operator applies the proposal. `auto`: gammity applies it,
+   * within the limits of `max_missing_pct`. */
+  apply?: ProvisionApply;
+  /** Disabled sources are not asked and propose nothing; their streams stay as they are. */
+  enabled?: boolean;
+  /** The stream fields the provider owns. On a later run only the owned fields that the
+   * answer carries are compared and updated. Empty (default): `name`, `category`, `logo`,
+   * `tvg_id` and `inputs`. Also allowed: `description`, `tags`, `service_name`,
+   * `provider`. */
+  fields?: ProvisionField[];
+  /** Id of a `source_discover` endpoint in `hooks.endpoints`. */
+  hook: string;
+  /** Unique id; shown on the streams it made and used as the actor `hook:<id>` of an
+   * automatic apply. */
+  id: string;
+  /** Prefix of the ids of the streams made here: the prefix plus the channel key in lower
+   * case. Lower case letters, digits, `_` and `-`, at most 16 characters, unique among
+   * the sources. Default: the source id plus `-`. */
+  id_prefix?: string | null;
+  /** Channel keys to skip: they are never made into streams and never proposed. */
+  ignore?: string[];
+  /** Most channels an answer may list; a longer list is refused. Default: 5000. */
+  max_channels?: number;
+  /** With `apply: "auto"`: when a run would disable or remove more than this percentage
+   * of the source's streams, nothing is applied and the proposal waits for review.
+   * Default: 20. */
+  max_missing_pct?: number;
+  /** What happens to a stream whose channel is gone from a `complete` answer: `disable`
+   * (default), `remove` or `keep`. */
+  on_missing?: ProvisionOnMissing;
+  /** Values sent to the hook with every call (at most 16 entries of 256 characters), for
+   * example the package to list. They are shown in the dashboard and the API: do not put
+   * credentials here. */
+  params?: Record<string, string>;
+  /** Seconds between two runs. 0 asks only on demand ("Run now"), else 60 to 604800.
+   * Default: 3600. */
+  refresh_s?: number;
+  /** Id of the template stream: a stream that must be disabled (it is never started) and
+   * is never changed by provisioning. A new channel becomes a copy of it with the
+   * provider's fields on top; everything the provider does not own (outputs, processing,
+   * DVR, backup policy, access) comes from the template once and belongs to the operator
+   * afterwards. */
+  template: string;
+  type: "discover";
+};
+
 /** PSI handling. */
 export interface Psi {
   /** Pass the conditional access table (CAT) of the input on, or remove it. Default: removed. */
@@ -3956,7 +4175,7 @@ export type Require2fa = false | ("admins" | "all");
 /** How the picture is fitted to `width` x `height`. */
 export type Resize = "scale" | "fit" | "crop";
 
-/** What an `input_resolve` endpoint does when it fails or does not answer. */
+/** What an `input_resolve` or `output_resolve` endpoint does when it fails or does not answer. */
 export type ResolveOnError = "fail" | "configured";
 
 /** Role of a user or API token. */
@@ -4147,6 +4366,9 @@ export interface ServiceInfo {
    * input is kept. */
   type?: number | null;
 }
+
+/** The events a `session_events` endpoint can be sent. */
+export type SessionHookEvent = "start" | "update" | "end";
 
 /** What gammity records about the viewing sessions of its clients (HTTP-TS, HLS, DASH, SRT).
  * The records feed the statistics page, `GET /api/v1/stats/*` and the CSV export, and the
@@ -4469,6 +4691,10 @@ export interface Stream {
   play?: PlayPolicy | null;
   /** Processing of the transport stream. */
   processing?: Processing;
+  /** Set on a stream that a provisioning source made (`provisioning.sources`): the source
+   * and the channel key at the provider. It links the stream to its channel, so the id can
+   * be renamed. Written by provisioning; remove it to take the stream over. */
+  provisioned?: Provisioned | null;
   /** Picture and audio quality monitoring (black, frozen picture, silence, loudness):
    * overrides of `settings.quality`. Needs ffmpeg. A change restarts only the monitor,
    * never the stream. See `docs/quality.md`. */
@@ -5325,7 +5551,7 @@ export interface VideoEncode {
 export type VideoOverride = CopyMarker | Record<string, unknown>;
 
 /** An event a webhook can be told about. */
-export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag" | "tls_cert_expiring" | "listener_failed" | "hook_failing" | "hook_recovered" | "config_changed";
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag" | "tls_cert_expiring" | "listener_failed" | "hook_failing" | "hook_recovered" | "config_changed" | "hook_queue_dropping" | "provisioning_pending";
 
 /** Orbital position side. */
 export type WestEast = "west" | "east";

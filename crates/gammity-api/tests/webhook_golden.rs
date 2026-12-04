@@ -68,6 +68,7 @@ fn sample(kind: WebhookEvent) -> Event {
         }
         K::DvrSyncLag | K::TlsCertExpiring | K::ListenerFailed => {}
         K::HookFailing | K::HookRecovered | K::ConfigChanged => {}
+        K::HookQueueDropping | K::ProvisioningPending => {}
     }
     e
 }
@@ -187,6 +188,8 @@ fn the_golden_table_covers_every_original_event() {
                 | WebhookEvent::HookFailing
                 | WebhookEvent::HookRecovered
                 | WebhookEvent::ConfigChanged
+                | WebhookEvent::HookQueueDropping
+                | WebhookEvent::ProvisioningPending
         ) {
             continue;
         }

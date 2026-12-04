@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::defaults::{self as d, is_default, is_false};
+use super::hooks::OutputResolve;
 use crate::secret::Secret;
 
 /// HTTP method of an upload.
@@ -134,6 +135,12 @@ pub struct HttpPush {
     #[schemars(transform = d::push_queue::schema)]
     #[schemars(range(min = 1))]
     pub queue: u32,
+    /// Ask a hook for the destination and the credentials (`url`, `headers`, `auth`) before
+    /// the first upload and again when they expire or the server refuses them, for example
+    /// temporary S3 credentials. The configured `url` stays required: it is the fallback and
+    /// the host the answer is checked against. See docs/hooks.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolve: Option<OutputResolve>,
 }
 
 /// MPEG-TS pushed over one long HTTP request (`type: "http_push"`): a chunked `POST` or
@@ -204,4 +211,10 @@ pub struct HttpPushOutput {
     #[schemars(transform = d::rtmp_reconnect_s::schema)]
     #[schemars(range(min = 1))]
     pub reconnect_s: u32,
+    /// Ask a hook for the destination and the credentials (`url`, `headers`, `auth`) every
+    /// time the output connects, for example a short-lived token. The configured `url` stays
+    /// required: it is the fallback and the host the answer is checked against. See
+    /// docs/hooks.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolve: Option<OutputResolve>,
 }
