@@ -180,8 +180,7 @@ impl Source {
                 "12",
                 "-flags",
                 "+ildct+ilme",
-                "-top",
-                "1",
+                // Field order comes from `interlace=scan=tff` in the source filter; ffmpeg 9 removed `-top`.
             ],
             (_, false) => vec![
                 "-c:v",
