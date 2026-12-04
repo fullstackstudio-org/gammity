@@ -188,6 +188,8 @@ pub struct MemberFacts {
     pub counters: Counters,
     /// The bound of the clock offset these moments were converted with, microseconds.
     pub clock_bound_us: i64,
+    /// The bound of the drift these rates were converted with, parts per billion.
+    pub clock_drift_err_ppb: i64,
 }
 
 impl MemberFacts {

@@ -434,6 +434,7 @@ fn plans_and_facts_convert_between_the_clocks() {
         offset_us: 7_000_000,
         bound_us: 200,
         drift_ppb: 100_000,
+        drift_err_ppb: 2_000,
         best_rtt_us: 400,
     };
     let plan = Plan {
@@ -508,6 +509,7 @@ fn plans_and_facts_convert_between_the_clocks() {
     assert!(m.fed());
     assert!(!m.policy.auto);
     assert_eq!(m.clock_bound_us, 200);
+    assert_eq!(m.clock_drift_err_ppb, 2_000);
 }
 
 #[test]

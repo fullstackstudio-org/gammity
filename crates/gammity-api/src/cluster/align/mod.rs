@@ -5,12 +5,14 @@
 //! - [`exchange`]: the signed route `POST /cluster/v1/align/exchange`, its wire format, the
 //!   member side and the conversions between the clocks.
 //! - [`plan`]: the decider's data in the decider's clock.
+//! - [`decider`]: the pure decider: from the members' facts to plans.
 //!
 //! [`Align`] is the state of this node: the streams it aligns (given by the wiring through
 //! [`AlignStreams`]), what it last heard from a decider, and, on the decider, one link per
 //! member (its clock fit, whether an exchange is in flight, whether it knows the route).
 
 pub mod clockfit;
+pub mod decider;
 pub mod exchange;
 pub mod plan;
 

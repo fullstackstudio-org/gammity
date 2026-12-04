@@ -60,6 +60,9 @@ pub struct Estimate {
     pub bound_us: i64,
     /// How much faster the member's clock runs, parts per billion (0 while not known).
     pub drift_ppb: i64,
+    /// The drift is right within this, parts per billion ([`DRIFT_PRIOR_PPB`] while not
+    /// known).
+    pub drift_err_ppb: i64,
     /// The smallest round trip of the window, microseconds.
     pub best_rtt_us: i64,
 }
@@ -73,6 +76,7 @@ impl Estimate {
             offset_us: 0,
             bound_us: 0,
             drift_ppb: 0,
+            drift_err_ppb: 0,
             best_rtt_us: 0,
         }
     }
@@ -245,6 +249,7 @@ impl ClockFit {
             offset_us: base.offset + scale(at_us - base.mid, drift),
             bound_us: bound_of(base),
             drift_ppb: drift,
+            drift_err_ppb: err,
             best_rtt_us: self.window.iter().map(|s| s.half * 2).min().unwrap_or(0),
         })
     }
@@ -404,6 +409,7 @@ mod tests {
             offset_us: 0,
             bound_us: 0,
             drift_ppb: 100_000,
+            drift_err_ppb: 0,
             best_rtt_us: 0,
         };
         for r in [-300_000, 0, 7, 250_000] {

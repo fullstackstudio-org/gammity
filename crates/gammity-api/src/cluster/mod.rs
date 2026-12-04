@@ -29,6 +29,8 @@
 //! appear in logs, the API or the audit log.
 
 pub mod align;
+#[cfg(test)]
+mod align_sim;
 pub mod assignments;
 pub mod balancer;
 pub mod capacity;

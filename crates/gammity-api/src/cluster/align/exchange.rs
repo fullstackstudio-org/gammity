@@ -579,6 +579,7 @@ pub fn member_facts(node: &str, clock: &Estimate, f: &WireFacts) -> MemberFacts 
             gaps: f.counters.gaps,
         },
         clock_bound_us: clock.bound_us,
+        clock_drift_err_ppb: clock.drift_err_ppb,
     }
 }
 
