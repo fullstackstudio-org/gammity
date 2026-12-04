@@ -258,6 +258,11 @@ export const ROLE_HELP: Record<string, string> = {
  * whose key is neither here, nor in FIELD_LABELS, nor made of everyday words.
  */
 export const KEY_LABELS: Record<string, string> = {
+  // Nodes
+  relation: 'What it is to this server',
+  own: 'Kept by the node itself',
+  local: 'Kept on the node',
+  failover: 'Other upstreams to fail over to',
   // Adapters, descrambling and CAS
   max_services: 'Most channels to descramble',
   ts_node: 'Transport stream device',
@@ -451,7 +456,7 @@ export const ENUM_LABELS: Record<string, Record<string, string>> = {
  */
 export const ENUM_WORDS: Record<string, string> = {
   // General
-  on: 'On', off: 'Off', auto: 'Automatic', none: 'None', any: 'Any', all: 'All', both: 'Both', other: 'Other',
+  inputs: 'Inputs', on: 'On', off: 'Off', auto: 'Automatic', none: 'None', any: 'Any', all: 'All', both: 'Both', other: 'Other',
   enabled: 'On', disabled: 'Off', manual: 'Manual', always: 'Always', single: 'Single', false: 'Nobody',
   input: 'Input', output: 'Output', source: 'Source', stream: 'Stream', user: 'Signed-in users', root: 'Root',
   allow: 'Allow', deny: 'Deny', stop: 'Stop', fail: 'Fail', pause: 'Pause', copy: 'Copy', drop: 'Remove',
