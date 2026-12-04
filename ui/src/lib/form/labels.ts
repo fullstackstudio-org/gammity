@@ -573,7 +573,7 @@ export const ENUM_WORDS: Record<string, string> = {
   mirror_down: 'A mirror stops', buffer_underrun: 'A buffer runs empty', softcam_failover: 'A softcam fails over', softcam_recovered: 'A softcam recovers',
   dvr_sync_lag: 'Recording mirror falls behind', tls_cert_expiring: 'A certificate is about to expire', listener_failed: 'A listener fails to start',
   // Hooks
-  hook: 'Hook (your own service)', input_resolve: 'Resolve an input address', config_validate: 'Check config changes', epg_fetch: 'Fetch the programme guide', output_resolve: 'Resolve an output address and key', session_events: 'Send session events',
+  hook: 'Hook (your own service)', input_resolve: 'Resolve an input address', config_validate: 'Check config changes', epg_fetch: 'Fetch the programme guide', output_resolve: 'Resolve an output address and key', session_events: 'Send session events', source_discover: 'List channels for provisioning',
   configured: 'Use the configured address', hook_failing: 'A hook starts failing', hook_queue_dropping: 'A hook loses events', start: 'Start', update: 'Progress', end: 'End', hook_recovered: 'A hook recovers', config_changed: 'The config is changed',
   // Syslog facilities
   kern: 'Kernel', mail: 'Mail', daemon: 'Daemon', auth: 'Authorization', syslog: 'Syslog', lpr: 'Printer', news: 'News', uucp: 'UUCP', cron: 'Cron',
