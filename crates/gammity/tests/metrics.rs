@@ -99,7 +99,9 @@ fn parse(text: &str) -> HashMap<String, f64> {
                             "result",
                             "priority",
                             "indicator",
-                            "path"
+                            "path",
+                            "source",
+                            "action"
                         ]
                         .contains(&k),
                         "unexpected label {k}"
