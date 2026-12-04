@@ -3,7 +3,8 @@
 // The media library: the Media page (upload, the page of a file with rename, used by and delete), the picker in the fallback
 // control of a stream, and the bulk "Set fallback" with its review.
 
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from './test';
+import { PORT } from './worker';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +15,7 @@ const root = resolve(here, '..', '..');
 const FIXTURES = join(root, 'tests', 'fixtures');
 const SHOTS = process.env.GAMMITY_SHOTS ?? join(RUN_DIR, 'shots');
 const PASSWORD = 'e2e-password-1';
-const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
+const port = PORT;
 
 interface Input {
   id: string;
@@ -44,7 +45,8 @@ async function admin(playwright: { request: { newContext: (o: { baseURL: string 
 
 const main = () => ({ type: 'file', id: 'main', path: join(FIXTURES, 'h264_aac_spts.ts'), loop: true });
 
-test.beforeAll(async ({ playwright }) => {
+test.beforeAll(async ({ playwright, gammity }, testInfo) => {
+  await gammity.forFile(testInfo.file);
   mkdirSync(SHOTS, { recursive: true });
   const { api, csrf, rev } = await admin(playwright);
   for (const id of ['mf-a', 'mf-b']) {

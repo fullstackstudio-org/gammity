@@ -2,16 +2,16 @@
 // removed at the end, so the other tests keep their two streams.
 // "Common changes" on the bulk editor page: one click, a small form, the same review, one save.
 
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from './test';
+import { CONFIG, PORT } from './worker';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..', '..');
-const CONFIG = join(here, '.run', 'config.json');
 const PASSWORD = 'e2e-password-1';
-const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
+const port = PORT;
 
 interface FileStream {
   id: string;
@@ -38,7 +38,8 @@ async function admin(playwright: { request: { newContext: (o: { baseURL: string 
 const IDS = ['rc-a', 'rc-b', 'rc-c', 'rc-d', 'rc-e'];
 const input = () => ({ type: 'file', id: 'main', path: join(root, 'tests', 'fixtures', 'h264_aac_spts.ts'), loop: true });
 
-test.beforeAll(async ({ playwright }) => {
+test.beforeAll(async ({ playwright, gammity }, testInfo) => {
+  await gammity.forFile(testInfo.file);
   const { api, csrf, rev } = await admin(playwright);
   // rc-d has a preview output already; the others have none.
   const streams = IDS.map((id, i) => ({

@@ -1,7 +1,7 @@
 // The capture device picker of the new stream wizard (AD-74), with a mocked device listing: the
 // server of the test run has no webcam (and on a host that is not Linux refuses capture inputs),
 // so the wizard is driven up to the review dialog, which shows the input the picker made.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
 import { login } from './helpers';
 
 const wizard = (page: Page) => page.getByRole('region', { name: 'New stream', exact: true });

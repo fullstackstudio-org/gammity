@@ -1,14 +1,15 @@
 // Known clients: naming the machines that pull streams. The Settings section (a calm form with the
 // addresses checked while typing) and the Client column of the sessions list, against a real
 // `gammity run`. A viewer on loopback stands in for the machine.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
+import { PORT } from './worker';
 import { writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { join } from 'node:path';
 import { CONFIG, RUN_DIR, configInFile, login, reviewAndSave } from './helpers';
 import { pick } from './pick';
 
-const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
+const port = PORT;
 
 /** A client that keeps pulling the `demo` stream until it is destroyed. */
 function viewer(query = ''): Promise<http.ClientRequest> {

@@ -4,7 +4,7 @@
 // administrators only, deleting the archive up to a time. Against a real
 // `gammity run` whose stream `second` records into an archive (see e2e/serve.mjs).
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
 import { unsavedBar } from './helpers';
 
 const PASSWORD = 'e2e-password-1';

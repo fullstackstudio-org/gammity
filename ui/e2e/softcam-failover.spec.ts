@@ -3,7 +3,7 @@
 // options". The global default in Settings > DVB & CAS is the place that sets the same list for
 // every channel that follows it. The server is real; the config it returns holds three softcams
 // and saving is mocked, so the real config file stays as it is.
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { login } from './helpers';
 import { pick } from './pick';
 

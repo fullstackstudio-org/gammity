@@ -2,13 +2,14 @@
 // has no ffmpeg result worth relying on and no stream that is transcoded, so the stored stream, the
 // worker and its renditions come from routes of this file (and the WebSocket is filtered where it
 // would overwrite them). Nothing is saved: the review dialog shows what saving would write.
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from './test';
+import { PORT } from './worker';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const PASSWORD = 'e2e-password-1';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
+const port = PORT;
 
 const CAPS = {
   probed_at_ms: Date.now(),
@@ -405,7 +406,8 @@ async function setReview(api: APIRequestContext, csrf: string, review: boolean) 
 }
 
 test.describe('the plain switch-on saves', () => {
-  test.beforeAll(async ({ playwright }) => {
+  test.beforeAll(async ({ playwright, gammity }, testInfo) => {
+    await gammity.forFile(testInfo.file);
     const { api, csrf, rev } = await admin(playwright);
     for (const id of ON_IDS) {
       const data = {
@@ -463,7 +465,8 @@ test.describe('the plain switch-on saves', () => {
 
 test.describe('changing the codec of a track', () => {
   const ID = 'tc-codec';
-  test.beforeAll(async ({ playwright }) => {
+  test.beforeAll(async ({ playwright, gammity }, testInfo) => {
+    await gammity.forFile(testInfo.file);
     const { api, csrf, rev } = await admin(playwright);
     const data = {
       id: ID,

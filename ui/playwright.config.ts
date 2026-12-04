@@ -1,8 +1,16 @@
-// End-to-end tests of the dashboard against a real `gammity run` (see e2e/serve.mjs). Opt-in:
-// `npm run test:e2e` builds the UI and the binary and needs a Playwright browser (docs/testing.md).
+// End-to-end tests of the dashboard against a real `gammity run`. Opt-in: `npm run test:e2e` builds
+// the UI and needs a Playwright browser (docs/testing.md); the global setup builds the binary.
+//
+// Parallel runs: every worker starts its own gammity (e2e/test.ts, e2e/server.mjs) on its own port,
+// GAMMITY_E2E_PORT (18080) + 20 x worker slot, with its own run directory ui/e2e/.run/w<slot>
+// (config.json, data/, the fake DVB scenario, gammity.log). Each spec file starts on a fresh server
+// with the initial config, so files do not depend on each other or on their order. The files run in
+// parallel; the tests inside a file run in order on that file's server.
+//
+// GAMMITY_E2E_WORKERS sets the number of workers (default 4; 1 runs everything one after another).
 import { defineConfig, devices } from '@playwright/test';
 
-const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
+const workers = Number(process.env.GAMMITY_E2E_WORKERS ?? 4);
 
 // GAMMITY_E2E_BROWSER=firefox|webkit runs the tests in that engine (default: chromium; install it with
 // `npx playwright install firefox webkit`). docs/compatibility.md records which specs pass in which engine.
@@ -16,14 +24,15 @@ if (!(browser in browsers)) throw new Error(`GAMMITY_E2E_BROWSER must be one of 
 
 export default defineConfig({
   testDir: 'e2e',
-  // One server and one config file: the tests run one after the other, in file order.
   fullyParallel: false,
-  workers: 1,
+  workers,
   retries: 0,
   reporter: [['list']],
   outputDir: 'e2e/.run/results',
+  globalSetup: './e2e/global-setup.ts',
+  globalTeardown: './e2e/global-teardown.ts',
   use: {
-    baseURL: `http://127.0.0.1:${port}`,
+    // baseURL follows the worker's server (e2e/test.ts).
     // GAMMITY_E2E_CHANNEL=chrome runs the tests in an installed Google Chrome instead of the
     // Playwright download (no `playwright install` needed).
     channel: process.env.GAMMITY_E2E_CHANNEL || undefined,
@@ -31,11 +40,4 @@ export default defineConfig({
     screenshot: 'only-on-failure',
   },
   projects: [{ name: browser, use: browsers[browser] }],
-  webServer: {
-    command: 'node e2e/serve.mjs',
-    url: `http://127.0.0.1:${port}/api/v1/health`,
-    reuseExistingServer: false,
-    timeout: 240_000,
-    stdout: 'pipe',
-  },
 });

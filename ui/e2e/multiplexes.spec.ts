@@ -1,5 +1,5 @@
 // Multiplexes, and the adapter form that picks one. Runs before the stream page specs read the multiplex.
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { pick } from './pick';
 import { login, multiplexesInFile, reviewAndSave, sectionTab, unsavedBar } from './helpers';
 

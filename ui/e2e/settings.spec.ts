@@ -1,5 +1,6 @@
 // Settings: sections, the schema-driven forms, saving with the review dialog, users and the raw config.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
+import { PORT } from './worker';
 import { readFileSync } from 'node:fs';
 import { SCHEMA, configInFile, confirmSave, login, reviewAndSave, reviewButton, settingsMenu, signedIn, streamsInFile } from './helpers';
 
@@ -231,12 +232,12 @@ test('settings: change the log level and add an http listener, review the diff a
 
   await page.goto('/#/settings/network');
   await page.getByRole('region', { name: 'Listeners', exact: true }).getByRole('button', { name: 'Add listener' }).click();
-  await page.getByRole('region', { name: 'listener 2' }).getByLabel(/^Bind/).fill('127.0.0.1:18099');
+  await page.getByRole('region', { name: 'listener 2' }).getByLabel(/^Bind/).fill(`127.0.0.1:${PORT + 19}`);
   await reviewAndSave(page);
   await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
   await expect
     .poll(() => (configInFile().http.listeners as { bind: string }[]).map((l) => l.bind))
-    .toEqual([`127.0.0.1:${process.env.GAMMITY_E2E_PORT ?? 18080}`, '127.0.0.1:18099']);
+    .toEqual([`127.0.0.1:${PORT}`, `127.0.0.1:${PORT + 19}`]);
 });
 
 async function setFeature(page: Page, name: string, on: boolean) {

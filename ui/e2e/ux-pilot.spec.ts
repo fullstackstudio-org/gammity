@@ -7,7 +7,8 @@
 // GAMMITY_UX_SHOTS=<name> also writes screenshots (1440 and 390 wide) of the screens to
 // ui/test-results/ux/<name>/, for a before/after comparison of a design change.
 
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from './test';
+import { PORT } from './worker';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,7 +17,7 @@ import { CONFIG } from './helpers';
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..', '..');
 const PASSWORD = 'e2e-password-1';
-const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
+const port = PORT;
 const SHOTS = process.env.GAMMITY_UX_SHOTS;
 const shotDir = SHOTS ? join(here, '..', 'test-results', 'ux', SHOTS) : '';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -50,7 +51,8 @@ async function setReview(api: APIRequestContext, csrf: string, on: boolean) {
 let ownAdapter = false;
 let adapterId = 'uxt';
 
-test.beforeAll(async ({ playwright }) => {
+test.beforeAll(async ({ playwright, gammity }, testInfo) => {
+  await gammity.forFile(testInfo.file);
   const { api, csrf, rev } = await admin(playwright);
   // The DVB spec may have added an adapter on device 0 already: use it, or add one.
   const cfg = ((await (await api.get('/api/v1/config')).json()) as { data: { config: { adapters?: { id: string; adapter: number }[] } } }).data.config;

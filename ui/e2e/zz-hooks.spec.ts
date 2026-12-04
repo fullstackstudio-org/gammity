@@ -5,12 +5,13 @@
 // and the status block says what uses each hook.
 // The e2e server runs with scripts off, which is what most of these specs are about.
 
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from './test';
+import { PORT } from './worker';
 import { configInFile, login, reviewAndSave } from './helpers';
 import { pick } from './pick';
 
 const PASSWORD = 'e2e-password-1';
-const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
+const port = PORT;
 const STREAM = 'hooked';
 
 async function admin(playwright: { request: { newContext: (o: { baseURL: string }) => Promise<APIRequestContext> } }) {
@@ -36,7 +37,8 @@ async function setHooks(playwright: Parameters<typeof admin>[0], hooks: unknown,
   await api.dispose();
 }
 
-test.beforeAll(async ({ playwright }) => {
+test.beforeAll(async ({ playwright, gammity }, testInfo) => {
+  await gammity.forFile(testInfo.file);
   const { api, csrf, rev } = await admin(playwright);
   const stream = {
     id: STREAM,

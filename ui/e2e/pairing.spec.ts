@@ -4,7 +4,7 @@
 // shows: a code is shown once with its expiry and fingerprint, a joined server is told to restart,
 // the cluster key block shows the automatic rotation, and a secret is made by the server, never by hand.
 import { createHash } from 'node:crypto';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
 import { login } from './helpers';
 import { envelope, failure, mockCluster, type Obj } from './cluster-mock';
 import { linkConfig, mockLink, overview } from './link-mock';

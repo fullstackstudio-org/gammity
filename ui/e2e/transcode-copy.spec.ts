@@ -3,7 +3,7 @@
 // the Video and Audio choices (Transcode or Copy from source) hide the encoder fields, a ladder
 // that copies everything gets a hint, and the Advanced group holds the encoder options and the
 // custom arguments with their messages. Nothing is saved: the review dialog shows the change.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
 
 const PASSWORD = 'e2e-password-1';
 
