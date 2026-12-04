@@ -246,8 +246,8 @@ fn unknown_keys_and_types_do_not_parse() {
         json!({ "type": "source_discover", "id": "r", "url": "https://h.example.net/", "batch_max": 1 }),
         json!({ "type": "session_events", "id": "r", "url": "https://h.example.net/", "events": ["begin"] }),
         json!({ "type": "output_resolve", "id": "r", "url": "https://h.example.net/", "nope": 1 }),
-        // A type of round 3 does not exist yet.
-        json!({ "type": "play_redirect", "id": "r", "url": "https://h.example.net/" }),
+        // A type that does not exist.
+        json!({ "type": "no_such_hook", "id": "r", "url": "https://h.example.net/" }),
     ] {
         let c = with_endpoint(bad.clone());
         assert!(gammity_config::parse_value(&c).is_err(), "{bad}");

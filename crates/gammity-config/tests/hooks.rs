@@ -138,8 +138,8 @@ fn unknown_keys_and_types_do_not_parse() {
         // `cache_s` belongs to input_resolve only.
         json!({ "type": "config_validate", "id": "r", "url": "https://h.example.net/", "cache_s": 1 }),
         json!({ "type": "epg_fetch", "id": "r", "url": "https://h.example.net/", "on_error": "deny" }),
-        // A type of a later round does not exist yet.
-        json!({ "type": "input_select", "id": "r", "url": "https://h.example.net/" }),
+        // A type that does not exist.
+        json!({ "type": "no_such_hook", "id": "r", "url": "https://h.example.net/" }),
         json!({ "type": "input_resolve", "id": "r", "exec": { "file": "a.sh", "shell": true } }),
         json!({ "type": "input_resolve", "id": "r", "url": "https://h.example.net/", "on_error": "allow" }),
     ] {
