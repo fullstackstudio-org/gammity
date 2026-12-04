@@ -1,8 +1,10 @@
 //! SCTE-35 ad cues in the API.
 //!
-//! - [`Scte35Hub`] watches the analyzer of every stream's outgoing TS (twice a second) and
-//!   turns every new cue into a log line and a `stream.event` of kind `scte35` (with the cue
-//!   in `scte35`).
+//! - [`Scte35Hub`] watches the analyzer of every stream's outgoing TS (five times a second)
+//!   and turns every new cue into a log line and a `stream.event` of kind `scte35` (with the
+//!   cue in `scte35`). It also hands every new cue to `scte35.decide`
+//!   ([`Scte35Hub::subscribe_cues`]), which publishes its `ad_break_start` and `ad_break_end`
+//!   events through the hub ([`Scte35Hub::publish`]).
 //! - `GET /streams/{id}/scte35`: the latest cues and the counts per command.
 //! - `POST /streams/{id}/scte35` (operator): inserts a cue (`processing.scte35.insert`).
 //!
@@ -32,10 +34,24 @@ use crate::dto::{
 };
 use crate::router::{fail, ok, stream_not_found};
 
-/// How often the analyzers are looked at.
-const SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
+/// How often the analyzers are looked at. A cue usually arrives a few seconds before its
+/// splice point; every tick of delay is time `scte35.decide` loses for its hook.
+const SAMPLE_INTERVAL: Duration = Duration::from_millis(200);
 /// Capacity of the event relay.
 const RELAY_CAPACITY: usize = 256;
+/// Capacity of the cue relay of `scte35.decide`.
+const CUE_CAPACITY: usize = 256;
+
+/// A new cue in the outgoing TS of a stream, as the hub hands it to `scte35.decide`.
+#[derive(Debug, Clone)]
+pub struct SeenCue {
+    /// The stream (as the runtime names it).
+    pub stream: String,
+    /// The cue, with the stream clock when it arrived.
+    pub record: Arc<Scte35Record>,
+    /// Its API form.
+    pub info: Arc<Scte35CueInfo>,
+}
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -124,6 +140,7 @@ pub fn cue_info(r: &Scte35Record, source: Scte35CueSource) -> Scte35CueInfo {
 struct Inner {
     runtime: RuntimeRegistry,
     relay: broadcast::Sender<Arc<StreamEventInfo>>,
+    cues: broadcast::Sender<SeenCue>,
     /// Per stream: the newest sequence number handed out.
     seen: Mutex<HashMap<String, u64>>,
     started_ms: u64,
@@ -143,6 +160,7 @@ impl Scte35Hub {
             inner: Arc::new(Inner {
                 runtime,
                 relay: broadcast::Sender::new(RELAY_CAPACITY),
+                cues: broadcast::Sender::new(CUE_CAPACITY),
                 seen: Mutex::default(),
                 started_ms: now_ms(),
             }),
@@ -153,6 +171,18 @@ impl Scte35Hub {
     #[must_use]
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<StreamEventInfo>> {
         self.inner.relay.subscribe()
+    }
+
+    /// Every new cue of every stream, for `scte35.decide`.
+    #[must_use]
+    pub fn subscribe_cues(&self) -> broadcast::Receiver<SeenCue> {
+        self.inner.cues.subscribe()
+    }
+
+    /// Publishes a stream event of `scte35.decide` (`ad_break_start`, `ad_break_end`) next to
+    /// the `scte35` events.
+    pub fn publish(&self, event: StreamEventInfo) {
+        let _ = self.inner.relay.send(Arc::new(event));
     }
 
     /// Runs the sampling task until `cancel`.
@@ -196,6 +226,13 @@ impl Scte35Hub {
                 let info = cue_info(&record, cue_source(&record, injector.as_ref()));
                 // Cues can arrive every few seconds per stream; the `scte35` event carries them.
                 tracing::debug!(stream = %id, pid = record.pid, "SCTE-35 cue: {}", info.summary);
+                if self.inner.cues.receiver_count() > 0 {
+                    let _ = self.inner.cues.send(SeenCue {
+                        stream: id.to_string(),
+                        record: Arc::clone(&record),
+                        info: Arc::new(info.clone()),
+                    });
+                }
                 let _ = self.inner.relay.send(Arc::new(StreamEventInfo {
                     stream: id.to_string(),
                     part: None,

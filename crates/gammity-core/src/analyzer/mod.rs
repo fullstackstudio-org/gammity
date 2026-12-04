@@ -332,6 +332,11 @@ pub struct Analyzer {
     triplets: Vec<gammity_ts::cea608::CcTriplet>,
     /// Section reassembly per SCTE-35 PID of the PMTs.
     scte35: Vec<(u16, gammity_ts::SectionAssembler)>,
+    /// PTS of the latest video PES start (90 kHz), the stream clock an SCTE-35 cue is
+    /// measured against.
+    last_video_pts: Option<u64>,
+    /// Base of the latest PCR (90 kHz), the clock of a stream without video.
+    last_pcr_base: Option<u64>,
 }
 
 /// Windows a caption channel stays listed after it was last seen.
@@ -411,6 +416,8 @@ impl Analyzer {
             captions: Vec::new(),
             triplets: Vec::new(),
             scte35: Vec::new(),
+            last_video_pts: None,
+            last_pcr_base: None,
         }
     }
 
@@ -533,6 +540,7 @@ impl Analyzer {
                 state.pcr = slot;
             }
             if let (Some(tracker), Some(value)) = (self.pcrs.get_mut(usize::from(slot)), p.pcr()) {
+                self.last_pcr_base = Some(value.base);
                 match tracker.push(value.to_27mhz(), arrival_ns, raw[5] & 0x80 != 0) {
                     PcrEvent::Discontinuity => t.pcr_disc += 1,
                     PcrEvent::Repetition => t.pcr_rep += 1,
@@ -547,6 +555,9 @@ impl Analyzer {
             && let Ok(h) = gammity_ts::PesHeader::parse(payload)
             && let Some(es) = payload.get(h.payload_offset..)
         {
+            if h.pts.is_some() {
+                self.last_video_pts = h.pts;
+            }
             self.triplets.clear();
             gammity_ts::cea608::extract(c.codec, es, &mut self.triplets);
             for t in &self.triplets {
@@ -567,13 +578,14 @@ impl Analyzer {
             if !self.scte35.is_empty()
                 && let Some((_, asm)) = self.scte35.iter_mut().find(|(p, _)| *p == pid)
             {
+                let clock = self.last_video_pts.or(self.last_pcr_base);
                 let handle = &self.handle;
                 asm.push(&p, |section| {
                     if section.first() == Some(&gammity_ts::scte35::TABLE_ID) {
                         let at = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .map_or(0, |d| d.as_millis() as u64);
-                        handle.scte35_log().push(pid, section, at);
+                        handle.scte35_log().push_clocked(pid, section, at, clock);
                     }
                 });
             }
