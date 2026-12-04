@@ -22,7 +22,7 @@
 //! Every `unsafe` block states why it is sound. libsrt is thread-safe; socket ids are plain
 //! integers, so a stale id at worst yields an error from libsrt, never memory unsafety.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::mem::size_of;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
@@ -45,8 +45,6 @@ const PENDING_LIMIT: Duration = Duration::from_secs(30);
 /// How long a closed listener's callback state is kept alive, in case libsrt is still
 /// running the callback on another thread while the listener closes.
 const GRAVE_TIME: Duration = Duration::from_secs(5);
-/// Reject reasons parsed from the libsrt log, kept for the epoll thread to pick up.
-const REJECT_LOG_LEN: usize = 64;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -561,7 +559,16 @@ impl Runtime {
             }
             l.check_pending();
         }
-        lock(&self.graveyard).retain(|(at, _)| at.elapsed() < GRAVE_TIME);
+        lock(&self.graveyard).retain(|(at, shared)| {
+            let keep = at.elapsed() < GRAVE_TIME;
+            if !keep {
+                // Nobody waits for the reasons of its handshakes any more.
+                for id in lock(&shared.pending).keys() {
+                    forget_logged_reject(*id);
+                }
+            }
+            keep
+        });
     }
 }
 
@@ -804,7 +811,13 @@ impl ListenerShared {
         }
         let busy = {
             let mut pending = lock(&self.pending);
-            pending.retain(|_, p| p.since.elapsed() < PENDING_LIMIT);
+            pending.retain(|id, p| {
+                let keep = p.since.elapsed() < PENDING_LIMIT;
+                if !keep {
+                    forget_logged_reject(*id);
+                }
+                keep
+            });
             self.max_peers
                 .is_some_and(|max| self.active.load(Ordering::Acquire) + pending.len() >= max)
         };
@@ -828,6 +841,7 @@ impl ListenerShared {
             }
             return false;
         }
+        await_logged_reject(ns);
         lock(&self.pending).insert(
             ns,
             Pending {
@@ -919,6 +933,7 @@ impl ListenerShared {
             };
             let sock = Sock(s);
             let info = lock(&self.pending).remove(&s);
+            forget_logged_reject(s);
             let peer = addr.or_else(|| info.as_ref().and_then(|p| p.peer));
             let stream_id = info
                 .and_then(|p| p.stream_id)
@@ -1087,12 +1102,35 @@ unsafe extern "C" fn listen_callback(
 // ---------------------------------------------------------------------------------------
 // Logging
 
-static REJECT_LOG: Mutex<VecDeque<(ffi::SRTSOCKET, c_int)>> = Mutex::new(VecDeque::new());
+/// The handshakes the listen callback let through and a listener waits for, with the reject
+/// reason libsrt logged for each when it failed. Only these are kept: libsrt logs the
+/// handshakes the callback refused the same way, and a flood of those (a scan of the shared
+/// port) used to push the reason of a real caller's failed handshake out of a bounded log
+/// before the epoll thread picked it up, so a wrong passphrase was reported as "handshake
+/// failed". Bounded by the pending handshakes ([`PENDING_LIMIT`]).
+static REJECT_LOG: std::sync::LazyLock<Mutex<HashMap<ffi::SRTSOCKET, Option<c_int>>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn take_logged_reject(s: ffi::SRTSOCKET) -> Option<c_int> {
-    let mut log = lock(&REJECT_LOG);
-    let pos = log.iter().position(|(id, _)| *id == s)?;
-    log.remove(pos).map(|(_, r)| r)
+/// Keeps the reject reason libsrt will log for handshake socket `id` (listen callback).
+fn await_logged_reject(id: ffi::SRTSOCKET) {
+    lock(&REJECT_LOG).insert(id, None);
+}
+
+/// Records the reason libsrt logged for `id`, when a listener waits for it.
+fn note_logged_reject(id: ffi::SRTSOCKET, reason: c_int) {
+    if let Some(slot) = lock(&REJECT_LOG).get_mut(&id) {
+        *slot = Some(reason);
+    }
+}
+
+/// The reason logged for `id`, if any; stops waiting for it.
+fn take_logged_reject(id: ffi::SRTSOCKET) -> Option<c_int> {
+    lock(&REJECT_LOG).remove(&id).flatten()
+}
+
+/// Stops waiting for the reason of `id` (accepted, or forgotten).
+fn forget_logged_reject(id: ffi::SRTSOCKET) {
+    lock(&REJECT_LOG).remove(&id);
 }
 
 /// Reject reasons by their names in libsrt's log (`srt_rejectreason_name`).
@@ -1161,12 +1199,8 @@ unsafe extern "C" fn log_handler(
             (msg, area)
         };
         let msg = msg.trim_end();
-        if let Some(entry) = parse_reject_log(msg) {
-            let mut log = lock(&REJECT_LOG);
-            if log.len() >= REJECT_LOG_LEN {
-                log.pop_front();
-            }
-            log.push_back(entry);
+        if let Some((id, reason)) = parse_reject_log(msg) {
+            note_logged_reject(id, reason);
         }
         if is_benign(msg) {
             tracing::trace!(target: "libsrt", area = %area, "{msg}");
@@ -1208,6 +1242,23 @@ mod tests {
             Some((12, ffi::SRT_REJ_UNSECURE))
         );
         assert_eq!(parse_reject_log("@12: something else"), None);
+    }
+
+    /// The reason of a handshake the listener waits for survives a flood of handshakes the
+    /// listen callback refused (libsrt logs those the same way): the reasons of refused
+    /// callers are not kept at all.
+    #[test]
+    fn a_flood_of_refused_handshakes_keeps_the_reason_of_an_awaited_one() {
+        // Socket ids far from any libsrt would hand out in the other tests of this process.
+        let awaited: ffi::SRTSOCKET = 0x3fff_0000;
+        await_logged_reject(awaited);
+        note_logged_reject(awaited, ffi::SRT_REJ_BADSECRET);
+        for refused in 1..=300 {
+            note_logged_reject(awaited + refused, ffi::SRT_REJX_UNAUTHORIZED);
+        }
+        assert_eq!(take_logged_reject(awaited), Some(ffi::SRT_REJ_BADSECRET));
+        assert_eq!(take_logged_reject(awaited), None, "taken once");
+        assert_eq!(take_logged_reject(awaited + 1), None, "never awaited");
     }
 
     #[test]

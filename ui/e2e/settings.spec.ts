@@ -117,7 +117,7 @@ test('every settings key has exactly one home in the Settings menu', async () =>
   for (const key of COVERED_TOP_LEVEL) expect(homesOfTopLevel(key), `top-level key ${key}`).toHaveLength(1);
 
   // A whole object belongs to one section (only `settings` and `ui` are shared, key by key, checked above).
-  const wanted = ['http', 'rtmp', 'rtsp', 'srt', 'logging', 'auth', 'users', 'api_tokens', 'drm', 'cas', 'softcam', 'descramble', 'epg', 'monitoring', 'link', 'cluster'];
+  const wanted = ['http', 'rtmp', 'rtsp', 'srt', 'logging', 'auth', 'users', 'api_tokens', 'drm', 'cas', 'softcam', 'descramble', 'epg', 'monitoring', 'link', 'cluster', 'hooks'];
   for (const key of wanted) {
     const homes = [...SECTIONS, CLUSTER_SECTION].filter((s) => managedKeys(s).includes(key) || (s.owns ?? []).includes(key)).map((s) => s.key);
     expect(homes, `${key} is in sections ${homes.join(', ')}`).toHaveLength(1);
@@ -133,7 +133,7 @@ test('settings: a vertical list of sections, a sticky save bar, and a question b
   await login(page, 'admin');
   await page.goto('/#/settings');
   const menu = settingsMenu(page);
-  for (const name of ['General', 'Network', 'HTTPS', 'Stream defaults', 'DVB & CAS', 'EPG', 'Access', 'DRM', 'Link & cluster', 'Alerts', 'Storage & DVR', 'System', 'Backup & history']) {
+  for (const name of ['General', 'Network', 'HTTPS', 'Stream defaults', 'DVB & CAS', 'EPG', 'Access', 'DRM', 'Link & cluster', 'Alerts', 'Hooks', 'Storage & DVR', 'System', 'Backup & history']) {
     await expect(menu.getByRole('link', { name, exact: true })).toBeVisible();
   }
   await expect(menu.getByRole('link', { name: 'General', exact: true })).toHaveAttribute('aria-current', 'page');
@@ -303,7 +303,7 @@ test('settings: an access backend keeps its secret when another field is edited'
   await card.getByLabel(/^URL/).fill('http://auth.invalid/check');
   await card.getByRole('button', { name: 'Add header' }).click();
   await card.getByLabel('Headers name 1').fill('Authorization');
-  await card.locator('input[type="password"]').fill('Bearer e2e-backend-secret');
+  await card.locator('input[type="password"]').first().fill('Bearer e2e-backend-secret');
   await reviewAndSave(page);
   await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
   await expect.poll(() => configInFile().auth.backends[0].headers.Authorization).toBe('Bearer e2e-backend-secret');

@@ -5,6 +5,7 @@
   // shown once, with a copy button, and written when the form is saved.
   import { api, errorText } from '../api';
   import { copyText } from '../clipboard';
+  import { wasMade } from './madesecrets';
   import { toasts } from '../toast.svelte';
   import Icon from '../components/Icon.svelte';
 
@@ -32,8 +33,12 @@
   let reveal = $state(false);
   let busy = $state(false);
   /** The value this field made, while it is still the value of the field. */
-  let made = $state('');
+  let made = $state(wasMade(value) ? (value ?? '') : '');
   const kept = $derived(value === KEPT && !changing);
+  // A value made elsewhere in the form (a new hook endpoint) can arrive after the field was drawn.
+  $effect(() => {
+    if (made === '' && wasMade(value)) made = value ?? '';
+  });
   const fresh = $derived(made !== '' && value === made);
   const empty = $derived((value ?? '') === '');
 

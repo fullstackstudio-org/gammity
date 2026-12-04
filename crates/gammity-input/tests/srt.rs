@@ -762,3 +762,90 @@ async fn interop_ffmpeg_caller_without_pbkeylen_connects() {
     assert!(peer.wait_exit(Duration::from_secs(5)).await);
     assert_clean_ts(&data, fixture_packets(), "ffmpeg with pbkeylen");
 }
+
+// ---------------------------------------------------------------------------------------
+// input.resolve
+// ---------------------------------------------------------------------------------------
+
+fn bound_caller() -> gammity_config::model::Input {
+    serde_json::from_value(serde_json::json!({
+        "type": "srt", "id": "s", "mode": "caller", "latency_ms": 200,
+        // Never contacted: the hook gives the address.
+        "host": "192.0.2.1", "port": 9,
+        "connect_timeout_s": 2,
+        "resolve": { "hook": "provider" }
+    }))
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resolve_gives_address_streamid_and_passphrase_and_a_refusal_asks_again() {
+    let mut bound = None;
+    for _ in 0..20 {
+        let port = free_udp_port();
+        if let Ok(server) = SrtServer::bind(port, &peer_opts(Some(PASS)), None).await {
+            bound = Some((port, server));
+            break;
+        }
+    }
+    let (port, mut server) = bound.expect("no free UDP port for the SRT listener");
+    let url = format!("srt://127.0.0.1:{port}");
+    // The first answer carries a passphrase the listener no longer takes.
+    let resolver = common::Scripted::new(move |n| {
+        common::target(
+            &url,
+            gammity_core::ResolvedCredentials {
+                streamid: Some("#!::r=news".into()),
+                passphrase: Some(if n == 0 { WRONG } else { PASS }.into()),
+                ..Default::default()
+            },
+            true,
+        )
+    });
+    let factory = common::bound(&bound_caller(), Arc::clone(&resolver));
+    let reg = registry();
+    let mut sub = common::subscribe_arc(&reg, &factory);
+    // The first handshake fails on the passphrase, the second one is accepted.
+    let first = tokio::time::timeout(TIMEOUT, server.next_request())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.stream_id().as_deref(), Some("#!::r=news"));
+    assert!(first.accept().await.is_err());
+    let conn = loop {
+        let request = tokio::time::timeout(TIMEOUT, server.next_request())
+            .await
+            .unwrap()
+            .unwrap();
+        if let Ok(conn) = request.accept().await {
+            break conn;
+        }
+    };
+    assert_eq!(conn.stream_id().as_deref(), Some("#!::r=news"));
+    send_fixture(&conn).await;
+    let (got, _, _) = collect(&mut sub, fixture().len(), TIMEOUT).await;
+    assert!(got == fixture(), "payload differs");
+    let reasons = resolver.reasons();
+    assert_eq!(reasons[0], gammity_core::ResolveReason::Start);
+    assert_eq!(reasons[1], gammity_core::ResolveReason::Rejected);
+    assert!(!factory.key().as_str().contains(PASS));
+    let status = format!("{:?}", *sub.status().borrow());
+    assert!(
+        !status.contains(PASS) && !status.contains(WRONG),
+        "{status}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resolved_srt_address_the_guard_refuses_is_never_contacted() {
+    let port = free_udp_port();
+    let url = format!("srt://localhost:{port}");
+    let resolver = common::Scripted::new(move |_| {
+        common::target(&url, gammity_core::ResolvedCredentials::default(), false)
+    });
+    let factory = common::bound(&bound_caller(), resolver);
+    let reg = registry();
+    let sub = common::subscribe_arc(&reg, &factory);
+    let reason = common::failed_reason(&sub).await;
+    assert!(reason.contains("address not allowed"), "{reason}");
+}

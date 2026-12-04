@@ -12,6 +12,7 @@ mod dvr;
 mod epg;
 mod fallback;
 mod filter;
+mod hooks;
 mod input;
 mod link;
 mod monitoring;
@@ -80,6 +81,12 @@ pub use epg::{
 };
 pub use fallback::{Fallback, FallbackFile, FallbackGammity, FallbackImage};
 pub use filter::{Component, ComponentFilter, StreamCluster, TableKind};
+pub use hooks::{
+    ConfigValidateHook, DEFAULT_EXEC_CONCURRENCY, DEFAULT_URL_CONCURRENCY, EpgFetchHook,
+    HookEndpoint, HookExec, HookScripts, Hooks, InputResolve, InputResolveHook, MAX_EXEC_ARG_LEN,
+    MAX_EXEC_ARGS, MAX_EXEC_CONCURRENCY, MAX_EXEC_ENV, MAX_RESOLVE_PARAM_LEN, MAX_RESOLVE_PARAMS,
+    MAX_URL_CONCURRENCY, ResolveOnError, ValidateOnError,
+};
 pub use input::{
     CAPTURE_RENDITION, CaptureFormat, CaptureInput, DvbInput, FallbackInput, FallbackSource,
     FileInput, FilePace, GammityDvrMirror, GammityInput, GammityMirror, HlsIndex, HlsInput,
@@ -254,6 +261,12 @@ pub struct Config {
     /// keys from. See docs/drm.md.
     #[serde(default, skip_serializing_if = "defaults::is_default")]
     pub drm: DrmConfig,
+    /// Hooks: external HTTP endpoints (or, when scripts are switched on in the config file,
+    /// local scripts) that gammity asks for an input's address, for a verdict on a config
+    /// change, or for a guide. See docs/hooks.md.
+    #[serde(default, skip_serializing_if = "defaults::is_default")]
+    #[schemars(transform = defaults::default_schema::<Hooks>)]
+    pub hooks: Hooks,
 }
 
 impl Default for Config {
@@ -284,6 +297,7 @@ impl Default for Config {
             cluster: None,
             link: Link::default(),
             drm: DrmConfig::default(),
+            hooks: Hooks::default(),
         }
     }
 }

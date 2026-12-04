@@ -512,7 +512,7 @@ scrape_configs:
     scheme: https
 ```
 
-Labels are bounded by the config: `stream`, `input`, `output`, `mux` and `service` ids, `protocol` (`http_ts`, `hls`, `dash`,
+Labels are bounded by the config: `stream`, `input`, `output`, `mux`, `service` and `hook` ids, `protocol` (`http_ts`, `hls`, `dash`,
 `srt`, `icecast`) and `state`. There are no PID, client or user labels.
 
 | Metric | Type | Labels | Meaning |
@@ -561,6 +561,11 @@ Labels are bounded by the config: `stream`, `input`, `output`, `mux` and `servic
 | `gammity_mux_service_late_packets_total`, `_overflow_dropped_total`, `_clock_resync_total`, `_input_lagged_total` | counter | `mux`, `service` | packets that missed their due time, dropped packets, re-anchors of the clock, packets lost on the stream bus |
 | `gammity_mux_output_status` | gauge | `mux`, `output`, `state` | one series per state, 1 for the current one |
 | `gammity_mux_output_bytes_total`, `_output_dropped_chunks_total`, `_output_failures_total` | counter | `mux`, `output` | as for the outputs of a stream |
+| `gammity_hook_calls_total` | counter | `hook`, `point`, `result` | calls to hook endpoints per hook point and result (`ok`, `refused`, `error`, `timeout`, `breaker_open`); see [hooks.md](hooks.md#metrics) |
+| `gammity_hook_call_duration_seconds` | histogram | `hook` | how long the calls that were sent took |
+| `gammity_hook_cache_total` | counter | `hook`, `result` | `input.resolve` answers served without a call: `hit` or `stale` |
+| `gammity_hook_breaker_open` | gauge | `hook` | 1 while the circuit breaker of a hook endpoint is open |
+| `gammity_hook_in_flight` | gauge | `hook` | calls to a hook endpoint running now |
 | `process_cpu_seconds_total`, `process_resident_memory_bytes`, `process_threads`, `process_open_fds` | | | the process (Linux only) |
 
 The error counters of a stream come from the *outgoing* stream, so an input switch does not make them jump back;
@@ -962,7 +967,7 @@ nanosecond timestamp per push; `tags` are added to every point.
   "retries": 5, "queue": 1000 }
 ```
 
-One JSON object per event is posted (`Content-Type: application/json`):
+One JSON object per event is posted (`Content-Type: application/json`). The request also carries the hook headers `X-Gammity-Hook: event.notify`, `X-Gammity-Hook-Version` and a delivery id `X-Gammity-Delivery` that stays the same on every retry, and with an optional `secret` a signature `X-Gammity-Signature`; the body is unchanged (see [hooks.md](hooks.md#the-request)):
 
 ```json
 { "source": "gammity", "version": "0.1.0", "event": "input_switch", "stream": "news",
@@ -997,8 +1002,10 @@ One JSON object per event is posted (`Content-Type: application/json`):
 | `dvr_sync_lag` | the mirrored archive of a stream (`dvr.sync.mode: "mirror"`) is more than 60 s behind its upstream's newest data; at most once a minute per stream (see [link.md](link.md#mirror-a-copy-of-the-upstreams-archive)) | `input` (the upstream), `reason` (the lag) |
 | `tls_cert_expiring` | the TLS certificate of an HTTP listener expires within `monitoring.tls_expiry_days` days (default 14), once per certificate, and once more when it expired: a renewal did not happen in time (see [tls.md](tls.md#renewal-and-the-expiry-alert)); the stream is empty | `input` (the listener), `reason` (the names, the end date and what to do) |
 | `listener_failed` | an HTTP listener problem gammity worked around: a changed listener did not start (bind or TLS) and the previous one keeps running, a renewed certificate did not load (the previous one stays in use), a reload with unusable TLS files was refused, or a change of the dashboard's own listener was not confirmed in time and rolled back (see [tls.md](tls.md#lock-out-protection)); the stream is empty | `input` (the listener), `reason` |
+| `hook_failing`, `hook_recovered` | a hook endpoint stopped working (its circuit breaker opened; once per episode) and answers again; the stream is empty (see [hooks.md](hooks.md#time-parallelism-and-failure)) | `input` (the hook id), `reason` |
+| `config_changed` | the config was changed through the API or the dashboard (only when listed in `events`; no config content; see [alerts.md](alerts.md#events)) | `input` (the new short revision), `reason` (the origin and the actor) |
 
-`events` selects what is sent (default: all, except the per-viewer and per-publisher events above). `cooldown_s`
+`events` selects what is sent (default: all, except the per-viewer and per-publisher events and `config_changed` above). `cooldown_s`
 limits an event to once per that many seconds per stream, `template` and `content_type` change the body
 (see [alerts.md](alerts.md#templates)). A failed delivery (connection error or a non-2xx answer) is retried
 `retries` times (default 5) with exponential backoff, 1 s doubling up to 60 s, then the event is dropped with a
@@ -1078,7 +1085,7 @@ failed logins. It answers "who disabled that stream last night".
 - Actions are dotted: `config.put`, `stream.create`, `stream.update`, `stream.delete`, `stream.rename`,
   `stream.enable`, `stream.disable`, `stream.restart`, `stream.input`, `multiplex.*`, `adapter.*`, `user.create`,
   `user.update`, `user.delete`, `user.password`, `session.close`, `auth.login`, `auth.login_failed`, `auth.logout`, `auth.remember_created`, `auth.remember_used`, `auth.remember_revoked` (with `detail.reason`), `auth.remember_reuse` (result `failed`),
-  `config.reload` (the config file changed on disk, or `POST /config/reload` loaded a change; the record names
+  `config.refused_by_hook` (a [`config.validate` hook](hooks-config-validate.md) refused a change; `detail.hooks` lists the hook ids and how many problems each gave, not the problems), `config.reload` (the config file changed on disk, or `POST /config/reload` loaded a change; the record names
   who asked for it, or `file`) and `config.restore` (an earlier [config version](#config-versions-and-rollback)
   was restored; `target` and `detail.source_revision` name it). A bulk action is one record that names every id (`detail.bulk`).
   Every mutating route is recorded; dry runs (`.../plan`) and validation change nothing and are not.

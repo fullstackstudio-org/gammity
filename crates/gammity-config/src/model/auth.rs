@@ -363,6 +363,11 @@ pub struct HttpAuthBackend {
     /// Extra request headers (for example `Authorization`); the values are secrets.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, Secret>,
+    /// Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+    /// timestamp and the request, so the receiver can check that gammity sent it. Optional;
+    /// see docs/hooks.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<Secret>,
     /// Seconds between re-checks of running sessions; a refusal closes the session with the
     /// reason `access_revoked` (0 = off).
     #[serde(default, skip_serializing_if = "is_default")]

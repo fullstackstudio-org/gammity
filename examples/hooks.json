@@ -1,0 +1,96 @@
+{
+  "$schema": "../schema/gammity.schema.json",
+  "version": 1,
+  "http": {
+    "listeners": [
+      { "bind": "127.0.0.1:8000" }
+    ]
+  },
+  "settings": {
+    "hook_scripts": {
+      "enabled": true,
+      "dir": "/etc/gammity/hooks.d"
+    }
+  },
+  "hooks": {
+    "endpoints": [
+      {
+        "type": "input_resolve",
+        "id": "provider",
+        "url": "https://hooks.example.net/gammity/resolve",
+        "secret": "${env:GAMMITY_HOOK_SECRET}",
+        "headers": { "X-Api-Key": "${env:HOOK_API_KEY}" },
+        "timeout_ms": 3000,
+        "max_concurrency": 8,
+        "cache_s": 0,
+        "max_stale_s": 300,
+        "on_error": "fail",
+        "allowed_hosts": ["*.cdn.example.net", "contribution.example.net"]
+      },
+      {
+        "type": "config_validate",
+        "id": "policy",
+        "url": "http://127.0.0.1:9100/validate",
+        "timeout_ms": 3000,
+        "on_error": "allow"
+      },
+      {
+        "type": "epg_fetch",
+        "id": "guide-api",
+        "exec": {
+          "file": "guide.py",
+          "args": ["--days", "7"],
+          "env": { "GUIDE_KEY": "${env:GUIDE_KEY}" }
+        },
+        "timeout_ms": 60000
+      }
+    ]
+  },
+  "monitoring": {
+    "exporters": [
+      {
+        "type": "webhook",
+        "id": "alerts",
+        "url": "https://alerts.example.net/gammity",
+        "secret": "${env:ALERT_HOOK_SECRET}",
+        "events": ["input_down", "hook_failing", "hook_recovered", "config_changed"]
+      }
+    ]
+  },
+  "epg": {
+    "sources": [
+      {
+        "id": "guide",
+        "type": "hook",
+        "hook": "guide-api",
+        "refresh_s": 3600,
+        "params": { "region": "nl" }
+      }
+    ]
+  },
+  "streams": [
+    {
+      "id": "news",
+      "name": "News",
+      "inputs": [
+        {
+          "type": "hls",
+          "id": "main",
+          "url": "https://origin.example.net/live/news/index.m3u8",
+          "resolve": { "hook": "provider", "params": { "channel": "news-hd" } }
+        },
+        {
+          "type": "srt",
+          "id": "backup",
+          "mode": "caller",
+          "host": "contribution.example.net",
+          "port": 9000,
+          "resolve": { "hook": "provider" }
+        }
+      ],
+      "outputs": [
+        { "type": "http_ts", "id": "http" }
+      ]
+    }
+  ]
+}

@@ -170,6 +170,8 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         cancel.child_token(),
     );
     engine.set_link(api.link().state().clone());
+    // Inputs with `resolve` ask the hooks for their address (`input.resolve`).
+    engine.resolve_gate().set(api.input_resolver());
     // Stream access: the built-in policy decides for every output that records sessions
     // (HTTP-TS, SRT listeners); play requests resolve their user with the API's sessions.
     engine
@@ -190,6 +192,8 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     // The guide sources that mirror the guide of a gammity upstream (derived from the link
     // state) fetch their document through the link, signed with the upstream's key.
     epg.set_fetchers(api.link().guide_fetchers());
+    // Sources of type `hook` ask the `epg_fetch` hooks of the running config (`epg.fetch`).
+    epg.set_hooks(gammity_api::hooks::epg::provider(&api));
     // Preview outputs with `source: "link"` show the picture of the stream's gammity upstream.
     engine
         .play()
@@ -264,6 +268,8 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     }
     let mut monitoring =
         gammity_api::monitoring::MonitoringManager::new(api.clone(), cancel.child_token());
+    // The hooks publish `hook_failing` and `hook_recovered` on the alert bus.
+    api.hooks().set_alerts(monitoring.bus().clone());
     // The certificates of the TLS listeners: `tls_cert_expiring` before they run out.
     gammity_api::tls_status::spawn_expiry_watch(api.clone(), cancel.child_token());
     // The built-in ACME client: certificates of listeners with `tls.acme`, and their renewals.
@@ -286,6 +292,22 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     epg::apply_effective(&epg, &state);
     epg::apply_eit(&mut eit, &engine, &config);
     monitoring.apply(&config.monitoring.exporters);
+    // Builds the hook callers now, so a definition that cannot be used is logged at start.
+    api.hooks().sync(&store.config());
+    // Local scripts as hooks are insecure (AD-H2): say so at every start while they are on.
+    if let Some(scripts) = api.hooks().scripts() {
+        let count = store
+            .config()
+            .hooks
+            .endpoints
+            .iter()
+            .filter(|e| e.is_script())
+            .count();
+        tracing::warn!(
+            "{}",
+            gammity_api::hooks::exec::startup_warning(scripts, count)
+        );
+    }
     let failed = listeners
         .apply(&config.http.listeners, config.users.len())
         .await;
@@ -361,6 +383,7 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
                         );
                     }
                     monitoring.apply(&config.monitoring.exporters);
+                    api.hooks().sync(&store.config());
                     if config.logging != applied_logging {
                         log.apply(&config.logging);
                         api.logs().set_capacity(

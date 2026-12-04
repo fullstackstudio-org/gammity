@@ -105,7 +105,15 @@ fn a_wrong_value_lists_the_values_with_an_example_and_the_docs() {
 
 #[test]
 fn version_starts_with_the_name_and_version_and_names_the_build() {
+    // Piped, it is exactly one line: the updater of 0.7.0 and older compares the whole output.
     let o = gammity(&["version"]);
+    assert!(o.status.success());
+    assert_eq!(
+        out(&o).trim(),
+        concat!("gammity ", env!("CARGO_PKG_VERSION"))
+    );
+
+    let o = gammity(&["version", "--verbose"]);
     assert!(o.status.success());
     let text = out(&o);
     assert_eq!(

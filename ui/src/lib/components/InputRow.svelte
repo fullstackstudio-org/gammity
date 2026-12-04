@@ -12,6 +12,7 @@
   import { live } from '../live.svelte';
   import { media } from '../media.svelte';
   import { describeItem, inputState, typeWord } from '../streamkeys';
+  import { resolveReason, resolveWord } from '../hookview';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
   import StableLine from './StableLine.svelte';
@@ -66,6 +67,10 @@
     look.word.startsWith('Standby') ? 'Standby' : look.word.startsWith('Unavailable') ? look.word.replace('Unavailable', 'Failed') : look.word === 'Error' && li?.error ? `Failed: ${li.error}` : look.word,
   );
   const showFacts = $derived(!!li && enabled);
+  /** The hook this input takes its address from, with what became of the last ask. */
+  const hook = $derived((item.resolve as { hook?: string } | null | undefined)?.hook || li?.resolve?.hook || '');
+  const asked = $derived(li?.resolve);
+  const hookBad = $derived(asked?.state === 'failed' || asked?.state === 'stale');
   const ccBad = $derived((li?.analyzer?.cc_errors ?? 0) > 0);
   /** A click on the row itself (not on a button inside it) opens the drawer. */
   function rowClick(e: MouseEvent) {
@@ -120,8 +125,13 @@
       {/if}
       <button type="button" class="ib copy" aria-label="Copy the address of input {id}" title="Copy" onclick={() => void copyText(address, 'Address copied.')}><Icon name="copy" size={14} /></button>
     </div>
-    {#if showFacts && (li?.adapter || li?.error || li?.stable || li?.fetch)}
+    {#if enabled && (hook || (showFacts && (li?.adapter || li?.error || li?.stable || li?.fetch)))}
       <div class="note num">
+        {#if hook}
+          <span class="hookline" class:bad={hookBad} title={asked?.host ? `Address in use: ${asked.host}` : undefined}>
+            Address from hook <span class="mono">{hook}</span>{#if asked}: {resolveWord(asked.state)}{#if asked.state === 'failed' && asked.error}. {resolveReason(hook, asked.error)}{/if}{/if}
+          </span>
+        {/if}
         {#if li?.adapter}<span>Adapter {li.adapter}{ar?.status.signal ? `, SNR ${snrText(ar.status.signal)}` : ''}</span>{/if}
         {#if li?.error}<span class="bad" title={li.error}>{li.error}</span>{/if}
         {#if li?.stable || li?.fetch}<StableLine stable={li.stable} fetch={li.fetch} inline />{/if}

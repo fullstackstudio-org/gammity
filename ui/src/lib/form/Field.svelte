@@ -17,6 +17,9 @@
   import FallbackField from './FallbackField.svelte';
   import { refOptions, refSpec } from './refs';
   import { live } from '../live.svelte';
+  import { api } from '../api';
+  import { hooks } from '../hooks.svelte';
+  import { rememberMade } from './madesecrets';
   import SubtitlesInput from './SubtitlesInput.svelte';
   import SubtitleInsertList from './SubtitleInsertList.svelte';
   import TagList from './TagList.svelte';
@@ -24,7 +27,7 @@
   import Icon from '../components/Icon.svelte';
   import Toggle from '../components/Toggle.svelte';
   import { FORM, type FormContext } from './context.svelte';
-  import { OFFERED, PRIMARY, SINGULAR, bothListed, newItem, refusedTypes, retag, typeLabel } from './layout';
+  import { MORE_ORDER, OFFERED, PRIMARY, SINGULAR, bothListed, newItem, refusedTypes, retag, typeLabel } from './layout';
   import { hintOf, labelOf, type Node } from '../schema';
   import { plain as wordsOf } from '../plainhint';
   import { defaultHint, prefillDefaults } from '../defaults';
@@ -176,10 +179,21 @@
     if ((layout === 'KnownClient' || layout === 'KnownPlayer') && !bothListed(value, layout)) hidden.add('combine');
     // InfluxDB: a 2.x server takes an organisation, a bucket and a token; a 1.x server a database and optionally a user name and password. Only the fields of the chosen version show.
     if (layout === 'Exporter:influxdb') for (const k of value?.api === 'v1' ? ['org', 'bucket', 'token'] : ['database', 'username', 'password']) hidden.add(k);
+    // Hook endpoints: a script is offered only while the server runs scripts (or the endpoint already has one);
+    // an endpoint that runs a script has no address, no signing secret and no headers.
+    if (layout.startsWith('HookEndpoint:')) {
+      hooks.ensure();
+      if (value?.exec) for (const k of ['url', 'secret', 'headers']) hidden.add(k);
+      else if (!hooks.scriptsOn) hidden.add('exec');
+    }
+    // A hook can give the address of an SRT or RTMP input only when it connects out (caller mode).
+    if ((layout === 'Input:srt' || layout === 'Input:rtmp') && value?.mode !== 'caller') hidden.add('resolve');
     const all = Object.keys(props).filter((k) => !hidden.has(k));
     const first = (PRIMARY[layout] ?? []).filter((k) => all.includes(k));
     const main = PRIMARY[layout] ? first : all;
+    const order = MORE_ORDER[layout];
     const more = all.filter((k) => !main.includes(k));
+    if (order) more.sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
     return { props, req, main, more, layout };
   });
 
@@ -416,9 +430,25 @@
         made.id = uniqueId('buydrm', taken);
       }
       list.push(made);
+      // A new hook endpoint signs its requests from the start: the secret is made for it, in the background.
+      if (itemShape.ref === 'HookEndpoint' && itemShape.variants?.find((v) => v.tag === adding)?.node.properties?.secret) void fillSecret(list.length - 1, adding);
     }
     else list.push(newObject(taken, list));
     value = list;
+  }
+
+  /** Gives the entry at `index` (a hook endpoint of type `tag`) a generated signing secret, unless somebody typed one first. */
+  async function fillSecret(index: number, tag: string) {
+    try {
+      const reply = await api.post<{ secret: string }>('/secrets/generate', { format: 'token' });
+      const entry = (value as Record<string, unknown>[] | undefined)?.[index];
+      if (entry && entry.type === tag && !entry.exec && (entry.secret === undefined || entry.secret === '')) {
+        rememberMade(reply.secret);
+        entry.secret = reply.secret;
+      }
+    } catch {
+      // The field still offers "Generate": nothing is lost.
+    }
   }
 
   /** One entry of the list `key` in a sentence or as the base of its id: "exporter", "CA system". */
@@ -1022,7 +1052,7 @@
         <header>
           {#if (value ?? []).length > 1}<span class="idx num" aria-hidden="true">{i + 1}</span>{/if}
           <!-- The type of an existing entry is a heading (to change it, remove the entry and add another); the select is only for new entries. -->
-          <strong class="ctitle">{tagWord(itemShape?.ref, item?.type)}{item?.id ? ` ${item.id}` : ''}</strong>
+          <strong class="ctitle">{tagWord(itemShape?.ref, item?.type)}{item?.id ? `${itemShape?.ref === 'HookEndpoint' ? ':' : ''} ${item.id}` : ''}</strong>
           {#if plain && item?.enabled === false}<span class="tag">Off</span>{/if}
           {#if count > 0}<span class="badge" role="status">{count} {count === 1 ? 'problem' : 'problems'}</span>{/if}
           <span class="sp"></span>
