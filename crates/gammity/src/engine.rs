@@ -108,6 +108,9 @@ pub struct Engine {
     /// Where inputs with `resolve` ask for their address (`input.resolve`); without a
     /// resolver they open their configured address.
     resolve: gammity_core::ResolveGate,
+    /// Where push outputs with `resolve` ask for their destination (`output.resolve`);
+    /// without a resolver they push to their configured destination.
+    output_resolve: gammity_core::OutputResolveGate,
 }
 
 impl Engine {
@@ -216,6 +219,7 @@ impl Engine {
             ladder_holds: HashMap::new(),
             ffmpeg_watch: false,
             resolve: gammity_core::ResolveGate::default(),
+            output_resolve: gammity_core::OutputResolveGate::default(),
         }
     }
 
@@ -410,6 +414,12 @@ impl Engine {
     /// The gate inputs with `resolve` ask; the process installs the hook resolver on it.
     pub fn resolve_gate(&self) -> &gammity_core::ResolveGate {
         &self.resolve
+    }
+
+    /// The gate push outputs with `resolve` ask; the process installs the hook resolver on
+    /// it.
+    pub fn output_resolve_gate(&self) -> &gammity_core::OutputResolveGate {
+        &self.output_resolve
     }
 
     /// The live EIT handle of a running stream (the EIT generator writes into it). A stream
@@ -838,6 +848,7 @@ impl Engine {
             link: self.link.as_ref(),
             link_upstreams: &config.link.upstreams,
             resolve: &self.resolve,
+            output_resolve: &self.output_resolve,
             service_defaults: &config.settings.service,
             gates: self
                 .gates

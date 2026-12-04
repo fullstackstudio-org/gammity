@@ -254,25 +254,7 @@ pub(crate) fn check_answer(
                 return Err(format!("more than {MAX_HEADERS} headers"));
             }
             for (name, v) in map {
-                let lower = name.to_ascii_lowercase();
-                if DENIED_HEADERS.contains(&lower.as_str()) || lower.starts_with("proxy-") {
-                    return Err(format!("the header `{name}` may not be set by a hook"));
-                }
-                if name.is_empty()
-                    || !name
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
-                {
-                    return Err("a header name is not valid".to_owned());
-                }
-                let v = v
-                    .as_str()
-                    .ok_or_else(|| format!("the header `{name}` is not a string"))?;
-                if v.len() > MAX_VALUE_LEN || v.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
-                {
-                    return Err(format!("the value of header `{name}` is not valid"));
-                }
-                headers.push((name.clone(), v.to_owned()));
+                headers.push(check_header(name, v)?);
             }
         }
     }
@@ -350,6 +332,33 @@ pub(crate) fn check_answer(
         },
         ttl,
     ))
+}
+
+/// A header of an answer, checked: not on the deny list (hop-by-hop, `Host`, `Proxy-*`), a
+/// valid name, and a string value of at most [`MAX_VALUE_LEN`] bytes without line breaks.
+///
+/// # Errors
+///
+/// The rule the header breaks (never its value).
+pub(crate) fn check_header(name: &str, value: &Value) -> Result<(String, String), String> {
+    let lower = name.to_ascii_lowercase();
+    if DENIED_HEADERS.contains(&lower.as_str()) || lower.starts_with("proxy-") {
+        return Err(format!("the header `{name}` may not be set by a hook"));
+    }
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+    {
+        return Err("a header name is not valid".to_owned());
+    }
+    let v = value
+        .as_str()
+        .ok_or_else(|| format!("the header `{name}` is not a string"))?;
+    if v.len() > MAX_VALUE_LEN || v.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
+        return Err(format!("the value of header `{name}` is not valid"));
+    }
+    Ok((name.to_owned(), v.to_owned()))
 }
 
 /// A checked URL and whether its host is listed in `allowed_hosts`.

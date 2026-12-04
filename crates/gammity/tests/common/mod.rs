@@ -125,6 +125,11 @@ impl Server {
             cancel.child_token(),
         );
         engine.resolve_gate().set(api.input_resolver());
+        engine
+            .output_resolve_gate()
+            .set(api.output_resolver() as Arc<dyn gammity_core::OutputResolver>);
+        // The output list shows the state of the HTTP pushes, as in `gammity run`.
+        api.hub().set_pushes(engine.play().pushes().clone());
         let mut api = api
             .with_cas(engine.cas().clone())
             .with_rtmp(engine.rtmp().clone())

@@ -172,6 +172,10 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     engine.set_link(api.link().state().clone());
     // Inputs with `resolve` ask the hooks for their address (`input.resolve`).
     engine.resolve_gate().set(api.input_resolver());
+    // Push outputs with `resolve` ask the hooks for their destination (`output.resolve`).
+    engine
+        .output_resolve_gate()
+        .set(api.output_resolver() as Arc<dyn gammity_core::OutputResolver>);
     // Stream access: the built-in policy decides for every output that records sessions
     // (HTTP-TS, SRT listeners); play requests resolve their user with the API's sessions.
     engine

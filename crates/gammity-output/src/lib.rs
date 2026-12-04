@@ -53,6 +53,7 @@ pub mod pacer;
 pub mod preview;
 pub(crate) mod push;
 pub mod quality;
+pub(crate) mod resolve;
 mod rtmp;
 mod rtp;
 mod rtsp;
@@ -70,7 +71,7 @@ mod udp;
 use std::sync::Arc;
 
 use gammity_config::model::{HlsContainer, Output, Stream};
-use gammity_core::OutputFactory;
+use gammity_core::{OutputFactory, OutputResolveGate};
 
 pub use dash::{
     DashClient, DashEndpoint, DashFactory, DashRegistry, DashReply, DashResource, MANIFEST_NAME,
@@ -128,13 +129,15 @@ pub enum OutputBuildError {
 /// Supports every output type: `udp` (including RTP), `http_ts`, `hls` (TS and fMP4), `dash`,
 /// `srt`, `rtmp`, `icecast`, `preview` and `modulator`. HTTP outputs register their path in `play`; SRT listener callers are
 /// recorded in the session registry of `play`. [`OutputBuildError::Unsupported`] is kept for
-/// options a build does not implement.
+/// options a build does not implement. Push outputs with `resolve` (`output.resolve`) ask
+/// `resolve` for their destination.
 pub fn factory_for(
     stream_id: &str,
     output: &Output,
     play: &PlayRegistry,
+    resolve: &OutputResolveGate,
 ) -> Result<Arc<dyn OutputFactory>, OutputBuildError> {
-    factory_with_name(stream_id, None, None, output, play)
+    factory_with_name(stream_id, None, None, output, play, resolve)
 }
 
 /// Like [`factory_for`], with the whole stream: its `name` becomes the SAP session name of
@@ -145,6 +148,7 @@ pub fn factory_for_stream(
     stream: &Stream,
     output: &Output,
     play: &PlayRegistry,
+    resolve: &OutputResolveGate,
 ) -> Result<Arc<dyn OutputFactory>, OutputBuildError> {
     factory_with_name(
         &stream.id,
@@ -152,6 +156,7 @@ pub fn factory_for_stream(
         ladder_transcoder(stream),
         output,
         play,
+        resolve,
     )
 }
 
@@ -195,7 +200,9 @@ pub(crate) fn variant_stream_ok(stream: &str) -> bool {
 
 /// Builds the factory of one output of multiplex `mux_id` (display name `name`) that sends a
 /// CBR transport stream of `bitrate_bps`. Only `udp` (paced pre-shaped: no padding, no PCR
-/// restamping), `http_ts` and `srt` are possible; validation keeps the others out.
+/// restamping), `http_ts` and `srt` are possible; validation keeps the others out. A
+/// multiplex is no stream, so no `output.resolve` binding: its outputs use their configured
+/// destination.
 pub fn factory_for_mux(
     mux_id: &str,
     name: Option<&str>,
@@ -209,7 +216,14 @@ pub fn factory_for_mux(
                 .with_pre_shaped(bitrate_bps)
                 .with_session_name(name.map(str::to_owned)),
         )),
-        Output::HttpTs(_) | Output::Srt(_) => factory_with_name(mux_id, name, None, output, play),
+        Output::HttpTs(_) | Output::Srt(_) => factory_with_name(
+            mux_id,
+            name,
+            None,
+            output,
+            play,
+            &OutputResolveGate::default(),
+        ),
         Output::Hls(_) => Err(OutputBuildError::Unsupported("hls on a multiplex")),
         Output::Dash(_) => Err(OutputBuildError::Unsupported("dash on a multiplex")),
         Output::Icecast(_) => Err(OutputBuildError::Unsupported("icecast on a multiplex")),
@@ -228,8 +242,9 @@ fn factory_with_name(
     transcoder: Option<&str>,
     output: &Output,
     play: &PlayRegistry,
+    resolve: &OutputResolveGate,
 ) -> Result<Arc<dyn OutputFactory>, OutputBuildError> {
-    let inner = plain_factory(stream_id, stream_name, transcoder, output, play)?;
+    let inner = plain_factory(stream_id, stream_name, transcoder, output, play, resolve)?;
     // `subtitles.insert`: the output reads the stream through a subtitle inserter.
     let inserts = match output {
         Output::Udp(o) => o.subtitles.insert.as_slice(),
@@ -252,6 +267,7 @@ fn plain_factory(
     transcoder: Option<&str>,
     output: &Output,
     play: &PlayRegistry,
+    resolve: &OutputResolveGate,
 ) -> Result<Arc<dyn OutputFactory>, OutputBuildError> {
     let ladder =
         |segment_s: u32, split: bool| transcoder.map(|t| play.segment_sync(t, segment_s, split));
@@ -262,11 +278,13 @@ fn plain_factory(
         Output::HttpTs(o) => Ok(Arc::new(HttpTsFactory::new(stream_id, o, play.clone())?)),
         Output::Hls(o) => Ok(Arc::new(
             HlsFactory::new(stream_id, o, play.clone())?
-                .with_ladder(ladder(o.segment_s, o.split_at_cues)),
+                .with_ladder(ladder(o.segment_s, o.split_at_cues))
+                .with_resolve(resolve),
         )),
         Output::Dash(o) => Ok(Arc::new(
             DashFactory::new(stream_id, o, play.clone())?
-                .with_ladder(ladder(o.segment_s, o.split_at_cues)),
+                .with_ladder(ladder(o.segment_s, o.split_at_cues))
+                .with_resolve(resolve),
         )),
         Output::Icecast(o) => Ok(Arc::new(IcecastFactory::new(
             stream_id,
@@ -281,11 +299,13 @@ fn plain_factory(
         )?)),
         Output::Srt(o) => Ok(Arc::new(
             SrtOutputFactory::new(stream_id, o, play.sessions().clone())?
-                .with_shared_port(play.srt_shared().clone()),
+                .with_shared_port(play.srt_shared().clone())
+                .with_resolve(resolve),
         )),
         Output::Rtmp(o) => Ok(Arc::new(
             RtmpOutputFactory::new(stream_id, o)?
-                .with_play(play.rtmp().clone(), play.sessions().clone()),
+                .with_play(play.rtmp().clone(), play.sessions().clone())
+                .with_resolve(resolve),
         )),
         Output::Rtsp(o) => Ok(Arc::new(RtspOutputFactory::new(
             stream_id,
@@ -294,12 +314,188 @@ fn plain_factory(
             play.sessions().clone(),
         )?)),
         Output::Modulator(o) => Ok(Arc::new(ModulatorFactory::new(stream_id, o)?)),
-        Output::HttpPush(o) => Ok(Arc::new(HttpPushFactory::new(stream_id, o, play)?)),
+        Output::HttpPush(o) => Ok(Arc::new(
+            HttpPushFactory::new(stream_id, o, play)?.with_resolve(resolve),
+        )),
         // The link output runs no task (the gammity API serves its peers); the engine never
         // asks for a factory of one.
         Output::Link(_) => Err(OutputBuildError::Invalid(
             "the link output runs no task".to_owned(),
         )),
+    }
+}
+
+/// Test helpers of the HTTP push (`test-util`): a fake origin can check the SigV4 signature
+/// of what gammity uploads to it.
+#[cfg(any(test, feature = "test-util"))]
+pub mod push_testing {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use crate::push::sigv4::{SignRequest, Sigv4Keys, sha256_hex, sign};
+
+    /// The credentials a request must be signed with.
+    #[derive(Debug, Clone)]
+    pub struct Sigv4Expect<'a> {
+        pub access_key: &'a str,
+        pub secret_key: &'a str,
+        pub session_token: Option<&'a str>,
+        pub region: &'a str,
+        pub service: &'a str,
+    }
+
+    /// Whether a request (`headers` with lower-case names, `body` as received) carries a
+    /// valid SigV4 signature of `keys`: the same signature is computed again at the request's
+    /// `x-amz-date` over the headers it says it signed, and the payload hash matches the body
+    /// (unless it is `UNSIGNED-PAYLOAD`).
+    #[must_use]
+    pub fn sigv4_valid(
+        method: &str,
+        path: &str,
+        query: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+        keys: &Sigv4Expect<'_>,
+    ) -> bool {
+        let get = |name: &str| {
+            headers
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        };
+        let (Some(auth), Some(date), Some(payload), Some(host)) = (
+            get("authorization"),
+            get("x-amz-date"),
+            get("x-amz-content-sha256"),
+            get("host"),
+        ) else {
+            return false;
+        };
+        if payload != crate::push::sigv4::UNSIGNED_PAYLOAD && payload != sha256_hex([body]) {
+            return false;
+        }
+        let Some(time) = parse_amz_date(date) else {
+            return false;
+        };
+        let Some(names) = auth
+            .split("SignedHeaders=")
+            .nth(1)
+            .and_then(|r| r.split(',').next())
+        else {
+            return false;
+        };
+        // The headers the caller added; `sign` adds host and the x-amz ones itself.
+        let own: Vec<(&str, &str)> = names
+            .split(';')
+            .filter(|n| {
+                !matches!(
+                    *n,
+                    "host" | "x-amz-date" | "x-amz-content-sha256" | "x-amz-security-token"
+                )
+            })
+            .filter_map(|n| Some((n, get(n)?)))
+            .collect();
+        let signed = sign(
+            &Sigv4Keys {
+                region: keys.region.to_owned(),
+                service: keys.service.to_owned(),
+                access_key: keys.access_key.to_owned(),
+                secret_key: keys.secret_key.to_owned(),
+                session_token: keys.session_token.map(str::to_owned),
+            },
+            &SignRequest {
+                method,
+                path,
+                query,
+                host,
+                headers: &own,
+                payload_hash: payload,
+            },
+            time,
+        );
+        let expected = |name: &str| {
+            signed
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        };
+        expected("authorization") == Some(auth)
+            && expected("x-amz-security-token") == get("x-amz-security-token")
+    }
+
+    /// The time of `YYYYMMDD'T'HHMMSS'Z'`.
+    fn parse_amz_date(text: &str) -> Option<SystemTime> {
+        let num = |r: std::ops::Range<usize>| text.get(r)?.parse::<i64>().ok();
+        if text.len() != 16 {
+            return None;
+        }
+        let (y, m, d) = (num(0..4)?, num(4..6)?, num(6..8)?);
+        let (hh, mm, ss) = (num(9..11)?, num(11..13)?, num(13..15)?);
+        // Days since 1970-01-01 of a civil date (Howard Hinnant's algorithm).
+        let y = if m <= 2 { y - 1 } else { y };
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let mp = if m > 2 { m - 3 } else { m + 9 };
+        let doy = (153 * mp + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        let days = era * 146_097 + doe - 719_468;
+        let secs = u64::try_from(days * 86_400 + hh * 3600 + mm * 60 + ss).ok()?;
+        Some(UNIX_EPOCH + Duration::from_secs(secs))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::push::sigv4::amz_date;
+
+        #[test]
+        fn dates_read_back() {
+            let t = UNIX_EPOCH + Duration::from_secs(1_796_000_123);
+            assert_eq!(parse_amz_date(&amz_date(t)), Some(t));
+        }
+
+        #[test]
+        fn a_signature_checks_out_only_with_its_keys() {
+            let keys = Sigv4Keys {
+                region: "us-east-1".into(),
+                service: "s3".into(),
+                access_key: "AK1".into(),
+                secret_key: "SK1".into(),
+                session_token: Some("ST1".into()),
+            };
+            let body = b"segment";
+            let hash = sha256_hex([&body[..]]);
+            let signed = sign(
+                &keys,
+                &SignRequest {
+                    method: "PUT",
+                    path: "/b/1.ts",
+                    query: "",
+                    host: "127.0.0.1:9000",
+                    headers: &[("content-type", "video/mp2t")],
+                    payload_hash: &hash,
+                },
+                SystemTime::now(),
+            );
+            let mut headers: Vec<(String, String)> = signed;
+            headers.push(("host".into(), "127.0.0.1:9000".into()));
+            headers.push(("content-type".into(), "video/mp2t".into()));
+            let mut expect = Sigv4Expect {
+                access_key: "AK1",
+                secret_key: "SK1",
+                session_token: Some("ST1"),
+                region: "us-east-1",
+                service: "s3",
+            };
+            assert!(sigv4_valid("PUT", "/b/1.ts", "", &headers, body, &expect));
+            assert!(!sigv4_valid(
+                "PUT", "/b/1.ts", "", &headers, b"other", &expect
+            ));
+            expect.secret_key = "SK2";
+            assert!(!sigv4_valid("PUT", "/b/1.ts", "", &headers, body, &expect));
+            expect.secret_key = "SK1";
+            expect.session_token = Some("ST2");
+            assert!(!sigv4_valid("PUT", "/b/1.ts", "", &headers, body, &expect));
+        }
     }
 }
 

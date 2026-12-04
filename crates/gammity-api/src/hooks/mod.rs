@@ -40,6 +40,8 @@ mod binding_tests;
 #[cfg(test)]
 mod exec_tests;
 #[cfg(test)]
+mod output_resolve_tests;
+#[cfg(test)]
 mod resolve_tests;
 #[cfg(test)]
 mod tests;
