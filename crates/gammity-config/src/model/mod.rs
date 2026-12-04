@@ -138,7 +138,7 @@ pub use stream::{
     StreamTot, TdtMode, Timestamps, default_initial_delay_s, default_no_data_after_ms,
     parse_fixed_offset,
 };
-pub use webrtc::{WebRtcConfig, WebRtcOutput};
+pub use webrtc::{IceServer, WebRtcConfig, WebRtcOutput};
 
 pub use t2mi::{T2MI_PID_MAX, T2MI_PID_MIN, T2mi};
 pub use transcode::{

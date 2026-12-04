@@ -47,6 +47,16 @@ struct Reply {
 }
 
 impl Reply {
+    fn headers(&self, name: &str) -> Vec<&str> {
+        self.head
+            .lines()
+            .filter_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.trim().eq_ignore_ascii_case(name).then(|| v.trim())
+            })
+            .collect()
+    }
+
     fn header(&self, name: &str) -> Option<&str> {
         self.head.lines().find_map(|l| {
             let (k, v) = l.split_once(':')?;
@@ -66,10 +76,22 @@ async fn request(
     content_type: Option<&str>,
     body: &str,
 ) -> Reply {
+    request_with(addr, method, path, content_type, "", body).await
+}
+
+async fn request_with(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    content_type: Option<&str>,
+    extra: &str,
+    body: &str,
+) -> Reply {
     let mut s = TcpStream::connect(addr).await.unwrap();
     let ct = content_type
         .map(|c| format!("Content-Type: {c}\r\n"))
-        .unwrap_or_default();
+        .unwrap_or_default()
+        + extra;
     let req = format!(
         "{method} {path} HTTP/1.1\r\nHost: test\r\nUser-Agent: whep-test/1.0\r\n{ct}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
@@ -102,6 +124,16 @@ async fn whep_offer_answer_media_and_delete_over_http() {
             stun_server: None,
             max_sessions: 8,
             max_sessions_per_ip: 8,
+            tcp_listen: None,
+            ice_servers: vec![gammity_output::IceServerConfig {
+                urls: vec![
+                    "stun:stun.example.net:3478".into(),
+                    "turn:turn.example.net:3478?transport=udp".into(),
+                ],
+                fixed: None,
+                secret: Some("shared".into()),
+                ttl: Duration::from_secs(3600),
+            }],
         },
         play.webrtc().clone(),
     )
@@ -137,8 +169,16 @@ async fn whep_offer_answer_media_and_delete_over_http() {
     };
     assert!(wait_until(WAIT, || play.webrtc().lookup("/webrtc/s1/whep").is_some()).await);
 
-    // CORS preflight.
-    let r = request(addr, "OPTIONS", "/webrtc/s1/whep", None, "").await;
+    // CORS preflight: no ICE servers.
+    let r = request_with(
+        addr,
+        "OPTIONS",
+        "/webrtc/s1/whep?token=good",
+        None,
+        "Origin: https://player.example\r\nAccess-Control-Request-Method: POST\r\n",
+        "",
+    )
+    .await;
     assert_eq!(r.status, 204);
     assert_eq!(r.header("access-control-allow-origin"), Some("*"));
     assert!(
@@ -146,6 +186,25 @@ async fn whep_offer_answer_media_and_delete_over_http() {
             .unwrap()
             .contains("POST")
     );
+    assert!(r.headers("link").is_empty());
+    // OPTIONS outside a preflight: the ICE servers, for a viewer the policy admits only.
+    let r = request(addr, "OPTIONS", "/webrtc/s1/whep", None, "").await;
+    assert_eq!(r.status, 204);
+    assert!(r.headers("link").is_empty(), "{}", r.head);
+    let r = request(addr, "OPTIONS", "/webrtc/s1/whep?token=good", None, "").await;
+    assert_eq!(r.status, 204);
+    let links = r.headers("link");
+    assert_eq!(links.len(), 2, "{}", r.head);
+    assert_eq!(links[0], "<stun:stun.example.net:3478>; rel=\"ice-server\"");
+    assert!(
+        links[1].starts_with(
+            "<turn:turn.example.net:3478?transport=udp>; rel=\"ice-server\"; username=\""
+        ) && links[1].contains(":alice\"; credential=\"")
+            && links[1].ends_with("credential-type=\"password\""),
+        "{}",
+        links[1]
+    );
+    assert!(sessions.snapshots().is_empty(), "OPTIONS opens no session");
 
     let (mut client, offer) = WhepClient::new(true, true).await.unwrap();
     // The offer must be SDP.
@@ -206,6 +265,13 @@ async fn whep_offer_answer_media_and_delete_over_http() {
         r.header("access-control-expose-headers")
             .unwrap()
             .contains("Location")
+    );
+    // The ICE servers in the answer too (RFC 9725 4.6).
+    assert_eq!(r.headers("link").len(), 2, "{}", r.head);
+    assert!(
+        r.header("access-control-expose-headers")
+            .unwrap()
+            .contains("Link")
     );
     let location = r.header("location").unwrap().to_owned();
     assert!(location.starts_with("/webrtc/s1/whep/"), "{location}");

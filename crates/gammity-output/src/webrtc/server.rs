@@ -11,7 +11,16 @@
 //! of `public_ips`, else the bound address, else the address this machine uses to reach the
 //! viewer (looked up in the routing table, nothing is sent). A configured STUN server adds a
 //! server-reflexive candidate. gammity is ICE-lite: it never sends checks of its own, it
-//! answers the viewer's, so the viewer's own candidates are not needed (no trickle).
+//! answers the viewer's, so the viewer's own candidates are not needed (no trickle). A
+//! viewer behind a relay (TURN, see [`super::ice`]) reaches the host candidates from the
+//! relay's address; its checks are routed by their ufrag like any other.
+//!
+//! **ICE over TCP** (RFC 6544, `tcp_listen`): the same addresses on the TCP port as passive
+//! candidates. A connection's first frame (RFC 4571 framing: a 16-bit length before every
+//! packet) must be a binding request for a session, else it is closed; after that its frames
+//! go to that session like datagrams, and the session's packets for that address go back on
+//! it. A connection that does not send its first frame within [`TCP_FIRST_FRAME`] is
+//! closed; at most [`MAX_TCP_CONNECTIONS`] connections per viewer slot exist.
 //!
 //! **Limits.** `max_sessions` over all outputs and `max_sessions_per_ip` per viewer address,
 //! taken before the output opens its session.
@@ -22,18 +31,24 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use gammity_core::session::REASON_CLIENT_CLOSED;
 use str0m::change::SdpOffer;
-use str0m::format::Codec;
-use str0m::media::Mid;
+use str0m::format::{Codec, PayloadParams};
+use str0m::media::{Mid, Pt};
+use str0m::net::{Protocol, TcpType};
 use str0m::{Candidate, IceCreds, RtcConfig};
-use tokio::net::UdpSocket;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use super::ice::IceServerConfig;
 use super::sdp::H264Option;
-use super::session::{Datagram, SessionParams, Viewer};
+use super::session::{Datagram, SessionParams, TcpReply, Viewer};
 use super::{Attached, WebRtcRegistry, WhepError, WhepOffer, crypto, lock, stun};
+use crate::rtsp::media::VideoCodec;
 
 /// Most addresses one session may receive from (one per candidate pair the browser tries).
 const MAX_ADDRS: usize = 8;
@@ -46,6 +61,19 @@ const STUN_INTERVAL: Duration = Duration::from_secs(60);
 /// Socket buffers: a burst of a keyframe to many viewers must not be dropped by the kernel.
 const SEND_BUFFER: usize = 8 << 20;
 const RECV_BUFFER: usize = 2 << 20;
+/// Longest an ICE-TCP connection may take to send its first frame.
+pub(crate) const TCP_FIRST_FRAME: Duration = Duration::from_secs(10);
+/// ICE-TCP connections per viewer slot (`max_sessions`), plus a few for connections that
+/// have not said whom they are for yet.
+const MAX_TCP_CONNECTIONS: usize = 2;
+/// Largest frame accepted on an ICE-TCP connection (browsers send at most a datagram's
+/// worth).
+const MAX_TCP_FRAME: usize = 4096;
+/// Packets that may wait to be written on one ICE-TCP connection.
+const TCP_QUEUE: usize = 1024;
+/// Payload types of the H.265 Main and Main 10 profiles (and their RTX).
+const PT_H265_MAIN: (u8, u8) = (102, 103);
+const PT_H265_MAIN10: (u8, u8) = (104, 105);
 
 /// How the server runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +88,10 @@ pub struct WebRtcServerConfig {
     pub max_sessions: usize,
     /// Most viewers from one address.
     pub max_sessions_per_ip: usize,
+    /// TCP address for ICE over TCP (passive candidates), if any.
+    pub tcp_listen: Option<SocketAddr>,
+    /// STUN and TURN servers for the viewers.
+    pub ice_servers: Vec<IceServerConfig>,
 }
 
 enum Cmd {
@@ -70,6 +102,13 @@ enum Cmd {
     Remove {
         ufrag: String,
     },
+}
+
+/// The ICE-TCP port: its address and the sessions by ufrag.
+struct Tcp {
+    local: SocketAddr,
+    routes: Mutex<HashMap<String, mpsc::Sender<Datagram>>>,
+    connections: AtomicUsize,
 }
 
 #[derive(Default)]
@@ -89,6 +128,7 @@ struct Shared {
     sessions: Mutex<HashMap<String, (String, Arc<gammity_core::Session>)>>,
     srflx: Mutex<Option<SocketAddr>>,
     stun_pending: Mutex<Option<[u8; 12]>>,
+    tcp: Option<Tcp>,
 }
 
 /// The running WebRTC server; see the module docs. Cheap to clone.
@@ -147,6 +187,18 @@ impl WebRtcServer {
         let socket = bind(config.listen)?;
         let local = socket.local_addr()?;
         let socket = Arc::new(socket);
+        let listener = match config.tcp_listen {
+            Some(addr) => Some(bind_tcp(addr)?),
+            None => None,
+        };
+        let tcp = match &listener {
+            Some(l) => Some(Tcp {
+                local: l.local_addr()?,
+                routes: Mutex::default(),
+                connections: AtomicUsize::new(0),
+            }),
+            None => None,
+        };
         let (cmd, cmds) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
             socket: Arc::clone(&socket),
@@ -158,14 +210,21 @@ impl WebRtcServer {
             sessions: Mutex::default(),
             srflx: Mutex::new(None),
             stun_pending: Mutex::new(None),
+            tcp,
         });
         tokio::spawn(receive(Arc::clone(&shared), cmds));
+        if let Some(listener) = listener {
+            tokio::spawn(tcp_accept(Arc::clone(&shared), listener));
+        }
         if let Some(server) = shared.config.stun_server.clone() {
             tokio::spawn(stun_refresh(Arc::clone(&shared), server));
         }
         let server = Self { shared, registry };
         server.registry.set_server(Some(server.clone()));
-        tracing::info!("WebRTC server on udp {local}");
+        match server.tcp_addr() {
+            Some(tcp) => tracing::info!("WebRTC server on udp {local} and tcp {tcp}"),
+            None => tracing::info!("WebRTC server on udp {local}"),
+        }
         Ok(server)
     }
 
@@ -173,6 +232,18 @@ impl WebRtcServer {
     #[must_use]
     pub fn local_addr(&self) -> SocketAddr {
         self.shared.local
+    }
+
+    /// The bound address of the ICE-TCP port, if it runs.
+    #[must_use]
+    pub fn tcp_addr(&self) -> Option<SocketAddr> {
+        self.shared.tcp.as_ref().map(|t| t.local)
+    }
+
+    /// The STUN and TURN servers for a viewer with user `user` (see [`super::ice`]).
+    #[must_use]
+    pub fn ice_links(&self, user: Option<&str>) -> Vec<super::IceLink> {
+        super::ice::links(&self.shared.config.ice_servers, user)
     }
 
     /// The server-reflexive address the STUN server reported, if any.
@@ -230,7 +301,8 @@ impl WebRtcServer {
         }
     }
 
-    /// The host candidates for a viewer at `remote`, and the server-reflexive one.
+    /// The host candidates for a viewer at `remote`, the server-reflexive one, and the
+    /// passive TCP candidates.
     fn candidates(&self, remote: IpAddr) -> Vec<Candidate> {
         let port = self.shared.local.port();
         let mut hosts: Vec<SocketAddr> = self
@@ -260,6 +332,19 @@ impl WebRtcServer {
         {
             out.push(c);
         }
+        if let Some(tcp) = &self.shared.tcp {
+            for host in &hosts {
+                let addr = SocketAddr::new(host.ip(), tcp.local.port());
+                if let Ok(c) = Candidate::builder()
+                    .tcp()
+                    .host(addr)
+                    .tcptype(TcpType::Passive)
+                    .build()
+                {
+                    out.push(c);
+                }
+            }
+        }
         out
     }
 
@@ -284,7 +369,7 @@ impl WebRtcServer {
             return Err(WhepError::Unavailable("no random source".to_owned()));
         }
         let now = Instant::now();
-        let mut rtc = RtcConfig::new()
+        let mut config = RtcConfig::new()
             .set_crypto_provider(crypto::provider())
             .set_dtls_cert(cert)
             .set_ice_lite(true)
@@ -293,12 +378,34 @@ impl WebRtcServer {
                 pass,
             })
             .clear_codecs()
-            .enable_h264(true)
             .enable_opus(true, false)
-            .set_stats_interval(Some(Duration::from_secs(2)))
-            .build(now);
+            .set_stats_interval(Some(Duration::from_secs(2)));
+        // Only the codec of the stream: gammity does not transcode.
+        match attached.codec {
+            Some(VideoCodec::H264) => config = config.enable_h264(true),
+            Some(VideoCodec::H265) => {
+                let codecs = config.codec_config();
+                for (pt, rtx, profile) in [
+                    (PT_H265_MAIN.0, PT_H265_MAIN.1, 1),
+                    (PT_H265_MAIN10.0, PT_H265_MAIN10.1, 2),
+                ] {
+                    // Main tier, level 6.0: the level only caps what the browser announces.
+                    codecs.add_h265(pt.into(), Some(rtx.into()), profile, 0, 180);
+                }
+            }
+            Some(VideoCodec::Av1) => config = config.enable_av1(true),
+            None => {}
+        }
+        let mut rtc = config.build(now);
         let locals = self.candidates(offer.remote.ip());
-        let local_addrs: Vec<SocketAddr> = locals.iter().map(Candidate::addr).collect();
+        let (tcp_locals, udp_locals): (Vec<SocketAddr>, Vec<SocketAddr>) = {
+            let (tcp, udp): (Vec<&Candidate>, Vec<&Candidate>) =
+                locals.iter().partition(|c| c.proto() == Protocol::Tcp);
+            (
+                tcp.iter().map(|c| c.addr()).collect(),
+                udp.iter().map(|c| c.addr()).collect(),
+            )
+        };
         for c in locals {
             rtc.add_local_candidate(c);
         }
@@ -311,35 +418,49 @@ impl WebRtcServer {
         let (video, audio) = super::sdp::first_mids(&offer.sdp);
         let video = video.map(|m| Mid::from(m.as_str()));
         let audio = audio.map(|m| Mid::from(m.as_str()));
-        let h264: Vec<H264Option> = video
+        let accepted: Vec<PayloadParams> = video
             .and_then(|mid| rtc.writer(mid))
-            .map(|w| {
-                w.payload_params()
-                    .filter(|p| p.spec().codec == Codec::H264)
-                    .map(|p| H264Option {
-                        pt: *p.pt(),
-                        mode: p.spec().format.packetization_mode.unwrap_or(0),
-                        profile_level_id: p.spec().format.profile_level_id.unwrap_or(0x42_001f),
-                    })
-                    .collect()
-            })
+            .map(|w| w.payload_params().copied().collect())
             .unwrap_or_default();
-        let video_choice = super::sdp::pick_h264(&h264, attached.profile);
+        let h264: Vec<H264Option> = accepted
+            .iter()
+            .filter(|p| p.spec().codec == Codec::H264)
+            .map(|p| H264Option {
+                pt: *p.pt(),
+                mode: p.spec().format.packetization_mode.unwrap_or(0),
+                profile_level_id: p.spec().format.profile_level_id.unwrap_or(0x42_001f),
+            })
+            .collect();
+        let h264_choice = super::sdp::pick_h264(&h264, attached.profile);
+        let video_pt: Option<Pt> = match attached.codec {
+            Some(VideoCodec::H264) => h264_choice.map(|c| Pt::from(c.pt)),
+            Some(VideoCodec::H265) => pick_h265(&accepted, attached.hevc_profile),
+            Some(VideoCodec::Av1) => accepted
+                .iter()
+                .find(|p| p.spec().codec == Codec::Av1)
+                .map(|p| p.pt()),
+            None => None,
+        };
         let opus_pt = audio.and_then(|mid| rtc.writer(mid)).and_then(|w| {
             w.payload_params()
                 .find(|p| p.spec().codec == Codec::Opus)
                 .map(|p| p.pt())
         });
-        if video_choice.is_none() && opus_pt.is_none() {
+        if let Some(codec) = attached.codec
+            && attached.has_video
+            && video.is_some()
+            && video_pt.is_none()
+        {
+            tracing::info!(session = %attached.session.id(), "WebRTC viewer {} refused: its offer does not accept {} video", offer.remote, codec.name());
+            return Err(WhepError::CodecNotOffered(not_offered(codec)));
+        }
+        if video_pt.is_none() && opus_pt.is_none() {
             return Err(WhepError::BadOffer(
-                "the offer accepts neither H.264 video (packetization-mode 1) nor Opus audio"
-                    .to_owned(),
+                "the offer accepts neither the video of the stream nor Opus audio".to_owned(),
             ));
         }
-        if attached.has_video && video_choice.is_none() {
-            tracing::info!(session = %attached.session.id(), "WebRTC viewer {} cannot receive H.264: audio only", offer.remote);
-        }
-        if let (Some(choice), Some(src)) = (video_choice, attached.profile)
+        if let (Some(VideoCodec::H264), Some(choice), Some(src)) =
+            (attached.codec, h264_choice, attached.profile)
             && !super::sdp::profile_fits(choice.profile_level_id, src)
         {
             tracing::warn!(
@@ -352,6 +473,9 @@ impl WebRtcServer {
         }
 
         let (tx, rx) = mpsc::channel(SESSION_QUEUE);
+        if let Some(tcp) = &self.shared.tcp {
+            lock(&tcp.routes).insert(ufrag.clone(), tx.clone());
+        }
         let _ = self.shared.cmd.send(Cmd::Add {
             ufrag: ufrag.clone(),
             tx,
@@ -364,9 +488,10 @@ impl WebRtcServer {
             rtc,
             socket: Arc::clone(&self.shared.socket),
             v6_socket: self.shared.local.is_ipv6(),
-            locals: local_addrs,
+            locals: udp_locals,
+            tcp_locals,
             datagrams: rx,
-            video: video.zip(video_choice.map(|c| str0m::media::Pt::from(c.pt))),
+            video: video.zip(video_pt),
             audio: audio.zip(opus_pt),
             remote: offer.remote,
         };
@@ -377,11 +502,49 @@ impl WebRtcServer {
             let viewer = Viewer::new(params, attached);
             viewer.run(cancel).await;
             drop(slot);
+            if let Some(tcp) = &shared.tcp {
+                lock(&tcp.routes).remove(&ufrag);
+            }
             let _ = shared.cmd.send(Cmd::Remove { ufrag });
             lock(&shared.sessions).remove(&key);
         });
         Ok((answer.to_sdp_string(), token))
     }
+}
+
+/// The H.265 payload type to send with: the profile of the stream when the browser accepted
+/// it (Main or Main 10), else the first H.265 it accepted.
+fn pick_h265(accepted: &[PayloadParams], source: Option<u8>) -> Option<Pt> {
+    let profile = |p: &PayloadParams| {
+        let f = p.spec().format;
+        f.h265_profile_tier_level
+            .map(|ptl| ptl.profile().to_id())
+            .or_else(|| f.profile_id.and_then(|id| u8::try_from(id).ok()))
+            .unwrap_or(1)
+    };
+    let h265: Vec<&PayloadParams> = accepted
+        .iter()
+        .filter(|p| p.spec().codec == Codec::H265)
+        .collect();
+    source
+        .and_then(|src| h265.iter().find(|p| profile(p) == src))
+        .or_else(|| h265.first())
+        .map(|p| p.pt())
+}
+
+/// Why an offer with video cannot get the stream's `codec`.
+fn not_offered(codec: VideoCodec) -> String {
+    let hint = match codec {
+        VideoCodec::H264 => "a browser that plays H.264 with packetization-mode 1",
+        VideoCodec::H265 => "Safari, or a browser with H.265 decoding for WebRTC",
+        VideoCodec::Av1 => "Chrome, Edge or Firefox",
+    };
+    format!(
+        "the stream's video is {}, which this browser does not accept over WebRTC \
+         (gammity does not transcode for it): play it with {hint}, or point the output \
+         at an H.264 rendition",
+        codec.name()
+    )
 }
 
 /// The local address this machine uses to reach `remote` (no packet is sent).
@@ -412,6 +575,138 @@ fn bind(addr: SocketAddr) -> io::Result<UdpSocket> {
     socket.set_nonblocking(true)?;
     socket.bind(&addr.into())?;
     UdpSocket::from_std(socket.into())
+}
+
+fn bind_tcp(addr: SocketAddr) -> io::Result<TcpListener> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
+    if addr.is_ipv6() {
+        let _ = socket.set_only_v6(false);
+    }
+    socket.set_reuse_address(true)?;
+    socket.set_nonblocking(true)?;
+    socket.bind(&addr.into())?;
+    socket.listen(128)?;
+    TcpListener::from_std(socket.into())
+}
+
+/// Accepts ICE-TCP connections (see the module docs).
+async fn tcp_accept(shared: Arc<Shared>, listener: TcpListener) {
+    let Some(tcp) = &shared.tcp else { return };
+    let cap = shared
+        .config
+        .max_sessions
+        .saturating_mul(MAX_TCP_CONNECTIONS)
+        .saturating_add(16);
+    loop {
+        let got = tokio::select! {
+            () = shared.cancel.cancelled() => return,
+            got = listener.accept() => got,
+        };
+        let (stream, peer) = match got {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::debug!("WebRTC TCP port: {e}");
+                // Out of file descriptors and the like: do not spin.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
+        };
+        if tcp.connections.fetch_add(1, Ordering::Relaxed) >= cap {
+            tcp.connections.fetch_sub(1, Ordering::Relaxed);
+            tracing::debug!("WebRTC TCP connection from {peer} refused: too many connections");
+            continue;
+        }
+        let shared = Arc::clone(&shared);
+        tokio::spawn(async move {
+            tcp_connection(&shared, stream, canonical(peer)).await;
+            if let Some(tcp) = &shared.tcp {
+                tcp.connections.fetch_sub(1, Ordering::Relaxed);
+            }
+        });
+    }
+}
+
+/// Reads one RFC 4571 frame into `buf`; `false` at the end of the stream or on a frame that
+/// is empty or too large.
+async fn read_frame(rd: &mut tokio::net::tcp::OwnedReadHalf, buf: &mut Vec<u8>) -> bool {
+    let mut len = [0u8; 2];
+    if rd.read_exact(&mut len).await.is_err() {
+        return false;
+    }
+    let len = usize::from(u16::from_be_bytes(len));
+    if len == 0 || len > MAX_TCP_FRAME {
+        return false;
+    }
+    buf.resize(len, 0);
+    rd.read_exact(buf).await.is_ok()
+}
+
+/// One ICE-TCP connection: its first frame names the session, the rest goes to it; the
+/// session's packets for this address come back through the queue and are written framed.
+async fn tcp_connection(shared: &Shared, stream: TcpStream, peer: SocketAddr) {
+    let Some(tcp) = &shared.tcp else { return };
+    let _ = stream.set_nodelay(true);
+    let (mut rd, mut wr) = stream.into_split();
+    let mut buf = Vec::with_capacity(MAX_TCP_FRAME);
+    let first = tokio::time::timeout(TCP_FIRST_FRAME, read_frame(&mut rd, &mut buf)).await;
+    if !matches!(first, Ok(true)) {
+        return;
+    }
+    let Some(session) = stun::local_ufrag(&buf).and_then(|u| lock(&tcp.routes).get(u).cloned())
+    else {
+        tracing::debug!(
+            "WebRTC TCP connection from {peer} closed: not a binding request for a session"
+        );
+        return;
+    };
+    let (reply, mut outgoing) = mpsc::channel::<Vec<u8>>(TCP_QUEUE);
+    let done = shared.cancel.child_token();
+    let writer_done = done.clone();
+    let writer = tokio::spawn(async move {
+        let mut framed = Vec::with_capacity(MAX_DATAGRAM + 2);
+        loop {
+            let packet = tokio::select! {
+                () = writer_done.cancelled() => return,
+                p = outgoing.recv() => match p {
+                    Some(p) => p,
+                    None => return,
+                },
+            };
+            let Ok(len) = u16::try_from(packet.len()) else {
+                continue;
+            };
+            framed.clear();
+            framed.extend_from_slice(&len.to_be_bytes());
+            framed.extend_from_slice(&packet);
+            if wr.write_all(&framed).await.is_err() {
+                writer_done.cancel();
+                return;
+            }
+        }
+    });
+    let reply = TcpReply(reply);
+    loop {
+        let datagram = Datagram {
+            source: peer,
+            at: Instant::now(),
+            data: std::mem::take(&mut buf),
+            tcp: Some(reply.clone()),
+        };
+        if session.send(datagram).await.is_err() {
+            // The session ended.
+            break;
+        }
+        let more = tokio::select! {
+            () = done.cancelled() => false,
+            more = read_frame(&mut rd, &mut buf) => more,
+        };
+        if !more {
+            break;
+        }
+    }
+    done.cancel();
+    let _ = writer.await;
 }
 
 /// Routing state of the receive task.
@@ -479,6 +774,7 @@ async fn receive(shared: Arc<Shared>, mut cmds: mpsc::UnboundedReceiver<Cmd>) {
                         source,
                         at: Instant::now(),
                         data: packet.to_vec(),
+                        tcp: None,
                     });
                     continue;
                 }

@@ -35,10 +35,12 @@ pub(crate) enum Payload {
 }
 
 impl Payload {
-    pub(crate) fn video(codec: VideoCodec) -> Self {
+    /// The payload format of the video; `None` for AV1, which RTSP play does not send.
+    pub(crate) fn video(codec: VideoCodec) -> Option<Self> {
         match codec {
-            VideoCodec::H264 => Self::H264,
-            VideoCodec::H265 => Self::H265,
+            VideoCodec::H264 => Some(Self::H264),
+            VideoCodec::H265 => Some(Self::H265),
+            VideoCodec::Av1 => None,
         }
     }
 

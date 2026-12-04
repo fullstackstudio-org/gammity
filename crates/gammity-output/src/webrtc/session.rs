@@ -14,11 +14,18 @@
 //! - **Timing.** RTP time stamps are the presentation times of the stream (90 kHz for video,
 //!   48 kHz for Opus); frames are written the moment they leave the stream, so the latency is
 //!   the network's plus the browser's jitter buffer.
+//! - **Payloads.** H.264 and H.265 access units go to str0m's packetisers as Annex B (RFC 6184
+//!   and RFC 7798: single NAL units, aggregation and fragmentation units); AV1 temporal units
+//!   as OBUs with size fields, which str0m's packetiser turns into the aggregation format of
+//!   the AV1 RTP specification (the size fields dropped, `N` set at a sequence header).
+//! - **ICE over TCP.** Packets that arrived on an ICE-TCP connection carry its queue; str0m's
+//!   packets for that address go back on it, all others leave on the UDP port.
 //! - **End.** The session ends when the viewer's ICE consent lapses, when ICE does not
 //!   connect within [`CONNECT_TIMEOUT`], on a WHEP `DELETE`, when the session is closed (by
 //!   an admin, `max_duration`, the access re-check) or the output stops.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,8 +40,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::server::wire_addr;
-use super::{Attached, MAX_GOP_BYTES, MAX_GOP_FRAMES, WebRtcOutputStats, has_idr};
-use crate::rtsp::media::{Frame, nal_units};
+use super::{Attached, MAX_GOP_BYTES, MAX_GOP_FRAMES, WebRtcOutputStats, starts_gop};
+use crate::rtsp::media::{Frame, VideoCodec, nal_units};
 
 /// Longest the viewer may take to connect (ICE and DTLS) after the answer.
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -42,13 +49,27 @@ pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const START_BURST: i64 = 45_000;
 /// The close reason of a viewer whose connection lapsed.
 const REASON_DISCONNECTED: &str = "disconnected";
+/// Most ICE-TCP connections one session keeps.
+const MAX_TCP_PEERS: usize = 8;
 
-/// A datagram the shared port routed to a session.
+/// The queue of an ICE-TCP connection: packets put here are written to it, framed.
+#[derive(Clone)]
+pub(crate) struct TcpReply(pub(crate) mpsc::Sender<Vec<u8>>);
+
+impl fmt::Debug for TcpReply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TcpReply")
+    }
+}
+
+/// A packet the shared port (or an ICE-TCP connection) routed to a session.
 #[derive(Debug)]
 pub(crate) struct Datagram {
     pub(crate) source: SocketAddr,
     pub(crate) at: Instant,
     pub(crate) data: Vec<u8>,
+    /// It came on this ICE-TCP connection (`None`: on the UDP port).
+    pub(crate) tcp: Option<TcpReply>,
 }
 
 /// What the server hands a new session.
@@ -56,8 +77,10 @@ pub(crate) struct SessionParams {
     pub(crate) rtc: Rtc,
     pub(crate) socket: Arc<UdpSocket>,
     pub(crate) v6_socket: bool,
-    /// The local candidate addresses, for the destination of received datagrams.
+    /// The local UDP candidate addresses, for the destination of received datagrams.
     pub(crate) locals: Vec<SocketAddr>,
+    /// The local TCP candidate addresses.
+    pub(crate) tcp_locals: Vec<SocketAddr>,
     pub(crate) datagrams: mpsc::Receiver<Datagram>,
     pub(crate) video: Option<(Mid, Pt)>,
     pub(crate) audio: Option<(Mid, Pt)>,
@@ -70,8 +93,13 @@ pub(crate) struct Viewer {
     socket: Arc<UdpSocket>,
     v6_socket: bool,
     locals: Vec<SocketAddr>,
+    tcp_locals: Vec<SocketAddr>,
+    /// The ICE-TCP connections of the viewer, by its address.
+    tcp_peers: HashMap<SocketAddr, TcpReply>,
     datagrams: mpsc::Receiver<Datagram>,
     video: Option<(Mid, Pt)>,
+    /// The codec of the stream's video.
+    codec: Option<VideoCodec>,
     audio: Option<(Mid, Pt)>,
     remote: SocketAddr,
     session: Arc<Session>,
@@ -108,8 +136,11 @@ impl Viewer {
             socket: p.socket,
             v6_socket: p.v6_socket,
             locals: p.locals,
+            tcp_locals: p.tcp_locals,
+            tcp_peers: HashMap::new(),
             datagrams: p.datagrams,
             video: p.video,
+            codec: attached.codec,
             audio: p.audio,
             remote: p.remote,
             session: attached.session,
@@ -212,6 +243,13 @@ impl Viewer {
     }
 
     async fn send(&self, t: &Transmit) {
+        if t.proto == Protocol::Tcp {
+            // A full queue drops the packet like a lost datagram (NACK repairs media).
+            if let Some(peer) = self.tcp_peers.get(&t.destination) {
+                let _ = peer.0.try_send(t.contents.to_vec());
+            }
+            return;
+        }
         let to = wire_addr(t.destination, self.v6_socket);
         if let Err(e) = self.socket.send_to(&t.contents, to).await {
             tracing::trace!(session = %self.session.id(), "WebRTC send to {to}: {e}");
@@ -251,12 +289,12 @@ impl Viewer {
         Ok(())
     }
 
-    /// The local address a datagram from `source` was sent to.
-    fn destination(&self, source: SocketAddr) -> SocketAddr {
-        self.locals
+    /// The local address a packet from `source` was sent to.
+    fn destination(locals: &[SocketAddr], source: SocketAddr) -> SocketAddr {
+        locals
             .iter()
             .find(|l| l.is_ipv4() == source.is_ipv4())
-            .or_else(|| self.locals.first())
+            .or_else(|| locals.first())
             .copied()
             .unwrap_or(source)
     }
@@ -265,12 +303,28 @@ impl Viewer {
         let Ok(contents) = d.data.as_slice().try_into() else {
             return;
         };
+        let (proto, destination) = match &d.tcp {
+            Some(reply) => {
+                if !self.tcp_peers.contains_key(&d.source) {
+                    if self.tcp_peers.len() >= MAX_TCP_PEERS {
+                        // Connections that went away free their place.
+                        self.tcp_peers.retain(|_, r| !r.0.is_closed());
+                    }
+                    if self.tcp_peers.len() >= MAX_TCP_PEERS {
+                        return;
+                    }
+                    self.tcp_peers.insert(d.source, reply.clone());
+                }
+                (Protocol::Tcp, Self::destination(&self.tcp_locals, d.source))
+            }
+            None => (Protocol::Udp, Self::destination(&self.locals, d.source)),
+        };
         let input = Input::Receive(
             d.at,
             Receive {
-                proto: Protocol::Udp,
+                proto,
                 source: d.source,
-                destination: self.destination(d.source),
+                destination,
                 contents,
             },
         );
@@ -287,7 +341,7 @@ impl Viewer {
         if !self.stream_video {
             return;
         }
-        let idr = frame.track == 0 && frame.key && has_idr(&frame.data);
+        let idr = starts_gop(self.codec, &frame);
         if idr {
             self.pending.clear();
             self.pending_bytes = 0;
@@ -323,7 +377,7 @@ impl Viewer {
                 return;
             };
             if self.waiting_key {
-                if !(frame.key && has_idr(&frame.data)) {
+                if !starts_gop(self.codec, frame) {
                     self.session.dropped_chunks.inc();
                     return;
                 }
@@ -331,12 +385,12 @@ impl Viewer {
                 self.started = true;
             }
             let pts = u64::try_from(frame.pts).unwrap_or(0);
-            (
-                mid,
-                pt,
-                MediaTime::new(pts, Frequency::NINETY_KHZ),
-                annex_b(&frame.data),
-            )
+            let data = match self.codec {
+                // Section 5 OBUs: what the AV1 packetiser takes.
+                Some(VideoCodec::Av1) => frame.data.to_vec(),
+                _ => annex_b(&frame.data),
+            };
+            (mid, pt, MediaTime::new(pts, Frequency::NINETY_KHZ), data)
         } else {
             let Some((mid, pt)) = self.audio else {
                 return;
@@ -365,7 +419,7 @@ impl Viewer {
     }
 }
 
-/// Length-prefixed NAL units to Annex B (what str0m's H.264 packetiser splits).
+/// Length-prefixed NAL units to Annex B (what str0m's H.264 and H.265 packetisers split).
 pub(crate) fn annex_b(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() + 16);
     for nal in nal_units(data) {

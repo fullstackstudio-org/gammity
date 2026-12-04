@@ -5372,6 +5372,64 @@
         }
       ]
     },
+    "IceServer": {
+      "additionalProperties": false,
+      "description": "A STUN or TURN server for viewers. A TURN server needs credentials: a fixed\n`username` and `password`, or the `secret` it shares with gammity for short-lived\ncredentials (the TURN REST API of coturn's `use-auth-secret` and eturnal).",
+      "properties": {
+        "credential_ttl_s": {
+          "default": 86400,
+          "description": "How long credentials made from `secret` stay valid, in seconds. A TURN session ends\nwhen they expire, so this is also the longest a relayed viewer can watch. Default:\n86400 (one day).",
+          "format": "uint32",
+          "maximum": 604800,
+          "minimum": 60,
+          "type": "integer"
+        },
+        "password": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Fixed TURN password (with `username`). Every viewer sees it."
+        },
+        "secret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The shared secret of the TURN server (`static-auth-secret` in coturn): every viewer\ngets its own credentials that expire after `credential_ttl_s`."
+        },
+        "urls": {
+          "description": "`stun:`, `turn:` or `turns:` URLs of one server, for example\n`turn:turn.example.net:3478?transport=udp` and `turns:turn.example.net:443?transport=tcp`.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array"
+        },
+        "username": {
+          "description": "Fixed TURN user name (with `password`).",
+          "maxLength": 255,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "urls"
+      ],
+      "type": "object"
+    },
     "ImageAudioCodec": {
       "description": "Audio codec of the silent track of an image input.",
       "oneOf": [
@@ -15620,6 +15678,13 @@
       "additionalProperties": false,
       "description": "The WebRTC server: one UDP port shared by every viewer of every `webrtc` output. It runs\nwhile at least one stream has a `webrtc` output.",
       "properties": {
+        "ice_servers": {
+          "description": "STUN and TURN servers handed to viewers (WHEP `Link` headers), for viewers whose\nnetwork lets nothing through to `listen` but a relay. gammity does not relay itself:\nrun a TURN server such as coturn or eturnal.",
+          "items": {
+            "$ref": "#/$defs/IceServer"
+          },
+          "type": "array"
+        },
         "listen": {
           "default": "0.0.0.0:8189",
           "description": "UDP address the media leaves from and the viewers' ICE checks arrive at. Default:\n`0.0.0.0:8189`. Open this UDP port in the firewall.",
@@ -15651,6 +15716,13 @@
           "description": "A STUN server (`host:port`) gammity asks for the public address of `listen`, offered\nto viewers as a server-reflexive candidate. Only needed behind a NAT whose public\naddress is not known in advance; it must keep the port (a full-cone or port-preserving\nNAT), else forward the port and use `public_ips`.",
           "maxLength": 255,
           "minLength": 3,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tcp_listen": {
+          "description": "TCP address for ICE over TCP (RFC 6544): viewers whose network blocks UDP connect here\ninstead (passive TCP candidates, announced with the same addresses as the UDP ones).\nOff when not set. Media over TCP stalls on packet loss, so UDP stays the first choice.",
           "type": [
             "string",
             "null"

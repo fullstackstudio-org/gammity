@@ -12,7 +12,7 @@
 //
 // Nothing here talks to another site: everything is the origin the page came from.
 import './embed.css';
-import { clock, parseConfig, playlistUrl, refusal, type Config } from './params';
+import { clock, iceServers, parseConfig, playlistUrl, refusal, type Config } from './params';
 
 type HlsInstance = import('hls.js').default;
 
@@ -277,7 +277,13 @@ class Player {
     const query = new URLSearchParams(this.search);
     const token = query.get('token');
     const url = token ? `${endpoint}?token=${encodeURIComponent(token)}` : endpoint;
-    const pc = new RTCPeerConnection();
+    // The STUN and TURN servers come first: the browser gathers its relay candidates before
+    // it makes the offer (gammity answers OPTIONS with them as Link headers).
+    const servers = await fetch(url, { method: 'OPTIONS' })
+      .then((r) => iceServers(r.headers.get('link')))
+      .catch(() => []);
+    if (mine !== this.generation) throw new Error('stopped');
+    const pc = new RTCPeerConnection({ iceServers: servers });
     pc.addTransceiver('video', { direction: 'recvonly' });
     pc.addTransceiver('audio', { direction: 'recvonly' });
     const media = new MediaStream();

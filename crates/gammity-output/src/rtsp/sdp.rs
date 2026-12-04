@@ -134,6 +134,11 @@ fn media_section(s: &mut String, id: u8, media: &Media<'_>) {
                         join(&v.pps)
                     );
                 }
+                // The RTSP reader refuses AV1; the payload format of the AV1 RTP
+                // specification, for completeness.
+                VideoCodec::Av1 => {
+                    let _ = write!(s, "a=rtpmap:{pt} AV1/90000\r\n");
+                }
             }
         }
         Media::Audio(a) => {

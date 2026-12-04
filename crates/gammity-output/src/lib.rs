@@ -113,8 +113,9 @@ pub use sync::{Ladder, Numbered, SegmentSync, SyncCursor};
 pub use tokio_rustls::TlsAcceptor as RtspTlsAcceptor;
 pub use udp::{UdpOutputFactory, UdpOutputStats, warn_without_kernel_pacing};
 pub use webrtc::{
-    WebRtcOutputFactory, WebRtcOutputStats, WebRtcPlayInfo, WebRtcRegistry, WebRtcServer,
-    WebRtcServerConfig, WhepAnswer, WhepError, WhepOffer, WhepResource, WhepTarget,
+    IceLink, IceServerConfig, WebRtcOutputFactory, WebRtcOutputStats, WebRtcPlayInfo,
+    WebRtcRegistry, WebRtcServer, WebRtcServerConfig, WhepAnswer, WhepError, WhepOffer,
+    WhepResource, WhepTarget,
 };
 
 /// Errors when building an output factory from configuration.

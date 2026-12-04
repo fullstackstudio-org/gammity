@@ -131,3 +131,53 @@ fn the_factory_takes_the_path_and_refuses_bad_ones() {
         );
     }
 }
+
+#[test]
+fn a_gop_starts_where_the_codec_says_a_decoder_can_start() {
+    let unit = |nal: &[u8], key: bool| Frame {
+        track: 0,
+        pts: 0,
+        key,
+        data: bytes::Bytes::from(
+            [&u32::try_from(nal.len()).unwrap().to_be_bytes()[..], nal].concat(),
+        ),
+    };
+    // H.264: an IDR slice (5), not just the random access flag of the PES.
+    assert!(starts_gop(
+        Some(VideoCodec::H264),
+        &unit(&[0x65, 0x88], true)
+    ));
+    assert!(!starts_gop(
+        Some(VideoCodec::H264),
+        &unit(&[0x41, 0x88], true)
+    ));
+    // H.265: IDR_W_RADL (19), CRA (21), but not TRAIL_R (1).
+    assert!(starts_gop(
+        Some(VideoCodec::H265),
+        &unit(&[19 << 1, 1], true)
+    ));
+    assert!(starts_gop(
+        Some(VideoCodec::H265),
+        &unit(&[21 << 1, 1], true)
+    ));
+    assert!(!starts_gop(
+        Some(VideoCodec::H265),
+        &unit(&[1 << 1, 1], true)
+    ));
+    // AV1: the reader decided from the frame header.
+    assert!(starts_gop(Some(VideoCodec::Av1), &unit(&[0x32, 0], true)));
+    assert!(!starts_gop(Some(VideoCodec::Av1), &unit(&[0x32, 0], false)));
+    // Audio never starts a GOP.
+    let mut audio = unit(&[0x65], true);
+    audio.track = 1;
+    assert!(!starts_gop(Some(VideoCodec::H264), &audio));
+}
+
+#[test]
+fn the_hevc_profile_comes_from_the_sps() {
+    // x265 Main: NAL header 0x42 0x01, then 0x01 (vps id 0, one sub-layer, nesting), then
+    // profile space 0, tier 0, profile_idc 1.
+    assert_eq!(hevc_profile_idc(&[0x42, 0x01, 0x01, 0x01, 0x60]), Some(1));
+    assert_eq!(hevc_profile_idc(&[0x42, 0x01, 0x01, 0x02, 0x20]), Some(2));
+    assert_eq!(hevc_profile_idc(&[0x42, 0x01]), None);
+}

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::auth::PlayPolicy;
 use super::defaults as d;
+use crate::secret::Secret;
 
 /// The WebRTC server: one UDP port shared by every viewer of every `webrtc` output. It runs
 /// while at least one stream has a `webrtc` output.
@@ -52,6 +53,16 @@ pub struct WebRtcConfig {
     #[schemars(transform = d::webrtc_max_sessions_per_ip::schema)]
     #[schemars(range(min = 1))]
     pub max_sessions_per_ip: u32,
+    /// TCP address for ICE over TCP (RFC 6544): viewers whose network blocks UDP connect here
+    /// instead (passive TCP candidates, announced with the same addresses as the UDP ones).
+    /// Off when not set. Media over TCP stalls on packet loss, so UDP stays the first choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcp_listen: Option<SocketAddr>,
+    /// STUN and TURN servers handed to viewers (WHEP `Link` headers), for viewers whose
+    /// network lets nothing through to `listen` but a relay. gammity does not relay itself:
+    /// run a TURN server such as coturn or eturnal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ice_servers: Vec<IceServer>,
 }
 
 impl Default for WebRtcConfig {
@@ -62,14 +73,51 @@ impl Default for WebRtcConfig {
             stun_server: None,
             max_sessions: d::webrtc_max_sessions::get(),
             max_sessions_per_ip: d::webrtc_max_sessions_per_ip::get(),
+            tcp_listen: None,
+            ice_servers: Vec::new(),
         }
     }
 }
 
+/// A STUN or TURN server for viewers. A TURN server needs credentials: a fixed
+/// `username` and `password`, or the `secret` it shares with gammity for short-lived
+/// credentials (the TURN REST API of coturn's `use-auth-secret` and eturnal).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IceServer {
+    /// `stun:`, `turn:` or `turns:` URLs of one server, for example
+    /// `turn:turn.example.net:3478?transport=udp` and `turns:turn.example.net:443?transport=tcp`.
+    #[schemars(length(min = 1, max = 8))]
+    pub urls: Vec<String>,
+    /// Fixed TURN user name (with `password`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 255))]
+    pub username: Option<String>,
+    /// Fixed TURN password (with `username`). Every viewer sees it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<Secret>,
+    /// The shared secret of the TURN server (`static-auth-secret` in coturn): every viewer
+    /// gets its own credentials that expire after `credential_ttl_s`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<Secret>,
+    /// How long credentials made from `secret` stay valid, in seconds. A TURN session ends
+    /// when they expire, so this is also the longest a relayed viewer can watch. Default:
+    /// 86400 (one day).
+    #[serde(
+        default = "d::webrtc_credential_ttl_s::get",
+        skip_serializing_if = "d::webrtc_credential_ttl_s::is"
+    )]
+    #[schemars(transform = d::webrtc_credential_ttl_s::schema)]
+    #[schemars(range(min = 60, max = 604_800))]
+    pub credential_ttl_s: u32,
+}
+
 /// WebRTC output (WHEP): browsers play the stream with sub-second latency by sending an SDP
-/// offer to `{path}/whep`. H.264 video is sent as it is (no transcoding); audio must be Opus
-/// (a stream with only AAC or MP2 audio plays without sound: add an Opus audio track with
-/// inline transcoding). Video other than H.264 shows the output status `unsupported_codec`.
+/// offer to `{path}/whep`. Video is sent as it is (no transcoding): H.264 to every browser,
+/// H.265 and AV1 to browsers that offer them (Safari plays H.265, Chromium and Firefox AV1).
+/// Audio must be Opus (a stream with only AAC or MP2 audio plays without sound: add an Opus
+/// audio track with inline transcoding). Other video shows the output status
+/// `unsupported_codec`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WebRtcOutput {

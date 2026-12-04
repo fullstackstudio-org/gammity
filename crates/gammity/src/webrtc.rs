@@ -6,9 +6,11 @@
 //! streams and their `webrtc` outputs keep running). A port that cannot be bound is logged
 //! and leaves the server off; the WHEP endpoints then answer `503`.
 
+use std::time::Duration;
+
 use gammity_config::Config;
-use gammity_config::model::{Output, WebRtcConfig};
-use gammity_output::{WebRtcRegistry, WebRtcServer, WebRtcServerConfig};
+use gammity_config::model::{IceServer, Output, WebRtcConfig};
+use gammity_output::{IceServerConfig, WebRtcRegistry, WebRtcServer, WebRtcServerConfig};
 
 /// Runs the WebRTC server for the current config; see the module docs.
 #[derive(Debug)]
@@ -61,6 +63,13 @@ impl WebRtcService {
                 max_sessions: usize::try_from(section.max_sessions).unwrap_or(usize::MAX),
                 max_sessions_per_ip: usize::try_from(section.max_sessions_per_ip)
                     .unwrap_or(usize::MAX),
+                tcp_listen: section.tcp_listen,
+                ice_servers: section
+                    .ice_servers
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, s)| ice_server(i, s))
+                    .collect(),
             },
             self.registry.clone(),
         )
@@ -72,7 +81,15 @@ impl WebRtcService {
                 }
                 self.running = Some(server);
             }
-            Err(e) => tracing::error!("WebRTC server not started on udp {}: {e}", section.listen),
+            Err(e) => match section.tcp_listen {
+                Some(tcp) => tracing::error!(
+                    "WebRTC server not started on udp {} and tcp {tcp}: {e}",
+                    section.listen
+                ),
+                None => {
+                    tracing::error!("WebRTC server not started on udp {}: {e}", section.listen);
+                }
+            },
         }
     }
 
@@ -83,6 +100,32 @@ impl WebRtcService {
         }
         self.applied = None;
     }
+}
+
+/// `webrtc.ice_servers[i]` with its secrets resolved; `None` (logged) when a secret cannot
+/// be resolved (an environment variable that is not set).
+fn ice_server(i: usize, s: &IceServer) -> Option<IceServerConfig> {
+    let resolve = |what: &str, secret: &gammity_config::Secret| match secret.resolve() {
+        Ok(v) => Some(v.into_owned()),
+        Err(e) => {
+            tracing::error!("webrtc.ice_servers[{i}].{what}: {e}; viewers do not get this server");
+            None
+        }
+    };
+    let fixed = match (&s.username, &s.password) {
+        (Some(user), Some(pass)) => Some((user.clone(), resolve("password", pass)?)),
+        _ => None,
+    };
+    let secret = match &s.secret {
+        Some(secret) => Some(resolve("secret", secret)?),
+        None => None,
+    };
+    Some(IceServerConfig {
+        urls: s.urls.clone(),
+        fixed,
+        secret,
+        ttl: Duration::from_secs(u64::from(s.credential_ttl_s)),
+    })
 }
 
 #[cfg(test)]

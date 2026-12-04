@@ -1426,6 +1426,7 @@ dependencies = [
  "bytes",
  "cbc",
  "ctr",
+ "data-encoding",
  "dimpl",
  "gammity-config",
  "gammity-core",

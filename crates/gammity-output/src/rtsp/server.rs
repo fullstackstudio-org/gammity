@@ -519,7 +519,7 @@ fn media_of(desc: &MediaDesc, id: u8) -> Option<Media<'_>> {
 
 fn payload_of(desc: &MediaDesc, id: u8) -> Option<Payload> {
     if id == 0 {
-        return desc.video.as_ref().map(|v| Payload::video(v.codec));
+        return desc.video.as_ref().and_then(|v| Payload::video(v.codec));
     }
     desc.audio
         .get(usize::from(id) - 1)?

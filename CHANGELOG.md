@@ -7,6 +7,20 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+### Added
+
+- WebRTC (WHEP) output: H.265 (RFC 7798) and AV1 video pass through to browsers that offer the codec; a browser
+  without it gets `422` and the embeddable player falls back to HLS. Every IRAP picture or key frame carries its
+  parameter sets or sequence header.
+- WebRTC: ICE over TCP (RFC 6544, passive candidates, RFC 4571 framing) on `webrtc.tcp_listen`, for viewers on
+  networks that block UDP.
+- WebRTC: `webrtc.ice_servers` hands STUN and TURN servers to the viewers as WHEP `Link` headers (RFC 9725), with
+  fixed credentials or short-lived TURN REST credentials from a shared secret (coturn `use-auth-secret`,
+  eturnal). An `OPTIONS` request on the WHEP endpoint returns them to admitted viewers; the embeddable player uses
+  them. See [docs/webrtc.md](docs/webrtc.md).
+- MPEG-TS: an `EsCodec::Opus` for the ES muxer, with the Opus registration and extension descriptors and control
+  headers.
+
 ## [0.8.0] - 2026-12-03
 
 A large release: the dashboard is redesigned page by page, and Let's Encrypt, the shared SRT port, global

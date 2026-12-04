@@ -2,10 +2,18 @@
 //!
 //! | Request | Answer |
 //! | --- | --- |
-//! | `POST {path}/whep` (or `/whep/{stream}`), `Content-Type: application/sdp` | `201 Created`, the SDP answer, `Location: {path}/whep/{token}`, `ETag` |
+//! | `POST {path}/whep` (or `/whep/{stream}`), `Content-Type: application/sdp` | `201 Created`, the SDP answer, `Location: {path}/whep/{token}`, `ETag`, a `Link` per ICE server |
 //! | `DELETE {path}/whep/{token}` | `200 OK`: the session ends |
-//! | `OPTIONS` on either | `204`, CORS preflight |
+//! | `OPTIONS` with `Access-Control-Request-Method` | `204`, CORS preflight |
+//! | `OPTIONS` without it, on the endpoint | `204` with a `Link` per ICE server, for a viewer that may play |
 //! | `PATCH` (trickle ICE, ICE restart) | `405`: gammity is ICE-lite and answers with all its candidates |
+//!
+//! **ICE servers** (`webrtc.ice_servers`): the STUN and TURN servers go out as `Link`
+//! headers (RFC 9725 section 4.6), TURN with credentials (short-lived ones when the server
+//! shares a secret with gammity). A viewer needs them before it makes its offer, so an
+//! `OPTIONS` request on the endpoint that is not a CORS preflight answers with them too
+//! (as earlier WHIP drafts had it); it asks the access gate first (as a probe: no slot is
+//! taken), and a viewer that may not play gets no `Link` headers.
 //!
 //! **Access** is decided before the offer is looked at: the access gate with the stream, the
 //! output, protocol `webrtc`, the viewer's address, `User-Agent`, `?token=` and user, like
@@ -23,10 +31,12 @@ use gammity_core::access::{AccessProtocol, supervise};
 use gammity_output::{WhepError, WhepOffer, WhepResource};
 
 use super::PlayState;
-use super::hls::{admit, with_cors};
+use super::hls::{admit, admit_probe, with_cors};
 
 /// The methods of a WHEP endpoint.
 const ALLOW: &str = "POST, DELETE, OPTIONS";
+/// The response headers a cross-origin player may read.
+const EXPOSE: &str = "Location, ETag, Link";
 
 /// Whether a request may be WHEP signalling: the router then reads the body of a `POST`
 /// (at most [`gammity_output::webrtc::MAX_OFFER`] bytes) and calls [`serve`].
@@ -50,6 +60,11 @@ pub(crate) async fn serve(
 ) -> Option<Response> {
     let (target, resource) = state.registry.webrtc().lookup(uri.path())?;
     let response = match (method, &resource) {
+        (&Method::OPTIONS, WhepResource::Endpoint)
+            if !headers.contains_key(header::ACCESS_CONTROL_REQUEST_METHOD) =>
+        {
+            ice_servers(state, &target, uri, headers, peer).await
+        }
         (&Method::OPTIONS, _) => preflight(),
         (&Method::POST, WhepResource::Endpoint) => {
             offer(state, &target, uri, headers, peer, body).await
@@ -72,6 +87,50 @@ pub(crate) async fn serve(
         _ => not_allowed("method not allowed\n"),
     };
     Some(with_cors(state, response))
+}
+
+/// `OPTIONS` outside a CORS preflight: the ICE servers for a viewer that may play.
+async fn ice_servers(
+    state: &PlayState,
+    target: &gammity_output::WhepTarget,
+    uri: &Uri,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+) -> Response {
+    let mut r = preflight();
+    if state.registry.webrtc().ice_links(None).is_empty() {
+        return r;
+    }
+    let Ok(client) = admit_probe(
+        state,
+        uri,
+        headers,
+        peer,
+        &target.stream,
+        &target.output,
+        AccessProtocol::WebRtc,
+        true,
+    )
+    .await
+    else {
+        return r;
+    };
+    add_links(
+        r.headers_mut(),
+        &state.registry.webrtc().ice_links(client.user.as_deref()),
+    );
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+/// One `Link` header per ICE server URL.
+fn add_links(h: &mut HeaderMap, links: &[gammity_output::IceLink]) {
+    for link in links {
+        if let Ok(v) = HeaderValue::from_str(&link.header()) {
+            h.append(header::LINK, v);
+        }
+    }
 }
 
 async fn offer(
@@ -156,7 +215,11 @@ async fn offer(
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(
         header::ACCESS_CONTROL_EXPOSE_HEADERS,
-        HeaderValue::from_static("Location, ETag"),
+        HeaderValue::from_static(EXPOSE),
+    );
+    add_links(
+        h,
+        &state.registry.webrtc().ice_links(client.user.as_deref()),
     );
     r
 }
@@ -165,6 +228,8 @@ async fn offer(
 fn refusal(e: &WhepError) -> Response {
     let status = match e {
         WhepError::BadOffer(_) => StatusCode::BAD_REQUEST,
+        // Understood, but not in a codec gammity can send to this viewer.
+        WhepError::CodecNotOffered(_) => StatusCode::UNPROCESSABLE_ENTITY,
         WhepError::Full("webrtc.max_sessions_per_ip") => StatusCode::TOO_MANY_REQUESTS,
         WhepError::NotRunning | WhepError::Unavailable(_) | WhepError::Full(_) => {
             StatusCode::SERVICE_UNAVAILABLE
@@ -192,7 +257,7 @@ fn preflight() -> Response {
     );
     h.insert(
         header::ACCESS_CONTROL_EXPOSE_HEADERS,
-        HeaderValue::from_static("Location, ETag"),
+        HeaderValue::from_static(EXPOSE),
     );
     h.insert(
         header::ACCESS_CONTROL_MAX_AGE,
@@ -234,6 +299,10 @@ mod tests {
         assert_eq!(
             refusal(&WhepError::BadOffer("x".into())).status(),
             StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            refusal(&WhepError::CodecNotOffered("x".into())).status(),
+            StatusCode::UNPROCESSABLE_ENTITY
         );
         assert_eq!(
             refusal(&WhepError::Full("webrtc.max_sessions_per_ip")).status(),

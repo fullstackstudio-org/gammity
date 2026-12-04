@@ -144,6 +144,7 @@ default_value!(rtsp_session_timeout_s: u32 = 60);
 default_value!(webrtc_listen: std::net::SocketAddr = std::net::SocketAddr::from(([0, 0, 0, 0], 8189)));
 default_value!(webrtc_max_sessions: u32 = 512);
 default_value!(webrtc_max_sessions_per_ip: u32 = 16);
+default_value!(webrtc_credential_ttl_s: u32 = 86_400);
 default_value!(image_width: u32 = 1280);
 default_value!(image_height: u32 = 720);
 default_value!(image_fps: u32 = 25);

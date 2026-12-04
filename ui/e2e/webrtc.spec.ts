@@ -2,7 +2,8 @@
 // second server on other ports, so the config of the other specs stays as it is): a looping file
 // stream with Constrained Baseline H.264 and Opus, an HLS output and a webrtc output. The embeddable
 // player with `?mode=realtime` must play it over WebRTC (decoded video frames and audio), start
-// within about a second, end the session with a WHEP DELETE, and a token policy must hold.
+// within about a second, end the session with a WHEP DELETE, and a token policy must hold. A second
+// stream carries AV1 (which Chromium offers): it must play over WebRTC as well.
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -17,6 +18,7 @@ const udp = port + 100;
 const base = `http://127.0.0.1:${port}`;
 const bin = join(root, 'target', 'debug', 'gammity');
 const fixture = join(root, 'tests', 'fixtures', 'h264cb_opus_spts.ts');
+const av1Fixture = join(root, 'tests', 'fixtures', 'av1_opus_spts.ts');
 
 let server: ChildProcess | undefined;
 
@@ -49,6 +51,12 @@ test.beforeAll(async () => {
         name: 'Closed',
         play: { backend: 'tokens' },
         inputs: [{ type: 'file', id: 'main', path: fixture, loop: true }],
+        outputs: [{ type: 'webrtc', id: 'rt' }],
+      },
+      {
+        id: 'av1',
+        name: 'AV1',
+        inputs: [{ type: 'file', id: 'main', path: av1Fixture, loop: true }],
         outputs: [{ type: 'webrtc', id: 'rt' }],
       },
     ],
@@ -149,4 +157,23 @@ test('the WHEP endpoint asks the access policy', async ({ request }) => {
   const preflight = await request.fetch(`${base}/webrtc/live/whep`, { method: 'OPTIONS' });
   expect(preflight.status()).toBe(204);
   expect(preflight.headers()['access-control-allow-methods']).toContain('POST');
+});
+
+test('an AV1 stream plays over WebRTC in a browser that offers AV1', async ({ page }) => {
+  const methods: string[] = [];
+  page.on('request', (r) => {
+    if (new URL(r.url()).pathname === '/webrtc/av1/whep') methods.push(r.method());
+  });
+  await page.goto(`${base}/embed/av1?autoplay=1`);
+  await page.waitForFunction(() => (document.querySelector('video')?.getVideoPlaybackQuality().totalVideoFrames ?? 0) > 10, null, {
+    timeout: 20_000,
+  });
+  // The stream has nothing but AV1 video, so decoded frames of the fixture's size are AV1.
+  const picture = await page.evaluate(() => {
+    const v = document.querySelector('video') as HTMLVideoElement;
+    return { width: v.videoWidth, height: v.videoHeight };
+  });
+  expect(picture).toEqual({ width: 320, height: 180 });
+  // The player asked for the ICE servers before its offer.
+  expect(methods.slice(0, 2)).toEqual(['OPTIONS', 'POST']);
 });

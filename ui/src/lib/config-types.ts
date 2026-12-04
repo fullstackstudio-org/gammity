@@ -1701,6 +1701,26 @@ export interface HttpPush {
 /** Hardware family of the video pipeline. */
 export type HwKind = "auto" | "none" | "nvenc" | "qsv" | "vaapi" | "amf";
 
+/** A STUN or TURN server for viewers. A TURN server needs credentials: a fixed
+ * `username` and `password`, or the `secret` it shares with gammity for short-lived
+ * credentials (the TURN REST API of coturn's `use-auth-secret` and eturnal). */
+export interface IceServer {
+  /** How long credentials made from `secret` stay valid, in seconds. A TURN session ends
+   * when they expire, so this is also the longest a relayed viewer can watch. Default:
+   * 86400 (one day). */
+  credential_ttl_s?: number;
+  /** Fixed TURN password (with `username`). Every viewer sees it. */
+  password?: Secret | null;
+  /** The shared secret of the TURN server (`static-auth-secret` in coturn): every viewer
+   * gets its own credentials that expire after `credential_ttl_s`. */
+  secret?: Secret | null;
+  /** `stun:`, `turn:` or `turns:` URLs of one server, for example
+   * `turn:turn.example.net:3478?transport=udp` and `turns:turn.example.net:443?transport=tcp`. */
+  urls: string[];
+  /** Fixed TURN user name (with `password`). */
+  username?: string | null;
+}
+
 /** Audio codec of the silent track of an image input. */
 export type ImageAudioCodec = "mp2" | "aac";
 
@@ -5167,6 +5187,10 @@ export type VideoOverride = CopyMarker | Record<string, unknown>;
 /** The WebRTC server: one UDP port shared by every viewer of every `webrtc` output. It runs
  * while at least one stream has a `webrtc` output. */
 export interface WebRtcConfig {
+  /** STUN and TURN servers handed to viewers (WHEP `Link` headers), for viewers whose
+   * network lets nothing through to `listen` but a relay. gammity does not relay itself:
+   * run a TURN server such as coturn or eturnal. */
+  ice_servers?: IceServer[];
   /** UDP address the media leaves from and the viewers' ICE checks arrive at. Default:
    * `0.0.0.0:8189`. Open this UDP port in the firewall. */
   listen?: string;
@@ -5184,6 +5208,10 @@ export interface WebRtcConfig {
    * address is not known in advance; it must keep the port (a full-cone or port-preserving
    * NAT), else forward the port and use `public_ips`. */
   stun_server?: string | null;
+  /** TCP address for ICE over TCP (RFC 6544): viewers whose network blocks UDP connect here
+   * instead (passive TCP candidates, announced with the same addresses as the UDP ones).
+   * Off when not set. Media over TCP stalls on packet loss, so UDP stays the first choice. */
+  tcp_listen?: string | null;
 }
 
 /** An event a webhook can be told about. */

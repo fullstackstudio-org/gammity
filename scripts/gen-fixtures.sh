@@ -65,4 +65,16 @@ audio_src() { echo "sine=frequency=${1}:sample_rate=48000:duration=${DUR}"; }
   -c:a libopus -b:a 32k -ac 2 \
   "${COMMON_OUT[@]}" -f mpegts "$OUT/h264cb_opus_spts.ts"
 
+# 6. AV1 + Opus, for the WHEP AV1 tests. ffmpeg writes AV1 in MPEG-TS without the AOM
+#    descriptors (registration 'AV01', AV1 video descriptor) and without start codes, so the
+#    ignored test make_av1_opus_fixture remuxes ffmpeg's output with gammity's own ES muxer.
+AV1_TMP=$(mktemp -d)
+trap 'rm -rf "$AV1_TMP"' EXIT
+"${FF[@]}" -f lavfi -i "testsrc=size=320x180:rate=25:duration=${DUR}" -f lavfi -i "$(audio_src 440)" \
+  -c:v libsvtav1 -preset 10 -g 25 -svtav1-params "pred-struct=1:keyint=25:scd=0:rc=2:tbr=150" \
+  -pix_fmt yuv420p -c:a libopus -b:a 32k -ac 2 \
+  "${COMMON_OUT[@]}" -f mpegts "$AV1_TMP/av1_source.ts"
+GAMMITY_AV1_SOURCE="$AV1_TMP/av1_source.ts" GAMMITY_AV1_OUT="$PWD/$OUT/av1_opus_spts.ts" \
+  cargo test -q -p gammity-output --test webrtc make_av1_opus_fixture -- --ignored
+
 ls -l "$OUT"/*.ts

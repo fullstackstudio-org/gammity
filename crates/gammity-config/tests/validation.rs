@@ -2226,3 +2226,71 @@ fn fixed_channel_id_is_fine_for_a_single_service_export() {
     c["epg"] = fixed(json!("all"));
     assert_warning(&c, "epg.exports[0].channel_id", "no placeholder");
 }
+
+fn with_webrtc(webrtc: Value) -> Value {
+    let mut c = base();
+    c["webrtc"] = webrtc;
+    c["streams"][0]["outputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "type": "webrtc", "id": "rt" }));
+    c
+}
+
+#[test]
+fn webrtc_tcp_listen_must_not_take_another_listener() {
+    assert_valid(&with_webrtc(json!({ "tcp_listen": "0.0.0.0:8189" })));
+    assert_error(
+        &with_webrtc(json!({ "tcp_listen": "0.0.0.0:0" })),
+        "webrtc.tcp_listen",
+        "port 0",
+    );
+    assert_error(
+        &with_webrtc(json!({ "tcp_listen": "0.0.0.0:8000" })),
+        "webrtc.tcp_listen",
+        "already used by http.listeners[0]",
+    );
+}
+
+#[test]
+fn webrtc_ice_servers_need_valid_urls_and_credentials() {
+    let ok = with_webrtc(json!({ "ice_servers": [
+        { "urls": ["stun:stun.example.net:3478"] },
+        { "urls": ["turn:turn.example.net:3478?transport=udp"], "secret": "s" },
+        { "urls": ["turns:turn.example.net:443?transport=tcp"], "username": "u", "password": "p" },
+    ] }));
+    assert_valid(&ok);
+    assert_error(
+        &with_webrtc(
+            json!({ "ice_servers": [{ "urls": ["http://turn.example.net"] , "secret": "s" }] }),
+        ),
+        "webrtc.ice_servers[0].urls[0]",
+        "must be stun:",
+    );
+    assert_error(
+        &with_webrtc(json!({ "ice_servers": [{ "urls": ["turn:turn.example.net"] }] })),
+        "webrtc.ice_servers[0]",
+        "needs credentials",
+    );
+    assert_error(
+        &with_webrtc(
+            json!({ "ice_servers": [{ "urls": ["turn:turn.example.net"], "username": "u" }] }),
+        ),
+        "webrtc.ice_servers[0]",
+        "go together",
+    );
+    assert_error(
+        &with_webrtc(
+            json!({ "ice_servers": [{ "urls": ["turn:turn.example.net"], "username": "u", "password": "p", "secret": "s" }] }),
+        ),
+        "webrtc.ice_servers[0]",
+        "not both",
+    );
+    assert_warning(
+        &with_webrtc(
+            json!({ "ice_servers": [{ "urls": ["stun:stun.example.net"], "secret": "s" }] }),
+        ),
+        "webrtc.ice_servers[0]",
+        "only used for turn:",
+    );
+}

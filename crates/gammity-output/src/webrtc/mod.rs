@@ -10,19 +10,25 @@
 //!   on registration, lookup and when a viewer arrives; never on the media path.
 //! - **One demux per output.** The output task owns the [`MediaReader`] that turns the
 //!   transport stream into access units and fans every frame, as one shared message, out to
-//!   its viewers: the H.264 video and the first Opus audio track. It keeps the frames since
+//!   its viewers: the video (H.264, H.265 or AV1) and the first Opus audio track. It keeps the frames since
 //!   the last IDR picture (the GOP cache) so a new viewer can start at a keyframe at once.
 //!   While nobody watches and the description is complete, only the PAT and PMT are followed.
 //! - **Per viewer** ([`session`]): one task with its own str0m `Rtc` (ICE-lite, DTLS-SRTP,
-//!   RTP packetisation per RFC 6184 and RFC 7587, NACK retransmission, RTCP), fed by the
-//!   frames of the output and by the datagrams the shared port routes to it ([`server`]).
+//!   RTP packetisation per RFC 6184 (H.264), RFC 7798 (H.265), the AV1 RTP specification and
+//!   RFC 7587 (Opus), NACK retransmission, RTCP), fed by the frames of the output and by the
+//!   datagrams the shared port (and the ICE-TCP port) routes to it ([`server`]).
 //! - **Slow viewers never block the bus.** The output task only does `try_send`; a viewer
 //!   whose queue is full is closed with the reason `slow_consumer`.
-//! - **Codecs.** gammity does not transcode for WebRTC. Video other than H.264 gives the
-//!   output status `unsupported_codec` (point the output at an H.264 rendition); a stream
-//!   without an Opus track plays without sound and the output says so in its notes.
+//! - **Codecs.** gammity does not transcode for WebRTC. The video goes out in its own codec:
+//!   H.264, or H.265 and AV1 to a browser whose offer accepts them (an offer with video that
+//!   does not is refused with [`WhepError::CodecNotOffered`]). Other video gives the output
+//!   status `unsupported_codec` (point the output at an H.264 rendition); a stream without an
+//!   Opus track plays without sound and the output says so in its notes.
+//! - **ICE servers** ([`ice`]): the STUN and TURN servers of `webrtc.ice_servers`, with
+//!   short-lived TURN credentials, for the `Link` headers of the WHEP answer.
 
 mod crypto;
+pub mod ice;
 mod sdp;
 mod server;
 mod session;
@@ -52,6 +58,7 @@ use tokio::time::MissedTickBehavior;
 use crate::OutputBuildError;
 use crate::rtsp::media::{AudioCodec, Carrier, Frame, MediaReader, Readiness, VideoCodec};
 
+pub use ice::{IceLink, IceServerConfig};
 pub use sdp::{MAX_OFFER, OfferError};
 pub use server::{WebRtcServer, WebRtcServerConfig};
 
@@ -108,6 +115,9 @@ pub enum WhepError {
     Full(&'static str),
     /// The offer is malformed or asks for nothing gammity can send.
     BadOffer(String),
+    /// The offer asks for video, but not in the codec of the stream (which gammity does not
+    /// transcode): an H.265 stream to a browser without H.265, for example.
+    CodecNotOffered(String),
 }
 
 impl fmt::Display for WhepError {
@@ -116,7 +126,7 @@ impl fmt::Display for WhepError {
             Self::NotRunning => write!(f, "the WebRTC server is not running"),
             Self::Unavailable(why) => write!(f, "the stream cannot be played now: {why}"),
             Self::Full(what) => write!(f, "too many viewers ({what})"),
-            Self::BadOffer(why) => write!(f, "{why}"),
+            Self::BadOffer(why) | Self::CodecNotOffered(why) => write!(f, "{why}"),
         }
     }
 }
@@ -211,8 +221,12 @@ pub(crate) struct Attached {
     pub(crate) gop: Vec<Arc<Frame>>,
     /// The stream has video (and audio waits for its first keyframe).
     pub(crate) has_video: bool,
-    /// The `profile-level-id` of the video, when known.
+    /// The codec of the video (known from the PMT).
+    pub(crate) codec: Option<VideoCodec>,
+    /// H.264: the `profile-level-id` of the video, when known.
     pub(crate) profile: Option<u32>,
+    /// H.265: the `general_profile_idc` of the video, when known.
+    pub(crate) hevc_profile: Option<u8>,
     pub(crate) stats: Arc<WebRtcOutputStats>,
 }
 
@@ -312,6 +326,13 @@ impl WebRtcRegistry {
 
     fn server(&self) -> Option<WebRtcServer> {
         lock(&self.inner.server).clone()
+    }
+
+    /// The STUN and TURN servers for a viewer with user `user`, as the running server hands
+    /// them out (empty when no server runs or none are configured).
+    #[must_use]
+    pub fn ice_links(&self, user: Option<&str>) -> Vec<IceLink> {
+        self.server().map(|s| s.ice_links(user)).unwrap_or_default()
     }
 
     /// Whether a WebRTC server runs.
@@ -545,6 +566,7 @@ impl GopCache {
     }
 
     fn push(&mut self, frame: &Arc<Frame>, idr: bool) {
+        // `idr`: the frame starts a GOP (see [`starts_gop`]).
         if frame.track == 0 && idr {
             self.clear();
             self.open = true;
@@ -574,6 +596,8 @@ struct Run {
     last: Option<Readiness>,
     /// The track id of the Opus audio sent (`1 + n`), if any.
     opus: Option<u8>,
+    /// The codec of the video the viewers were given.
+    codec: Option<VideoCodec>,
     last_video_pts: Option<i64>,
     notes: Arc<Notes>,
 }
@@ -600,6 +624,7 @@ impl Output for WebRtcTask {
             gop: GopCache::default(),
             last: None,
             opus: None,
+            codec: None,
             last_video_pts: None,
             notes,
         };
@@ -660,6 +685,37 @@ pub(crate) fn has_idr(data: &[u8]) -> bool {
     crate::rtsp::media::nal_units(data).any(|nal| nal.first().is_some_and(|b| b & 0x1F == 5))
 }
 
+/// Whether the length-prefixed access unit `data` holds an H.265 IRAP picture (IDR, CRA or
+/// BLA: NAL unit types 16 to 23).
+pub(crate) fn has_irap(data: &[u8]) -> bool {
+    crate::rtsp::media::nal_units(data).any(|nal| {
+        nal.first()
+            .is_some_and(|b| (16..=23).contains(&((b >> 1) & 0x3F)))
+    })
+}
+
+/// Whether a video frame is a picture a decoder can start at: an IDR picture (H.264), an
+/// IRAP picture (H.265), a key frame (AV1, which the reader recognised from its OBUs).
+pub(crate) fn starts_gop(codec: Option<VideoCodec>, frame: &Frame) -> bool {
+    if frame.track != 0 || !frame.key {
+        return false;
+    }
+    match codec {
+        Some(VideoCodec::H264) | None => has_idr(&frame.data),
+        Some(VideoCodec::H265) => has_irap(&frame.data),
+        Some(VideoCodec::Av1) => true,
+    }
+}
+
+/// The `general_profile_idc` of an H.265 SPS NAL unit (header included): 1 Main, 2 Main 10.
+pub(crate) fn hevc_profile_idc(sps: &[u8]) -> Option<u8> {
+    // Two bytes of NAL unit header, then sps_video_parameter_set_id (4 bits),
+    // sps_max_sub_layers_minus1 (3), sps_temporal_id_nesting_flag (1), then the
+    // profile_tier_level: general_profile_space (2), general_tier_flag (1),
+    // general_profile_idc (5).
+    sps.get(3).map(|b| b & 0x1F)
+}
+
 impl WebRtcTask {
     fn on_readiness(&self, ctx: &OutputCtx, ready: &AtomicBool, run: &mut Run) {
         let f = &self.factory;
@@ -716,11 +772,16 @@ impl WebRtcTask {
                 tracing::warn!(stream = %f.stream, output = %f.output, "WebRTC viewers get no sound: the stream has no Opus audio track (add one with inline transcoding)");
             }
         }
-        if desc
-            .video
-            .as_ref()
-            .is_some_and(|v| v.codec != VideoCodec::H264)
-        {
+        let codec = run.reader.video_codec();
+        if codec != run.codec {
+            if run.codec.is_some() && !run.viewers.is_empty() {
+                // The viewers negotiated the old codec: they reconnect.
+                tracing::info!(stream = %f.stream, output = %f.output, "the video codec changed to {}: WebRTC viewers reconnect", codec.map_or("none", VideoCodec::name));
+                for c in run.viewers.drain(..) {
+                    c.session.close(REASON_STREAM_STOPPED);
+                }
+            }
+            run.codec = codec;
             run.gop.clear();
         }
     }
@@ -744,7 +805,7 @@ impl WebRtcTask {
                 }
                 run.last_video_pts = Some(frame.pts);
             }
-            let idr = video && frame.key && has_idr(&frame.data);
+            let idr = video && starts_gop(run.codec, &frame);
             let frame = Arc::new(frame);
             run.gop.push(&frame, idr);
             if run.viewers.is_empty() {
@@ -801,18 +862,23 @@ impl WebRtcTask {
         let session = Arc::clone(guard.session());
         let (tx, rx) = mpsc::channel(VIEWER_QUEUE);
         let desc = run.reader.desc();
-        let profile = desc
-            .video
-            .as_ref()
-            .and_then(|v| v.sps.first())
+        let codec = run.reader.video_codec();
+        let sps = desc.video.as_ref().and_then(|v| v.sps.first());
+        let profile = sps
+            .filter(|_| codec == Some(VideoCodec::H264))
             .and_then(|sps| sdp::sps_profile_level_id(sps));
+        let hevc_profile = sps
+            .filter(|_| codec == Some(VideoCodec::H265))
+            .and_then(|sps| hevc_profile_idc(sps));
         let attached = Attached {
             session: Arc::clone(&session),
             guard,
             frames: rx,
             gop: run.gop.frames.clone(),
             has_video: desc.has_video,
+            codec,
             profile,
+            hevc_profile,
             stats: Arc::clone(&f.stats),
         };
         if request.reply.send(Ok(attached)).is_err() {
