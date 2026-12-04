@@ -1289,6 +1289,9 @@ export interface ComponentState {
   counts?: ComponentCount[];
   /** One line for people ("42 of 182 channels"). */
   detail: string;
+  /** The field of every shared stream the component stands for, when it is one (what `own`
+   * lists). */
+  field?: StreamPart | null;
   /** The component id (`channels`, `inputs`, ...). */
   id: string;
   /** The state without the node's override. */
@@ -1297,6 +1300,9 @@ export interface ComponentState {
   label: string;
   /** The node's own `sync` changes this component (the dashboard offers Reset). */
   overridden: boolean;
+  /** The shared config sections the component consists of (the one table, for the dashboard
+   * to write a node's `local` with). */
+  sections?: string[];
   /** Where that comes from: the cluster, a group, or the node itself. */
   source: SharingSource;
   /** What the node does with it. */
@@ -6602,6 +6608,9 @@ export interface StreamMedia {
   /** Stream id. */
   stream: string;
 }
+
+/** A field of a shared stream that a node can keep for itself (`own`). */
+export type StreamPart = "inputs" | "outputs" | "dvr" | "transcode" | "epg";
 
 /** A part of a stream that is transcoded inline (`parts` of `GET /streams/{id}/status`). */
 export interface StreamPartInfo {

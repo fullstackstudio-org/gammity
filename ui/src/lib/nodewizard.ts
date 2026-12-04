@@ -20,6 +20,8 @@ export type TakeMode = 'none' | 'selection' | 'all';
 export type ArchiveMode = 'relay' | 'copy' | 'off';
 /** Which channels a downstream may see. */
 export type SeeMode = 'linked' | 'selection' | 'all';
+/** Which of the shared channels a new neighbor takes. */
+export type ChannelsMode = 'none' | 'selection' | 'all';
 
 /** Everything the person fills in, over the steps. */
 export interface WizardForm {
@@ -66,6 +68,11 @@ export interface WizardForm {
   zone: string;
   shareGuideSources: boolean;
   shareProfiles: boolean;
+  /** Neighbor of this cluster: which of the shared channels the new node takes (it starts with none). */
+  channels: ChannelsMode;
+  nodeIds: (string | number)[];
+  nodeCategories: (string | number)[];
+  nodeTags: (string | number)[];
   // -- Check
   /** The name (an id) it gets here; managed: the display name. Empty: the generated one. */
   name: string;
@@ -103,6 +110,10 @@ export function newForm(): WizardForm {
     zone: '',
     shareGuideSources: true,
     shareProfiles: true,
+    channels: 'none',
+    nodeIds: [],
+    nodeCategories: [],
+    nodeTags: [],
     name: '',
   };
 }
@@ -115,10 +126,25 @@ export interface Taken {
   all: string[];
 }
 
+/** What the cluster shares and who decides it, for the rows of a new neighbor (`GET /cluster/shared`). */
+export interface SharingContext {
+  /** This server is the controller: only then can the new node be given less than the cluster shares, or the cluster share more. */
+  controller: boolean;
+  controllerId: string | null;
+  controllerHref: string | null;
+  /** The cluster shares channels at all. */
+  channelsShared: boolean;
+  /** Nobody shares guide sources / transcoding profiles yet. */
+  lacksGuide: boolean;
+  lacksProfiles: boolean;
+}
+
 export interface Context {
   /** This server has a `cluster` section. */
   clustered: boolean;
   taken: Taken;
+  /** What the cluster shares; absent until it is known (a new neighbor then starts as the cluster shares). */
+  sharing?: SharingContext | null;
 }
 
 // ---- steps -------------------------------------------------------------------------------------------
@@ -221,7 +247,10 @@ export function shareProblem(form: WizardForm, ctx: Context): string | null {
   const empty = 'Name at least one channel, category or tag.';
   if (form.relation === 'upstream' && form.take === 'selection' && !selection(form.takeIds, form.takeCategories, form.takeTags)) return empty;
   if (form.relation === 'downstream' && form.see === 'selection' && !selection(form.seeIds, form.seeCategories, form.seeTags)) return empty;
-  if (form.relation === 'neighbor' && neighborWay(form, ctx.clustered) === 'make' && form.roles.length === 0) return 'Choose at least one thing the node does.';
+  if (form.relation === 'neighbor' && neighborWay(form, ctx.clustered) === 'make') {
+    if (form.roles.length === 0) return 'Choose at least one thing the node does.';
+    if (editsSharing(form, ctx) && form.channels === 'selection' && !selection(form.nodeIds, form.nodeCategories, form.nodeTags)) return empty;
+  }
   return null;
 }
 
@@ -319,11 +348,63 @@ export function downstreamGrant(form: WizardForm): Obj | undefined {
   return Object.keys(grant).length > 0 ? grant : undefined;
 }
 
-/** The policy bound to a neighbor code: its roles and zone. */
-export function neighborPolicy(form: WizardForm): Obj {
+/** Whether the rows of the step can change what the new node takes: this server decides it (it is the controller) and the cluster shares channels. */
+export function editsSharing(form: WizardForm, ctx: Context): boolean {
+  return form.relation === 'neighbor' && neighborWay(form, ctx.clustered) === 'make' && ctx.sharing?.controller === true && ctx.sharing.channelsShared;
+}
+
+/** The `sync` a new neighbor starts with: nothing for "All" (it follows the cluster), none or a selection of the shared channels otherwise. */
+export function neighborSync(form: WizardForm, ctx: Context): Obj | undefined {
+  if (!editsSharing(form, ctx) || form.channels === 'all') return undefined;
+  if (form.channels === 'none') return { streams: 'none', multiplexes: 'none' };
+  const picked = selection(form.nodeIds, form.nodeCategories, form.nodeTags);
+  return picked ? { streams: picked } : undefined;
+}
+
+/** The policy bound to a neighbor code: its roles, zone and what it takes of the shared channels. */
+export function neighborPolicy(form: WizardForm, ctx?: Context): Obj {
   const policy: Obj = { roles: CLUSTER_ROLES.filter((r) => form.roles.includes(r)) };
   if (form.zone.trim() !== '') policy.zone = form.zone.trim();
+  const sync = ctx ? neighborSync(form, ctx) : undefined;
+  if (sync) policy.sync = sync;
   return policy;
+}
+
+/** What this server adds to what the cluster shares, when the person keeps the suggestion: guide sources and transcoding profiles for every node. */
+export function clusterShareToAdd(form: WizardForm, ctx: Context): string[] {
+  const s = ctx.sharing;
+  if (form.relation !== 'neighbor' || neighborWay(form, ctx.clustered) !== 'make' || !s?.controller) return [];
+  const out: string[] = [];
+  if (form.shareGuideSources && s.lacksGuide) out.push('epg.sources');
+  if (form.shareProfiles && s.lacksProfiles) out.push('transcode_profiles');
+  return out;
+}
+
+/** The config with `entries` added to what the whole cluster shares (`cluster.sync.share`); the input is not changed. */
+export function withClusterShare(config: Obj, entries: string[]): Obj {
+  const next = JSON.parse(JSON.stringify(config)) as Obj;
+  const cluster = (next.cluster ?? {}) as Obj;
+  const sync = ((cluster.sync as Obj | undefined) ?? {}) as Obj;
+  const share = Array.isArray(sync.share) ? (sync.share as string[]) : [];
+  for (const e of entries) if (!share.includes(e)) share.push(e);
+  sync.share = share;
+  cluster.sync = sync;
+  next.cluster = cluster;
+  return next;
+}
+
+/** What the last step says the new neighbor will and will not do, one sentence each. */
+export function sharingLines(form: WizardForm, ctx: Context, id: string): string[] {
+  if (form.relation !== 'neighbor' || neighborWay(form, ctx.clustered) !== 'make' || !ctx.sharing) return [];
+  const lines: string[] = [];
+  if (editsSharing(form, ctx)) {
+    if (form.channels === 'none') lines.push(`${id} starts without any of the shared channels. You choose them on its page.`);
+    else if (form.channels === 'selection') lines.push(`${id} takes only the channels you selected; the other shared channels do not run on it.`);
+    else lines.push(`${id} takes every shared channel.`);
+  }
+  const added = clusterShareToAdd(form, ctx);
+  if (added.length > 0) lines.push(`This also shares ${added.map((e) => (e === 'epg.sources' ? 'the guide sources' : 'the transcoding profiles')).join(' and ')} with every server of the cluster.`);
+  return lines;
 }
 
 /** `POST /nodes/codes` for a downstream or a neighbor. */
@@ -334,7 +415,7 @@ export function codesBody(form: WizardForm, ctx: Context): Obj {
     const grant = downstreamGrant(form);
     if (grant) body.grant = grant;
   } else {
-    body.policy = neighborPolicy(form);
+    body.policy = neighborPolicy(form, ctx);
   }
   return body;
 }

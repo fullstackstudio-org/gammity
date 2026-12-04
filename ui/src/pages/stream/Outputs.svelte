@@ -28,6 +28,7 @@
   import { streamHref } from '../../lib/router.svelte';
   import { sectionState } from '../../lib/transcode/inline';
   import type { Node } from '../../lib/schema';
+  import OwnFieldNote from './OwnFieldNote.svelte';
   import SettingsBoundary from './SettingsBoundary.svelte';
   import type { StreamState } from './state.svelte';
 
@@ -112,6 +113,7 @@
 </script>
 
 <SettingsBoundary {s}>
+  <OwnFieldNote field="outputs" />
   <section aria-label="Outputs">
     <div class="head">
       <h2 class="t-section">Outputs</h2>

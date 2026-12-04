@@ -9,7 +9,13 @@ import {
   asksName,
   checkCode,
   checkProblem,
+  clusterShareToAdd,
   codesBody,
+  editsSharing,
+  neighborSync,
+  sharingLines,
+  withClusterShare,
+  type SharingContext,
   testLine,
   connectProblem,
   downstreamGrant,
@@ -227,4 +233,61 @@ test('a test answer is one capitalised line with the time inside its bracket', (
   assert.equal(testLine('Connected', null), 'Connected');
   assert.equal(testLine('', 5), '5 ms');
   assert.equal(testLine('  version 0.8.1 (compatible)  ', 7), 'Version 0.8.1 (compatible, 7 ms)');
+});
+
+// ---- the sharing rows of a new neighbor (task 11) -------------------------------------------------------------
+
+const SHARING: SharingContext = { controller: true, controllerId: 'n0', controllerHref: null, channelsShared: true, lacksGuide: true, lacksProfiles: true };
+const neighborForm = () => ({ ...newForm(), relation: 'neighbor' as const, ownUrl: 'https://n0.test:8443' });
+const sctx = (over: Partial<SharingContext> = {}): Context => ({ clustered: true, taken: none, sharing: { ...SHARING, ...over } });
+
+test('a new neighbor starts without the shared channels and says so in the policy of its code', () => {
+  const f = neighborForm();
+  assert.equal(f.channels, 'none');
+  assert.deepEqual(neighborSync(f, sctx()), { streams: 'none', multiplexes: 'none' });
+  assert.deepEqual((codesBody(f, sctx()).policy as Record<string, unknown>).sync, { streams: 'none', multiplexes: 'none' });
+  // All: it follows the cluster, nothing is written.
+  assert.equal(neighborSync({ ...f, channels: 'all' }, sctx()), undefined);
+  assert.equal('sync' in (codesBody({ ...f, channels: 'all' }, sctx()).policy as Record<string, unknown>), false);
+  // A selection by tag.
+  assert.deepEqual(neighborSync({ ...f, channels: 'selection', nodeTags: ['hd'] }, sctx()), { streams: { tags: ['hd'] } });
+});
+
+test('the rows change nothing when this server is not the controller or the cluster shares no channels', () => {
+  const f = neighborForm();
+  assert.equal(editsSharing(f, sctx({ controller: false })), false);
+  assert.equal(neighborSync(f, sctx({ controller: false })), undefined);
+  assert.equal(neighborSync(f, sctx({ channelsShared: false })), undefined);
+  assert.equal(neighborSync(f, { clustered: true, taken: none }), undefined);
+  assert.deepEqual(clusterShareToAdd(f, sctx({ controller: false })), []);
+});
+
+test('a selection of channels needs a name for at least one', () => {
+  const f = { ...neighborForm(), channels: 'selection' as const };
+  assert.match(shareProblem(f, sctx()) ?? '', /at least one/);
+  assert.equal(shareProblem({ ...f, nodeIds: ['npo1'] }, sctx()), null);
+  assert.equal(shareProblem({ ...f, channels: 'none' as const }, sctx()), null);
+});
+
+test('guide sources and transcoding profiles are suggested for every node only when the cluster lacks them', () => {
+  const f = neighborForm();
+  assert.deepEqual(clusterShareToAdd(f, sctx()), ['epg.sources', 'transcode_profiles']);
+  assert.deepEqual(clusterShareToAdd(f, sctx({ lacksGuide: false })), ['transcode_profiles']);
+  assert.deepEqual(clusterShareToAdd({ ...f, shareProfiles: false }, sctx()), ['epg.sources']);
+  assert.deepEqual(clusterShareToAdd(f, sctx({ lacksGuide: false, lacksProfiles: false })), []);
+  const config = { cluster: { id: 'n0', sync: { share: ['streams'] } }, streams: [] };
+  const next = withClusterShare(config, ['epg.sources', 'streams']);
+  assert.deepEqual((next.cluster as { sync: { share: string[] } }).sync.share, ['streams', 'epg.sources']);
+  // The input stays as it was; a cluster without any sync gets one.
+  assert.deepEqual(config.cluster.sync.share, ['streams']);
+  assert.deepEqual((withClusterShare({ cluster: { id: 'n0' } }, ['transcode_profiles']).cluster as { sync: unknown }).sync, { share: ['transcode_profiles'] });
+});
+
+test('the last step names what the new node will not run and what it shares for everyone', () => {
+  const f = neighborForm();
+  const lines = sharingLines(f, sctx(), 'node-2');
+  assert.equal(lines[0], 'node-2 starts without any of the shared channels. You choose them on its page.');
+  assert.match(lines[1], /guide sources and the transcoding profiles with every server/);
+  assert.deepEqual(sharingLines({ ...f, channels: 'all' }, sctx({ lacksGuide: false, lacksProfiles: false }), 'node-2'), ['node-2 takes every shared channel.']);
+  assert.deepEqual(sharingLines({ ...f, relation: 'downstream' }, sctx(), 'x'), []);
 });

@@ -21,6 +21,8 @@
   import type { Handover } from '../../lib/link';
   import { canTurnOff, editEntry, isTurnedOff, RELATION_HINT, RELATION_WORD, rowModel, sectionOf, type NodeGroup, type Relation } from '../../lib/nodes';
   import { testLine } from '../../lib/nodewizard';
+  import { leaving, sharingProblem, type Controller, type SharedPart } from '../../lib/sharing';
+  import { controllerOf, loadSharedView } from '../../lib/sharingview';
   import {
     accessProblem,
     accessOf,
@@ -65,6 +67,8 @@
   let generated = $state<Record<string, boolean>>({});
   let attempted = $state(false);
   let serverNow = $state(Date.now());
+  /** The shared parts this node is given and who the controller is (`GET /cluster/shared`), for the Sharing section. */
+  let shared = $state.raw<{ parts: SharedPart[] | null; controller: Controller | null }>({ parts: null, controller: null });
 
   onMount(() => {
     live.watchNodes();
@@ -82,10 +86,26 @@
     };
   });
 
+  /** Who the controller is and which parts of the shared configuration this node is given; the section stays as it was when the cluster does not answer. */
+  async function loadShared(d: NodeDetail) {
+    if (!d.entries.some((e) => e.row.relation === 'neighbor')) {
+      shared = { parts: null, controller: null };
+      return;
+    }
+    try {
+      const v = await loadSharedView();
+      shared = { parts: v.nodes.find((n) => n.id === d.id)?.parts ?? null, controller: await controllerOf(v, shared.controller) };
+    } catch {
+      // The section is read-only until the cluster answers.
+      shared = { parts: null, controller: shared.controller ?? { self: false, id: null, href: null } };
+    }
+  }
+
   /** Reads the node. `reset` makes every draft the saved entry again (after a save). */
   async function load(reset: boolean) {
     try {
       const d = await api.get<NodeDetail>(`/nodes/${encodeURIComponent(id)}`);
+      void loadShared(d);
       missing = false;
       failure = null;
       serverNow = Date.now();
@@ -157,6 +177,10 @@
     const list = rel === 'upstream' ? upstreamProblems(d) : rel === 'downstream' ? downstreamProblems(d) : rel === 'neighbor' ? neighborProblems(d) : {};
     const first = Object.values(list)[0];
     if (first) return first;
+    if (rel === 'neighbor') {
+      const sharing = sharingProblem(d);
+      if (sharing) return sharing;
+    }
     const access = accessOf(d, rel);
     return accessProblem(access, rel);
   }
@@ -202,8 +226,13 @@
     const snapshot = Object.fromEntries(changing.map((p) => [p.row.relation, clone(drafts[p.row.relation])]));
     const keys = Object.fromEntries(changing.filter((p) => generated[p.row.relation]).map((p) => [p.row.relation, String(drafts[p.row.relation].key ?? '')]));
     const rows = changing.map((p) => p.row);
+    // What a change of the sharing takes away from the node is said before the diff.
+    const neighbor = changing.find((p) => p.row.relation === 'neighbor');
+    const channels = (live.configRaw as { streams?: { id: string; category?: string | null; tags?: string[] | null }[] } | null)?.streams ?? null;
+    const note = neighbor ? leaving(neighbor.row.id, neighbor.components ?? [], stored.neighbor ?? {}, snapshot.neighbor ?? {}, channels).join(' ') : '';
     await edit.start({
       title: `Save ${title}`,
+      note: note !== '' ? note : undefined,
       build: (config) => {
         let next: Obj | null = config;
         for (const row of rows) {
@@ -505,7 +534,7 @@
               onchanged={() => void load(false)}
             />
           {:else if rel === 'neighbor'}
-            <NeighborSections bind:entry={drafts[rel]} {part} {canEdit} {attempted} named={part.row.spelling === 'nodes'} />
+            <NeighborSections bind:entry={drafts[rel]} stored={stored[rel]} {part} {canEdit} parts={shared.parts} controller={shared.controller} {attempted} named={part.row.spelling === 'nodes'} />
           {/if}
         </section>
       {/if}

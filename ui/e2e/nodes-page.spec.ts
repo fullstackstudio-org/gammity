@@ -272,7 +272,7 @@ test('a neighbor: roles, place and capacity are edited and written to the node e
         row: neighbor,
         entry: { id: 'n2', relation: 'neighbor', url: 'https://n2.test:8443', roles: ['deliver'], zone: 'ams' },
         cluster: { id: 'n2', self: false, state: 'up', url: 'https://n2.test:8443', groups: ['edge'], roles: ['deliver'], clock_warning: false, clock_skew_ms: 12, rtt_ms: 4, last_seen_ms_ago: 800, state_since_ms: 0 },
-        components: [{ id: 'epg.sources', label: 'Guide sources', detail: '3 of 3 sources', state: 'shared', source: 'cluster', overridden: false, inherited: 'shared' }],
+        components: [{ id: 'guide', label: 'Guide', sections: ['epg'], field: 'epg', detail: 'shared', state: 'shared', source: { kind: 'cluster' }, overridden: false, inherited: { state: 'shared', source: { kind: 'cluster' } } }],
       },
     ],
   };
@@ -282,7 +282,7 @@ test('a neighbor: roles, place and capacity are edited and written to the node e
   await page.goto('/#/nodes/n2');
   await expect(page.getByRole('heading', { name: 'What it does' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Place and capacity' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Shared configuration' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sharing' })).toBeVisible();
   await expect(page.getByRole('checkbox', { name: 'Deliver' })).toBeChecked();
   await expect(page.getByLabel('Zone')).toHaveValue('ams');
   await page.getByRole('checkbox', { name: 'Archive' }).check();

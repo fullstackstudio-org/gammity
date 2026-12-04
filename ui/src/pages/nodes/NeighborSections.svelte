@@ -3,6 +3,8 @@
   // (roles), where it is and what it can take (zone, declared limits), and what is live about it: its
   // load, GPUs, clock, the shared configuration it follows and, in maintenance, how far the move is.
   import type { NodeEntryDetail } from '../../lib/api-types';
+  import type { Controller, SharedPart } from '../../lib/sharing';
+  import SharingSection from './SharingSection.svelte';
   import Meter from '../../lib/components/Meter.svelte';
   import FormSection from '../../lib/form/FormSection.svelte';
   import { barsOf, inMaintenance } from '../../lib/nodes';
@@ -23,14 +25,20 @@
 
   let {
     entry = $bindable(),
+    stored,
     part,
     canEdit,
+    parts = null,
+    controller = null,
     attempted = false,
     named = false,
   }: {
     entry: Obj;
+    stored: Obj;
     part: NodeEntryDetail;
     canEdit: boolean;
+    parts?: SharedPart[] | null;
+    controller?: Controller | null;
     attempted?: boolean;
     named?: boolean;
   } = $props();
@@ -132,6 +140,8 @@
   </div>
 </FormSection>
 
+<SharingSection bind:entry {stored} {part} {canEdit} {parts} {controller} {attempted} />
+
 <FormSection title="Place and capacity" intro="Where the node is, and the limits you set for it. What you leave empty is detected or not limited.">
   <div class="np-fields" data-section="capacity">
     <div class="ld-field">
@@ -222,28 +232,6 @@
     {/if}
   </div>
 </FormSection>
-
-{#if (part.components ?? []).length > 0 || (part.component_problems ?? []).length > 0}
-  <FormSection title="Shared configuration" intro="What the node takes over from the cluster and its groups. The controller decides this; here you only read it.">
-    <div class="np-fields" data-section="components">
-      {#each part.component_problems ?? [] as p (p)}<p class="ld-err">{p}</p>{/each}
-      {#if (part.components ?? []).length > 0}
-        <table class="np-table" aria-label="Shared configuration of the node">
-          <thead><tr><th>Part</th><th>What it does</th><th>Decided by</th></tr></thead>
-          <tbody>
-            {#each part.components ?? [] as c (c.id)}
-              <tr data-component={c.id}>
-                <td>{c.label}{#if c.overridden}<span class="sub">Changed on the node itself</span>{/if}</td>
-                <td>{c.detail}</td>
-                <td>{c.source}</td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      {/if}
-    </div>
-  </FormSection>
-{/if}
 
 <style>
   .np-h {

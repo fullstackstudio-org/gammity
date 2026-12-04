@@ -287,6 +287,7 @@ export const KEY_LABELS: Record<string, string> = {
   relation: 'What it is to this server',
   own: 'Kept by the node itself',
   local: 'Kept on the node',
+  storage_sync: 'Exchange archive data with other servers',
   failover: 'Other upstreams to fail over to',
   // Adapters, descrambling and CAS
   max_services: 'Most channels to descramble',
