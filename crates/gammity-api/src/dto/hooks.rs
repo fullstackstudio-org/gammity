@@ -36,7 +36,8 @@ pub struct HookScriptsStatus {
 pub struct HookEndpointStatus {
     /// Endpoint id.
     pub id: String,
-    /// The hook point it serves: `input_resolve`, `config_validate` or `epg_fetch`.
+    /// The hook point it serves: `input_resolve`, `config_validate`, `epg_fetch`,
+    /// `output_resolve`, `session_events` or `source_discover`.
     #[serde(rename = "type")]
     pub kind: String,
     /// How it is reached: `http` or `script`.
@@ -49,9 +50,13 @@ pub struct HookEndpointStatus {
     /// Why a `broken` endpoint cannot be used.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub error: Option<String>,
-    /// What uses it: the inputs that name it (`<stream>/<input>`) and the EPG sources of
-    /// type `hook` that name it (`epg:<id>`).
+    /// What uses it: the inputs and outputs that name it (`<stream>/<input>`,
+    /// `<stream>/<output>`), the EPG sources of type `hook` that name it (`epg:<id>`) and the
+    /// provisioning sources that name it (`provisioning:<id>`).
     pub bindings: Vec<String>,
+    /// The queue of an endpoint of the notify class (`session_events`); absent for the others.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub queue: Option<HookQueue>,
     /// Calls so far, whatever the result.
     pub calls: u64,
     /// Calls that were answered (an answer or "no opinion").
@@ -76,6 +81,44 @@ pub struct HookEndpointStatus {
     /// The last failure.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub last_error: Option<HookLastError>,
+}
+
+/// The queue of a notify endpoint: events wait here (in memory and in the spool on disk)
+/// until the receiver acknowledges them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HookQueue {
+    /// Events not delivered yet (hand-off queue and spool).
+    pub queued: u64,
+    /// Bytes in the spool on disk.
+    pub spooled_bytes: u64,
+    /// Age in seconds of the oldest event not delivered; absent when nothing waits.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub oldest_s: Option<u64>,
+    /// Events the receiver acknowledged since the endpoint was built.
+    pub delivered: u64,
+    /// Events lost, by reason.
+    pub dropped: HookDropped,
+    /// The `seq` of the last event queued.
+    pub last_seq: u64,
+    /// Why the spool is not on disk or the disk fails (events then wait in memory only, or
+    /// are dropped); absent while it works.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub degraded: Option<String>,
+}
+
+/// Events a notify endpoint lost, by reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct HookDropped {
+    /// The hand-off queue was full: events came in faster than the disk took them.
+    pub queue_full: u64,
+    /// The oldest events, dropped to keep the spool within `spool_mb`.
+    pub spool_full: u64,
+    /// Older than `max_age_s`.
+    pub expired: u64,
+    /// The receiver refused the batch (a `4xx` other than `408` and `429`).
+    pub refused: u64,
+    /// Lost to a failing disk.
+    pub disk_error: u64,
 }
 
 /// The state of an endpoint.
@@ -130,10 +173,10 @@ pub struct HookTestResponse {
     pub status: Option<u16>,
 }
 
-/// What the `resolve` of an input made of its address, in the stream state.
+/// What the `resolve` of an input or an output made of its address, in the stream state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ResolveInfo {
-    /// The endpoint the input is bound to.
+    /// The endpoint the input or output is bound to.
     pub hook: String,
     /// `resolving`, `fresh`, `cached`, `stale`, `configured` or `failed`.
     pub state: String,

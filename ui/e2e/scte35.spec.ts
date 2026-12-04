@@ -4,14 +4,15 @@
 // at the end, so the other tests keep their two streams. Manual ad breaks are a server-wide
 // opt-in (`settings.manual_ad_breaks`): it is switched on for these tests and off again after.
 
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from './test';
+import { PORT } from './worker';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..', '..');
 const PASSWORD = 'e2e-password-1';
-const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
+const port = PORT;
 
 async function login(page: Page, user: string) {
   await page.goto('/');
@@ -39,7 +40,8 @@ async function setManualAdBreaks(api: APIRequestContext, csrf: string, on: boole
   expect(put.ok(), await put.text()).toBe(true);
 }
 
-test.beforeAll(async ({ playwright }) => {
+test.beforeAll(async ({ playwright, gammity }, testInfo) => {
+  await gammity.forFile(testInfo.file);
   const { api, csrf, rev } = await admin(playwright);
   const stream = {
     id: 'ads',

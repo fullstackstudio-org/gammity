@@ -1,24 +1,26 @@
 // The node page (Nodes plan, task 8) against real gammity servers: this spec starts its own processes
-// (on GAMMITY_E2E_PORT + 40 and up, each with its own config and data directory) because a pull needs a
+// (on ports of this worker, PORT + 2 to + 7, each with its own config and data directory) because a pull needs a
 // second server. origin publishes two channels to the downstream "edge"; edge takes them from origin
 // with an upstream entry. What is checked is what the page does to the config and to what flows: the
 // channels of a downstream are narrowed and its pull ends; the archive an upstream gives is turned
 // off and the archive section it derived goes. A neighbor has no cluster here, so its page is
 // answered by a mock; every relation gets a smoke of the page. The shared server is not touched.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PASSWORD, RUN_DIR, login } from './helpers';
+import { PASSWORD, login } from './helpers';
+import { PORT, sideDir } from './worker';
 import { envelope, mockNodes, overview } from './nodes-mock';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..', '..');
 const bin = join(root, 'target', 'debug', 'gammity');
 const fixture = join(root, 'tests', 'fixtures', 'h264_aac_spts.ts');
-const dir = join(RUN_DIR, 'nodes-page');
-const first = Number(process.env.GAMMITY_E2E_PORT ?? 18080) + 40;
+const dir = sideDir('nodes-page');
+// Three ports per server (api, link and one spare), clear of the ones other specs of this worker bind.
+const first = PORT + 2;
 const KEY = 'node-page-link-key-0123456789abcdef-01';
 /** Saves a screenshot of the page when NODES_SHOTS names a directory (for looking at it; the run does not need it). */
 const shots = process.env.NODES_SHOTS;

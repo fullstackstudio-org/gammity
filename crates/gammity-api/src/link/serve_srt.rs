@@ -794,16 +794,26 @@ pub(crate) fn configured_srt_ports(config: &Config) -> HashSet<u16> {
         .flat_map(|s| s.outputs.iter())
         .chain(config.multiplexes.iter().flat_map(|m| m.outputs.iter()));
     let inputs = config.streams.iter().flat_map(|s| s.inputs.iter());
+    // A bonded listener listens on the port of every path.
+    let ports = |port: u16, paths: &[gammity_config::model::SrtPath]| -> Vec<u16> {
+        if paths.is_empty() {
+            vec![port]
+        } else {
+            paths.iter().map(|p| p.port).collect()
+        }
+    };
     outputs
-        .filter_map(|o| match o {
-            Output::Srt(srt) if srt.mode == SrtMode::Listener && !srt.shared => Some(srt.port),
-            _ => None,
+        .flat_map(|o| match o {
+            Output::Srt(srt) if srt.mode == SrtMode::Listener && !srt.shared => {
+                ports(srt.port, &srt.paths)
+            }
+            _ => Vec::new(),
         })
         // The shared SRT port, while an output uses it.
         .chain(config.shared_srt_in_use().then_some(config.srt.port))
-        .chain(inputs.filter_map(|i| match i {
-            Input::Srt(srt) if srt.mode == SrtMode::Listener => Some(srt.port),
-            _ => None,
+        .chain(inputs.flat_map(|i| match i {
+            Input::Srt(srt) if srt.mode == SrtMode::Listener => ports(srt.port, &srt.paths),
+            _ => Vec::new(),
         }))
         .collect()
 }

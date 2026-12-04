@@ -66,6 +66,7 @@
       s.user_agent ?? '',
       s.peer_info ?? '',
       s.user ?? '',
+      s.viewer ?? '',
       s.client ?? '',
       s.client_claimed ?? '',
       s.client_app ?? '',
@@ -392,6 +393,7 @@
                       {#if d.client}<div><dt>Known client</dt><dd>{d.client}</dd></div>{/if}
                       {#if d.client_claimed}<div><dt>Claimed name</dt><dd>{d.client_claimed} <span class="t-meta">not checked</span></dd></div>{/if}
                       {#if d.user}<div><dt>User</dt><dd>{d.user}</dd></div>{/if}
+                      {#if d.viewer}<div><dt>Viewer</dt><dd class="mono">{d.viewer}</dd></div>{/if}
                       {#if d.client_app}<div><dt>Application</dt><dd>{appLabel(d.client_app)} <span class="mono t-meta">{d.client_app}</span></dd></div>{/if}
                       {#if playerText(d)}<div><dt>Player</dt><dd>{playerText(d)}</dd></div>{/if}
       {#if d.user_agent}<div><dt>User agent</dt><dd class="mono wrap">{d.user_agent}</dd></div>{/if}

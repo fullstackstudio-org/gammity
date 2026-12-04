@@ -8,10 +8,10 @@ use super::ui::is_origin_like;
 use super::{ID_RULE, Validator, valid_id};
 use crate::model::{
     Cluster, ClusterRole, ClusterTransport, Config, DvrFallback, ListenerRole, MAX_BALANCER_ZONES,
-    MAX_CLUSTER_NODES, MAX_DVR_REPLICAS, MAX_LEASE_MS, MAX_PLACEMENT_PRIORITY,
-    MAX_STANDBY_DEAD_AFTER_MS, MAX_STANDBY_PREEMPT_DELAY_MS, MAX_STANDBY_WITNESSES,
-    MAX_TRANSPORT_RULES, MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS, MIN_STANDBY_DEAD_AFTER_MS,
-    WitnessTarget, ZONE_SELECTOR,
+    MAX_CLUSTER_NODES, MAX_DVR_REPLICAS, MAX_GPU_UPGRADE_AFTER_S, MAX_LEASE_MS,
+    MAX_PLACEMENT_PRIORITY, MAX_STANDBY_DEAD_AFTER_MS, MAX_STANDBY_PREEMPT_DELAY_MS,
+    MAX_STANDBY_WITNESSES, MAX_TRANSPORT_RULES, MIN_CLUSTER_SECRET_LEN, MIN_GPU_UPGRADE_AFTER_S,
+    MIN_LEASE_MS, MIN_STANDBY_DEAD_AFTER_MS, WitnessTarget, ZONE_SELECTOR,
 };
 use crate::secret::Secret;
 
@@ -83,6 +83,12 @@ impl Validator {
             cluster.lease_ms.into(),
             MIN_LEASE_MS.into(),
             MAX_LEASE_MS.into(),
+        );
+        self.range(
+            "cluster.scheduler.gpu_upgrade_after_s",
+            cluster.scheduler.gpu_upgrade_after_s.into(),
+            MIN_GPU_UPGRADE_AFTER_S.into(),
+            MAX_GPU_UPGRADE_AFTER_S.into(),
         );
     }
 

@@ -20,6 +20,7 @@ import type {
   MuxRow,
   MuxStatus,
   PsiDetail,
+  Tr101290Report,
   ServerMessage,
   SessionInfo,
   CasSystemInfo,
@@ -161,6 +162,8 @@ class LiveState {
   detailHistory = $state.raw<Record<string, DetailHistory>>({});
   /** PSI/SI trees per stream and side (`OUT_SIDE` or an input id); null once cleared. */
   psi = $state.raw<Record<string, Record<string, PsiDetail | null>>>({});
+  /** TR 101 290 reports per stream and side (`OUT_SIDE` or an input id); null once cleared. */
+  tr101290 = $state.raw<Record<string, Record<string, Tr101290Report | null>>>({});
   /** Stream events per stream, newest first. */
   events = $state.raw<Record<string, StreamEventInfo[]>>({});
   /** The softcams (topic `cas`, while a page watches it). */
@@ -180,6 +183,8 @@ class LiveState {
 
   /** The alignment sets and aligned streams (topic `align`, while a page watches it). Last wins. */
   align = $state.raw<ClusterAlign | null>(null);
+  /** The last `provisioning.changed` revision (topic `provisioning`, while a page watches it); only a different value matters. */
+  provisioningRevision = $state<number | null>(null);
 
   /** The DVB adapters in config order (topic `adapters`, while a page watches it). */
   adapterOrder = $state<string[]>([]);
@@ -213,6 +218,8 @@ class LiveState {
   private clusterWatchers = 0;
   /** Pages that watch the alignment sets. */
   private alignWatchers = 0;
+  /** Pages that watch the provisioning sources. */
+  private provisioningWatchers = 0;
   /** Pages that watch the nodes. */
   private nodesWatchers = 0;
   /** Pages that watch the adapter list. */
@@ -297,6 +304,7 @@ class LiveState {
     this.detailAt = {};
     this.detailHistory = {};
     this.psi = {};
+    this.tr101290 = {};
     this.events = {};
     this.softcams = [];
     this.softcamsLoaded = false;
@@ -368,6 +376,18 @@ class LiveState {
   unwatchLink() {
     this.linkWatchers = Math.max(0, this.linkWatchers - 1);
     if (this.linkWatchers === 0) this.sendTopics('unsubscribe', ['link']);
+  }
+
+  /** Starts the provisioning updates (`provisioning`); pair with `unwatchProvisioning`. */
+  watchProvisioning() {
+    this.provisioningWatchers += 1;
+    if (this.provisioningWatchers === 1) this.sendTopics('subscribe', ['provisioning']);
+  }
+
+  /** Stops the provisioning updates when no page watches them any more. */
+  unwatchProvisioning() {
+    this.provisioningWatchers = Math.max(0, this.provisioningWatchers - 1);
+    if (this.provisioningWatchers === 0) this.sendTopics('unsubscribe', ['provisioning']);
   }
 
   /** Starts the cluster updates (`cluster`); pair with `unwatchCluster`. */
@@ -587,6 +607,7 @@ class LiveState {
       if (this.linkWatchers > 0) details.push('link');
       if (this.clusterWatchers > 0) details.push('cluster');
       if (this.alignWatchers > 0) details.push('align');
+      if (this.provisioningWatchers > 0) details.push('provisioning');
       if (this.nodesWatchers > 0) details.push('nodes');
       if (this.adapterListWatchers > 0) details.push('adapters');
       for (const id of this.watchedAdapters.keys()) details.push(`adapter:${id}`);
@@ -689,6 +710,12 @@ class LiveState {
         this.psi = { ...this.psi, [m.stream]: sides };
         break;
       }
+      case 'stream.tr101290': {
+        const sides = { ...(this.tr101290[m.stream] ?? {}) };
+        sides[m.input ?? OUT_SIDE] = m.report ?? null;
+        this.tr101290 = { ...this.tr101290, [m.stream]: sides };
+        break;
+      }
       case 'stream.event':
         this.onEvent(m);
         break;
@@ -770,6 +797,9 @@ class LiveState {
         this.link = overview as LinkOverview;
         break;
       }
+      case 'provisioning.changed':
+        this.provisioningRevision = m.revision;
+        break;
       case 'cluster.snapshot':
       case 'cluster.update': {
         // Latest wins: the message is the whole state, never a delta.

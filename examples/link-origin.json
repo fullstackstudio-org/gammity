@@ -12,23 +12,23 @@
       }
     ]
   },
-  "link": {
-    "id": "origin-ams",
-    "peers": [
-      {
-        "id": "edge-1",
-        "key": "${env:GAMMITY_LINK_KEY_EDGE_1}",
-        "allow": ["198.51.100.0/24"]
-      },
-      {
-        "id": "partner",
-        "key": "${env:GAMMITY_LINK_KEY_PARTNER}",
-        "streams": { "categories": ["news"] },
-        "share": ["ts", "meta", "epg"],
-        "max_streams": 20
-      }
-    ]
-  },
+  "link": { "id": "origin-ams" },
+  "nodes": [
+    {
+      "id": "edge-1",
+      "relation": "downstream",
+      "key": "${env:GAMMITY_LINK_KEY_EDGE_1}",
+      "allow": ["198.51.100.0/24"]
+    },
+    {
+      "id": "partner",
+      "relation": "downstream",
+      "key": "${env:GAMMITY_LINK_KEY_PARTNER}",
+      "streams": { "categories": ["news"] },
+      "share": ["ts", "meta", "epg"],
+      "max_streams": 20
+    }
+  ],
   "streams": [
     {
       "id": "ch1",

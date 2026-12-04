@@ -6,7 +6,7 @@
 // saved entry, a refused upstream shows its reason, pulls show their bit rate, derived parts are
 // marked, and the mirror lag shows. The entries are written in the older spelling (`link.peers`,
 // `link.upstreams`): the pages edit them where they are.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
 import { login } from './helpers';
 import { envelope, linkConfig, mockLink, origin, overview, now, type Obj } from './link-mock';
 

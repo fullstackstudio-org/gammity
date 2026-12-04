@@ -67,7 +67,7 @@ enum Command {
     },
     /// Hash a password for use in the configuration file.
     HashPassword,
-    /// Create API tokens.
+    /// Create API tokens; sign viewer tokens and manage their keys.
     #[command(subcommand_required = true, arg_required_else_help = true)]
     Token {
         #[command(subcommand)]
@@ -198,6 +198,26 @@ enum Command {
         #[command(subcommand)]
         command: DoctorCommand,
     },
+    /// Record what a stream receives or sends.
+    ///
+    /// Packet captures of a running gammity: start one on an input or an output of a stream,
+    /// list the captures, download one as a pcap file (Wireshark, tcpdump, TSDuck) or a plain
+    /// .ts file. Needs the API token of an operator.
+    #[command(subcommand_required = true, arg_required_else_help = true)]
+    Capture {
+        #[command(subcommand)]
+        command: CaptureCommand,
+    },
+    /// Repair and retime transport stream files.
+    ///
+    /// Offline tools for TS files: fix continuity counters and broken packets, resync to
+    /// 188-byte packets (also from 192 and 204-byte input), shift PCR, PTS and DTS. They
+    /// read one file and write another; the input is never changed.
+    #[command(subcommand_required = true, arg_required_else_help = true)]
+    Ts {
+        #[command(subcommand)]
+        command: TsCommand,
+    },
     /// Get and renew Let's Encrypt certificates.
     ///
     /// TLS certificates of the HTTP listeners (Let's Encrypt with certbot). See docs/tls.md.
@@ -279,6 +299,183 @@ enum TlsCommand {
         /// The certificate's directory (default: `$RENEWED_LINEAGE`, set by certbot).
         #[arg(long, value_name = "DIR")]
         lineage: Option<PathBuf>,
+    },
+}
+
+/// Where the running gammity is, for the commands that ask its API.
+#[derive(Debug, clap::Args)]
+struct ApiArgs {
+    /// Configuration file: its first listener with the api role is asked.
+    #[arg(short, long, value_name = "PATH", conflicts_with = "url")]
+    config: Option<PathBuf>,
+    /// Base URL of the API instead (default: http://127.0.0.1:8000).
+    #[arg(long, value_name = "URL")]
+    url: Option<String>,
+    /// API token of an operator [env: GAMMITY_TOKEN]; create one with `gammity token create`.
+    #[arg(long, value_name = "TOKEN")]
+    token: Option<String>,
+}
+
+impl ApiArgs {
+    fn resolve(self) -> Result<cli::capture::Api, String> {
+        cli::capture::Api::resolve(self.config.as_deref(), self.url, self.token)
+    }
+}
+
+/// The file format of a capture.
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum CaptureFormatArg {
+    /// A pcap file: the real UDP datagrams, or the TS in synthetic UDP/IP.
+    Pcap,
+    /// The transport stream bytes only.
+    Ts,
+}
+
+#[derive(Debug, Subcommand)]
+enum CaptureCommand {
+    /// Start a capture of an input or an output of a stream.
+    ///
+    /// Records for --seconds (default 30, at most 600) or until --max-mb (default 128) is
+    /// reached. A UDP input or output gives the real datagrams with their timestamps; every
+    /// other protocol gives the TS as gammity sees it in synthetic UDP/IP datagrams, which
+    /// Wireshark and TSDuck read. Without --wait it returns at once; with -o it waits and
+    /// downloads the file.
+    Start {
+        /// The stream.
+        stream: String,
+        /// Capture this input (what gammity receives).
+        #[arg(
+            long,
+            value_name = "ID",
+            conflicts_with = "output_id",
+            required_unless_present = "output_id"
+        )]
+        input: Option<String>,
+        /// Capture this output (what gammity sends).
+        #[arg(long = "output", value_name = "ID")]
+        output_id: Option<String>,
+        /// File format.
+        #[arg(long, value_enum, default_value = "pcap")]
+        format: CaptureFormatArg,
+        /// How long to record, 1 to 600 seconds.
+        #[arg(long, value_name = "SECONDS")]
+        seconds: Option<u32>,
+        /// Size limit in MiB, 1 to 1024.
+        #[arg(long, value_name = "MIB")]
+        max_mb: Option<u32>,
+        /// Wait until the capture is over and print the result.
+        #[arg(long)]
+        wait: bool,
+        /// Wait, then download the capture to this file.
+        #[arg(short, long, value_name = "FILE")]
+        output_file: Option<PathBuf>,
+        /// Overwrite the file of -o when it exists.
+        #[arg(short, long)]
+        force: bool,
+        #[command(flatten)]
+        api: ApiArgs,
+    },
+    /// List the captures of this server.
+    List {
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        api: ApiArgs,
+    },
+    /// Download a capture.
+    Download {
+        /// The id of the capture (see `capture list`).
+        id: String,
+        /// The file to write.
+        #[arg(short, long, value_name = "FILE")]
+        output: PathBuf,
+        /// Overwrite the file when it exists.
+        #[arg(short, long)]
+        force: bool,
+        #[command(flatten)]
+        api: ApiArgs,
+    },
+    /// Stop a running capture; the file keeps what was recorded.
+    Stop {
+        /// The id of the capture.
+        id: String,
+        #[command(flatten)]
+        api: ApiArgs,
+    },
+    /// Delete a capture and its file.
+    Delete {
+        /// The id of the capture.
+        id: String,
+        #[command(flatten)]
+        api: ApiArgs,
+    },
+}
+
+/// The files of a `gammity ts` command.
+#[derive(Debug, clap::Args)]
+struct TsFiles {
+    /// The transport stream file to read.
+    input: PathBuf,
+    /// The file to write (it must not exist yet, unless `--force`).
+    output: PathBuf,
+    /// Overwrite the output file when it exists.
+    #[arg(short, long)]
+    force: bool,
+}
+
+impl From<TsFiles> for cli::ts::Files {
+    fn from(f: TsFiles) -> Self {
+        Self {
+            input: f.input,
+            output: f.output,
+            force: f.force,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+enum TsCommand {
+    /// Repair continuity counters and drop broken packets.
+    ///
+    /// Makes the continuity counter of every PID count on, drops packets without a sync byte,
+    /// with the error flag, with a reserved or too long adaptation field, and exact duplicates
+    /// of the packet before. Packets are found by their sync bytes first, as `resync` does.
+    Fix {
+        #[command(flatten)]
+        files: TsFiles,
+    },
+    /// Cut a file into whole 188-byte packets again.
+    ///
+    /// Finds the packet size itself (188, 192 with a 4-byte time stamp as in .m2ts, or 204
+    /// with 16 bytes of parity) and skips damaged stretches.
+    Resync {
+        #[command(flatten)]
+        files: TsFiles,
+        /// The packet size of the input instead of detecting it.
+        #[arg(long, value_name = "BYTES", value_parser = clap::value_parser!(u16).range(188..=204))]
+        packet_size: Option<u16>,
+    },
+    /// Shift PCR, PTS and DTS by a fixed time.
+    ///
+    /// Give `--offset` (added to every timestamp) or `--start` (the first timestamp of the
+    /// file becomes this). A time is seconds (`10`, `-2.5`), milliseconds (`500ms`) or
+    /// `hh:mm:ss`.
+    Retime {
+        #[command(flatten)]
+        files: TsFiles,
+        /// Add this time to every timestamp (negative: earlier).
+        #[arg(
+            long,
+            value_name = "TIME",
+            allow_hyphen_values = true,
+            conflicts_with = "start",
+            required_unless_present = "start"
+        )]
+        offset: Option<String>,
+        /// Make the first timestamp of the file this time.
+        #[arg(long, value_name = "TIME", allow_hyphen_values = true)]
+        start: Option<String>,
     },
 }
 
@@ -496,6 +693,80 @@ enum TokenCommand {
         #[arg(long, value_enum, default_value = "observer")]
         role: RoleArg,
     },
+    /// Sign a viewer token with a signed access backend of the config (prints the token).
+    Sign {
+        /// Path to the JSON configuration file.
+        #[arg(short, long, value_name = "PATH")]
+        config: PathBuf,
+        /// The signed backend (default: the only one in the config).
+        #[arg(long, value_name = "ID")]
+        backend: Option<String>,
+        /// The viewer id (`sub`), for example the user id of your CMS.
+        #[arg(long)]
+        viewer: Option<String>,
+        /// A stream the token opens (repeat it; `*` for all, `sport-*` for a prefix). Without
+        /// it: every stream of the policy.
+        #[arg(long = "stream", value_name = "ID")]
+        streams: Vec<String>,
+        /// Lifetime in seconds.
+        #[arg(long, default_value_t = 3600)]
+        ttl: u64,
+        /// Bind the token to this client address, network or range.
+        #[arg(long)]
+        ip: Option<String>,
+        /// Most streams the viewer may watch at once.
+        #[arg(long)]
+        max_streams: Option<u32>,
+        /// Bind the token to one play session: the first client that plays it keeps it.
+        #[arg(long)]
+        bind_session: bool,
+        /// Token id for revocation (default: random).
+        #[arg(long)]
+        jti: Option<String>,
+    },
+    /// Generate a key for a signed access backend (prints a `keys` entry).
+    Keygen {
+        /// The algorithm.
+        #[arg(long, value_enum, default_value = "hs256")]
+        alg: AlgArg,
+        /// The key id (default: k<YYYYMMDD>).
+        #[arg(long)]
+        kid: Option<String>,
+    },
+    /// Rotate the keys of a signed access backend in the config file: a new key signs, the
+    /// old ones keep checking tokens for the overlap.
+    Rotate {
+        /// Path to the JSON configuration file.
+        #[arg(short, long, value_name = "PATH")]
+        config: PathBuf,
+        /// The signed backend (default: the only one in the config).
+        #[arg(long, value_name = "ID")]
+        backend: Option<String>,
+        /// The algorithm of the new key (default: that of the current key).
+        #[arg(long, value_enum)]
+        alg: Option<AlgArg>,
+        /// Seconds the previous keys keep checking tokens (at least the lifetime of your
+        /// tokens).
+        #[arg(long, default_value_t = 86_400)]
+        overlap: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum AlgArg {
+    /// HMAC-SHA256 with a shared secret (JWT HS256).
+    Hs256,
+    /// Ed25519 signatures (JWT EdDSA).
+    Ed25519,
+}
+
+impl From<AlgArg> for gammity_config::model::SigningAlg {
+    fn from(a: AlgArg) -> Self {
+        match a {
+            AlgArg::Hs256 => Self::Hs256,
+            AlgArg::Ed25519 => Self::Ed25519,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -567,8 +838,12 @@ const GROUPS: &[(&str, &[&str])] = &[
             "models",
         ],
     ),
-    ("Operate", &["status", "restart", "reload", "cluster"]),
+    (
+        "Operate",
+        &["status", "restart", "reload", "cluster", "capture"],
+    ),
     ("Diagnose", &["doctor", "version"]),
+    ("Tools", &["ts"]),
     ("Install and update", &["service", "update"]),
 ];
 
@@ -596,6 +871,15 @@ const EXAMPLES: &[(&str, &str)] = &[
         "gammity token create --name ci --role operator",
     ),
     (
+        "token sign",
+        "gammity token sign -c /etc/gammity/gammity.json --viewer user42 --stream news --ttl 3600 --max-streams 1",
+    ),
+    ("token keygen", "gammity token keygen --alg ed25519"),
+    (
+        "token rotate",
+        "sudo gammity token rotate -c /etc/gammity/gammity.json --overlap 86400",
+    ),
+    (
         "user",
         "sudo gammity user reset-password admin -c /etc/gammity/gammity.json",
     ),
@@ -616,6 +900,24 @@ const EXAMPLES: &[(&str, &str)] = &[
         "update",
         "gammity update --check\n  sudo gammity update\n  sudo gammity update --rollback",
     ),
+    (
+        "capture start",
+        "gammity capture start news --input udp --seconds 30 -o news.pcap\n  gammity capture start news --output srt --format ts --wait",
+    ),
+    ("capture list", "gammity capture list"),
+    (
+        "capture download",
+        "gammity capture download news-input-udp-20261203T101500Z -o news.pcap",
+    ),
+    ("ts fix", "gammity ts fix broken.ts fixed.ts"),
+    (
+        "ts resync",
+        "gammity ts resync recording.m2ts recording.ts\n  gammity ts resync --packet-size 204 asi.bin asi.ts",
+    ),
+    (
+        "ts retime",
+        "gammity ts retime in.ts out.ts --offset 10\n  gammity ts retime in.ts out.ts --start 0:00:00",
+    ),
     ("status", "gammity status\n  gammity status --json"),
     ("restart", "sudo gammity restart"),
     ("reload", "sudo gammity reload"),
@@ -635,6 +937,9 @@ const PAGES: &[(&str, &str)] = &[
     ("schema", gammity::docs::CONFIG),
     ("import", gammity::docs::IMPORT),
     ("token", gammity::docs::API_AUTH),
+    ("token sign", gammity::docs::VIEWER_TOKENS),
+    ("token keygen", gammity::docs::VIEWER_TOKENS),
+    ("token rotate", gammity::docs::VIEWER_TOKENS),
     ("user", gammity::docs::USERS),
     ("tls", gammity::docs::TLS),
     ("tls letsencrypt", gammity::docs::LETSENCRYPT),
@@ -645,6 +950,8 @@ const PAGES: &[(&str, &str)] = &[
     ("reload", gammity::docs::RELOAD),
     ("service", gammity::docs::SERVICE),
     ("cluster", gammity::docs::CLUSTER),
+    ("ts", gammity::docs::TS_TOOLS),
+    ("capture", gammity::docs::PACKET_CAPTURE),
     ("doctor", gammity::docs::DOCTOR),
     ("doctor net", gammity::docs::DOCTOR_NET),
     ("doctor tls", gammity::docs::DOCTOR_TLS),
@@ -1015,8 +1322,136 @@ fn main() -> ExitCode {
                 })
             }
         },
+        Command::Capture { command } => {
+            let resolved = |api: ApiArgs| match api.resolve() {
+                Ok(a) => Ok(a),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    Err(ExitCode::from(1))
+                }
+            };
+            match command {
+                CaptureCommand::Start {
+                    stream,
+                    input,
+                    output_id,
+                    format,
+                    seconds,
+                    max_mb,
+                    wait,
+                    output_file,
+                    force,
+                    api,
+                } => {
+                    let api = match resolved(api) {
+                        Ok(a) => a,
+                        Err(code) => return code,
+                    };
+                    let (side, target) = match (input, output_id) {
+                        (Some(id), _) => (gammity_api::dto::PacketCaptureSide::Input, id),
+                        (None, Some(id)) => (gammity_api::dto::PacketCaptureSide::Output, id),
+                        (None, None) => return ExitCode::from(2),
+                    };
+                    cli::capture::start(
+                        &api,
+                        &cli::capture::StartOptions {
+                            stream,
+                            side,
+                            target,
+                            format: match format {
+                                CaptureFormatArg::Pcap => {
+                                    gammity_api::dto::PacketCaptureFormat::Pcap
+                                }
+                                CaptureFormatArg::Ts => gammity_api::dto::PacketCaptureFormat::Ts,
+                            },
+                            seconds,
+                            max_mb,
+                            wait,
+                            output: output_file,
+                            force,
+                        },
+                    )
+                }
+                CaptureCommand::List { json, api } => match resolved(api) {
+                    Ok(api) => cli::capture::list(&api, json),
+                    Err(code) => code,
+                },
+                CaptureCommand::Download {
+                    id,
+                    output,
+                    force,
+                    api,
+                } => match resolved(api) {
+                    Ok(api) => cli::capture::download(&api, &id, &output, force),
+                    Err(code) => code,
+                },
+                CaptureCommand::Stop { id, api } => match resolved(api) {
+                    Ok(api) => cli::capture::act(&api, &id, false),
+                    Err(code) => code,
+                },
+                CaptureCommand::Delete { id, api } => match resolved(api) {
+                    Ok(api) => cli::capture::act(&api, &id, true),
+                    Err(code) => code,
+                },
+            }
+        }
+        Command::Ts { command } => match command {
+            TsCommand::Fix { files } => report(cli::ts::fix(&files.into(), None)),
+            TsCommand::Resync { files, packet_size } => {
+                report(cli::ts::resync(&files.into(), packet_size.map(usize::from)))
+            }
+            TsCommand::Retime {
+                files,
+                offset,
+                start,
+            } => {
+                let shift = match (offset, start) {
+                    (Some(t), _) => cli::ts::parse_time(&t).map(cli::ts::Shift::Offset),
+                    (None, Some(t)) => cli::ts::parse_time(&t).map(cli::ts::Shift::Start),
+                    (None, None) => Err(anyhow::anyhow!("give --offset or --start")),
+                };
+                report(shift.and_then(|shift| cli::ts::retime(&files.into(), None, shift)))
+            }
+        },
         Command::Token { command } => match command {
             TokenCommand::Create { name, role } => report(cli::token::create(&name, role.into())),
+            TokenCommand::Sign {
+                config,
+                backend,
+                viewer,
+                streams,
+                ttl,
+                ip,
+                max_streams,
+                bind_session,
+                jti,
+            } => report(cli::token::sign(&cli::token::SignOptions {
+                config,
+                backend,
+                request: gammity_api::dto::SignTokenRequest {
+                    viewer,
+                    streams: (!streams.is_empty()).then_some(streams),
+                    ttl_s: Some(ttl),
+                    ip,
+                    max_streams,
+                    bind_session: bind_session.then_some(true),
+                    jti,
+                },
+            })),
+            TokenCommand::Keygen { alg, kid } => {
+                report(cli::token::keygen(alg.into(), kid.as_deref()))
+            }
+            TokenCommand::Rotate {
+                config,
+                backend,
+                alg,
+                overlap,
+            } => report(cli::token::rotate(
+                &config,
+                backend.as_deref(),
+                alg.map(Into::into),
+                overlap,
+            )),
         },
         Command::User { command } => match command {
             UserCommand::ResetPassword { name, config } => {

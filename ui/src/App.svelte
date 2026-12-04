@@ -190,6 +190,12 @@
             <page.default />
           {/await}
         {/if}
+      {:else if router.path === '/provisioning'}
+        {#await import('./pages/Provisioning.svelte')}
+          <div class="loading" aria-busy="true">Loading provisioning.</div>
+        {:then page}
+          <page.default />
+        {/await}
       {:else if router.path === '/sessions'}
         <Sessions />
       {:else if router.path === '/epg'}

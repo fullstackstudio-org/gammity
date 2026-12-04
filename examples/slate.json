@@ -8,11 +8,15 @@
     "listeners": [{ "bind": "0.0.0.0:8000" }],
     "cors_origins": ["https://dash.example.net"]
   },
-  "ui": {
-    "servers": [
-      { "name": "Studio 2", "url": "https://studio2.example.net:8000", "token": "${env:STUDIO2_TOKEN}" }
-    ]
-  },
+  "nodes": [
+    {
+      "id": "studio-2",
+      "relation": "managed",
+      "name": "Studio 2",
+      "url": "https://studio2.example.net:8000",
+      "token": "${env:STUDIO2_TOKEN}"
+    }
+  ],
   "streams": [
     {
       "id": "news",

@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 arc-swap.workspace = true
+gammity-ts.workspace = true
+data-encoding.workspace = true
 jiff.workspace = true
 notify.workspace = true
 sha2.workspace = true

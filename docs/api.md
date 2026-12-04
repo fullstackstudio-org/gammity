@@ -196,7 +196,7 @@ The policy of a client is the most specific of `outputs[].play` (HTTP-TS and SRT
 `require` applies to HTTP protocols only; SRT callers are checked by `allow` (a refused caller is disconnected right
 after the handshake). A policy can also name an access backend (`"backend": "<id>"`, an entry of `auth.backends`: an
 HTTP endpoint such as a PHP script, or a static list of tokens and users) that must admit the client after `allow` and
-`require`; backends decide about SRT callers and SRT and RTMP publishers too (policy `inputs[].publish`, else
+`require` (a `signed` backend checks [viewer tokens](viewer-tokens.md) offline); backends decide about SRT callers and SRT and RTMP publishers too (policy `inputs[].publish`, else
 `auth.publish`). See [auth-backend.md](auth-backend.md). The user of a decision is recorded in the session. A refused
 client gets 401, 403, 404 or 429 and the refusal is logged with its reason.
 
@@ -554,6 +554,15 @@ are installed). DVB subtitle tracks also carry `composition_page` and `ocr`: `st
 | `input` | string (query) | no | An input id. Default: the outgoing stream. `404 stream_not_found` or `404 input_not_found`. |
 
 ```endpoint
+GET /api/v1/streams/{id}/tr101290
+POST /api/v1/streams/{id}/tr101290/reset
+```
+
+The ETSI TR 101 290 report of the outgoing stream or of one input (`?input=`), any dashboard role; `?format=csv` or
+`?format=json` answers a file to download. `reset` (administrators and operators) clears its counters. The indicators,
+fields and rules are in [tr101290.md](tr101290.md).
+
+```endpoint
 GET /api/v1/streams/{id}/pids/select
 ```
 
@@ -721,8 +730,9 @@ Admin. Deletes the closed extents that ended at or before `before`. Answers `{ e
 `POST /api/v1/streams/{id}/dvr/urls`
 
 Operator. The catch-up (`vod`), `event`, `timeshift`, `clip` (a `.ts` download of the range), `timeshift_ts`
-(HTTP-TS) and thumbnail (`thumbnail`, `thumbnail_mp4`, `thumbnails`) addresses of the archive (paths relative to a
-play listener). Answers `{ stream, from, duration_s, delay_s, requires_user, urls, flussonic? }`; `404 dvr_not_found`,
+(HTTP-TS) and thumbnail (`thumbnail`, `thumbnail_mp4`, `thumbnail_dated`, `thumbnails`) addresses of the archive (paths relative to a
+play listener). Answers `{ stream, from, duration_s, delay_s, requires_user, urls, flussonic?, live_preview? }`
+(`live_preview` is `/{stream}/preview.jpg`, with `flussonic_urls`); `404 dvr_not_found`,
 `400` for a range over `max_clip_h` (see [dvr.md](dvr.md#access)). The DASH, HLS-fMP4 and MP4 forms of the same
 windows follow from these names: `.mpd` instead of `.m3u8`, `.m3u8?container=fmp4` (or `.fmp4.m3u8`), and
 `archive-{from}-{duration}.mp4` (`?faststart=1` for a progressive file) instead of the `.ts` clip; see
@@ -1237,9 +1247,14 @@ originals and variants; `?originals=true` leaves the variants out.
 GET /api/v1/media/{id}
 GET /api/v1/media/{id}/thumbnail
 GET /api/v1/media/{id}/file
+GET /api/v1/media/{id}/play
 ```
 
-One item (an original with its variants as full items in `variant_items`); the stored file itself as a download (`Content-Disposition: attachment`); and a JPEG (320 pixels wide) of the picture or of a frame of the video. Without ffmpeg a small picture is sent
+One item (an original with its variants as full items in `variant_items`; a video also has `video_codec` and
+`audio_codec`, in ffmpeg's names such as `h264`, `mpeg2video`, `aac`, `mp2`, when known); the stored file itself as a
+download (`Content-Disposition: attachment`); the same bytes for the dashboard's player (`Content-Disposition: inline`).
+Both take one `Range: bytes=...` (`206`, `416` beyond the end); a variant that is not made yet has no file (`404`). The thumbnail address of an item ends in `?v=<time>`, which changes when the file is replaced. The thumbnail is
+a JPEG (320 pixels wide) of the picture or of a frame of the video. Without ffmpeg a small picture is sent
 as it is and anything else is `404 thumbnail_unavailable`.
 
 ```endpoint
@@ -1276,6 +1291,15 @@ per place. There is no override (`?force` is ignored). Deleting an original dele
 while the original or any of its variants is in use. The answer is `{ id, variants: [ids removed with it], affected: [] }`.
 
 ```endpoint
+PUT /api/v1/media/{id}/file
+```
+
+Operator. Replaces the stored file of an original with the one file part of a `multipart/form-data` body, keeping its id,
+name and path (see [Replace file](media-library.md#replace-file)). The answer is the item. Errors: `404 media_not_found`,
+`409 media_has_variants` (delete the variants first), `409 media_is_variant`, `422 media_format_mismatch` (another kind or
+stored format), and the errors of an upload (`415 media_type`, `413 media_too_large`, `422 media_invalid`, `422 ffmpeg_missing`).
+
+```endpoint
 POST /api/v1/media/{id}/variants
 ```
 
@@ -1288,8 +1312,8 @@ source again is `200` with the existing variant, or `202` with a failed one star
 `400 recipe_invalid`, `404 media_not_found`, `409 media_not_ready` (the source is a variant that is not ready),
 `422 ffmpeg_missing`, `503 variant_queue_full`, `507 insufficient_storage`.
 
-The actions are recorded in the [audit log](#audit-log) as `media.upload`, `media.rename`, `media.delete` and
-`media.variant`.
+The actions are recorded in the [audit log](#audit-log) as `media.upload`, `media.rename`, `media.delete`,
+`media.variant` and `media.replace`.
 
 ### DRM and monitoring endpoints
 
@@ -1313,7 +1337,9 @@ key_id?, systems }` (the systems whose signalling data came back) even when the 
 
 Admin. The monitoring exporters of the config: `id`, `type`, `enabled`, `running`, `error` (why an enabled exporter does
 not run) and, for the alert exporters, `delivery` (`queued`, `sent`, `failed`, `dropped`, `suppressed`, `last_success`,
-`last_error` with `at` and `message`). No secrets or receiver addresses. See [alerts.md](alerts.md).
+`last_error` with `at` and `message`), and `rules`: the alert rules of the config with `id`, `enabled` and `firing`
+(the alerts raised now: `subject` (the stream or adapter, empty for a rule about the server), `since_ms` and `reason`).
+No secrets or receiver addresses. See [alerts.md](alerts.md) and [alert-rules.md](alert-rules.md).
 
 `POST /api/v1/monitoring/exporters/{id}/test`
 
@@ -1329,8 +1355,11 @@ Admin. See [hooks.md](hooks.md).
 
 The script switch as this process runs it (`scripts`: `enabled`, `dir`, `user` when scripts are on, `restart_required`) and
 every endpoint of `hooks.endpoints` of the running config: `id`, `type`, `transport` (`http` or `script`), `enabled`,
-`state` (`idle`, `ok`, `failing`, `open`, `broken`, with `error` when broken), `bindings` (`stream/input` of the inputs
-and `epg:<source>` of the EPG sources that name it), the counters `calls`, `ok`, `refused`, `errors`, `timeouts`,
+`state` (`idle`, `ok`, `failing`, `open`, `broken`, with `error` when broken), `bindings` (`stream/input` of the inputs and
+`stream/output` of the push outputs, `epg:<source>` of the EPG sources and `provisioning:<source>` of the provisioning sources
+that name it), for a `session_events` endpoint a `queue` (`queued`, `spooled_bytes`, `oldest_s`, `delivered`, `dropped` with
+`queue_full`, `spool_full`, `expired`, `refused` and `disk_error`, `last_seq` and `degraded`, see
+[hooks-sessions.md](hooks-sessions.md#status)), the counters `calls`, `ok`, `refused`, `errors`, `timeouts`,
 `breaker_open`, `cache_hits`, `stale_served` and `in_flight`, and `last_call` (`at`, `duration_ms`, `result`) and `last_error`
 (`at`, `message`). Never a URL, a header value, a secret or an answer. The counters start when gammity starts or the
 definition of the endpoint changes.
@@ -1339,17 +1368,58 @@ definition of the endpoint changes.
 
 Sends one call with `"test": true` to an endpoint, in one attempt, without the cache or the breaker, and counts nothing.
 Body: `{ "id": "<endpoint id>", "endpoint": { ... } }` with the candidate definition (a secret the form never saw can stay `"***"`),
-and for an `input_resolve` endpoint optionally `"stream"` and `"input"` to pick the input to ask about. Answers the test
+for an `input_resolve` endpoint optionally `"stream"` and `"input"` to pick the input to ask about, and for an `output_resolve`
+endpoint optionally `"stream"` and `"output"`. A `source_discover` endpoint is tested with the first source that names it, a
+`session_events` endpoint with a batch of sample events. Answers the test
 envelope `{ ok, summary, details, latency_ms }` plus `duration_ms`, `status` (the HTTP status of the hook's answer, absent
 for a script) and `error` (absent when it worked) with `200`, also when the hook failed or refused; `422 unknown_binding` for a
-`stream` and `input` that are not bound to the hook. A script endpoint is run only while scripts are on. A resolved address is
-reported as its host only.
+`stream` and `input` (or `output`) that are not bound to the hook. A script endpoint is run only while scripts are on. A
+resolved address is reported as its host only.
 
 A change that touches `settings.hook_scripts` is refused with `422` and the path: that setting can only be changed in the
 config file ([hooks-scripts.md](hooks-scripts.md)). A change that a `config_validate` hook refuses is the usual `422`
 validation error with the problems of the hook, each prefixed `hook <id>: `, and a plan lists them in its `validation`
 ([hooks-config-validate.md](hooks-config-validate.md)). The `resolve` of an input shows in its stream status as
-`resolve: { hook, state, at, expires_in_s, host, error }` ([hooks-input-resolve.md](hooks-input-resolve.md#status)).
+`resolve: { hook, state, at, expires_in_s, host, error }` ([hooks-input-resolve.md](hooks-input-resolve.md#status)); that of a push output in `outputs[].resolve` with the same
+fields ([hooks-output-resolve.md](hooks-output-resolve.md#status)).
+
+### Provisioning
+
+Streams that follow a provider's channel list ([hooks-source-discover.md](hooks-source-discover.md)). Reading is for every
+role that may read the config; running and applying are administrators'. Nothing here shows a hook URL, an answer body or an
+input address.
+
+`GET /api/v1/provisioning`
+
+`{ schedules, sources }`: `schedules` says whether this node runs the schedule (in a cluster only the controller does), and each
+source has `id`, `type` (`discover`), `hook`, `enabled`, `apply`, `state` (`disabled`, `idle`, `running`, `ok`, `failing`),
+`last_run` (`at`, `duration_ms`, `result`: `ok`, `unchanged`, `failed`), `last_success`, `next_run`, `error`, `held` (why an
+automatic apply is waiting for review), `has_answer`, `channels` and `skipped` (of the last answer, with `skipped_reason`),
+`managed` (streams that carry the source's marker) and `pending` (`add`, `update`, `enable`, `disable`, `remove` and `problems`).
+
+`GET /api/v1/provisioning/{id}`
+
+`{ source, error, items, plan }`: the pending proposal. An item has `key`, `action` (`add`, `update`, `enable`, `disable`,
+`remove`), `stream`, `changes` (the paths that change) and `problems` (why it cannot be applied). `plan` is the change plan of
+applying all items that can be, as for [config changes](#changing-the-config). `?keys=a,b` plans only those channels. `error` is set
+when the whole run is refused (for example an empty answer without `confirm_empty`). `404 not_found` for an unknown source.
+
+`POST /api/v1/provisioning/{id}/run`
+
+Asks the hook now and answers with the state of the source. `409 source_disabled` for a disabled source, `404 not_found`.
+A run that is already going is waited for, not repeated.
+
+`POST /api/v1/provisioning/{id}/apply`
+
+Body `{ "keys": ["news-hd"], "revision": "..." }`, both optional: the channels to apply (default all, at most 20000, each a valid
+channel key) and the revision the change is made on (or `If-Match`; default the running one). It is one config change like any
+other, with the origin `provision` in the [config versions](#config-versions) and the audit log (`provisioning.apply`), and the
+proposal is computed again on the config it is made on. The answer has the usual change envelope (`revision`, `plan`) and in
+`data` `source`, `applied` (the counts per action) and `skipped` (the items that were not applied, each with its `problems`).
+The guard of `apply: "auto"` does not apply to this route.
+
+The WebSocket topic `provisioning` sends `provisioning.changed` with a `revision` (a counter of this process) once after
+subscribing and whenever a source changed its state or proposal; fetch `GET /provisioning` again.
 
 ### TLS endpoints
 
@@ -1543,6 +1613,22 @@ BISS session word). Answer `{ "secret" }`.
 Admin, with a revision. A new API token made by the server: body `{ "name"?, "role" }` (the name defaults to
 `token-1`, `token-2`, ...); `api_tokens` gets the entry with only the SHA-256 of the token, and the answer
 `{ "name", "role", "token" }` is the only place the token is ever shown. `409 token_exists` for a taken name.
+
+**Signed viewer tokens** ([viewer-tokens.md](viewer-tokens.md)). Every route names a `signed` backend of
+`auth.backends`; changes need a revision and are written like any config change.
+
+| Route | Role | What |
+| --- | --- | --- |
+| `GET /api/v1/access/signed` | every dashboard role | The signed backends: `id`, `keys[]` (`kid`, `alg`, `jwt_alg`, `state`: `signing`, `active`, `retiring` or `retired`, `can_sign`, `public_key`, `created`, `retire_at`; never a secret), `revoked` (count), `problem`, `used_by` (the policies that name it). |
+| `POST /api/v1/access/signed` | admin | A new backend with a generated key. Body `{ "id"?, "alg"?, "use_for_play"? }` (id `viewers` by default; `use_for_play` also sets `auth.play.backend`). `409 backend_exists`. |
+| `POST /api/v1/access/signed/{id}/keys` | admin | Rotation: body `{ "alg"?, "overlap_s"? }` (default 86400, at most a year; `0` retires the old keys at once). |
+| `DELETE /api/v1/access/signed/{id}/keys/{kid}` | admin | Removes a key; `409 last_key` for the last one. |
+| `POST /api/v1/access/signed/{id}/keys/{kid}/secret` | admin | `{ "kid", "alg", "secret", "private_key_pem"? }`: the secret of an HS256 key, or the private key of an Ed25519 key (seed and PKCS#8 PEM). `Cache-Control: no-store`. |
+| `GET /api/v1/access/signed/{id}/jwks` | every dashboard role | The Ed25519 public keys that are not retired as a JWKS (`application/jwk-set+json`, no envelope). |
+| `POST /api/v1/access/signed/{id}/sign` | admin | Signs a token: body `{ "viewer"?, "streams"?, "ttl_s"?, "ip"?, "max_streams"?, "jti"? }`, answer `{ "token", "kid", "expires", "jti" }`. |
+| `POST /api/v1/access/signed/{id}/revoke` | admin | Body `{ "jti" }`: the token id is refused from now on. |
+
+The changes answer `{ "backend", "revision" }` with the backend as `GET` lists it.
 
 `PUT /api/v1/config` (and the plan) generate the shared secrets a *new* entry leaves out (absent, `null` or empty):
 the `key` of a link peer that is not in the running config, the `secret` of a cluster section when the running config
@@ -1800,6 +1886,9 @@ opened from this dashboard). The list is built from the config (the `nodes` list
 `GET /servers/overview`; it adds no request to another server beyond what that overview does. No key, token or secret
 is in any answer, and addresses lose their credentials. The older routes (`/link`, `/cluster`, `/servers`, pairing)
 keep their shape.
+
+The concepts behind these routes (relations, sharing, DVR and transcoding per server, dashboard access, the older
+spelling) are on [nodes.md](nodes.md).
 
 `GET /api/v1/nodes` (any dashboard role)
 
@@ -2148,6 +2237,9 @@ GET /playlist.m3u
 GET /embed/{stream}
 GET /{stream}/embed.html
 GET /embed-assets/{file}
+POST /webrtc/{stream}/whep
+POST /whep/{stream}
+DELETE /webrtc/{stream}/whep/{token}
 GET /{stream}/media_info.json
 GET /{stream}/recording_status.json
 ```
@@ -2159,15 +2251,22 @@ requester may play, on listeners with the `play` role when `http.playlist.enable
 [operations.md](operations.md).
 
 `GET /embed/{stream}` and `GET /{stream}/embed.html` are the embeddable player page of a stream with an HLS output
-(or an archive, for `?from=`), `GET /embed-assets/{file}` its script and styles; on listeners with the `play` role,
+(or an archive, for `?from=`, or a `webrtc` output, for `?mode=realtime`), `GET /embed-assets/{file}` its script and styles; on listeners with the `play` role,
 under the access rules of a play request. `?tracks=` and `?alang=` on the HTTP-TS, HLS and DVR segment routes
 deliver only the chosen streams (`400` for a malformed value); the session of a viewer lists them under `query`.
 The framing origins are `http.embed_origins`. See
 [operations.md](operations.md#embeddable-player-and-track-selection) and [track-selection.md](track-selection.md).
 
+`POST {path}/whep` (default path `/webrtc/{stream}`, short form `/whep/{stream}`) is the WHEP endpoint of a `webrtc`
+output: an SDP offer (`Content-Type: application/sdp`) is answered `201` with the SDP answer, `Location` (the session
+URL, `DELETE` ends it) and `ETag`; `OPTIONS` is the CORS preflight, `PATCH` is `405` (no trickle ICE). On listeners
+with the `play` role, under the access rules of a play request (protocol `webrtc`). See [webrtc.md](webrtc.md).
+
 `GET /{stream}/media_info.json` and `GET /{stream}/recording_status.json` answer in Flussonic's shape for middleware
 made for Flussonic (with `settings.dvr.flussonic_urls`, on listeners with the `play` role); see
-[stream-info-json.md](stream-info-json.md).
+[stream-info-json.md](stream-info-json.md). The same switch gives `GET /{stream}/preview.jpg` (the live picture, as
+`/preview/{id}.jpg`) and the dated archive pictures `/{stream}/YYYY/MM/DD/HH/MM/SS-preview.jpg`; see
+[dvr.md](dvr.md#thumbnails).
 
 `/link/v1/...` is the gammity link, on listeners with the `link` role: signed requests of `link.peers` and nothing
 else (no session, API token or play token); 404 while `link.peers` is empty. On listeners with the `cluster` role:
@@ -2516,7 +2615,7 @@ that one service (a short gap on it). The plan (`POST /streams/{id}/plan?action=
 after) shows all of this as one `rename` item: severity `local`, or `wide` when other streams or multiplexes refer
 to the stream, with the old and new URLs, the referring channels and the changed `fields`.
 
-**Other servers follow.** Servers that pull the stream over the gammity link (link peers and the other nodes of a
+**Other servers follow.** Servers that pull the stream over the gammity link (downstream nodes, that is link peers, and the other nodes of a
 cluster) change their own references to the new id by themselves, and the old id keeps reaching the renamed stream
 for them until they have (at most 24 hours); see [link.md](link.md#renaming-a-stream). The plan names them in
 `link_followers` (`server`, `kind` as `peer`/`node`, `state`: `follows` in the plan before, `pending` in the `plan`
@@ -2533,7 +2632,7 @@ newest one is meant.
 `GET /api/v1/config/history`
 
 `{ "versions": [...], "current_revision", "keep" }`, newest first. A version has `time` (RFC 3339), `revision`,
-`source` (`start`, `api`, `file`, `restore`, `cluster` (the shared config of the cluster was applied), `unknown`),
+`source` (`start`, `api`, `file`, `restore`, `cluster` (the shared config of the cluster was applied), `provision` (a provisioning proposal was applied), `unknown`),
 `actor` (`cluster:<controller>` for `cluster`), `shared` (the shared revision `<term>.<seq>` it carries, when it has
 one), `summary` (`{ streams, multiplexes, adapters, sections }`, what the change touched) and `current` (it is the
 running config).
@@ -2636,7 +2735,9 @@ Server to client: `hello`, `streams.snapshot`, `streams.update` (1 Hz, full rows
 answer of `GET /link`, sent after subscribing and then once per second while something changed; latest wins, a dropped
 message is replaced by the next one), `config.changed`, `config.invalid`, `error`, `pong`. `history.tick` (1 per minute, only with topic `history`),
 `multiplexes.snapshot` and `multiplexes.update` (topic `multiplexes`), `multiplex.detail` and `multiplex.psi` (topic
-`multiplex:<id>`), `config.changed` (with `streams` and `multiplexes`: the ids whose config changed).
+`multiplex:<id>`), `stream.detail`, `stream.psi` and `stream.tr101290` (topic `stream:<id>`; `stream.tr101290` carries the
+[TR 101 290 report](tr101290.md) of one side whenever it changed), `provisioning.changed` (topic `provisioning`, see
+[Provisioning](#provisioning)), `config.changed` (with `streams` and `multiplexes`: the ids whose config changed).
 
 ```json tab="Subscribe"
 { "type": "subscribe", "topics": ["streams", "sessions"] }
@@ -2902,6 +3003,10 @@ secret: addresses are shown without credentials and query, passwords, keys and t
 
 ### Capture
 
+For a longer recording as a pcap file (real UDP datagrams, or the TS in synthetic UDP/IP), of one chosen input or
+output, with downloads, limits and clean-up, see the packet captures at `/api/v1/captures`:
+[packet-capture.md](packet-capture.md).
+
 `GET /api/v1/streams/{id}/capture`
 
 Streams a transport stream file (`video/mp2t`, `Content-Disposition: attachment`) of the outgoing stream or of one
@@ -3138,7 +3243,7 @@ DELETE /api/v1/sessions/{id}
 ```
 
 A session is one connected client: a viewer of an HTTP-TS output now, HLS, DASH and SRT callers later. Each
-`SessionInfo` has the stream and output, the `protocol` (`http_ts`, `hls`, `dash`, `srt`, `icecast`, `rtmp`, `rtsp`), the client `ip`
+`SessionInfo` has the stream and output, the `protocol` (`http_ts`, `hls`, `dash`, `srt`, `icecast`, `rtmp`, `rtsp`, `webrtc`), the client `ip`
 (`remote` adds the port when it is known), the `user_agent` (HTTP) or `peer_info` (SRT stream id and peer version),
 the `user` (from the access decision), the `client` (the [known client](known-clients.md) the address belongs to, `settings.known_clients`; follows the config live), `client_claimed` (the name the client gives itself: the `u` of an SRT stream id or a `client` query parameter; never checked, no part in access) `client_app` (the `a` of an SRT stream id), the `country` of the address ([geoip.md](geoip.md); absent when unknown), the request `query` parameters, `started_at_ms`, `age_s`, `bytes_sent` and
 `bitrate_bps` (the bytes of the last second, computed by the `StatsHub`). For a stream that is

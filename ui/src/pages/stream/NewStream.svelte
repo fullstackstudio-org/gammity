@@ -186,6 +186,7 @@
     { type: 'dash', label: 'DASH', note: 'Manifest and segments' },
     { type: 'udp', label: 'UDP multicast', note: 'Raw transport stream to an address on the network' },
     { type: 'srt', label: 'SRT listener', note: 'Receivers connect to a port of this server' },
+    { type: 'rist', label: 'RIST listener', note: 'Receivers connect to a port of this server' },
     { type: 'rtmp', label: 'RTMP push', note: 'Publishes to an RTMP server' },
   ];
 
@@ -194,18 +195,24 @@
   const indexOf = (type: string) => outputs.findIndex((o) => o.type === type);
 
   /** Addresses of the UDP outputs and ports of the SRT listeners in the running config, to suggest a free one. */
-  function usedOutputs(kind: 'udp' | 'srt'): { address: string; port: number }[] {
+  function usedOutputs(kind: 'udp' | 'srt' | 'rist'): { address: string; port: number }[] {
     const out: { address: string; port: number }[] = [];
     for (const st of Object.values(live.streamConfig)) {
       for (const o of st.outputs ?? []) if (o.type === kind) out.push({ address: String(o.address ?? ''), port: Number(o.port ?? 0) });
     }
     return out;
   }
-  function suggest(kind: 'udp' | 'srt'): Obj {
+  function suggest(kind: 'udp' | 'srt' | 'rist'): Obj {
     const used = usedOutputs(kind);
     if (kind === 'srt') {
       let port = 9000;
       while (used.some((u) => u.port === port) || outputs.some((o) => o.type === 'srt' && o.port === port)) port += 1;
+      return { mode: 'listener', port };
+    }
+    if (kind === 'rist') {
+      // An even port: the simple profile needs one, and the others do no harm with it.
+      let port = 8000;
+      while (used.some((u) => u.port === port) || outputs.some((o) => o.type === 'rist' && o.port === port)) port += 2;
       return { mode: 'listener', port };
     }
     for (let n = 10; n < 250; n += 1) {
@@ -219,7 +226,7 @@
     const taken = outputs.map((o) => String(o.id ?? ''));
     const item = newItem(s.ctx.model, outputNode, type, taken);
     item.id = nextOutputId(taken);
-    if (type === 'udp' || type === 'srt') Object.assign(item, suggest(type));
+    if (type === 'udp' || type === 'srt' || type === 'rist') Object.assign(item, suggest(type));
     if (type === 'rtmp') item.mode = 'push';
     s.draft.outputs = [...outputs, item];
   }

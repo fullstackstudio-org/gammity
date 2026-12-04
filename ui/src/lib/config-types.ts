@@ -96,6 +96,56 @@ export interface AdapterCi {
 /** The backend that provides the adapter. */
 export type AdapterType = "linux" | "ci" | "satip";
 
+/** One application of the AIT. */
+export interface AitApplicationDef {
+  /** `application_control_code`: 1 autostart, 2 present, 3 destroy, 4 kill, ... */
+  application_control_code: number;
+  /** `application_id`. */
+  application_id: number;
+  /** Application descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `organisation_id`. */
+  organization_id: number;
+}
+
+/** One alert rule. */
+export interface AlertRule {
+  /** The value must be good again this many seconds before the alert is resolved (against
+   * flapping). Default: 15. */
+  clear_s?: number;
+  /** Disabled rules are not evaluated. */
+  enabled?: boolean;
+  /** Send only through these exporters (ids), whatever their `events` list says. Empty:
+   * every alert exporter that wants `rule_firing` and `rule_resolved`. */
+  exporters?: string[];
+  /** The problem must hold this many seconds before the alert is raised. Default: 60. */
+  for_s?: number;
+  /** Unique id; it is the `rule` of the alerts. */
+  id: string;
+  /** What to measure. */
+  metric: RuleMetric;
+  /** A name for people, used in messages. Default: the id. */
+  name?: string | null;
+  /** Also send an alert when the problem is gone. Default: yes. */
+  notify_resolved?: boolean;
+  /** Which side of `threshold` is a problem. Default: `below`. Not used by the yes/no
+   * metrics. */
+  op?: RuleOp;
+  /** Repeat the alert every this many seconds while the problem lasts. Default: 0 (once). */
+  repeat_s?: number;
+  /** How serious the alert is. Default: `warning`. */
+  severity?: AlertSeverity;
+  /** Only these streams (or adapters, for the adapter metrics). Empty: all. */
+  streams?: string[];
+  /** Only streams with one of these tags. Empty: all. */
+  tags?: string[];
+  /** The limit, in the unit of the metric. Not used by the yes/no metrics. */
+  threshold?: number | null;
+}
+
+/** How serious an alert is. Ordered: `info` < `warning` < `critical`. */
+export type AlertSeverity = "info" | "warning" | "critical";
+
 /** Alignment defaults for every aligned stream (`settings.align`); `streams[].align` overrides
  * any of them per stream. Changes apply live. */
 export interface AlignDefaults {
@@ -142,6 +192,22 @@ export interface ApiToken {
   role: Role;
   /** SHA-256 of the token, as 64 hexadecimal characters. */
   token_hash: string;
+}
+
+/** One name of an application name descriptor. */
+export interface AppNameDef {
+  /** `application_name`. */
+  application_name: string;
+  /** `ISO_639_language_code`. */
+  language_code: string;
+}
+
+/** One profile of an application descriptor. */
+export interface AppProfileDef {
+  /** `application_profile`. */
+  application_profile: number;
+  /** The version as major, minor and micro number, for example `1.1.1`. */
+  version: string;
 }
 
 /** How the audio is checked. */
@@ -294,6 +360,29 @@ export type AuthBackend = {
    * client presenting the name and password (`?user=&password=` on HTTP, `u=` and `s=` in
    * an SRT stream id). */
   users?: StaticUser[];
+} | {
+  /** End a running session when its token expires. When off, `exp` only limits when a
+   * session may start. */
+  close_at_expiry?: boolean;
+  /** Unique backend id. */
+  id: string;
+  /** The keys. New tokens are signed with the last key that can sign and is not retiring;
+   * every key that is not retired checks tokens, so tokens signed before a rotation stay
+   * valid until the old key's `retire_at`. */
+  keys?: SigningKey[];
+  /** Clock skew allowed on `exp` and `nbf`, in seconds. */
+  leeway_s?: number;
+  /** The per-viewer concurrent stream limit. */
+  limits?: ViewerLimits;
+  /** Seconds between re-checks of running sessions: a token that was revoked or whose key
+   * retired ends them with `access_revoked` (0 = off). */
+  recheck_s?: number;
+  /** Tokens must carry a viewer id (`sub`). */
+  require_viewer?: boolean;
+  /** Revoked token ids (the `jti` claim): refused, and running sessions end at their next
+   * re-check. */
+  revoked?: string[];
+  type: "signed";
 };
 
 /** Body format of a `POST` to an HTTP access backend. */
@@ -520,7 +609,7 @@ export interface Cluster {
    * `play_url`; `off` answers `404`. A node's own `dvr.fallback` wins over it. While it is
    * left out (and the node has none of its own), an archive with `dvr.encryption` is
    * redirected instead, because the relay is clear. Read per request, so a change applies
-   * live. Before 0.8.1 the default was `redirect`. */
+   * live. Before 0.8.2 the default was `redirect`. */
   dvr_fallback?: DvrFallback | null;
   /** Sets of nodes that share work for some roles. A role in a group must be held by every
    * member. */
@@ -733,6 +822,16 @@ export interface ConfigHistorySettings {
 /** Terrestrial constellation. */
 export type Constellation = "qpsk" | "16qam" | "64qam";
 
+/** One entry of a content descriptor. */
+export interface ContentEntryDef {
+  /** `content_nibble_level_1`. */
+  content_nibble_level_1: number;
+  /** `content_nibble_level_2`. */
+  content_nibble_level_2: number;
+  /** `user_byte`. */
+  user_byte?: number;
+}
+
 /** The marker value `"copy"`. */
 export type CopyMarker = "copy";
 
@@ -750,6 +849,36 @@ export interface Crop {
   /** Top edge of the kept area. */
   y: number;
 }
+
+/** One custom table. Give exactly one of `table`, `hex` or `base64`. */
+export interface CustomTable {
+  /** The table as complete binary sections in base64, one string per section. The CRC is
+   * recomputed. */
+  base64?: string[];
+  /** Off: the table is kept in the config but not sent. */
+  enabled?: boolean;
+  /** The table as complete binary sections in hexadecimal, one string per section. Spaces
+   * are ignored; the CRC is recomputed. */
+  hex?: string[];
+  /** How often the table is repeated, in milliseconds (25..60000). Empty: the usual
+   * interval of the table type (PAT and PMT 100, SDT actual 500, TDT and TOT 5000, EIT
+   * schedule 10000, the rest 2000). */
+  interval_ms?: number | null;
+  /** `add` sends the table next to the generated ones; `replace` sends it instead of the
+   * generated table with the same `table_id` (and extension for PMT and EIT). */
+  mode?: CustomTableMode;
+  /** A name for the dashboard and the logs. */
+  name?: string | null;
+  /** The PID the table is sent on (0..8190). Empty: the standard PID of the table type
+   * (PAT 0, CAT 1, NIT 16, SDT and BAT 17, EIT 18, TDT and TOT 20). Required for PMT, AIT,
+   * generic and binary tables. */
+  pid?: number | null;
+  /** The table as JSON, field by field. */
+  table?: TableDef | null;
+}
+
+/** Whether a custom table is sent next to the generated tables or instead of one. */
+export type CustomTableMode = "add" | "replace";
 
 /** How a DASH output carries SCTE-35 ad cues. */
 export type DashAdMarkers = "none" | "event_stream";
@@ -878,6 +1007,206 @@ export type Descramble = {
   type: "none";
 };
 
+/** A descriptor, by type. `generic` takes any descriptor as its tag and payload. */
+export type DescriptorDef = {
+  /** The payload (after `descriptor_length`) in hexadecimal. */
+  data?: string;
+  /** `descriptor_tag`. */
+  tag: number;
+  type: "generic";
+} | {
+  /** `additional_identification_info` in hexadecimal. */
+  additional_identification_info?: string;
+  /** `format_identifier`, for example 0x48455643 (`HEVC`). */
+  format_identifier: number;
+  type: "registration";
+} | {
+  /** `CA_PID`. */
+  ca_pid: number;
+  /** `CA_system_ID`. */
+  ca_system_id: number;
+  /** `private_data_byte`s in hexadecimal. */
+  private_data?: string;
+  type: "ca";
+} | {
+  /** The languages. */
+  languages: LanguageEntryDef[];
+  type: "iso_639_language";
+} | {
+  /** The name. */
+  network_name: string;
+  type: "network_name";
+} | {
+  /** The services. */
+  services: ServiceListEntryDef[];
+  type: "service_list";
+} | {
+  /** `west_east_flag`: true for east. */
+  east: boolean;
+  /** `FEC_inner`: 1 = 1/2, 2 = 2/3, 3 = 3/4, 4 = 5/6, 5 = 7/8, 6 = 8/9, 7 = 3/5,
+   * 8 = 4/5, 9 = 9/10, 15 none. */
+  fec_inner: number;
+  /** `frequency` in Hz (sent in 10 kHz steps). */
+  frequency: number;
+  /** `modulation_system`: 0 DVB-S, 1 DVB-S2. */
+  modulation_system?: number;
+  /** `modulation_type`: 0 auto, 1 QPSK, 2 8PSK, 3 16-QAM. */
+  modulation_type: number;
+  /** `orbital_position` in degrees, for example `19.2`. */
+  orbital_position: string;
+  /** `polarization`: 0 horizontal, 1 vertical, 2 left, 3 right. */
+  polarization: number;
+  /** `roll_off`: 0 = 0.35, 1 = 0.25, 2 = 0.20 (DVB-S2 only). */
+  roll_off?: number;
+  /** `symbol_rate` in symbols per second (sent in 100 symbol/s steps). */
+  symbol_rate: number;
+  type: "satellite_delivery_system";
+} | {
+  /** `FEC_inner` (see the satellite descriptor). */
+  fec_inner?: number;
+  /** `FEC_outer`: 0 undefined, 1 none, 2 RS(204/188). */
+  fec_outer?: number;
+  /** `frequency` in Hz (sent in 100 Hz steps). */
+  frequency: number;
+  /** `modulation`: 1 16-QAM, 2 32-QAM, 3 64-QAM, 4 128-QAM, 5 256-QAM. */
+  modulation: number;
+  /** `symbol_rate` in symbols per second (sent in 100 symbol/s steps). */
+  symbol_rate: number;
+  type: "cable_delivery_system";
+} | {
+  /** The name. */
+  bouquet_name: string;
+  type: "bouquet_name";
+} | {
+  /** `service_name`. */
+  service_name?: string;
+  /** `service_provider_name`. */
+  service_provider_name?: string;
+  /** `service_type`: 1 TV, 2 radio, 25 HD TV, ... */
+  service_type: number;
+  type: "service";
+} | {
+  /** `event_name`. */
+  event_name?: string;
+  /** `ISO_639_language_code`. */
+  language_code: string;
+  /** `text`. */
+  text?: string;
+  type: "short_event";
+} | {
+  /** `descriptor_number` (0..15). */
+  descriptor_number?: number;
+  /** The items. */
+  items?: ExtendedEventItemDef[];
+  /** `ISO_639_language_code`. */
+  language_code: string;
+  /** `last_descriptor_number` (0..15). */
+  last_descriptor_number?: number;
+  /** `text`. */
+  text?: string;
+  type: "extended_event";
+} | {
+  /** `component_tag`. */
+  component_tag: number;
+  type: "stream_identifier";
+} | {
+  /** The genres. */
+  contents: ContentEntryDef[];
+  type: "content";
+} | {
+  /** The countries. */
+  countries: ParentalRatingDef[];
+  type: "parental_rating";
+} | {
+  /** `component_tag`. */
+  component_tag?: number;
+  /** `component_type`. */
+  component_type: number;
+  /** `ISO_639_language_code`. */
+  language_code: string;
+  /** `stream_content` (0..15). */
+  stream_content: number;
+  /** `stream_content_ext` (0..15). Default: 15. */
+  stream_content_ext?: number;
+  /** `text`. */
+  text?: string;
+  type: "component";
+} | {
+  /** The regions. */
+  regions: LocalTimeOffsetRegionDef[];
+  type: "local_time_offset";
+} | {
+  /** `bandwidth`: 0 = 8 MHz, 1 = 7 MHz, 2 = 6 MHz, 3 = 5 MHz. */
+  bandwidth?: number;
+  /** `centre_frequency` in Hz (sent in 10 Hz steps). */
+  centre_frequency: number;
+  /** `code_rate-HP_stream`: 0 = 1/2, 1 = 2/3, 2 = 3/4, 3 = 5/6, 4 = 7/8. */
+  code_rate_hp_stream: number;
+  /** `code_rate-LP_stream`. */
+  code_rate_lp_stream?: number;
+  /** `constellation`: 0 QPSK, 1 16-QAM, 2 64-QAM. */
+  constellation: number;
+  /** `guard_interval`: 0 = 1/32, 1 = 1/16, 2 = 1/8, 3 = 1/4. */
+  guard_interval: number;
+  /** `hierarchy_information` (0..7). */
+  hierarchy_information?: number;
+  /** `MPE-FEC_indicator`: true when MPE-FEC is not used. */
+  mpe_fec_indicator?: boolean;
+  /** `other_frequency_flag`. */
+  other_frequency_flag?: boolean;
+  /** `priority`: true for HP. */
+  priority?: boolean;
+  /** `Time_Slicing_indicator`: true when time slicing is not used. */
+  time_slicing_indicator?: boolean;
+  /** `transmission_mode`: 0 = 2k, 1 = 8k, 2 = 4k. */
+  transmission_mode: number;
+  type: "terrestrial_delivery_system";
+} | {
+  /** `private_data_specifier`, for example 0x28 (EACEM) or 0x29 (NorDig). */
+  private_data_specifier: number;
+  type: "private_data_specifier";
+} | {
+  /** `data_broadcast_id`. */
+  data_broadcast_id: number;
+  /** `id_selector_byte`s in hexadecimal. */
+  selector_bytes?: string;
+  type: "data_broadcast_id";
+} | {
+  /** The services. */
+  services: LcnEntryDef[];
+  type: "logical_channel_number";
+} | {
+  /** `application_priority`. */
+  application_priority?: number;
+  /** The profiles. */
+  profiles: AppProfileDef[];
+  /** `service_bound_flag`. */
+  service_bound?: boolean;
+  /** `transport_protocol_label`s. */
+  transport_protocol_labels?: number[];
+  type: "application";
+  /** `visibility` (0..3). */
+  visibility: number;
+} | {
+  /** The names. */
+  names: AppNameDef[];
+  type: "application_name";
+} | {
+  /** `protocol_id`: 1 object carousel, 3 HTTP. */
+  protocol_id: number;
+  /** `selector_byte`s in hexadecimal (other protocols). */
+  selector_bytes?: string;
+  /** `transport_protocol_label`. */
+  transport_protocol_label: number;
+  type: "transport_protocol";
+  /** HTTP URLs (`protocol_id` 3). */
+  urls?: HttpUrlDef[];
+} | {
+  /** `initial_path_bytes`. */
+  initial_path: string;
+  type: "simple_application_location";
+};
+
 /** DiSEqC switches in front of the LNB. */
 export interface Diseqc {
   /** Port of a committed (DiSEqC 1.0) switch, 1-4. */
@@ -1003,7 +1332,7 @@ export type DrmSystem = "clearkey" | "widevine" | "playready" | "fairplay";
 
 /** What a node does with a catch-up request for a range only another node has
  * (`cluster.dvr_fallback`). */
-export type DvrFallback = "redirect" | "proxy" | "off";
+export type DvrFallback = "proxy" | "redirect" | "off";
 
 /** What to do when the archive disk is full and nothing is old enough to delete. */
 export type DvrOnFull = "delete_oldest" | "pause";
@@ -1104,6 +1433,22 @@ export interface Ecmg {
   protocol_version?: number;
   /** Timeout of connecting and of every answer, in seconds. Default: 5. */
   timeout_s?: number;
+}
+
+/** One event of the EIT. */
+export interface EitEventDef {
+  /** Event descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `duration`, `hh:mm:ss`. */
+  duration: string;
+  /** `event_id`. */
+  event_id: number;
+  /** `free_CA_mode`. */
+  free_ca_mode?: boolean;
+  /** `running_status` (0..7, see the SDT). */
+  running_status?: number;
+  /** `start_time` in UTC, `YYYY-MM-DD hh:mm:ss`. */
+  start_time: string;
 }
 
 /** How the connection to the mail server is secured. */
@@ -1312,9 +1657,18 @@ export type Exporter = {
   headers?: Record<string, Secret>;
   /** Unique id. */
   id: string;
+  /** At most this many messages per minute; the rest waits in the queue (and is dropped
+   * when the queue is full). Default: no limit. */
+  max_per_minute?: number | null;
+  /** Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
+   * Ordinary events have the severity listed in docs/alerts.md; rules have their own. */
+  min_severity?: AlertSeverity | null;
   /** Maximum number of events waiting for delivery; the oldest are dropped when the
    * receiver is too slow. Default: 1000. */
   queue?: number;
+  /** Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest
+   * is dropped. */
+  quiet_hours?: QuietHours | null;
   /** How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)
    * before the event is dropped. Default: 5. */
   retries?: number;
@@ -1345,23 +1699,79 @@ export type Exporter = {
   errors_threshold?: number | null;
   /** Events to send; same rules as the webhook exporter. */
   events?: WebhookEvent[];
+  /** Events that follow the first one within this many seconds are combined into one
+   * message. Default: 0 (one message per event; e-mail combines within 10 s). */
+  group_s?: number;
   /** Unique id. */
   id: string;
+  /** At most this many messages per minute; the rest waits in the queue (and is dropped
+   * when the queue is full). Default: no limit. */
+  max_per_minute?: number | null;
+  /** Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
+   * Ordinary events have the severity listed in docs/alerts.md; rules have their own. */
+  min_severity?: AlertSeverity | null;
   /** Maximum number of events waiting for delivery; the oldest are dropped when the
    * receiver is too slow. Default: 1000. */
   queue?: number;
+  /** Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest
+   * is dropped. */
+  quiet_hours?: QuietHours | null;
   /** How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)
    * before the event is dropped. Default: 5. */
   retries?: number;
+  /** How a message without a `template` looks: `rich` (a coloured attachment, the
+   * default) or `plain` (one line of text). */
+  style?: SlackStyle;
   /** Template of the whole request body (a JSON document, for example
-   * `{"text": "{{stream}}: {{event}}"}`), with `{{field}}` placeholders. Without it
-   * `{"text": ...}` with a one-line description of the event is posted. */
+   * `{"text": "{{stream}}: {{event}}"}`), with `{{field}}` placeholders. Without it a
+   * message in the `style` is posted. */
   template?: string | null;
   /** Timeout of one request, in seconds. Default: 5. */
   timeout_s?: number;
   type: "slack";
   /** The incoming webhook URL (`https://hooks.slack.com/services/...`); the whole URL is a
    * secret. Mattermost incoming webhooks and Discord's `.../slack` endpoint work as well. */
+  url: Secret;
+} | {
+  /** Minimum number of seconds between two events of the same kind for the same stream.
+   * Default: 0 (no limit). */
+  cooldown_s?: number;
+  /** Disabled exporters do not run. */
+  enabled?: boolean;
+  /** Send an alert when a stream's continuity errors over the last minute reach this number.
+   * Without it that alert is never sent.
+   * 
+   * The alert event is `errors_high`. */
+  errors_threshold?: number | null;
+  /** Events to send; same rules as the webhook exporter. */
+  events?: WebhookEvent[];
+  /** Events that follow the first one within this many seconds are combined into one
+   * message. Default: 0 (one message per event; e-mail combines within 10 s). */
+  group_s?: number;
+  /** Unique id. */
+  id: string;
+  /** At most this many messages per minute; the rest waits in the queue (and is dropped
+   * when the queue is full). Default: no limit. */
+  max_per_minute?: number | null;
+  /** Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
+   * Ordinary events have the severity listed in docs/alerts.md; rules have their own. */
+  min_severity?: AlertSeverity | null;
+  /** Maximum number of events waiting for delivery; the oldest are dropped when Teams is
+   * unreachable. Default: 1000. */
+  queue?: number;
+  /** Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest
+   * is dropped. */
+  quiet_hours?: QuietHours | null;
+  /** How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)
+   * before the event is dropped. Default: 5. */
+  retries?: number;
+  /** Template of the whole request body (a JSON document), with `{{field}}` placeholders.
+   * Without it an Adaptive Card message is posted. */
+  template?: string | null;
+  /** Timeout of one request, in seconds. Default: 5. */
+  timeout_s?: number;
+  type: "teams";
+  /** The webhook URL of the channel or workflow; the whole URL is a secret. */
   url: Secret;
 } | {
   /** The token of the bot (from @BotFather, like `123456:ABC-DEF...`). */
@@ -1381,11 +1791,23 @@ export type Exporter = {
   errors_threshold?: number | null;
   /** Events to send; same rules as the webhook exporter. */
   events?: WebhookEvent[];
+  /** Events that follow the first one within this many seconds are combined into one
+   * message. Default: 0 (one message per event; e-mail combines within 10 s). */
+  group_s?: number;
   /** Unique id. */
   id: string;
+  /** At most this many messages per minute; the rest waits in the queue (and is dropped
+   * when the queue is full). Default: no limit. */
+  max_per_minute?: number | null;
+  /** Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
+   * Ordinary events have the severity listed in docs/alerts.md; rules have their own. */
+  min_severity?: AlertSeverity | null;
   /** Maximum number of events waiting for delivery; the oldest are dropped when Telegram
    * is unreachable. Default: 1000. */
   queue?: number;
+  /** Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest
+   * is dropped. */
+  quiet_hours?: QuietHours | null;
   /** How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)
    * before the event is dropped. Default: 5. */
   retries?: number;
@@ -1410,10 +1832,19 @@ export type Exporter = {
   events?: WebhookEvent[];
   /** Sender address, for example `gammity@example.com`. */
   from: string;
+  /** Events that follow the first one within this many seconds are combined into one
+   * message. Default: 0 (one message per event; e-mail combines within 10 s). */
+  group_s?: number;
   /** The mail server (submission), for example `smtp.example.com`. */
   host: string;
   /** Unique id. */
   id: string;
+  /** At most this many messages per minute; the rest waits in the queue (and is dropped
+   * when the queue is full). Default: no limit. */
+  max_per_minute?: number | null;
+  /** Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
+   * Ordinary events have the severity listed in docs/alerts.md; rules have their own. */
+  min_severity?: AlertSeverity | null;
   /** Password that goes with `username`. */
   password?: Secret | null;
   /** Port of the server. Default: 587 for `starttls`, 465 for `tls`, 25 for `none`. */
@@ -1421,6 +1852,9 @@ export type Exporter = {
   /** Maximum number of events waiting for delivery; the oldest are dropped when the mail
    * server is unreachable. Default: 1000. */
   queue?: number;
+  /** Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest
+   * is dropped. */
+  quiet_hours?: QuietHours | null;
   /** How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)
    * before the message is dropped. Default: 5. */
   retries?: number;
@@ -1441,6 +1875,82 @@ export type Exporter = {
   /** User name for `AUTH PLAIN` or `AUTH LOGIN`. Without it no login is attempted. */
   username?: string | null;
 } | {
+  /** The Events API endpoint. Default: `https://events.pagerduty.com/v2/enqueue`. Only
+   * needed for a regional or test endpoint. */
+  api_url?: string | null;
+  /** Minimum number of seconds between two events of the same kind for the same stream.
+   * Default: 0 (no limit). */
+  cooldown_s?: number;
+  /** Disabled exporters do not run. */
+  enabled?: boolean;
+  /** Send an alert when a stream's continuity errors over the last minute reach this number. */
+  errors_threshold?: number | null;
+  /** Events to send; same rules as the webhook exporter. Default here: only the events
+   * that need someone (`warning` and `critical`). */
+  events?: WebhookEvent[];
+  /** Unique id. */
+  id: string;
+  /** At most this many messages per minute; the rest waits in the queue (and is dropped
+   * when the queue is full). Default: no limit. */
+  max_per_minute?: number | null;
+  /** Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
+   * Ordinary events have the severity listed in docs/alerts.md; rules have their own. */
+  min_severity?: AlertSeverity | null;
+  /** Maximum number of events waiting for delivery. Default: 1000. */
+  queue?: number;
+  /** Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest
+   * is dropped. */
+  quiet_hours?: QuietHours | null;
+  /** How often a failed delivery is retried. Default: 5. */
+  retries?: number;
+  /** The integration (routing) key of an Events API v2 integration of a PagerDuty service. */
+  routing_key: Secret;
+  /** Template of the incident summary (plain text), with `{{field}}` placeholders. Without
+   * it a one-line description of the event is used. */
+  template?: string | null;
+  /** Timeout of one request, in seconds. Default: 5. */
+  timeout_s?: number;
+  type: "pagerduty";
+} | {
+  /** The API key of an Opsgenie API integration. */
+  api_key: Secret;
+  /** A different API base URL (a test endpoint). Overrides `region`. */
+  api_url?: string | null;
+  /** Minimum number of seconds between two events of the same kind for the same stream.
+   * Default: 0 (no limit). */
+  cooldown_s?: number;
+  /** Disabled exporters do not run. */
+  enabled?: boolean;
+  /** Send an alert when a stream's continuity errors over the last minute reach this number. */
+  errors_threshold?: number | null;
+  /** Events to send; same rules as the webhook exporter. */
+  events?: WebhookEvent[];
+  /** Unique id. */
+  id: string;
+  /** At most this many messages per minute; the rest waits in the queue (and is dropped
+   * when the queue is full). Default: no limit. */
+  max_per_minute?: number | null;
+  /** Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.
+   * Ordinary events have the severity listed in docs/alerts.md; rules have their own. */
+  min_severity?: AlertSeverity | null;
+  /** Maximum number of events waiting for delivery. Default: 1000. */
+  queue?: number;
+  /** Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest
+   * is dropped. */
+  quiet_hours?: QuietHours | null;
+  /** The region of the account. Default: `us`. */
+  region?: OpsgenieRegion;
+  /** How often a failed delivery is retried. Default: 5. */
+  retries?: number;
+  /** The team that gets the alerts (a responder of type `team`, by name). */
+  team?: string | null;
+  /** Template of the alert message (plain text, at most 130 characters are used), with
+   * `{{field}}` placeholders. Without it a one-line description of the event is used. */
+  template?: string | null;
+  /** Timeout of one request, in seconds. Default: 5. */
+  timeout_s?: number;
+  type: "opsgenie";
+} | {
   /** Address of the Zabbix server or proxy trapper, `host:port` (port 10051 when omitted). */
   address: string;
   /** Disabled exporters do not run. */
@@ -1455,6 +1965,14 @@ export type Exporter = {
   timeout_s?: number;
   type: "zabbix";
 };
+
+/** `item` of an extended event descriptor. */
+export interface ExtendedEventItemDef {
+  /** `item_description`. */
+  description: string;
+  /** `item`. */
+  name: string;
+}
 
 /** A condition that makes an input count as failed. */
 export type FailOn = "no_data" | "no_psi" | "scrambled" | "cc_errors" | "low_bitrate";
@@ -1801,6 +2319,114 @@ export type HookEndpoint = {
   /** `http://` or `https://` URL that receives the request. Exactly one of `url` and
    * `exec`. Redirects are never followed. */
   url?: string | null;
+} | {
+  /** Host names the endpoint may point an output at: names, `*.suffix` patterns or IP
+   * addresses. Without it, an answer's `url` must have the host of the configured address
+   * (the key, the credentials, the path and the query may change), so a mistaken or
+   * compromised hook cannot send the stream elsewhere. Loopback, link-local, unspecified
+   * and multicast addresses and `localhost` are refused unless listed here. */
+  allowed_hosts?: string[];
+  /** Seconds an answer is reused when it carries no `ttl_s` of its own. 0 (default) asks
+   * on every connect. */
+  cache_s?: number;
+  /** Disabled endpoints are not called: an output bound to one connects to its configured
+   * address with its configured credentials. */
+  enabled?: boolean;
+  /** A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`
+   * is set in the config file. */
+  exec?: HookExec | null;
+  /** Extra request headers (for example `Authorization`); the values are secrets. For a URL
+   * endpoint only. */
+  headers?: Record<string, Secret>;
+  /** Unique id; `outputs[].resolve.hook` and `outputs[].push.resolve.hook` refer to it. */
+  id: string;
+  /** Most calls in flight at the same time; further calls wait. Without a value a URL
+   * endpoint allows 8 and a script 2 (at most 256, and 16 for a script). */
+  max_concurrency?: number | null;
+  /** Seconds past its time-to-live an earlier answer may still be used while the endpoint
+   * fails (never after the destination refused the credentials). Default: 300. */
+  max_stale_s?: number;
+  /** What happens when the endpoint fails or does not answer and no earlier answer can be
+   * used. `fail` (default): the output does not connect and its normal reconnect backoff
+   * is the retry. `configured`: the output connects with its configured address and
+   * credentials, as if it had no hook. */
+  on_error?: ResolveOnError;
+  /** Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+   * timestamp and the body. For a URL endpoint only. */
+  secret?: Secret | null;
+  /** Timeout of one call, in milliseconds. Default: 3000. */
+  timeout_ms?: number;
+  type: "output_resolve";
+  /** `http://` or `https://` URL that receives the request. Exactly one of `url` and
+   * `exec`. Redirects are never followed. */
+  url?: string | null;
+} | {
+  /** Most events in one batch. Default: 200. */
+  batch_max?: number;
+  /** Longest wait, in milliseconds, for a batch to fill before it is sent. Default: 1000. */
+  batch_ms?: number;
+  /** Disabled endpoints receive nothing and keep no spool. */
+  enabled?: boolean;
+  /** Which events to deliver: a list of `start`, `update` and `end`. Empty (default):
+   * `start` and `end`. `update` needs `update_s`. */
+  events?: SessionHookEvent[];
+  /** A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`
+   * is set in the config file. */
+  exec?: HookExec | null;
+  /** Extra request headers (for example `Authorization`); the values are secrets. For a URL
+   * endpoint only. */
+  headers?: Record<string, Secret>;
+  /** Unique id; also the name of its spool directory below `settings.data_dir`. */
+  id: string;
+  /** Seconds an undelivered event is kept; older events are dropped (and counted).
+   * Default: 86400. */
+  max_age_s?: number;
+  /** Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+   * timestamp and the body. For a URL endpoint only. */
+  secret?: Secret | null;
+  /** Size of the on-disk spool in MiB. When the receiver stays away and the spool is full,
+   * the oldest events are dropped (and counted). Default: 64. */
+  spool_mb?: number;
+  /** Only the sessions of these streams: stream ids or `tag:<tag>`. Empty (default): every
+   * stream. */
+  streams?: string[];
+  /** Timeout of one batch, in milliseconds. Default: 10000. */
+  timeout_ms?: number;
+  type: "session_events";
+  /** Seconds between the progress records (`session.update`) of every session still open.
+   * 0 (default) is off, else 60 to 86400. */
+  update_s?: number;
+  /** `http://` or `https://` URL that receives the batches. Exactly one of `url` and
+   * `exec`. Redirects are never followed. Sessions are personal data: use `https://` and
+   * a `secret`. */
+  url?: string | null;
+} | {
+  /** Host names the channels' inputs may point at: names, `*.suffix` patterns or IP
+   * addresses. When set, a channel with an input on any other host is refused. Loopback,
+   * link-local and unspecified addresses and `localhost` are refused unless listed here. */
+  allowed_hosts?: string[];
+  /** Disabled endpoints are not called: a source that names one keeps its last answer. */
+  enabled?: boolean;
+  /** A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`
+   * is set in the config file. */
+  exec?: HookExec | null;
+  /** Extra request headers (for example `Authorization`); the values are secrets. For a URL
+   * endpoint only. */
+  headers?: Record<string, Secret>;
+  /** Unique id; `provisioning.sources[].hook` refers to it. */
+  id: string;
+  /** Most calls in flight at the same time; further calls wait. Without a value a URL
+   * endpoint allows 8 and a script 2 (at most 256, and 16 for a script). */
+  max_concurrency?: number | null;
+  /** Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+   * timestamp and the body. For a URL endpoint only. */
+  secret?: Secret | null;
+  /** Timeout of one call, in milliseconds. Default: 30000. */
+  timeout_ms?: number;
+  type: "source_discover";
+  /** `http://` or `https://` URL that receives the request. Exactly one of `url` and
+   * `exec`. Redirects are never followed. */
+  url?: string | null;
 };
 
 /** A local script that serves a hook instead of a URL. **Insecure**: the script runs with the
@@ -1888,6 +2514,11 @@ export interface HttpPush {
   /** Largest number of uploads waiting. When the destination is slower than the stream,
    * the oldest waiting upload is dropped (and counted). Default: 64. */
   queue?: number;
+  /** Ask a hook for the destination and the credentials (`url`, `headers`, `auth`) before
+   * the first upload and again when they expire or the server refuses them, for example
+   * temporary S3 credentials. The configured `url` stays required: it is the fallback and
+   * the host the answer is checked against. See docs/hooks.md. */
+  resolve?: OutputResolve | null;
   /** Retries of a failed upload (connection errors, 408, 429 and 5xx), with a growing
    * pause. Default: 3. */
   retries?: number;
@@ -1899,8 +2530,36 @@ export interface HttpPush {
   url: string;
 }
 
+/** One URL of an HTTP transport protocol descriptor. */
+export interface HttpUrlDef {
+  /** `URL_base`. */
+  base: string;
+  /** `URL_extension`s. */
+  extensions?: string[];
+}
+
 /** Hardware family of the video pipeline. */
 export type HwKind = "auto" | "none" | "nvenc" | "qsv" | "vaapi" | "amf";
+
+/** A STUN or TURN server for viewers. A TURN server needs credentials: a fixed
+ * `username` and `password`, or the `secret` it shares with gammity for short-lived
+ * credentials (the TURN REST API of coturn's `use-auth-secret` and eturnal). */
+export interface IceServer {
+  /** How long credentials made from `secret` stay valid, in seconds. A TURN session ends
+   * when they expire, so this is also the longest a relayed viewer can watch. Default:
+   * 86400 (one day). */
+  credential_ttl_s?: number;
+  /** Fixed TURN password (with `username`). Every viewer sees it. */
+  password?: Secret | null;
+  /** The shared secret of the TURN server (`static-auth-secret` in coturn): every viewer
+   * gets its own credentials that expire after `credential_ttl_s`. */
+  secret?: Secret | null;
+  /** `stun:`, `turn:` or `turns:` URLs of one server, for example
+   * `turn:turn.example.net:3478?transport=udp` and `turns:turn.example.net:443?transport=tcp`. */
+  urls: string[];
+  /** Fixed TURN user name (with `password`). */
+  username?: string | null;
+}
 
 /** Audio codec of the silent track of an image input. */
 export type ImageAudioCodec = "mp2" | "aac";
@@ -2043,6 +2702,10 @@ export type Input = {
   /** Variant to play when the URL is a master playlist. */
   variant?: HlsVariant;
 } | {
+  /** Bond several network paths into one connection (SRT socket groups): `broadcast`
+   * sends every packet over every path, `backup` uses one path and switches when it
+   * fails. Needs `paths`; the peer must support bonding. See docs/srt-bonding.md. */
+  bonding?: SrtBonding | null;
   /** Connection timeout in seconds. */
   connect_timeout_s?: number;
   /** Descramble this input. Descrambling is only lawful for content you hold the rights to
@@ -2057,8 +2720,15 @@ export type Input = {
   id: string;
   /** Local network interface (name or IP address). */
   interface?: string | null;
+  /** Listener on an interface name: which addresses of it to listen on (`v4`, `v6` or
+   * `both`). Default `v4`: only its IPv4 addresses, as before this setting existed. An
+   * IP address in `host` or `interface` decides by itself. */
+  ip_version?: SrtIpVersion | null;
   /** Receive latency in milliseconds. */
   latency_ms?: number;
+  /** Listener on an interface name with IPv6: also listen on the link-local address
+   * (`fe80::`, with the interface as scope). Callers must then use the scoped address. */
+  link_local?: boolean;
   /** `caller` connects to `host`, `listener` waits on `port`. */
   mode: SrtMode;
   /** libsrt packet filter (`SRTO_PACKETFILTER`), for example `fec,cols:10,rows:5` for
@@ -2066,13 +2736,17 @@ export type Input = {
   packetfilter?: string | null;
   /** Encryption passphrase (10 to 79 characters). */
   passphrase?: Secret | null;
+  /** With `bonding`: the network paths (2 to 8), each with its own `host`, `port` and
+   * optional `interface` and `weight`. They take the place of `host`, `port` and
+   * `interface`. */
+  paths?: SrtPath[];
   /** Key length in bytes: 16, 24 or 32. Only valid together with `passphrase`. */
   pbkeylen?: number | null;
   /** The program (service) to take from a source that carries several. Empty: the source
    * is taken as it is. */
   pnr?: number | null;
-  /** Remote port (caller) or local port (listener). */
-  port: number;
+  /** Remote port (caller) or local port (listener). Not set for a bonded input (`paths`). */
+  port?: number;
   /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
    * in the list. */
   priority?: number | null;
@@ -2100,6 +2774,68 @@ export type Input = {
   type: "srt";
   /** Address shorthand with Astra-style options after `#`, for example `udp://eth0@239.1.1.1:1234#src=10.0.0.1` or `srt://host:9000#latency=200`. Fields set explicitly win over the URL. See docs/config-urls.md. */
   url?: string;
+} | {
+  /** AES key length with `secret`: `128` (default) or `256`. */
+  aes?: RistAes;
+  /** Ceiling of the return traffic (retransmission requests) in kbit/s. Default: librist's. */
+  bandwidth_kbps?: number | null;
+  /** Recovery buffer in milliseconds: how long a lost packet may take to be resent. Use
+   * about 4 to 8 times the round-trip time, and the same value on the sender. */
+  buffer_ms?: number;
+  /** Name this side gives in its RTCP reports (CNAME). Default: librist's. */
+  cname?: string | null;
+  /** Descramble this input. Descrambling is only lawful for content you hold the rights to
+   * or have the provider's permission for; see docs/cas.md. */
+  descramble?: Descramble | null;
+  /** Use this input. Off: the input is kept in the list but never started or switched to. */
+  enabled?: boolean;
+  /** Remote host (caller), or local address or multicast group to bind (listener;
+   * default all IPv4 addresses). */
+  host?: string | null;
+  /** A short name for this input, unique within the stream. Logs, alerts and the failover
+   * history use it. */
+  id: string;
+  /** Network interface (name or IP address). */
+  interface?: string | null;
+  /** `listener` waits for the sender on `port`, `caller` connects to a sender that
+   * listens on `host:port`. */
+  mode: RistMode;
+  /** SRP password of `username`. */
+  password?: Secret | null;
+  /** Further paths (bonding or redundancy): what arrives on any of them is merged. */
+  peers?: RistPeer[];
+  /** The program (service) to take from a source that carries several. Empty: the source
+   * is taken as it is. */
+  pnr?: number | null;
+  /** Remote port (caller) or local port (listener). Even for the simple profile. */
+  port: number;
+  /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+   * in the list. */
+  priority?: number | null;
+  /** RIST profile: `simple`, `main` (default) or `advanced`. Both sides must use the same. */
+  profile?: RistProfile;
+  /** Access policy for senders publishing to this listener; replaces `auth.publish`. Only
+   * `allow`, `deny` and `backend` apply: the sender's address and, with SRP, the user it
+   * authenticated as reach the backend. Checked once the sender has connected; its data is
+   * dropped until then and for good when refused. */
+  publish?: PlayPolicy | null;
+  /** Pre-shared passphrase for AES encryption (main and advanced profile). */
+  secret?: Secret | null;
+  /** Interoperate with librist older than 0.2.16 when authenticating with SRP (for instance
+   * the 0.2.11 `ristsender`/`ristreceiver` and TSDuck of Debian and Ubuntu): those use an
+   * unpadded SRP wire format and have no option for it. Set it on this side when the other
+   * end is such a version; leave it off against librist 0.2.16 or newer, gammity included.
+   * Needs SRP credentials. */
+  srp_compat?: boolean;
+  /** How long the input may deliver no data before it counts as failed. Default: 5 s. */
+  timeout_s?: number | null;
+  type: "rist";
+  /** SRP user name (main and advanced profile). A caller presents it to the listener it
+   * connects to; a listener without `users` accepts this one user. Needs `password`. */
+  username?: string | null;
+  /** SRP accounts a listener accepts (several senders with their own credentials). A sender
+   * that does not authenticate with one of them delivers nothing. */
+  users?: RistUser[];
 } | {
   /** Connection timeout in seconds. */
   connect_timeout_s?: number;
@@ -2201,6 +2937,29 @@ export type Input = {
   /** How long the input may deliver no data before it counts as failed. Default: 5 s. */
   timeout_s?: number | null;
   type: "file";
+} | {
+  /** Use this input. Off: the input is kept in the list but never started or switched to. */
+  enabled?: boolean;
+  /** The flow to replay, as the destination `address:port` of its datagrams (for example
+   * `239.1.1.1:5000` or `[ff02::1]:5000`). Empty: the first flow in the file that carries
+   * transport stream. */
+  flow?: string | null;
+  /** A short name for this input, unique within the stream. Logs, alerts and the failover
+   * history use it. */
+  id: string;
+  /** Start over at the end of the file. */
+  loop?: boolean;
+  /** Path of the capture file (pcap or pcapng). */
+  path: string;
+  /** The program (service) to take from a source that carries several. Empty: the source
+   * is taken as it is. */
+  pnr?: number | null;
+  /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+   * in the list. */
+  priority?: number | null;
+  /** How long the input may deliver no data before it counts as failed. Default: 5 s. */
+  timeout_s?: number | null;
+  type: "pcap";
 } | {
   /** The DVB adapter (tuner) this input receives from. Without a program number the whole
    * transponder is taken as a multi-program stream. */
@@ -2456,6 +3215,14 @@ export interface KnownPlayer {
   user_agent?: string[];
 }
 
+/** `language` entry of an ISO 639 language descriptor. */
+export interface LanguageEntryDef {
+  /** `audio_type`. */
+  audio_type?: number;
+  /** `ISO_639_language_code`, three letters. */
+  code: string;
+}
+
 /** Which languages to keep, most preferred first. */
 export interface Languages {
   /** Audio languages to keep as three-letter codes (`eng`, `nld`), most preferred first; the
@@ -2468,6 +3235,16 @@ export interface Languages {
    * 
    * DVB subtitles, ISO 639-2, lowercase. */
   subtitle?: string[];
+}
+
+/** One service of a logical channel number descriptor. */
+export interface LcnEntryDef {
+  /** `logical_channel_number` (0..1023). */
+  logical_channel_number: number;
+  /** `service_id`. */
+  service_id: number;
+  /** `visible_service_flag`. Default: true. */
+  visible_service?: boolean;
 }
 
 /** Flavour of the logical channel numbers in the NIT. */
@@ -2757,6 +3534,20 @@ export type LnbType = "universal" | "c_band" | "single";
 /** LNB supply voltage. */
 export type LnbVoltage = "auto" | "13" | "18" | "off";
 
+/** One region of a local time offset descriptor. */
+export interface LocalTimeOffsetRegionDef {
+  /** `country_code`, three letters. */
+  country_code: string;
+  /** `country_region_id` (0..63). */
+  country_region_id?: number;
+  /** `local_time_offset` in minutes, signed (east of UTC is positive). */
+  local_time_offset: number;
+  /** `next_time_offset` in minutes, signed. */
+  next_time_offset: number;
+  /** `time_of_change` in UTC, `YYYY-MM-DD hh:mm:ss`. */
+  time_of_change: string;
+}
+
 /** A rotating log file. */
 export interface LogFile {
   /** Number of rotated files to keep with `rotate: size` (ignored with `daily`). */
@@ -2877,11 +3668,19 @@ export interface Monitoring {
   dashboard_url?: string | null;
   /** Exporters; each one runs independently and never blocks the stream datapath. */
   exporters?: Exporter[];
+  /** Alert rules: a measured value that stays on the wrong side of a threshold for a
+   * while raises an alert (`rule_firing`), and a second one when it is back
+   * (`rule_resolved`). Delivered by the alert exporters. */
+  rules?: AlertRule[];
   /** Send an alert when the certificate of a web listener expires within this many days, and
    * once more when it has expired. 0 turns the alert off. Applies live.
    * 
    * The alert event is `tls_cert_expiring`. */
   tls_expiry_days?: number;
+  /** Alerts on the ETSI TR 101 290 indicators of every stream: per priority the number of
+   * errors in the last minute (on the outgoing stream or one of its inputs) that raises an
+   * alert. Applies live. */
+  tr101290?: Tr101290Alerts;
 }
 
 /** One multiplex: an MPTS built from the streams in `services`, with its own outputs. Its `id`
@@ -2897,6 +3696,10 @@ export interface Multiplex {
    * outputs are not fenced: one node can never be a second sender. It does not move when
    * that node fails (use `placement` for that). Exclusive with `placement`. */
   cluster?: StreamCluster | null;
+  /** Your own tables, sent next to the generated ones or instead of one (expert). Each
+   * is given as JSON, as hexadecimal or as base64 sections; gammity computes the CRC and
+   * moves the version on when the content changes. */
+  custom_tables?: CustomTable[];
   /** How long packets wait in the multiplexer to smooth input jitter, in milliseconds. */
   delay_ms?: number;
   /** Free-form description. */
@@ -3390,6 +4193,12 @@ export type OnFull = "cpu" | "split" | "fail";
 /** What to do with the data of an encrypted packet when no control word is available. */
 export type OnMissingKey = "drop" | "pass";
 
+/** What happens when a viewer opens more streams than its limit allows. */
+export type OnViewerLimit = "kill_oldest" | "refuse" | "notice";
+
+/** Which Opsgenie region hosts the account. */
+export type OpsgenieRegion = "us" | "eu";
+
 /** One output of a stream. The `type` key selects the variant. */
 export type Output = {
   /** Destination address (unicast or multicast). */
@@ -3666,6 +4475,10 @@ export type Output = {
   standby?: OutputStandby | null;
   type: "icecast";
 } | {
+  /** Bond several network paths into one connection (SRT socket groups): `broadcast`
+   * sends every packet over every path, `backup` uses one path and switches when it
+   * fails. Needs `paths`; the peer must support bonding. See docs/srt-bonding.md. */
+  bonding?: SrtBonding | null;
   /** Connection timeout in seconds. */
   connect_timeout_s?: number;
   /** Disabled outputs are not started. */
@@ -3683,8 +4496,15 @@ export type Output = {
   inputbw_kbps?: number | null;
   /** Local network interface (name or IP address). */
   interface?: string | null;
+  /** Listener on an interface name: which addresses of it to listen on (`v4`, `v6` or
+   * `both`). Default `v4`: only its IPv4 addresses, as before this setting existed. An
+   * IP address in `host` or `interface` decides by itself. */
+  ip_version?: SrtIpVersion | null;
   /** Latency in milliseconds. */
   latency_ms?: number;
+  /** Listener on an interface name with IPv6: also listen on the link-local address
+   * (`fe80::`, with the interface as scope). Callers must then use the scoped address. */
+  link_local?: boolean;
   /** Maximum number of simultaneous callers (listener mode only). */
   max_clients?: number | null;
   /** Maximum send bandwidth in kbit/s, retransmissions included (`SRTO_MAXBW`).
@@ -3701,6 +4521,10 @@ export type Output = {
   packetfilter?: string | null;
   /** Encryption passphrase (10 to 79 characters). */
   passphrase?: Secret | null;
+  /** With `bonding`: the network paths (2 to 8), each with its own `host`, `port` and
+   * optional `interface` and `weight`. They take the place of `host`, `port` and
+   * `interface`. */
+  paths?: SrtPath[];
   /** Key length in bytes: 16, 24 or 32. Only valid together with `passphrase`. */
   pbkeylen?: number | null;
   /** Access policy for callers of this listener; replaces the stream's `play` and
@@ -3713,6 +4537,10 @@ export type Output = {
    * rendition id or `source` (the stream before transcoding). Default: the whole ABR
    * ladder for `hls` and `dash`, the primary (first) rendition for the other types. */
   rendition?: string | null;
+  /** Ask a hook for the destination, the stream id and the passphrase every time the
+   * output connects. Caller mode only. The configured `host` and `port` stay required:
+   * they are the fallback and what the answer is checked against. See docs/hooks.md. */
+  resolve?: OutputResolve | null;
   /** Scramble the output with BISS. Not supported yet by the runtime: validation rejects it. */
   scramble?: OutputScramble | null;
   /** Listener only: serve the callers on the shared SRT port of the server (`srt.port`)
@@ -3739,6 +4567,73 @@ export type Output = {
   /** Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track). */
   subtitles?: TsSubtitles;
   type: "srt";
+} | {
+  /** AES key length with `secret`: `128` (default) or `256`. */
+  aes?: RistAes;
+  /** Ceiling of payload plus retransmissions per path in kbit/s. Default: librist's
+   * (100000). Set it above the stream's bitrate with room for retransmissions. */
+  bandwidth_kbps?: number | null;
+  /** Recovery buffer in milliseconds: how long sent packets are kept for retransmission.
+   * Use the same value as the receiver. */
+  buffer_ms?: number;
+  /** Name this side gives in its RTCP reports (CNAME). Default: librist's. */
+  cname?: string | null;
+  /** Disabled outputs are not started. */
+  enabled?: boolean;
+  /** Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+   * `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+   * docs/outputs.md. */
+  filter?: ComponentFilter;
+  /** Remote host or multicast group (caller), or local address to bind (listener). */
+  host?: string | null;
+  /** Output id, unique within the stream. */
+  id: string;
+  /** Network interface (name or IP address). */
+  interface?: string | null;
+  /** `caller` sends to a receiver that listens on `host:port`; `listener` waits on `port`
+   * for a receiver to connect. */
+  mode: RistMode;
+  /** SRP password of `username`. */
+  password?: Secret | null;
+  /** Further paths (bonding or redundancy, see `weight`). */
+  peers?: RistPeer[];
+  /** Remote port (caller) or local port (listener). Even for the simple profile. */
+  port: number;
+  /** RIST profile: `simple`, `main` (default) or `advanced`. Both sides must use the same. */
+  profile?: RistProfile;
+  /** Only for a stream with `transcode`: which part of the stream this output carries, a
+   * rendition id or `source` (the stream before transcoding). Default: the primary (first)
+   * rendition. */
+  rendition?: string | null;
+  /** Pre-shared passphrase for AES encryption (main and advanced profile). */
+  secret?: Secret | null;
+  /** Interoperate with librist older than 0.2.16 when authenticating with SRP (for instance
+   * the 0.2.11 `ristsender`/`ristreceiver` and TSDuck of Debian and Ubuntu): those use an
+   * unpadded SRP wire format and have no option for it. Set it on this side when the other
+   * end is such a version; leave it off against librist 0.2.16 or newer, gammity included.
+   * Needs SRP credentials. */
+  srp_compat?: boolean;
+  /** The stage of a placed stream this output runs with: `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` or `rist` caller,
+   * `rtmp` push, `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the
+   * others. Only for streams with `placement`. */
+  stage?: OutputStage | null;
+  /** In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
+   * active node, `always` on both. Default: `active_only` for push outputs (a `rist`
+   * caller among them), `always` for the others. Without `cluster.standby` it has no
+   * effect. */
+  standby?: OutputStandby | null;
+  type: "rist";
+  /** SRP user name (main and advanced profile). A caller presents it to the listener it
+   * connects to; a listener without `users` accepts this one user. Needs `password`. */
+  username?: string | null;
+  /** SRP accounts a listener accepts (several senders with their own credentials). A sender
+   * that does not authenticate with one of them delivers nothing. */
+  users?: RistUser[];
+  /** With `peers`: 0 sends every packet over the main path (redundancy, the default); above
+   * 0 takes part in bonding with this weight. */
+  weight?: number;
 } | {
   /** Seconds a generated image stays valid (mode `on_demand` only). */
   cache_s?: number;
@@ -3815,6 +4710,10 @@ export type Output = {
    * rendition id or `source` (the stream before transcoding). Default: the whole ABR
    * ladder for `hls` and `dash`, the primary (first) rendition for the other types. */
   rendition?: string | null;
+  /** Ask a hook for the destination and the stream key every time the output connects, for
+   * example a key from a vault. Push mode only. The configured `url` stays required: it
+   * is the fallback and the host the answer is checked against. See docs/hooks.md. */
+  resolve?: OutputResolve | null;
   /** The stage of a placed stream this output runs with: `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
@@ -3863,6 +4762,37 @@ export type Output = {
    * has no effect. */
   standby?: OutputStandby | null;
   type: "rtsp";
+} | {
+  /** Disabled outputs are not started. */
+  enabled?: boolean;
+  /** Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+   * `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+   * docs/outputs.md. */
+  filter?: ComponentFilter;
+  /** Output id, unique within the stream. */
+  id: string;
+  /** Maximum number of simultaneous viewers. Default: unlimited (`webrtc.max_sessions`
+   * still applies). */
+  max_clients?: number | null;
+  /** URL path of the output; the WHEP endpoint is `{path}/whep`. Default: `/webrtc/{id}`
+   * with the stream id. */
+  path?: string | null;
+  /** Access policy for viewers of this output; replaces the stream's `play` and
+   * `auth.play`. The backend gets the token from `?token=` of the WHEP address. */
+  play?: PlayPolicy | null;
+  /** Only for a stream with `transcode`: which part of the stream this output carries, a
+   * rendition id or `source` (the stream before transcoding). Default: the primary (first)
+   * rendition. */
+  rendition?: string | null;
+  /** The stage of a placed stream this output runs with: `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `deliver`. Only for streams with `placement`. */
+  stage?: OutputStage | null;
+  /** In a hot-standby pair (`cluster.standby`): `active_only` serves viewers only
+   * on the active node, `always` on both. Default: `always`. Without `cluster.standby` it
+   * has no effect. */
+  standby?: OutputStandby | null;
+  type: "webrtc";
 } | {
   /** Output attenuation in dB, 0 to 31 (switched resistor network). */
   attenuation_db?: number | null;
@@ -3938,6 +4868,11 @@ export type Output = {
    * rendition id or `source` (the stream before transcoding). Default: the whole ABR
    * ladder for `hls` and `dash`, the primary (first) rendition for the other types. */
   rendition?: string | null;
+  /** Ask a hook for the destination and the credentials (`url`, `headers`, `auth`) every
+   * time the output connects, for example a short-lived token. The configured `url` stays
+   * required: it is the fallback and the host the answer is checked against. See
+   * docs/hooks.md. */
+  resolve?: OutputResolve | null;
   /** The stage of a placed stream this output runs with: `ingest` (on the node
    * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
    * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` caller, `rtmp` push,
@@ -3999,6 +4934,20 @@ export interface OutputDrm {
   systems?: DrmSystem[];
 }
 
+/** The binding of a push output to an `output_resolve` endpoint: the output's destination and
+ * credentials are asked from the hook when it connects. For `rtmp` outputs in push mode,
+ * `srt` outputs in caller mode and `http_push` outputs, and (as `push.resolve`) for the
+ * upload of `hls` and `dash` outputs. The configured address stays required: it is the label,
+ * the fallback and the host the answer is checked against. */
+export interface OutputResolve {
+  /** Id of an `output_resolve` endpoint in `hooks.endpoints`. */
+  hook: string;
+  /** Values sent to the hook with every call (at most 16 entries of 256 characters), for
+   * example the channel at the platform. They are shown in the dashboard and the API: do
+   * not put credentials here. */
+  params?: Record<string, string>;
+}
+
 /** How an output is scrambled. The `type` key selects the variant. */
 export type OutputScramble = {
   /** Checksum handling. Default: `auto`. */
@@ -4016,11 +4965,27 @@ export type OutputStage = "ingest" | "deliver";
 /** `outputs[].standby`: whether an output sends on both nodes of a hot-standby pair. */
 export type OutputStandby = "active_only" | "always";
 
+/** One country of a parental rating descriptor. */
+export interface ParentalRatingDef {
+  /** `country_code`, three letters. */
+  country_code: string;
+  /** `rating` (minimum age minus 3 for 0x01..0x0F). */
+  rating: number;
+}
+
 /** Pass or drop a table. */
 export type PassDrop = "pass" | "drop";
 
 /** Copy or drop a kind of ancillary track. */
 export type PassThrough = "copy" | "drop";
+
+/** One program of the PAT. */
+export interface PatProgram {
+  /** `program_map_PID`. */
+  program_map_pid: number;
+  /** `program_number` (service id); 0 is the network PID entry, use `network_pid` for it. */
+  program_number: number;
+}
 
 /** How hardware PID filters are used. */
 export type PidFilterMode = "auto" | "on" | "off";
@@ -4091,6 +5056,16 @@ export interface Pls {
 
 /** How a PLS code is expressed. */
 export type PlsMode = "root" | "gold";
+
+/** One elementary stream of the PMT. */
+export interface PmtStreamDef {
+  /** ES info descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `elementary_PID`. */
+  elementary_pid: number;
+  /** `stream_type`. */
+  stream_type: number;
+}
 
 /** Polarization of a satellite signal. */
 export type Polarization = "h" | "v" | "l" | "r";
@@ -4169,10 +5144,93 @@ export interface ProviderTls {
   key?: string | null;
 }
 
+/** How a proposal is applied. */
+export type ProvisionApply = "review" | "auto";
+
+/** A stream field that a provisioning source may own: the source sets it when the stream is
+ * made and keeps it in step afterwards (only when the answer carries it). */
+export type ProvisionField = "name" | "category" | "logo" | "tvg_id" | "inputs" | "description" | "tags" | "service_name" | "provider";
+
+/** What happens to a stream whose channel is no longer in the provider's list. Only judged
+ * when the answer says it is `complete`. */
+export type ProvisionOnMissing = "disable" | "remove" | "keep";
+
+/** The marker on a stream that a provisioning source made. It, not the stream id, links the
+ * stream to its channel at the provider, so an operator may rename the stream. */
+export interface Provisioned {
+  /** The channel's key at the provider (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`). */
+  key: string;
+  /** Set by provisioning when the channel is no longer in the provider's list and the
+   * stream was disabled for it; cleared again when the channel returns. */
+  missing?: boolean;
+  /** Id of the provisioning source. */
+  source: string;
+}
+
+/** The `provisioning` section: the sources that create and update streams from a list. */
+export interface Provisioning {
+  /** The sources. Each one asks its hook for a list and turns it into a proposal; what is
+   * done with the proposal depends on its `apply` setting. Applies live: nothing
+   * restarts, and only an applied proposal changes streams. */
+  sources?: ProvisioningSource[];
+}
+
+/** One provisioning source. The `type` key selects what it does. */
+export type ProvisioningSource = {
+  /** `review` (default): the operator applies the proposal. `auto`: gammity applies it,
+   * within the limits of `max_missing_pct`. */
+  apply?: ProvisionApply;
+  /** Disabled sources are not asked and propose nothing; their streams stay as they are. */
+  enabled?: boolean;
+  /** The stream fields the provider owns. On a later run only the owned fields that the
+   * answer carries are compared and updated. Empty (default): `name`, `category`, `logo`,
+   * `tvg_id` and `inputs`. Also allowed: `description`, `tags`, `service_name`,
+   * `provider`. */
+  fields?: ProvisionField[];
+  /** Id of a `source_discover` endpoint in `hooks.endpoints`. */
+  hook: string;
+  /** Unique id; shown on the streams it made and used as the actor `hook:<id>` of an
+   * automatic apply. */
+  id: string;
+  /** Prefix of the ids of the streams made here: the prefix plus the channel key in lower
+   * case. Lower case letters, digits, `_` and `-`, at most 16 characters, unique among
+   * the sources. Default: the source id plus `-`. */
+  id_prefix?: string | null;
+  /** Channel keys to skip: they are never made into streams and never proposed. */
+  ignore?: string[];
+  /** Most channels an answer may list; a longer list is refused. Default: 5000. */
+  max_channels?: number;
+  /** With `apply: "auto"`: when a run would disable or remove more than this percentage
+   * of the source's streams, nothing is applied and the proposal waits for review.
+   * Default: 20. */
+  max_missing_pct?: number;
+  /** What happens to a stream whose channel is gone from a `complete` answer: `disable`
+   * (default), `remove` or `keep`. */
+  on_missing?: ProvisionOnMissing;
+  /** Values sent to the hook with every call (at most 16 entries of 256 characters), for
+   * example the package to list. They are shown in the dashboard and the API: do not put
+   * credentials here. */
+  params?: Record<string, string>;
+  /** Seconds between two runs. 0 asks only on demand ("Run now"), else 60 to 604800.
+   * Default: 3600. */
+  refresh_s?: number;
+  /** Id of the template stream: a stream that must be disabled (it is never started) and
+   * is never changed by provisioning. A new channel becomes a copy of it with the
+   * provider's fields on top; everything the provider does not own (outputs, processing,
+   * DVR, backup policy, access) comes from the template once and belongs to the operator
+   * afterwards. */
+  template: string;
+  type: "discover";
+};
+
 /** PSI handling. */
 export interface Psi {
   /** Pass the conditional access table (CAT) of the input on, or remove it. Default: removed. */
   cat?: PassDrop;
+  /** Your own tables, sent next to the generated ones or instead of one (expert). Each
+   * is given as JSON, as hexadecimal or as base64 sections; gammity computes the CRC and
+   * moves the version on when the content changes. Needs `mode: "regenerate"`. */
+  custom_tables?: CustomTable[];
   /** Pass the programme guide (EIT) of the input on, or remove it. Default: passed on. A
    * stream with its own EPG source sends that guide instead.
    * 
@@ -4264,6 +5322,20 @@ export interface QualityDefaults {
   video?: VideoCheck;
 }
 
+/** Hours in which an alert exporter stays quiet: only alerts of `allow_severity` and above
+ * are sent, the others are dropped (and counted as suppressed). The window may cross
+ * midnight (`22:00` to `07:00`). */
+export interface QuietHours {
+  /** Alerts of this severity and above are still sent. Default: `critical`. */
+  allow_severity?: AlertSeverity;
+  /** Start, `HH:MM` on a 24-hour clock. */
+  from: string;
+  /** IANA time zone the times are in, for example `Europe/Amsterdam`. Default: `UTC`. */
+  timezone?: string | null;
+  /** End, `HH:MM`. The same as `from` means the whole day. */
+  to: string;
+}
+
 /** Rate control. */
 export type RateControl = "cbr" | "vbr" | "crf";
 
@@ -4304,8 +5376,44 @@ export type Require2fa = false | ("admins" | "all");
 /** How the picture is fitted to `width` x `height`. */
 export type Resize = "scale" | "fit" | "crop";
 
-/** What an `input_resolve` endpoint does when it fails or does not answer. */
+/** What an `input_resolve` or `output_resolve` endpoint does when it fails or does not answer. */
 export type ResolveOnError = "fail" | "configured";
+
+/** AES key length of RIST PSK encryption. */
+export type RistAes = "128" | "256";
+
+/** Who opens the RIST connection. */
+export type RistMode = "caller" | "listener";
+
+/** A further path of a RIST input or output: a second line, another network or another
+ * site. An input merges what arrives on all its paths (bonding, redundancy); an output
+ * sends to all of them (see `weight`). */
+export interface RistPeer {
+  /** Remote host (caller) or local address or multicast group to bind (listener). */
+  host?: string | null;
+  /** Network interface (name or IP address) of this path. */
+  interface?: string | null;
+  /** `caller` or `listener`. Default: the mode of the input or output. */
+  mode?: RistMode | null;
+  /** Remote port (caller) or local port (listener). */
+  port: number;
+  /** Output only: 0 sends every packet over this path (redundancy, the default); above 0
+   * spreads the packets over the paths with a weight in that ratio (bonding). */
+  weight?: number;
+}
+
+/** RIST profile (VSF TR-06). */
+export type RistProfile = "simple" | "main" | "advanced";
+
+/** An SRP account of a RIST listener (main and advanced profile): the user name and password
+ * a sender has to present. The password is never stored by librist or gammity itself, only
+ * a salted verifier derived from it when the input or output starts. */
+export interface RistUser {
+  /** Password, 1 to 255 bytes. */
+  password: Secret;
+  /** User name, 1 to 255 bytes. */
+  username: string;
+}
 
 /** Role of a user or API token. */
 export type Role = "admin" | "operator" | "observer" | "stream";
@@ -4383,6 +5491,12 @@ export type RtspTracks = "all" | "video" | "audio";
 /** How RTP is carried from an RTSP server. */
 export type RtspTransport = "tcp" | "udp";
 
+/** What a rule measures. */
+export type RuleMetric = "input_bitrate_kbps" | "output_bitrate_kbps" | "cc_errors_per_min" | "viewers" | "transcoder_speed" | "on_backup_input" | "scrambled" | "outputs_down" | "disk_free_percent" | "dvr_disk_free_gb" | "adapter_no_lock" | "adapter_snr_db";
+
+/** Which side of the threshold raises the alert. */
+export type RuleOp = "below" | "above";
+
 /** Modulation of a DVB-S2 transponder. */
 export type SatModulation = "auto" | "qpsk" | "8psk" | "16apsk" | "32apsk";
 
@@ -4416,6 +5530,16 @@ export type SatipTransport = "udp" | "tcp";
 
 /** The scheduler of the controller (`cluster.scheduler`). */
 export interface SchedulerSettings {
+  /** Move a transcode ladder that asks for a GPU but runs on the CPU (no GPU node had room
+   * when it was placed, or the GPU node joined late) to a node where the whole ladder fits
+   * on GPUs, once that node has had the room for `gpu_upgrade_after_s`. The move is
+   * make-before-break: the old node keeps the ladder until the new one delivers. At most
+   * once per ladder in 10 minutes; a ladder moved by hand, an exclusive one and one with
+   * `placement.gpu_upgrade: false` stay where they are. Default: true. */
+  gpu_upgrade?: boolean;
+  /** How long a GPU node must have room for a ladder that runs on the CPU before the ladder
+   * moves there, seconds (5 to 3600). Default: 120. */
+  gpu_upgrade_after_s?: number;
   /** When jobs move to even out the load of a group. `manual` (default): only on
    * `POST /api/v1/cluster/rebalance`. `auto`: also by itself, at most one job per 30 s and
    * only while a node of a group is above 85% of a resource and another member below 50%.
@@ -4468,6 +5592,23 @@ export interface Scte35 {
   pid?: number;
 }
 
+/** One service of the SDT. */
+export interface SdtServiceDef {
+  /** Service descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `EIT_present_following_flag`. */
+  eit_present_following?: boolean;
+  /** `EIT_schedule_flag`. */
+  eit_schedule?: boolean;
+  /** `free_CA_mode`: the service is scrambled. */
+  free_ca_mode?: boolean;
+  /** `running_status`: 0 undefined, 1 not running, 2 starts in a few seconds, 3 pausing,
+   * 4 running, 5 off-air. */
+  running_status?: number;
+  /** `service_id`. */
+  service_id: number;
+}
+
 /** A secret value. Either a literal or a reference `${env:NAME}` to an environment variable that is resolved when the value is used. */
 export type Secret = string;
 
@@ -4495,6 +5636,17 @@ export interface ServiceInfo {
    * input is kept. */
   type?: number | null;
 }
+
+/** `service` entry of a service list descriptor. */
+export interface ServiceListEntryDef {
+  /** `service_id`. */
+  service_id: number;
+  /** `service_type`. */
+  service_type: number;
+}
+
+/** The events a `session_events` endpoint can be sent. */
+export type SessionHookEvent = "start" | "update" | "end";
 
 /** What gammity records about the viewing sessions of its clients (HTTP-TS, HLS, DASH, SRT).
  * The records feed the statistics page, `GET /api/v1/stats/*` and the CSV export, and the
@@ -4633,6 +5785,28 @@ export interface Settings {
   update_check?: boolean;
 }
 
+/** Signing algorithm of a viewer token key. */
+export type SigningAlg = "hs256" | "ed25519";
+
+/** A key of a signed backend. Tokens name the key that signed them in their `kid` header. */
+export interface SigningKey {
+  /** The algorithm of the key. */
+  alg?: SigningAlg;
+  /** When the key was created, Unix time in seconds (informational). */
+  created?: number | null;
+  /** Key id: letters, digits, `.`, `_` and `-`, at most 64 characters; unique in the backend. */
+  kid: string;
+  /** `ed25519`: the public key, 32 bytes in base64url. Derived from `secret` when absent. */
+  public_key?: string | null;
+  /** From this Unix time (seconds) the key no longer checks tokens: the end of the overlap
+   * window after a rotation. Absent: the key stays valid. */
+  retire_at?: number | null;
+  /** `hs256`: the shared secret (at least 32 characters; its UTF-8 bytes are the HMAC key).
+   * `ed25519`: the private key, its 32-byte seed in base64url. An `ed25519` key without it
+   * only checks tokens (set `public_key`); gammity cannot sign with it. */
+  secret?: Secret | null;
+}
+
 /** Silence detection. */
 export interface SilenceCheck {
   /** Seconds of silence before it is reported. Default: 5. */
@@ -4640,6 +5814,9 @@ export interface SilenceCheck {
   /** Audio below this level (dBFS) counts as silent. Default: -60. */
   threshold_db?: number | null;
 }
+
+/** How a Slack message looks. */
+export type SlackStyle = "rich" | "plain";
 
 /** A softcam server that supplies control words for descrambling.
  * 
@@ -4697,17 +5874,45 @@ export interface Softcam {
 /** The kind of softcam server. */
 export type SoftcamType = "newcamd";
 
+/** How an SRT connection uses several network paths at once (libsrt socket groups, "SRT
+ * bonding"). Both ends must support bonding. See docs/srt-bonding.md. */
+export type SrtBonding = "broadcast" | "backup";
+
+/** Which IP versions a listener binds when it listens on a network interface by name.
+ * Without an interface name (a `host`, or an IP address in `interface`) the address decides
+ * and this setting has no effect. */
+export type SrtIpVersion = "v4" | "v6" | "both";
+
 /** SRT connection mode. */
 export type SrtMode = "caller" | "listener";
+
+/** One network path of a bonded SRT input or output. */
+export interface SrtPath {
+  /** Remote host (caller) or local address to bind (listener). */
+  host?: string | null;
+  /** Local network interface (name or IP address) this path leaves from (caller) or
+   * listens on (listener). */
+  interface?: string | null;
+  /** Remote port (caller) or local port (listener). */
+  port: number;
+  /** `backup` bonding, caller side: the priority of the path; the highest weight is the
+   * main path. Default 0 (the order of the list breaks ties). */
+  weight?: number | null;
+}
 
 /** The shared SRT listener. It runs while at least one enabled `srt` output has `shared: true`. */
 export interface SrtSharedConfig {
   /** The stream a caller gets when its stream id names none (no stream id, or one with only
    * options such as `tracks`). Default: such callers are refused. */
   default_stream?: string | null;
-  /** Network interface to listen on: a name (every IPv4 address of it) or one IP address.
-   * Default: all IPv4 addresses. */
+  /** Network interface to listen on: a name (every address of it, see `ip_version`) or one
+   * IP address. Default: all IPv4 addresses. */
   interface?: string | null;
+  /** With an interface name: which addresses of it to listen on. Default `v4`. */
+  ip_version?: SrtIpVersion | null;
+  /** With an interface name and IPv6: also listen on its link-local address (`fe80::`, with
+   * the interface as scope). Callers must then use the scoped address. */
+  link_local?: boolean;
   /** UDP port of the shared listener (default 8891, next to the link's 8890). */
   port?: number;
 }
@@ -4824,6 +6029,10 @@ export interface Stream {
   play?: PlayPolicy | null;
   /** Processing of the transport stream. */
   processing?: Processing;
+  /** Set on a stream that a provisioning source made (`provisioning.sources`): the source
+   * and the channel key at the provider. It links the stream to its channel, so the id can
+   * be renamed. Written by provisioning; remove it to take the stream over. */
+  provisioned?: Provisioned | null;
   /** Picture and audio quality monitoring (black, frozen picture, silence, loudness):
    * overrides of `settings.quality`. Needs ffmpeg. A change restarts only the monitor,
    * never the stream. See `docs/quality.md`. */
@@ -5216,6 +6425,116 @@ export interface T2mi {
   plp?: number;
 }
 
+/** A table, by type. Field names follow the table syntax. */
+export type TableDef = {
+  /** `network_PID` (program 0). Empty: no NIT entry. */
+  network_pid?: number | null;
+  /** The programs. */
+  programs?: PatProgram[];
+  /** `transport_stream_id`. */
+  transport_stream_id: number;
+  type: "pat";
+} | {
+  /** Program info descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `PCR_PID`. Default: 0x1FFF (no PCR). */
+  pcr_pid?: number;
+  /** `program_number`. */
+  program_number: number;
+  /** The elementary streams. */
+  streams?: PmtStreamDef[];
+  type: "pmt";
+} | {
+  /** The descriptors (usually CA descriptors with the EMM PIDs). */
+  descriptors?: DescriptorDef[];
+  type: "cat";
+} | {
+  /** NIT actual (0x40) or other (0x41). Default: actual. */
+  actual?: boolean;
+  /** Network descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `network_id`. */
+  network_id: number;
+  /** The transport streams. */
+  transport_streams?: TransportStreamDef[];
+  type: "nit";
+} | {
+  /** `bouquet_id`. */
+  bouquet_id: number;
+  /** Bouquet descriptors. */
+  descriptors?: DescriptorDef[];
+  /** The transport streams. */
+  transport_streams?: TransportStreamDef[];
+  type: "bat";
+} | {
+  /** SDT actual (0x42) or other (0x46). Default: actual. */
+  actual?: boolean;
+  /** `original_network_id`. */
+  original_network_id: number;
+  /** The services. */
+  services?: SdtServiceDef[];
+  /** `transport_stream_id`. */
+  transport_stream_id: number;
+  type: "sdt";
+} | {
+  /** EIT actual or other. Default: actual. */
+  actual?: boolean;
+  /** The events. Present/following: the present event first, then the following one. */
+  events?: EitEventDef[];
+  /** `last_table_id`. Empty: the table's own `table_id`. */
+  last_table_id?: number | null;
+  /** `original_network_id`. */
+  original_network_id: number;
+  /** Empty: present/following (0x4E, 0x4F); 0..15: the schedule table of that index
+   * (0x50.. actual, 0x60.. other). */
+  schedule?: number | null;
+  /** `service_id`. */
+  service_id: number;
+  /** `transport_stream_id`. */
+  transport_stream_id: number;
+  type: "eit";
+} | {
+  type: "tdt";
+  /** `UTC_time`, `YYYY-MM-DD hh:mm:ss`. Empty: the clock of the server at every repetition. */
+  utc_time?: string | null;
+} | {
+  /** The descriptors (usually one `local_time_offset`). */
+  descriptors?: DescriptorDef[];
+  type: "tot";
+  /** `UTC_time`, `YYYY-MM-DD hh:mm:ss`. Empty: the clock of the server at every repetition. */
+  utc_time?: string | null;
+} | {
+  /** `application_type` (15 bits), 0x10 for HbbTV. */
+  application_type: number;
+  /** The applications. */
+  applications?: AitApplicationDef[];
+  /** Common descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `test_application_flag`. */
+  test_application_flag?: boolean;
+  type: "ait";
+} | {
+  /** The bit after `section_syntax_indicator`: false for MPEG tables, true for DVB and
+   * private tables. Default: true. */
+  private_indicator?: boolean;
+  /** The payload of each section (between `last_section_number` and the CRC) in
+   * hexadecimal; one string per section. */
+  sections: string[];
+  /** `table_id`. */
+  table_id: number;
+  /** `table_id_extension`. Default: 0xFFFF. */
+  table_id_extension?: number;
+  type: "generic_long";
+} | {
+  /** The payload (after `section_length`) in hexadecimal. */
+  payload?: string;
+  /** The bit after `section_syntax_indicator`. Default: true. */
+  private_indicator?: boolean;
+  /** `table_id`. */
+  table_id: number;
+  type: "generic_short";
+};
+
 /** Handling of the time tables (TDT/TOT). */
 export type TdtMode = "pass" | "drop" | "generate";
 
@@ -5256,6 +6575,21 @@ export interface TlsAcme {
 
 /** Tone burst position. */
 export type ToneBurst = "a" | "b";
+
+/** Thresholds of the TR 101 290 alerts (`monitoring.tr101290`). An alert goes out when the
+ * errors of a priority over the last minute reach the threshold, and again only after they
+ * fell below it. 0 turns the alert of that priority off. */
+export interface Tr101290Alerts {
+  /** Priority 1 errors per minute (sync, PAT, PMT, continuity, missing PIDs) that raise
+   * `tr101290_p1`. Default: 1. */
+  p1_threshold?: number;
+  /** Priority 2 errors per minute (TEI, CRC, PCR, PTS, CAT) that raise `tr101290_p2`.
+   * Default: 10. */
+  p2_threshold?: number;
+  /** Priority 3 errors per minute (DVB SI repetition, unreferenced PIDs) that raise
+   * `tr101290_p3`. Default: 0 (off): many IP streams carry no DVB SI. */
+  p3_threshold?: number;
+}
 
 /** What a stream that is transcoded inline sends while its transcoder is down
  * (`streams[].transcode.fallback`). */
@@ -5378,6 +6712,10 @@ export interface TranscoderPlacement {
   /** CPU cores the scheduler counts for the transcoder. Default: an estimate per rendition
    * from its resolution. */
   cpu?: number | null;
+  /** Whether the scheduler may move the ladder to a GPU node once one has room, when it was
+   * placed on the CPU (`cluster.scheduler.gpu_upgrade`). `false` keeps it where it is.
+   * Default: true. */
+  gpu_upgrade?: boolean;
   /** The group whose nodes may run the transcoder; it must share the role `transcode`. */
   group: string;
   /** Higher is placed first when capacity is short (0 to 1000). Default: 0. */
@@ -5434,6 +6772,16 @@ export interface TransportRule {
   latency_ms?: number | null;
   /** The transport of the covered hops. */
   transport: ClusterTransport;
+}
+
+/** One transport stream of a NIT or BAT. */
+export interface TransportStreamDef {
+  /** Transport descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `original_network_id`. */
+  original_network_id: number;
+  /** `transport_stream_id`. */
+  transport_stream_id: number;
 }
 
 /** The `subtitles` setting of TS outputs (UDP, HTTP-TS, SRT). */
@@ -5713,8 +7061,52 @@ export interface VideoEncode {
 /** The `video` of a rendition override: `"copy"` or the video fields that change. */
 export type VideoOverride = CopyMarker | Record<string, unknown>;
 
+/** The per-viewer concurrent stream limit of a signed backend. */
+export interface ViewerLimits {
+  /** Most streams one viewer (the token's `sub`) may watch at the same time, over all
+   * streams and protocols, for tokens without their own `max_streams` claim. `0`: no limit. */
+  max_streams?: number;
+  /** How long the notice plays before the session ends, in seconds. */
+  notice_s?: number;
+  /** The stream a session over the limit switches to with `on_limit: "notice"` (for example
+   * a looping file saying "You are watching on another device"). */
+  notice_stream?: string | null;
+  /** What happens when a viewer goes over the limit. */
+  on_limit?: OnViewerLimit;
+}
+
+/** The WebRTC server: one UDP port shared by every viewer of every `webrtc` output. It runs
+ * while at least one stream has a `webrtc` output. */
+export interface WebRtcConfig {
+  /** STUN and TURN servers handed to viewers (WHEP `Link` headers), for viewers whose
+   * network lets nothing through to `listen` but a relay. gammity does not relay itself:
+   * run a TURN server such as coturn or eturnal. */
+  ice_servers?: IceServer[];
+  /** UDP address the media leaves from and the viewers' ICE checks arrive at. Default:
+   * `0.0.0.0:8189`. Open this UDP port in the firewall. */
+  listen?: string;
+  /** Most viewers at the same time over all `webrtc` outputs. */
+  max_sessions?: number;
+  /** Most viewers at the same time from one client address. */
+  max_sessions_per_ip?: number;
+  /** Addresses announced to viewers as ICE host candidates (with the port of `listen`): the
+   * public addresses of this machine, or of the NAT in front of it (1:1 NAT, cloud
+   * instances). Default: the address the viewer's own request reached, as the routing
+   * table of this machine sees it. */
+  public_ips?: string[];
+  /** A STUN server (`host:port`) gammity asks for the public address of `listen`, offered
+   * to viewers as a server-reflexive candidate. Only needed behind a NAT whose public
+   * address is not known in advance; it must keep the port (a full-cone or port-preserving
+   * NAT), else forward the port and use `public_ips`. */
+  stun_server?: string | null;
+  /** TCP address for ICE over TCP (RFC 6544): viewers whose network blocks UDP connect here
+   * instead (passive TCP candidates, announced with the same addresses as the UDP ones).
+   * Off when not set. Media over TCP stalls on packet loss, so UDP stays the first choice. */
+  tcp_listen?: string | null;
+}
+
 /** An event a webhook can be told about. */
-export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag" | "tls_cert_expiring" | "listener_failed" | "align_lost" | "align_restored" | "align_retarget" | "hook_failing" | "hook_recovered" | "config_changed";
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "tr101290_p1" | "tr101290_p2" | "tr101290_p3" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag" | "tls_cert_expiring" | "listener_failed" | "align_lost" | "align_restored" | "align_retarget" | "hook_failing" | "hook_recovered" | "config_changed" | "rule_firing" | "rule_resolved" | "hook_queue_dropping" | "provisioning_pending";
 
 /** Orbital position side. */
 export type WestEast = "west" | "east";

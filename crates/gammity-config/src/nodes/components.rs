@@ -89,7 +89,8 @@ pub const COMPONENTS: &[Component] = &[
     Component {
         id: "hooks",
         label: "Hooks",
-        sections: &["hooks"],
+        // Provisioning sources travel with the hook endpoints they ask (`source_discover`).
+        sections: &["hooks", "provisioning"],
         field: None,
     },
     Component {

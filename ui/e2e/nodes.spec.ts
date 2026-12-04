@@ -2,16 +2,16 @@
 // as one row, the cluster views as tabs, the old cluster addresses, the banner that converts the
 // older spelling through the review dialog, and a read-only list for an observer. The server under
 // test has no other nodes, so the answers are mocked (see nodes-mock.ts).
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from './test';
 import { login } from './helpers';
 import { mockCluster } from './cluster-mock';
 import { envelope, mockNodes, overview } from './nodes-mock';
 
 /** Saves a screenshot when NODES_SHOTS names a directory (for looking at the pages; the run does not need it). */
-const shot = async (page: import('@playwright/test').Page, name: string) => {
+const shot = async (page: Page, name: string) => {
   if (process.env.NODES_SHOTS) await page.screenshot({ path: `${process.env.NODES_SHOTS}/${name}.png`, fullPage: true });
 };
-const rail = (page: import('@playwright/test').Page) => page.getByRole('navigation', { name: 'Main menu' });
+const rail = (page: Page) => page.getByRole('navigation', { name: 'Main menu' });
 
 test('the list shows every relation, the mutual link as one row, and filters by relation', async ({ page }) => {
   await mockNodes(page);

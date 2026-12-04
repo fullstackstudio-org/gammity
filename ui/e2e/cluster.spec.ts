@@ -4,7 +4,7 @@
 // What is checked is what the dashboard does with them: the nodes table and its warnings, drain and
 // standby switch only after a confirmation, the topology drawing the flows and filtering them, a
 // move shown before it is made, and the placement form changing only what the person changed.
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { confirmSave, login, reviewButton } from './helpers';
 import { jobs, mockCluster, overview, standbyView } from './cluster-mock';
 

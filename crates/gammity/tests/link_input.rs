@@ -100,7 +100,6 @@ fn the_subscriber_fails_over_between_two_upstreams_and_does_not_flap_back() {
     let rig = LinkRig::new("failover");
     let (pa, pc, pb) = (Ports::new(), Ports::new(), Ports::new());
     let mut a = publisher(&rig, "a", pa, KEY_A, json!([offered("A")]));
-    let c = publisher(&rig, "c", pc, KEY_C, json!([offered("C")]));
     let b = LinkNode::start(
         rig.root(),
         "b",
@@ -118,6 +117,15 @@ fn the_subscriber_fails_over_between_two_upstreams_and_does_not_flap_back() {
         i["state"] == "running" && i["provider"] == "a"
     });
     wait_until("B on air", SECS_20, || b.on_air("ch1"));
+    // C starts only now: with both up from the start, a loaded machine can bring C's
+    // descriptor to B first, and B rightly stays with the provider it started on.
+    let c = publisher(&rig, "c", pc, KEY_C, json!([offered("C")]));
+    wait_until("B knows both providers", SECS_20, || {
+        b.input("ch1", "main")["providers"]
+            .as_array()
+            .is_some_and(|p| p.len() == 2 && p.iter().all(|p| p["state"] == "ready"))
+    });
+    assert_eq!(b.input("ch1", "main")["provider"], "a");
 
     // A dies: B moves to C within timeout_s + 2 s.
     a.kill();

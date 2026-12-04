@@ -1,0 +1,73 @@
+{
+  "$schema": "../schema/gammity.schema.json",
+  "version": 1,
+  "http": {
+    "listeners": [
+      { "bind": "127.0.0.1:8000" }
+    ]
+  },
+  "hooks": {
+    "endpoints": [
+      {
+        "type": "source_discover",
+        "id": "channels",
+        "url": "https://provider.example.net/gammity/channels",
+        "secret": "${env:GAMMITY_HOOK_SECRET}",
+        "timeout_ms": 30000,
+        "allowed_hosts": ["*.example.net", "203.0.113.20"]
+      },
+      {
+        "type": "input_resolve",
+        "id": "provider",
+        "url": "https://provider.example.net/gammity/resolve",
+        "secret": "${env:GAMMITY_HOOK_SECRET}"
+      }
+    ]
+  },
+  "provisioning": {
+    "sources": [
+      {
+        "type": "discover",
+        "id": "provider-a",
+        "hook": "channels",
+        "template": "tpl-iptv",
+        "id_prefix": "a-",
+        "refresh_s": 3600,
+        "apply": "review",
+        "on_missing": "disable",
+        "max_missing_pct": 20,
+        "max_channels": 5000,
+        "fields": ["name", "category", "logo", "tvg_id", "inputs"],
+        "ignore": ["test-channel"],
+        "params": { "package": "basic" }
+      }
+    ]
+  },
+  "streams": [
+    {
+      "id": "tpl-iptv",
+      "name": "Template for provisioned channels",
+      "enabled": false,
+      "outputs": [
+        { "type": "hls", "id": "hls" }
+      ]
+    },
+    {
+      "id": "a-news-hd",
+      "name": "Example News",
+      "category": "News",
+      "provisioned": { "source": "provider-a", "key": "news-hd" },
+      "inputs": [
+        {
+          "type": "hls",
+          "id": "main",
+          "url": "https://origin.example.net/news/index.m3u8",
+          "resolve": { "hook": "provider", "params": { "channel": "news-hd" } }
+        }
+      ],
+      "outputs": [
+        { "type": "hls", "id": "hls" }
+      ]
+    }
+  ]
+}

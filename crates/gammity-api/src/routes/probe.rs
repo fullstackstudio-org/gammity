@@ -140,6 +140,15 @@ pub(crate) async fn input(State(api): State<ApiState>, body: Bytes) -> Response 
                 "an SRT listener waits for a caller and binds its port; test it by sending to it",
             );
         }
+        Input::Rist(i)
+            if i.link()
+                .paths()
+                .any(|p| p.mode == gammity_config::model::RistMode::Listener) =>
+        {
+            return not_testable(
+                "a RIST listener waits for a sender and binds its port; test it by sending to it",
+            );
+        }
         Input::Udp(i) => {
             if let Some((stream, input)) = udp_clash(&api, i) {
                 return fail(

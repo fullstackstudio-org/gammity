@@ -410,6 +410,10 @@ impl SourceFactory for StableFactory {
     fn stable_report(&self) -> Option<Arc<StableReport>> {
         Some(Arc::clone(&self.report))
     }
+
+    fn bond_report(&self) -> Option<Arc<crate::bond::BondReport>> {
+        self.members.first().and_then(|m| m.factory.bond_report())
+    }
 }
 
 struct StableSource {

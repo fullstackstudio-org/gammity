@@ -3,8 +3,8 @@
 Every stream has inputs; the failover controller puts the best healthy one on air
 ([failover.md](failover.md)). The settings of every input type are in the JSON schema
 (`schema/gammity.schema.json`) and in the dashboard. Some input types have their own page:
-[rtsp.md](rtsp.md), [rtmp.md](rtmp.md), [dvb.md](dvb.md), [capture.md](capture.md) (webcams, capture cards and
-sound cards), [link.md](link.md) (the `gammity` input), [media-library.md](media-library.md) (the pictures and
+[rtsp.md](rtsp.md), [rtmp.md](rtmp.md), [rist.md](rist.md), [dvb.md](dvb.md), [capture.md](capture.md) (webcams, capture cards and
+sound cards), [pcap.md](pcap.md) (replay a pcap or pcapng recording), [link.md](link.md) (the `gammity` input), [media-library.md](media-library.md) (the pictures and
 videos of `image` and looping `file` inputs used as a fallback). This page covers what applies to several network inputs.
 
 ## A stream without inputs
@@ -227,9 +227,9 @@ Real stream addresses belong in a local `*.local.json`, never in the repository.
 
 ## Addresses from your own service: `resolve`
 
-An `http`, `hls` or `rtsp` input, and an `rtmp` or `srt` input in caller mode, can ask a [hook](hooks.md) for its address
-and credentials every time it connects, for example a CDN URL with a token that expires or an SRT passphrase kept in a
-vault:
+An `http`, `hls` or `rtsp` input, an `rtmp` input in caller mode and an `srt` input in caller mode that is not bonded
+can ask a [hook](hooks.md) for its address and credentials every time it connects, for example a CDN URL with a token
+that expires or an SRT passphrase kept in a vault:
 
 ```json
 { "type": "hls", "id": "main", "url": "https://origin.example.net/live/news/index.m3u8",
@@ -246,6 +246,27 @@ normal backoff and failover) or to the configured address, as `on_error` says. S
 An `srt` input in `listener` mode with `"interface": "eth0"` (a name, no `host`) listens on **all IPv4 addresses
 of the interface**, on the same port (still one sender at a time over all of them), as Astra's `srt://eth0@:9101`
 does. The addresses are resolved when the input (re)starts; the input's status shows them ("Listening on", `listening` in
-`GET /api/v1/streams/{id}`) and the "SRT listening on" log line lists them. IPv6 addresses of the interface are not
-bound; for IPv6 set `host` to the address. To listen on a single address, set `host` to that address or put the IP address in `interface`. In `caller` mode the
+`GET /api/v1/streams/{id}`) and the "SRT listening on" log line lists them. IPv6 addresses are bound only on request (see below). To listen on a single address, set `host` to that address or put the IP address in `interface`. In `caller` mode the
 connection leaves from the first IPv4 address of the interface.
+
+### IPv6
+
+By default an interface name binds its IPv4 addresses only, so a listener that works today does not change. Two
+settings (under More options) add IPv6:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `ip_version` | `v4` | `v4`: the IPv4 addresses of the interface. `v6`: its global IPv6 addresses (a `2001:db8::` address, or a ULA). `both`: all of them, on the same port. With `both`, an interface without IPv6 just binds its IPv4 addresses; with `v6` it is an error. |
+| `link_local` | `false` | Also bind the link-local address (`fe80::`) of the interface, with the interface as its scope. Needs `ip_version` `v6` or `both`. A caller must then connect to the scoped address (`fe80::1%eth0`). |
+
+The status and the "listening" log line show the bound addresses, IPv6 ones in brackets (`[2001:db8::10]:9101`,
+`[fe80::1%2]:9101`; after the `%` is the interface index). Both settings only apply to an interface **name**: a `host`
+or an IP address in `interface` pins that one address, IPv4 or IPv6 (`"host": "::1"`). They are ignored in `caller`
+mode. On a bonded listener every path with an interface name follows the `ip_version` and `link_local` of the input
+or output.
+
+## SRT bonding
+
+An `srt` input can run over two or more network paths at once (`bonding`: `broadcast` sends every packet over every
+path, `backup` keeps standby paths for when the main path fails), as caller or listener; the sender must support SRT
+bonding too. See [srt-bonding.md](srt-bonding.md).

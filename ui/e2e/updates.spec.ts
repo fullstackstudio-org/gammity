@@ -1,7 +1,7 @@
 // Settings, System, Updates: the dashboard updater in each of its states. GET and POST
 // /system/update are mocked (a real update would replace the binary of the test server); the
 // config write behind the switch is real and goes through the review dialog.
-import { expect, test, type Page, type Route } from '@playwright/test';
+import { expect, test, type Page, type Route } from './test';
 import { configInFile, confirmSave, login } from './helpers';
 
 interface Run {

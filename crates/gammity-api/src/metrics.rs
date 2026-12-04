@@ -380,7 +380,7 @@ fn render_simulcrypt(cas: &crate::CasHub, out: &mut String) {
 
 /// The exposition of the whole server.
 #[must_use]
-pub fn render(api: &ApiState) -> String {
+pub async fn render(api: &ApiState) -> String {
     let mut out = render_snapshot(&snapshot::collect(api));
     render_sessions(
         &api.session_stats().counters(),
@@ -413,6 +413,22 @@ pub fn render(api: &ApiState) -> String {
         render_align(&align.streams(), &align.clock_bounds(), &mut out);
     }
     render_hooks(api, &mut out);
+    render_provisioning(api, &mut out);
+    let sides: Vec<Tr101290Sides> = api
+        .hub()
+        .rows()
+        .into_iter()
+        .map(|row| {
+            let sides = api
+                .hub()
+                .analyzer_sides(&row.id)
+                .into_iter()
+                .filter_map(|(input, h)| Some((input, h.tr101290()?)))
+                .collect();
+            (row.id, sides)
+        })
+        .collect();
+    render_tr101290(&sides, &mut out);
     if let Some(transcoders) = api.hub().transcoders() {
         render_transcoders(
             &transcoders.list(),
@@ -1061,6 +1077,87 @@ fn render_rtmp(snapshot: &gammity_input::rtmp::RtmpSnapshot, out: &mut String) {
     }
 }
 
+/// The TR 101 290 reports of one stream: per side (`None` = outgoing stream) the report.
+type Tr101290Sides = (
+    String,
+    Vec<(
+        Option<String>,
+        Arc<gammity_core::analyzer::tr101290::Tr101290Snapshot>,
+    )>,
+);
+
+/// ETSI TR 101 290 families. To keep the number of series bounded, the per-indicator counters
+/// only appear for indicators that counted an error (most streams have none), next to one
+/// state gauge per priority. Labels: `stream`, `input` (input families), `priority` (1-3) and
+/// `indicator` (the official name, a fixed set). The counters restart from zero when the
+/// counters are reset in the dashboard, like an input's counters after a restart.
+fn render_tr101290(streams: &[Tr101290Sides], out: &mut String) {
+    let mut stream_errors = counter(
+        "gammity_stream_tr101290_errors_total",
+        "ETSI TR 101 290 errors of the outgoing stream, per indicator that counted any.",
+    );
+    let mut stream_state = gauge(
+        "gammity_stream_tr101290_error",
+        "1 when a TR 101 290 indicator of this priority is in error on the outgoing stream.",
+    );
+    let mut input_errors = counter(
+        "gammity_input_tr101290_errors_total",
+        "ETSI TR 101 290 errors of the input, per indicator that counted any.",
+    );
+    let mut input_state = gauge(
+        "gammity_input_tr101290_error",
+        "1 when a TR 101 290 indicator of this priority is in error on the input.",
+    );
+    const PRIORITIES: [&str; 3] = ["1", "2", "3"];
+    for (stream, sides) in streams {
+        for (input, report) in sides {
+            let (errors, state) = match input {
+                None => (&mut stream_errors, &mut stream_state),
+                Some(_) => (&mut input_errors, &mut input_state),
+            };
+            for (p, name) in (1u8..=3).zip(PRIORITIES) {
+                let error = flag(report.priority_in_error(p));
+                match input {
+                    None => state.add(&[("stream", stream), ("priority", name)], error),
+                    Some(i) => state.add(
+                        &[("stream", stream), ("input", i), ("priority", name)],
+                        error,
+                    ),
+                }
+            }
+            for i in report.indicators.iter().filter(|i| i.count > 0) {
+                let priority = PRIORITIES
+                    .get(usize::from(i.indicator.priority().saturating_sub(1)))
+                    .copied()
+                    .unwrap_or("3");
+                let name = i.indicator.name();
+                match input {
+                    None => errors.add(
+                        &[
+                            ("stream", stream),
+                            ("priority", priority),
+                            ("indicator", name),
+                        ],
+                        i.count,
+                    ),
+                    Some(input) => errors.add(
+                        &[
+                            ("stream", stream),
+                            ("input", input),
+                            ("priority", priority),
+                            ("indicator", name),
+                        ],
+                        i.count,
+                    ),
+                }
+            }
+        }
+    }
+    for family in [&stream_errors, &stream_state, &input_errors, &input_state] {
+        family.render(out);
+    }
+}
+
 /// Counters of the ended client sessions. Labels: `stream` (an id from the config) and
 /// `protocol` (a fixed set); no per-user or per-client labels.
 fn render_sessions(counters: &crate::session_stats::Counters, dropped: u64, out: &mut String) {
@@ -1082,12 +1179,21 @@ fn render_sessions(counters: &crate::session_stats::Counters, dropped: u64, out:
         #[allow(clippy::cast_precision_loss)]
         watch.add(&[("stream", stream.as_str())], *ms as f64 / 1000.0);
     }
+    let mut viewer = counter(
+        "gammity_viewer_sessions_ended_total",
+        "Client sessions admitted by a signed viewer token that ended, by end reason \
+         (replaced_by_newer_session and viewer_limit come from the per-viewer stream limit, \
+         token_bound from a token bound to one session).",
+    );
+    for (reason, n) in &counters.viewer_ended {
+        viewer.add(&[("reason", reason.as_str())], n);
+    }
     let mut lost = counter(
         "gammity_session_records_dropped_total",
         "Session records that were not written because the writer queue was full or a write failed.",
     );
     lost.add(&[], dropped);
-    for family in [&ended, &watch, &lost] {
+    for family in [&ended, &watch, &viewer, &lost] {
         family.render(out);
     }
 }
@@ -1162,6 +1268,82 @@ fn render_hooks(api: &ApiState, out: &mut String) {
         in_flight.add(&hook, s.in_flight);
     }
     for family in [&calls, &duration, &cache, &breaker, &in_flight] {
+        family.render(out);
+    }
+    render_hook_queues(api, &hooks, out);
+}
+
+/// The queues of the notify endpoints (`session_events`). Labels: `hook` and, for the drops,
+/// `reason`; both bounded (an id of the config, five fixed reasons).
+fn render_hook_queues(api: &ApiState, hooks: &[crate::hooks::HookSnapshot], out: &mut String) {
+    let mut events = gauge(
+        "gammity_hook_queue_events",
+        "Events of a notify hook endpoint that are not delivered yet (memory and spool).",
+    );
+    let mut bytes = gauge(
+        "gammity_hook_queue_bytes",
+        "Bytes in the on-disk spool of a notify hook endpoint.",
+    );
+    let mut dropped = counter(
+        "gammity_hook_dropped_total",
+        "Events a notify hook endpoint lost, by reason (queue_full, spool_full, expired, refused, disk_error).",
+    );
+    for h in hooks {
+        let Some(q) = api.hook_notify().snapshot(&h.id) else {
+            continue;
+        };
+        let hook = [("hook", h.id.as_str())];
+        events.add(&hook, q.queued);
+        bytes.add(&hook, q.spooled_bytes);
+        for (reason, n) in [
+            ("queue_full", q.dropped.queue_full),
+            ("spool_full", q.dropped.spool_full),
+            ("expired", q.dropped.expired),
+            ("refused", q.dropped.refused),
+            ("disk_error", q.dropped.disk_error),
+        ] {
+            dropped.add(&[("hook", h.id.as_str()), ("reason", reason)], n);
+        }
+    }
+    for family in [&events, &bytes, &dropped] {
+        family.render(out);
+    }
+}
+
+/// Provisioning families. Labels: `source` (an id of `provisioning.sources`) and `action`
+/// (`add`, `update`, `enable`, `disable`, `remove`); both bounded by the config.
+fn render_provisioning(api: &ApiState, out: &mut String) {
+    let config = api.config().config();
+    let mut pending = gauge(
+        "gammity_provisioning_pending",
+        "Items of the pending proposal of a provisioning source, by action.",
+    );
+    let mut success = gauge(
+        "gammity_provisioning_last_success_timestamp_seconds",
+        "Unix time of the last run of a provisioning source that worked.",
+    );
+    for def in &config.provisioning.sources {
+        // Only what is already known: a scrape never parses, proposes or validates.
+        let s = api.provisioning().cached_status(api, def);
+        let id = s.id.as_str();
+        for (action, n) in [
+            ("add", s.pending.add),
+            ("update", s.pending.update),
+            ("enable", s.pending.enable),
+            ("disable", s.pending.disable),
+            ("remove", s.pending.remove),
+        ] {
+            pending.add(&[("source", id), ("action", action)], n);
+        }
+        if let Some(at) = s
+            .last_success
+            .as_deref()
+            .and_then(|t| t.parse::<jiff::Timestamp>().ok())
+        {
+            success.add(&[("source", id)], at.as_second());
+        }
+    }
+    for family in [&pending, &success] {
         family.render(out);
     }
 }
@@ -1475,6 +1657,10 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
         "gammity_output_failures_total",
         "Times the output failed and was restarted.",
     );
+    let mut t = TransportFamilies::new();
+
+    let mut input_paths = BondFamilies::new(BondSide::Input);
+    let mut output_paths = BondFamilies::new(BondSide::Output);
 
     for s in &snap.streams {
         let id = s.id.as_str();
@@ -1561,6 +1747,12 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
                     );
                 }
             }
+            if let Some(tr) = &i.transport {
+                t.add_input(&il, tr);
+            }
+            if let Some(b) = &i.bonding {
+                input_paths.add(id, &i.id, b);
+            }
             if let Some(f) = &i.fetch {
                 fetch_segments.add(&il, f.segments);
                 fetch_failures.add(&il, f.segment_failures);
@@ -1591,6 +1783,12 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
                 output_bytes.add(&ol, bytes);
                 output_drops.add(&ol, dropped);
                 output_failures.add(&ol, failed);
+            }
+            if let Some(tr) = &o.transport {
+                t.add_output(&ol, tr);
+            }
+            if let Some(b) = &o.bonding {
+                output_paths.add(id, &o.id, b);
             }
         }
     }
@@ -1711,6 +1909,12 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
     ] {
         family.render(&mut out);
     }
+    for family in t.all() {
+        family.render(&mut out);
+    }
+    for family in input_paths.all().into_iter().chain(output_paths.all()) {
+        family.render(&mut out);
+    }
     for family in m.all() {
         family.render(&mut out);
     }
@@ -1718,6 +1922,263 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
         family.render(&mut out);
     }
     out
+}
+
+/// The link figures of RIST inputs and outputs. Labels: `stream` and `input` or `output`
+/// (bounded by the config).
+struct TransportFamilies {
+    in_peers: Family,
+    in_rtt: Family,
+    in_bitrate: Family,
+    in_packets: Family,
+    in_missing: Family,
+    in_recovered: Family,
+    in_lost: Family,
+    in_retransmit_requests: Family,
+    out_peers: Family,
+    out_rtt: Family,
+    out_bitrate: Family,
+    out_packets: Family,
+    out_retransmitted: Family,
+}
+
+impl TransportFamilies {
+    fn new() -> Self {
+        Self {
+            in_peers: gauge(
+                "gammity_input_link_peers",
+                "RIST input: peers connected right now.",
+            ),
+            in_rtt: gauge(
+                "gammity_input_link_rtt_seconds",
+                "RIST input: round-trip time to the sender.",
+            ),
+            in_bitrate: gauge(
+                "gammity_input_link_bitrate_bps",
+                "RIST input: bitrate on the wire, retransmissions included.",
+            ),
+            in_packets: counter(
+                "gammity_input_link_packets_total",
+                "RIST input: data packets received.",
+            ),
+            in_missing: counter(
+                "gammity_input_link_missing_total",
+                "RIST input: packets detected missing (each later recovered or lost).",
+            ),
+            in_recovered: counter(
+                "gammity_input_link_recovered_total",
+                "RIST input: missing packets recovered by a retransmission.",
+            ),
+            in_lost: counter(
+                "gammity_input_link_lost_total",
+                "RIST input: packets lost for good (not recovered within the buffer).",
+            ),
+            in_retransmit_requests: counter(
+                "gammity_input_link_retransmit_requests_total",
+                "RIST input: retransmissions requested from the sender.",
+            ),
+            out_peers: gauge(
+                "gammity_output_link_peers",
+                "RIST output: peers connected right now.",
+            ),
+            out_rtt: gauge(
+                "gammity_output_link_rtt_seconds",
+                "RIST output: round-trip time to the receivers (average).",
+            ),
+            out_bitrate: gauge(
+                "gammity_output_link_bitrate_bps",
+                "RIST output: bitrate sent to all peers, retransmissions included.",
+            ),
+            out_packets: counter(
+                "gammity_output_link_packets_total",
+                "RIST output: data packets sent.",
+            ),
+            out_retransmitted: counter(
+                "gammity_output_link_retransmitted_total",
+                "RIST output: packets retransmitted.",
+            ),
+        }
+    }
+
+    fn add_input(&mut self, labels: &[(&str, &str)], t: &crate::dto::TransportInfo) {
+        self.in_peers.add(labels, t.peers);
+        self.in_rtt.add(labels, t.rtt_us as f64 / 1e6);
+        self.in_bitrate.add(labels, t.bitrate_bps);
+        self.in_packets.add(labels, t.packets);
+        self.in_missing.add(labels, t.missing);
+        self.in_recovered.add(labels, t.recovered);
+        self.in_lost.add(labels, t.lost);
+        self.in_retransmit_requests.add(labels, t.retransmitted);
+    }
+
+    fn add_output(&mut self, labels: &[(&str, &str)], t: &crate::dto::TransportInfo) {
+        self.out_peers.add(labels, t.peers);
+        self.out_rtt.add(labels, t.rtt_us as f64 / 1e6);
+        self.out_bitrate.add(labels, t.bitrate_bps);
+        self.out_packets.add(labels, t.packets);
+        self.out_retransmitted.add(labels, t.retransmitted);
+    }
+
+    fn all(&self) -> [&Family; 13] {
+        [
+            &self.in_peers,
+            &self.in_rtt,
+            &self.in_bitrate,
+            &self.in_packets,
+            &self.in_missing,
+            &self.in_recovered,
+            &self.in_lost,
+            &self.in_retransmit_requests,
+            &self.out_peers,
+            &self.out_rtt,
+            &self.out_bitrate,
+            &self.out_packets,
+            &self.out_retransmitted,
+        ]
+    }
+}
+
+/// Whether [`BondFamilies`] describe inputs or outputs.
+#[derive(Clone, Copy)]
+enum BondSide {
+    Input,
+    Output,
+}
+
+/// The metric families of the paths of bonded SRT inputs or outputs. Labels: `stream`,
+/// `input` or `output`, `path` (1-based, in config order) and `state` where it applies; all
+/// bounded by the config.
+struct BondFamilies {
+    side: BondSide,
+    state: Family,
+    rtt: Family,
+    rate: Family,
+    packets: Family,
+    lost: Family,
+    retransmitted: Family,
+    dropped: Family,
+    bytes: Family,
+}
+
+impl BondFamilies {
+    fn new(side: BondSide) -> Self {
+        match side {
+            BondSide::Input => Self {
+                side,
+                state: gauge(
+                    "gammity_input_srt_path_state",
+                    "State of a path of a bonded SRT input (one series per state: active, standby, connecting, broken, down).",
+                ),
+                rtt: gauge(
+                    "gammity_input_srt_path_rtt_seconds",
+                    "Round-trip time of a path of a bonded SRT input.",
+                ),
+                rate: gauge(
+                    "gammity_input_srt_path_rate_bps",
+                    "Receive rate of a path of a bonded SRT input, bits per second.",
+                ),
+                packets: counter(
+                    "gammity_input_srt_path_packets_total",
+                    "Data packets received on a path of a bonded SRT input (since its link connected).",
+                ),
+                lost: counter(
+                    "gammity_input_srt_path_lost_packets_total",
+                    "Packets detected lost on a path of a bonded SRT input (since its link connected).",
+                ),
+                retransmitted: counter(
+                    "gammity_input_srt_path_retransmitted_packets_total",
+                    "Retransmitted packets received on a path of a bonded SRT input (since its link connected).",
+                ),
+                dropped: counter(
+                    "gammity_input_srt_path_dropped_packets_total",
+                    "Packets dropped as too late on a path of a bonded SRT input (since its link connected).",
+                ),
+                bytes: counter(
+                    "gammity_input_srt_path_bytes_total",
+                    "Bytes received on a path of a bonded SRT input (since its link connected).",
+                ),
+            },
+            BondSide::Output => Self {
+                side,
+                state: gauge(
+                    "gammity_output_srt_path_state",
+                    "State of a path of a bonded SRT output (one series per state: active, standby, connecting, broken, down).",
+                ),
+                rtt: gauge(
+                    "gammity_output_srt_path_rtt_seconds",
+                    "Round-trip time of a path of a bonded SRT output.",
+                ),
+                rate: gauge(
+                    "gammity_output_srt_path_rate_bps",
+                    "Send rate of a path of a bonded SRT output, bits per second.",
+                ),
+                packets: counter(
+                    "gammity_output_srt_path_packets_total",
+                    "Data packets sent on a path of a bonded SRT output (since its link connected).",
+                ),
+                lost: counter(
+                    "gammity_output_srt_path_lost_packets_total",
+                    "Packets the peer reported lost on a path of a bonded SRT output (since its link connected).",
+                ),
+                retransmitted: counter(
+                    "gammity_output_srt_path_retransmitted_packets_total",
+                    "Packets retransmitted on a path of a bonded SRT output (since its link connected).",
+                ),
+                dropped: counter(
+                    "gammity_output_srt_path_dropped_packets_total",
+                    "Packets dropped as too late on a path of a bonded SRT output (since its link connected).",
+                ),
+                bytes: counter(
+                    "gammity_output_srt_path_bytes_total",
+                    "Bytes sent on a path of a bonded SRT output (since its link connected).",
+                ),
+            },
+        }
+    }
+
+    fn add(&mut self, stream: &str, id: &str, b: &gammity_core::BondSnapshot) {
+        let key = match self.side {
+            BondSide::Input => "input",
+            BondSide::Output => "output",
+        };
+        for (k, p) in b.paths.iter().enumerate() {
+            let path = (k + 1).to_string();
+            let l = [("stream", stream), (key, id), ("path", path.as_str())];
+            for state in gammity_core::BondPathState::ALL {
+                self.state.add(
+                    &[
+                        ("stream", stream),
+                        (key, id),
+                        ("path", path.as_str()),
+                        ("state", state.as_str()),
+                    ],
+                    flag(state == p.state),
+                );
+            }
+            if let Some(us) = p.rtt_us {
+                self.rtt.add(&l, us as f64 / 1_000_000.0);
+            }
+            self.rate.add(&l, p.rate_kbps.saturating_mul(1000));
+            self.packets.add(&l, p.packets);
+            self.lost.add(&l, p.lost);
+            self.retransmitted.add(&l, p.retransmitted);
+            self.dropped.add(&l, p.dropped);
+            self.bytes.add(&l, p.bytes);
+        }
+    }
+
+    fn all(&self) -> [&Family; 8] {
+        [
+            &self.state,
+            &self.rtt,
+            &self.rate,
+            &self.packets,
+            &self.lost,
+            &self.retransmitted,
+            &self.dropped,
+            &self.bytes,
+        ]
+    }
 }
 
 /// The metric families of the multiplexes. Labels: `mux`, plus `service` (the `service_id`),
@@ -1917,6 +2378,56 @@ impl MuxFamilies {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tr101290_series_are_bounded() {
+        use gammity_core::analyzer::tr101290::{
+            Indicator, IndicatorSnapshot, IndicatorStatus, Tr101290Snapshot,
+        };
+        let report = |cc: u64| {
+            Arc::new(Tr101290Snapshot {
+                indicators: Indicator::ALL
+                    .iter()
+                    .map(|&indicator| IndicatorSnapshot {
+                        indicator,
+                        status: if indicator == Indicator::ContinuityCountError && cc > 0 {
+                            IndicatorStatus::Error
+                        } else {
+                            IndicatorStatus::Ok
+                        },
+                        count: if indicator == Indicator::ContinuityCountError {
+                            cc
+                        } else {
+                            0
+                        },
+                        first_unix_ms: None,
+                        last_unix_ms: None,
+                        last_1m: 0,
+                        last_15m: 0,
+                        last_1h: 0,
+                    })
+                    .collect(),
+                ..Tr101290Snapshot::default()
+            })
+        };
+        let streams = vec![(
+            "news".to_owned(),
+            vec![(None, report(4)), (Some("main".to_owned()), report(0))],
+        )];
+        let mut out = String::new();
+        render_tr101290(&streams, &mut out);
+        assert!(out.contains(
+            "gammity_stream_tr101290_errors_total{stream=\"news\",priority=\"1\",indicator=\"Continuity_count_error\"} 4"
+        ));
+        assert!(out.contains("gammity_stream_tr101290_error{stream=\"news\",priority=\"1\"} 1"));
+        assert!(out.contains(
+            "gammity_input_tr101290_error{stream=\"news\",input=\"main\",priority=\"2\"} 0"
+        ));
+        // Indicators without errors add no series: 1 counter + 3 + 3 state gauges.
+        let samples = out.lines().filter(|l| !l.starts_with('#')).count();
+        assert_eq!(samples, 7);
+        assert!(!out.contains("gammity_input_tr101290_errors_total"));
+    }
 
     #[test]
     fn label_values_are_escaped() {

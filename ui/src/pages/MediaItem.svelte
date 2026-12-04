@@ -10,13 +10,14 @@
   import { bytes, dateTime } from '../lib/format';
   import FormSection from '../lib/form/FormSection.svelte';
   import { live } from '../lib/live.svelte';
-  import { anyProcessing, clockOf, deleteBlock, familyUse, formatText, useRows, withFamilyUse, type MediaDetail, type MediaItem } from '../lib/media';
+  import { acceptOf, anyProcessing, clockOf, deleteBlock, familyUse, formatText, useRows, withFamilyUse, type MediaDetail, type MediaItem } from '../lib/media';
   import { media } from '../lib/media.svelte';
   import { mediaHref } from '../lib/router.svelte';
   import { toasts } from '../lib/toast.svelte';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
   import EmptyState from '../lib/components/EmptyState.svelte';
   import Icon from '../lib/components/Icon.svelte';
+  import MediaPlayer from '../lib/components/MediaPlayer.svelte';
   import MediaPreview from '../lib/components/MediaPreview.svelte';
   import MediaVariantForm from '../lib/components/MediaVariantForm.svelte';
   import MediaVariantList from '../lib/components/MediaVariantList.svelte';
@@ -111,6 +112,40 @@
     }
   }
 
+  // ---- replace the file -----------------------------------------------------------------------
+  // A new file under the same id and name: the streams that use the file keep using it and show
+  // the new content. Refused by the server while the file has variants (they were made from the
+  // old content), so the button says so instead of failing.
+
+  let chooser = $state<HTMLInputElement | undefined>();
+  let replacement = $state<File | null>(null);
+  let replacing = $state(false);
+  let replaceError = $state('');
+  const replaceBlock = $derived(variants.length > 0 ? `Delete its ${variants.length === 1 ? 'variant' : `${variants.length} variants`} first: they were made from the current file.` : '');
+
+  function picked(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    replacement = input.files?.[0] ?? null;
+    input.value = '';
+    replaceError = '';
+  }
+
+  async function replaceFile() {
+    if (!detail || !replacement) return;
+    replacing = true;
+    replaceError = '';
+    try {
+      await media.replace(detail.id, replacement);
+      toasts.show('ok', `${detail.name} replaced.`);
+      replacement = null;
+      await load();
+    } catch (e) {
+      replaceError = errorText(e);
+    } finally {
+      replacing = false;
+    }
+  }
+
   let removing = $state(false);
   let removeError = $state('');
 
@@ -139,6 +174,12 @@
     {#if detail}
       <div class="bar">
         {#if canWrite}<button type="button" class="btn" onclick={startRename}><Icon name="edit" size={14} /> Rename</button>{/if}
+        {#if canWrite}
+          <button type="button" class="btn" disabled={replaceBlock !== '' || media.busy} aria-describedby={replaceBlock ? 'mi-replace-why' : undefined} onclick={() => chooser?.click()}>
+            <Icon name="edit" size={14} /> Replace file
+          </button>
+          <input bind:this={chooser} type="file" class="hidden-submit" accept={acceptOf(detail.kind)} aria-label="Replacement file" onchange={picked} />
+        {/if}
         <button type="button" class="btn" onclick={() => void media.download(detail!)}><Icon name="download" size={14} /> Download</button>
         <span class="sp"></span>
         {#if canWrite}
@@ -162,6 +203,7 @@
           {/if}
         {/if}
       </div>
+      {#if canWrite && replaceBlock}<p class="t-meta muted" id="mi-replace-why">Replace file is off: {replaceBlock}</p>{/if}
       {#if removeError}<p class="t-small err" role="alert">{removeError}</p>{/if}
     {/if}
   {/snippet}
@@ -178,8 +220,12 @@
     <p class="t-meta" aria-busy="true">Loading the file.</p>
   {:else}
     <div class="fs-list">
-      <FormSection title="Preview" intro={detail.kind === 'video' ? 'A frame of the video.' : 'The picture as it is stored.'}>
-        <MediaPreview file={detail} />
+      <FormSection title="Preview" intro={detail.kind === 'video' ? 'Play the video here.' : 'The picture as it is stored.'}>
+        {#if detail.kind === 'video'}
+          <MediaPlayer file={detail} {variants} {canWrite} ffmpeg={media.ffmpeg} onmade={() => void load()} />
+        {:else}
+          <MediaPreview file={detail} />
+        {/if}
       </FormSection>
 
       <FormSection title="Details" intro="What the file is and where it is on this server.">
@@ -249,6 +295,22 @@
     </div>
   {/if}
 </div>
+
+<Modal title="Replace file" open={replacement !== null} onclose={() => (replacement = null)}>
+  {#if replacement && detail}
+    <p class="t-body">Replace the content of <strong>{detail.name}</strong> with <strong>{replacement.name}</strong>?</p>
+    <p class="t-meta muted">
+      The name and the id stay, so streams that use this file keep using it and show the new content. The current content is gone afterwards. It must be the
+      same kind of file: {detail.kind === 'video' ? 'a video (TS, or MP4 that is converted)' : detail.format === 'png' ? 'a PNG picture' : 'a JPEG picture'}.
+    </p>
+    {#if replaceError}<p class="t-small err" role="alert" data-testid="replace-error">{replaceError}</p>{/if}
+  {/if}
+  {#snippet footer()}
+    <button type="button" class="btn ghost" onclick={() => (replacement = null)}>Cancel</button>
+    <span class="sp"></span>
+    <button type="button" class="btn primary" disabled={replacing} onclick={() => void replaceFile()}>{replacing ? 'Replacing' : 'Replace'}</button>
+  {/snippet}
+</Modal>
 
 <Modal title="Rename file" bind:open={renaming}>
   <form

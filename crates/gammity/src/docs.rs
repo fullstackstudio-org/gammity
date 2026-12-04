@@ -54,6 +54,8 @@ pub const CERTBOT: &str = "tls#lets-encrypt-with-certbot";
 pub const OCR: &str = "subtitles#ocr-of-dvb-subtitles";
 /// API tokens, users and roles.
 pub const API_AUTH: &str = "api#authentication";
+/// Signed viewer tokens (`gammity token sign`, `keygen`, `rotate`).
+pub const VIEWER_TOKENS: &str = "viewer-tokens";
 /// Locked-out users.
 pub const USERS: &str = "cli#gammity-user";
 /// Subtitles.
@@ -66,6 +68,10 @@ pub const DVB: &str = "dvb";
 pub const EPG: &str = "epg";
 /// Clusters.
 pub const CLUSTER: &str = "cluster";
+/// Packet captures of a stream.
+pub const PACKET_CAPTURE: &str = "packet-capture";
+/// The transport stream file tools.
+pub const TS_TOOLS: &str = "ts-tools";
 
 /// Every page in the table (for the test).
 pub const ALL: &[&str] = &[
@@ -93,12 +99,15 @@ pub const ALL: &[&str] = &[
     CERTBOT,
     OCR,
     API_AUTH,
+    VIEWER_TOKENS,
     USERS,
     SUBTITLES,
     PERF,
     DVB,
     EPG,
     CLUSTER,
+    TS_TOOLS,
+    PACKET_CAPTURE,
 ];
 
 /// The full address of a page.
@@ -134,7 +143,7 @@ pub fn page_of_setting(path: &str) -> Option<&'static str> {
             _ => Some(OPERATIONS),
         },
         "users" | "api_tokens" | "auth" => Some(API_AUTH),
-        "logging" | "monitoring" | "hooks" => Some(OPERATIONS),
+        "logging" | "monitoring" | "hooks" | "provisioning" => Some(OPERATIONS),
         _ => None,
     }
 }

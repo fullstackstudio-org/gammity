@@ -57,7 +57,8 @@
 //!
 //! `rtmp` restarts only the RTMP server ([`SectionAction::RestartRtmpServer`]): connected
 //! publishers reconnect, streams keep running. `rtsp` likewise restarts only the RTSP server
-//! ([`SectionAction::RestartRtspServer`]): its players reconnect.
+//! ([`SectionAction::RestartRtspServer`]): its players reconnect. `webrtc` restarts only the
+//! WebRTC server ([`SectionAction::RestartWebRtcServer`]): its viewers reconnect.
 //!
 //! `transcoders`, `transcode_profiles` and `settings.transcoding` are applied live as far as the
 //! config goes (the process supervision is the transcoder manager's); a changed `transcode` input
@@ -223,6 +224,9 @@ pub enum Section {
     /// `hooks`: the endpoints are applied live (an unchanged one keeps its state); an input
     /// whose `resolve` binding changes is an ordinary input change.
     Hooks,
+    /// `provisioning`: the sources are applied live and restart nothing; only an applied
+    /// proposal changes streams (an ordinary config change).
+    Provisioning,
     /// `adapters`; the per-adapter changes are in [`ConfigDiff::adapters`].
     Adapters,
     /// `softcam`; the changed entries are named in [`SectionDiff::fields`].
@@ -233,6 +237,8 @@ pub enum Section {
     Rtmp,
     /// `rtsp`.
     Rtsp,
+    /// `webrtc`.
+    WebRtc,
     /// `transcoders` and `transcode_profiles`; the changed lists are named in
     /// [`SectionDiff::fields`].
     Transcoders,
@@ -264,11 +270,13 @@ impl Section {
             Self::Epg => "epg",
             Self::Monitoring => "monitoring",
             Self::Hooks => "hooks",
+            Self::Provisioning => "provisioning",
             Self::Adapters => "adapters",
             Self::Softcam => "softcam",
             Self::Cas => "cas",
             Self::Rtmp => "rtmp",
             Self::Rtsp => "rtsp",
+            Self::WebRtc => "webrtc",
             Self::Transcoders => "transcoders",
             Self::Cluster => "cluster",
             Self::Link => "link",
@@ -305,6 +313,9 @@ pub enum SectionAction {
     /// The RTSP server restarts with the new settings: its players are disconnected and
     /// reconnect; streams do not restart.
     RestartRtspServer,
+    /// The WebRTC server restarts with the new settings: its viewers are disconnected and
+    /// reconnect; streams do not restart.
+    RestartWebRtcServer,
 }
 
 impl SectionAction {
@@ -321,6 +332,7 @@ impl SectionAction {
             Self::ReconnectCas => "reconnect_cas",
             Self::RestartRtmpServer => "restart_rtmp_server",
             Self::RestartRtspServer => "restart_rtsp_server",
+            Self::RestartWebRtcServer => "restart_webrtc_server",
         }
     }
 }
@@ -712,6 +724,8 @@ fn datapath(s: &Stream) -> Stream {
         logo: None,
         image: None,
         tvg_id: None,
+        // A marker of provisioning: it only labels the stream.
+        provisioned: None,
         // Only whether the stream generates EIT of its own matters to the datapath.
         epg: s
             .epg
@@ -807,6 +821,11 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
     );
     whole(Section::Hooks, old.hooks != new.hooks, SectionAction::Live);
     whole(
+        Section::Provisioning,
+        old.provisioning != new.provisioning,
+        SectionAction::Live,
+    );
+    whole(
         Section::Rtmp,
         old.rtmp != new.rtmp,
         SectionAction::RestartRtmpServer,
@@ -815,6 +834,11 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
         Section::Rtsp,
         old.rtsp != new.rtsp,
         SectionAction::RestartRtspServer,
+    );
+    whole(
+        Section::WebRtc,
+        old.webrtc != new.webrtc,
+        SectionAction::RestartWebRtcServer,
     );
     whole(Section::Link, old.link != new.link, SectionAction::Live);
     let nodes = node_fields(old, new);
@@ -2061,6 +2085,21 @@ mod tests {
         assert_eq!(d.sections.len(), 1);
         assert_eq!(d.sections[0].section, Section::Rtsp);
         assert_eq!(d.sections[0].fields, vec!["rtsp"]);
+    }
+
+    #[test]
+    fn webrtc_changes_restart_only_the_webrtc_server() {
+        let a = config(&stream("a", OUT_UDP), "");
+        let b = config(
+            &stream("a", OUT_UDP),
+            r#""webrtc": { "listen": "0.0.0.0:18189" },"#,
+        );
+        let d = diff(&a, &b);
+        assert_eq!(d.stream("a"), Some(StreamChange::Unchanged));
+        assert!(d.needs(SectionAction::RestartWebRtcServer));
+        assert!(!d.needs(SectionAction::RestartStreams));
+        assert_eq!(d.sections.len(), 1);
+        assert_eq!(d.sections[0].section, Section::WebRtc);
     }
 
     #[test]

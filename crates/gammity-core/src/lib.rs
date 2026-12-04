@@ -24,6 +24,8 @@
 //! - [`publisher`]: the running multiplexes as publishers next to the streams.
 //! - [`scte35`]: SCTE-35 cue log (analyzer) and manual cue insertion.
 //! - [`align`]: cluster alignment inside a stream (the playout buffer on a content schedule).
+//! - [`push_resolve`]: `output.resolve`, destinations and credentials of push outputs from a
+//!   hook ([`OutputResolver`], [`OutputResolveGate`]).
 //! - [`stable`]: stable mode for unstable network sources (delay buffer, redundant merge).
 #![forbid(unsafe_code)]
 
@@ -35,6 +37,7 @@ pub mod access;
 pub mod align;
 pub mod analyzer;
 pub mod batch;
+pub mod bond;
 pub mod bus;
 pub mod capture;
 pub mod chunk;
@@ -47,6 +50,7 @@ pub(crate) mod outputs;
 pub mod probe;
 pub mod psi_snapshot;
 pub mod publisher;
+pub mod push_resolve;
 pub mod registry;
 pub mod repeat;
 pub mod resolve;
@@ -62,6 +66,7 @@ pub mod stream;
 pub mod stream_source;
 pub mod supervisor;
 pub mod t2mi;
+pub mod tap;
 pub mod time_offset;
 pub mod tuning;
 
@@ -70,12 +75,14 @@ pub mod mock;
 
 pub use access::{
     AccessDecider, AccessGate, AccessProtocol, AccessRequest, Decision, DemandHook, DenyKind,
+    NoticeTarget, OnLimit, SessionBind, ViewerGrant, ViewerLimit,
 };
 pub use analyzer::{
     Analyzer, AnalyzerHandle, AnalyzerSnapshot, AnalyzerStage, SectionSubscription, SectionTaps,
     TapSection,
 };
 pub use batch::{BatchError, TsBatch};
+pub use bond::{BondPathSnapshot, BondPathState, BondReport, BondSnapshot};
 pub use bus::{
     BusRx, BusTx, RecvError, SourceBusRx, SourceBusTx, StreamBusRx, StreamBusTx, TryRecvError,
 };
@@ -89,6 +96,10 @@ pub use output::{
 pub use probe::{ProbeEnd, probe_source};
 pub use psi_snapshot::PsiSnapshot;
 pub use publisher::{MuxInfo, Publisher, PublisherDirectory};
+pub use push_resolve::{
+    OutputResolveGate, OutputResolveKind, OutputResolveOutcome, OutputResolveReason,
+    OutputResolveRequest, OutputResolver, ResolvedPushAuth, ResolvedPushTarget,
+};
 pub use registry::{RegistryConfig, RegistryError, SourceRegistry, SourceSubscription};
 pub use resolve::{
     AddressGuard, InputResolver, ResolveGate, ResolveKind, ResolveOutcome, ResolveReason,
@@ -102,7 +113,7 @@ pub use runtime::{
 pub use session::{
     ClientRule, KnownClients, MAX_CLAIMED_CLIENT, NewSession, Session, SessionEnd, SessionError,
     SessionGuard, SessionId, SessionObserver, SessionProtocol, SessionRegistry, SessionSnapshot,
-    claimed_client, client_application,
+    TokenClient, WeakSessionRegistry, claimed_client, client_application,
 };
 pub use source::{
     AirState, Demand, ProviderChoice, ProviderResolver, ProviderState, PullHint, Source, SourceCtx,
@@ -129,6 +140,7 @@ pub use supervisor::{
     ApplyPlan, OutputInfo, StreamInfo, Supervisor, SupervisorConfig, SupervisorView,
 };
 pub use t2mi::{T2miReport, T2miSlot, T2miStage};
+pub use tap::{TapKind, TapMode, TapPoint, TapRecord, TapSink};
 pub use tokio_util::task::TaskTracker;
 
 #[cfg(test)]

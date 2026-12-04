@@ -2,11 +2,13 @@
 // sessions behind a confirmation that is always in view (one session, or all that are ticked), at a
 // desktop and at a phone width. Viewers on loopback stand in for the callers; the `client` query
 // parameter names them (a claimed name), so no config has to change.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
+import { PORT, RUN_DIR } from './worker';
 import http from 'node:http';
+import { join } from 'node:path';
 import { login } from './helpers';
 
-const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
+const port = PORT;
 
 function viewer(stream: string, query: string): Promise<http.ClientRequest> {
   return new Promise((resolve) => {
@@ -69,7 +71,7 @@ test('sessions: groups per client, details, and a confirmation that stays in vie
     await expect(heads.nth(1)).toContainText('2 sessions');
     await expect(heads.nth(2)).toContainText('127.0.0.1');
     await noSideways(page);
-    await page.screenshot({ path: 'e2e/.run/sessions-1440.png', fullPage: true });
+    await page.screenshot({ path: join(RUN_DIR, 'sessions-1440.png'), fullPage: true });
 
     // A group folds away; its rows are not listed, and not part of "select all".
     await page.getByRole('button', { name: 'Fold transcoder99' }).click();
@@ -127,11 +129,11 @@ test('sessions: a phone gets cards, nothing runs off the side, and the confirmat
     await page.goto('/#/sessions');
     await expect(page.locator('tbody tr.row')).toHaveCount(2, { timeout: 20_000 });
     await noSideways(page);
-    await page.screenshot({ path: 'e2e/.run/sessions-390.png', fullPage: true });
+    await page.screenshot({ path: join(RUN_DIR, 'sessions-390.png'), fullPage: true });
     await page.locator('tr.row').first().getByRole('button', { name: /^Close session/ }).click();
     await expect(page.getByRole('dialog')).toBeVisible();
     await inViewport(page, 'dialog[open]');
-    await page.screenshot({ path: 'e2e/.run/sessions-390-confirm.png' });
+    await page.screenshot({ path: join(RUN_DIR, 'sessions-390-confirm.png') });
     await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
   } finally {
     for (const r of requests) r.destroy();

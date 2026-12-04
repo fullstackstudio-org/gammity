@@ -1,0 +1,92 @@
+{
+  "$schema": "../schema/gammity.schema.json",
+  "version": 1,
+  "http": {
+    "listeners": [
+      { "bind": "127.0.0.1:8000" }
+    ]
+  },
+  "hooks": {
+    "endpoints": [
+      {
+        "type": "output_resolve",
+        "id": "vault",
+        "url": "https://hooks.example.net/gammity/output",
+        "secret": "${env:GAMMITY_HOOK_SECRET}",
+        "timeout_ms": 3000,
+        "cache_s": 0,
+        "max_stale_s": 300,
+        "on_error": "fail"
+      },
+      {
+        "type": "output_resolve",
+        "id": "sts",
+        "url": "https://hooks.example.net/gammity/credentials",
+        "secret": "${env:GAMMITY_HOOK_SECRET}",
+        "on_error": "configured",
+        "allowed_hosts": ["*.storage.example.net"]
+      },
+      {
+        "type": "session_events",
+        "id": "billing",
+        "url": "https://billing.example.net/gammity/sessions",
+        "secret": "${env:BILLING_HOOK_SECRET}",
+        "events": ["start", "update", "end"],
+        "update_s": 3600,
+        "streams": ["tag:paid"],
+        "batch_max": 200,
+        "batch_ms": 1000,
+        "spool_mb": 64,
+        "max_age_s": 86400
+      }
+    ]
+  },
+  "streams": [
+    {
+      "id": "news",
+      "name": "News",
+      "tags": ["paid"],
+      "inputs": [
+        { "type": "udp", "id": "main", "address": "239.1.1.1", "port": 5000 }
+      ],
+      "outputs": [
+        { "type": "http_ts", "id": "http" },
+        {
+          "type": "rtmp",
+          "id": "platform",
+          "url": "rtmp://live.example.net/app",
+          "key": "${env:PLATFORM_KEY}",
+          "resolve": { "hook": "vault", "params": { "channel": "news" } }
+        },
+        {
+          "type": "srt",
+          "id": "contribution",
+          "mode": "caller",
+          "host": "203.0.113.10",
+          "port": 9000,
+          "resolve": { "hook": "vault", "params": { "channel": "news-srt" } }
+        },
+        {
+          "type": "http_push",
+          "id": "origin",
+          "url": "https://ingest.example.net/live/news.ts",
+          "resolve": { "hook": "vault" }
+        },
+        {
+          "type": "hls",
+          "id": "hls",
+          "push": {
+            "url": "https://bucket.storage.example.net/news/",
+            "auth": {
+              "type": "sigv4",
+              "region": "eu-west-1",
+              "access_key": "${env:S3_ACCESS_KEY}",
+              "secret_key": "${env:S3_SECRET_KEY}"
+            },
+            "resolve": { "hook": "sts", "params": { "bucket": "news" } }
+          }
+        }
+      ]
+    }
+  ]
+}

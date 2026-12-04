@@ -4,12 +4,13 @@
 // published as), one page per source with its export under it, and an export that two sources share.
 // With GAMMITY_E2E_SHOTS=<dir> it also writes screenshots of the table with 48 sources.
 
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from './test';
+import { PORT } from './worker';
 import { mkdirSync } from 'node:fs';
 import { configInFile, login, reviewAndSave, streamsInFile } from './helpers';
 
 const PASSWORD = 'e2e-password-1';
-const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
+const port = PORT;
 const SHOTS = process.env.GAMMITY_E2E_SHOTS;
 
 type Epg = { sources?: Record<string, unknown>[]; exports?: Record<string, unknown>[] };
@@ -43,7 +44,8 @@ const seeded: Epg = {
   exports: [{ id: 'demo-guide', sources: ['demo-guide'], file: '/tmp/gammity-e2e-demo.xml', channel_id: 'a07j' }],
 };
 
-test.beforeAll(async ({ playwright }) => {
+test.beforeAll(async ({ playwright, gammity }, testInfo) => {
+  await gammity.forFile(testInfo.file);
   await setEpg(playwright, seeded);
 });
 test.afterAll(async ({ playwright }) => {

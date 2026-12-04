@@ -42,6 +42,7 @@ use gammity_ts::{SectionPacketizer, Tdt, Tot, UtcTime, crc32_mpeg2};
 use tokio::time::Instant;
 
 use crate::batch::TsBatch;
+use crate::stream::stages::custom::CustomTables;
 use crate::stream::stages::eit_feed::{EitFeed, LiveEit};
 use crate::stream::stages::psi_builder::{LiveService, ServiceSpec, build_sdt, sdt_ready};
 use crate::stream::stages::{
@@ -111,6 +112,17 @@ impl PsiVersionStore {
     pub fn version(&self, stream: &StreamId, key: TableKey) -> Option<u8> {
         self.get(stream, key).map(|s| s.version)
     }
+
+    /// The last version of a table of `stream` whose key matches `pred`.
+    fn version_where(&self, stream: &StreamId, pred: impl Fn(TableKey) -> bool) -> Option<u8> {
+        let map = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.iter()
+            .find(|((id, key), _)| id == stream && pred(*key))
+            .map(|(_, state)| state.version)
+    }
 }
 
 /// Sections of one table that share a repetition interval, as given to
@@ -165,6 +177,9 @@ impl fmt::Debug for Entry {
 pub struct Carousel {
     entries: Vec<Entry>,
     versions: Option<(PsiVersionStore, StreamId)>,
+    /// Versions to continue from for tables that have no history of their own (a custom
+    /// table that takes the place of a generated one), see [`Carousel::seed_version`].
+    seeds: Vec<(TableKey, u8)>,
     /// Next continuity counter per PID.
     ccs: Vec<(u16, u8)>,
 }
@@ -301,7 +316,21 @@ impl Carousel {
         let idx = self.entries.iter().position(|e| e.key == key);
         let previous = match idx.and_then(|i| self.entries.get(i)) {
             Some(e) => Some(e.state),
-            None => self.versions.as_ref().and_then(|(s, id)| s.get(id, key)),
+            None => self
+                .versions
+                .as_ref()
+                .and_then(|(s, id)| s.get(id, key))
+                .or_else(|| {
+                    // Content 0 never matches a real hash in practice: the next version is
+                    // the seed plus one.
+                    self.seeds
+                        .iter()
+                        .find(|(k, _)| *k == key)
+                        .map(|(_, version)| VersionState {
+                            version: *version,
+                            content: 0,
+                        })
+                }),
         };
         if let Some(e) = idx.and_then(|i| self.entries.get_mut(i))
             && e.state.content == content
@@ -347,6 +376,28 @@ impl Carousel {
             }),
         }
         Ok(version)
+    }
+
+    /// The version a table whose key matches `pred` has: the one being sent, else the last
+    /// one remembered in the version store.
+    pub fn version_where(&self, pred: impl Fn(TableKey) -> bool) -> Option<u8> {
+        self.entries
+            .iter()
+            .find(|e| pred(e.key))
+            .map(|e| e.state.version)
+            .or_else(|| {
+                self.versions
+                    .as_ref()
+                    .and_then(|(store, id)| store.version_where(id, &pred))
+            })
+    }
+
+    /// Lets `key`, when it has no history of its own, continue after `version`: its first
+    /// content goes out as `version + 1`. A table that takes the place of another one (same
+    /// identity, other key) uses this, so receivers see a new version and read it.
+    pub fn seed_version(&mut self, key: TableKey, version: u8) {
+        self.seeds.retain(|(k, _)| *k != key);
+        self.seeds.push((key, version));
     }
 
     /// Removes a table. Returns false when it was not present.
@@ -504,11 +555,16 @@ pub struct PsiCarousel {
     sdt_ids: Option<ServiceIds>,
     /// Keys of the generated EIT tables in the carousel.
     eit_keys: Vec<TableKey>,
+    /// The operator's own tables (`processing.psi.custom_tables`).
+    custom: CustomTables,
+    /// The generated tables or the output PIDs changed: the custom tables are applied again.
+    custom_dirty: bool,
 }
 
 impl PsiCarousel {
     /// Creates the stage.
     pub fn new(spec: Arc<ProcessingSpec>) -> Self {
+        let custom = CustomTables::new("stream", spec.custom_tables.clone());
         Self {
             spec,
             carousel: Carousel::new(),
@@ -526,12 +582,15 @@ impl PsiCarousel {
             eit_dirty: false,
             sdt_ids: None,
             eit_keys: Vec::new(),
+            custom,
+            custom_dirty: true,
         }
     }
 
     /// Remembers versions in `store` under `stream`.
     #[must_use]
     pub fn with_version_store(mut self, store: PsiVersionStore, stream: StreamId) -> Self {
+        self.custom = CustomTables::new(stream.as_str(), self.spec.custom_tables.clone());
         self.carousel = self.carousel.with_version_store(store, stream);
         self
     }
@@ -594,6 +653,7 @@ impl PsiCarousel {
         if plan.generation != self.generation {
             self.generation = plan.generation;
             self.sdt_dirty = true;
+            self.custom_dirty = true;
             self.update_pat_pmt(plan, ctx.now);
         }
         if plan.mode != PsiMode::Regenerate {
@@ -646,7 +706,9 @@ impl PsiCarousel {
                     extension: 0,
                 };
                 let section = Tdt { utc }.to_section();
-                if let Err(e) =
+                if self.custom.replaces(key) {
+                    self.leave_out(key);
+                } else if let Err(e) =
                     self.carousel
                         .set_sections(key, PID_TDT, TDT_INTERVAL, &[&section], ctx.now)
                 {
@@ -659,14 +721,34 @@ impl PsiCarousel {
                         table_id: TABLE_ID_TOT,
                         extension: 0,
                     };
-                    if let Err(e) =
+                    if self.custom.replaces(key) {
+                        self.leave_out(key);
+                    } else if let Err(e) =
                         self.carousel
                             .set_sections(key, PID_TDT, TDT_INTERVAL, &[&section], ctx.now)
                     {
                         tracing::warn!(error = %e, "cannot carousel the generated TOT");
                     }
                 }
+                self.custom_dirty = true;
             }
+        }
+        if self.custom_dirty {
+            self.custom_dirty = false;
+            let busy: Vec<u16> = std::iter::once(out.pmt_pid)
+                .chain(out.pmt.streams.iter().map(|s| s.pid))
+                .chain(plan.ca_pids.iter().copied())
+                .collect();
+            self.custom.apply(&mut self.carousel, &busy, ctx.now);
+        }
+        self.custom.tick(&mut self.carousel, ctx.now);
+    }
+
+    /// Takes a generated table out of the carousel because a custom table replaces it
+    /// (unless the custom table uses the same key).
+    fn leave_out(&mut self, key: TableKey) {
+        if !self.custom.owns(key) {
+            self.carousel.remove(key);
         }
     }
 
@@ -679,6 +761,9 @@ impl PsiCarousel {
                 table_id: table.table_id,
                 extension: ids.service_id,
             };
+            if self.custom.replaces(key) {
+                continue;
+            }
             let patched: Vec<Vec<Vec<u8>>> = table
                 .parts
                 .iter()
@@ -706,12 +791,13 @@ impl PsiCarousel {
                 ),
             }
         }
-        for old in self.eit_keys.drain(..) {
+        for old in std::mem::take(&mut self.eit_keys) {
             if !keys.contains(&old) {
-                self.carousel.remove(old);
+                self.leave_out(old);
             }
         }
         self.eit_keys = keys;
+        self.custom_dirty = true;
     }
 
     /// Puts `section` into the carousel as the table of `slot`, removing the slot's previous
@@ -731,8 +817,13 @@ impl PsiCarousel {
             Slot::Sdt => &mut self.sdt_key,
         };
         let old = slot.replace(key);
+        self.custom_dirty = true;
         if let Some(old) = old.filter(|o| *o != key) {
-            self.carousel.remove(old);
+            self.leave_out(old);
+        }
+        if self.custom.replaces(key) {
+            self.leave_out(key);
+            return;
         }
         let result = match section {
             Ok(section) => self
@@ -798,10 +889,15 @@ impl PacketStage for PsiCarousel {
     }
 
     fn next_wakeup(&self) -> Option<Instant> {
-        [self.carousel.next_due(), self.sdt_deadline(), self.tdt_next]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            self.carousel.next_due(),
+            self.sdt_deadline(),
+            self.tdt_next,
+            self.custom.next_due(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 }
 

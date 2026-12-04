@@ -1,7 +1,7 @@
 // The Processing tab suggests PIDs from what the input delivers now. The demo stream is an
 // H.264 + AAC file, so the PID fields list those streams; the language fields have nothing to
 // suggest (the file carries no language) and keep their free-text hint.
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { login } from './helpers';
 
 test('PIDs of the input are suggested on focus, languages fall back to free text', async ({ page }) => {

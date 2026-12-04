@@ -45,3 +45,9 @@ tab, so leave the switch off unless you make separate transcoded streams.
 Cluster alignment is not a feature switch. The **Alignment** tab under Nodes is there whenever the config has a cluster,
 and alignment itself is turned on per stream (`streams[].align`, the **Align across servers** section on the stream's
 Cluster tab, or the bulk recipe of the same name). See [alignment.md](alignment.md).
+
+## Provisioning tab
+
+The **Provisioning** tab under Streams, where streams that follow a provider's channel list are reviewed (see
+[hooks-source-discover.md](hooks-source-discover.md)), has no switch: it is always shown, and its page explains what a
+source is when there is none yet.

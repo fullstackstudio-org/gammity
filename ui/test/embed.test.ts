@@ -3,7 +3,7 @@
 // Run with `npm run test:unit`.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { clock, forwarded, parseConfig, parseFrom, playlistUrl, refusal, type Config } from '../embed/src/params.ts';
+import { clock, forwarded, iceServers, parseConfig, parseFrom, playlistUrl, refusal, type Config } from '../embed/src/params.ts';
 
 const NOW = Date.UTC(2026, 11, 1, 12, 0, 0);
 const config: Config = { stream: 'tv1', hls: '/hls/tv1/index.m3u8', low_latency: false, dvr: '/dvr/tv1', whep: null };
@@ -56,4 +56,17 @@ test('clock and refusal texts', () => {
   assert.match(refusal(403), /token/);
   assert.match(refusal(404), /not available/);
   assert.match(refusal(undefined), /could not be played/);
+});
+
+test('ICE servers from the Link headers of a WHEP endpoint', () => {
+  assert.match(refusal(422), /video/);
+  assert.deepEqual(iceServers(null), []);
+  const header =
+    '<stun:stun.example.net>; rel="ice-server", ' +
+    '<turn:turn.example.net:3478?transport=udp>; rel="ice-server"; username="1003600:alice"; credential="a\\"b,c"; credential-type="password", ' +
+    '</other>; rel="next", <https://example.net/x>; rel="ice-server"';
+  assert.deepEqual(iceServers(header), [
+    { urls: 'stun:stun.example.net' },
+    { urls: 'turn:turn.example.net:3478?transport=udp', username: '1003600:alice', credential: 'a"b,c' },
+  ]);
 });

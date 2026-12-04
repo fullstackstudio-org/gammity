@@ -11,7 +11,9 @@ import {
   checkProblem,
   clusterShareToAdd,
   codesBody,
+  editsRecording,
   editsSharing,
+  neighborDvr,
   neighborSync,
   sharingLines,
   withClusterShare,
@@ -287,7 +289,47 @@ test('the last step names what the new node will not run and what it shares for 
   const f = neighborForm();
   const lines = sharingLines(f, sctx(), 'node-2');
   assert.equal(lines[0], 'node-2 starts without any of the shared channels. You choose them on its page.');
-  assert.match(lines[1], /guide sources and the transcoding profiles with every server/);
-  assert.deepEqual(sharingLines({ ...f, channels: 'all' }, sctx({ lacksGuide: false, lacksProfiles: false }), 'node-2'), ['node-2 takes every shared channel.']);
+  assert.equal(lines[1], 'node-2 starts without recording any channel. You choose them on its page.');
+  assert.match(lines[2], /guide sources and the transcoding profiles with every server/);
+  assert.deepEqual(sharingLines({ ...f, channels: 'all', recording: 'all' }, sctx({ lacksGuide: false, lacksProfiles: false }), 'node-2'), ['node-2 takes every shared channel.', 'node-2 records every channel that has a recording.']);
   assert.deepEqual(sharingLines({ ...f, relation: 'downstream' }, sctx(), 'x'), []);
+});
+
+// ---- the Recording row of a new neighbor (task 13) -------------------------------------------------------------
+
+test('a new neighbor starts without recording and says so in the policy of its code', () => {
+  const f = neighborForm();
+  assert.equal(f.recording, 'none');
+  assert.deepEqual(neighborDvr(f, sctx()), { record: 'none' });
+  assert.deepEqual((codesBody(f, sctx()).policy as Record<string, unknown>).dvr, { record: 'none' });
+  // The cluster shares no channels: the Recording row is still there, it does not depend on them.
+  assert.deepEqual(neighborDvr(f, sctx({ channelsShared: false })), { record: 'none' });
+  // All: it records what its channels ask for, nothing is written.
+  assert.equal(neighborDvr({ ...f, recording: 'all' }, sctx()), undefined);
+  assert.equal('dvr' in (codesBody({ ...f, recording: 'all' }, sctx()).policy as Record<string, unknown>), false);
+  assert.deepEqual(neighborDvr({ ...f, recording: 'selection', recTags: ['important'], recCategories: ['cams'] }, sctx()), { record: { categories: ['cams'], tags: ['important'] } });
+});
+
+test('the Recording row changes nothing when this server is not the controller or the node joins a cluster', () => {
+  const f = neighborForm();
+  assert.equal(editsRecording(f, sctx({ controller: false })), false);
+  assert.equal(neighborDvr(f, sctx({ controller: false })), undefined);
+  assert.equal(neighborDvr(f, { clustered: true, taken: none }), undefined);
+  assert.equal(neighborDvr(f, { ...sctx(), clustered: false }), undefined);
+  assert.equal(neighborDvr({ ...f, relation: 'downstream' }, sctx()), undefined);
+});
+
+test('a selection of recorded channels needs a name for at least one', () => {
+  const f = { ...neighborForm(), channels: 'all' as const, recording: 'selection' as const };
+  assert.match(shareProblem(f, sctx()) ?? '', /at least one/);
+  assert.equal(shareProblem({ ...f, recIds: ['npo1'] }, sctx()), null);
+  assert.equal(shareProblem({ ...f, recording: 'none' as const }, sctx()), null);
+  // Not the controller: the row is not shown, so it cannot block.
+  assert.equal(shareProblem(f, sctx({ controller: false })), null);
+});
+
+test('the last step says what a selection of recordings means', () => {
+  const f = { ...neighborForm(), recording: 'selection' as const, recTags: ['hd'] };
+  assert.ok(sharingLines(f, sctx(), 'node-2').includes('node-2 records only the channels you selected; the others have no recording there.'));
+  assert.deepEqual(sharingLines(neighborForm(), sctx({ controller: false }), 'node-2'), []);
 });

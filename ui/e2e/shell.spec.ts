@@ -1,5 +1,5 @@
 // The shell: the rail, the status pill, navigation and old addresses, the server switcher, roles.
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { login, settingsMenu } from './helpers';
 
 test('navigation: the rail holds the sections, the tabs the pages, Overview is the start page', async ({ page }) => {

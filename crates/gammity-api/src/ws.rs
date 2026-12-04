@@ -11,13 +11,17 @@
 //!   that do not fit are counted in `dropped`.
 //! - `stream.detail` (topic `stream:<id>`) is "latest wins" too; `stream.psi` is sent when a
 //!   tree revision differs from the one the client last received, so a dropped tree is sent
-//!   again on the next tick.
+//!   again on the next tick; `stream.tr101290` (the ETSI TR 101 290 report of a side) follows
+//!   the same rule with the report revision.
 //! - `multiplexes.update` follows the same rules as `streams.update` (a dropped update is
 //!   followed by a full `multiplexes.snapshot`); `multiplex.detail` (topic `multiplex:<id>`)
 //!   is "latest wins" and `multiplex.psi` is sent when the tree revision differs from the one
 //!   the client last received.
 //! - `align.update` (topic `align`) is "latest wins" like `cluster.update`: the aligned streams
 //!   and sets of this server once per second while something changed.
+//! - `provisioning.changed` (topic `provisioning`) carries only a revision: it is sent once after
+//!   subscribing and whenever a provisioning source changed its state or its proposal, and a
+//!   burst of changes can arrive as one message. The client fetches `GET /provisioning` again.
 //! - a client whose queue stays full for [`WsLimits::stall_limit`], or whose socket accepts
 //!   nothing for [`WsLimits::write_timeout`], is disconnected. A browser that stopped reading
 //!   therefore costs a bounded amount of memory and never slows the hub or other clients.
@@ -34,9 +38,8 @@ use tokio_util::sync::CancellationToken;
 use crate::ApiState;
 use crate::dto::{
     ClientMessage, ClusterAlign, ClusterLive, ConfigChanged, ConfigInvalid, Hello, LinkOverview,
-    LogBatch, LogLine, MuxPsi, NodesOverview, ServerMessage, StreamDetail, StreamEventInfo,
-    StreamPreview,
-    StreamPsi, UserRole, WsError,
+    LogBatch, LogLine, MuxPsi, NodesOverview, ProvisioningChanged, ServerMessage, StreamDetail,
+    StreamEventInfo, StreamPreview, StreamPsi, UserRole, WsError,
 };
 use crate::logs::LogFilter;
 use crate::stats_hub::HubFrame;
@@ -146,6 +149,8 @@ struct DetailTopic {
     stream: String,
     /// Tree revision the client last received per side (`None` = outgoing stream).
     sent: Vec<(Option<String>, u64)>,
+    /// TR 101 290 report revision the client last received per side.
+    sent_tr: Vec<(Option<String>, u64)>,
 }
 
 /// One `multiplex:<id>` subscription.
@@ -168,6 +173,7 @@ struct Topics {
     link: bool,
     cluster: bool,
     align: bool,
+    provisioning: bool,
     nodes: bool,
 }
 
@@ -433,6 +439,53 @@ impl Conn<'_> {
         }
     }
 
+    /// Sends `stream.tr101290` for every side of subscription `i` whose report revision
+    /// differs from the one the client has; same rules as [`Self::sync_psi`].
+    fn sync_tr101290(&mut self, i: usize) {
+        let Some(topic) = self.details.get_mut(i) else {
+            return;
+        };
+        let stream = topic.stream.clone();
+        let mut sent = std::mem::take(&mut topic.sent_tr);
+        let sides = self.api.hub().analyzer_sides(&stream);
+        for (input, rev) in &mut sent {
+            if *rev != 0 && !sides.iter().any(|(side, _)| side == input) {
+                let message = crate::dto::StreamTr101290 {
+                    stream: stream.clone(),
+                    input: input.clone(),
+                    report: None,
+                };
+                if self.send(&ServerMessage::StreamTr101290(Box::new(message))) {
+                    *rev = 0;
+                }
+            }
+        }
+        for (input, handle) in sides {
+            let rev = handle.tr101290_revision();
+            let known = sent.iter().position(|(side, _)| *side == input);
+            if known.and_then(|k| sent.get(k)).map_or(0, |(_, r)| *r) == rev {
+                continue;
+            }
+            let message = crate::dto::StreamTr101290 {
+                stream: stream.clone(),
+                input: input.clone(),
+                report: handle
+                    .tr101290()
+                    .map(|r| crate::dto::Tr101290Report::of(&r)),
+            };
+            if self.send(&ServerMessage::StreamTr101290(Box::new(message))) {
+                match known.and_then(|k| sent.get_mut(k)) {
+                    Some(entry) => entry.1 = rev,
+                    None => sent.push((input, rev)),
+                }
+            }
+        }
+        sent.retain(|(_, rev)| *rev != 0);
+        if let Some(topic) = self.details.get_mut(i) {
+            topic.sent_tr = sent;
+        }
+    }
+
     fn subscribe_detail(&mut self, stream: &str) {
         if self.api.config().effective().stream(stream).is_none() {
             self.error(
@@ -446,6 +499,7 @@ impl Conn<'_> {
                 // Subscribing again sends everything again.
                 if let Some(d) = self.details.get_mut(i) {
                     d.sent.clear();
+                    d.sent_tr.clear();
                 }
                 i
             }
@@ -460,12 +514,14 @@ impl Conn<'_> {
                 self.details.push(DetailTopic {
                     stream: stream.to_owned(),
                     sent: Vec::new(),
+                    sent_tr: Vec::new(),
                 });
                 self.details.len() - 1
             }
         };
         self.send_detail(i);
         self.sync_psi(i);
+        self.sync_tr101290(i);
     }
 
     /// The adapter hub, or an error to the client when this server runs no adapters.
@@ -631,6 +687,13 @@ impl Conn<'_> {
                     self.align_last = Some(view.clone());
                     self.send(&ServerMessage::AlignSnapshot(Box::new(view)));
                 }
+                "provisioning" => {
+                    self.topics.provisioning = true;
+                    let revision = *self.api.provisioning().subscribe().borrow();
+                    self.send(&ServerMessage::ProvisioningChanged(ProvisioningChanged {
+                        revision,
+                    }));
+                }
                 "nodes" => {
                     let overview = crate::routes::nodes::live(self.api);
                     self.topics.nodes = true;
@@ -711,6 +774,7 @@ impl Conn<'_> {
                     self.topics.align = false;
                     self.align_last = None;
                 }
+                "provisioning" => self.topics.provisioning = false,
                 "nodes" => {
                     self.topics.nodes = false;
                     self.nodes_last = None;
@@ -787,6 +851,7 @@ impl Conn<'_> {
         while i < self.details.len() {
             if self.send_detail(i) {
                 self.sync_psi(i);
+                self.sync_tr101290(i);
                 i += 1;
             } else {
                 let gone = self.details.remove(i).stream;
@@ -891,6 +956,18 @@ async fn next_preview(
 
 /// The next adapter event; `None` when events were missed. Without a hub, or once it is gone,
 /// this never completes.
+/// The next change of the provisioning registry (its revision); `None` once it is gone.
+async fn next_provisioning(rx: &mut Option<tokio::sync::watch::Receiver<u64>>) -> Option<u64> {
+    let Some(receiver) = rx.as_mut() else {
+        return std::future::pending().await;
+    };
+    if receiver.changed().await.is_err() {
+        *rx = None;
+        return None;
+    }
+    Some(*receiver.borrow_and_update())
+}
+
 async fn next_cas_event(
     rx: &mut Option<broadcast::Receiver<Arc<crate::dto::StreamEventInfo>>>,
 ) -> Option<Arc<crate::dto::StreamEventInfo>> {
@@ -1010,6 +1087,7 @@ where
     let mut cas_events = api.cas().map(crate::CasHub::subscribe);
     let mut scte35_events = Some(api.scte35().subscribe());
     let mut scan_updates = api.adapters().map(crate::AdapterHub::subscribe_scans);
+    let mut provisioning_events = Some(api.provisioning().subscribe());
     let mut adapter_tick = tokio::time::interval(Duration::from_secs(1));
     adapter_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut flush = tokio::time::interval(limits.log_flush);
@@ -1125,6 +1203,15 @@ where
                     conn.send(&ServerMessage::AdapterScan(Box::new(
                         crate::adapters::scan_info(&update),
                     )));
+                }
+            }
+            revision = next_provisioning(&mut provisioning_events) => {
+                if let Some(revision) = revision
+                    && conn.topics.provisioning
+                {
+                    conn.send(&ServerMessage::ProvisioningChanged(ProvisioningChanged {
+                        revision,
+                    }));
                 }
             }
             _ = adapter_tick.tick() => {

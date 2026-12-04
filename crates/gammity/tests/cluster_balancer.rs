@@ -145,6 +145,13 @@ fn the_balancer_sends_viewers_to_an_edge_and_leaves_an_overloaded_one_alone() {
         play: vec![0, 1, 2],
         play_urls: true,
         http_extra: vec![(0, json!({ "trusted_proxies": ["127.0.0.0/8"] }))],
+        // A node's load is its scarcest resource, the host's CPU among them, and all three
+        // nodes share the test machine: with the default mark of 0.85 a busy machine (the
+        // rest of the suite) puts the healthy edge over it too. The overloaded edge here is
+        // over it by its sessions (load 2.0), so the highest mark keeps what is tested.
+        cluster_extra: (0..3)
+            .map(|i| (i, json!({ "balancer": { "max_load": 1.0 } })))
+            .collect(),
         ..Options::default()
     };
     let c = TestCluster::start("balancer", 3, &options);

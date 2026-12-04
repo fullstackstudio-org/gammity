@@ -46,15 +46,17 @@ pub enum Family {
     X265,
     /// libsvtav1.
     Svtav1,
+    /// libaom-av1 (the software AV1 encoder when the build has no libsvtav1).
+    Aom,
     /// mpeg2video.
     Mpeg2,
-    /// NVIDIA NVENC (`h264_nvenc`, `hevc_nvenc`).
+    /// NVIDIA NVENC (`h264_nvenc`, `hevc_nvenc`, `av1_nvenc`).
     Nvenc,
-    /// Intel Quick Sync (`h264_qsv`, `hevc_qsv`).
+    /// Intel Quick Sync (`h264_qsv`, `hevc_qsv`, `av1_qsv`).
     Qsv,
-    /// VAAPI (`h264_vaapi`, `hevc_vaapi`).
+    /// VAAPI (`h264_vaapi`, `hevc_vaapi`, `av1_vaapi`).
     Vaapi,
-    /// AMD AMF (`h264_amf`, `hevc_amf`).
+    /// AMD AMF (`h264_amf`, `hevc_amf`, `av1_amf`).
     Amf,
     /// The native AAC encoder.
     Aac,
@@ -74,6 +76,7 @@ impl Family {
         Self::X264,
         Self::X265,
         Self::Svtav1,
+        Self::Aom,
         Self::Mpeg2,
         Self::Nvenc,
         Self::Qsv,
@@ -93,6 +96,7 @@ impl Family {
             Self::X264 => "libx264",
             Self::X265 => "libx265",
             Self::Svtav1 => "libsvtav1",
+            Self::Aom => "libaom-av1",
             Self::Mpeg2 => "mpeg2video",
             Self::Nvenc => "NVENC",
             Self::Qsv => "QSV",
@@ -113,6 +117,7 @@ impl Family {
             Self::X264
             | Self::X265
             | Self::Svtav1
+            | Self::Aom
             | Self::Mpeg2
             | Self::Nvenc
             | Self::Qsv
@@ -133,12 +138,16 @@ impl Family {
         }
     }
 
-    /// The families that can encode a video codec: the software encoder (a GPU transcoder can
-    /// fall back to it) and the GPU families that have an encoder for it.
+    /// The families that can encode a video codec: the software encoders (a GPU transcoder can
+    /// fall back to them; AV1 has libsvtav1 and, as the fallback, libaom-av1) and the GPU
+    /// families that have an encoder for it.
     #[must_use]
     pub fn video_candidates(codec: VideoCodec) -> Vec<Self> {
         let mut out = vec![Self::software_video(codec)];
-        if matches!(codec, VideoCodec::H264 | VideoCodec::Hevc) {
+        if codec == VideoCodec::Av1 {
+            out.push(Self::Aom);
+        }
+        if codec != VideoCodec::Mpeg2 {
             out.extend([Self::Nvenc, Self::Qsv, Self::Vaapi, Self::Amf]);
         }
         out
@@ -344,7 +353,7 @@ const fn audio(
     }
 }
 
-use Family::{Aac, Ac3, Amf, Mpeg2, Nvenc, Opus, Qsv, Svtav1, Vaapi, X264, X265};
+use Family::{Aac, Ac3, Amf, Aom, Mpeg2, Nvenc, Opus, Qsv, Svtav1, Vaapi, X264, X265};
 
 const X26X: &[Family] = &[X264, X265];
 const X264_PRESETS: &[&str] = &[
@@ -573,6 +582,46 @@ pub const OPTIONS: &[OptionSpec] = &[
             list: ParamList::Svtav1,
         }),
         "SVT-AV1 settings key=value:..., merged with gammity's",
+    ),
+    // ---- libaom-av1 ------------------------------------------------------------------------
+    video(
+        "cpu-used",
+        &[Aom],
+        int(0, 8),
+        "speed (0 slowest, 8 fastest)",
+    ),
+    video(
+        "crf",
+        &[Aom],
+        int(0, 63),
+        "constant quality (lower is better)",
+    ),
+    video(
+        "usage",
+        &[Aom],
+        words(&["good", "realtime"]),
+        "good quality or realtime encoding",
+    ),
+    video("row-mt", &[Aom], BOOL, "row-based multi-threading"),
+    video(
+        "tile-columns",
+        &[Aom],
+        int(0, 2),
+        "log2 of the tile columns (the picture must be wide enough)",
+    ),
+    video(
+        "tile-rows",
+        &[Aom],
+        int(0, 2),
+        "log2 of the tile rows (the picture must be high enough)",
+    ),
+    video("aq-mode", &[Aom], int(0, 3), "adaptive quantisation mode"),
+    video("enable-cdef", &[Aom], BOOL, "CDEF filtering"),
+    video(
+        "denoise-noise-level",
+        &[Aom],
+        int(0, 50),
+        "film grain synthesis strength",
     ),
     // ---- mpeg2video ------------------------------------------------------------------------
     video("intra_vlc", &[Mpeg2], BOOL, "intra VLC table"),

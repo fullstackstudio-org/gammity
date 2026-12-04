@@ -5,6 +5,8 @@
   import type { OutputInfo } from '../api-types';
   import { FAIL_CLOSED, failedClosed } from '../drm';
   import { bitrate, bytes, int } from '../format';
+  import { transportFacts } from '../transport';
+  import BondingStatus from './BondingStatus.svelte';
 
   let {
     output,
@@ -49,6 +51,11 @@
     {#if output.listening?.length}
       <span class="fact" data-listening><span class="k">Listening on</span> <span class="mono">{output.listening.join(', ')}</span></span>
     {/if}
+    {#if output.transport}
+      {#each transportFacts(output.transport, 'output') as f (f.label)}
+        <span class="fact num" data-transport={f.label} title={f.title}><span class="k">{f.label}</span> <span class:bad={f.bad}>{f.value}</span></span>
+      {/each}
+    {/if}
     {#if output.gate_open === false}
       <span class="fact" title="A push output of a placed stream: it sends only while this node runs the job and hears from the cluster controller">
         <span class="k">Cluster</span> held, sends nothing
@@ -80,6 +87,9 @@
       <span class="fact num" title="Part target the playlist announces, and the latency of a player that keeps the part hold-back (three part targets) plus the part in progress">
         <span class="k">Low latency</span> parts {int(output.low_latency.part_target_ms)} ms, about {(output.low_latency.latency_ms / 1000).toFixed(1)} s behind live
       </span>
+    {/if}
+    {#if output.bonding}
+      <div class="bondrow"><BondingStatus bonding={output.bonding} /></div>
     {/if}
     {#if output.reason}
       <span class="bad reason" class:closed={failedClosed(output)} title={output.reason}>{output.reason}</span>
@@ -125,6 +135,10 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 12.5px;
+  }
+  .bondrow {
+    flex-basis: 100%;
+    margin-top: 4px;
   }
   .closed-note {
     flex-basis: 100%;

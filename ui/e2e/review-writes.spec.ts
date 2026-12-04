@@ -2,11 +2,12 @@
 // never overwrites silently. These specs cover the paths that used to write without a review or
 // with a fresh revision: a settings conflict, the new stream wizard, the Cluster page, the user
 // switch and the single delete of a stream.
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
+import { PORT } from './worker';
 import { configInFile, confirmSave, login, signedIn, streamsInFile } from './helpers';
 
 const PASSWORD = 'e2e-password-1';
-const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
+const port = PORT;
 const envelope = (data: unknown, revision = 'r2') => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, data, revision }) });
 const failure = (status: number, code: string, message: string, revision = 'r9') => ({
   status,

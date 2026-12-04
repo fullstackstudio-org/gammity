@@ -67,7 +67,7 @@ The effective settings of a user are the profile with the user's own settings on
 
 A cluster node can run a profile with lighter settings of its own: `cluster.nodes[].transcoding` (the
 `transcoding` of a neighbor in `nodes[]`). The renditions stay the same on every node, so the streams of a ladder,
-their outputs and an ABR master do not change; only how that node encodes them does.
+their outputs and an ABR master do not change; only how that node encodes them does. In the dashboard it is the **Transcoding** section of the node page, see [nodes.md](nodes.md#transcoding-per-node).
 
 ```json
 { "id": "edge-3", "relation": "neighbor", "url": "https://192.0.2.33:8443",
@@ -104,6 +104,8 @@ Validation reports problems at the place that causes them:
   `nodes[2].transcoding...` for an entry of `nodes[]`): a profile that does not exist, the same profile twice, a
   rendition the profile does not have and a switch between copying and encoding are errors there, and a merged
   rendition that is no valid video is reported like a user's override. An entry that changes nothing is a warning.
+  The check is at the node that holds the policy, so a policy that names a profile a member does not have makes that
+  member's config invalid: share the profile (or add it there) before you give a node an override of it.
 - A user that names a profile that does not exist is an error at its `profile`. This is also what keeps a profile in
   use from being deleted: a config without it does not validate, and the error names every user.
 

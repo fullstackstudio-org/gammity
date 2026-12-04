@@ -723,8 +723,25 @@ fn a_change_committed_but_not_written_on_the_controller_is_reported_and_applied_
 /// the traffic flows again and every node follows `want`. (Stopping the controller and hoping
 /// the wanted node wins the next round is a coin toss per round, and under load each round
 /// takes long.)
+///
+/// The cluster must have formed first: a fresh node is in quarantine (it neither grants nor
+/// stands) until it has read the `lease_ms` of every other candidate from their status, and
+/// it reads that only by polling them. A node whose outgoing traffic is dropped before its
+/// first poll answered keeps counting with the longest lease (60 s x 1.1), so `want` could
+/// not win its vote within the timeout. On a slow start (CI) that first poll comes late.
 fn make_controller(c: &TestCluster, want: usize) {
     let n = c.nodes.len();
+    c.wait_until(
+        "the cluster formed (every node sees the others, no quarantine)",
+        Duration::from_secs(60),
+        |c| {
+            c.all_see("up")
+                && (0..n).all(|i| {
+                    let view = controller(c, i);
+                    !view.is_null() && view["quarantine_remaining_ms"].is_null()
+                })
+        },
+    );
     for i in (0..n).filter(|&i| i != want) {
         let others: String = (0..n)
             .filter(|&t| t != i)

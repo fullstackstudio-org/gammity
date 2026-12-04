@@ -1,5 +1,5 @@
 // The Overview, the stream list and the mosaic.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
 import { login } from './helpers';
 
 // GAMMITY_E2E_SHOTS=<dir> also writes screenshots of the Overview there.

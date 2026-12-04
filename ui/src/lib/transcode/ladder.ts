@@ -37,7 +37,7 @@ export interface LadderOptions {
   presets: string[];
   /** Use the renditions of this profile instead of the presets. */
   profile?: string | null;
-  codec: 'h264' | 'hevc';
+  codec: 'h264' | 'hevc' | 'av1';
   hw: 'auto' | 'none' | 'nvenc' | 'qsv' | 'vaapi' | 'amf';
   /** Keyframe interval in seconds (also the base of the segment alignment). */
   gop_s: number;
@@ -58,9 +58,9 @@ const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replac
 
 /** A rendition of a preset. */
 export function renditionOf(p: Preset, opts: Pick<LadderOptions, 'codec'>): Obj {
-  const hevc = opts.codec === 'hevc';
-  // HEVC needs about 60% of the H.264 bitrate for the same picture.
-  const bitrate = hevc ? Math.round(p.bitrate_kbps * 0.6) : p.bitrate_kbps;
+  // HEVC needs about 60% of the H.264 bitrate for the same picture, AV1 about half.
+  const factor = { h264: 1, hevc: 0.6, av1: 0.5 }[opts.codec] ?? 1;
+  const bitrate = Math.round(p.bitrate_kbps * factor);
   const video: Obj = {
     codec: opts.codec,
     width: p.width,
@@ -70,7 +70,7 @@ export function renditionOf(p: Preset, opts: Pick<LadderOptions, 'codec'>): Obj 
     bitrate_kbps: bitrate,
     max_bitrate_kbps: Math.round(bitrate * 1.5),
   };
-  if (!hevc) video.profile = p.profile;
+  if (opts.codec === 'h264') video.profile = p.profile;
   return { id: p.key, video, audio: { codec: 'aac', bitrate_kbps: p.audio_kbps } };
 }
 
@@ -145,7 +145,9 @@ export function buildLadders(opts: LadderOptions, streams: Obj[], transcoders: O
     renditions.forEach((r, i) => {
       const members = i === 0 ? ids.slice(1) : [];
       const outputs: Obj[] = [];
-      if (opts.hls) outputs.push({ type: 'hls', id: 'hls', ...(members.length > 0 ? { variants: members } : {}) });
+      // AV1 plays from fMP4 segments only (players do not read AV1 in TS).
+      const container = opts.codec === 'av1' ? { container: 'fmp4' } : {};
+      if (opts.hls) outputs.push({ type: 'hls', id: 'hls', ...container, ...(members.length > 0 ? { variants: members } : {}) });
       if (opts.dash) outputs.push({ type: 'dash', id: 'dash', ...(members.length > 0 ? { variants: members } : {}) });
       plan.streams.push({
         id: ids[i],

@@ -625,6 +625,24 @@ fn time_offset_rules() {
 }
 
 #[test]
+fn resolve_on_a_multiplex_output_is_an_error() {
+    // Only srt (caller) of the multiplex output types has `resolve`.
+    let mut c = mux_base();
+    c["hooks"] = json!({ "endpoints": [
+        { "type": "output_resolve", "id": "vault", "url": "http://127.0.0.1:9/" }
+    ] });
+    m(&mut c, 0)["outputs"] = json!([
+        { "id": "s", "type": "srt", "mode": "caller", "host": "push.example.net",
+          "port": 9000, "resolve": { "hook": "vault" } }
+    ]);
+    assert_error(
+        &c,
+        "multiplexes[0].outputs[0].resolve",
+        "is not supported in a multiplex",
+    );
+}
+
+#[test]
 fn outputs_are_limited_and_checked() {
     let mut c = mux_base();
     m(&mut c, 0)["outputs"] = json!([

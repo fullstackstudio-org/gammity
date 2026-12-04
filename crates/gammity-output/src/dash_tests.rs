@@ -172,6 +172,29 @@ async fn serves_manifest_init_and_segments_of_h264_aac() {
     assert!(mpd.contains("<SegmentTimeline>"), "{mpd}");
     assert!(mpd.contains("urn:mpeg:dash:utc:direct:2014"), "{mpd}");
 
+    // Notice files of a switched session are below `notice/`; another client gets nothing
+    // there.
+    let (_, r) = out
+        .play
+        .dash()
+        .lookup("/dash/s1/notice/video_1/7.m4s")
+        .unwrap();
+    assert_eq!(
+        r,
+        DashResource::Notice(Box::new(DashResource::Segment("video_1".into(), 7)))
+    );
+    assert_eq!(r.track(), Some("video_1"));
+    assert_eq!(
+        ep.serve(r, client("10.0.0.9", "other"), false),
+        DashReply::NotFound
+    );
+    assert!(
+        out.play
+            .dash()
+            .lookup("/dash/s1/notice/manifest.mpd")
+            .is_none()
+    );
+
     let latest = ep.store().latest().unwrap();
     for track in &latest.period.tracks {
         let path = format!("/dash/s1/{}/init.mp4", track.key);

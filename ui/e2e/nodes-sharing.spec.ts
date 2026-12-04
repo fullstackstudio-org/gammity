@@ -1,22 +1,23 @@
 // The Sharing section of a neighbor (Nodes plan, task 11) against a real two-node cluster: this spec starts
-// two `gammity run` processes (on GAMMITY_E2E_PORT + 80 and up, each with its own config and data directory).
+// two `gammity run` processes (on PORT + 2 to + 5 of this worker, each with its own config and data directory).
 // n0 is the only controller candidate and shares the channels of its config; n1 follows it. What is checked
 // is what the page does and what the cluster does with it: n0 narrows n1 to the channels with a tag, the
 // others leave n1, and Reset brings them back. On n1, which is not the controller, the section is read-only
 // and links to n0. The Add node wizard shows its rows for a new neighbor. The shared server is not touched.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PASSWORD, RUN_DIR } from './helpers';
+import { PASSWORD } from './helpers';
+import { PORT, sideDir } from './worker';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..', '..');
 const bin = join(root, 'target', 'debug', 'gammity');
 const fixture = join(root, 'tests', 'fixtures', 'h264_aac_spts.ts');
-const dir = join(RUN_DIR, 'nodes-sharing');
-const first = Number(process.env.GAMMITY_E2E_PORT ?? 18080) + 80;
+const dir = sideDir('nodes-sharing');
+const first = PORT + 2;
 const SECRET = 'e2e-sharing-cluster-secret-0123456789abcdef';
 /** Saves a screenshot when NODES_SHOTS names a directory (for looking at it; the run does not need it). */
 const shots = process.env.NODES_SHOTS;
@@ -206,7 +207,7 @@ test('on a node that is not the controller the section is read-only and links to
   await signIn(page, servers.n1);
   await page.goto(`${servers.n1.base}/#/nodes/n0`);
   await expect(page.getByRole('heading', { name: 'Sharing' })).toBeVisible();
-  const note = page.locator('[data-readonly]');
+  const note = page.locator('[data-section="sharing"] [data-readonly]');
   await expect(note).toContainText('Only the controller changes this');
   await expect(note.getByRole('link', { name: /Open n0, the controller/ })).toHaveAttribute('href', new RegExp(`^${servers.n0.base}/#/nodes/n0$`));
   const choice = page.getByRole('group', { name: 'What this node takes of channels' });
@@ -237,7 +238,8 @@ test('the Add node wizard gives a new neighbor its rows: no channels at first, g
   await wizard.getByRole('button', { name: 'Next' }).click();
   const lines = wizard.locator('[data-sharing-line]');
   await expect(lines.nth(0)).toContainText('starts without any of the shared channels');
-  await expect(lines.nth(1)).toContainText('guide sources and the transcoding profiles with every server');
+  await expect(lines.nth(1)).toContainText('starts without recording any channel');
+  await expect(lines.nth(2)).toContainText('guide sources and the transcoding profiles with every server');
   await wizard.getByRole('button', { name: 'Make code' }).click();
   await expect(wizard.getByRole('textbox', { name: 'Join code' })).toBeVisible({ timeout: 20_000 });
   // The suggestion was written for the cluster, and the code carries a node that takes no channels.

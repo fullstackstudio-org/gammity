@@ -176,6 +176,8 @@ impl Source for UdpSource {
         ctx.set_status(SourceStatus::Connecting);
         let (std_socket, membership) = net::open_udp(&self.params)?;
         let socket = UdpSocket::from_std(std_socket)?;
+        // A packet capture of this input records the datagrams as they are received.
+        ctx.stats.tap.provides_datagrams();
         ctx.set_status(SourceStatus::Running);
 
         let mut renew = self.renew.map(|period| {
@@ -187,10 +189,16 @@ impl Source for UdpSource {
         // `settings.udp_read_ms`, bounded by what the socket buffer can hold.
         let granted = SockRef::from(&socket).recv_buffer_size().unwrap_or(0);
         let mut window = ReadWindow::new(granted);
+        // One cancellation future and one timer for the whole loop: creating them per turn
+        // registers and removes a waiter (and a timer entry) under a lock every time.
+        let cancelled = ctx.cancel.cancelled();
+        tokio::pin!(cancelled);
+        let wait = tokio::time::sleep_until(tokio::time::Instant::now());
+        tokio::pin!(wait);
         loop {
             tokio::select! {
                 biased;
-                () = ctx.cancel.cancelled() => return Ok(()),
+                () = &mut cancelled => return Ok(()),
                 () = tick(&mut renew) => {
                     match membership.renew(&SockRef::from(&socket)) {
                         Ok(()) => self.stats.renewals.inc(),
@@ -204,10 +212,11 @@ impl Source for UdpSource {
                     // once. A slow stream (last read longer ago) is read at once.
                     let configured = gammity_core::tuning::udp_read();
                     if let Some(due) = window.due(configured, tokio::time::Instant::now()) {
+                        wait.as_mut().reset(due);
                         tokio::select! {
                             biased;
-                            () = ctx.cancel.cancelled() => return Ok(()),
-                            () = tokio::time::sleep_until(due) => {}
+                            () = &mut cancelled => return Ok(()),
+                            () = &mut wait => {}
                         }
                     }
                     let now = tokio::time::Instant::now();
@@ -413,6 +422,14 @@ impl UdpSource {
     }
 
     fn handle(&mut self, datagram: Bytes, now: std::time::Instant, ctx: &SourceCtx) {
+        if ctx.stats.tap.is_active() {
+            // The source address is not read from the socket (only a source-specific multicast
+            // setting names it, without a port); the destination is the group (or the
+            // address) that was joined.
+            let dst = std::net::SocketAddr::new(self.params.addr, self.params.port);
+            let src = self.params.source.map(|a| std::net::SocketAddr::new(a, 0));
+            ctx.stats.tap.datagram(src, Some(dst), &datagram);
+        }
         let payload = match self.rtp {
             RtpMode::Off => datagram,
             RtpMode::Auto if !rtp::looks_like_rtp(&datagram) => datagram,
@@ -560,8 +577,22 @@ mod tests {
         assert!(UdpFactory::new(&i).is_err());
     }
 
-    /// Resets `settings.udp_read_ms` when a test ends, also when it fails.
-    struct ReadMsGuard;
+    /// Serialises the tests that change the process-wide `settings.udp_read_ms`.
+    static READ_MS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Sets `settings.udp_read_ms` for one test and resets it when the test ends, also when
+    /// it fails.
+    struct ReadMsGuard {
+        _lock: tokio::sync::MutexGuard<'static, ()>,
+    }
+
+    impl ReadMsGuard {
+        async fn set(ms: u32) -> Self {
+            let lock = READ_MS.lock().await;
+            gammity_core::tuning::set_udp_read_ms(ms);
+            Self { _lock: lock }
+        }
+    }
 
     impl Drop for ReadMsGuard {
         fn drop(&mut self) {
@@ -569,12 +600,16 @@ mod tests {
         }
     }
 
-    /// A stop request ends the source at once, also while it waits out a read window.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn cancel_during_the_read_window_returns_at_once() {
-        let _guard = ReadMsGuard;
-        // Far beyond the configured maximum, so the source is surely inside the wait.
-        gammity_core::tuning::set_udp_read_ms(5_000);
+    /// A running UDP source on a loopback port.
+    struct Running {
+        port: u16,
+        rx: gammity_core::SourceBusRx,
+        cancel: tokio_util::sync::CancellationToken,
+        task: tokio::task::JoinHandle<Result<(), SourceError>>,
+        _demand: tokio::sync::watch::Sender<gammity_core::Demand>,
+    }
+
+    async fn start_source() -> Running {
         let port = std::net::UdpSocket::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -589,9 +624,9 @@ mod tests {
         .unwrap();
         let source = factory.create().unwrap();
         let bus = gammity_core::SourceBusTx::new(64);
-        let mut rx = bus.subscribe();
+        let rx = bus.subscribe();
         let (status, mut status_rx) = tokio::sync::watch::channel(SourceStatus::Connecting);
-        let (_demand_tx, demand) = tokio::sync::watch::channel(gammity_core::Demand::all());
+        let (demand_tx, demand) = tokio::sync::watch::channel(gammity_core::Demand::all());
         let cancel = tokio_util::sync::CancellationToken::new();
         let ctx = SourceCtx {
             key: SourceKey::new("udp://test"),
@@ -607,6 +642,27 @@ mod tests {
             .wait_for(|s| *s == SourceStatus::Running)
             .await
             .unwrap();
+        Running {
+            port,
+            rx,
+            cancel,
+            task,
+            _demand: demand_tx,
+        }
+    }
+
+    /// A stop request ends the source at once, also while it waits out a read window.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancel_during_the_read_window_returns_at_once() {
+        // Far beyond the configured maximum, so the source is surely inside the wait.
+        let _guard = ReadMsGuard::set(5_000).await;
+        let Running {
+            port,
+            mut rx,
+            cancel,
+            task,
+            _demand,
+        } = start_source().await;
         let tx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let packet = gammity_core::mock::chunk(0x100, 0, 7).into_data();
         // The first two datagrams are read at once (the window starts once the rate is
@@ -627,6 +683,57 @@ mod tests {
         cancel.cancel();
         let ended = tokio::time::timeout(Duration::from_millis(500), task).await;
         assert!(ended.is_ok(), "the source did not stop during the window");
+        assert!(t0.elapsed() < Duration::from_millis(500));
+    }
+    /// The source's one timer, re-armed per read window, holds every window, not only the
+    /// first; and a stop request after many windows still ends the source at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_read_window_holds_and_a_late_cancel_returns_at_once() {
+        // A window far longer than the 30 ms look below: on a loaded machine this task can
+        // wake up well after the read that opened a window, and with a short window the next
+        // datagram may then rightly be read at once.
+        let _guard = ReadMsGuard::set(500).await;
+        let Running {
+            port,
+            mut rx,
+            cancel,
+            task,
+            _demand,
+        } = start_source().await;
+        let tx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let packet = gammity_core::mock::chunk(0x100, 0, 7).into_data();
+        // The first two reads happen at once: the window starts once the rate is known.
+        for _ in 0..2 {
+            tx.send_to(&packet, ("127.0.0.1", port)).unwrap();
+            tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        for round in 0..4 {
+            // Sent right after a read: it waits until the window since that read is over.
+            let sent = std::time::Instant::now();
+            tx.send_to(&packet, ("127.0.0.1", port)).unwrap();
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            assert!(
+                rx.try_recv().is_err(),
+                "window {round}: read before the window"
+            );
+            tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                sent.elapsed() >= Duration::from_millis(300),
+                "window {round} did not hold ({:?})",
+                sent.elapsed()
+            );
+        }
+        let t0 = std::time::Instant::now();
+        cancel.cancel();
+        let ended = tokio::time::timeout(Duration::from_millis(500), task).await;
+        assert!(ended.is_ok(), "the source did not stop after many windows");
         assert!(t0.elapsed() < Duration::from_millis(500));
     }
 }

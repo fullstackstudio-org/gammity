@@ -251,6 +251,7 @@ fn mux_diff(old: &Multiplex, new: &Multiplex) -> MuxDiff {
         eit: old_eit,
         time: old_time,
         services: old_services,
+        custom_tables: old_custom_tables,
         outputs: old_outputs,
         play: old_play,
         cluster: old_cluster,
@@ -276,6 +277,7 @@ fn mux_diff(old: &Multiplex, new: &Multiplex) -> MuxDiff {
         eit,
         time,
         services,
+        custom_tables,
         outputs,
         play,
         cluster,
@@ -303,6 +305,7 @@ fn mux_diff(old: &Multiplex, new: &Multiplex) -> MuxDiff {
         old_nit,
         old_eit,
         old_time,
+        old_custom_tables,
     ) != (
         tsid,
         onid,
@@ -314,6 +317,7 @@ fn mux_diff(old: &Multiplex, new: &Multiplex) -> MuxDiff {
         nit,
         eit,
         time,
+        custom_tables,
     );
     let service_changes = service_diffs(old_services, services);
     // The same services in another order: the tables are rebuilt in the new order.

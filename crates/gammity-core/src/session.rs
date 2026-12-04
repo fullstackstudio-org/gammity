@@ -9,20 +9,26 @@
 //! Closing is cooperative: [`SessionRegistry::close`] (or [`Session::close`]) records the
 //! reason and cancels the session's token; the task serving the client notices and ends.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::access::{AccessGate, REASON_ACCESS_REVOKED, REASON_MAX_DURATION};
+use crate::access::{
+    AccessGate, NoticeTarget, OnLimit, REASON_ACCESS_REVOKED, REASON_MAX_DURATION, REASON_REPLACED,
+    REASON_TOKEN_BOUND, REASON_VIEWER_LIMIT, ViewerGrant,
+};
 use crate::output::OutputId;
+use crate::publisher::Publisher;
 use crate::stats::Counter;
 use crate::stream::StreamId;
+use crate::supervisor::SupervisorView;
 
 /// Close reason when a client could not keep up with the stream.
 pub const REASON_SLOW_CONSUMER: &str = "slow_consumer";
@@ -38,7 +44,7 @@ pub const REASON_TIMEOUT: &str = "timeout";
 pub const REASON_SHUTDOWN: &str = "shutdown";
 
 /// The end reasons a finished session can report, see [`end_reason`].
-pub const END_REASONS: [&str; 9] = [
+pub const END_REASONS: [&str; 12] = [
     REASON_CLIENT_CLOSED,
     REASON_STREAM_STOPPED,
     REASON_ACCESS_REVOKED,
@@ -47,6 +53,9 @@ pub const END_REASONS: [&str; 9] = [
     REASON_SLOW_CONSUMER,
     REASON_ADMIN,
     REASON_MAX_DURATION,
+    REASON_REPLACED,
+    REASON_VIEWER_LIMIT,
+    REASON_TOKEN_BOUND,
     "other",
 ];
 
@@ -68,6 +77,9 @@ pub fn end_reason(raw: Option<&str>, cancelled: bool) -> &'static str {
             REASON_SLOW_CONSUMER => REASON_SLOW_CONSUMER,
             REASON_ADMIN => REASON_ADMIN,
             REASON_MAX_DURATION => REASON_MAX_DURATION,
+            REASON_REPLACED => REASON_REPLACED,
+            REASON_VIEWER_LIMIT => REASON_VIEWER_LIMIT,
+            REASON_TOKEN_BOUND => REASON_TOKEN_BOUND,
             _ => "other",
         },
     }
@@ -115,6 +127,8 @@ pub enum SessionProtocol {
     Icecast,
     /// RTSP or RTSPS client of an `rtsp` output.
     Rtsp,
+    /// WebRTC viewer of a `webrtc` output (WHEP).
+    WebRtc,
 }
 
 impl SessionProtocol {
@@ -129,6 +143,7 @@ impl SessionProtocol {
             Self::Rtmp => "rtmp",
             Self::Icecast => "icecast",
             Self::Rtsp => "rtsp",
+            Self::WebRtc => "webrtc",
         }
     }
 }
@@ -562,6 +577,24 @@ pub struct Session {
     ended_hint: OnceLock<SystemTime>,
     /// Set once the end of the session went to the observer.
     reported: AtomicBool,
+    /// The viewer of a signed token, set when the session is admitted ([`admit_viewer`]).
+    viewer: OnceLock<SessionViewer>,
+    /// The session was switched to a notice stream: it no longer counts for its viewer.
+    noticed: AtomicBool,
+    /// Whether the serving output can switch this session to a notice stream (it called
+    /// [`Session::notice_requests`]).
+    notice_capable: AtomicBool,
+    /// Where an output that can switch the session learns the notice stream.
+    notice: watch::Sender<Option<NoticeTarget>>,
+    /// The registry the session belongs to (for the per-viewer limit).
+    registry: Weak<Inner>,
+}
+
+/// The viewer a session was admitted for by a signed token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SessionViewer {
+    viewer: Option<String>,
+    token_fp: String,
 }
 
 impl Session {
@@ -720,6 +753,38 @@ impl Session {
         self.reason.get().map(String::as_str)
     }
 
+    /// The viewer id of the signed token that admitted the session (`sub`), if any.
+    pub fn viewer(&self) -> Option<&str> {
+        self.viewer.get().and_then(|v| v.viewer.as_deref())
+    }
+
+    /// The fingerprint of the signed token that admitted the session, if any.
+    pub fn token_fp(&self) -> Option<&str> {
+        self.viewer.get().map(|v| v.token_fp.as_str())
+    }
+
+    /// Whether the session was switched to a notice stream.
+    pub fn is_noticed(&self) -> bool {
+        self.noticed.load(Ordering::Acquire)
+    }
+
+    /// For an output that can switch a running session to another stream: marks the session
+    /// as able to, and returns where the notice stream arrives when the per-viewer limit
+    /// (`on_limit: "notice"`) picks this session. The output switches, then ends this session
+    /// with [`REASON_REPLACED`] itself.
+    pub fn notice_requests(&self) -> watch::Receiver<Option<NoticeTarget>> {
+        self.notice_capable.store(true, Ordering::Release);
+        self.notice.subscribe()
+    }
+
+    /// Whether the session counts for `viewer`: live, not switched to a notice stream.
+    fn counts_for(&self, viewer: &str) -> bool {
+        !self.is_closed()
+            && !self.is_noticed()
+            && !self.reported.load(Ordering::Acquire)
+            && self.viewer() == Some(viewer)
+    }
+
     /// Plain copy for the API.
     pub fn snapshot(&self) -> SessionSnapshot {
         SessionSnapshot {
@@ -736,6 +801,7 @@ impl Session {
             client_claimed: self.claimed.clone(),
             client_app: self.app.clone(),
             player: self.player(),
+            viewer: self.viewer().map(str::to_owned),
             started_at: self.started_at,
             age: self.started.elapsed(),
             bytes_sent: self.bytes_sent.get(),
@@ -775,6 +841,8 @@ pub struct SessionSnapshot {
     pub client_app: Option<String>,
     /// The player: named on the play URL, else matched by user agent; informational only.
     pub player: Option<String>,
+    /// The viewer id of the signed token that admitted the session (`sub`).
+    pub viewer: Option<String>,
     /// Wall-clock start time.
     pub started_at: SystemTime,
     /// Time since the start.
@@ -809,9 +877,153 @@ pub trait SessionObserver: Send + Sync + fmt::Debug + 'static {
     fn ended(&self, end: &SessionEnd);
 }
 
+/// The sessions admitted by a signed viewer token, by viewer and by token fingerprint, so the
+/// per-viewer limit and the HLS/DASH continuation never scan every session.
+#[derive(Default)]
+struct ViewerIndex {
+    by_viewer: HashMap<String, BTreeMap<SessionId, Arc<Session>>>,
+    by_token: HashMap<String, BTreeMap<SessionId, Arc<Session>>>,
+    /// The client each token bound to one session (`bind: "session"`) belongs to, by token
+    /// fingerprint, until the token expires.
+    bindings: HashMap<String, Binding>,
+    /// When expired bindings were last swept.
+    swept: Option<Instant>,
+}
+
+/// The client a bound token belongs to.
+#[derive(Debug, Clone)]
+struct Binding {
+    client: TokenClient,
+    until: SystemTime,
+}
+
+/// How often expired token bindings are swept.
+const BINDING_SWEEP: Duration = Duration::from_secs(60);
+
+/// The client a token bound to one session belongs to (see [`crate::SessionBind`]): the
+/// client address, and for HLS and DASH also the `User-Agent` (their requests are one session
+/// per token, so the address alone cannot tell two players behind one router apart).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenClient {
+    /// The client address (canonical: an IPv4-mapped IPv6 address is the IPv4 address).
+    pub ip: Option<IpAddr>,
+    /// The `User-Agent`, for HLS and DASH only.
+    pub user_agent: Option<String>,
+}
+
+impl TokenClient {
+    /// The client of an access request.
+    #[must_use]
+    pub fn of_request(r: &crate::access::AccessRequest) -> Self {
+        use crate::access::AccessProtocol;
+        let request_based = matches!(r.protocol, AccessProtocol::Hls | AccessProtocol::Dash);
+        Self {
+            ip: r.ip.map(|ip| ip.to_canonical()),
+            user_agent: request_based.then(|| r.user_agent.clone()).flatten(),
+        }
+    }
+
+    /// The client of a session.
+    #[must_use]
+    pub fn of_session(s: &Session) -> Self {
+        let request_based = matches!(s.protocol, SessionProtocol::Hls | SessionProtocol::Dash);
+        Self {
+            ip: s.remote.map(|a| a.ip().to_canonical()),
+            user_agent: request_based.then(|| s.user_agent.clone()).flatten(),
+        }
+    }
+
+    /// Whether a request of `self` may use a token bound to `bound`. The `User-Agent` only
+    /// counts when both sides know one (a binding made over a connection, whose client sends
+    /// none, accepts HLS requests from the same address).
+    fn matches(&self, bound: &Self) -> bool {
+        self.ip == bound.ip
+            && match (&self.user_agent, &bound.user_agent) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            }
+    }
+}
+
+impl ViewerIndex {
+    fn insert(&mut self, session: &Arc<Session>) {
+        let Some(v) = session.viewer.get() else {
+            return;
+        };
+        // A session whose guard is already being dropped (it reports before it leaves the
+        // index) would never be removed again.
+        if session.reported.load(Ordering::Acquire) {
+            return;
+        }
+        self.by_token
+            .entry(v.token_fp.clone())
+            .or_default()
+            .insert(session.id, Arc::clone(session));
+        if let Some(viewer) = &v.viewer {
+            self.by_viewer
+                .entry(viewer.clone())
+                .or_default()
+                .insert(session.id, Arc::clone(session));
+        }
+    }
+
+    fn remove(&mut self, session: &Session) {
+        let Some(v) = session.viewer.get() else {
+            return;
+        };
+        let drop_from = |map: &mut HashMap<String, BTreeMap<SessionId, Arc<Session>>>,
+                         key: &str| {
+            if let Some(set) = map.get_mut(key) {
+                set.remove(&session.id);
+                if set.is_empty() {
+                    map.remove(key);
+                }
+            }
+        };
+        drop_from(&mut self.by_token, &v.token_fp);
+        if let Some(viewer) = &v.viewer {
+            drop_from(&mut self.by_viewer, viewer);
+        }
+    }
+
+    /// Forgets the bindings of expired tokens, at most every [`BINDING_SWEEP`].
+    fn sweep_bindings(&mut self) {
+        let now = Instant::now();
+        if self
+            .swept
+            .is_some_and(|t| now.saturating_duration_since(t) < BINDING_SWEEP)
+        {
+            return;
+        }
+        self.swept = Some(now);
+        let wall = SystemTime::now();
+        self.bindings.retain(|_, b| b.until > wall);
+    }
+
+    /// The client the token of fingerprint `fp` is bound to, while the token is valid.
+    fn binding(&self, fp: &str) -> Option<&TokenClient> {
+        self.bindings
+            .get(fp)
+            .filter(|b| b.until > SystemTime::now())
+            .map(|b| &b.client)
+    }
+
+    /// The sessions of `viewer` that count for its limit, oldest first.
+    fn counting(&self, viewer: &str) -> Vec<&Arc<Session>> {
+        self.by_viewer
+            .get(viewer)
+            .map(|set| set.values().filter(|s| s.counts_for(viewer)).collect())
+            .unwrap_or_default()
+    }
+}
+
 struct Inner {
     next_id: AtomicU64,
     sessions: Mutex<BTreeMap<SessionId, Arc<Session>>>,
+    /// Lock order: `sessions` is never taken while `viewers` is held.
+    viewers: Mutex<ViewerIndex>,
+    /// Where the notice stream of the per-viewer limit is looked up ([`SessionRegistry::set_view`]).
+    view: ArcSwapOption<SupervisorView>,
     access: AccessGate,
     observer: ArcSwap<Option<Arc<dyn SessionObserver>>>,
     clients: Arc<ArcSwap<KnownClients>>,
@@ -822,6 +1034,8 @@ impl Default for Inner {
         Self {
             next_id: AtomicU64::new(0),
             sessions: Mutex::default(),
+            viewers: Mutex::default(),
+            view: ArcSwapOption::empty(),
             access: AccessGate::default(),
             observer: ArcSwap::from_pointee(None),
             clients: Arc::new(ArcSwap::from_pointee(KnownClients::default())),
@@ -850,6 +1064,10 @@ impl Inner {
 
     fn lock(&self) -> MutexGuard<'_, BTreeMap<SessionId, Arc<Session>>> {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn viewers(&self) -> MutexGuard<'_, ViewerIndex> {
+        self.viewers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -953,6 +1171,11 @@ impl SessionRegistry {
             closed_at: OnceLock::new(),
             ended_hint: OnceLock::new(),
             reported: AtomicBool::new(false),
+            viewer: OnceLock::new(),
+            noticed: AtomicBool::new(false),
+            notice_capable: AtomicBool::new(false),
+            notice: watch::Sender::new(None),
+            registry: Arc::downgrade(&self.inner),
         });
         sessions.insert(id, Arc::clone(&session));
         drop(sessions);
@@ -1032,6 +1255,111 @@ impl SessionRegistry {
         self.inner.lock().is_empty()
     }
 
+    /// A handle that does not keep the registry alive (for an access decider that the
+    /// registry itself holds through its gate).
+    #[must_use]
+    pub fn downgrade(&self) -> WeakSessionRegistry {
+        WeakSessionRegistry(Arc::downgrade(&self.inner))
+    }
+
+    /// The live sessions of `viewer` that count for its limit (not closed, not switched to
+    /// a notice stream), oldest first.
+    #[must_use]
+    pub fn viewer_sessions(&self, viewer: &str) -> Vec<Arc<Session>> {
+        self.inner
+            .viewers()
+            .counting(viewer)
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    /// Whether a live session of `output` of `stream` was opened with the token of
+    /// fingerprint `token_fp`: a request-based client (HLS, DASH) that is continuing it.
+    #[must_use]
+    pub fn has_token_session(&self, stream: &StreamId, output: &OutputId, token_fp: &str) -> bool {
+        self.inner
+            .viewers()
+            .by_token
+            .get(token_fp)
+            .is_some_and(|set| {
+                set.values()
+                    .any(|s| !s.is_closed() && &s.stream == stream && &s.output == output)
+            })
+    }
+
+    /// Whether a request of `client` may use the token of fingerprint `token_fp`: always,
+    /// unless the token is bound to one session (`bind: "session"`) of another client.
+    #[must_use]
+    pub fn token_client_allowed(&self, token_fp: &str, client: &TokenClient) -> bool {
+        self.inner
+            .viewers()
+            .binding(token_fp)
+            .is_none_or(|bound| client.matches(bound))
+    }
+
+    /// Installs where the notice stream of the per-viewer limit is looked up (the runtime
+    /// does this once; without it no session can switch to a notice stream).
+    pub fn set_view(&self, view: SupervisorView) {
+        self.inner.view.store(Some(Arc::new(view)));
+    }
+
+    /// The publisher `id` (a stream or multiplex) while it is on air.
+    #[must_use]
+    pub fn publisher(&self, id: &StreamId) -> Option<Publisher> {
+        self.inner.view.load().as_ref()?.publisher(id)
+    }
+
+    /// Opens the session that carries on for `old` on the notice stream of `target` (the
+    /// per-viewer limit picked `old`, see [`Session::notice_requests`]): the same client,
+    /// output and user, no viewer (it does not count for the limit), and it ends after
+    /// `target.duration` ([`REASON_MAX_DURATION`]). Returns it with the notice stream to
+    /// subscribe to; `None` when the notice stream is not on air. `old` is left alone: the
+    /// output ends it with [`REASON_REPLACED`] once it switched.
+    #[must_use]
+    pub fn open_notice(
+        &self,
+        old: &Session,
+        target: &NoticeTarget,
+    ) -> Option<(SessionGuard, Publisher)> {
+        let Some(publisher) = self.publisher(&target.stream) else {
+            tracing::warn!(session = %old.id, notice = %target.stream, "the notice stream is not on air");
+            return None;
+        };
+        let guard = self
+            .open(
+                NewSession {
+                    stream: target.stream.clone(),
+                    output: old.output.clone(),
+                    remote: old.remote,
+                    user_agent: old.user_agent.clone(),
+                    protocol: old.protocol,
+                    peer_info: old.peer_info.clone(),
+                    user: old.user.clone(),
+                    query: old.query.clone(),
+                    parent_cancel: CancellationToken::new(),
+                },
+                None,
+            )
+            .ok()?;
+        crate::access::enforce_max_duration(guard.session(), target.duration);
+        tracing::info!(
+            session = %old.id,
+            notice_session = %guard.session().id,
+            notice = %target.stream,
+            protocol = old.protocol.as_str(),
+            "switching a session over the viewer limit to the notice stream"
+        );
+        Some((guard, publisher))
+    }
+
+    /// Whether the viewer index is empty (tests).
+    #[cfg(test)]
+    pub(crate) fn inner_viewer_index_is_empty(&self) -> bool {
+        let index = self.inner.viewers();
+        index.by_viewer.is_empty() && index.by_token.is_empty()
+    }
+
     /// Number of live sessions of one output.
     pub fn count(&self, stream: &StreamId, output: &OutputId) -> usize {
         self.inner
@@ -1040,6 +1368,173 @@ impl SessionRegistry {
             .filter(|s| &s.stream == stream && &s.output == output)
             .count()
     }
+}
+
+/// A [`SessionRegistry`] that is not kept alive by this handle.
+#[derive(Debug, Clone, Default)]
+pub struct WeakSessionRegistry(Weak<Inner>);
+
+impl WeakSessionRegistry {
+    /// The registry, while it exists.
+    #[must_use]
+    pub fn upgrade(&self) -> Option<SessionRegistry> {
+        self.0.upgrade().map(|inner| SessionRegistry { inner })
+    }
+}
+
+/// How long an output that can switch to a notice stream has to do it before the session is
+/// ended anyway.
+const NOTICE_SWITCH_GRACE: Duration = Duration::from_secs(10);
+
+/// Records the viewer of `grant` in `session` and enforces the viewer's limit over the
+/// registry the session belongs to. The sessions of the viewer are ordered by age; with
+/// `max_streams` = n the n newest stay ([`OnLimit::KillOldest`], [`OnLimit::Notice`]) or the n
+/// oldest stay ([`OnLimit::Refuse`]). Decided under the lock of the viewer index, so
+/// concurrent admissions of one viewer converge on the same survivors.
+pub(crate) fn admit_viewer(session: &Arc<Session>, grant: &ViewerGrant) {
+    if session
+        .viewer
+        .set(SessionViewer {
+            viewer: grant.viewer.clone(),
+            token_fp: grant.token_fp.clone(),
+        })
+        .is_err()
+    {
+        // Admitted for a viewer before (a session is admitted once).
+        return;
+    }
+    let Some(inner) = session.registry.upgrade() else {
+        return;
+    };
+    inner.viewers().insert(session);
+    if let Some(bind) = &grant.bind
+        && !bind_session(&inner, session, &grant.token_fp, bind.until)
+    {
+        return;
+    }
+    let (Some(viewer), Some(limit)) = (grant.viewer.as_deref(), grant.limit.as_ref()) else {
+        return;
+    };
+    let max = usize::try_from(limit.max_streams.max(1)).unwrap_or(usize::MAX);
+    let mut close = Vec::new();
+    let mut notice = Vec::new();
+    {
+        let index = inner.viewers();
+        let mine = index.counting(viewer);
+        if mine.len() <= max {
+            return;
+        }
+        let excess = mine.len() - max;
+        match limit.on_limit {
+            OnLimit::Refuse => {
+                close.extend(
+                    mine[max..]
+                        .iter()
+                        .map(|s| (Arc::clone(s), REASON_VIEWER_LIMIT)),
+                );
+            }
+            OnLimit::KillOldest => {
+                close.extend(
+                    mine[..excess]
+                        .iter()
+                        .map(|s| (Arc::clone(s), REASON_REPLACED)),
+                );
+            }
+            OnLimit::Notice => {
+                for s in &mine[..excess] {
+                    if limit.notice.is_some() && s.notice_capable.load(Ordering::Acquire) {
+                        s.noticed.store(true, Ordering::Release);
+                        notice.push(Arc::clone(s));
+                    } else {
+                        close.push((Arc::clone(s), REASON_REPLACED));
+                    }
+                }
+            }
+        }
+    }
+    for (s, reason) in close {
+        tracing::info!(
+            session = %s.id,
+            stream = %s.stream,
+            output = %s.output,
+            reason,
+            max_streams = limit.max_streams,
+            "viewer over its stream limit; closing the session"
+        );
+        s.close(reason);
+    }
+    let Some(target) = limit.notice.clone() else {
+        return;
+    };
+    for s in notice {
+        tracing::info!(
+            session = %s.id,
+            stream = %s.stream,
+            output = %s.output,
+            notice = %target.stream,
+            max_streams = limit.max_streams,
+            "viewer over its stream limit; switching the session to the notice stream"
+        );
+        s.notice.send_replace(Some(target.clone()));
+        // An output that does not switch in time ends the session as `kill_oldest` would.
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                tokio::select! {
+                    () = s.cancel.cancelled() => {}
+                    () = tokio::time::sleep(NOTICE_SWITCH_GRACE) => s.close(REASON_REPLACED),
+                }
+            });
+        }
+    }
+}
+
+/// Enforces a token bound to one session on a session it just admitted: the first session
+/// binds the token to its client; a session of another client ends with
+/// [`REASON_TOKEN_BOUND`]; the earlier sessions of the same client end with
+/// [`REASON_REPLACED`] (a reconnect takes over). Returns whether `session` stays.
+fn bind_session(inner: &Inner, session: &Arc<Session>, fp: &str, until: SystemTime) -> bool {
+    let me = TokenClient::of_session(session);
+    let mut replaced = Vec::new();
+    {
+        let mut index = inner.viewers();
+        index.sweep_bindings();
+        match index.binding(fp) {
+            Some(bound) if !me.matches(bound) => {
+                drop(index);
+                tracing::info!(
+                    session = %session.id,
+                    stream = %session.stream,
+                    output = %session.output,
+                    "token bound to another client; closing the session"
+                );
+                session.close(REASON_TOKEN_BOUND);
+                return false;
+            }
+            Some(_) => {}
+            None => {
+                index
+                    .bindings
+                    .insert(fp.to_owned(), Binding { client: me, until });
+            }
+        }
+        if let Some(set) = index.by_token.get(fp) {
+            replaced.extend(
+                set.values()
+                    .filter(|s| s.id != session.id && !s.is_closed() && !s.is_noticed())
+                    .cloned(),
+            );
+        }
+    }
+    for s in replaced {
+        tracing::info!(
+            session = %s.id,
+            stream = %s.stream,
+            output = %s.output,
+            "token bound to one session reused by its client; closing the older session"
+        );
+        s.close(REASON_REPLACED);
+    }
+    true
 }
 
 /// Keeps a session registered; dropping it removes the session from the registry.
@@ -1063,6 +1558,7 @@ impl Drop for SessionGuard {
         // registry to drain and then flushes the record writer cannot miss a record.
         self.inner.report(&self.session);
         self.inner.lock().remove(&self.session.id);
+        self.inner.viewers().remove(&self.session);
         tracing::info!(
             session = %self.session.id,
             stream = %self.session.stream,

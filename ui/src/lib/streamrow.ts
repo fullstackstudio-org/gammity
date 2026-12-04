@@ -6,6 +6,9 @@
 
 import { targetOf } from './streamcfg.ts';
 
+/** The provisioning source that made and keeps a stream (`provisioned` in its config), or null: the "from <source>" badge. */
+export { provisionedOf as managedBy } from './provisionview.ts';
+
 type Obj = Record<string, unknown>;
 
 const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -177,6 +180,7 @@ const OUTPUT_LABELS: Record<string, string> = {
   udp: 'UDP',
   rtp: 'RTP',
   srt: 'SRT',
+  rist: 'RIST',
   rtmp: 'RTMP',
   rtsp: 'RTSP',
   webrtc: 'WebRTC',

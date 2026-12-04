@@ -141,6 +141,7 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("PATCH", "/media/{id}", "media.rename"),
     ("DELETE", "/media/{id}", "media.delete"),
     ("POST", "/media/{id}/variants", "media.variant"),
+    ("PUT", "/media/{id}/file", "media.replace"),
     ("POST", "/multiplexes", "multiplex.create"),
     ("PUT", "/multiplexes/{id}", "multiplex.update"),
     ("PATCH", "/multiplexes/{id}", "multiplex.update"),
@@ -160,6 +161,10 @@ const ACTIONS: &[(&str, &str, &str)] = &[
         "adapter.scan_streams",
     ),
     ("DELETE", "/scans/{id}", "scan.delete"),
+    ("POST", "/captures", "capture.start"),
+    ("POST", "/captures/{id}/stop", "capture.stop"),
+    ("DELETE", "/captures/{id}", "capture.delete"),
+    ("GET", "/captures/{id}/download", "capture.download"),
     ("POST", "/users", "user.create"),
     ("PUT", "/users/{name}", "user.update"),
     ("DELETE", "/users/{name}", "user.delete"),
@@ -173,6 +178,8 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("DELETE", "/streams/{id}/dvr", "dvr.delete"),
     ("POST", "/softcams/{id}/reconnect", "softcam.reconnect"),
     ("POST", "/epg/sources/{id}/refresh", "epg.refresh"),
+    ("POST", "/provisioning/{id}/run", "provisioning.run"),
+    ("POST", "/provisioning/{id}/apply", "provisioning.apply"),
     ("POST", "/system/update", "system.update"),
     ("POST", "/auth/logout", "auth.logout"),
     ("POST", "/tokens", "token.create"),
@@ -213,6 +220,10 @@ fn is_exempt(template: &str) -> bool {
 /// Whether a request is a mutation the audit log covers.
 #[must_use]
 pub fn is_audited(method: &Method, template: &str) -> bool {
+    // A download of stream content is recorded like a change.
+    if *method == Method::GET && template == "/captures/{id}/download" {
+        return true;
+    }
     !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) && !is_exempt(template)
 }
 

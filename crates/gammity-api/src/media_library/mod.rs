@@ -57,6 +57,12 @@ pub struct Meta {
     pub duration_s: Option<f64>,
     /// Upload time.
     pub created_ms: i64,
+    /// Codec of the first video stream, in ffmpeg's name (`h264`); needs ffmpeg to be known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_codec: Option<String>,
+    /// Codec of the first audio stream, in ffmpeg's name (`aac`); `None` without audio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_codec: Option<String>,
     /// The format an upload was converted from.
     #[serde(default)]
     pub converted_from: Option<String>,

@@ -538,6 +538,7 @@ fn bare_part(s: &Stream, id: String) -> Stream {
         logo: None,
         image: None,
         tvg_id: None,
+        provisioned: None,
         enabled: s.enabled,
         on_demand: s.on_demand.clone(),
         inputs: Vec::new(),
@@ -731,6 +732,7 @@ fn lower_stream(config: &Config, s: &Stream, t: &StreamTranscode) -> LoweredStre
             priority: sp.priority,
             cpu: None,
             zone: None,
+            gpu_upgrade: true,
         });
     let placement_defaulted = defaulted.is_some();
     let transcoder = Transcoder {

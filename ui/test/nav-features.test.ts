@@ -18,9 +18,9 @@ test('the switch or an existing shared transcoder shows it', () => {
 
 test('streamsTabs leaves the tab out unless asked, but keeps it on its own page', () => {
   const keys = (path: string, show?: boolean) => streamsTabs(path, show).map((t) => t.key);
-  assert.deepEqual(keys('/streams'), ['streams', 'multiplexes', 'media']);
-  assert.deepEqual(keys('/streams', true), ['streams', 'multiplexes', 'transcoders', 'media']);
-  assert.deepEqual(keys('/transcoders'), ['streams', 'multiplexes', 'transcoders', 'media']);
+  assert.deepEqual(keys('/streams'), ['streams', 'multiplexes', 'media', 'provisioning']);
+  assert.deepEqual(keys('/streams', true), ['streams', 'multiplexes', 'transcoders', 'media', 'provisioning']);
+  assert.deepEqual(keys('/transcoders'), ['streams', 'multiplexes', 'transcoders', 'media', 'provisioning']);
   assert.equal(streamsTabs('/transcoders').find((t) => t.key === 'transcoders')?.active, true);
 });
 
@@ -32,8 +32,8 @@ test('the Multiplexes tab is on by default, off by the switch, and kept by exist
   assert.equal(multiplexesTabShown({ ui: { features: { multiplexes: false } }, multiplexes: [] }), false);
   assert.equal(multiplexesTabShown({ ui: { features: { multiplexes: false } }, multiplexes: [{ id: 'm1' }] }), true);
   const keys = (path: string, mux: boolean) => streamsTabs(path, false, mux).map((t) => t.key);
-  assert.deepEqual(keys('/streams', false), ['streams', 'media']);
-  assert.deepEqual(keys('/multiplexes', false), ['streams', 'multiplexes', 'media']);
+  assert.deepEqual(keys('/streams', false), ['streams', 'media', 'provisioning']);
+  assert.deepEqual(keys('/multiplexes', false), ['streams', 'multiplexes', 'media', 'provisioning']);
 });
 
 test('featureOn: mosaic is off and tags are on by default', () => {

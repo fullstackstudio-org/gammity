@@ -118,19 +118,45 @@ fn parse_sei(rbsp: &[u8], out: &mut Vec<CcTriplet>) {
     }
 }
 
+/// Appends the position after every `00 00 01` start code in `es`, in order.
+///
+/// Looks for the `01` byte eight bytes at a time and checks the two bytes before it only
+/// where a word holds one (compressed video has about one `01` byte in 256). Start codes
+/// cannot overlap, so this finds exactly the ones a byte-by-byte scan finds.
+fn start_codes(es: &[u8], starts: &mut Vec<usize>) {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGHS: u64 = 0x8080_8080_8080_8080;
+    let check = |j: usize, starts: &mut Vec<usize>| {
+        if es[j] == 1 && es[j - 1] == 0 && es[j - 2] == 0 {
+            starts.push(j + 1);
+        }
+    };
+    // `j` is the position of the `01` byte.
+    let mut j = 2;
+    while let Some(word) = es.get(j..j + 8) {
+        let mut bytes = [0; 8];
+        bytes.copy_from_slice(word);
+        let x = u64::from_le_bytes(bytes) ^ ONES;
+        // Nonzero when some byte of `x` is zero, i.e. some byte of the word is 01 (may flag
+        // more bytes than that; every candidate is checked).
+        if x.wrapping_sub(ONES) & !x & HIGHS != 0 {
+            for k in j..j + 8 {
+                check(k, starts);
+            }
+        }
+        j += 8;
+    }
+    while j < es.len() {
+        check(j, starts);
+        j += 1;
+    }
+}
+
 /// Finds the caption triplets in (the start of) an access unit in Annex B form and
 /// appends them to `out`.
 pub fn extract(codec: CcCodec, es: &[u8], out: &mut Vec<CcTriplet>) {
     let mut starts = Vec::new();
-    let mut i = 0;
-    while i + 3 <= es.len() {
-        if es[i] == 0 && es[i + 1] == 0 && es[i + 2] == 1 {
-            starts.push(i + 3);
-            i += 3;
-        } else {
-            i += 1;
-        }
-    }
+    start_codes(es, &mut starts);
     for (n, &s) in starts.iter().enumerate() {
         let end = starts
             .get(n + 1)
@@ -673,6 +699,50 @@ pub mod encode {
 mod tests {
     use super::encode::{field1, h264_sei, pac, pop_on};
     use super::*;
+
+    /// The byte-by-byte scan `start_codes` replaced.
+    fn start_codes_naive(es: &[u8]) -> Vec<usize> {
+        let mut starts = Vec::new();
+        let mut i = 0;
+        while i + 3 <= es.len() {
+            if es[i] == 0 && es[i + 1] == 0 && es[i + 2] == 1 {
+                starts.push(i + 3);
+                i += 3;
+            } else {
+                i += 1;
+            }
+        }
+        starts
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn start_codes_match_the_byte_by_byte_scan(
+            es in proptest::collection::vec(proptest::sample::select(vec![0u8, 0, 0, 1, 1, 2, 3, 0xB2, 0xFF]), 0..300)
+        ) {
+            let mut fast = Vec::new();
+            start_codes(&es, &mut fast);
+            proptest::prop_assert_eq!(fast, start_codes_naive(&es));
+        }
+    }
+
+    #[test]
+    fn start_codes_edge_cases() {
+        for es in [
+            &[][..],
+            &[0, 0],
+            &[0, 0, 1],
+            &[0, 0, 0, 1],
+            &[0, 0, 1, 0, 0, 1],
+            &[1, 0, 0, 1, 0],
+            &[0, 0, 0, 0, 0, 1, 0x06, 0, 0, 1],
+            &[5, 5, 0, 0, 1, 9, 0, 0, 2, 0, 0, 1],
+        ] {
+            let mut fast = Vec::new();
+            start_codes(es, &mut fast);
+            assert_eq!(fast, start_codes_naive(es), "{es:?}");
+        }
+    }
 
     fn run(dec: &mut Cea608Decoder, frames: &[(u64, Vec<[u8; 2]>)]) -> Vec<ScreenUpdate> {
         let mut out = Vec::new();

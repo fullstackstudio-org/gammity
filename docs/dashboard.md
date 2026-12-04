@@ -110,9 +110,13 @@ page first; one that must set up two-factor authentication (`auth.require_2fa`) 
 | EPG | What is on now and the health of the sources, see [epg.md](epg.md). |
 | Mosaic | Only when switched on under Settings > Features. The multiviewer wall, see [operations.md](operations.md#mosaic). |
 | Logs | The live server log: search, a level control, stream and module filters, follow live, pause, copy and download. |
-| Cluster | Only when the config has a `cluster`, link peers, upstreams or mirror rules. Tabs: Nodes, Topology, Jobs, Archives, Balancer, Alignment, Link, Shared configuration and Settings; without a `cluster` in the config only Nodes and Link. See [link.md](link.md#the-link-in-the-dashboard), [cluster.md](cluster.md) and [alignment.md](alignment.md). |
-| Servers | Only when `ui.servers` lists other servers (the page is called All servers); the server switcher is in the page header. |
+| Nodes | Every other gammity server and what it is to this one: upstream, downstream, neighbor or managed. The list, **Add node** and a page per node; with a `cluster` also the tabs Topology, Jobs, Archives, Balancer, Alignment, Shared configuration and Settings. The server switcher in the page header lists the nodes that can be opened. See [nodes.md](nodes.md), [link.md](link.md#the-link-in-the-dashboard) and [cluster.md](cluster.md#the-dashboard). The older Cluster, Link and Servers pages are gone; their addresses open Nodes. |
 | Settings | A vertical list of sections, see [Settings](#settings). |
+
+**Nodes** replaces the Cluster, Link and All servers pages: one list for every other server, a wizard to add one and a
+page per node. [nodes.md](nodes.md) has the page by page description.
+
+<!-- screenshot: nodes-list -->
 
 Every page has a title (a breadcrumb on detail pages, for example `Streams > News 24 > Outputs`) and, at the right, the
 status pill: connection, version, streams online of the total (and how many are off air), clients, inbound and outbound
@@ -283,7 +287,7 @@ on that opens the review dialog, off it saves at once and lands on the new strea
 
 1. **Source.** First the kind of source as illustrated choice cards: DVB, SRT, UDP / multicast, HTTP / HLS, File, Media
    (a picture or video of the [media library](media-library.md)), External gammity (a stream of a server outside this
-   cluster, over the link), Another stream, Capture device (see [capture.md](capture.md)) and RTSP / RTMP. A card opens
+   cluster, over the link), Another stream, Capture device (see [capture.md](capture.md)), Capture file (pcap, see [pcap.md](pcap.md)) and RTSP / RTMP. A card opens
    only the essential fields of that kind (for DVB the adapter and service with name, program number and whether it is
    scrambled; for a network source the address with the protocol's settings and, when the server can, a **Probe** that
    reads what the source carries). **Choose another kind** goes back to the cards. A scrambled service shows a
@@ -341,7 +345,9 @@ step of a new stream) and a check with the place in the list and **Make it the m
 form sections: **Failover** (the order as a chain, when to fail over, how long an input must be healthy before the
 stream returns to it; empty follows Settings, Stream defaults) and **When every input has failed** (use the server
 default, keep the last picture, stop, show a picture, play a video, or switch to another stream; with the library
-opening behind the picture and video choices).
+opening behind the picture and video choices). **Capture...** (operators and administrators) records what one input
+receives as a pcap or `.ts` file and lists the captures with their download under the rows; see
+[packet-capture.md](packet-capture.md).
 
 ![A stream's inputs](images/dashboard/stream-inputs.png)
 
@@ -351,7 +357,8 @@ callers are listed; the addresses are worked out from the stream's outputs and t
 role, with the host of the address bar, and an access policy that asks for a token is not added. A click opens the
 output in a drawer with its settings; **Add output** opens a dialog of illustrated choice cards, then the drawer of the
 new output. **Who may watch** (the playback policy of this stream, or the global one) is a section under the list, and
-without a cluster so is **Forward downstream** (which parts of the stream each output carries).
+without a cluster so is **Forward downstream** (which parts of the stream each output carries). **Capture...** records
+what one output sends, the same way ([packet-capture.md](packet-capture.md)).
 
 ![A stream's playback addresses](images/dashboard/stream-output.png)
 
@@ -389,8 +396,9 @@ the Encoder section says which picture the archive records; and the stream list 
 state of the transcoder. To get separate streams for the source
 and every rendition instead, see [transcoding.md](transcoding.md).
 
-**Analysis** shows the PID table with bit rate and continuity errors per PID, the PSI/SI tree and the quality panel for
-the outgoing stream or any input, subtitle tracks, SCTE-35 cues and the error charts; a Log view filtered to the stream
+**Analysis** shows the PID table with bit rate and continuity errors per PID, the PSI/SI tree, the quality panel and
+the [TR 101 290 report](tr101290.md) (priority 1, 2 and 3 tables with a lamp, counts and last error per indicator,
+Export CSV or JSON and Reset counters) for the outgoing stream or any input, subtitle tracks, SCTE-35 cues and the error charts; a Log view filtered to the stream
 and, when the server has them, debug tools (probe an input, capture a few seconds as a `.ts` file, the ECM and control
 word log). **Sessions** lists the viewers of the stream.
 
@@ -443,7 +451,8 @@ Unused, a sort and a drop zone to upload (PNG, JPEG, TS, MP4). Ticking tiles ope
 **Make variant...** and **Download**. Operators can upload, rename and delete files; a file that streams use cannot be
 deleted until they use another one, and the dialog names them.
 
-A tile opens the page of the file (`#/media/<id>`): a preview, the details and path, **Used by**, the **Variants** (the
+A tile opens the page of the file (`#/media/<id>`): a preview (a video plays right there, see
+[Play a video](media-library.md#play-a-video)), **Replace file**, the details and path, **Used by**, the **Variants** (the
 same picture or video resized, converted or transcoded) and **New variant**, with Rename, Download and Delete at the
 top. The same library opens as a dialog behind **Show a picture / Play a video** (When every input has failed) on the
 Inputs tab of a stream and behind the Media source of Add input, where you can also upload a new file and use it at
@@ -523,17 +532,20 @@ the progress of an order, see [letsencrypt.md](letsencrypt.md)); certbot stays a
 that wants it. A change of the listener the page itself uses opens **Reconnect on the new address** with a 60 s
 countdown; see [tls.md](tls.md).
 
-**Link & cluster** has the same Link view as the Cluster page above its form (a server that shares nothing yet has no
-Cluster item in the rail, so this is where you start): peers, upstreams and mirror rules with their live state, managed
-in the block itself, and a form for the link id, the address other servers reach this one at and the SRT settings; the
-cluster's nodes are managed on the Cluster pages. See
-[link.md](link.md#the-link-in-the-dashboard).
+**Link & cluster** is a form for the link id, the address other servers reach this one at, the SRT settings and the
+`cluster` section, with a link to **Nodes**: the servers themselves (peers, upstreams, cluster members, other
+dashboards) are added and edited there, see [nodes.md](nodes.md) and [link.md](link.md#the-link-in-the-dashboard).
 
 **Access** holds the users and the API tokens as two sections with one primary action each ("Add user", "Create token";
 full-width rows with an avatar, role, two-factor state, the networks a user may sign in from and icon actions), two-factor
 sign-in (`auth.require_2fa`: everyone may turn it on for their own account, this decides who has to), remembered
 browsers, the playback and publishing policies and the known clients and players; the access backends and the dashboard
-session settings are under More options.
+session settings are under More options. The **Viewer tokens** block (administrators) is the live side of the signed
+backend ([viewer-tokens.md](viewer-tokens.md)): one button, "Create signing key", makes a key and turns token checking on;
+afterwards it lists the keys with their state (Signing, Active, Retiring until a date, Retired) and offers Show secret,
+Remove, Rotate key (overlap of 1 hour, 1 day, 7 days or immediately), Sign a test token (with ready play links), a field
+to revoke a token id and the JWKS address of Ed25519 keys. The Sessions page and the session statistics show the viewer
+of a session.
 
 **System** starts with **This server** (CPU, memory and the disk of the data directory as equal cells with a meter,
 then host name, system, version, uptime, streams, viewer sessions and the network rates), followed by the **Updates**
@@ -554,5 +566,10 @@ Old addresses redirect: `#/cas` and `#/softcams` to DVB & CAS, `#/users`, `#/set
 and `#/transcoders/capabilities` to System.
 
 ![The network settings](images/dashboard/config-settings.png)
+
+Settings, Alerts opens with **Alert rules** (a row per rule, what it watches in words, who it is about, whether it fires
+now; **Add rule** is a wizard that starts from a template, see [alert-rules.md](alert-rules.md)) above the exporters
+(Slack, Microsoft Teams, Telegram, e-mail, PagerDuty, Opsgenie, webhook, InfluxDB, Zabbix) with **Save & test** and the
+delivery status of each.
 
 ![Alerts: exporters with Save & test](images/dashboard/settings-alerts.png)

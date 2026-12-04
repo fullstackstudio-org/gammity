@@ -24,6 +24,8 @@ use crate::monitoring::AlertEvent;
 pub const DEFAULT_ANSWER_CAP: usize = 64 * 1024;
 /// The answer cap of `epg.fetch`.
 pub const EPG_ANSWER_CAP: usize = 32 * 1024 * 1024;
+/// The answer cap of `source.discover`.
+pub const DISCOVER_ANSWER_CAP: usize = 8 * 1024 * 1024;
 /// How long an `input.resolve` call waits for a free slot (on top of `timeout_ms`).
 pub const RESOLVE_SLOT_WAIT: Duration = Duration::from_secs(30);
 /// Longest reason or error text taken over from a hook.
@@ -122,6 +124,11 @@ pub struct CallOpts {
     /// A test call (`POST /hooks/test`): `test: true` in the body, the breaker is neither
     /// asked nor told, nothing is counted.
     pub test: bool,
+    /// A notify call (a batch of events): any `2xx` (a script: exit status `0`) acknowledges
+    /// the batch and is [`HookAnswer::NoOpinion`] whatever the body; `408` and `429` are
+    /// [`HookFailure::Status`] (retried, and counted by the breaker); any other `4xx` (a
+    /// script: exit status `10`) is [`HookAnswer::Refused`] (the batch is dropped).
+    pub notify: bool,
 }
 
 impl CallOpts {
@@ -132,6 +139,7 @@ impl CallOpts {
             slot_wait: SlotWait::Separate(RESOLVE_SLOT_WAIT),
             answer_cap: DEFAULT_ANSWER_CAP,
             test: false,
+            notify: false,
         }
     }
 
@@ -142,6 +150,7 @@ impl CallOpts {
             slot_wait: SlotWait::WithinTimeout,
             answer_cap: DEFAULT_ANSWER_CAP,
             test: false,
+            notify: false,
         }
     }
 
@@ -152,6 +161,39 @@ impl CallOpts {
             slot_wait: SlotWait::Separate(RESOLVE_SLOT_WAIT),
             answer_cap: EPG_ANSWER_CAP,
             test: false,
+            notify: false,
+        }
+    }
+
+    /// `output.resolve`: like `input.resolve` (a separate slot wait of 30 s, the default cap).
+    #[must_use]
+    pub fn output_resolve() -> Self {
+        Self::resolve()
+    }
+
+    /// A notify delivery (`session.events` and the other event hooks): the slot wait counts
+    /// inside `timeout_ms` (delivery is one batch at a time anyway), the default cap (the body
+    /// is not read), and the acknowledgement rule of [`CallOpts::notify`].
+    #[must_use]
+    pub fn notify() -> Self {
+        Self {
+            slot_wait: SlotWait::WithinTimeout,
+            answer_cap: DEFAULT_ANSWER_CAP,
+            test: false,
+            notify: true,
+        }
+    }
+
+    /// `source.discover`: the slot wait counts inside `timeout_ms`, a cap of 8 MiB (an answer
+    /// above the default cap is handed over unparsed, for the caller to parse off the async
+    /// threads).
+    #[must_use]
+    pub fn discover() -> Self {
+        Self {
+            slot_wait: SlotWait::WithinTimeout,
+            answer_cap: DISCOVER_ANSWER_CAP,
+            test: false,
+            notify: false,
         }
     }
 
@@ -160,6 +202,27 @@ impl CallOpts {
     pub fn as_test(mut self) -> Self {
         self.test = true;
         self
+    }
+}
+
+/// How a transport reads and sorts an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Reading {
+    /// The largest answer accepted.
+    pub cap: usize,
+    /// Up to this size an answer is checked to be a JSON object by the transport.
+    pub default_cap: usize,
+    /// The acknowledgement rule of a notify call ([`CallOpts::notify`]).
+    pub notify: bool,
+}
+
+impl Reading {
+    fn of(opts: CallOpts) -> Self {
+        Self {
+            cap: opts.answer_cap,
+            default_cap: DEFAULT_ANSWER_CAP,
+            notify: opts.notify,
+        }
     }
 }
 
@@ -397,26 +460,10 @@ impl HookCaller {
             let _in_flight = InFlight::new(stats);
             went_out_ref.store(true, Ordering::Relaxed);
             match transport {
-                Transport::Http(t) => {
-                    t.send(
-                        point,
-                        delivery_ref,
-                        body,
-                        opts.answer_cap,
-                        DEFAULT_ANSWER_CAP,
-                    )
-                    .await
-                }
+                Transport::Http(t) => t.send(point, delivery_ref, body, Reading::of(opts)).await,
                 Transport::Script(t) => {
-                    t.send(
-                        point,
-                        delivery_ref,
-                        body,
-                        opts.answer_cap,
-                        DEFAULT_ANSWER_CAP,
-                        deadline,
-                    )
-                    .await
+                    t.send(point, delivery_ref, body, Reading::of(opts), deadline)
+                        .await
                 }
             }
         };

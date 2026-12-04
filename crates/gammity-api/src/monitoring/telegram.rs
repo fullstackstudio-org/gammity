@@ -90,19 +90,33 @@ impl Telegram {
         })
     }
 
-    /// The request body of `event`.
-    fn body(&self, event: &AlertEvent) -> String {
-        let fields = self.ctx.fields(event);
-        let text = match &self.template {
-            Some(t) => t.render(&fields, Escape::None),
-            None => fields.describe(),
+    /// The request bodies of `batch`: one per event, or one for all of them when the events
+    /// were grouped and there is no template of the operator's own.
+    fn bodies(&self, batch: &[AlertEvent]) -> Vec<String> {
+        let texts: Vec<String> = match &self.template {
+            Some(t) => batch
+                .iter()
+                .map(|e| t.render(&self.ctx.fields(e), Escape::None))
+                .collect(),
+            None => {
+                let lines: Vec<String> = batch
+                    .iter()
+                    .map(|e| self.ctx.fields(e).describe())
+                    .collect();
+                vec![lines.join("\n")]
+            }
         };
-        json!({
-            "chat_id": self.chat_id,
-            "text": clip(&text),
-            "disable_web_page_preview": true,
-        })
-        .to_string()
+        texts
+            .iter()
+            .map(|text| {
+                json!({
+                    "chat_id": self.chat_id,
+                    "text": clip(text),
+                    "disable_web_page_preview": true,
+                })
+                .to_string()
+            })
+            .collect()
     }
 
     /// What must not show up in a message: the token, its secret half and the request URL.
@@ -143,12 +157,12 @@ impl Telegram {
 
 impl Delivery for Telegram {
     async fn deliver(&self, batch: &[AlertEvent]) -> Result<(), DeliveryError> {
-        for event in batch {
+        for body in self.bodies(batch) {
             let result = self
                 .client
                 .post(&self.url)
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(self.body(event))
+                .body(body)
                 .send()
                 .await;
             let response = match result {

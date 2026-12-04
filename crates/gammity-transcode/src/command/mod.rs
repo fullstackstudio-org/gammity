@@ -233,6 +233,9 @@ pub struct RenditionCommand {
     /// restores after ffmpeg (ffmpeg writes them as private PES, see
     /// [`BuildNote::Scte35Restored`]).
     pub scte35_pids: Vec<u16>,
+    /// The video is encoded as AV1: gammity rewrites ffmpeg's AV1 into the AOM transport
+    /// stream format (registration and video descriptor, start codes, `stream_id` 0xBD).
+    pub av1: bool,
 }
 
 /// Something the builder decided that the operator should be able to see.
@@ -743,6 +746,7 @@ pub fn build_with(
             url,
             notes,
             scte35_pids,
+            av1: matches!(&rendition.video, Video::Encode(v) if v.codec == VideoCodec::Av1),
         });
     }
     Ok(FfmpegCommand {

@@ -133,7 +133,7 @@ export function candidateStreams(streams: Obj[], query = ''): CandidateStream[] 
 }
 
 export interface InlineHelperOptions extends StartOptions {
-  codec?: 'h264' | 'hevc';
+  codec?: 'h264' | 'hevc' | 'av1';
   hw?: string;
 }
 
@@ -144,15 +144,16 @@ export interface InlineHelperOptions extends StartOptions {
  */
 export function inlineSection(opts: InlineHelperOptions): Obj {
   const section = startSection(opts);
-  if (!opts.profile && opts.codec === 'hevc') {
+  if (!opts.profile && (opts.codec === 'hevc' || opts.codec === 'av1')) {
+    const codec = opts.codec;
     section.renditions = (section.renditions as Obj[]).map((r) => {
       const v: Obj = isObj(r.video) ? { ...r.video } : {};
-      v.codec = 'hevc';
+      v.codec = codec;
       delete v.profile;
       const rate = v.bitrate_kbps;
       if (typeof rate === 'number') {
-        // HEVC needs about 60% of the H.264 bitrate for the same picture.
-        const lower = Math.round(rate * 0.6);
+        // HEVC needs about 60% of the H.264 bitrate for the same picture, AV1 about half.
+        const lower = Math.round(rate * (codec === 'av1' ? 0.5 : 0.6));
         v.bitrate_kbps = lower;
         if (typeof v.max_bitrate_kbps === 'number') v.max_bitrate_kbps = Math.round(lower * 1.5);
       }

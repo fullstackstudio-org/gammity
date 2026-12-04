@@ -405,9 +405,9 @@ archive holds the most of the retention window and shows its state per node in `
 [cluster.md](cluster.md#dvr-replication-between-nodes).
 
 Also in a cluster, a request for a range this node's archive lacks and another node holds is answered through that
-node: `cluster.dvr_fallback` (or the node's own `dvr.fallback`) is `proxy` (the default since 0.8.1: this node
+node: `cluster.dvr_fallback` (or the node's own `dvr.fallback`) is `proxy` (the default since 0.8.2: this node
 authorises the viewer and plays the other node's answer through the cluster link), `redirect` (`302` to the node's
-`play_url`, same path and query, marked `_r=1` so it is never redirected again; the default before 0.8.1) or `off`
+`play_url`, same path and query, marked `_r=1` so it is never redirected again; the default before 0.8.2) or `off`
 (`404`). While the setting is left out, an encrypted archive (`dvr.encryption`) is redirected, because the relay is
 clear. A stream with `dvr: { "enabled": false }` is a delivery node for the catch-up of the nodes that record it;
 `programme-{unix}` and the programmes list count their ranges as recorded. See
@@ -416,7 +416,8 @@ clear. A stream with `dvr: { "enabled": false }` is a delivery node for the catc
 Each node of a cluster can also have a DVR policy (`cluster.nodes[].dvr`): which channels it records
 (`record`), the most hours it keeps (`retention_h`, a ceiling over the streams' own retention), whether it exchanges
 archive data with other nodes (`storage_sync`) and its own `fallback`. A channel a node does not record is served
-there through the fallback. See [cluster.md](cluster.md#dvr-policy-per-node).
+there through the fallback. In the dashboard it is the **Recording on this server** section of the node page; see
+[nodes.md](nodes.md#dvr-per-server) and [cluster.md](cluster.md#dvr-policy-per-node).
 
 ### Access
 
@@ -508,9 +509,17 @@ The same play listeners and the same Flussonic alias as the playlists, below `/d
 | File | Answer |
 |---|---|
 | `{unix}-preview.jpg` | JPEG of the nearest keyframe at or before `unix` (Unix seconds), 320 pixels wide. Made with the preview decoder (`ffmpeg`, `settings.ffmpeg_path`, as for the JPEG previews of live streams): without `ffmpeg` it is a 503 `preview_unavailable`. |
+| `YYYY/MM/DD/HH/MM/SS-preview.jpg` | Flussonic's dated form of the picture above, in UTC: `/news/2026/11/30/12/00/05-preview.jpg` is `1796040005-preview.jpg`. Below `/dvr/{stream}/` and at the alias. Four digits for the year and two for each of the others; a date that does not exist (13th month, 30 February, hour 24, second 60) or lies outside 2000 to 2100 is not a thumbnail file. |
 | `{unix}-preview.mp4` | The same keyframe as a one-frame MP4 (`video/mp4`, H.264 and HEVC), at the size it was encoded. No `ffmpeg` is needed: the picture is wrapped, not decoded. A `unix` that is not the keyframe's own second is answered with a 302 to the one that is, so every keyframe has one address (the query string, a token, goes along). |
+| `YYYY/MM/DD/HH/MM/SS-preview.mp4` | The dated form of the MP4. The 302 to the keyframe's second keeps the form the client used: a dated request is sent to the dated address, a plain one to the plain address. |
 | `preview.mp4` | A 302 to the `{unix}-preview.mp4` of the newest keyframe in the archive. |
 | `thumbnails-{from}-{duration}.vtt` | A WebVTT thumbnail track for the range (at most `max_clip_h` hours): one cue every 5 seconds, more when the range is long (at most 200 cues), only where something was recorded. Every cue points at the `{unix}-preview.jpg` of its time, with the query string of the request. There is no sprite sheet: the pictures are fetched one by one, and the browser cache keeps them. |
+
+**Live picture.** With `settings.dvr.flussonic_urls`, `/{stream}/preview.jpg` is Flussonic's live still: the picture of
+the preview output of the stream, answered exactly as `/preview/{id}.jpg` is (same access gate, modes, headers and
+errors, see [api.md](api.md#previews)). The stream needs no `dvr` section for it, but it needs a `preview` output;
+without one the answer is `404 preview_disabled`. It is not an archive file, so `/dvr/{stream}/preview.jpg` does not
+exist. There is no live `preview.mp4`: `/{stream}/preview.mp4` is the archive's newest keyframe, as above.
 
 The keyframe is the first one of the segment at the time. A segment that does not start with a keyframe (radio, or an
 encoder that missed it) uses the one before it, but never across a gap or a discontinuity: a time in a hole, before the
@@ -528,6 +537,9 @@ share the limit of `settings.preview_concurrency` with the live previews, so a s
 # A picture of 12:00:05 UTC on 30 November 2026, and the one-frame MP4 of the same keyframe:
 curl -o still.jpg http://host:8000/dvr/news/1796040005-preview.jpg
 curl -L -o still.mp4 http://host:8000/dvr/news/1796040005-preview.mp4
+# The same picture at Flussonic's dated address, and the live picture of the stream:
+curl -o still.jpg http://host:8000/news/2026/11/30/12/00/05-preview.jpg
+curl -o live.jpg http://host:8000/news/preview.jpg
 ```
 
 ## API
@@ -600,8 +612,13 @@ trimming.
   without any recording. A *Format* select appears when more than one clip format is available; today there is only
   MPEG-TS, so it is hidden.
 - *Catch-up addresses* (operators). The catch-up, from-then-to-now, timeshift, TS timeshift, clip download and
-  thumbnail addresses of the chosen range from `POST /streams/{id}/dvr/urls`, to copy or open, with whether the archive
-  needs a logged-in user.
+  picture addresses (JPEG, MP4, Flussonic's dated form and, with the alias, the live picture) of the chosen range from
+  `POST /streams/{id}/dvr/urls`, to copy or open, with whether the archive needs a logged-in user.
+- *Picture on the timeline*. Hover the timeline (or move its cursor with the keyboard) over a recorded moment and a
+  small picture of it appears above the pointer, the `{unix}-preview.jpg` of that second. It is asked for once the
+  pointer has rested for a moment, a request the pointer has left is cancelled, and nothing is drawn where nothing was
+  recorded or when the archive cannot make the picture (for example without `ffmpeg`; the dashboard then leaves the
+  pictures alone for 15 seconds).
 - *Delete recordings* (administrators). Deletes the files that end before a chosen time (they go whole, so some
   minutes before the time may remain), after a confirmation.
 

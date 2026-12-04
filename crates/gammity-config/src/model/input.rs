@@ -27,6 +27,8 @@ pub enum Input {
     Hls(HlsInput),
     /// SRT, as caller or listener.
     Srt(SrtInput),
+    /// RIST (simple, main or advanced profile), as caller or listener.
+    Rist(super::RistInput),
     /// RTSP (IP cameras): MPEG-TS or H.264/H.265 and AAC over RTP, muxed into TS.
     Rtsp(RtspInput),
     /// RTMP: a publisher (OBS, an encoder) sends H.264/H.265 and AAC to the RTMP server,
@@ -34,6 +36,9 @@ pub enum Input {
     Rtmp(RtmpInput),
     /// A local TS file.
     File(FileInput),
+    /// A capture file (pcap or pcapng) replayed on its timestamps: the TS of one UDP or RTP
+    /// flow in it.
+    Pcap(PcapInput),
     /// A DVB adapter.
     Dvb(DvbInput),
     /// A local capture device: a V4L2 camera or capture card, with optional ALSA audio. Linux
@@ -64,9 +69,11 @@ impl Input {
             Self::Http(i) => &i.id,
             Self::Hls(i) => &i.id,
             Self::Srt(i) => &i.id,
+            Self::Rist(i) => &i.id,
             Self::Rtsp(i) => &i.id,
             Self::Rtmp(i) => &i.id,
             Self::File(i) => &i.id,
+            Self::Pcap(i) => &i.id,
             Self::Dvb(i) => &i.id,
             Self::Capture(i) => &i.id,
             Self::Image(i) => &i.id,
@@ -85,9 +92,11 @@ impl Input {
             Self::Http(_) => "http",
             Self::Hls(_) => "hls",
             Self::Srt(_) => "srt",
+            Self::Rist(_) => "rist",
             Self::Rtsp(_) => "rtsp",
             Self::Rtmp(_) => "rtmp",
             Self::File(_) => "file",
+            Self::Pcap(_) => "pcap",
             Self::Dvb(_) => "dvb",
             Self::Capture(_) => "capture",
             Self::Image(_) => "image",
@@ -106,9 +115,11 @@ impl Input {
             Self::Http(i) => i.enabled,
             Self::Hls(i) => i.enabled,
             Self::Srt(i) => i.enabled,
+            Self::Rist(i) => i.enabled,
             Self::Rtsp(i) => i.enabled,
             Self::Rtmp(i) => i.enabled,
             Self::File(i) => i.enabled,
+            Self::Pcap(i) => i.enabled,
             Self::Dvb(i) => i.enabled,
             Self::Capture(i) => i.enabled,
             Self::Image(i) => i.enabled,
@@ -127,9 +138,11 @@ impl Input {
             Self::Http(i) => i.pnr,
             Self::Hls(i) => i.pnr,
             Self::Srt(i) => i.pnr,
+            Self::Rist(i) => i.pnr,
             Self::Rtsp(i) => i.pnr,
             Self::Rtmp(_) => None,
             Self::File(i) => i.pnr,
+            Self::Pcap(i) => i.pnr,
             Self::Dvb(i) => i.pnr,
             Self::Capture(_) => None,
             Self::Image(_) => None,
@@ -149,9 +162,11 @@ impl Input {
             Self::Http(i) => i.descramble.as_ref(),
             Self::Hls(i) => i.descramble.as_ref(),
             Self::Srt(i) => i.descramble.as_ref(),
+            Self::Rist(i) => i.descramble.as_ref(),
             Self::Rtsp(i) => i.descramble.as_ref(),
             Self::Rtmp(_) => None,
             Self::File(i) => i.descramble.as_ref(),
+            Self::Pcap(_) => None,
             Self::Dvb(i) => i.descramble.as_ref(),
             Self::Capture(_) => None,
             Self::Image(_) => None,
@@ -173,6 +188,7 @@ impl Input {
                 | Self::Http(_)
                 | Self::Hls(_)
                 | Self::Srt(_)
+                | Self::Rist(_)
                 | Self::Rtsp(_)
                 | Self::File(_)
                 | Self::Dvb(_)
@@ -236,9 +252,11 @@ impl Input {
             Self::Http(i) => i.priority,
             Self::Hls(i) => i.priority,
             Self::Srt(i) => i.priority,
+            Self::Rist(i) => i.priority,
             Self::Rtsp(i) => i.priority,
             Self::Rtmp(i) => i.priority,
             Self::File(i) => i.priority,
+            Self::Pcap(i) => i.priority,
             Self::Dvb(i) => i.priority,
             Self::Capture(i) => i.priority,
             Self::Image(i) => i.priority,
@@ -257,9 +275,11 @@ impl Input {
             Self::Http(i) => i.timeout_s,
             Self::Hls(i) => i.timeout_s,
             Self::Srt(i) => i.timeout_s,
+            Self::Rist(i) => i.timeout_s,
             Self::Rtsp(i) => i.timeout_s,
             Self::Rtmp(i) => i.timeout_s,
             Self::File(i) => i.timeout_s,
+            Self::Pcap(i) => i.timeout_s,
             Self::Dvb(i) => i.timeout_s,
             Self::Capture(i) => i.timeout_s,
             Self::Image(i) => i.timeout_s,
@@ -669,11 +689,32 @@ pub struct SrtInput {
     /// Remote host (caller) or local address to bind (listener).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
-    /// Remote port (caller) or local port (listener).
+    /// Remote port (caller) or local port (listener). Not set for a bonded input (`paths`).
+    #[serde(default, skip_serializing_if = "d::is_zero_u16")]
     pub port: u16,
     /// Local network interface (name or IP address).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface: Option<String>,
+    /// Listener on an interface name: which addresses of it to listen on (`v4`, `v6` or
+    /// `both`). Default `v4`: only its IPv4 addresses, as before this setting existed. An
+    /// IP address in `host` or `interface` decides by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "v4"))]
+    pub ip_version: Option<super::SrtIpVersion>,
+    /// Listener on an interface name with IPv6: also listen on the link-local address
+    /// (`fe80::`, with the interface as scope). Callers must then use the scoped address.
+    #[serde(default, skip_serializing_if = "d::is_false")]
+    pub link_local: bool,
+    /// Bond several network paths into one connection (SRT socket groups): `broadcast`
+    /// sends every packet over every path, `backup` uses one path and switches when it
+    /// fails. Needs `paths`; the peer must support bonding. See docs/srt-bonding.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bonding: Option<super::SrtBonding>,
+    /// With `bonding`: the network paths (2 to 8), each with its own `host`, `port` and
+    /// optional `interface` and `weight`. They take the place of `host`, `port` and
+    /// `interface`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<super::SrtPath>,
     /// Receive latency in milliseconds.
     #[serde(
         default = "d::srt_latency_ms::get",
@@ -962,6 +1003,69 @@ pub struct FileInput {
     /// feeds; see docs/dvb.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t2mi: Option<T2mi>,
+}
+
+/// A capture file replayed as an input: the TS of one UDP or RTP flow in a pcap or pcapng file,
+/// paced on the capture timestamps. See docs/pcap.md.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PcapInput {
+    /// A short name for this input, unique within the stream. Logs, alerts and the failover
+    /// history use it.
+    pub id: String,
+    /// Use this input. Off: the input is kept in the list but never started or switched to.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// The program (service) to take from a source that carries several. Empty: the source
+    /// is taken as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 65535))]
+    pub pnr: Option<u16>,
+    /// The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+    /// in the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub priority: Option<u32>,
+    /// How long the input may deliver no data before it counts as failed. Default: 5 s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    #[schemars(extend("default" = 5))]
+    pub timeout_s: Option<u32>,
+    /// Path of the capture file (pcap or pcapng).
+    pub path: String,
+    /// The flow to replay, as the destination `address:port` of its datagrams (for example
+    /// `239.1.1.1:5000` or `[ff02::1]:5000`). Empty: the first flow in the file that carries
+    /// transport stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
+    /// Start over at the end of the file.
+    #[serde(
+        rename = "loop",
+        default = "d::yes::get",
+        skip_serializing_if = "d::yes::is"
+    )]
+    #[schemars(transform = d::yes::schema)]
+    pub looped: bool,
+}
+
+impl PcapInput {
+    /// The configured flow as a socket address; `Ok(None)` when none is set.
+    pub fn flow_addr(&self) -> Result<Option<std::net::SocketAddr>, String> {
+        let Some(flow) = self
+            .flow
+            .as_deref()
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+        else {
+            return Ok(None);
+        };
+        flow.parse().map(Some).map_err(|_| {
+            format!(
+                "`{flow}` is not an address:port (for example 239.1.1.1:5000 or [ff02::1]:5000)"
+            )
+        })
+    }
 }
 
 /// A DVB adapter input: a program of the transponder an adapter is tuned to.

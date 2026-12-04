@@ -64,6 +64,7 @@ fn table(entries: &[(&str, &str, Option<&str>, bool)]) -> Table {
                 exclusive: *exclusive,
                 since_ms: 0,
                 fenced_since_ms: None,
+                cause: None,
             },
         );
     }
@@ -973,6 +974,7 @@ fn an_inline_stream_ingests_transcodes_delivers_and_records_on_four_nodes() {
             priority: 0,
             cpu: None,
             zone: None,
+            gpu_upgrade: true,
         });
     let t = table(&[
         ("ingest:tv~source", "a", None, false),

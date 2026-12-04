@@ -1,7 +1,7 @@
 // Defaults in the dashboard (task 18.7): an empty setting shows its default, a new output starts
 // with the defaults of the settings it shows, and "Pin defaults" writes today's defaults into the
 // empty settings through the review dialog. This file runs last: pinning changes the e2e config.
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { writeFileSync } from 'node:fs';
 import { CONFIG, configInFile, login, sectionTab, unsavedBar } from './helpers';
 

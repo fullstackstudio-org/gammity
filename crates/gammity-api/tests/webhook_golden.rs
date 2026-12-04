@@ -33,6 +33,12 @@ fn sample(kind: WebhookEvent) -> Event {
             e.value = Some(42);
             e.reason = Some("42 continuity errors in the last minute (threshold 10)".into());
         }
+        K::Tr101290P1 | K::Tr101290P2 | K::Tr101290P3 => {
+            e.input = Some("main".into());
+            e.value = Some(3);
+            e.reason =
+                Some("3 TR 101 290 priority 1 errors in the last minute (threshold 1)".into());
+        }
         K::SessionStart => {
             e.session = Some(json!({
                 "id": "1-2", "output": "play", "protocol": "http-ts",
@@ -74,6 +80,13 @@ fn sample(kind: WebhookEvent) -> Event {
                 Some("target 11000 ms -> 13500 ms (pause 2500 ms), requested by alice".into());
         }
         K::HookFailing | K::HookRecovered | K::ConfigChanged => {}
+        K::RuleFiring | K::RuleResolved => {
+            e.rule = Some("low-bitrate".into());
+            e.severity = Some(gammity_config::model::AlertSeverity::Critical);
+            e.value = Some(700);
+            e.reason = Some("Input bit rate: 700 kbit/s is below 1500 kbit/s for 30 s".into());
+        }
+        K::HookQueueDropping | K::ProvisioningPending => {}
     }
     e
 }
@@ -196,6 +209,13 @@ fn the_golden_table_covers_every_original_event() {
                 | WebhookEvent::HookFailing
                 | WebhookEvent::HookRecovered
                 | WebhookEvent::ConfigChanged
+                | WebhookEvent::RuleFiring
+                | WebhookEvent::RuleResolved
+                | WebhookEvent::HookQueueDropping
+                | WebhookEvent::ProvisioningPending
+                | WebhookEvent::Tr101290P1
+                | WebhookEvent::Tr101290P2
+                | WebhookEvent::Tr101290P3
         ) {
             continue;
         }

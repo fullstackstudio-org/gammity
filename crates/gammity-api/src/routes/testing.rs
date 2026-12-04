@@ -8,7 +8,7 @@
 //! | `POST /link/peers/test` | the key, the grant and the listener of a peer |
 //! | `POST /link/upstreams/test` | `hello` (version, clock) and the catalogue of an upstream |
 //! | `POST /monitoring/test` | a test message through an alert exporter, or a connect |
-//! | `POST /hooks/test` | one call to a hook endpoint (resolve, validate or guide) |
+//! | `POST /hooks/test` | one call to a hook endpoint (any type) |
 //!
 //! All of them are admin routes (they take secrets and reach out to addresses of the body),
 //! share one rate limit and concurrency cap ([`Limits`]) and a time box each, and **never
@@ -405,6 +405,7 @@ fn protocol_of(name: Option<&str>) -> Option<AccessProtocol> {
         AccessProtocol::Icecast,
         AccessProtocol::Srt,
         AccessProtocol::SrtPublish,
+        AccessProtocol::RistPublish,
         AccessProtocol::RtmpPublish,
         AccessProtocol::Rtmp,
         AccessProtocol::Epg,
@@ -452,12 +453,13 @@ pub(crate) async fn auth_backend(State(api): State<ApiState>, body: Bytes) -> Re
     request.probe = true;
     let limit = match &backend {
         AuthBackend::Http(h) => u64::from(h.timeout_ms) / 1000 + 4,
-        AuthBackend::Static(_) => 2,
+        AuthBackend::Static(_) | AuthBackend::Signed(_) => 2,
     };
     let started = Instant::now();
     let kind = match &backend {
         AuthBackend::Http(_) => "HTTP",
         AuthBackend::Static(_) => "static",
+        AuthBackend::Signed(_) => "signed",
     };
     let result = boxed(limit, started, async {
         let built = crate::auth::backend::Backend::build(&backend);
@@ -763,8 +765,10 @@ pub(crate) async fn exporter(State(api): State<ApiState>, body: Bytes) -> Respon
 
 /// `POST /hooks/test` `{ "id", "endpoint": {..}, "stream", "input" }`: one call with `test:
 /// true` to a hook endpoint (single attempt, no cache, no breaker, nothing counted) and what
-/// it made of it. `stream` and `input` pick the binding of an `input_resolve` endpoint (else
-/// the first bound input, else a sample). A script endpoint runs only while scripts are on in
+/// it made of it. `stream` and `input` pick the binding of an `input_resolve` endpoint, `stream`
+/// and `output` that of an `output_resolve` endpoint (else the first bound input or output,
+/// else a sample). A `session_events` test sends one sample batch straight to the receiver
+/// (nothing is spooled); a `source_discover` test parses the answer and stores nothing. A script endpoint runs only while scripts are on in
 /// this process. The answer never holds an address or a credential.
 pub(crate) async fn hook(State(api): State<ApiState>, body: Bytes) -> Response {
     let (_permit, value) = match begin(&api, &body) {

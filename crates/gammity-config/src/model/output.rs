@@ -9,10 +9,12 @@ use super::{
     auth::PlayPolicy,
     cas::OutputScramble,
     defaults::{self as d, is_default, is_false},
+    hooks::OutputResolve,
     input::SrtMode,
     link::LinkOutput,
     push::{HttpPush, HttpPushOutput},
     rtsp::RtspOutput,
+    webrtc::WebRtcOutput,
 };
 use crate::secret::Secret;
 
@@ -33,12 +35,17 @@ pub enum Output {
     Icecast(IcecastOutput),
     /// SRT, as caller or listener.
     Srt(SrtOutput),
+    /// RIST (simple, main or advanced profile), as caller or listener.
+    Rist(super::RistOutput),
     /// JPEG preview images.
     Preview(PreviewOutput),
     /// RTMP(S) push to a server (YouTube, Twitch, another gammity).
     Rtmp(RtmpOutput),
     /// RTSP playback from the RTSP server of gammity (`rtsp.listeners`).
     Rtsp(RtspOutput),
+    /// WebRTC playback over WHEP from the WebRTC server of gammity (`webrtc`).
+    #[serde(rename = "webrtc")]
+    WebRtc(WebRtcOutput),
     /// A DVB modulator card (experimental, see `docs/modulators.md`).
     Modulator(ModulatorOutput),
     /// MPEG-TS pushed over one long HTTP request to a server (`POST` or `PUT`).
@@ -59,9 +66,11 @@ impl Output {
             Self::Dash(o) => &o.id,
             Self::Icecast(o) => &o.id,
             Self::Srt(o) => &o.id,
+            Self::Rist(o) => &o.id,
             Self::Preview(o) => &o.id,
             Self::Rtmp(o) => &o.id,
             Self::Rtsp(o) => &o.id,
+            Self::WebRtc(o) => &o.id,
             Self::Modulator(o) => &o.id,
             Self::HttpPush(o) => &o.id,
             Self::Link(o) => &o.id,
@@ -78,9 +87,11 @@ impl Output {
             Self::Dash(o) => &o.filter,
             Self::Icecast(o) => &o.filter,
             Self::Srt(o) => &o.filter,
+            Self::Rist(o) => &o.filter,
             Self::Preview(o) => &o.filter,
             Self::Rtmp(o) => &o.filter,
             Self::Rtsp(o) => &o.filter,
+            Self::WebRtc(o) => &o.filter,
             Self::Modulator(o) => &o.filter,
             Self::HttpPush(o) => &o.filter,
             Self::Link(o) => &o.filter,
@@ -103,9 +114,11 @@ impl Output {
             Self::Dash(_) => "dash",
             Self::Icecast(_) => "icecast",
             Self::Srt(_) => "srt",
+            Self::Rist(_) => "rist",
             Self::Preview(_) => "preview",
             Self::Rtmp(_) => "rtmp",
             Self::Rtsp(_) => "rtsp",
+            Self::WebRtc(_) => "webrtc",
             Self::Modulator(_) => "modulator",
             Self::HttpPush(_) => "http_push",
             Self::Link(_) => "link",
@@ -122,9 +135,11 @@ impl Output {
             Self::Dash(o) => o.enabled,
             Self::Icecast(o) => o.enabled,
             Self::Srt(o) => o.enabled,
+            Self::Rist(o) => o.enabled,
             Self::Preview(o) => o.enabled,
             Self::Rtmp(o) => o.enabled,
             Self::Rtsp(o) => o.enabled,
+            Self::WebRtc(o) => o.enabled,
             Self::Modulator(o) => o.enabled,
             Self::HttpPush(o) => o.enabled,
             Self::Link(o) => o.enabled,
@@ -141,8 +156,10 @@ impl Output {
             Self::Dash(o) => (&o.path, "/dash/{id}"),
             Self::Icecast(o) => (&o.path, "/radio/{id}"),
             Self::Preview(o) => (&o.path, "/preview/{id}.jpg"),
+            Self::WebRtc(o) => (&o.path, "/webrtc/{id}"),
             Self::Udp(_)
             | Self::Srt(_)
+            | Self::Rist(_)
             | Self::Rtmp(_)
             | Self::Rtsp(_)
             | Self::Modulator(_)
@@ -156,7 +173,7 @@ impl Output {
 
 impl Output {
     /// Whether the output pushes to a destination of its own (`udp`, `modulator`, an `srt`
-    /// caller, `rtmp` in `push` mode, `http_push`, and `hls`/`dash` with `push`, which upload
+    /// caller, a `rist` output with a caller path, `rtmp` in `push` mode, `http_push`, and `hls`/`dash` with `push`, which upload
     /// to an origin, CDN or object store): two copies of it on two nodes would send twice.
     #[must_use]
     pub fn is_push(&self) -> bool {
@@ -164,9 +181,25 @@ impl Output {
             Self::Udp(_) | Self::Modulator(_) | Self::HttpPush(_) => true,
             Self::Rtmp(r) => r.mode == RtmpOutputMode::Push,
             Self::Srt(s) => s.mode == SrtMode::Caller,
+            Self::Rist(r) => r.is_push(),
             Self::Hls(h) => h.push.is_some(),
             Self::Dash(d) => d.push.is_some(),
             _ => false,
+        }
+    }
+
+    /// The hook that gives the output its destination and credentials, if bound: `resolve` of
+    /// an `rtmp` push, `srt` caller or `http_push` output, and `push.resolve` of an `hls` or
+    /// `dash` output.
+    #[must_use]
+    pub fn resolve(&self) -> Option<&OutputResolve> {
+        match self {
+            Self::Rtmp(o) => o.resolve.as_ref(),
+            Self::Srt(o) => o.resolve.as_ref(),
+            Self::HttpPush(o) => o.resolve.as_ref(),
+            Self::Hls(o) => o.push.as_ref().and_then(|p| p.resolve.as_ref()),
+            Self::Dash(o) => o.push.as_ref().and_then(|p| p.resolve.as_ref()),
+            _ => None,
         }
     }
 
@@ -180,9 +213,11 @@ impl Output {
             Self::Dash(o) => o.stage,
             Self::Icecast(o) => o.stage,
             Self::Srt(o) => o.stage,
+            Self::Rist(o) => o.stage,
             Self::Preview(o) => o.stage,
             Self::Rtmp(o) => o.stage,
             Self::Rtsp(o) => o.stage,
+            Self::WebRtc(o) => o.stage,
             Self::Modulator(o) => o.stage,
             Self::HttpPush(o) => o.stage,
             Self::Link(o) => o.stage,
@@ -208,9 +243,11 @@ impl Output {
             Self::Dash(o) => &o.rendition,
             Self::Icecast(o) => &o.rendition,
             Self::Srt(o) => &o.rendition,
+            Self::Rist(o) => &o.rendition,
             Self::Preview(o) => &o.rendition,
             Self::Rtmp(o) => &o.rendition,
             Self::Rtsp(o) => &o.rendition,
+            Self::WebRtc(o) => &o.rendition,
             Self::Modulator(o) => &o.rendition,
             Self::HttpPush(o) => &o.rendition,
             Self::Link(o) => &o.rendition,
@@ -225,9 +262,11 @@ impl Output {
             Self::Dash(o) => &mut o.rendition,
             Self::Icecast(o) => &mut o.rendition,
             Self::Srt(o) => &mut o.rendition,
+            Self::Rist(o) => &mut o.rendition,
             Self::Preview(o) => &mut o.rendition,
             Self::Rtmp(o) => &mut o.rendition,
             Self::Rtsp(o) => &mut o.rendition,
+            Self::WebRtc(o) => &mut o.rendition,
             Self::Modulator(o) => &mut o.rendition,
             Self::HttpPush(o) => &mut o.rendition,
             Self::Link(o) => &mut o.rendition,
@@ -282,9 +321,11 @@ impl Output {
             Self::Dash(o) => o.standby,
             Self::Icecast(o) => o.standby,
             Self::Srt(o) => o.standby,
+            Self::Rist(o) => o.standby,
             Self::Preview(o) => o.standby,
             Self::Rtmp(o) => o.standby,
             Self::Rtsp(o) => o.standby,
+            Self::WebRtc(o) => o.standby,
             Self::Modulator(o) => o.standby,
             Self::HttpPush(o) => o.standby,
             Self::Link(_) => None,
@@ -1330,6 +1371,11 @@ pub struct RtmpOutput {
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<RtmpAdMarkers>)]
     pub ad_markers: RtmpAdMarkers,
+    /// Ask a hook for the destination and the stream key every time the output connects, for
+    /// example a key from a vault. Push mode only. The configured `url` stays required: it
+    /// is the fallback and the host the answer is checked against. See docs/hooks.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolve: Option<OutputResolve>,
 }
 
 impl RtmpOutput {
@@ -1390,6 +1436,26 @@ pub struct SrtOutput {
     /// Local network interface (name or IP address).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface: Option<String>,
+    /// Listener on an interface name: which addresses of it to listen on (`v4`, `v6` or
+    /// `both`). Default `v4`: only its IPv4 addresses, as before this setting existed. An
+    /// IP address in `host` or `interface` decides by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "v4"))]
+    pub ip_version: Option<super::SrtIpVersion>,
+    /// Listener on an interface name with IPv6: also listen on the link-local address
+    /// (`fe80::`, with the interface as scope). Callers must then use the scoped address.
+    #[serde(default, skip_serializing_if = "d::is_false")]
+    pub link_local: bool,
+    /// Bond several network paths into one connection (SRT socket groups): `broadcast`
+    /// sends every packet over every path, `backup` uses one path and switches when it
+    /// fails. Needs `paths`; the peer must support bonding. See docs/srt-bonding.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bonding: Option<super::SrtBonding>,
+    /// With `bonding`: the network paths (2 to 8), each with its own `host`, `port` and
+    /// optional `interface` and `weight`. They take the place of `host`, `port` and
+    /// `interface`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<super::SrtPath>,
     /// Latency in milliseconds.
     #[serde(
         default = "d::srt_latency_ms::get",
@@ -1455,6 +1521,11 @@ pub struct SrtOutput {
     /// Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track).
     #[serde(default, skip_serializing_if = "TsSubtitles::is_empty")]
     pub subtitles: TsSubtitles,
+    /// Ask a hook for the destination, the stream id and the passphrase every time the
+    /// output connects. Caller mode only. The configured `host` and `port` stay required:
+    /// they are the fallback and what the answer is checked against. See docs/hooks.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolve: Option<OutputResolve>,
 }
 
 /// When preview images are produced.

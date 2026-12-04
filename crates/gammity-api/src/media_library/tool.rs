@@ -25,6 +25,10 @@ pub struct Info {
     pub size: Option<(u32, u32)>,
     /// Whether the file has a video stream.
     pub has_video: bool,
+    /// The codec of the first video stream, in ffmpeg's name (`h264`, `mpeg2video`).
+    pub video_codec: Option<String>,
+    /// The codec of the first audio stream, in ffmpeg's name (`aac`, `ac3`, `mp2`).
+    pub audio_codec: Option<String>,
 }
 
 struct Output {
@@ -110,10 +114,28 @@ pub fn parse_info(stderr: &str) -> Info {
             && let Some(at) = line.find(" Video: ")
         {
             info.has_video = true;
+            info.video_codec = codec_after(line, at + " Video: ".len());
             info.size = line[at..].split(',').skip(1).find_map(parse_size);
+        }
+        if line.starts_with("Stream #")
+            && info.audio_codec.is_none()
+            && let Some(at) = line.find(" Audio: ")
+        {
+            info.audio_codec = codec_after(line, at + " Audio: ".len());
         }
     }
     info
+}
+
+/// The codec name that starts at byte `from` of a stream line (`h264 (High), yuv420p` gives
+/// `h264`).
+fn codec_after(line: &str, from: usize) -> Option<String> {
+    let name: String = line
+        .get(from..)?
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    (!name.is_empty()).then_some(name)
 }
 
 fn parse_clock(text: &str) -> Option<f64> {
@@ -200,8 +222,12 @@ mod tests {
         assert_eq!(info.duration_s, Some(62.5));
         assert_eq!(info.size, Some((1920, 1080)));
         assert!(info.has_video);
+        assert_eq!(info.video_codec.as_deref(), Some("h264"));
+        assert_eq!(info.audio_codec.as_deref(), Some("aac"));
         let audio = parse_info("  Duration: N/A\n  Stream #0:0: Audio: mp2, 48000 Hz\n");
         assert!(!audio.has_video);
         assert_eq!(audio.duration_s, None);
+        assert_eq!(audio.audio_codec.as_deref(), Some("mp2"));
+        assert_eq!(audio.video_codec, None);
     }
 }

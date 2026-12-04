@@ -12,6 +12,14 @@
 //!   right away are dropped (UDP loses packets anyway); nothing waits.
 //! - **Pause** stops sending; a resumed player starts again at the next keyframe, with the
 //!   same RTP timeline.
+//! - **Splice** ([`Player::splice`], the notice stream of the per-viewer limit): the frames
+//!   of another source continue the same RTP session. The player waits for that source's
+//!   first video keyframe (first audio frame without video) and places it at the later of
+//!   the wall-clock time since the origin and the highest time stamp sent so far plus one
+//!   frame, so no track goes backwards and the sender reports keep mapping the same clock.
+//!   One offset for all tracks keeps the new source's A/V sync. Frames of the new source from
+//!   before that point (audio ahead of the keyframe, leading pictures of an open GOP) are
+//!   not sent. SSRCs and sequence numbers simply go on.
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
@@ -35,10 +43,12 @@ pub(crate) enum Payload {
 }
 
 impl Payload {
-    pub(crate) fn video(codec: VideoCodec) -> Self {
+    /// The payload format of the video; `None` for AV1, which RTSP play does not send.
+    pub(crate) fn video(codec: VideoCodec) -> Option<Self> {
         match codec {
-            VideoCodec::H264 => Self::H264,
-            VideoCodec::H265 => Self::H265,
+            VideoCodec::H264 => Some(Self::H264),
+            VideoCodec::H265 => Some(Self::H265),
+            VideoCodec::Av1 => None,
         }
     }
 
@@ -224,6 +234,43 @@ pub(crate) struct TrackOut {
     pub(crate) rtp_base: u32,
     pub(crate) pkt: Packetizer,
     pub(crate) transport: Transport,
+    /// What was sent on this track, for a splice.
+    pub(crate) sent: Sent,
+}
+
+/// The time line of what a track sent (90 kHz, since the origin).
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Sent {
+    /// The latest presentation time sent.
+    last: Option<i64>,
+    /// The smallest step between two frames seen (about one frame duration).
+    step: Option<i64>,
+}
+
+/// The step assumed when a track has not shown one yet (40 ms).
+const DEFAULT_STEP: i64 = 3_600;
+/// Steps larger than this (1/10 s) are gaps, not frame durations.
+const MAX_STEP: i64 = 9_000;
+
+impl Sent {
+    fn note(&mut self, since: i64) {
+        match self.last {
+            Some(last) if since <= last => {}
+            Some(last) => {
+                let step = since - last;
+                if step <= MAX_STEP {
+                    self.step = Some(self.step.map_or(step, |s| s.min(step)));
+                }
+                self.last = Some(since);
+            }
+            None => self.last = Some(since),
+        }
+    }
+
+    /// The earliest time the next frame may take without going back.
+    fn next(&self) -> Option<i64> {
+        self.last.map(|l| l + self.step.unwrap_or(DEFAULT_STEP))
+    }
 }
 
 impl TrackOut {
@@ -244,6 +291,11 @@ pub(crate) struct Player {
     origin: i64,
     /// The wall-clock instant of the first send (the origin).
     start: Option<(Instant, SystemTime)>,
+    /// A splice waits for the first frame of the new source.
+    splice: bool,
+    /// After a splice: the presentation time of the new source's first frame; nothing from
+    /// before it is sent.
+    floor: Option<i64>,
 }
 
 impl Player {
@@ -266,6 +318,25 @@ impl Player {
     /// Sends from the next keyframe on.
     pub(crate) fn resume(&mut self) {
         self.paused = false;
+    }
+
+    /// The frames from now on come from another source with its own presentation times:
+    /// continue the RTP time line at its next keyframe (see the module docs).
+    pub(crate) fn splice(&mut self) {
+        self.splice = true;
+        self.started = false;
+    }
+
+    /// Where the first frame of a spliced source goes on the time line (90 kHz since the
+    /// origin): not before the wall clock, and after everything any track sent.
+    fn splice_point(&self) -> i64 {
+        let wall = self.start.map_or(0, |(at, _)| {
+            i64::try_from(at.elapsed().as_micros() * 9 / 100).unwrap_or(i64::MAX)
+        });
+        self.tracks
+            .iter()
+            .filter_map(|t| t.sent.next())
+            .fold(wall, i64::max)
     }
 
     /// The `RTP-Info` value of the `PLAY` answer: per track its URL, next sequence number
@@ -306,6 +377,13 @@ impl Player {
                 return 0;
             }
             self.started = true;
+            if self.splice {
+                self.splice = false;
+                if self.start.is_some() {
+                    self.origin = frame.pts - self.splice_point();
+                    self.floor = Some(frame.pts);
+                }
+            }
             if self.start.is_none() {
                 self.origin = frame.pts;
                 self.start = Some((Instant::now(), SystemTime::now()));
@@ -319,10 +397,16 @@ impl Player {
             return 0;
         };
         let since = frame.pts - self.origin;
-        if since < 0 && frame.track != 0 {
+        let early = match self.floor {
+            // Anything of a spliced source from before its first frame.
+            Some(floor) => frame.pts < floor,
             // Audio from before the start.
+            None => since < 0 && frame.track != 0,
+        };
+        if early {
             return 0;
         }
+        t.sent.note(since);
         let ts = t.timestamp(since);
         let mut bytes = 0;
         let transport = &t.transport;
@@ -373,6 +457,7 @@ mod tests {
             rtp_base: base,
             pkt: Packetizer::new(96 + track.min(1), 100 + u32::from(track), 0),
             transport: Transport::Tcp { rtp, rtcp: rtp + 1 },
+            sent: Sent::default(),
         }
     }
 
@@ -454,6 +539,73 @@ mod tests {
             .map(|(_, pkt)| parse_rtp(pkt).unwrap().0.marker)
             .collect();
         assert_eq!(markers, vec![false, true, true, false, true]);
+    }
+
+    #[test]
+    fn a_splice_continues_every_track_after_what_was_sent() {
+        let mut p = Player {
+            tracks: vec![
+                track(0, Payload::H264, 90_000, 1000, 0),
+                track(1, Payload::Aac, 48_000, 5000, 2),
+            ],
+            ..Player::default()
+        };
+        let mut out = BytesMut::new();
+        // The first source: video at 0, 3600, 7200; audio up to 1920 * 5 (beyond the video).
+        p.on_frame(&video(0, true), &mut out);
+        p.on_frame(&video(3600, false), &mut out);
+        for k in 1..=5 {
+            p.on_frame(&audio(1920 * k), &mut out);
+        }
+        p.on_frame(&video(7200, false), &mut out);
+        let before = rtp_frames(&out);
+        let last_seq = |ch: u8, sent: &[(u8, Vec<u8>)]| {
+            sent.iter()
+                .filter(|(c, _)| *c == ch)
+                .map(|(_, pkt)| parse_rtp(pkt).unwrap().0.seq)
+                .next_back()
+                .unwrap()
+        };
+        let (v_seq, a_seq) = (last_seq(0, &before), last_seq(2, &before));
+        out.clear();
+
+        // The new source runs on its own (much earlier) clock and starts with audio and a
+        // picture from before its keyframe: none of that goes out.
+        p.splice();
+        assert_eq!(p.on_frame(&audio(100), &mut out), 0);
+        assert_eq!(p.on_frame(&video(50, false), &mut out), 0);
+        assert!(p.on_frame(&video(200, true), &mut out) > 0);
+        assert_eq!(
+            p.on_frame(&audio(150), &mut out),
+            0,
+            "audio before the keyframe"
+        );
+        assert_eq!(
+            p.on_frame(&video(190, false), &mut out),
+            0,
+            "a leading picture"
+        );
+        p.on_frame(&audio(200 + 960), &mut out);
+        p.on_frame(&video(200 + 3600, false), &mut out);
+        let after = rtp_frames(&out);
+        let header = |i: usize| parse_rtp(&after[i].1).unwrap().0;
+        // Sequence numbers go on per track.
+        assert_eq!(header(0).seq, v_seq.wrapping_add(1));
+        let audio_at = after.iter().position(|(c, _)| *c == 2).unwrap();
+        assert_eq!(header(audio_at).seq, a_seq.wrapping_add(1));
+        // The keyframe comes after everything sent: the latest audio (9600) plus one audio
+        // step (1920), in 90 kHz; the audio of the new source keeps its offset to the video.
+        let splice = 1920 * 5 + 1920;
+        assert_eq!(header(0).timestamp, 1000 + splice);
+        assert_eq!(
+            header(audio_at).timestamp,
+            5000 + u32::try_from((i64::from(splice) + 960) * 48_000 / 90_000).unwrap()
+        );
+        let last = after.last().unwrap();
+        assert_eq!(
+            parse_rtp(&last.1).unwrap().0.timestamp,
+            1000 + splice + 3600
+        );
     }
 
     #[test]

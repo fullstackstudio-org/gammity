@@ -147,6 +147,9 @@ pub struct JobUsage {
     pub cpu_cores: Option<f64>,
     /// A rendition that wants a GPU runs on the CPU (or waits) because a GPU is degraded.
     pub gpu_degraded: bool,
+    /// The ladder asks for a GPU but encodes video on the CPU (for any reason).
+    #[serde(default)]
+    pub software: bool,
 }
 
 /// What a node can transcode with (task 15.8): the capability set of its probe, its GPUs and
@@ -250,6 +253,7 @@ pub fn transcode_of(r: &NodeResources, jobs: &[JobReport]) -> Option<NodeTransco
                             .collect(),
                         cpu_cores: j.cpu_cores.filter(|c| c.is_finite() && *c >= 0.0),
                         gpu_degraded: j.gpu_degraded,
+                        software: j.software,
                     },
                 )
             })

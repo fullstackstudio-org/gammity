@@ -14,8 +14,12 @@
 //! | `recording_status.json` | state and recorded ranges |
 //! | `key/{period}.key` | the AES-128 key of a period (with `streams[].dvr.encryption`) |
 //! | `{unix}-preview.jpg`, `{unix}-preview.mp4`, `preview.mp4`, `thumbnails-{from}-{duration}.vtt` | thumbnails, see the `thumbs` module (task 16.9) |
+//! | `YYYY/MM/DD/HH/MM/SS-preview.jpg`, `...-preview.mp4` | Flussonic's dated form of the two pictures (UTC), see the `thumbs` module |
 //! | `*.mpd`, `*.fmp4.m3u8` (or `.m3u8?container=fmp4`), `{track}/...` | DASH and HLS-fMP4 catch-up, see the `fmp4` module (AD-68, task 16.2) |
 //! | `archive-{from}-{duration}.mp4` (`?faststart=1`, or `.faststart.mp4`) | the range as one MP4 download (HTTP-TS session, see [`ts`]) |
+//!
+//! `/{stream}/preview.jpg` (the Flussonic live picture) is no archive file: [`serve`] hands it to the preview
+//! route of the stream, so it also works for a stream without `dvr`.
 //!
 //! Only these exact patterns match (digits only, bounded lengths), so the Flussonic alias
 //! never shadows a dashboard route or another play path; the alias is also only tried after
@@ -83,6 +87,7 @@ use crate::dvr_programmes;
 mod thumbs;
 
 pub use self::thumbs::ThumbFile;
+pub(crate) use self::thumbs::dated_name;
 
 /// Canonical path prefix of the archive routes.
 pub const DVR_PREFIX: &str = "/dvr/";
@@ -593,6 +598,14 @@ pub fn parse_path(path: &str, flussonic: bool) -> Option<DvrPath<'_>> {
     })
 }
 
+/// The stream of the Flussonic live picture path `/{stream}/preview.jpg` (exactly that, below
+/// a stream id of the config's own pattern; `/dvr/` is the archive prefix and never a stream).
+#[must_use]
+fn live_preview_stream(path: &str) -> Option<&str> {
+    let stream = path.strip_prefix('/')?.strip_suffix("/preview.jpg")?;
+    (stream_id_ok(stream) && stream != "dvr").then_some(stream)
+}
+
 /// The stream an archive path (`/dvr/{stream}/<file>`, with `flussonic` also `/{stream}/<file>`)
 /// is about and the time it asks for in Unix milliseconds (`None` for files that name none,
 /// such as `recording_status.json`), for the balancer (task 15.9). Nothing of the path is
@@ -1049,6 +1062,14 @@ pub(super) async fn serve(
     let path = uri.path();
     let effective = dvr.config.effective_state();
     let config = &effective.config;
+    // `/{stream}/preview.jpg`: Flussonic's live picture. It is no archive file (the stream
+    // needs no `dvr`), so it is answered by the preview route of the stream.
+    if config.settings.dvr.flussonic_urls
+        && let Some(stream) = live_preview_stream(path)
+        && config.stream(stream).is_some()
+    {
+        return Some(super::preview::serve_stream(state, stream, method, uri, headers, peer).await);
+    }
     let Some(target) = parse_path(path, config.settings.dvr.flussonic_urls) else {
         return path
             .starts_with(DVR_PREFIX)
@@ -2344,7 +2365,6 @@ mod tests {
             "/epg/x.xml",
             "/news/index.m3u8",
             "/news/1796040000.ts",
-            "/news/preview.jpg",
             "/status.json",
             "/news/status.json",
             "/news/recording_status.json.gz",
@@ -2356,6 +2376,37 @@ mod tests {
             "//timeshift_rel-60.m3u8",
         ] {
             assert_eq!(parse_path(path, true), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn the_flussonic_live_picture_is_no_archive_file() {
+        // `/{stream}/preview.jpg` is answered by the preview route of the stream, so the
+        // archive parser never claims it (and a stream needs no `dvr` for it).
+        assert_eq!(parse_path("/news/preview.jpg", true), None);
+        assert_eq!(parse_path("/dvr/news/preview.jpg", true), None);
+        assert_eq!(live_preview_stream("/news/preview.jpg"), Some("news"));
+        assert_eq!(
+            live_preview_stream("/1tv_hd-2/preview.jpg"),
+            Some("1tv_hd-2")
+        );
+        for path in [
+            "/preview.jpg",
+            "//preview.jpg",
+            "/dvr/preview.jpg",
+            "/dvr/news/preview.jpg",
+            "/News/preview.jpg",
+            "/a/b/preview.jpg",
+            "/news/preview.jpg/",
+            "/news/preview.JPG",
+            "/news/Preview.jpg",
+            "/news/preview.jpeg",
+            "/news/1-preview.jpg",
+            "/../preview.jpg",
+            "/.x/preview.jpg",
+            "news/preview.jpg",
+        ] {
+            assert_eq!(live_preview_stream(path), None, "{path}");
         }
     }
 

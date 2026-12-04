@@ -78,6 +78,8 @@ pub struct WiringCtx<'a> {
     pub link_upstreams: &'a [gammity_config::model::LinkUpstream],
     /// Where inputs with `resolve` ask for their address.
     pub resolve: &'a gammity_core::ResolveGate,
+    /// Where push outputs with `resolve` ask for their destination (`output.resolve`).
+    pub output_resolve: &'a gammity_core::OutputResolveGate,
     /// `settings.service`: the service description every stream inherits.
     pub service_defaults: &'a gammity_config::model::ServiceDefaults,
     /// For a placed stream in a cluster (task 15.7): the gates its push outputs send
@@ -845,7 +847,9 @@ pub fn build_stream(
         .iter()
         .filter(|o| o.enabled() && !matches!(o, Output::Link(_)))
     {
-        match gammity_output::factory_for_stream(stream, output, ctx.play)
+        // A push output with `resolve` asks the hook for its destination; the hook id and
+        // params are part of the output's JSON and so of its fingerprint (the answers never).
+        match gammity_output::factory_for_stream(stream, output, ctx.play, ctx.output_resolve)
             .map_err(|e| e.to_string())
             .and_then(|f| with_scramble(output, f))
             .map(|f| gammity_output::filter::with_filter(output, f))
@@ -1175,7 +1179,44 @@ pub fn processing_spec(
             ConfigTimestamps::Continuous => Timestamps::Continuous,
             ConfigTimestamps::Passthrough => Timestamps::Passthrough,
         },
+        custom_tables: custom_table_specs(
+            &p.psi.custom_tables,
+            &format!("{base}.psi.custom_tables"),
+            warnings,
+        ),
     }
+}
+
+/// The custom tables of a stream or multiplex as the runtime sends them. Disabled entries
+/// are left out; an entry that cannot be encoded is left out with a warning (validation
+/// reports it as an error first).
+pub fn custom_table_specs(
+    list: &[gammity_config::model::CustomTable],
+    base: &str,
+    warnings: &mut Vec<String>,
+) -> Vec<gammity_core::stream::stages::CustomTableSpec> {
+    use gammity_config::custom_table::{compile, label};
+    use gammity_config::model::CustomTableMode;
+    list.iter()
+        .enumerate()
+        .filter(|(_, t)| t.enabled)
+        .filter_map(|(i, t)| match compile(t) {
+            Ok(c) => Some(gammity_core::stream::stages::CustomTableSpec {
+                label: label(t, i),
+                pid: c.pid,
+                interval: Duration::from_millis(u64::from(c.interval_ms)),
+                replace: c.mode == CustomTableMode::Replace,
+                table_id: c.table_id,
+                extension: c.extension,
+                sections: c.sections,
+                live_time: c.live_time,
+            }),
+            Err(e) => {
+                warnings.push(format!("{base}[{i}]: {e}; left out"));
+                None
+            }
+        })
+        .collect()
 }
 
 fn unsupported_stream_fields(stream: &Stream, base: &str, warnings: &mut Vec<String>) {
@@ -1239,6 +1280,7 @@ mod tests {
             config_settings: None,
             cluster: None,
             resolve: &gammity_core::ResolveGate::default(),
+            output_resolve: &gammity_core::OutputResolveGate::default(),
         };
         let aligned = |min: u32| {
             stream(&format!(
@@ -1389,6 +1431,7 @@ mod tests {
             link: None,
             link_upstreams: &[],
             resolve: &gammity_core::ResolveGate::default(),
+            output_resolve: &gammity_core::OutputResolveGate::default(),
             service_defaults: &gammity_config::model::ServiceDefaults::default(),
             gates: None,
             standby: None,
@@ -1434,6 +1477,7 @@ mod tests {
             link: None,
             link_upstreams: &[],
             resolve: &gammity_core::ResolveGate::default(),
+            output_resolve: &gammity_core::OutputResolveGate::default(),
             service_defaults: &gammity_config::model::ServiceDefaults::default(),
             gates: None,
             standby: None,
@@ -1521,6 +1565,7 @@ mod tests {
             link: None,
             link_upstreams: &[],
             resolve: &gammity_core::ResolveGate::default(),
+            output_resolve: &gammity_core::OutputResolveGate::default(),
             service_defaults: &gammity_config::model::ServiceDefaults::default(),
             gates: None,
             standby: None,
@@ -1580,6 +1625,7 @@ mod tests {
                 link: None,
                 link_upstreams: &[],
                 resolve: &gammity_core::ResolveGate::default(),
+                output_resolve: &gammity_core::OutputResolveGate::default(),
                 service_defaults: &gammity_config::model::ServiceDefaults::default(),
                 gates: None,
                 standby: None,
@@ -1748,6 +1794,7 @@ mod tests {
             link: None,
             link_upstreams: &[],
             resolve: &gammity_core::ResolveGate::default(),
+            output_resolve: &gammity_core::OutputResolveGate::default(),
             service_defaults: &gammity_config::model::ServiceDefaults::default(),
             gates: None,
             standby: None,
@@ -1771,6 +1818,23 @@ mod tests {
         let fa = output_fingerprint(&a.outputs[0]);
         assert_eq!(fa, output_fingerprint(&a.outputs[0].clone()));
         assert_ne!(fa, output_fingerprint(&a.outputs[1]));
+    }
+
+    /// `output.resolve`: the hook and its params are part of the fingerprint (a change
+    /// restarts the output); what the hook answers never is.
+    #[test]
+    fn fingerprint_follows_the_resolve_binding() {
+        let with = |hook: &str, bucket: &str| {
+            let output: Output = serde_json::from_value(serde_json::json!({
+                "type": "http_push", "id": "p", "url": "https://h.example.net/x",
+                "resolve": { "hook": hook, "params": { "bucket": bucket } }
+            }))
+            .unwrap();
+            output_fingerprint(&output)
+        };
+        assert_eq!(with("vault", "b1"), with("vault", "b1"));
+        assert_ne!(with("vault", "b1"), with("vault", "b2"));
+        assert_ne!(with("vault", "b1"), with("other", "b1"));
     }
 
     /// A new key of the provider changes the fingerprint of an encrypting output (it

@@ -11,6 +11,7 @@ export const PRIMARY: Record<string, string[]> = {
   'Input:http': ['id', 'url', 'stable', 'priority', 'pnr', 'timeout_s', 'descramble', 't2mi'],
   'Input:hls': ['id', 'url', 'variant', 'stable', 'priority', 'pnr', 'descramble'],
   'Input:srt': ['id', 'mode', 'host', 'port', 'passphrase', 'streamid', 'latency_ms', 'priority', 'pnr', 'descramble', 't2mi'],
+  'Input:rist': ['id', 'mode', 'host', 'port', 'profile', 'secret', 'username', 'password', 'users', 'buffer_ms', 'publish', 'priority', 'pnr', 'descramble'],
   // Stable mode of a network input: the delay first; the limits and the redundant inputs under
   // "More options" (the mirrors of an input are there too).
   StableMode: ['delay_s'],
@@ -50,8 +51,10 @@ export const PRIMARY: Record<string, string[]> = {
   'PushAuth:sigv4': ['region', 'service', 'access_key', 'secret_key', 'session_token'],
   // `shared` is drawn by the port field of a listener (the shared SRT port or a port of its own).
   'Output:srt': ['id', 'mode', 'host', 'port', 'shared', 'passphrase', 'streamid', 'latency_ms', 'max_clients', 'subtitles'],
+  'Output:rist': ['id', 'mode', 'host', 'port', 'profile', 'secret', 'username', 'password', 'users', 'buffer_ms'],
   'Output:rtmp': ['id', 'mode', 'url', 'key', 'reconnect_s', 'name', 'max_clients', 'play', 'ad_markers'],
   'Output:rtsp': ['id', 'name', 'max_clients', 'play'],
+  'Output:webrtc': ['id', 'max_clients', 'play'],
   'Output:preview': ['id', 'source', 'mode', 'path', 'interval_s', 'width'],
   'Output:link': ['id', 'share', 'peers', 'transports', 'srt_latency_ms'],
   'Output:modulator': ['id', 'device', 'standard', 'frequency_mhz', 'modulation', 'symbol_rate_kbd', 'bandwidth_mhz', 'attenuation_db', 'gain', 'input_bitrate_kbps'],
@@ -87,11 +90,16 @@ export const PRIMARY: Record<string, string[]> = {
   'HookEndpoint:input_resolve': ['url', 'secret'],
   'HookEndpoint:config_validate': ['url', 'secret'],
   'HookEndpoint:epg_fetch': ['url', 'secret'],
+  'HookEndpoint:output_resolve': ['url', 'secret'],
+  'HookEndpoint:session_events': ['url', 'secret'],
   'Exporter:influxdb': ['id', 'url', 'api', 'org', 'bucket', 'database', 'token', 'username', 'password', 'interval_s'],
   'Exporter:webhook': ['id', 'url', 'events', 'headers', 'template', 'content_type', 'cooldown_s', 'timeout_s'],
-  'Exporter:slack': ['id', 'url', 'events', 'template', 'cooldown_s'],
+  'Exporter:slack': ['id', 'url', 'events', 'style', 'template', 'cooldown_s'],
+  'Exporter:teams': ['id', 'url', 'events', 'cooldown_s'],
   'Exporter:telegram': ['id', 'bot_token', 'chat_id', 'events', 'template', 'cooldown_s'],
   'Exporter:email': ['id', 'host', 'port', 'tls', 'username', 'password', 'from', 'to', 'subject', 'events', 'cooldown_s'],
+  'Exporter:pagerduty': ['id', 'routing_key', 'events', 'min_severity'],
+  'Exporter:opsgenie': ['id', 'api_key', 'region', 'team', 'events', 'min_severity'],
   'Exporter:zabbix': ['id', 'address', 'host', 'interval_s'],
   // DRM key providers (docs/drm.md): what to give first; timeouts, retries, the stale limit, basic
   // authentication, extra headers and the Widevine policy sit under "More options".
@@ -122,6 +130,9 @@ export const MORE_ORDER: Record<string, string[]> = Object.fromEntries(
     ['id', 'timeout_ms', 'on_error', 'cache_s', 'max_stale_s', 'max_concurrency', 'allowed_hosts', 'headers', 'exec'],
   ]),
 );
+// Session events: what to send and for which streams first, then the queue tuning.
+MORE_ORDER['HookEndpoint:output_resolve'] = ['id', 'allowed_hosts', 'timeout_ms', 'on_error', 'cache_s', 'max_stale_s', 'max_concurrency', 'headers', 'exec'];
+MORE_ORDER['HookEndpoint:session_events'] = ['id', 'events', 'update_s', 'streams', 'timeout_ms', 'batch_max', 'batch_ms', 'max_age_s', 'spool_mb', 'headers', 'exec'];
 
 /**
  * Whether a known client (`match` and `user_agents`) or known player (`addresses` and `user_agent`)
@@ -137,8 +148,10 @@ export function bothListed(value: unknown, layout: string): boolean {
 export const OFFERED: Record<string, string[]> = {
   // A DRM service is what most providers are: its key server first.
   DrmProvider: ['cpix', 'static', 'widevine', 'playready'],
-  Input: ['udp', 'http', 'hls', 'srt', 'rtsp', 'rtmp', 'file', 'dvb', 'capture', 'gammity', 'stream', 'transcode'],
-  Output: ['udp', 'http_ts', 'hls', 'dash', 'icecast', 'srt', 'rtmp', 'rtsp', 'http_push', 'preview', 'link', 'modulator'],
+  // The hook for a provisioning source is made on the Provisioning page, together with the source.
+  HookEndpoint: ['input_resolve', 'output_resolve', 'session_events', 'config_validate', 'epg_fetch'],
+  Input: ['udp', 'http', 'hls', 'srt', 'rist', 'rtsp', 'rtmp', 'file', 'pcap', 'dvb', 'capture', 'gammity', 'stream', 'transcode'],
+  Output: ['udp', 'http_ts', 'hls', 'dash', 'webrtc', 'icecast', 'srt', 'rist', 'rtmp', 'rtsp', 'http_push', 'preview', 'link', 'modulator'],
 };
 
 export const TYPE_LABEL: Record<string, string> = {
@@ -146,6 +159,7 @@ export const TYPE_LABEL: Record<string, string> = {
   http: 'HTTP',
   hls: 'HLS',
   srt: 'SRT',
+  rist: 'RIST',
   rtsp: 'RTSP',
   rtmp: 'RTMP',
   file: 'File',
@@ -162,6 +176,7 @@ export const TYPE_LABEL: Record<string, string> = {
   stream: 'Another stream (this server)',
   http_ts: 'HTTP-TS',
   dash: 'DASH',
+  webrtc: 'WebRTC (WHEP)',
   http_push: 'HTTP push (TS)',
   icecast: 'Internet radio (Icecast)',
   preview: 'Preview',
@@ -176,12 +191,17 @@ export const TYPE_LABEL: Record<string, string> = {
   influxdb: 'InfluxDB',
   webhook: 'Webhook',
   slack: 'Slack (or Mattermost, Discord)',
+  teams: 'Microsoft Teams',
+  pagerduty: 'PagerDuty',
+  opsgenie: 'Opsgenie',
   telegram: 'Telegram',
   email: 'E-mail (SMTP)',
   zabbix: 'Zabbix',
   input_resolve: 'Get the address of an input',
   config_validate: 'Check a change before it is saved',
   epg_fetch: 'Fetch a programme guide',
+  output_resolve: 'Address or key of a push output',
+  session_events: 'Session events (billing, audience)',
 };
 
 /** Labels of a type tag that differ per kind of entry (`static` is also an access backend). */
@@ -239,7 +259,7 @@ const CARRY = [
 ];
 
 /** What a new hook endpoint of each type is called until its owner renames it: `resolve`, `validate`, `guide`. */
-const HOOK_ID: Record<string, string> = { input_resolve: 'resolve', config_validate: 'validate', epg_fetch: 'guide' };
+const HOOK_ID: Record<string, string> = { input_resolve: 'resolve', config_validate: 'validate', epg_fetch: 'guide', output_resolve: 'destination', session_events: 'sessions' };
 
 /** A new input or output of `tag` with an id not used in `taken`; carries over what fits from `previous`. */
 export function newItem(

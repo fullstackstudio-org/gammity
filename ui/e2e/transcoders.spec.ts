@@ -1,7 +1,7 @@
 // The Transcoders pages against a mocked transcoder API (the real server of the e2e run has no
 // transcoders and no ffmpeg probe result worth relying on): the ladder helper's change plan in the
 // review dialog, and the live change of a burned-in text.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
 
 const PASSWORD = 'e2e-password-1';
 

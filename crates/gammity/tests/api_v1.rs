@@ -1603,3 +1603,223 @@ async fn an_on_demand_hls_output_without_viewers_does_not_degrade_the_stream() {
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     sender.join().unwrap();
 }
+
+/// A generated transport stream with faults at known times: a skipped continuity counter, a
+/// PAT that stops for 1.5 s and an unflagged PCR jump.
+struct FaultyTs {
+    cc: std::collections::HashMap<u16, u8>,
+}
+
+impl FaultyTs {
+    const VIDEO: u16 = 0x100;
+    const PMT: u16 = 0x1000;
+
+    fn section(&mut self, pid: u16, section: &[u8], out: &mut Vec<u8>) {
+        let start = self.cc.get(&pid).map_or(0, |c| (c + 1) & 0x0F);
+        let next = gammity_ts::SectionPacketizer::new(pid)
+            .unwrap()
+            .packetize(section, start, out);
+        self.cc.insert(pid, next.wrapping_sub(1) & 0x0F);
+    }
+
+    /// The packets of the 10 ms step `n`.
+    fn step(&mut self, n: u64) -> Vec<u8> {
+        let ms = n * 10;
+        let mut out = Vec::new();
+        // PAT and PMT every 100 ms; the PAT is away from 3.0 s to 4.5 s.
+        if ms.is_multiple_of(100) {
+            if !(3000..4500).contains(&(ms % 10_000)) {
+                let pat = gammity_ts::Pat::new(
+                    1,
+                    0,
+                    vec![gammity_ts::PatEntry {
+                        program_number: 1,
+                        pid: Self::PMT,
+                    }],
+                )
+                .to_section()
+                .unwrap();
+                self.section(0, &pat, &mut out);
+            }
+            let pmt = gammity_ts::Pmt {
+                program_number: 1,
+                version: 0,
+                current_next: true,
+                section_number: 0,
+                last_section_number: 0,
+                pcr_pid: Self::VIDEO,
+                program_descriptors: Vec::new(),
+                streams: vec![gammity_ts::PmtStream {
+                    stream_type: 0x1B,
+                    pid: Self::VIDEO,
+                    descriptors: Vec::new(),
+                }],
+            }
+            .to_section()
+            .unwrap();
+            self.section(Self::PMT, &pmt, &mut out);
+        }
+        // Video: a packet with a PCR every 20 ms, a PES start with PTS every 40 ms, payload.
+        let cc = self.cc.entry(Self::VIDEO).or_insert(15);
+        if ms % 10_000 == 2000 {
+            *cc = (*cc + 1) & 0x0F; // one packet lost
+        }
+        *cc = (*cc + 1) & 0x0F;
+        let mut p = [0xFFu8; 188];
+        p[0] = 0x47;
+        p[1] = (Self::VIDEO >> 8) as u8;
+        p[2] = Self::VIDEO as u8;
+        if ms.is_multiple_of(20) {
+            // Adaptation field with a PCR, then the payload; a jump of 500 ms at 6 s.
+            let mut ticks = ms * 27_000;
+            if ms % 10_000 >= 6000 {
+                ticks += 500 * 27_000;
+            }
+            let (base, ext) = (ticks / 300, ticks % 300);
+            p[3] = 0x30 | *cc;
+            p[4] = 7;
+            p[5] = 0x10;
+            p[6] = (base >> 25) as u8;
+            p[7] = (base >> 17) as u8;
+            p[8] = (base >> 9) as u8;
+            p[9] = (base >> 1) as u8;
+            p[10] = ((base & 1) << 7) as u8 | 0x7E | (ext >> 8) as u8;
+            p[11] = ext as u8;
+        } else {
+            p[3] = 0x10 | *cc;
+        }
+        if ms.is_multiple_of(40) {
+            p[1] |= 0x40;
+            let at = if p[3] & 0x20 != 0 { 12 } else { 4 };
+            p[at..at + 14].copy_from_slice(&[0, 0, 1, 0xE0, 0, 0, 0x80, 0x80, 5, 0x21, 0, 1, 0, 1]);
+        }
+        out.extend_from_slice(&p);
+        out
+    }
+}
+
+/// The TR 101 290 report of an input that injects a continuity error, a missing PAT and a PCR
+/// jump: each shows up under its indicator, in the API and the metrics, and a reset clears it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tr101290_report_counts_injected_faults_and_resets() {
+    let port = {
+        let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        s.local_addr().unwrap().port()
+    };
+    let stream = format!(
+        r#"{{ "id": "t", "inputs": [{{ "type": "udp", "id": "in", "address": "127.0.0.1", "port": {port} }}],
+             "outputs": [{{ "type": "http_ts", "id": "http" }}] }}"#
+    );
+    let h = Harness::start("tr101290", &config_text(&[stream])).await;
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sender = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            let mut ts = FaultyTs {
+                cc: std::collections::HashMap::new(),
+            };
+            let start = std::time::Instant::now();
+            let mut n = 0u64;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                for chunk in ts.step(n).chunks(7 * 188) {
+                    let _ = sock.send_to(chunk, ("127.0.0.1", port));
+                }
+                n += 1;
+                let due = start + std::time::Duration::from_millis(n * 10);
+                if let Some(wait) = due.checked_duration_since(std::time::Instant::now()) {
+                    std::thread::sleep(wait);
+                }
+            }
+        })
+    };
+    let count = |body: &Value, name: &str| -> u64 {
+        body["data"]["report"]["indicators"]
+            .as_array()
+            .and_then(|a| a.iter().find(|i| i["name"] == name))
+            .and_then(|i| i["count"].as_u64())
+            .unwrap_or(0)
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let body = loop {
+        let (status, body) = h.get("/api/v1/streams/t/tr101290?input=in").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        if [
+            "Continuity_count_error",
+            "PAT_error_2",
+            "PCR_discontinuity_indicator_error",
+        ]
+        .iter()
+        .all(|n| count(&body, n) > 0)
+        {
+            break body;
+        }
+        assert!(Instant::now() < deadline, "faults not reported: {body}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!(body["data"]["input"], "in");
+    let report = &body["data"]["report"];
+    assert!(
+        report["priorities"][0]["count"].as_u64().unwrap() >= 2,
+        "{report}"
+    );
+    assert_eq!(count(&body, "TS_sync_loss"), 0);
+    assert_eq!(count(&body, "CRC_error"), 0);
+    let nit = report["indicators"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["name"] == "NIT_actual_error")
+        .unwrap();
+    assert_eq!(nit["status"], "not_present");
+
+    // The metrics carry the indicators that counted errors.
+    let response = h
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/metrics")
+                .header("authorization", test_auth::BEARER)
+                .extension(ConnectInfo(
+                    "127.0.0.1:50000".parse::<SocketAddr>().unwrap(),
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let metrics = String::from_utf8(
+        response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        metrics.contains(
+            "gammity_input_tr101290_errors_total{stream=\"t\",input=\"in\",priority=\"1\",indicator=\"Continuity_count_error\"}"
+        ),
+        "{metrics}"
+    );
+    assert!(metrics.contains("gammity_stream_tr101290_error{stream=\"t\",priority=\"1\"}"));
+
+    // Unknown input; then a reset clears the counters.
+    let (status, _) = h.get("/api/v1/streams/t/tr101290?input=zz").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = h
+        .post_json("/api/v1/streams/t/tr101290/reset?input=in", &json!({}))
+        .await;
+    assert!(status.is_success(), "{body}");
+    h.wait_until("counters back at zero", async |h| {
+        let (_, body) = h.get("/api/v1/streams/t/tr101290?input=in").await;
+        count(&body, "PCR_discontinuity_indicator_error") == 0
+            && count(&body, "Continuity_count_error") == 0
+    })
+    .await;
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    sender.join().unwrap();
+}

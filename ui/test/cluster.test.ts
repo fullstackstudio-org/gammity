@@ -2,7 +2,7 @@
 // switch rules, replication lag and the sync words.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bandwidthPair, capacityPlaceholder, gpuLines, groupHint, lagTone, lagWord, loadBars, maintenanceConfirm, maintenanceProgress, nodeUiBase, skewWord, streamHrefOn, switchPlan, syncWord, toneOf, witnessText } from '../src/lib/cluster.ts';
+import { bandwidthPair, capacityPlaceholder, encodingText, gpuLines, groupHint, lagTone, lagWord, loadBars, maintenanceConfirm, maintenanceProgress, nodeUiBase, skewWord, streamHrefOn, switchPlan, syncWord, toneOf, witnessText } from '../src/lib/cluster.ts';
 
 const status = (extra: object = {}) => ({
   load: { cpu_percent: 42, mbps_out: 800, sessions: 90 },
@@ -167,4 +167,14 @@ test('tighten for a selection names the channels that skip picture', async () =>
   const both = tightenSelection(alignRows(sets));
   assert.equal(both.title, 'Tighten 2 channels?');
   assert.match(both.detail, /2 channels skip picture.*a-sport \(42\.0 s\), b-news \(27\.0 s\)/);
+});
+
+test('encoding of a GPU ladder: on the CPU, partly, on a GPU, moved to a GPU', () => {
+  const job = (extra: object) => ({ id: 'transcode:l', kind: 'transcode', subject: 'l', priority: 0, state: 'assigned', node: 'n2', ...extra });
+  assert.equal(encodingText(job({}) as never), '');
+  assert.match(encodingText(job({ encoding: 'cpu' }) as never), /^On the CPU: no GPU had room$/);
+  assert.match(encodingText(job({ encoding: 'partial' }) as never), /^Partly on the CPU/);
+  assert.equal(encodingText(job({ encoding: 'gpu' }) as never), 'On a GPU');
+  assert.equal(encodingText(job({ encoding: 'gpu', cause: 'gpu_upgrade' }) as never), 'Moved to GPU on n2');
+  assert.equal(encodingText(job({ state: 'moving', cause: 'gpu_upgrade' }) as never), 'Moving to GPU on n2');
 });

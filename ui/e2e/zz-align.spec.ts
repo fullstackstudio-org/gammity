@@ -6,7 +6,8 @@
 //
 // With ALIGN_SHOTS=<dir> the test writes light-theme screenshots there.
 
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from './test';
+import { CONFIG, PORT } from './worker';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,9 +16,8 @@ import { confirmSave, login, reviewAndSave } from './helpers';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..', '..');
-const CONFIG = join(here, '.run', 'config.json');
 const PASSWORD = 'e2e-password-1';
-const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
+const port = PORT;
 const SHOTS = process.env.ALIGN_SHOTS;
 
 const fileStream = (id: string) => (JSON.parse(readFileSync(CONFIG, 'utf8')) as { streams: Obj[] }).streams.find((s) => s.id === id);
@@ -42,7 +42,8 @@ async function admin(playwright: { request: { newContext: (o: { baseURL: string 
 const IDS = ['al-a', 'al-b', 'al-c', 'al-d'];
 const input = () => ({ type: 'file', id: 'main', path: join(root, 'tests', 'fixtures', 'h264_aac_spts.ts'), loop: true });
 
-test.beforeAll(async ({ playwright }) => {
+test.beforeAll(async ({ playwright, gammity }, testInfo) => {
+  await gammity.forFile(testInfo.file);
   const { api, csrf, rev } = await admin(playwright);
   for (const id of IDS) {
     const data = { id, name: `Align ${id.slice(-1).toUpperCase()}`, inputs: [input()], outputs: [] };

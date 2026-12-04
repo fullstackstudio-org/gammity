@@ -1,6 +1,6 @@
 // The new stream page: Source, Outputs, Name & guide, Review. It writes nothing until "Create
 // stream" (with the review dialog on, in that dialog). Against a real `gammity run` (see e2e/serve.mjs).
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { login, signedIn, streamsInFile } from './helpers';
 
 const fixture = () => String((streamsInFile().find((s) => s.id === 'demo')?.inputs[0] as { path?: string } | undefined)?.path);

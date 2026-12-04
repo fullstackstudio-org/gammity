@@ -73,7 +73,7 @@
                   <strong class="mono">{r.target || r.id}</strong>
                   {#if r.insecure}<span class="tag" title="Made without a certificate pin">insecure</span>{/if}
                 </td>
-                <td data-label="State">{CODE_STATE_TEXT[st]}{#if st === 'pending'} <span class="t-small">({countdown(r.expires_ms, now)} left)</span>{/if}{#if r.note} <span class="t-small">{r.note}</span>{/if}</td>
+                <td data-label="State">{CODE_STATE_TEXT[st]}{#if st === 'pending'}{' '}<span class="t-small">({countdown(r.expires_ms, now)} left)</span>{/if}{#if r.note}{' '}<span class="t-small">{r.note}</span>{/if}</td>
                 <td data-label="Made" class="num">{dateTime(r.created_ms)}</td>
                 <td data-label="Valid until" class="num">{dateTime(r.expires_ms)}</td>
                 <td data-label="By">{r.created_by}</td>

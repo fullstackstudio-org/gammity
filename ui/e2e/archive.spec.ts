@@ -4,7 +4,7 @@
 // known, and the playlist and clip requests are answered by the test; the last one runs against
 // the real archive of the stream `second` (see e2e/serve.mjs) and plays it for real.
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
 
 const PASSWORD = 'e2e-password-1';
 
@@ -19,6 +19,33 @@ async function login(page: Page, user: string) {
 const ok = (data: unknown) => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, data, revision: 'e2e' }) });
 
 const MIN = 60_000;
+
+/**
+ * The archive timeline once the page around it has stopped moving: the DVR settings above it have
+ * rendered and its box (scrolled into view) stayed the same for 500 ms. Measure it only after this;
+ * a box taken earlier can be off-screen by the time the pointer gets there.
+ */
+async function settledTimeline(page: Page) {
+  const timeline = page.getByTestId('archive-timeline');
+  await expect(page.getByText('Record this stream (DVR)', { exact: true })).toBeVisible();
+  let last = '';
+  let since = 0;
+  await expect
+    .poll(
+      async () => {
+        await timeline.scrollIntoViewIfNeeded();
+        const key = JSON.stringify(await timeline.boundingBox());
+        if (key !== last) {
+          last = key;
+          since = Date.now();
+        }
+        return Date.now() - since;
+      },
+      { intervals: [100], timeout: 15_000 },
+    )
+    .toBeGreaterThanOrEqual(500);
+  return { timeline, box: (await timeline.boundingBox())! };
+}
 
 /** Two recordings with a hole of ten minutes between them, ending a minute ago, and a guide for the hour. */
 function mockArchive(page: Page, now: number) {
@@ -130,14 +157,14 @@ test('clicking a recorded moment plays from there; a hole moves on to the next r
   const timeline = page.getByTestId('archive-timeline');
   await expect(page.getByTestId('timeline-range')).toHaveCount(2);
 
-  // The page can move after a click (the player opens), so the timeline is measured again each time.
+  // The page can move after a click (the player opens) and while the settings above render, so the
+  // timeline is measured once it is settled, and the click is relative to it.
   const clickAt = async (minutesAgo: number) => {
-    await timeline.scrollIntoViewIfNeeded();
-    const box = (await timeline.boundingBox())!;
+    const { box } = await settledTimeline(page);
     // The window is an hour that ends 2 % after now (see ArchiveTimeline).
     const end = now + 0.02 * 3_600_000;
     const frac = (now - minutesAgo * MIN - (end - 3_600_000)) / 3_600_000;
-    await page.mouse.click(box.x + frac * box.width, box.y + box.height - 15);
+    await timeline.click({ position: { x: frac * box.width, y: box.height - 15 } });
   };
 
   // 40 minutes ago is inside the first recording.
@@ -231,10 +258,11 @@ test('a range marked by hand is exported with its own start and length, and warn
   await page.goto('/#/streams/second/dvr');
   await expect(page.getByTestId('timeline-range')).toHaveCount(2);
 
-  // Shift+drag over the hole: 40 to 15 minutes ago.
-  const box = (await page.getByTestId('archive-timeline').boundingBox())!;
+  // Shift+drag over the hole: 40 to 15 minutes ago, measured once the timeline has settled.
   const end = now + 0.02 * 3_600_000;
-  const x = (minutesAgo: number) => box.x + ((now - minutesAgo * MIN - (end - 3_600_000)) / 3_600_000) * box.width;
+  const frac = (minutesAgo: number) => (now - minutesAgo * MIN - (end - 3_600_000)) / 3_600_000;
+  const { box } = await settledTimeline(page);
+  const x = (minutesAgo: number) => box.x + frac(minutesAgo) * box.width;
   const y = box.y + box.height - 15;
   await page.keyboard.down('Shift');
   await page.mouse.move(x(40), y);
@@ -254,7 +282,10 @@ test('a range marked by hand is exported with its own start and length, and warn
   const pad = (n: number) => String(n).padStart(2, '0');
   const local = (ms: number) => {
     const d = new Date(ms);
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    // Chromium stores a datetime-local value without ":00" seconds, and fill() refuses a value that
+    // does not read back the same, so whole minutes leave the seconds out.
+    const secs = d.getSeconds() === 0 ? '' : `:${pad(d.getSeconds())}`;
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}${secs}`;
   };
   await page.getByLabel('Clip to').fill(local(now - 35 * MIN));
   await expect(estimate).not.toContainText('gap');
@@ -290,4 +321,131 @@ test('against the real archive: ranges render and a click starts a playlist the 
   expect(response.status()).toBe(200);
   expect(await response.text()).toContain('#EXTM3U');
   await expect(page.locator('[data-testid="archive-player"] video')).toHaveAttribute('data-playlist', /index-\d+-now\.m3u8$/);
+});
+
+// ---- the picture that follows the pointer over the timeline ----
+
+// A one-pixel picture. It is a PNG served as image/jpeg: browsers decode images by content.
+const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+
+/** The x and y (page pixels) of `minutesAgo` on the hour window of the timeline, in its track. */
+async function trackPoint(page: Page, now: number, minutesAgo: number, settle = true) {
+  // settle = false for a sweep that settled once before it: waiting at every step would rest the pointer.
+  const box = settle ? (await settledTimeline(page)).box : (await page.getByTestId('archive-timeline').boundingBox())!;
+  // The window is an hour that ends 2 % after now (see ArchiveTimeline).
+  const end = now + 0.02 * 3_600_000;
+  const frac = (now - minutesAgo * MIN - (end - 3_600_000)) / 3_600_000;
+  return { x: box.x + frac * box.width, y: box.y + box.height - 15 };
+}
+
+test('hovering a recorded moment shows its picture, once the pointer rests', async ({ page }) => {
+  const now = Date.now();
+  await mockArchive(page, now);
+  const asked: number[] = [];
+  await page.route(/\/dvr\/second\/\d+-preview\.jpg/, (route) => {
+    asked.push(Number(new URL(route.request().url()).pathname.match(/(\d+)-preview/)![1]));
+    return route.fulfill({ status: 200, contentType: 'image/jpeg', body: PIXEL });
+  });
+  await login(page, 'operator');
+  await page.goto('/#/streams/second/dvr');
+  await expect(page.getByTestId('timeline-range')).toHaveCount(2);
+
+  // A pointer that sweeps over the first recording asks for the picture where it stops, not on the way.
+  await settledTimeline(page);
+  for (const minutes of [48, 46, 44, 42, 40, 38, 36, 34]) {
+    const p = await trackPoint(page, now, minutes, false);
+    await page.mouse.move(p.x, p.y);
+  }
+  await expect(page.getByTestId('timeline-thumb')).toBeVisible();
+  expect(asked.length).toBeLessThanOrEqual(2);
+  expect(Math.abs(asked[asked.length - 1] * 1000 - (now - 34 * MIN))).toBeLessThan(2 * MIN);
+  // The picture is small and stays inside the timeline's width.
+  const thumb = (await page.getByTestId('timeline-thumb').boundingBox())!;
+  const timeline = (await page.getByTestId('archive-timeline').boundingBox())!;
+  expect(thumb.width).toBeLessThan(200);
+  expect(thumb.x).toBeGreaterThanOrEqual(timeline.x);
+  expect(thumb.x + thumb.width).toBeLessThanOrEqual(timeline.x + timeline.width + 1);
+  // Leaving the timeline takes it away.
+  await page.mouse.move(5, 5);
+  await expect(page.getByTestId('timeline-thumb')).toHaveCount(0);
+});
+
+test('a hole in the recording has no picture and asks for none', async ({ page }) => {
+  const now = Date.now();
+  await mockArchive(page, now);
+  let asked = 0;
+  await page.route(/\/dvr\/second\/\d+-preview\.jpg/, (route) => {
+    asked++;
+    return route.fulfill({ status: 200, contentType: 'image/jpeg', body: PIXEL });
+  });
+  await login(page, 'operator');
+  await page.goto('/#/streams/second/dvr');
+  await expect(page.getByTestId('timeline-hole')).toHaveCount(1);
+  // 25 minutes ago is in the hole.
+  const p = await trackPoint(page, now, 25);
+  await page.mouse.move(p.x, p.y);
+  await page.waitForTimeout(500);
+  await expect(page.getByTestId('timeline-thumb')).toHaveCount(0);
+  expect(asked).toBe(0);
+});
+
+test('a picture the archive cannot make is simply left out', async ({ page }) => {
+  const now = Date.now();
+  await mockArchive(page, now);
+  let asked = 0;
+  // No ffmpeg on the server: the archive answers 503.
+  await page.route(/\/dvr\/second\/\d+-preview\.jpg/, (route) => {
+    asked++;
+    return route.fulfill({ status: 503, contentType: 'text/plain', body: 'preview_unavailable: ffmpeg was not found\n' });
+  });
+  await login(page, 'operator');
+  await page.goto('/#/streams/second/dvr');
+  await expect(page.getByTestId('timeline-range')).toHaveCount(2);
+  const p = await trackPoint(page, now, 40);
+  await page.mouse.move(p.x, p.y);
+  await expect.poll(() => asked).toBe(1);
+  await page.waitForTimeout(400);
+  await expect(page.getByTestId('timeline-thumb')).toHaveCount(0);
+  // The timeline still works: a click plays from there.
+  await expect(page.getByTestId('archive-timeline')).toBeVisible();
+  // It does not hammer the archive: more moves within the pause ask for nothing more.
+  for (const minutes of [38, 36, 10]) {
+    const q = await trackPoint(page, now, minutes, false);
+    await page.mouse.move(q.x, q.y);
+    await page.waitForTimeout(250);
+  }
+  expect(asked).toBe(1);
+});
+
+test('a request the pointer has left is cancelled', async ({ page }) => {
+  const now = Date.now();
+  await mockArchive(page, now);
+  const asked: string[] = [];
+  const held: (() => void)[] = [];
+  // The first request is held back, the later ones are answered.
+  await page.route(/\/dvr\/second\/\d+-preview\.jpg/, async (route) => {
+    asked.push(new URL(route.request().url()).pathname);
+    if (asked.length === 1) {
+      await new Promise<void>((resolve) => held.push(resolve));
+      return route.abort().catch(() => {});
+    }
+    return route.fulfill({ status: 200, contentType: 'image/jpeg', body: PIXEL });
+  });
+  const failed: string[] = [];
+  page.on('requestfailed', (r) => failed.push(new URL(r.url()).pathname));
+  await login(page, 'operator');
+  await page.goto('/#/streams/second/dvr');
+  await expect(page.getByTestId('timeline-range')).toHaveCount(2);
+  const a = await trackPoint(page, now, 45);
+  await page.mouse.move(a.x, a.y);
+  await expect.poll(() => asked.length).toBe(1);
+  await expect(page.getByTestId('timeline-thumb')).toHaveCount(0);
+  // The pointer moves on: the first request is dropped by the browser, and the new second is asked.
+  const b = await trackPoint(page, now, 15);
+  await page.mouse.move(b.x, b.y);
+  await expect.poll(() => asked.length).toBe(2);
+  await expect(page.getByTestId('timeline-thumb')).toBeVisible();
+  await expect.poll(() => failed.includes(asked[0])).toBe(true);
+  expect(asked[1]).not.toBe(asked[0]);
+  held.forEach((release) => release());
 });

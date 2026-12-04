@@ -49,6 +49,15 @@
 //! degraded GPU moves to a node where it fits on GPUs (rule 5b), and a job that has moved is
 //! not moved again for [`TRANSCODE_HOLD_MS`] for such a reason, so ladders do not hop
 //! between nodes when two of them keep failing.
+//!
+//! **GPU upgrade** (rule 5c): a ladder that asks for a GPU but runs on the CPU (no GPU node
+//! had room when it was placed, or the GPU node joined late, as after a cold start of the
+//! cluster) moves once to a node where the whole ladder fits on GPUs, make-before-break, so
+//! viewers see no gap. Guarded against flapping: a node must have had the room for
+//! [`Settings::gpu_upgrade_after_ms`] (hysteresis), a ladder moves this way at most once per
+//! [`GPU_UPGRADE_HOLD_MS`], one move leaves and one reaches a node per round, and a ladder an
+//! operator moved by hand, an exclusive one and one with `placement.gpu_upgrade: false` never
+//! move for it. `cluster.scheduler.gpu_upgrade: false` switches the rule off.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -80,6 +89,14 @@ pub const NEAR_TOLERANCE: f64 = 0.05;
 /// failing in turn.
 pub const TRANSCODE_HOLD_MS: u64 = 600_000;
 
+/// How long after a ladder moved to a GPU node (rule 5c) it may move that way again (10
+/// minutes).
+pub const GPU_UPGRADE_HOLD_MS: u64 = 600_000;
+
+/// How long a node must have had room for a ladder on its GPUs before the ladder moves there
+/// by default (`cluster.scheduler.gpu_upgrade_after_s`).
+pub const GPU_UPGRADE_AFTER_MS: u64 = 120_000;
+
 /// The tunables of the scheduler.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
@@ -94,6 +111,11 @@ pub struct Settings {
     pub rebalance: RebalanceMode,
     /// Shortest time between two moves of `auto` rebalancing.
     pub auto_interval_ms: u64,
+    /// `cluster.scheduler.gpu_upgrade`: rule 5c is on.
+    pub gpu_upgrade: bool,
+    /// `cluster.scheduler.gpu_upgrade_after_s`, in milliseconds: how long a node must have
+    /// had room for a ladder on its GPUs before the ladder moves there.
+    pub gpu_upgrade_after_ms: u64,
 }
 
 impl Settings {
@@ -105,8 +127,29 @@ impl Settings {
             handover_timeout_ms: 30_000,
             rebalance,
             auto_interval_ms: 30_000,
+            gpu_upgrade: true,
+            gpu_upgrade_after_ms: GPU_UPGRADE_AFTER_MS,
         }
     }
+
+    /// These settings with `cluster.scheduler.gpu_upgrade` and `gpu_upgrade_after_s`.
+    #[must_use]
+    pub fn with_gpu_upgrade(mut self, on: bool, after_s: u32) -> Self {
+        self.gpu_upgrade = on;
+        self.gpu_upgrade_after_ms = u64::from(after_s) * 1000;
+        self
+    }
+}
+
+/// What rule 5c remembers between rounds (the controller keeps it, like the time of the last
+/// `auto` rebalance; a new controller starts empty).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct GpuUpgrades {
+    /// Per job that runs on the CPU: since when a node has had room for it on GPUs (the
+    /// controller's clock). A round without such a node forgets it.
+    pub room_since: BTreeMap<String, u64>,
+    /// Per job: when it last moved to a GPU node (kept for [`GPU_UPGRADE_HOLD_MS`]).
+    pub last_ms: BTreeMap<String, u64>,
 }
 
 /// How far a node's fence may end after the controller's "last heard" time through
@@ -190,6 +233,8 @@ pub enum MoveCause {
     Manual,
     /// A transcode ladder runs with a degraded GPU and another node has room for it on GPUs.
     GpuDegraded,
+    /// A transcode ladder runs on the CPU and another node has had room for it on GPUs.
+    GpuUpgrade,
 }
 
 impl MoveCause {
@@ -204,6 +249,7 @@ impl MoveCause {
             Self::Rebalance => "rebalance",
             Self::Manual => "manual",
             Self::GpuDegraded => "gpu_degraded",
+            Self::GpuUpgrade => "gpu_upgrade",
         }
     }
 }
@@ -254,6 +300,8 @@ pub struct Input<'a> {
     pub requests: &'a Requests,
     /// When `auto` rebalancing last moved a job.
     pub last_auto_ms: Option<u64>,
+    /// What rule 5c remembered from the previous round.
+    pub upgrades: &'a GpuUpgrades,
 }
 
 /// What one round decided.
@@ -267,6 +315,8 @@ pub struct Output {
     pub refused: Vec<Refusal>,
     /// Whether `auto` rebalancing moved a job.
     pub auto_moved: bool,
+    /// What rule 5c remembers for the next round.
+    pub upgrades: GpuUpgrades,
 }
 
 /// Rebuilds a table of `term` from what the nodes report (AD-49, start of a term): every
@@ -312,6 +362,7 @@ pub fn adopt(nodes: &[NodeFacts], jobs: &[Job], term: u64, now_ms: u64) -> Table
                         exclusive: exclusive.contains(job.as_str()),
                         since_ms: now_ms,
                         fenced_since_ms: None,
+                        cause: None,
                     },
                 );
             }
@@ -393,6 +444,8 @@ struct Round<'a> {
     /// A node a job must not be placed on in this round (it keeps it fenced).
     avoid: BTreeMap<String, String>,
     previous: &'a Table,
+    /// Rule 5c's memory for the next round.
+    upgrades: GpuUpgrades,
 }
 
 /// One round of the scheduler (see the module documentation).
@@ -437,6 +490,7 @@ pub fn schedule(input: Input<'_>) -> Output {
         hint: BTreeMap::new(),
         avoid: BTreeMap::new(),
         previous,
+        upgrades: GpuUpgrades::default(),
     };
     let order = round.order();
     let mut unassigned: Vec<(&Job, Option<String>, MoveCause)> = Vec::new();
@@ -452,6 +506,7 @@ pub fn schedule(input: Input<'_>) -> Output {
     }
     round.requests();
     round.gpu_degraded();
+    round.gpu_upgrade();
     round.drain();
     let auto_moved = round.rebalance();
     let mut table = Table {
@@ -473,6 +528,7 @@ pub fn schedule(input: Input<'_>) -> Output {
         moves: round.moves,
         refused: round.refused,
         auto_moved,
+        upgrades: round.upgrades,
     }
 }
 
@@ -1009,7 +1065,7 @@ impl<'a> Round<'a> {
         }
         match (ranked, choice) {
             (Ok(_), Some(node)) => {
-                self.assign(job, &node, None);
+                self.assign(job, &node, None, cause);
                 if !announced {
                     self.moves.push(Move {
                         job: job.id.clone(),
@@ -1024,7 +1080,7 @@ impl<'a> Round<'a> {
         }
     }
 
-    fn assign(&mut self, job: &Job, node: &str, handover_from: Option<String>) {
+    fn assign(&mut self, job: &Job, node: &str, handover_from: Option<String>, cause: MoveCause) {
         self.charge(job, node);
         self.touched.insert(job.id.clone());
         self.entries.insert(
@@ -1036,6 +1092,7 @@ impl<'a> Round<'a> {
                 exclusive: job.is_exclusive(),
                 since_ms: self.input.now_ms,
                 fenced_since_ms: None,
+                cause: Some(cause),
             },
         );
     }
@@ -1066,7 +1123,7 @@ impl<'a> Round<'a> {
             );
         } else {
             // The old node keeps running it until the new one is on air.
-            self.assign(job, to, Some(from.clone()));
+            self.assign(job, to, Some(from.clone()), cause);
         }
         self.moves.push(Move {
             job: job.id.clone(),
@@ -1171,6 +1228,93 @@ impl<'a> Round<'a> {
                 self.relocate(job, &to.id.clone(), MoveCause::GpuDegraded);
             }
         }
+    }
+
+    /// Rule 5c: a ladder that asks for a GPU but runs on the CPU moves, make-before-break, to
+    /// a node where the whole ladder fits on GPUs once such a node has had the room for
+    /// [`Settings::gpu_upgrade_after_ms`]. One move leaves and one reaches a node per round;
+    /// a ladder moves this way at most once per [`GPU_UPGRADE_HOLD_MS`].
+    fn gpu_upgrade(&mut self) {
+        let now = self.input.now_ms;
+        let mut last_ms: BTreeMap<String, u64> = self
+            .input
+            .upgrades
+            .last_ms
+            .iter()
+            .filter(|(id, t)| {
+                self.jobs.contains_key(id.as_str()) && now.saturating_sub(**t) < GPU_UPGRADE_HOLD_MS
+            })
+            .map(|(id, t)| (id.clone(), *t))
+            .collect();
+        let mut room_since: BTreeMap<String, u64> = BTreeMap::new();
+        if self.input.settings.gpu_upgrade {
+            let mut busy: BTreeSet<String> = BTreeSet::new();
+            for job in self.order() {
+                if last_ms.contains_key(&job.id) {
+                    continue;
+                }
+                let Some((from, to)) = self.upgrade_target(job) else {
+                    continue;
+                };
+                let since = self
+                    .input
+                    .upgrades
+                    .room_since
+                    .get(&job.id)
+                    .copied()
+                    .unwrap_or(now);
+                if now.saturating_sub(since) < self.input.settings.gpu_upgrade_after_ms
+                    || busy.contains(&from)
+                    || busy.contains(&to)
+                {
+                    room_since.insert(job.id.clone(), since);
+                    continue;
+                }
+                busy.insert(from);
+                busy.insert(to.clone());
+                self.relocate(job, &to, MoveCause::GpuUpgrade);
+                last_ms.insert(job.id.clone(), now);
+            }
+        }
+        self.upgrades = GpuUpgrades {
+            room_since,
+            last_ms,
+        };
+    }
+
+    /// For rule 5c: `(its node, the node to move to)` when `job` is a ladder that may move to
+    /// a GPU node now. It must ask for a GPU, run on air on its node (reported with its
+    /// generation, no handover) encoding on the CPU for a reason other than a degraded GPU
+    /// (rule 5b handles that), not be exclusive (break-before-make would interrupt it), not
+    /// have been placed there by hand and not have opted out; the best other candidate must
+    /// fit the whole ladder on GPUs.
+    fn upgrade_target(&self, job: &Job) -> Option<(String, String)> {
+        let t = job.transcode.as_ref()?;
+        if !t.wants_gpu() || !t.gpu_upgrade || job.is_exclusive() {
+            return None;
+        }
+        let entry = self.entries.get(&job.id)?;
+        if entry.handover_from.is_some()
+            || self.touched.contains(&job.id)
+            || entry.cause == Some(MoveCause::Manual)
+        {
+            return None;
+        }
+        let node = self.nodes.get(entry.node.as_str()).copied()?;
+        let on_air = node.jobs.get(&job.id).is_some_and(|r| {
+            r.state == JobState::Running && r.generation == entry.generation && !r.handover
+        });
+        let usage = node.transcode.as_ref()?.jobs.get(&job.id)?;
+        if node.health != Health::Up || !on_air || !usage.software || usage.gpu_degraded {
+            return None;
+        }
+        if !matches!(self.plan_on(job, node), Some(Ok(p)) if p.tier > Tier::Full) {
+            return None;
+        }
+        let targets = self.candidates(job, Some(&entry.node)).ok()?;
+        let best = targets.first().copied()?;
+        matches!(self.plan_on(job, best), Some(Ok(p)) if p.tier == Tier::Full)
+            .then(|| (entry.node.clone(), best.id.clone()))
     }
 
     /// Rule 6: one job per draining node, when no move off it is in flight.

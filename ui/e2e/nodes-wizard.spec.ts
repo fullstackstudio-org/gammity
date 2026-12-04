@@ -1,20 +1,23 @@
 // The Add node wizard (Nodes plan, task 7) against real gammity servers: this spec starts its own
-// processes (on GAMMITY_E2E_PORT + 10 and up, each with its own config and data directory) because
+// processes (on ports of this worker, PORT + 2 to + 7 and + 12 to + 17, each with its own config and data directory) because
 // pairing needs a second server. Upstream and downstream by code, a neighbor joining a cluster that
 // the first server starts from the wizard, a managed server added with a token test, and insecure
 // pairing, which both servers have to allow. The shared server of the other specs is not touched.
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from './test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PASSWORD, RUN_DIR } from './helpers';
+import { PASSWORD } from './helpers';
+import { PORT, sideDir } from './worker';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..', '..');
 const bin = join(root, 'target', 'debug', 'gammity');
-const dir = join(RUN_DIR, 'nodes-wizard');
-const first = Number(process.env.GAMMITY_E2E_PORT ?? 18080) + 10;
+const dir = sideDir('nodes-wizard');
+// Three ports per server (api, link, cluster), clear of the ones other specs of this worker bind
+// (+1, +10, +11, +19).
+const BASES = [2, 5, 12, 15];
 /** Saves a screenshot of a dialog when WIZARD_SHOTS names a directory (for looking at the steps). */
 const shots = process.env.WIZARD_SHOTS;
 const shot = async (target: Locator, name: string) => {
@@ -70,7 +73,7 @@ async function restart(s: Server) {
 }
 
 function create(name: string, offset: number): Server {
-  const port = first + offset * 3;
+  const port = PORT + BASES[offset];
   const home = join(dir, name);
   mkdirSync(home, { recursive: true });
   const hashed = spawnSync(bin, ['hash-password'], { input: `${PASSWORD}\n`, encoding: 'utf8' });

@@ -31,7 +31,7 @@
     ['av1', 'AV1'],
   ];
   /** The software encoders as one line: the codec and the library behind it. */
-  const SW_LABEL: Record<string, string> = { h264: 'H.264 (libx264)', hevc: 'HEVC (libx265)', mpeg2: 'MPEG-2', av1: 'AV1 (SVT)' };
+  const SW_LABEL: Record<string, string> = { h264: 'H.264 (libx264)', hevc: 'HEVC (libx265)', mpeg2: 'MPEG-2', av1: 'AV1 (SVT-AV1 or libaom)' };
   const SW_CODECS = ['h264', 'hevc', 'mpeg2', 'av1'];
 
   const software = $derived.by(() => {

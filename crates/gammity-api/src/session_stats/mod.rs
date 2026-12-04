@@ -29,10 +29,13 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use gammity_config::ConfigStore;
-use gammity_core::{Session, SessionEnd, SessionObserver, SessionRegistry};
+use gammity_config::model::{Config, SessionHookEvent};
+use gammity_core::{Session, SessionEnd, SessionObserver, SessionRegistry, SessionSnapshot};
+use serde::Serialize;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::dto::SessionRecord;
+use crate::hooks::session::SessionHooks;
 use record::{StreamInfo, day_of, rfc3339_ms, stored_ip, unix_ms};
 use store::Appender;
 
@@ -48,7 +51,7 @@ const TICK: Duration = Duration::from_secs(5);
 const WRITE_LOG_EVERY: Duration = Duration::from_secs(60);
 
 /// A client session that started.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SessionStart {
     /// The id the record of this session gets when it ends.
     pub id: String,
@@ -57,20 +60,26 @@ pub struct SessionStart {
     pub stream: String,
     /// The part the client watches when it is not the stream's own (primary) rendition: a
     /// rendition id or `source`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rendition: Option<String>,
     /// Output id.
     pub output: String,
     /// `http_ts`, `hls`, `dash`, `srt` or `rtmp`.
     pub protocol: String,
     /// The user or token name, if known.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
     /// Client address (the network only when `record_ip` is off).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ip: Option<String>,
     /// The known client the address belongs to (`settings.known_clients`), if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub client: Option<String>,
     /// The name the client gave itself, if it did (informational only).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub client_claimed: Option<String>,
     /// The application the caller named (SRT stream id `a`).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub client_app: Option<String>,
     /// Start, RFC 3339.
     pub started_at: String,
@@ -94,6 +103,9 @@ pub struct Counters {
     pub ended: BTreeMap<(String, String), u64>,
     /// Watch time per stream, in milliseconds.
     pub watch_ms: BTreeMap<String, u64>,
+    /// Ended sessions that a signed token admitted for a viewer (`sub`), per end reason.
+    /// The viewer id itself is never a label.
+    pub viewer_ended: BTreeMap<String, u64>,
 }
 
 enum Msg {
@@ -115,6 +127,9 @@ struct Inner {
     counters: Mutex<Counters>,
     /// The country of client addresses, once the server has set it up.
     geoip: OnceLock<crate::geoip::GeoIp>,
+    /// The `session_events` hooks, once the hooks run (they see sessions also when the
+    /// statistics are off).
+    hooks: OnceLock<Arc<SessionHooks>>,
 }
 
 /// The statistics of client sessions: the observer of the session registry, the writer of
@@ -157,6 +172,7 @@ impl SessionStats {
                 write_errors: AtomicU64::new(0),
                 counters: Mutex::new(Counters::default()),
                 geoip: OnceLock::new(),
+                hooks: OnceLock::new(),
             }),
         }
     }
@@ -165,6 +181,24 @@ impl SessionStats {
     /// counts.
     pub fn set_geoip(&self, geoip: crate::geoip::GeoIp) {
         let _ = self.inner.geoip.set(geoip);
+    }
+
+    /// Hands every session start and end to the `session_events` hooks as well. Only the
+    /// first set counts.
+    pub(crate) fn set_hooks(&self, hooks: Arc<SessionHooks>) {
+        let _ = self.inner.hooks.set(hooks);
+    }
+
+    /// The record of a session that is still open, as it stands now (for `session.update`):
+    /// built like the stored record, with the moment of the progress as its end and no end
+    /// reason.
+    pub(crate) fn progress_record(&self, cfg: &Config, snapshot: SessionSnapshot) -> SessionRecord {
+        let end = SessionEnd {
+            snapshot,
+            ended_at: SystemTime::now(),
+            reason: "",
+        };
+        self.build_record(cfg, &end)
     }
 
     /// Becomes the observer of `sessions` and starts the writer task. Does nothing the
@@ -253,11 +287,42 @@ impl SessionStats {
     }
 }
 
+impl SessionStats {
+    /// The record of `end`: attributed to the stream (AD-75), with its name and the country.
+    fn build_record(&self, cfg: &Config, end: &SessionEnd) -> SessionRecord {
+        let settings = &cfg.settings.sessions;
+        let (stream, rendition) = self.attribute(end.snapshot.stream.as_str());
+        let info = cfg
+            .stream(&stream)
+            .map(|s| StreamInfo {
+                name: s.name.clone(),
+            })
+            .unwrap_or_default();
+        let mut record = record::build(end, &info, settings.record_ip);
+        record.stream = stream;
+        record.rendition = rendition;
+        // Looked up in the full address, also when only its network is stored.
+        record.country = self
+            .inner
+            .geoip
+            .get()
+            .zip(end.snapshot.remote)
+            .and_then(|(geoip, remote)| geoip.lookup(remote.ip()));
+        record
+    }
+}
+
 impl SessionObserver for SessionStats {
     fn opened(&self, session: &Session) {
         let cfg = self.inner.config.config();
         let settings = &cfg.settings.sessions;
-        if !settings.enabled || self.inner.events.receiver_count() == 0 {
+        let hooks = self
+            .inner
+            .hooks
+            .get()
+            .filter(|h| h.wants(SessionHookEvent::Start));
+        let exported = settings.enabled && self.inner.events.receiver_count() > 0;
+        if !exported && hooks.is_none() {
             return;
         }
         let started_ms = unix_ms(session.started_at());
@@ -278,35 +343,35 @@ impl SessionObserver for SessionStats {
             started_at: rfc3339_ms(started_ms),
             started_at_ms: started_ms,
         };
-        let _ = self
-            .inner
-            .events
-            .send(SessionEvent::Started(Arc::new(start)));
+        if let Some(hooks) = hooks {
+            hooks.started(&cfg, &start);
+        }
+        if exported {
+            let _ = self
+                .inner
+                .events
+                .send(SessionEvent::Started(Arc::new(start)));
+        }
     }
 
     fn ended(&self, end: &SessionEnd) {
         let cfg = self.inner.config.config();
-        let settings = &cfg.settings.sessions;
-        if !settings.enabled {
+        let enabled = cfg.settings.sessions.enabled;
+        let hooks = self
+            .inner
+            .hooks
+            .get()
+            .filter(|h| h.wants(SessionHookEvent::End));
+        if !enabled && hooks.is_none() {
             return;
         }
-        let (stream, rendition) = self.attribute(end.snapshot.stream.as_str());
-        let info = cfg
-            .stream(&stream)
-            .map(|s| StreamInfo {
-                name: s.name.clone(),
-            })
-            .unwrap_or_default();
-        let mut record = record::build(end, &info, settings.record_ip);
-        record.stream = stream;
-        record.rendition = rendition;
-        // Looked up in the full address, also when only its network is stored.
-        record.country = self
-            .inner
-            .geoip
-            .get()
-            .zip(end.snapshot.remote)
-            .and_then(|(geoip, remote)| geoip.lookup(remote.ip()));
+        let record = self.build_record(&cfg, end);
+        if let Some(hooks) = hooks {
+            hooks.ended(&cfg, &record);
+        }
+        if !enabled {
+            return;
+        }
         {
             let mut c = self
                 .inner
@@ -318,6 +383,9 @@ impl SessionObserver for SessionStats {
                 .or_default() += 1;
             *c.watch_ms.entry(record.stream.clone()).or_default() +=
                 u64::try_from(end.snapshot.age.as_millis()).unwrap_or(u64::MAX);
+            if record.viewer.is_some() {
+                *c.viewer_ended.entry(end.reason.to_owned()).or_default() += 1;
+            }
         }
         let record = Arc::new(record);
         let _ = self
@@ -742,6 +810,7 @@ pub(crate) mod testutil {
             duration_s: secs,
             bytes: 1000,
             end_reason: "client_closed".into(),
+            viewer: None,
             client: None,
             client_claimed: None,
             client_app: None,

@@ -18,4 +18,5 @@ pub mod run;
 pub mod term;
 pub mod transcode;
 pub mod update_check;
+pub mod webrtc;
 pub mod wiring;

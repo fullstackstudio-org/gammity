@@ -5,7 +5,7 @@
   // shown under "More options" for the cases where it must stay as it is.
   import { setContext, untrack } from 'svelte';
   import { uniqueId } from '../../ids';
-  import { codecChoice, type Caps } from '../../transcode/caps';
+  import { AV1_PLAYERS, codecChoice, type Caps } from '../../transcode/caps';
   import { audioMode } from '../../transcode/copy';
   import { LEVELS, PROFILES, SIZES, VIDEO_CODECS, applySize, autoId, defaultRateKbps, effectiveRc, ensureRate, presetsOf, rateRequired, retargetCodec, sizeKey } from '../../transcode/track';
   import type { FormContext } from '../../form/context.svelte';
@@ -56,6 +56,12 @@
       return { value: c, label: c === 'hevc' ? 'H.265 (HEVC)' : VIDEO_CODECS[c], ok: choice.ok, reason: choice.reason };
     }),
   );
+  /** What to know about the chosen codec here: where AV1 plays, and where it is encoded. */
+  const codecHints = $derived.by(() => {
+    if (video?.codec !== 'av1') return [] as string[];
+    const note = codecChoice(caps, 'av1', hw).note;
+    return note ? [AV1_PLAYERS, note] : [AV1_PLAYERS];
+  });
 
   /** Gives the rendition the id of its new size, when it still had the one of its old size. */
   function followId(prev: unknown) {
@@ -148,7 +154,7 @@
 
   {#if video}
     <div class="fs-grid">
-      <FlagSelect id="{uid}-codec" label="Codec" value={video.codec} onchange={setCodec} options={codecs} {disabled} />
+      <FlagSelect id="{uid}-codec" label="Codec" value={video.codec} onchange={setCodec} options={codecs} {disabled} hint={codecHints.join(' ') || undefined} />
       <div class="f">
         <label for="{uid}-size">Picture size</label>
         <select id="{uid}-size" class="field" {disabled} value={sizeChoice} onchange={(e) => setSize(e.currentTarget.value)}>

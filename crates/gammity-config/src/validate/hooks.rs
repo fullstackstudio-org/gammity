@@ -8,7 +8,8 @@ use super::{ID_RULE, URL_RULE, Validator, is_http_url, unknown_reference, valid_
 use crate::model::{
     Config, EpgSource, HookEndpoint, HookExec, Input, MAX_EXEC_ARG_LEN, MAX_EXEC_ARGS,
     MAX_EXEC_CONCURRENCY, MAX_EXEC_ENV, MAX_RESOLVE_PARAM_LEN, MAX_RESOLVE_PARAMS,
-    MAX_URL_CONCURRENCY, RtmpMode, SrtMode,
+    MAX_SESSION_BATCH, MAX_URL_CONCURRENCY, Output, RtmpMode, RtmpOutputMode, SessionEventsHook,
+    SessionHookEvent, SrtMode,
 };
 use crate::secret::Secret;
 
@@ -20,11 +21,15 @@ const MAX_CACHE_S: u64 = 86_400;
 /// What a hook reference is meant to point at: the endpoint type and what the reference is
 /// for, in the words of an "is not ..." message.
 #[derive(Clone, Copy)]
-enum Wanted {
+pub(super) enum Wanted {
     /// An `input_resolve` endpoint, for `inputs[].resolve.hook`.
     InputResolve,
     /// An `epg_fetch` endpoint, for `epg.sources[].hook`.
     EpgFetch,
+    /// An `output_resolve` endpoint, for `outputs[].resolve.hook`.
+    OutputResolve,
+    /// A `source_discover` endpoint, for `provisioning.sources[].hook`.
+    SourceDiscover,
 }
 
 impl Wanted {
@@ -32,6 +37,8 @@ impl Wanted {
         match self {
             Self::InputResolve => "input_resolve",
             Self::EpgFetch => "epg_fetch",
+            Self::OutputResolve => "output_resolve",
+            Self::SourceDiscover => "source_discover",
         }
     }
 
@@ -39,6 +46,8 @@ impl Wanted {
         match self {
             Self::InputResolve => "an input_resolve hook endpoint",
             Self::EpgFetch => "an epg_fetch hook endpoint",
+            Self::OutputResolve => "an output_resolve hook endpoint",
+            Self::SourceDiscover => "a source_discover hook endpoint",
         }
     }
 }
@@ -212,15 +221,22 @@ impl Validator {
                         0,
                         MAX_CACHE_S,
                     );
-                    for (k, host) in e.allowed_hosts.iter().enumerate() {
-                        if !valid_allowed_host(host) {
-                            self.error(
-                                &format!("{base}.allowed_hosts[{k}]"),
-                                "must be a host name, a pattern like *.example.net, or an IP address",
-                            );
-                        }
-                    }
+                    self.allowed_hosts(&base, &e.allowed_hosts, false);
                 }
+                HookEndpoint::OutputResolve(e) => {
+                    self.range(&format!("{base}.cache_s"), e.cache_s.into(), 0, MAX_CACHE_S);
+                    self.range(
+                        &format!("{base}.max_stale_s"),
+                        e.max_stale_s.into(),
+                        0,
+                        MAX_CACHE_S,
+                    );
+                    self.allowed_hosts(&base, &e.allowed_hosts, true);
+                }
+                HookEndpoint::SourceDiscover(e) => {
+                    self.allowed_hosts(&base, &e.allowed_hosts, false);
+                }
+                HookEndpoint::SessionEvents(e) => self.session_events(&base, c, e),
                 HookEndpoint::ConfigValidate(e) => {
                     if e.on_error == crate::model::ValidateOnError::Deny {
                         self.warn(
@@ -232,6 +248,96 @@ impl Validator {
                     }
                 }
                 HookEndpoint::EpgFetch(_) => {}
+            }
+        }
+    }
+
+    /// The `allowed_hosts` of an endpoint. `star_warns`: a lone `*` is accepted but warned
+    /// about (the hook could then send the stream anywhere).
+    fn allowed_hosts(&mut self, base: &str, hosts: &[String], star_warns: bool) {
+        for (k, host) in hosts.iter().enumerate() {
+            let path = format!("{base}.allowed_hosts[{k}]");
+            if star_warns && host == "*" {
+                self.warn(
+                    &path,
+                    "\"*\" allows every host: the hook can send the stream anywhere",
+                );
+            } else if !valid_allowed_host(host) {
+                self.error(
+                    &path,
+                    "must be a host name, a pattern like *.example.net, or an IP address",
+                );
+            }
+        }
+    }
+
+    /// The keys that only a `session_events` endpoint has.
+    fn session_events(&mut self, base: &str, c: &Config, e: &SessionEventsHook) {
+        if e.max_concurrency.is_some() {
+            self.error(
+                &format!("{base}.max_concurrency"),
+                "is not accepted: session batches are delivered one at a time, in order",
+            );
+        }
+        self.range(
+            &format!("{base}.batch_max"),
+            e.batch_max.into(),
+            1,
+            MAX_SESSION_BATCH.into(),
+        );
+        self.range(&format!("{base}.batch_ms"), e.batch_ms.into(), 100, 60_000);
+        self.range(&format!("{base}.spool_mb"), e.spool_mb.into(), 1, 4096);
+        self.range(
+            &format!("{base}.max_age_s"),
+            e.max_age_s.into(),
+            60,
+            604_800,
+        );
+        if e.update_s != 0 {
+            self.range(&format!("{base}.update_s"), e.update_s.into(), 60, 86_400);
+        }
+        let wants_update = e.events.contains(&SessionHookEvent::Update);
+        if wants_update && e.update_s == 0 {
+            self.error(
+                &format!("{base}.update_s"),
+                "is required when events lists \"update\": the seconds between two progress \
+                 records (60 to 86400)",
+            );
+        } else if e.update_s != 0 && !e.events.is_empty() && !wants_update {
+            self.warn(
+                &format!("{base}.update_s"),
+                "has no effect: add \"update\" to events to receive the progress records",
+            );
+        } else if e.update_s != 0 && e.events.is_empty() {
+            self.warn(
+                &format!("{base}.update_s"),
+                "has no effect while events is empty (start and end only): list the events, \
+                 including \"update\"",
+            );
+        }
+        let mut seen = Vec::new();
+        for (k, event) in e.events.iter().enumerate() {
+            if seen.contains(event) {
+                self.error(
+                    &format!("{base}.events[{k}]"),
+                    format!("{:?} is listed twice", event.as_str()),
+                );
+            }
+            seen.push(*event);
+        }
+        for (k, selector) in e.streams.iter().enumerate() {
+            let path = format!("{base}.streams[{k}]");
+            if let Some(tag) = selector.strip_prefix("tag:") {
+                if tag.trim().is_empty() {
+                    self.error(&path, "a tag selector needs a tag: tag:<tag>");
+                }
+            } else if !valid_id(selector) {
+                self.error(&path, format!("a stream id or tag:<tag>. {ID_RULE}"));
+            } else if !c.streams.iter().any(|s| &s.id == selector) {
+                self.warn(
+                    &path,
+                    format!("stream {selector:?} does not exist (yet): nothing matches it"),
+                );
             }
         }
     }
@@ -361,7 +467,9 @@ impl Validator {
         let (min, max) = match endpoint {
             HookEndpoint::InputResolve(_) => (100, 30_000),
             HookEndpoint::ConfigValidate(_) => (100, 10_000),
-            HookEndpoint::EpgFetch(_) => (1000, 300_000),
+            HookEndpoint::EpgFetch(_) | HookEndpoint::SourceDiscover(_) => (1000, 300_000),
+            HookEndpoint::OutputResolve(_) => (100, 30_000),
+            HookEndpoint::SessionEvents(_) => (1000, 60_000),
         };
         self.range(
             &format!("{base}.timeout_ms"),
@@ -369,10 +477,10 @@ impl Validator {
             min,
             max,
         );
+        // A session endpoint rejects the key altogether (see `session_events`).
         let configured = match endpoint {
-            HookEndpoint::InputResolve(e) => e.max_concurrency,
-            HookEndpoint::ConfigValidate(e) => e.max_concurrency,
-            HookEndpoint::EpgFetch(e) => e.max_concurrency,
+            HookEndpoint::SessionEvents(_) => None,
+            other => other.max_concurrency_setting(),
         };
         if let Some(n) = configured {
             let limit = if endpoint.is_script() {
@@ -406,11 +514,52 @@ impl Validator {
                 "only applies to an input in caller mode: a listener has no address to resolve",
             );
         }
+        if matches!(input, Input::Srt(i) if i.bonding.is_some()) {
+            self.error(
+                &path,
+                "is not possible on a bonded SRT input: bonding connects over its configured `paths`",
+            );
+        }
         self.hook_reference(
             &format!("{path}.hook"),
             &resolve.hook,
             Wanted::InputResolve,
             "the configured address is used",
+        );
+        self.hook_params(&format!("{path}.params"), &resolve.params);
+    }
+
+    /// The `resolve` binding of an output (`push.resolve` of an HLS or DASH output).
+    pub(super) fn output_resolve(&mut self, base: &str, output: &Output) {
+        let Some(resolve) = output.resolve() else {
+            return;
+        };
+        let path = match output {
+            Output::Hls(_) | Output::Dash(_) => format!("{base}.push.resolve"),
+            _ => format!("{base}.resolve"),
+        };
+        let listener = match output {
+            Output::Rtmp(o) => o.mode == RtmpOutputMode::Listener,
+            Output::Srt(o) => o.mode == SrtMode::Listener,
+            _ => false,
+        };
+        if listener {
+            self.error(
+                &path,
+                "only applies to an output that pushes: a listener has no destination to resolve",
+            );
+        }
+        if matches!(output, Output::Srt(o) if o.bonding.is_some()) {
+            self.error(
+                &path,
+                "is not possible on a bonded SRT output: bonding connects over its configured `paths`",
+            );
+        }
+        self.hook_reference(
+            &format!("{path}.hook"),
+            &resolve.hook,
+            Wanted::OutputResolve,
+            "the configured address and credentials are used",
         );
         self.hook_params(&format!("{path}.params"), &resolve.params);
     }
@@ -476,7 +625,13 @@ impl Validator {
 
     /// A reference to an endpoint: it must exist, be of the wanted type, and a disabled one
     /// gets a warning saying what happens instead.
-    fn hook_reference(&mut self, path: &str, hook: &str, wanted: Wanted, when_disabled: &str) {
+    pub(super) fn hook_reference(
+        &mut self,
+        path: &str,
+        hook: &str,
+        wanted: Wanted,
+        when_disabled: &str,
+    ) {
         let found = self
             .hook_endpoints
             .iter()
@@ -511,7 +666,7 @@ impl Validator {
         }
     }
 
-    fn hook_params(&mut self, base: &str, params: &BTreeMap<String, String>) {
+    pub(super) fn hook_params(&mut self, base: &str, params: &BTreeMap<String, String>) {
         if params.len() > MAX_RESOLVE_PARAMS {
             self.error(
                 base,

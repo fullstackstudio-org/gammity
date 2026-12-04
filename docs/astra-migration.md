@@ -189,6 +189,13 @@ Differences worth knowing:
   become an [`input.resolve` hook](hooks-input-resolve.md): the input asks your service for its address when it connects,
   and again before the address expires, with no restart and no call from outside. `gammity import astra` does not
   convert such scripts.
+- Scripts that rotate an RTMP stream key or push credentials (a cron job that rewrites the output and restarts it) become
+  an [`output.resolve` hook](hooks-output-resolve.md): the output asks your service for its key, passphrase or temporary
+  upload credentials every time it connects, and again when the destination refuses them.
+- A channel list that your middleware keeps (a script that regenerates the Astra config from a database or a provider's
+  list) becomes a [provisioning source](hooks-source-discover.md): your service answers with the channels, and gammity
+  proposes which streams to add, change or turn off, for you to review or applied automatically. A per-viewer
+  accounting script becomes a [`session.events` hook](hooks-sessions.md).
 - Several servers: Astra lists servers in its UI; gammity lists them in `ui.servers`, and each remote server must
   allow the dashboard's origin in `http.cors_origins`.
 

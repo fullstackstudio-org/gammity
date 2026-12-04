@@ -33,6 +33,7 @@
 
 pub mod archive;
 pub mod audio;
+pub mod av1;
 pub mod boxes;
 pub mod encrypt;
 pub mod h264;
@@ -378,6 +379,7 @@ struct OpenSegment {
 enum Source {
     H264,
     Hevc,
+    Av1,
     Audio(AudioCodec),
 }
 
@@ -401,6 +403,8 @@ struct Track {
     language: Option<String>,
     avc: AvcParams,
     hevc: HevcParams,
+    /// AV1: the newest sequence header.
+    av1: Option<av1::Av1Config>,
     /// Audio configuration from the latest frame header: config, rate, channels.
     audio: Option<(AudioConfig, u32, u16)>,
     /// Bytes of an audio frame that continues in the next PES.
@@ -426,6 +430,7 @@ impl Track {
             language,
             avc: AvcParams::default(),
             hevc: HevcParams::default(),
+            av1: None,
             audio: None,
             remainder: Vec::new(),
             audio_clock: None,
@@ -447,6 +452,7 @@ impl Track {
         match self.source {
             Source::H264 => self.avc.config().map(SampleEntry::Avc),
             Source::Hevc => self.hevc.config().map(SampleEntry::Hevc),
+            Source::Av1 => self.av1.clone().map(SampleEntry::Av1),
             Source::Audio(_) => {
                 self.audio
                     .as_ref()
@@ -471,7 +477,7 @@ impl Track {
         let params = Arc::new(match &entry {
             SampleEntry::Avc(c) => slice_header::SliceParams::avc(&c.sps, &c.pps),
             SampleEntry::Hevc(c) => slice_header::SliceParams::hevc(&c.sps, &c.pps),
-            SampleEntry::Audio { .. } => return None,
+            SampleEntry::Av1(_) | SampleEntry::Audio { .. } => return None,
         });
         self.slice_params = Some((entry, Arc::clone(&params)));
         Some(params)
@@ -482,6 +488,8 @@ impl Track {
         match self.source {
             Source::H264 => SampleCodec::Avc,
             Source::Hevc => SampleCodec::Hevc,
+            // Never encrypted: a protected output refuses AV1 (see `on_pmt`).
+            Source::Av1 => SampleCodec::Audio,
             Source::Audio(_) => SampleCodec::Audio,
         }
     }
@@ -502,7 +510,60 @@ impl Track {
     fn push_pes(&mut self, pes: &Pes) {
         match self.source {
             Source::H264 | Source::Hevc => self.push_video(pes),
+            Source::Av1 => self.push_av1(pes),
             Source::Audio(codec) => self.push_audio(codec, pes),
+        }
+    }
+
+    /// An AV1 temporal unit in the TS start-code format (or, from a source that does not
+    /// follow the AOM specification, section 5 OBUs): the sample is the OBUs in section 5
+    /// layout without temporal delimiters.
+    fn push_av1(&mut self, pes: &Pes) {
+        let mut section5 = Vec::with_capacity(pes.data.len());
+        let data: &[u8] = if gammity_ts::av1::is_start_code_format(&pes.data) {
+            if !gammity_ts::av1::from_start_code(&pes.data, &mut section5) {
+                return;
+            }
+            &section5
+        } else {
+            &pes.data
+        };
+        let Some(obus) = gammity_ts::av1::parse_obus(data) else {
+            return;
+        };
+        if let Some((obu, seq)) = gammity_ts::av1::find_sequence_header(&obus) {
+            self.av1 = Some(av1::Av1Config {
+                sequence_header: obu,
+                seq,
+            });
+        }
+        let reduced = self
+            .av1
+            .as_ref()
+            .is_some_and(|c| c.seq.reduced_still_picture_header);
+        let sync = gammity_ts::av1::is_key_frame(&obus, reduced);
+        let mut sample = Vec::with_capacity(data.len());
+        for o in obus
+            .iter()
+            .filter(|o| o.obu_type != gammity_ts::av1::OBU_TEMPORAL_DELIMITER)
+        {
+            gammity_ts::av1::write_obu(o.header, o.payload, &mut sample);
+        }
+        match (pes.pts, pes.dts.or(pes.pts)) {
+            (Some(pts), Some(dts)) if !sample.is_empty() => self.samples.push(Sample {
+                dts,
+                pts,
+                sync,
+                duration: 0,
+                data: sample,
+            }),
+            (None, _) | (_, None) => {
+                if let Some(last) = self.samples.last_mut() {
+                    last.data.extend_from_slice(&sample);
+                    last.sync |= sync;
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1082,13 +1143,25 @@ impl Packager {
         };
         self.unsupported = None;
         let mut wanted: Vec<(u16, String, Source, Option<String>)> = Vec::new();
-        if let Some(v) = pmt.streams.iter().find(|s| s.kind() == StreamKind::Video) {
+        if let Some(v) = pmt
+            .streams
+            .iter()
+            .find(|s| s.kind() == StreamKind::Video || s.is_av1())
+        {
             match v.codec() {
                 Codec::H264 => wanted.push((v.pid, "video".into(), Source::H264, None)),
                 Codec::Hevc => wanted.push((v.pid, "video".into(), Source::Hevc, None)),
+                _ if v.is_av1() && self.drm.is_some() => {
+                    self.unsupported = Some(
+                        "AV1 cannot be encrypted (common encryption of AV1 is not supported): \
+                         leave drm out or encode H.264 or HEVC"
+                            .into(),
+                    );
+                }
+                _ if v.is_av1() => wanted.push((v.pid, "video".into(), Source::Av1, None)),
                 other => {
                     self.unsupported = Some(format!(
-                        "{} cannot be remuxed to CMAF (H.264 and HEVC only)",
+                        "{} cannot be remuxed to CMAF (H.264, HEVC and AV1 only)",
                         codec_name(other)
                     ));
                 }
@@ -1109,7 +1182,7 @@ impl Packager {
         }
         if wanted.is_empty() && self.unsupported.is_none() {
             self.unsupported =
-                Some("the program has no H.264/HEVC video and no supported audio".into());
+                Some("the program has no H.264/HEVC/AV1 video and no supported audio".into());
         }
         let before: Vec<(u16, Source)> = self.tracks.iter().map(|t| (t.pid, t.source)).collect();
         let mut old = std::mem::take(&mut self.tracks);

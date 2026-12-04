@@ -2,6 +2,7 @@
 //! segments (`styp` + `moof` + `mdat`), one track per file.
 
 use super::audio::AudioConfig;
+use super::av1::Av1Config;
 use super::h264::AvcConfig;
 use super::hevc::HevcConfig;
 
@@ -107,6 +108,8 @@ pub enum SampleEntry {
     Avc(AvcConfig),
     /// HEVC (`hvc1` + `hvcC`).
     Hevc(HevcConfig),
+    /// AV1 (`av01` + `av1C`).
+    Av1(Av1Config),
     /// Audio.
     Audio {
         /// Codec configuration.
@@ -124,6 +127,7 @@ impl SampleEntry {
         match self {
             Self::Avc(c) => c.codecs(),
             Self::Hevc(c) => c.codecs(),
+            Self::Av1(c) => c.codecs(),
             Self::Audio { config, .. } => config.codecs(),
         }
     }
@@ -138,6 +142,7 @@ impl SampleEntry {
         match self {
             Self::Avc(c) => Some((c.info.width, c.info.height)),
             Self::Hevc(c) => Some((c.info.width, c.info.height)),
+            Self::Av1(c) => Some(c.dimensions()),
             Self::Audio { .. } => None,
         }
     }
@@ -146,7 +151,7 @@ impl SampleEntry {
     pub fn sar(&self) -> Option<(u16, u16)> {
         match self {
             Self::Avc(c) => Some(c.info.sar),
-            Self::Hevc(_) => Some((1, 1)),
+            Self::Hevc(_) | Self::Av1(_) => Some((1, 1)),
             Self::Audio { .. } => None,
         }
     }
@@ -375,6 +380,15 @@ pub(super) fn sample_entry(w: &mut BoxWriter, entry: &SampleEntry) {
             visual_entry_header(w, c.info.width, c.info.height);
             w.begin(b"hvcC");
             w.bytes(&c.hvcc());
+            w.end();
+            w.end();
+        }
+        SampleEntry::Av1(c) => {
+            let (width, height) = c.dimensions();
+            w.begin(b"av01");
+            visual_entry_header(w, width, height);
+            w.begin(b"av1C");
+            w.bytes(&c.av1c());
             w.end();
             w.end();
         }

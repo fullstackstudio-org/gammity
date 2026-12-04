@@ -12,7 +12,9 @@
 //!
 //! The node reports show the GPU and the capability set; the ladder holds sessions on the GPU;
 //! when `n1` is killed the ladder starts on `n2` (in software: the CPU is the last resort, and
-//! the only one left) and the ABR master of `n3` keeps serving playlists that advance.
+//! the only one left) and the ABR master of `n3` keeps serving playlists that advance. When
+//! `n1` comes back, the ladder moves back to its GPU once it has had room for
+//! `cluster.scheduler.gpu_upgrade_after_s` (`gpu_upgrade`, make-before-break).
 //!
 //! A transcoding policy per node (AD-N13): the ladder uses a profile, and the weak node `n2`
 //! runs it with its own lighter settings (software, a lower bitrate and size) under the same
@@ -57,6 +59,11 @@ fn job_node(c: &TestCluster, i: usize, job: &str) -> Option<String> {
 }
 
 fn start(tag: &str) -> TestCluster {
+    start_with(tag, &json!({}))
+}
+
+/// [`start`] with extra keys of the `cluster` section on every node.
+fn start_with(tag: &str, cluster: &Value) -> TestCluster {
     let rendition = |id: &str, variants: Value| {
         json!({
             "id": id,
@@ -82,11 +89,14 @@ fn start(tag: &str) -> TestCluster {
         ],
         "placement": { "group": "tc" },
     }]);
-    let groups = json!({ "groups": [
+    let mut groups = json!({ "groups": [
         { "id": "in", "nodes": ["n0"], "roles": ["ingest"] },
         { "id": "tc", "nodes": ["n1", "n2"], "roles": ["transcode"] },
         { "id": "edge", "nodes": ["n3"], "roles": ["deliver"] },
     ] });
+    if let (Some(g), Some(extra)) = (groups.as_object_mut(), cluster.as_object()) {
+        g.extend(extra.clone());
+    }
     let options = Options {
         roles: vec![
             (0, json!(["controller", "ingest"])),
@@ -265,6 +275,78 @@ fn a_ladder_goes_to_the_gpu_node_and_follows_the_survivor_when_it_dies() {
     });
     // And the controller still has it there.
     assert_eq!(job_node(&c, 0, "transcode:ladder").as_deref(), Some("n2"));
+}
+
+/// The job `transcode:ladder` in the jobs view of node `i`.
+fn ladder_job(c: &TestCluster, i: usize) -> Value {
+    api(c, i, "/api/v1/cluster/jobs")["data"]["jobs"]
+        .as_array()
+        .and_then(|l| l.iter().find(|j| j["id"] == "transcode:ladder"))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+#[test]
+fn a_ladder_on_the_cpu_moves_to_the_gpu_node_once_it_is_back() {
+    let mut c = start_with(
+        "transcode-upgrade",
+        &json!({ "scheduler": { "gpu_upgrade_after_s": 5 } }),
+    );
+    c.wait_until("the ladder on the GPU node", Duration::from_secs(40), |c| {
+        job_node(c, 0, "transcode:ladder").as_deref() == Some("n1")
+    });
+    // The GPU node goes away: the ladder fails over to the CPU of n2 (the late-join case of a
+    // cold start, where the CPU node got the ladder first).
+    c.stop(1);
+    c.wait_until(
+        "the ladder runs on the CPU of n2",
+        Duration::from_secs(60),
+        |c| {
+            let j = ladder_job(c, 0);
+            j["node"] == "n2" && j["reported"] == "running" && j["encoding"] == "cpu"
+        },
+    );
+    c.wait_until("the ABR master on n3", Duration::from_secs(60), |c| {
+        master(c).is_some()
+    });
+    let (_, seq0) = master(&c).unwrap();
+
+    // The GPU node comes back: after the wait the ladder moves there, make-before-break.
+    let back = Instant::now();
+    c.restart(1);
+    c.wait_until(
+        "the ladder moved to the GPU",
+        Duration::from_secs(90),
+        |c| {
+            let j = ladder_job(c, 0);
+            j["node"] == "n1" && j["cause"] == "gpu_upgrade"
+        },
+    );
+    let took = back.elapsed();
+    eprintln!("moved to the GPU {took:?} after the restart");
+    assert!(took >= Duration::from_secs(5), "before the wait: {took:?}");
+    c.wait_until(
+        "the ladder runs on the GPU of n1",
+        Duration::from_secs(60),
+        |c| {
+            let j = ladder_job(c, 0);
+            let t = &api(c, 1, "/api/v1/transcoders/ladder")["data"];
+            j["state"] == "assigned" && j["encoding"] == "gpu" && t["hw"] == "nvenc"
+        },
+    );
+    let log = c.nodes[0].log();
+    assert!(
+        log.contains("gpu_upgrade"),
+        "no gpu_upgrade move in the controller's log"
+    );
+    // The master of n3 kept both variants and advances.
+    c.wait_until("the ABR master advances", Duration::from_secs(60), |c| {
+        master(c).is_some_and(|(v, seq)| v == 2 && seq > seq0)
+    });
+    // Once moved it stays: no further move within the hold.
+    std::thread::sleep(Duration::from_secs(8));
+    assert_eq!(ladder_job(&c, 0)["node"], "n1");
+    c.stop(0);
 }
 
 #[test]

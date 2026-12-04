@@ -10,10 +10,13 @@
   import { bitrate, int } from '../../lib/format';
   import { OFFERED, TYPE_LABEL, newItem, nextOutputId } from '../../lib/form/layout';
   import { describeItem, outputState, typeWord } from '../../lib/streamkeys';
+  import { outputHookLine } from '../../lib/hookview';
   import { art } from '../../lib/illustrations/art';
   import Field from '../../lib/form/Field.svelte';
   import FormSection from '../../lib/form/FormSection.svelte';
   import ChoiceCards, { type Card } from '../../lib/components/ChoiceCards.svelte';
+  import CaptureDialog from '../../lib/components/CaptureDialog.svelte';
+  import CaptureList from '../../lib/components/CaptureList.svelte';
   import ConfirmButton from '../../lib/components/ConfirmButton.svelte';
   import Drawer from '../../lib/components/Drawer.svelte';
   import EmptyState from '../../lib/components/EmptyState.svelte';
@@ -48,6 +51,9 @@
   const carries = (item: Obj): string =>
     item.rendition === 'source' ? 'source, not transcoded' : typeof item.rendition === 'string' && item.rendition !== '' ? `transcoded, rendition ${item.rendition}` : 'transcoded';
 
+  let capturing = $state(false);
+  let captureCount = $state(0);
+
   let openAt = $state<number | null>(null);
   let drawerOpen = $state(false);
   function openDrawer(i: number) {
@@ -79,6 +85,7 @@
     dash: { title: 'DASH', text: 'Segmented streaming for players that speak MPEG-DASH.', art: art.http },
     icecast: { title: 'Internet radio', text: 'The audio of the stream for Icecast and SHOUTcast players.', art: art.stream },
     srt: { title: 'SRT', text: 'A reliable feed over the internet, as caller or listener.', art: art.srt },
+    rist: { title: 'RIST', text: 'A reliable feed over the internet (VSF TR-06), as caller or listener.', art: art.srt },
     rtmp: { title: 'RTMP push', text: 'Publish the stream to a server such as YouTube or Twitch.', art: art.rtsp },
     rtsp: { title: 'RTSP', text: 'Let players pull the stream from the RTSP server of gammity.', art: art.rtsp },
     http_push: { title: 'HTTP push', text: 'Send the transport stream to a server with one long POST or PUT.', art: art.file },
@@ -119,6 +126,7 @@
       <h2 class="t-section">Outputs</h2>
       <span class="t-meta">Where the stream is delivered. Addresses are the ones viewers and receivers use.</span>
       <span class="sp"></span>
+      {#if auth.canOperate && items.length > 0}<button type="button" class="btn" onclick={() => (capturing = true)}>Capture…</button>{/if}
       {#if s.editable}<button type="button" class="btn primary" onclick={() => (adding = true)}><Icon name="plus" size={15} /> Add output</button>{/if}
     </div>
 
@@ -133,6 +141,7 @@
           {@const state = lo ? outputState(lo) : { mark: 'off' as const, word: 'Not saved yet' }}
           {@const urls = urlsOf(item)}
           {@const problems = s.ctx?.under(`outputs[${i}]`) ?? 0}
+          {@const hookLine = outputHookLine(item, lo?.resolve)}
           <li class="row" class:off={item.enabled === false}>
             <button type="button" class="main" onclick={() => openDrawer(i)} aria-label="Edit output {String(item.id)}">
               <StatusMark status={state.mark} word={false} />
@@ -154,11 +163,17 @@
                   {/if}
                 </span>
               {/each}
+              {#if hookLine}
+                <span class="hookline t-small" class:bad={hookLine.bad} data-hook-line={hookLine.hook}>
+                  From hook <span class="mono">{hookLine.hook}</span>{#if hookLine.state}: {hookLine.state}{/if}{#if hookLine.reason}. {hookLine.reason}{/if}
+                </span>
+              {/if}
             </div>
           </li>
         {/each}
       </ul>
     {/if}
+    <CaptureList stream={st.id} side="output" refresh={captureCount} />
   </section>
 
   <div class="fs-list after">
@@ -208,6 +223,8 @@
       <button type="button" class="btn primary" onclick={() => (drawerOpen = false)}>Done</button>
     {/snippet}
   </Drawer>
+
+  <CaptureDialog bind:open={capturing} stream={st.id} side="output" {items} onstarted={() => captureCount++} />
 
   <Modal title="Add output" bind:open={adding} wide>
     <p class="lead">Where should the stream go?</p>
@@ -301,6 +318,13 @@
     gap: 2px;
     padding: 0 0 var(--s-2) 22px;
     min-width: 0;
+  }
+  .hookline {
+    color: var(--ink-3);
+    overflow-wrap: anywhere;
+  }
+  .hookline.bad {
+    color: var(--alarm);
   }
   .line {
     display: flex;

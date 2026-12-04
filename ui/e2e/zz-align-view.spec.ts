@@ -5,7 +5,7 @@
 //
 // With ALIGN_SHOTS=<dir> the test writes a light-theme screenshot there.
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
 import { join } from 'node:path';
 import { mockCluster, nodesOf, type Obj } from './cluster-mock';
 import { login } from './helpers';

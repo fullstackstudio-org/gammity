@@ -21,7 +21,10 @@ use gammity::term::{self, Level, Style};
 use super::init::generate_password;
 
 /// Applies `change` to the config file at `path`.
-fn edit(path: &Path, change: impl FnOnce(&mut Config) -> Result<(), MutationError>) -> Result<()> {
+pub(super) fn edit(
+    path: &Path,
+    change: impl FnOnce(&mut Config) -> Result<(), MutationError>,
+) -> Result<()> {
     let store = ConfigStore::open(path).map_err(|e| {
         super::print_config_error(&e);
         anyhow!("{}: configuration is invalid", path.display())

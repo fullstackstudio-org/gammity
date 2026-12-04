@@ -53,6 +53,8 @@ const FIRST_DATA: Duration = Duration::from_secs(10);
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Captures {
     active: Arc<Mutex<HashSet<String>>>,
+    /// The packet captures (`/captures`).
+    jobs: Arc<crate::packet_capture::PacketCaptures>,
 }
 
 /// A place in [`Captures`]; frees it when dropped.
@@ -73,6 +75,11 @@ impl Drop for Slot {
 }
 
 impl Captures {
+    /// The packet captures of this server.
+    pub(crate) fn jobs(&self) -> &Arc<crate::packet_capture::PacketCaptures> {
+        &self.jobs
+    }
+
     fn start(&self, stream: &str) -> Result<Slot, Response> {
         let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
         if active.contains(stream) {

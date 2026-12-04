@@ -368,6 +368,18 @@ export interface AdaptersUpdate {
   removed: string[];
 }
 
+/** One application of the AIT. */
+export interface AitApplicationDef {
+  /** `application_control_code`: 1 autostart, 2 present, 3 destroy, 4 kill, ... */
+  application_control_code: number;
+  /** `application_id`. */
+  application_id: number;
+  /** Application descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `organisation_id`. */
+  organization_id: number;
+}
+
 /** One member of a set. */
 export interface AlignMemberView {
   /** The bound of the error of its clock against the decider's, milliseconds. */
@@ -571,6 +583,22 @@ export interface ApiUpdateInfo {
   run?: UpdateStatusFile | null;
 }
 
+/** One name of an application name descriptor. */
+export interface AppNameDef {
+  /** `application_name`. */
+  application_name: string;
+  /** `ISO_639_language_code`. */
+  language_code: string;
+}
+
+/** One profile of an application descriptor. */
+export interface AppProfileDef {
+  /** `application_profile`. */
+  application_profile: number;
+  /** The version as major, minor and micro number, for example `1.1.1`. */
+  version: string;
+}
+
 /** An assignment table: `(term, generation)` orders tables; in
  * `controller_table` also how long ago the controller last heard from each node (the nodes
  * fence their exclusive jobs with it). */
@@ -731,6 +759,42 @@ export interface BlockedStream {
   reason?: string;
   /** Stream id. */
   stream?: string;
+}
+
+/** The paths of a bonded SRT input or output (docs/srt-bonding.md). */
+export interface BondingInfo {
+  /** `broadcast` or `backup`. */
+  mode: string;
+  /** Every configured path, in config order. */
+  paths: BondingPathInfo[];
+}
+
+/** One path of a bonded SRT connection. The counters are those of the path's current link,
+ * since it connected. */
+export interface BondingPathInfo {
+  /** The path as configured (`host:port`; `*:port` for a listener on all addresses). */
+  address: string;
+  /** Bytes (received or sent). */
+  bytes: number;
+  /** Packets dropped as too late. */
+  dropped: number;
+  /** The local network interface of the path. */
+  interface?: string | null;
+  /** Packets lost (input: detected; output: reported by the peer). */
+  lost: number;
+  /** Data packets (received or sent), retransmissions included. */
+  packets: number;
+  /** The peer of the link. */
+  peer?: string | null;
+  /** Current rate in kbit/s (received for an input, sent for an output). */
+  rate_kbps: number;
+  /** Packets retransmitted. */
+  retransmitted: number;
+  /** Round-trip time in microseconds. */
+  rtt_us?: number | null;
+  /** `active` (carries the stream), `standby` (up, waiting: backup bonding), `connecting`,
+   * `broken` (the link just broke) or `down` (no link). */
+  state: string;
 }
 
 /** The fallback of the bulk action `set_fallback`. */
@@ -1238,6 +1302,12 @@ export interface ClusterJobPending {
 
 /** One job and where it runs. */
 export interface ClusterJobView {
+  /** Why it got its node: `placed`, `failover`, `invalid`, `drain`, `rebalance`, `manual`,
+   * `gpu_degraded` or `gpu_upgrade` (absent: adopted by a new controller). */
+  cause?: string | null;
+  /** A transcode ladder that asks for a GPU, as its node reports it: `gpu` (all of it on
+   * GPUs), `partial` (some renditions on the CPU) or `cpu` (all of it on the CPU). */
+  encoding?: string | null;
   /** Why it is exclusive (empty: it is not). */
   exclusive?: string[];
   /** The table generation in which it got that node. */
@@ -1304,7 +1374,8 @@ export interface ClusterLive {
 
 /** One job that moves. */
 export interface ClusterMove {
-  /** `placed`, `failover`, `invalid`, `drain`, `rebalance` or `manual`. */
+  /** `placed`, `failover`, `invalid`, `drain`, `rebalance`, `manual`, `gpu_degraded` or
+   * `gpu_upgrade`. */
   cause: string;
   /** The node it leaves. */
   from?: string | null;
@@ -1596,6 +1667,16 @@ export interface ConfigView {
   writable: boolean;
 }
 
+/** One entry of a content descriptor. */
+export interface ContentEntryDef {
+  /** `content_nibble_level_1`. */
+  content_nibble_level_1: number;
+  /** `content_nibble_level_2`. */
+  content_nibble_level_2: number;
+  /** `user_byte`. */
+  user_byte?: number;
+}
+
 /** Controller state as one node sees it. */
 export interface ControllerInfo {
   /** The node the node believes is controller. */
@@ -1646,6 +1727,16 @@ export interface ControllerView {
   voted_term: number;
 }
 
+/** Body of `POST /access/signed`: a new signed backend with a generated key. */
+export interface CreateSignedBackend {
+  /** Algorithm of the first key; default `hs256`. */
+  alg?: SigningAlg | null;
+  /** Backend id; default `viewers` (or `viewers-2`, ... when taken). */
+  id?: string | null;
+  /** Also make it the backend of the default play policy (`auth.play.backend`). */
+  use_for_play?: boolean;
+}
+
 /** `POST /users` request body. The password is hashed on the server. */
 export interface CreateUserRequest {
   /** Networks the user may log in from. Default: anywhere. */
@@ -1663,6 +1754,69 @@ export interface CreateUserRequest {
   role: Role;
 }
 
+/** One custom table. Give exactly one of `table`, `hex` or `base64`. */
+export interface CustomTable {
+  /** The table as complete binary sections in base64, one string per section. The CRC is
+   * recomputed. */
+  base64?: string[];
+  /** Off: the table is kept in the config but not sent. */
+  enabled?: boolean;
+  /** The table as complete binary sections in hexadecimal, one string per section. Spaces
+   * are ignored; the CRC is recomputed. */
+  hex?: string[];
+  /** How often the table is repeated, in milliseconds (25..60000). Empty: the usual
+   * interval of the table type (PAT and PMT 100, SDT actual 500, TDT and TOT 5000, EIT
+   * schedule 10000, the rest 2000). */
+  interval_ms?: number | null;
+  /** `add` sends the table next to the generated ones; `replace` sends it instead of the
+   * generated table with the same `table_id` (and extension for PMT and EIT). */
+  mode?: CustomTableMode;
+  /** A name for the dashboard and the logs. */
+  name?: string | null;
+  /** The PID the table is sent on (0..8190). Empty: the standard PID of the table type
+   * (PAT 0, CAT 1, NIT 16, SDT and BAT 17, EIT 18, TDT and TOT 20). Required for PMT, AIT,
+   * generic and binary tables. */
+  pid?: number | null;
+  /** The table as JSON, field by field. */
+  table?: TableDef | null;
+}
+
+/** Result of `POST /custom-tables/import/tsduck`. Nothing is saved. */
+export interface CustomTableImport {
+  /** One custom table per table of the file. */
+  tables: CustomTable[];
+  /** What was left out (unknown descriptors and tables). */
+  warnings: string[];
+}
+
+/** Whether a custom table is sent next to the generated tables or instead of one. */
+export type CustomTableMode = "add" | "replace";
+
+/** Result of `POST /custom-tables/preview`: the table as gammity sends it (version 0; the
+ * carousel moves it on when the content changes). */
+export interface CustomTablePreview {
+  /** Bitrate of the table at that interval, in bit/s. */
+  bitrate_bps: number;
+  /** The sections decoded into the JSON model (absent when they do not decode). */
+  decoded?: TableDef | null;
+  /** `table_id_extension` (long sections). */
+  extension?: number | null;
+  /** The repetition interval in milliseconds (the default of the table type when none is
+   * given). */
+  interval_ms: number;
+  /** A TDT or TOT whose time is the clock of the server. */
+  live_time: boolean;
+  /** The PID it goes out on (the standard PID when none is given; empty when the table
+   * type has none). */
+  pid?: number | null;
+  /** Every section: numbering, size, CRC and the bytes in hexadecimal. */
+  sections: DecodedSection[];
+  /** `table_id` of the sections. */
+  table_id: number;
+  /** Readable name of the table (`SDT actual`, `BAT`, ...). */
+  table_name: string;
+}
+
 /** The file system that holds the data directory (`SystemInfo.data_dir_disk`). */
 export interface DataDirDisk {
   /** Bytes available to this process. */
@@ -1671,6 +1825,24 @@ export interface DataDirDisk {
   path: string;
   /** Size of the file system in bytes. */
   total_bytes: number;
+}
+
+/** Facts about one section, for the preview. */
+export interface DecodedSection {
+  /** The CRC (sections that carry one). */
+  crc?: string | null;
+  /** The section in hexadecimal. */
+  hex: string;
+  /** `last_section_number` (long sections). */
+  last_section_number?: number | null;
+  /** `section_number` (long sections). */
+  section_number?: number | null;
+  /** Total size in bytes. */
+  size: number;
+  /** `table_id`. */
+  table_id: number;
+  /** `table_id_extension` (long sections). */
+  table_id_extension?: number | null;
 }
 
 /** Where a derived stream or part comes from. */
@@ -1794,6 +1966,206 @@ export type DescrambleSourceInfo = "input" | "adapter" | "global";
 
 /** State of the descrambling of an input. */
 export type DescrambleStateInfo = "off" | "waiting_key" | "descrambling" | "bad_key" | "not_supported" | "ci_limit";
+
+/** A descriptor, by type. `generic` takes any descriptor as its tag and payload. */
+export type DescriptorDef = {
+  /** The payload (after `descriptor_length`) in hexadecimal. */
+  data?: string;
+  /** `descriptor_tag`. */
+  tag: number;
+  type: "generic";
+} | {
+  /** `additional_identification_info` in hexadecimal. */
+  additional_identification_info?: string;
+  /** `format_identifier`, for example 0x48455643 (`HEVC`). */
+  format_identifier: number;
+  type: "registration";
+} | {
+  /** `CA_PID`. */
+  ca_pid: number;
+  /** `CA_system_ID`. */
+  ca_system_id: number;
+  /** `private_data_byte`s in hexadecimal. */
+  private_data?: string;
+  type: "ca";
+} | {
+  /** The languages. */
+  languages: LanguageEntryDef[];
+  type: "iso_639_language";
+} | {
+  /** The name. */
+  network_name: string;
+  type: "network_name";
+} | {
+  /** The services. */
+  services: ServiceListEntryDef[];
+  type: "service_list";
+} | {
+  /** `west_east_flag`: true for east. */
+  east: boolean;
+  /** `FEC_inner`: 1 = 1/2, 2 = 2/3, 3 = 3/4, 4 = 5/6, 5 = 7/8, 6 = 8/9, 7 = 3/5,
+   * 8 = 4/5, 9 = 9/10, 15 none. */
+  fec_inner: number;
+  /** `frequency` in Hz (sent in 10 kHz steps). */
+  frequency: number;
+  /** `modulation_system`: 0 DVB-S, 1 DVB-S2. */
+  modulation_system?: number;
+  /** `modulation_type`: 0 auto, 1 QPSK, 2 8PSK, 3 16-QAM. */
+  modulation_type: number;
+  /** `orbital_position` in degrees, for example `19.2`. */
+  orbital_position: string;
+  /** `polarization`: 0 horizontal, 1 vertical, 2 left, 3 right. */
+  polarization: number;
+  /** `roll_off`: 0 = 0.35, 1 = 0.25, 2 = 0.20 (DVB-S2 only). */
+  roll_off?: number;
+  /** `symbol_rate` in symbols per second (sent in 100 symbol/s steps). */
+  symbol_rate: number;
+  type: "satellite_delivery_system";
+} | {
+  /** `FEC_inner` (see the satellite descriptor). */
+  fec_inner?: number;
+  /** `FEC_outer`: 0 undefined, 1 none, 2 RS(204/188). */
+  fec_outer?: number;
+  /** `frequency` in Hz (sent in 100 Hz steps). */
+  frequency: number;
+  /** `modulation`: 1 16-QAM, 2 32-QAM, 3 64-QAM, 4 128-QAM, 5 256-QAM. */
+  modulation: number;
+  /** `symbol_rate` in symbols per second (sent in 100 symbol/s steps). */
+  symbol_rate: number;
+  type: "cable_delivery_system";
+} | {
+  /** The name. */
+  bouquet_name: string;
+  type: "bouquet_name";
+} | {
+  /** `service_name`. */
+  service_name?: string;
+  /** `service_provider_name`. */
+  service_provider_name?: string;
+  /** `service_type`: 1 TV, 2 radio, 25 HD TV, ... */
+  service_type: number;
+  type: "service";
+} | {
+  /** `event_name`. */
+  event_name?: string;
+  /** `ISO_639_language_code`. */
+  language_code: string;
+  /** `text`. */
+  text?: string;
+  type: "short_event";
+} | {
+  /** `descriptor_number` (0..15). */
+  descriptor_number?: number;
+  /** The items. */
+  items?: ExtendedEventItemDef[];
+  /** `ISO_639_language_code`. */
+  language_code: string;
+  /** `last_descriptor_number` (0..15). */
+  last_descriptor_number?: number;
+  /** `text`. */
+  text?: string;
+  type: "extended_event";
+} | {
+  /** `component_tag`. */
+  component_tag: number;
+  type: "stream_identifier";
+} | {
+  /** The genres. */
+  contents: ContentEntryDef[];
+  type: "content";
+} | {
+  /** The countries. */
+  countries: ParentalRatingDef[];
+  type: "parental_rating";
+} | {
+  /** `component_tag`. */
+  component_tag?: number;
+  /** `component_type`. */
+  component_type: number;
+  /** `ISO_639_language_code`. */
+  language_code: string;
+  /** `stream_content` (0..15). */
+  stream_content: number;
+  /** `stream_content_ext` (0..15). Default: 15. */
+  stream_content_ext?: number;
+  /** `text`. */
+  text?: string;
+  type: "component";
+} | {
+  /** The regions. */
+  regions: LocalTimeOffsetRegionDef[];
+  type: "local_time_offset";
+} | {
+  /** `bandwidth`: 0 = 8 MHz, 1 = 7 MHz, 2 = 6 MHz, 3 = 5 MHz. */
+  bandwidth?: number;
+  /** `centre_frequency` in Hz (sent in 10 Hz steps). */
+  centre_frequency: number;
+  /** `code_rate-HP_stream`: 0 = 1/2, 1 = 2/3, 2 = 3/4, 3 = 5/6, 4 = 7/8. */
+  code_rate_hp_stream: number;
+  /** `code_rate-LP_stream`. */
+  code_rate_lp_stream?: number;
+  /** `constellation`: 0 QPSK, 1 16-QAM, 2 64-QAM. */
+  constellation: number;
+  /** `guard_interval`: 0 = 1/32, 1 = 1/16, 2 = 1/8, 3 = 1/4. */
+  guard_interval: number;
+  /** `hierarchy_information` (0..7). */
+  hierarchy_information?: number;
+  /** `MPE-FEC_indicator`: true when MPE-FEC is not used. */
+  mpe_fec_indicator?: boolean;
+  /** `other_frequency_flag`. */
+  other_frequency_flag?: boolean;
+  /** `priority`: true for HP. */
+  priority?: boolean;
+  /** `Time_Slicing_indicator`: true when time slicing is not used. */
+  time_slicing_indicator?: boolean;
+  /** `transmission_mode`: 0 = 2k, 1 = 8k, 2 = 4k. */
+  transmission_mode: number;
+  type: "terrestrial_delivery_system";
+} | {
+  /** `private_data_specifier`, for example 0x28 (EACEM) or 0x29 (NorDig). */
+  private_data_specifier: number;
+  type: "private_data_specifier";
+} | {
+  /** `data_broadcast_id`. */
+  data_broadcast_id: number;
+  /** `id_selector_byte`s in hexadecimal. */
+  selector_bytes?: string;
+  type: "data_broadcast_id";
+} | {
+  /** The services. */
+  services: LcnEntryDef[];
+  type: "logical_channel_number";
+} | {
+  /** `application_priority`. */
+  application_priority?: number;
+  /** The profiles. */
+  profiles: AppProfileDef[];
+  /** `service_bound_flag`. */
+  service_bound?: boolean;
+  /** `transport_protocol_label`s. */
+  transport_protocol_labels?: number[];
+  type: "application";
+  /** `visibility` (0..3). */
+  visibility: number;
+} | {
+  /** The names. */
+  names: AppNameDef[];
+  type: "application_name";
+} | {
+  /** `protocol_id`: 1 object carousel, 3 HTTP. */
+  protocol_id: number;
+  /** `selector_byte`s in hexadecimal (other protocols). */
+  selector_bytes?: string;
+  /** `transport_protocol_label`. */
+  transport_protocol_label: number;
+  type: "transport_protocol";
+  /** HTTP URLs (`protocol_id` 3). */
+  urls?: HttpUrlDef[];
+} | {
+  /** `initial_path_bytes`. */
+  initial_path: string;
+  type: "simple_application_location";
+};
 
 /** One decoded field of a descriptor. */
 export interface DescriptorField {
@@ -2092,6 +2464,8 @@ export interface DvrUrlSet {
   event: string;
   /** JPEG of the keyframe at the start of the range (`{from}-preview.jpg`). */
   thumbnail: string;
+  /** Flussonic's dated form of `thumbnail` (`YYYY/MM/DD/HH/MM/SS-preview.jpg`, UTC). */
+  thumbnail_dated: string;
   /** The same keyframe as a one-frame MP4 (`{from}-preview.mp4`). */
   thumbnail_mp4: string;
   /** WebVTT thumbnail track of the range (`thumbnails-{from}-{duration}.vtt`), for players
@@ -2116,6 +2490,10 @@ export interface DvrUrls {
   flussonic?: DvrUrlSet | null;
   /** Start of the range, Unix seconds. */
   from: number;
+  /** Flussonic's live picture of the stream (`/{stream}/preview.jpg`,
+   * `settings.dvr.flussonic_urls`): the picture of its preview output, which the stream
+   * needs (the address answers `404` without one). */
+  live_preview?: string | null;
   /** The policy needs a logged-in user: the URLs only work where that user is logged in. */
   requires_user: boolean;
   /** The stream. */
@@ -2215,6 +2593,22 @@ export interface EffectiveTranscode {
   /** The effective settings: the fields of a transcoder (`hw`, `gop_s`, `audio`,
    * `renditions`, ...); `null` when they cannot be made (see `error`). */
   settings?: Record<string, unknown> | null;
+}
+
+/** One event of the EIT. */
+export interface EitEventDef {
+  /** Event descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `duration`, `hh:mm:ss`. */
+  duration: string;
+  /** `event_id`. */
+  event_id: number;
+  /** `free_CA_mode`. */
+  free_ca_mode?: boolean;
+  /** `running_status` (0..7, see the SDT). */
+  running_status?: number;
+  /** `start_time` in UTC, `YYYY-MM-DD hh:mm:ss`. */
+  start_time: string;
 }
 
 /** One EIT event. */
@@ -2603,6 +2997,14 @@ export interface ExporterTestResult {
   ok: boolean;
 }
 
+/** `item` of an extended event descriptor. */
+export interface ExtendedEventItemDef {
+  /** `item_description`. */
+  description: string;
+  /** `item`. */
+  name: string;
+}
+
 /** Where the fallback of a stream comes from and what it is. */
 export interface FallbackInfo {
   /** The id of the input that is the fallback: the stream's own input, or the input the
@@ -2882,10 +3284,25 @@ export interface HistoryStream {
   no_signal_seconds: number;
 }
 
+/** Events a notify endpoint lost, by reason. */
+export interface HookDropped {
+  /** Lost to a failing disk. */
+  disk_error: number;
+  /** Older than `max_age_s`. */
+  expired: number;
+  /** The hand-off queue was full: events came in faster than the disk took them. */
+  queue_full: number;
+  /** The receiver refused the batch (a `4xx` other than `408` and `429`). */
+  refused: number;
+  /** The oldest events, dropped to keep the spool within `spool_mb`. */
+  spool_full: number;
+}
+
 /** One endpoint of `hooks.endpoints` with what it did since it was built. */
 export interface HookEndpointStatus {
-  /** What uses it: the inputs that name it (`<stream>/<input>`) and the EPG sources of
-   * type `hook` that name it (`epg:<id>`). */
+  /** What uses it: the inputs and outputs that name it (`<stream>/<input>`,
+   * `<stream>/<output>`), the EPG sources of type `hook` that name it (`epg:<id>`) and the
+   * provisioning sources that name it (`provisioning:<id>`). */
   bindings: string[];
   /** Calls not sent because the breaker was open. */
   breaker_open: number;
@@ -2909,6 +3326,8 @@ export interface HookEndpointStatus {
   last_error?: HookLastError | null;
   /** Calls that were answered (an answer or "no opinion"). */
   ok: number;
+  /** The queue of an endpoint of the notify class (`session_events`); absent for the others. */
+  queue?: HookQueue | null;
   /** Calls the endpoint refused on purpose (a `4xx`). */
   refused: number;
   /** Old answers used because the endpoint failed. */
@@ -2920,7 +3339,8 @@ export interface HookEndpointStatus {
   timeouts: number;
   /** How it is reached: `http` or `script`. */
   transport: string;
-  /** The hook point it serves: `input_resolve`, `config_validate` or `epg_fetch`. */
+  /** The hook point it serves: `input_resolve`, `config_validate`, `epg_fetch`,
+   * `output_resolve`, `session_events` or `source_discover`. */
   type: string;
 }
 
@@ -2940,6 +3360,26 @@ export interface HookLastError {
   at: string;
   /** What went wrong, without addresses, bodies or header values. */
   message: string;
+}
+
+/** The queue of a notify endpoint: events wait here (in memory and in the spool on disk)
+ * until the receiver acknowledges them. */
+export interface HookQueue {
+  /** Why the spool is not on disk or the disk fails (events then wait in memory only, or
+   * are dropped); absent while it works. */
+  degraded?: string | null;
+  /** Events the receiver acknowledged since the endpoint was built. */
+  delivered: number;
+  /** Events lost, by reason. */
+  dropped: HookDropped;
+  /** The `seq` of the last event queued. */
+  last_seq: number;
+  /** Age in seconds of the oldest event not delivered; absent when nothing waits. */
+  oldest_s?: number | null;
+  /** Events not delivered yet (hand-off queue and spool). */
+  queued: number;
+  /** Bytes in the spool on disk. */
+  spooled_bytes: number;
 }
 
 /** The switch for local scripts (`settings.hook_scripts`). It can only be changed in the config
@@ -2985,6 +3425,14 @@ export interface HooksStatus {
   scripts: HookScriptsStatus;
 }
 
+/** One URL of an HTTP transport protocol descriptor. */
+export interface HttpUrlDef {
+  /** `URL_base`. */
+  base: string;
+  /** `URL_extension`s. */
+  extensions?: string[];
+}
+
 /** Result of `POST /import/{platform}`. Nothing is saved. */
 export interface ImportResponse {
   /** The converted config (canonical form). It validates on its own; its secrets are the
@@ -3023,6 +3471,8 @@ export interface InputInfo {
   adapter?: string | null;
   /** Numbers of the raw TS of this input. */
   analyzer?: AnalyzerInfo | null;
+  /** The paths of a bonded SRT input (`bonding`); absent for every other input. */
+  bonding?: BondingInfo | null;
   /** The device state of a `capture` input. */
   capture?: CaptureInfo | null;
   /** Descrambling of this input, when it has `descramble`. */
@@ -3061,6 +3511,8 @@ export interface InputInfo {
   t2mi?: T2miInfo | null;
   /** Address, URL (without credentials) or path. */
   target?: string | null;
+  /** Link figures of a transport with retransmission (a `rist` input); absent for others. */
+  transport?: TransportInfo | null;
 }
 
 /** What the active input delivers, before processing. */
@@ -3118,6 +3570,10 @@ export interface JobReport {
   mbps?: number | null;
   /** Why the node cannot run it (`failed`). */
   reason?: string | null;
+  /** A transcode job whose ladder asks for a GPU encodes video on the CPU (no GPU had room
+   * when it started, or none is usable). The scheduler moves it once to a node where it
+   * fits on GPUs (`cluster.scheduler.gpu_upgrade`). */
+  software?: boolean;
   /** State of the job: `running` (on air), `starting`, `fenced` (an exclusive job that
    * produces nothing exclusive on the node: no controller that sees it for `lease_ms`, or
    * the table took it away) or `failed` (the node cannot run it, see `reason`). */
@@ -3126,6 +3582,24 @@ export interface JobReport {
 
 /** Trust in the key of the packets last seen scrambled. */
 export type KeyStateInfo = "missing" | "unverified" | "provisional" | "verified" | "bad";
+
+/** `language` entry of an ISO 639 language descriptor. */
+export interface LanguageEntryDef {
+  /** `audio_type`. */
+  audio_type?: number;
+  /** `ISO_639_language_code`, three letters. */
+  code: string;
+}
+
+/** One service of a logical channel number descriptor. */
+export interface LcnEntryDef {
+  /** `logical_channel_number` (0..1023). */
+  logical_channel_number: number;
+  /** `service_id`. */
+  service_id: number;
+  /** `visible_service_flag`. Default: true. */
+  visible_service?: boolean;
+}
 
 /** One stream of the catalogue. */
 export interface LinkCatalogueEntry {
@@ -3685,6 +4159,20 @@ export interface LinkWatchEntry {
   removed?: boolean;
 }
 
+/** One region of a local time offset descriptor. */
+export interface LocalTimeOffsetRegionDef {
+  /** `country_code`, three letters. */
+  country_code: string;
+  /** `country_region_id` (0..63). */
+  country_region_id?: number;
+  /** `local_time_offset` in minutes, signed (east of UTC is positive). */
+  local_time_offset: number;
+  /** `next_time_offset` in minutes, signed. */
+  next_time_offset: number;
+  /** `time_of_change` in UTC, `YYYY-MM-DD hh:mm:ss`. */
+  time_of_change: string;
+}
+
 /** A batch of log lines (`log`). */
 export interface LogBatch {
   /** True for the history sent right after subscribing; the client replaces its buffer. */
@@ -3795,6 +4283,8 @@ export interface MediaDeleted {
 
 /** One file of the media library. */
 export interface MediaFile {
+  /** Of a video: the codec of its first audio stream (`aac`, `ac3`, `mp2`); none without audio. */
+  audio_codec?: string | null;
   /** The format the file was uploaded in, when it was converted (`mp4`). */
   converted_from?: string | null;
   /** When the file was uploaded, in milliseconds since the Unix epoch. */
@@ -3842,6 +4332,9 @@ export interface MediaFile {
   variant_items?: MediaFile[] | null;
   /** Of an original: the ids of its variants, newest first. Empty for a variant. */
   variants: string[];
+  /** Of a video: the codec of its video stream in ffmpeg's name (`h264`, `mpeg2video`), when
+   * known (needs ffmpeg). The dashboard uses it to tell whether a browser can play the file. */
+  video_codec?: string | null;
   /** Picture width in pixels, when known. */
   width?: number | null;
 }
@@ -4069,6 +4562,8 @@ export interface MirrorInfo {
 export interface MonitoringStatus {
   /** The exporters of the config, in file order. */
   exporters: ExporterStatus[];
+  /** The alert rules of the config, in file order. */
+  rules?: RuleStatus[];
 }
 
 /** A group:port that the config already uses. */
@@ -4587,6 +5082,9 @@ export interface NodeRow {
   summary: string;
   /** This row is this server itself (a neighbor that is the node answering). */
   this_server: boolean;
+  /** Seconds since the other server started, when it reported it: a neighbor in its last
+   * status, a managed server in its last summary. Absent for an upstream and a downstream. */
+  uptime_s?: number | null;
   /** The gammity version of the other server, when known. */
   version?: string | null;
   /** Zone of a neighbor. */
@@ -4844,6 +5342,9 @@ export interface OutputEncryption {
 
 /** One output of a stream, in the stream detail. */
 export interface OutputInfo {
+  /** The paths of a bonded SRT output (`bonding`; a listener shows its first caller);
+   * absent for every other output. */
+  bonding?: BondingInfo | null;
   /** Bytes taken from the stream bus. */
   bytes: number;
   /** Chunks missed because the output lagged. */
@@ -4860,8 +5361,9 @@ export interface OutputInfo {
   id: string;
   /** Output type. */
   kind: string;
-  /** The local addresses an SRT listener output is bound to right now (`ip:port`); absent
-   * when it does not listen (outputs on the shared SRT port: see `GET /srt`). */
+  /** The local addresses an SRT or RIST listener output is bound to right now
+   * (`ip:port`); absent when it does not listen (outputs on the shared SRT port: see
+   * `GET /srt`). */
   listening?: string[];
   /** Low-latency HLS figures of a running HLS output with `low_latency`. */
   low_latency?: OutputLowLatency | null;
@@ -4873,12 +5375,18 @@ export interface OutputInfo {
   /** On a stream that is transcoded inline: the rendition the output sends (`source` for
    * the stream before the transcoder) when it is not the primary rendition or the ladder. */
   rendition?: string | null;
+  /** What the hook of `resolve` made of the destination of this output (`output.resolve`);
+   * absent for an output without `resolve` and before its first request. Never the
+   * address or a credential. */
+  resolve?: ResolveInfo | null;
   /** Client sessions on this output. */
   sessions: number;
   /** State. */
   state: OutputState;
   /** Destination address or path. */
   target?: string | null;
+  /** Link figures of a transport with retransmission (a `rist` output); absent for others. */
+  transport?: TransportInfo | null;
 }
 
 /** The low-latency HLS state of a running output, in the stream detail. */
@@ -4933,6 +5441,103 @@ export interface OutputPush {
 /** State of an output. */
 export type OutputState = "idle" | "starting" | "running" | "failed" | "stopped" | "unavailable" | "unsupported_codec" | "disabled";
 
+/** One capture. */
+export interface PacketCapture {
+  /** Who started it. */
+  by?: string | null;
+  /** What the file holds; known once data came in. */
+  content?: PacketCaptureContent | null;
+  /** Records dropped because the writer could not keep up (the stream is never held back). */
+  dropped: number;
+  /** Why it ended. */
+  ended_by?: PacketCaptureEnd | null;
+  /** What went wrong, for a failed capture. */
+  error?: string | null;
+  /** The name of the download. */
+  file_name: string;
+  /** End, milliseconds since the Unix epoch; empty while running. */
+  finished_ms?: number | null;
+  /** The file format. */
+  format: PacketCaptureFormat;
+  /** The id; also the name of the file without its extension. */
+  id: string;
+  /** The size limit, in bytes. */
+  max_bytes: number;
+  /** Records in the file: datagrams for a pcap file, TS packets for a `.ts` file. */
+  records: number;
+  /** The time asked for, in seconds. */
+  seconds: number;
+  /** Input or output. */
+  side: PacketCaptureSide;
+  /** Bytes in the file so far. */
+  size_bytes: number;
+  /** Start, milliseconds since the Unix epoch. */
+  started_ms: number;
+  /** Where the capture is. */
+  state: PacketCaptureState;
+  /** The stream. */
+  stream: string;
+  /** The id of the input or output. */
+  target: string;
+}
+
+/** What the file of a capture holds. */
+export type PacketCaptureContent = "udp" | "ts_in_udp" | "ts";
+
+/** Why a capture ended. */
+export type PacketCaptureEnd = "time" | "size" | "stopped" | "error";
+
+/** The file format of a capture. */
+export type PacketCaptureFormat = "pcap" | "ts";
+
+/** The list of captures (`GET /captures`), newest first, and the limits of this server. */
+export interface PacketCaptureList {
+  /** The captures. */
+  captures: PacketCapture[];
+  /** The directory the files are in on the server, for the `pcap` input. */
+  dir: string;
+  /** How many may run at the same time. */
+  max_running: number;
+  /** The longest capture, in seconds. */
+  max_seconds: number;
+  /** The disk all captures together may use, in bytes. */
+  max_total_bytes: number;
+  /** How long a finished capture is kept, in hours. */
+  retention_hours: number;
+  /** Bytes the captures use now. */
+  used_bytes: number;
+}
+
+/** Which side of a stream is captured. */
+export type PacketCaptureSide = "input" | "output";
+
+/** The body of `POST /captures`. */
+export interface PacketCaptureStart {
+  /** The file format. Default: `pcap`. */
+  format?: PacketCaptureFormat | null;
+  /** The size limit in MiB: 1 to 1024. Default: 128. */
+  max_mb?: number | null;
+  /** How long to record, in seconds: 1 to 600. Default: 30. */
+  seconds?: number | null;
+  /** Input or output. */
+  side: PacketCaptureSide;
+  /** The stream. */
+  stream: string;
+  /** The id of the input or output. */
+  target: string;
+}
+
+/** Where a capture is in its life. */
+export type PacketCaptureState = "running" | "done" | "stopped" | "failed";
+
+/** One country of a parental rating descriptor. */
+export interface ParentalRatingDef {
+  /** `country_code`, three letters. */
+  country_code: string;
+  /** `rating` (minimum age minus 3 for 0x01..0x0F). */
+  rating: number;
+}
+
 /** The PAT. */
 export interface PatInfo {
   /** Network PID (program 0), if listed. */
@@ -4950,6 +5555,14 @@ export interface PatProgram {
   /** PMT PID. */
   pmt_pid: number;
   /** `program_number`. */
+  program_number: number;
+}
+
+/** One program of the PAT. */
+export interface PatProgram2 {
+  /** `program_map_PID`. */
+  program_map_pid: number;
+  /** `program_number` (service id); 0 is the network PID entry, use `network_pid` for it. */
   program_number: number;
 }
 
@@ -5090,8 +5703,8 @@ export interface PlanItem {
    * `update_live`, `restart`, `added` or `removed`; for services `added`, `removed`,
    * `replaced` or `updated_si`; for adapters `added`, `removed`, `live`, `retune` or
    * `restart`; for sections `live`, `rebind_listeners`, `restart_streams`,
-   * `process_restart_required`, `reconnect_cam`, `reconnect_cas`, `restart_rtmp_server`
-   * or `restart_rtsp_server`. */
+   * `process_restart_required`, `reconnect_cam`, `reconnect_cas`, `restart_rtmp_server`,
+   * `restart_rtsp_server` or `restart_webrtc_server`. */
   action: string;
   /** Multiplexes (not the item itself) that this item touches. */
   affected_multiplexes: string[];
@@ -5145,6 +5758,16 @@ export interface PmtInfo {
   streams: PmtStreamInfo[];
   /** Version. */
   version: number;
+}
+
+/** One elementary stream of the PMT. */
+export interface PmtStreamDef {
+  /** ES info descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `elementary_PID`. */
+  elementary_pid: number;
+  /** `stream_type`. */
+  stream_type: number;
 }
 
 /** One elementary stream of a PMT, with its descriptors. */
@@ -5223,6 +5846,139 @@ export interface ProgramRow {
   streams: EsRow[];
   /** PMT version. */
   version?: number | null;
+}
+
+/** Body of `POST /provisioning/{id}/apply`. */
+export interface ProvisioningApplyRequest {
+  /** The channel keys to apply; all items when absent. */
+  keys?: string[] | null;
+  /** The revision the change is based on (or `If-Match`); the running one when absent. The
+   * proposal is computed again on the config the change is made on, so a change made
+   * meanwhile is never overwritten. */
+  revision?: string | null;
+}
+
+/** `data` of the answer of `POST /provisioning/{id}/apply`. */
+export interface ProvisioningApplyResult {
+  /** What was applied. */
+  applied: ProvisioningCounts;
+  /** Items of the selection that were not applied because they cannot be (with why). */
+  skipped: ProvisioningItem[];
+  /** Source id. */
+  source: string;
+}
+
+/** WebSocket message `provisioning.changed`: some provisioning source changed its state or its
+ * pending proposal. It carries no data: the client fetches `GET /provisioning` (and the
+ * proposal it shows) again. */
+export interface ProvisioningChanged {
+  /** Counts the changes of this process; only a different value matters. */
+  revision: number;
+}
+
+/** The items of a proposal by action. */
+export interface ProvisioningCounts {
+  /** New streams. */
+  add: number;
+  /** Streams disabled (their channel is gone). */
+  disable: number;
+  /** Streams enabled again (their channel returned). */
+  enable: number;
+  /** Items that cannot be applied (counted in their action too). */
+  problems: number;
+  /** Streams removed (their channel is gone). */
+  remove: number;
+  /** Streams whose owned fields change. */
+  update: number;
+}
+
+/** One item of a proposal. */
+export interface ProvisioningItem {
+  /** `add`, `update`, `enable`, `disable` or `remove`. */
+  action: string;
+  /** The paths that change (`name`, `inputs`, `enabled`, `provisioned.missing`, ...); empty
+   * for `add` and `remove`. */
+  changes: string[];
+  /** The channel key at the provider. */
+  key: string;
+  /** Why the item cannot be applied; it is skipped when the proposal is applied. */
+  problems: string[];
+  /** The stream id (for `add`: the id the new stream gets). */
+  stream: string;
+}
+
+/** Answer of `GET /provisioning`. */
+export interface ProvisioningOverview {
+  /** Whether this node runs the schedule (`refresh_s`): always on a node of its own, only
+   * on the controller in a cluster. "Run now" and "Apply" work on every node. */
+  schedules: boolean;
+  /** The sources of the running config, in file order. */
+  sources: ProvisioningSourceStatus[];
+}
+
+/** Answer of `GET /provisioning/{id}`: the pending proposal and what applying it would do. */
+export interface ProvisioningProposal {
+  /** Why the whole proposal is refused (an empty answer without `confirm_empty`, a missing
+   * template); `items` is then empty. */
+  error?: string | null;
+  /** The items: the answer's order, then the streams of gone channels in config order. */
+  items: ProvisioningItem[];
+  /** The change plan of applying the items (all, or the `keys` of the query) that can be
+   * applied. The `config.validate` hooks are asked when the change is applied, not here. */
+  plan: ChangePlan;
+  /** The source. */
+  source: ProvisioningSourceStatus;
+}
+
+/** One run of a source. */
+export interface ProvisioningRun {
+  /** When it ended (RFC 3339, UTC). */
+  at: string;
+  /** How long it took. */
+  duration_ms: number;
+  /** `ok` (a new list), `unchanged` (the hook kept its last list) or `failed`. */
+  result: string;
+}
+
+/** The state of one provisioning source. */
+export interface ProvisioningSourceStatus {
+  /** `review` or `auto`. */
+  apply: string;
+  /** The channels of the last good answer that passed every check. */
+  channels: number;
+  /** Whether the config enables it. */
+  enabled: boolean;
+  /** Why the last run failed, or why the last good answer cannot be used. */
+  error?: string | null;
+  /** Whether there is a last good answer. */
+  has_answer: boolean;
+  /** Why the proposal was not applied automatically (`apply: "auto"` only): too many
+   * streams would go, an item cannot be applied, a `config.validate` hook refused, ... */
+  held?: string | null;
+  /** The `source_discover` hook it asks. */
+  hook: string;
+  /** Source id. */
+  id: string;
+  /** The last run. */
+  last_run?: ProvisioningRun | null;
+  /** When a run last worked (RFC 3339, UTC). */
+  last_success?: string | null;
+  /** How many streams carry this source's marker. */
+  managed: number;
+  /** When the schedule asks next (RFC 3339, UTC); absent when this node does not run the
+   * schedule or `refresh_s` is 0. */
+  next_run?: string | null;
+  /** What the pending proposal would do. */
+  pending: ProvisioningCounts;
+  /** The channels of the last good answer that failed a check. */
+  skipped: number;
+  /** Why the first of them failed (never an address). */
+  skipped_reason?: string | null;
+  /** `disabled`, `idle` (not asked yet), `running`, `ok` (the last run worked) or `failing`
+   * (the last run failed; the last good answer is kept). */
+  state: string;
+  /** `discover`. */
+  type: string;
 }
 
 /** The full PSI/SI tree of one analyzer (`GET /streams/{id}/psi`, `stream.psi`). */
@@ -5436,7 +6192,7 @@ export interface ReportItem {
 /** How much attention a report item needs. */
 export type ReportSeverity = "info" | "warning" | "unsupported";
 
-/** What the `resolve` of an input made of its address, in the stream state. */
+/** What the `resolve` of an input or an output made of its address, in the stream state. */
 export interface ResolveInfo {
   /** When the state was set, Unix milliseconds. */
   at: number;
@@ -5444,7 +6200,7 @@ export interface ResolveInfo {
   error?: string | null;
   /** Seconds until the address in use expires. */
   expires_in_s?: number | null;
-  /** The endpoint the input is bound to. */
+  /** The endpoint the input or output is bound to. */
   hook: string;
   /** Host and port of the address in use; never the address itself. */
   host?: string | null;
@@ -5452,11 +6208,27 @@ export interface ResolveInfo {
   state: string;
 }
 
+/** Body of `POST /access/signed/{id}/revoke`. */
+export interface RevokeToken {
+  /** The token id (`jti`) to refuse from now on. */
+  jti: string;
+}
+
 /** Role of a user or API token. */
 export type Role = "admin" | "operator" | "observer" | "stream";
 
 /** Roll-off factor. */
 export type Rolloff = "auto" | "35" | "25" | "20";
+
+/** Body of `POST /access/signed/{id}/keys`: a key rotation. */
+export interface RotateSigningKey {
+  /** Algorithm of the new key; default that of the current signing key. */
+  alg?: SigningAlg | null;
+  /** How long the keys in use until now keep checking tokens, in seconds (default 86400, at
+   * most 31536000). Make it at least the lifetime of the tokens you issue; `0` retires them
+   * at once (every issued token stops working). */
+  overlap_s?: number | null;
+}
 
 /** One listener of the RTMP server. */
 export interface RtmpListenerInfo {
@@ -5544,6 +6316,26 @@ export interface RtmpPublisherEntry {
   video_codec?: string | null;
   /** Video frames passed on. */
   video_frames: number;
+}
+
+/** One raised alert of a rule. */
+export interface RuleFiring {
+  /** What is wrong, in words. */
+  reason: string;
+  /** Since when the alert is raised, Unix milliseconds. */
+  since_ms: number;
+  /** The stream or adapter, empty for a rule about the server. */
+  subject: string;
+}
+
+/** One alert rule of `monitoring.rules` and what it has found. */
+export interface RuleStatus {
+  /** Whether the config enables it. */
+  enabled: boolean;
+  /** The subjects (streams, adapters; empty text for the server) the alert is raised for. */
+  firing: RuleFiring[];
+  /** Rule id. */
+  id: string;
 }
 
 /** Modulation of a DVB-S2 transponder. */
@@ -5911,6 +6703,23 @@ export interface SdtInfo {
   version: number;
 }
 
+/** One service of the SDT. */
+export interface SdtServiceDef {
+  /** Service descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `EIT_present_following_flag`. */
+  eit_present_following?: boolean;
+  /** `EIT_schedule_flag`. */
+  eit_schedule?: boolean;
+  /** `free_CA_mode`: the service is scrambled. */
+  free_ca_mode?: boolean;
+  /** `running_status`: 0 undefined, 1 not running, 2 starts in a few seconds, 3 pausing,
+   * 4 running, 5 off-air. */
+  running_status?: number;
+  /** `service_id`. */
+  service_id: number;
+}
+
 /** One service in an SDT. */
 export interface SdtServiceInfo {
   /** Service descriptors. */
@@ -6018,6 +6827,8 @@ export type ServerMessage = (Hello & {
   type: "stream.detail";
 }) | (StreamPsi & {
   type: "stream.psi";
+}) | (StreamTr101290 & {
+  type: "stream.tr101290";
 }) | (MuxesSnapshot & {
   type: "multiplexes.snapshot";
 }) | (MuxesUpdate & {
@@ -6052,6 +6863,8 @@ export type ServerMessage = (Hello & {
   type: "align.snapshot";
 }) | (ClusterAlign & {
   type: "align.update";
+}) | (ProvisioningChanged & {
+  type: "provisioning.changed";
 }) | (NodesOverview & {
   type: "nodes.snapshot";
 }) | (NodesOverview & {
@@ -6090,6 +6903,14 @@ export interface ServerOverview {
   url: string;
   /** gammity version. */
   version?: string | null;
+}
+
+/** `service` entry of a service list descriptor. */
+export interface ServiceListEntryDef {
+  /** `service_id`. */
+  service_id: number;
+  /** `service_type`. */
+  service_type: number;
 }
 
 /** A client session. */
@@ -6149,6 +6970,9 @@ export interface SessionInfo {
   user?: string | null;
   /** Client `User-Agent` (HTTP protocols). */
   user_agent?: string | null;
+  /** The viewer id of the signed token that admitted the session (`sub`): the per-viewer
+   * stream limit counts sessions by it. */
+  viewer?: string | null;
 }
 
 /** One query parameter of the request that opened a session. */
@@ -6179,7 +7003,10 @@ export interface SessionRecord {
   /** Seconds between start and end. */
   duration_s: number;
   /** Why the session ended: `client_closed`, `stream_stopped`, `access_revoked`, `timeout`,
-   * `shutdown`, `slow_consumer`, `closed_by_admin`, `max_duration` or `other`. */
+   * `shutdown`, `slow_consumer`, `closed_by_admin`, `max_duration`,
+   * `replaced_by_newer_session` (a newer session of the same viewer took its place),
+   * `viewer_limit` (the viewer was over its stream limit and the policy refuses the newest),
+   * `token_bound` (the token is bound to a session of another client) or `other`. */
   end_reason: string;
   /** End, RFC 3339 in UTC with milliseconds. */
   ended_at: string;
@@ -6207,6 +7034,8 @@ export interface SessionRecord {
   user?: string | null;
   /** Client `User-Agent` (HTTP protocols). */
   user_agent?: string | null;
+  /** The viewer id of the signed token that admitted the session (`sub`). */
+  viewer?: string | null;
 }
 
 /** One page of `GET /stats/sessions`. */
@@ -6302,6 +7131,101 @@ export interface SharingSource {
 
 /** What a node does with a component. */
 export type SharingState = "shared" | "selection" | "own" | "local";
+
+/** Body of `POST /access/signed/{id}/sign`. */
+export interface SignTokenRequest {
+  /** Bind the token to one play session (claim `bind: "session"`): the first session binds
+   * it to its client and every other client is refused. */
+  bind_session?: boolean | null;
+  /** Bind the token to this client address, network or range. */
+  ip?: string | null;
+  /** Token id (`jti`) for revocation; default a random one. */
+  jti?: string | null;
+  /** Most streams the viewer may watch at once. */
+  max_streams?: number | null;
+  /** The streams the token opens (ids, `*`, or prefixes like `sport-*`); absent: all. */
+  streams?: string[] | null;
+  /** Lifetime in seconds (default 3600, at most 31536000). */
+  ttl_s?: number | null;
+  /** The viewer id (`sub`). */
+  viewer?: string | null;
+}
+
+/** A signed backend as `GET /access/signed` lists it. */
+export interface SignedBackendInfo {
+  /** Backend id. */
+  id: string;
+  /** Its keys, in config order. */
+  keys: SigningKeyInfo[];
+  /** Why the backend cannot be used, when it cannot (for example an unresolvable secret):
+   * every client is then refused. */
+  problem?: string | null;
+  /** Number of revoked token ids. */
+  revoked: number;
+  /** The policies that use it (`auth.play`, `streams[news].play`, ...). */
+  used_by: string[];
+}
+
+/** Answer of a key change: the backend as it is now. */
+export interface SignedBackendWrite {
+  /** The backend. */
+  backend: SignedBackendInfo;
+  /** The new short config revision. */
+  revision: string;
+}
+
+/** Answer of `POST /access/signed/{id}/sign`. */
+export interface SignedToken {
+  /** Expiry, Unix seconds. */
+  expires: number;
+  /** The token id. */
+  jti: string;
+  /** The key that signed it. */
+  kid: string;
+  /** The token: put it in `?token=` (HTTP, RTMP, RTSP) or in the `s` field of an SRT stream
+   * id. */
+  token: string;
+}
+
+/** Signing algorithm of a viewer token key. */
+export type SigningAlg = "hs256" | "ed25519";
+
+/** A key of a signed backend, without its secret. */
+export interface SigningKeyInfo {
+  /** The algorithm. */
+  alg: SigningAlg;
+  /** Whether gammity holds the secret (or private key) and can sign with it. */
+  can_sign: boolean;
+  /** Created, Unix seconds. */
+  created?: number | null;
+  /** The JWT `alg` of its tokens: `HS256` or `EdDSA`. */
+  jwt_alg: string;
+  /** Key id (the `kid` header of the tokens it signs). */
+  kid: string;
+  /** The Ed25519 public key, base64url (absent for `hs256`). */
+  public_key?: string | null;
+  /** From this Unix time (seconds) the key no longer checks tokens. */
+  retire_at?: number | null;
+  /** Where the key stands now. */
+  state: SigningKeyState;
+}
+
+/** Answer of `POST /access/signed/{id}/keys/{kid}/secret`. */
+export interface SigningKeySecret {
+  /** The algorithm. */
+  alg: SigningAlg;
+  /** Key id. */
+  kid: string;
+  /** `ed25519`: the private key as PKCS#8 PEM, for libraries that read PEM (PHP sodium
+   * takes the seed, PyJWT and openssl take PEM). */
+  private_key_pem?: string | null;
+  /** `hs256`: the shared secret (its UTF-8 bytes are the HMAC key). `ed25519`: the private
+   * key, the 32-byte seed in base64url. */
+  secret: string;
+}
+
+/** The state of a key at the moment of the answer. */
+export type SigningKeyState = "signing" | "active" | "retiring" | "retired";
 
 /** ECM numbers of a softcam (all its connections). */
 export interface SoftcamEcmStats {
@@ -6989,6 +7913,17 @@ export interface StreamStatus {
   warnings: string[];
 }
 
+/** WebSocket `stream.tr101290`: the TR 101 290 report of one side of a stream changed (topic
+ * `stream:<id>`). */
+export interface StreamTr101290 {
+  /** The input; absent for the outgoing stream. */
+  input?: string | null;
+  /** The report; absent when it was cleared (input stopped, stream gone). */
+  report?: Tr101290Report | null;
+  /** Stream id. */
+  stream: string;
+}
+
 /** The transcoding of a stream that is transcoded inline, in its row of `GET /streams`. */
 export interface StreamTranscodeBadge {
   /** The GPU it runs on. */
@@ -7276,6 +8211,116 @@ export interface T2miPlp {
   plp: number;
 }
 
+/** A table, by type. Field names follow the table syntax. */
+export type TableDef = {
+  /** `network_PID` (program 0). Empty: no NIT entry. */
+  network_pid?: number | null;
+  /** The programs. */
+  programs?: PatProgram2[];
+  /** `transport_stream_id`. */
+  transport_stream_id: number;
+  type: "pat";
+} | {
+  /** Program info descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `PCR_PID`. Default: 0x1FFF (no PCR). */
+  pcr_pid?: number;
+  /** `program_number`. */
+  program_number: number;
+  /** The elementary streams. */
+  streams?: PmtStreamDef[];
+  type: "pmt";
+} | {
+  /** The descriptors (usually CA descriptors with the EMM PIDs). */
+  descriptors?: DescriptorDef[];
+  type: "cat";
+} | {
+  /** NIT actual (0x40) or other (0x41). Default: actual. */
+  actual?: boolean;
+  /** Network descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `network_id`. */
+  network_id: number;
+  /** The transport streams. */
+  transport_streams?: TransportStreamDef[];
+  type: "nit";
+} | {
+  /** `bouquet_id`. */
+  bouquet_id: number;
+  /** Bouquet descriptors. */
+  descriptors?: DescriptorDef[];
+  /** The transport streams. */
+  transport_streams?: TransportStreamDef[];
+  type: "bat";
+} | {
+  /** SDT actual (0x42) or other (0x46). Default: actual. */
+  actual?: boolean;
+  /** `original_network_id`. */
+  original_network_id: number;
+  /** The services. */
+  services?: SdtServiceDef[];
+  /** `transport_stream_id`. */
+  transport_stream_id: number;
+  type: "sdt";
+} | {
+  /** EIT actual or other. Default: actual. */
+  actual?: boolean;
+  /** The events. Present/following: the present event first, then the following one. */
+  events?: EitEventDef[];
+  /** `last_table_id`. Empty: the table's own `table_id`. */
+  last_table_id?: number | null;
+  /** `original_network_id`. */
+  original_network_id: number;
+  /** Empty: present/following (0x4E, 0x4F); 0..15: the schedule table of that index
+   * (0x50.. actual, 0x60.. other). */
+  schedule?: number | null;
+  /** `service_id`. */
+  service_id: number;
+  /** `transport_stream_id`. */
+  transport_stream_id: number;
+  type: "eit";
+} | {
+  type: "tdt";
+  /** `UTC_time`, `YYYY-MM-DD hh:mm:ss`. Empty: the clock of the server at every repetition. */
+  utc_time?: string | null;
+} | {
+  /** The descriptors (usually one `local_time_offset`). */
+  descriptors?: DescriptorDef[];
+  type: "tot";
+  /** `UTC_time`, `YYYY-MM-DD hh:mm:ss`. Empty: the clock of the server at every repetition. */
+  utc_time?: string | null;
+} | {
+  /** `application_type` (15 bits), 0x10 for HbbTV. */
+  application_type: number;
+  /** The applications. */
+  applications?: AitApplicationDef[];
+  /** Common descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `test_application_flag`. */
+  test_application_flag?: boolean;
+  type: "ait";
+} | {
+  /** The bit after `section_syntax_indicator`: false for MPEG tables, true for DVB and
+   * private tables. Default: true. */
+  private_indicator?: boolean;
+  /** The payload of each section (between `last_section_number` and the CRC) in
+   * hexadecimal; one string per section. */
+  sections: string[];
+  /** `table_id`. */
+  table_id: number;
+  /** `table_id_extension`. Default: 0xFFFF. */
+  table_id_extension?: number;
+  type: "generic_long";
+} | {
+  /** The payload (after `section_length`) in hexadecimal. */
+  payload?: string;
+  /** The bit after `section_syntax_indicator`. Default: true. */
+  private_indicator?: boolean;
+  /** `table_id`. */
+  table_id: number;
+  type: "generic_short";
+};
+
 /** Modulation of a terrestrial channel. */
 export type TerrModulation = "auto" | "qpsk" | "qam16" | "qam64" | "qam256";
 
@@ -7308,6 +8353,81 @@ export interface TotInfo {
   /** Descriptors (local time offsets). */
   descriptors: DescriptorInfo[];
 }
+
+/** One TR 101 290 indicator. */
+export interface Tr101290Indicator {
+  /** Errors since the counters started. */
+  count: number;
+  /** What it means, in one line. */
+  description: string;
+  /** First error, Unix milliseconds. */
+  first_ms?: number | null;
+  /** The indicator this one is part of (`PCR_error`, `NIT_error`, `SDT_error`, `EIT_error`). */
+  group?: string | null;
+  /** Errors in the last 15 minutes (1 min resolution). */
+  last_15m: number;
+  /** Errors in the last hour (1 min resolution). */
+  last_1h: number;
+  /** Errors in the last minute (15 s resolution). */
+  last_1m: number;
+  /** Last error, Unix milliseconds. */
+  last_ms?: number | null;
+  /** Official name (`PAT_error_2`, `PCR_accuracy_error`, ...). */
+  name: string;
+  /** Section number in TR 101 290 (`1.3.a`, `2.4`, ...). */
+  number: string;
+  /** Priority 1, 2 or 3. */
+  priority: number;
+  /** Current state. */
+  status: Tr101290Status;
+}
+
+/** The totals of one priority. */
+export interface Tr101290Priority {
+  /** Errors since the counters started. */
+  count: number;
+  /** An indicator of this priority is in error now. */
+  error: boolean;
+  /** Errors in the last minute. */
+  last_1m: number;
+  /** 1, 2 or 3. */
+  priority: number;
+}
+
+/** The TR 101 290 report of one analyzer. */
+export interface Tr101290Report {
+  /** The TS looked like constant bit rate in the last second (null packets, steady rate). */
+  constant_bitrate: boolean;
+  /** Every indicator, priority 1 first. */
+  indicators: Tr101290Indicator[];
+  /** Referenced PIDs that are missing now (at most 32). */
+  missing_pids: number[];
+  /** Largest PCR inaccuracy estimate of the last second, nanoseconds (constant bit rate
+   * only). */
+  pcr_accuracy_max_ns?: number | null;
+  /** Totals per priority (1, 2, 3). */
+  priorities: Tr101290Priority[];
+  /** Changes whenever the content changes. */
+  revision: number;
+  /** When the counters started (analyzer start or the last reset), Unix milliseconds. */
+  since_ms: number;
+  /** PIDs present that nothing refers to (at most 32). */
+  unreferenced_pids: number[];
+}
+
+/** `GET /streams/{id}/tr101290[?input=<id>]`. */
+export interface Tr101290Response {
+  /** The input analyzed; absent for the outgoing stream. */
+  input?: string | null;
+  /** The report; absent until the analyzer closed its first second (or while the input
+   * does not run). */
+  report?: Tr101290Report | null;
+  /** Stream id. */
+  stream: string;
+}
+
+/** The current state of one indicator. */
+export type Tr101290Status = "ok" | "error" | "not_present" | "not_applicable";
 
 /** One profile of `GET /transcoding/profiles`. */
 export interface TranscodeProfileUsage {
@@ -7389,6 +8509,45 @@ export interface TranscodingCapabilities {
 
 /** OFDM transmission mode. */
 export type TransmissionMode = "auto" | "1k" | "2k" | "4k" | "8k" | "16k" | "32k";
+
+/** Link figures of a transport with retransmission (RIST): how the link below the transport
+ * stream is doing. Counters run since the input or output was created; the others describe
+ * the link right now. */
+export interface TransportInfo {
+  /** Bitrate on the wire in bit/s, retransmissions included. */
+  bitrate_bps: number;
+  /** Input: average time packets spent in the recovery buffer, milliseconds. */
+  buffer_ms: number;
+  /** Input: packets lost for good (not recovered within the buffer). */
+  lost: number;
+  /** Input: packets detected missing (each later recovered or lost). */
+  missing: number;
+  /** Data packets received (input) or sent (output). */
+  packets: number;
+  /** Peers connected right now. */
+  peers: number;
+  /** The protocol: `rist`. */
+  protocol: string;
+  /** Link quality of the last second in hundredths of a percent (10000 = nothing missing
+   * or resent). */
+  quality_hundredths: number;
+  /** Input: missing packets recovered by a retransmission. */
+  recovered: number;
+  /** Output: packets retransmitted. Input: retransmissions requested. */
+  retransmitted: number;
+  /** Round-trip time in microseconds (0 = unknown or no peer). */
+  rtt_us: number;
+}
+
+/** One transport stream of a NIT or BAT. */
+export interface TransportStreamDef {
+  /** Transport descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `original_network_id`. */
+  original_network_id: number;
+  /** `transport_stream_id`. */
+  transport_stream_id: number;
+}
 
 /** What an adapter tunes to. The `system` key selects the variant. */
 export type Tune = {

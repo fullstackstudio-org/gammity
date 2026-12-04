@@ -308,6 +308,7 @@
           bind:selection
           playing={position ?? playFrom}
           activeKey={active}
+          thumbUrl={(sec) => `${base}/dvr/${encodeURIComponent(id)}/${sec}-preview.jpg`}
           onplay={playAt}
           onprogramme={onProgramme}
         />

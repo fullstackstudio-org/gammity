@@ -1,5 +1,5 @@
 // An idle on-demand stream: one calm state message per frame, never two texts on top of each other.
-import { expect, test, type Locator } from '@playwright/test';
+import { expect, test, type Locator } from './test';
 import { login } from './helpers';
 
 const SHOTS = process.env.GAMMITY_E2E_SHOTS;

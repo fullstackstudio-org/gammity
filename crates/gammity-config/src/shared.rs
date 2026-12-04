@@ -76,6 +76,7 @@ const SECTIONS: &[(&str, Kind)] = &[
     ("epg", Kind::Object),
     ("monitoring", Kind::Object),
     ("hooks", Kind::Object),
+    ("provisioning", Kind::Object),
     (
         "streams",
         Kind::List {

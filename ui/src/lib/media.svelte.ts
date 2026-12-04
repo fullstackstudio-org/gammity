@@ -98,6 +98,23 @@ class MediaStore {
     }
   }
 
+  /**
+   * Replaces the stored file of an original, keeping its id, name and the streams that use it.
+   * Throws `media_has_variants` (409) while it has variants, and `media_format_mismatch` (422)
+   * when the new file is another kind or format (PNG for PNG, JPEG for JPEG, a video for a video).
+   */
+  async replace(id: string, file: File): Promise<MediaFile> {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    this.busy = true;
+    try {
+      return await api.formPut<MediaFile>(`/media/${encodeURIComponent(id)}/file`, form);
+    } finally {
+      await this.load();
+      this.busy = false;
+    }
+  }
+
   async rename(id: string, name: string): Promise<void> {
     await api.patch<MediaFile>(`/media/${encodeURIComponent(id)}`, { name });
     await this.load();

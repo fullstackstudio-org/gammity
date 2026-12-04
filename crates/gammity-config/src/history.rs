@@ -69,6 +69,8 @@ pub enum VersionSource {
     Restore,
     /// The shared config of the cluster was applied (AD-55, task 15.3).
     Cluster,
+    /// A provisioning proposal was applied (`provisioning.sources`).
+    Provision,
     /// Found as a file without index line (the index was rebuilt).
     Unknown,
 }
@@ -83,6 +85,7 @@ impl VersionSource {
             Self::File => "file",
             Self::Restore => "restore",
             Self::Cluster => "cluster",
+            Self::Provision => "provision",
             Self::Unknown => "unknown",
         }
     }

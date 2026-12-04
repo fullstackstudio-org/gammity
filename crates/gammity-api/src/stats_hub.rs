@@ -993,6 +993,15 @@ impl StatsHub {
                         .and_then(|i| i.factory.as_ref())
                         .map(|f| f.listening().iter().map(ToString::to_string).collect())
                         .unwrap_or_default(),
+                    transport: irt
+                        .and_then(|i| i.factory.as_ref())
+                        .and_then(|f| f.transport_stats())
+                        .map(|t| convert::transport_info(&t)),
+                    bonding: irt
+                        .and_then(|i| i.factory.as_ref())
+                        .and_then(|f| f.bond_report())
+                        .and_then(|r| r.get())
+                        .map(|b| convert::bonding_info(&b)),
                 }
             })
             .collect();
@@ -1053,6 +1062,12 @@ impl StatsHub {
                             last_error: status.last_error,
                         })
                     }),
+                    resolve: self
+                        .inner
+                        .pushes
+                        .get()
+                        .and_then(|p| p.resolve_of(id, oid))
+                        .map(|s| convert::resolve_info(&s)),
                     low_latency: self.output_low_latency(output, id),
                     gate_open: running
                         .filter(|o| o.gate.is_gated())
@@ -1067,6 +1082,12 @@ impl StatsHub {
                                 .collect()
                         })
                         .unwrap_or_default(),
+                    transport: running
+                        .and_then(|o| o.stats.transport.get())
+                        .map(|t| convert::transport_info(t)),
+                    bonding: running
+                        .and_then(|o| o.stats.bond.get())
+                        .map(|b| convert::bonding_info(&b)),
                 }
             })
             .collect();

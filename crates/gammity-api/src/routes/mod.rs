@@ -1,5 +1,6 @@
 //! REST route handlers grouped by area. `router.rs` wires them to paths.
 
+pub mod access;
 pub(crate) mod adapters;
 pub(crate) mod align;
 pub(crate) mod audit;
@@ -11,6 +12,7 @@ pub(crate) mod capture_devices;
 pub(crate) mod cas;
 pub(crate) mod cluster;
 pub(crate) mod config;
+pub(crate) mod custom_tables;
 pub(crate) mod drm;
 pub(crate) mod dvr;
 pub(crate) mod dvr_programmes;
@@ -29,9 +31,11 @@ pub(crate) mod multiplexes;
 pub(crate) mod mutate;
 pub(crate) mod nodes;
 pub(crate) mod optimize;
+pub(crate) mod packet_captures;
 pub(crate) mod pid_select;
 pub(crate) mod preview;
 pub(crate) mod probe;
+pub(crate) mod provisioning;
 pub(crate) mod rtmp;
 pub(crate) mod scans;
 pub(crate) mod secrets;
@@ -42,6 +46,7 @@ pub(crate) mod stats;
 pub(crate) mod streams;
 pub(crate) mod testing;
 pub(crate) mod tls;
+pub(crate) mod tr101290;
 pub(crate) mod transcoders;
 pub mod update;
 pub(crate) mod users;

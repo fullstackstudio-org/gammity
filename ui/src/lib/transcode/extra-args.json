@@ -19,6 +19,11 @@
       "track": "video"
     },
     {
+      "id": "aom",
+      "label": "libaom-av1",
+      "track": "video"
+    },
+    {
       "id": "mpeg2",
       "label": "mpeg2video",
       "track": "video"
@@ -712,6 +717,121 @@
         "list": "svtav1"
       },
       "help": "SVT-AV1 settings key=value:..., merged with gammity's"
+    },
+    {
+      "name": "cpu-used",
+      "track": "video",
+      "families": [
+        "aom"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 8
+      },
+      "help": "speed (0 slowest, 8 fastest)"
+    },
+    {
+      "name": "crf",
+      "track": "video",
+      "families": [
+        "aom"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 63
+      },
+      "help": "constant quality (lower is better)"
+    },
+    {
+      "name": "usage",
+      "track": "video",
+      "families": [
+        "aom"
+      ],
+      "value": {
+        "kind": "enum",
+        "values": [
+          "good",
+          "realtime"
+        ]
+      },
+      "help": "good quality or realtime encoding"
+    },
+    {
+      "name": "row-mt",
+      "track": "video",
+      "families": [
+        "aom"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "row-based multi-threading"
+    },
+    {
+      "name": "tile-columns",
+      "track": "video",
+      "families": [
+        "aom"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 2
+      },
+      "help": "log2 of the tile columns (the picture must be wide enough)"
+    },
+    {
+      "name": "tile-rows",
+      "track": "video",
+      "families": [
+        "aom"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 2
+      },
+      "help": "log2 of the tile rows (the picture must be high enough)"
+    },
+    {
+      "name": "aq-mode",
+      "track": "video",
+      "families": [
+        "aom"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 3
+      },
+      "help": "adaptive quantisation mode"
+    },
+    {
+      "name": "enable-cdef",
+      "track": "video",
+      "families": [
+        "aom"
+      ],
+      "value": {
+        "kind": "bool"
+      },
+      "help": "CDEF filtering"
+    },
+    {
+      "name": "denoise-noise-level",
+      "track": "video",
+      "families": [
+        "aom"
+      ],
+      "value": {
+        "kind": "int",
+        "min": 0,
+        "max": 50
+      },
+      "help": "film grain synthesis strength"
     },
     {
       "name": "intra_vlc",

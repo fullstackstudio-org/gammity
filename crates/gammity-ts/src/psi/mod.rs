@@ -54,6 +54,24 @@ pub const TABLE_ID_TDT: u8 = 0x70;
 /// `table_id` of the time offset section.
 pub const TABLE_ID_TOT: u8 = 0x73;
 
+/// `table_id` of the BAT.
+pub const TABLE_ID_BAT: u8 = 0x4A;
+/// `table_id` of the AIT (ETSI TS 102 809).
+pub const TABLE_ID_AIT: u8 = 0x74;
+
+/// The identity of a table within one transport stream, as `(table_id, extension)`: tables
+/// that a transport stream carries only once (PAT, CAT, NIT actual, SDT actual, TDT, TOT)
+/// are identified by their `table_id` alone (extension 0); all others by `table_id` and
+/// `table_id_extension`. Used to decide whether one table replaces another.
+#[must_use]
+pub fn table_identity(table_id: u8, table_id_extension: u16) -> (u8, u16) {
+    match table_id {
+        TABLE_ID_PAT | TABLE_ID_CAT | TABLE_ID_NIT_ACTUAL | TABLE_ID_SDT_ACTUAL | TABLE_ID_TDT
+        | TABLE_ID_TOT => (table_id, 0),
+        _ => (table_id, table_id_extension),
+    }
+}
+
 /// Error returned when parsing or serializing sections, tables and descriptors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PsiError {

@@ -5,8 +5,8 @@
 //! Each stats struct has a `snapshot()` that copies the counters into a plain value type.
 
 use std::net::SocketAddr;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// A monotonic or gauge counter readable from any thread.
 #[derive(Debug, Default)]
@@ -85,6 +85,95 @@ impl ListenAddrs {
     }
 }
 
+/// The figures of a transport with retransmission (a RIST input or output): how the link
+/// itself is doing, below the transport stream. Cumulative counters survive reconnects; the
+/// gauges describe the link right now.
+#[derive(Debug, Default)]
+pub struct TransportStats {
+    /// The protocol, such as `rist` (set once by the driver).
+    pub protocol: OnceLock<&'static str>,
+    /// Peers connected right now (gauge).
+    pub peers: Counter,
+    /// Round-trip time in microseconds (gauge; 0 = unknown).
+    pub rtt_us: Counter,
+    /// Bitrate on the wire in bit/s, retransmissions included (gauge).
+    pub bitrate_bps: Counter,
+    /// Data packets received (input) or sent (output).
+    pub packets: Counter,
+    /// Input: packets detected missing (each later recovered or lost).
+    pub missing: Counter,
+    /// Input: missing packets recovered by a retransmission.
+    pub recovered: Counter,
+    /// Input: packets lost for good (not recovered in time).
+    pub lost: Counter,
+    /// Output: packets retransmitted. Input: retransmissions requested.
+    pub retransmitted: Counter,
+    /// Input: average time in the recovery buffer, milliseconds (gauge).
+    pub buffer_ms: Counter,
+    /// Link quality of the last interval in hundredths of a percent (gauge; 10000 = 100 %).
+    pub quality_centi: Counter,
+}
+
+/// Plain copy of [`TransportStats`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TransportStatsSnapshot {
+    pub protocol: &'static str,
+    pub peers: u64,
+    pub rtt_us: u64,
+    pub bitrate_bps: u64,
+    pub packets: u64,
+    pub missing: u64,
+    pub recovered: u64,
+    pub lost: u64,
+    pub retransmitted: u64,
+    pub buffer_ms: u64,
+    pub quality_centi: u64,
+}
+
+impl TransportStats {
+    /// Copies the figures.
+    pub fn snapshot(&self) -> TransportStatsSnapshot {
+        TransportStatsSnapshot {
+            protocol: self.protocol.get().copied().unwrap_or(""),
+            peers: self.peers.get(),
+            rtt_us: self.rtt_us.get(),
+            bitrate_bps: self.bitrate_bps.get(),
+            packets: self.packets.get(),
+            missing: self.missing.get(),
+            recovered: self.recovered.get(),
+            lost: self.lost.get(),
+            retransmitted: self.retransmitted.get(),
+            buffer_ms: self.buffer_ms.get(),
+            quality_centi: self.quality_centi.get(),
+        }
+    }
+
+    /// Zeroes the gauges (the link is down).
+    pub fn link_down(&self) {
+        self.peers.set(0);
+        self.rtt_us.set(0);
+        self.bitrate_bps.set(0);
+        self.buffer_ms.set(0);
+    }
+}
+
+/// Where an output publishes its [`TransportStats`], for the outputs that have them (RIST).
+#[derive(Debug, Default)]
+pub struct TransportSlot(OnceLock<Arc<TransportStats>>);
+
+impl TransportSlot {
+    /// The figures, created on first use.
+    pub fn get_or_init(&self) -> &Arc<TransportStats> {
+        self.0.get_or_init(Arc::default)
+    }
+
+    /// The figures, if the output has any.
+    #[must_use]
+    pub fn get(&self) -> Option<&Arc<TransportStats>> {
+        self.0.get()
+    }
+}
+
 /// Counters of one bus (source or stream bus), shared by its sender side.
 #[derive(Debug, Default)]
 pub struct BusStats {
@@ -134,6 +223,8 @@ pub struct SourceStats {
     pub failures: Counter,
     /// Current number of subscribers (gauge).
     pub subscribers: Counter,
+    /// Where a packet capture attaches to what this source publishes.
+    pub tap: crate::tap::TapPoint,
 }
 
 /// Plain copy of [`SourceStats`].
@@ -260,6 +351,13 @@ pub struct OutputStats {
     pub gated_chunks: Counter,
     /// Where a listening output (SRT listener) is bound; empty for every other output.
     pub listening: ListenAddrs,
+    /// Where a packet capture attaches to what this output takes from the stream bus (or, for
+    /// a UDP output, sends).
+    pub tap: crate::tap::TapPoint,
+    /// Link figures of a transport with retransmission (RIST); empty for other outputs.
+    pub transport: TransportSlot,
+    /// The paths of a bonded output (SRT bonding); empty for every other output.
+    pub bond: crate::bond::BondReport,
 }
 
 /// Plain copy of [`OutputStats`].

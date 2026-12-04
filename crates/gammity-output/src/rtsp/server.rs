@@ -25,6 +25,12 @@
 //!   [`SR_INTERVAL`]. A set-up track whose codec, sampling rate, channels or place in the
 //!   PMT changes (failover to a source with other audio, a renumbered PMT) ends the session
 //!   with the reason `stream_stopped`, so the player describes the stream again.
+//! - **Notice stream.** A session whose viewer limit has `on_limit: "notice"` can be
+//!   switched by the limit: it goes on, on the same connection, as a session of the notice
+//!   stream (the old one ends with `replaced_by_newer_session`), with the same SSRCs and
+//!   sequence numbers and a continued RTP time line, until the notice ends (`notice_s`); then
+//!   the connection ends as when a stream stops. A notice stream that does not fit the SDP
+//!   ([`super::notice_feed`]) ends the session instead, as `kill_oldest` would.
 //! - **Liveness.** A session without a request or an RTCP report from the client for
 //!   `session_timeout_s` ends; for a playing session with interleaved media, bytes the
 //!   socket takes count as well (players that send no RTCP over TCP stay alive while they
@@ -48,28 +54,30 @@ use std::time::{Duration, Instant};
 
 use bytes::{Buf, BytesMut};
 use gammity_core::access::{
-    AccessGate, AccessProtocol, AccessRequest, Decision, DenyKind, supervise,
+    AccessGate, AccessProtocol, AccessRequest, Decision, DenyKind, NoticeTarget, OnLimit,
+    REASON_REPLACED, supervise,
 };
 use gammity_core::session::{
     REASON_CLIENT_CLOSED, REASON_SHUTDOWN, REASON_SLOW_CONSUMER, REASON_STREAM_STOPPED,
     REASON_TIMEOUT, sanitize_query,
 };
-use gammity_core::{Session, SessionGuard};
+use gammity_core::{Session, SessionGuard, SessionRegistry};
 use gammity_rtsp::proto::{Item, Reader, ServerRequest};
 use gammity_rtsp::server::{
     Lower, Reply, RequestTarget, TransportRequest, basic_credentials, parse_client_transport,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::media::{Frame, MediaDesc};
+use super::notice_feed::{self, Next, NoticeFeed};
 use super::packetize::Packetizer;
 use super::sdp::{self, Media};
-use super::session::{Payload, Player, PortPool, TrackOut, Transport, UdpPath};
+use super::session::{Payload, Player, PortPool, Sent, TrackOut, Transport, UdpPath};
 use super::{AttachError, AttachRequest, MAX_PENDING, RtspRegistry, SLOW_STALL, Target};
 use crate::tracks::{TrackError, TrackSelection};
 
@@ -519,7 +527,7 @@ fn media_of(desc: &MediaDesc, id: u8) -> Option<Media<'_>> {
 
 fn payload_of(desc: &MediaDesc, id: u8) -> Option<Payload> {
     if id == 0 {
-        return desc.video.as_ref().map(|v| Payload::video(v.codec));
+        return desc.video.as_ref().and_then(|v| Payload::video(v.codec));
     }
     desc.audio
         .get(usize::from(id) - 1)?
@@ -536,9 +544,35 @@ struct RtspSession {
 }
 
 struct Playing {
+    /// The session the media counts for: the client's own, or after a switch the session of
+    /// the notice stream.
     session: Arc<Session>,
-    _guard: SessionGuard,
-    frames: mpsc::Receiver<Arc<Frame>>,
+    /// The guard of the client's own session (the notice feed holds that of its session).
+    _guard: Option<SessionGuard>,
+    source: Source,
+    /// Set while the per-viewer limit may switch the session to a notice stream.
+    notice: Option<NoticeSwitch>,
+}
+
+/// Where the frames of a playing session come from.
+enum Source {
+    /// The output of the stream the client asked for.
+    Output(mpsc::Receiver<Arc<Frame>>),
+    /// After a switch: the notice stream.
+    Notice(Box<NoticeFeed>),
+}
+
+/// What a session needs to switch to a notice stream (`on_limit: "notice"`).
+struct NoticeSwitch {
+    requests: watch::Receiver<Option<NoticeTarget>>,
+    sessions: SessionRegistry,
+}
+
+/// What the media of a playing session brought.
+enum MediaEvent {
+    Next(Next),
+    /// The per-viewer limit picked the session for this notice stream.
+    Notice(NoticeTarget),
 }
 
 /// A refused request: status and whether to send a Basic challenge.
@@ -601,7 +635,9 @@ impl Conn {
                 .map(|p| p.session.cancel_token().clone());
             // Nothing more is read after the last answer, or while answers and media wait.
             let read_open = !self.close_after_flush && self.out.len() < self.read_limit();
-            let watch_desc = self.session.is_some();
+            // After a switch to the notice stream the description of the original stream no
+            // longer matters.
+            let watch_desc = self.session.is_some() && !self.on_notice();
             tokio::select! {
                 biased;
                 () = server_cancel.cancelled() => break Ended::Shutdown,
@@ -645,7 +681,9 @@ impl Conn {
                     Ok(n) => {
                         self.out.advance(n);
                         last_progress = Instant::now();
-                        if let Some(p) = self.playing() {
+                        if let Some(p) = self.playing()
+                            && !self.on_notice()
+                        {
                             p.session.bytes_sent.add(n as u64);
                         }
                         // A player that reads its interleaved media is alive, RTCP or not.
@@ -657,14 +695,19 @@ impl Conn {
                         }
                     }
                 },
-                frame = recv_frame(&mut self.session) => match frame {
-                    Some(frame) => {
+                event = media_event(&mut self.session) => match event {
+                    MediaEvent::Notice(target) => self.switch_to_notice(&target),
+                    MediaEvent::Next(Next::Frame(frame)) => {
                         // The frame may already be of the new stream: look before sending.
-                        if self.desc_moved() {
+                        let notice = self.on_notice();
+                        if !notice && self.desc_moved() {
                             break Ended::Output;
                         }
                         let (session, sent) = self.send_frame(&frame);
-                        if let Some(session) = session {
+                        // The notice feed counts what it delivers to its session itself.
+                        if let Some(session) = session
+                            && !notice
+                        {
                             session.chunks_sent.inc();
                             if !self.is_tcp_media() {
                                 session.bytes_sent.add(sent as u64);
@@ -677,7 +720,15 @@ impl Conn {
                             last_progress = Instant::now();
                         }
                     }
-                    None => break Ended::Output,
+                    MediaEvent::Next(Next::Ended) => break Ended::Output,
+                    MediaEvent::Next(Next::Unfit(why)) => {
+                        tracing::info!(
+                            "RTSP client {}: the notice stream does not fit the session ({why}), \
+                             ending it",
+                            self.peer
+                        );
+                        break Ended::Output;
+                    }
                 },
             }
         };
@@ -807,6 +858,48 @@ impl Conn {
         self.session.as_ref().and_then(|s| s.playing.as_ref())
     }
 
+    /// Whether the session was switched to a notice stream.
+    fn on_notice(&self) -> bool {
+        self.playing()
+            .is_some_and(|p| matches!(p.source, Source::Notice(_)))
+    }
+
+    /// Switches the playing session to the notice stream `target` (the per-viewer limit
+    /// picked it): a session of that stream takes over on this connection, the old one ends
+    /// with `replaced_by_newer_session`, and the player continues its RTP session with the
+    /// notice's frames. A notice stream that cannot fit the SDP, or is not on air, ends the
+    /// old session the same way without a notice (as `kill_oldest`).
+    fn switch_to_notice(&mut self, target: &NoticeTarget) {
+        let peer = self.peer;
+        let Some(s) = &mut self.session else { return };
+        let Some(p) = &mut s.playing else { return };
+        let Some(n) = p.notice.take() else { return };
+        let old = Arc::clone(&p.session);
+        let tracks: Vec<u8> = s.player.tracks.iter().map(|t| t.track).collect();
+        if let Some(publisher) = n.sessions.publisher(&target.stream)
+            && let Some(why) = notice_feed::precheck(&publisher.psi.packets(), &s.desc, &tracks)
+        {
+            tracing::info!(
+                session = %old.id(),
+                notice = %target.stream,
+                "RTSP client {peer}: the notice stream does not fit the session ({why}); \
+                 ending it as kill_oldest would"
+            );
+            old.close(REASON_REPLACED);
+            return;
+        }
+        // Without the notice stream on air the old session just ends (and with it the
+        // connection).
+        let Some(ts) = crate::notice::switch(&n.sessions, &old, target) else {
+            return;
+        };
+        p.session = Arc::clone(ts.session());
+        // The old session leaves the registry; its frames stop (the output drops the queue).
+        p._guard = None;
+        p.source = Source::Notice(Box::new(NoticeFeed::new(ts, Arc::clone(&s.desc), tracks)));
+        s.player.splice();
+    }
+
     fn is_tcp_media(&self) -> bool {
         self.session.as_ref().is_some_and(|s| {
             s.player
@@ -832,6 +925,7 @@ impl Conn {
         }
         let sent = s.player.sender_reports(&mut self.out);
         if !self.is_tcp_media()
+            && !self.on_notice()
             && let Some(p) = self.playing()
         {
             p.session.bytes_sent.add(sent as u64);
@@ -1175,6 +1269,7 @@ impl Conn {
             rtp_base: random_u32(),
             pkt,
             transport,
+            sent: Sent::default(),
         };
         let session = self.session.get_or_insert_with(|| RtspSession {
             id: format!("{:016X}", random_u64()),
@@ -1323,11 +1418,24 @@ impl Conn {
                     return;
                 }
             };
+            // A session the per-viewer limit may switch to a notice stream says so before the
+            // limit is enforced (in `supervise`).
+            let notice = a
+                .decision
+                .grant
+                .as_ref()
+                .and_then(|g| g.limit.as_ref())
+                .is_some_and(|l| l.on_limit == OnLimit::Notice && l.notice.is_some())
+                .then(|| NoticeSwitch {
+                    requests: attached.session.notice_requests(),
+                    sessions: attached.sessions.clone(),
+                });
             supervise(&self.shared.gate, &a.access, &a.decision, &attached.session);
             s.playing = Some(Playing {
                 session: attached.session,
-                _guard: attached.guard,
-                frames: attached.frames,
+                _guard: Some(attached.guard),
+                source: Source::Output(attached.frames),
+                notice,
             });
         }
         s.player.resume();
@@ -1424,11 +1532,36 @@ fn interleaved_pair(requested: Option<(u8, u8)>, used: &[u8]) -> Option<(u8, u8)
     }
 }
 
-/// The next frame for a playing session (pending otherwise).
-async fn recv_frame(session: &mut Option<RtspSession>) -> Option<Arc<Frame>> {
-    match session.as_mut().and_then(|s| s.playing.as_mut()) {
-        Some(p) => p.frames.recv().await,
-        None => std::future::pending().await,
+/// The next frame for a playing session, or the notice stream the per-viewer limit picked
+/// it for (pending without a playing session). Cancel safe.
+async fn media_event(session: &mut Option<RtspSession>) -> MediaEvent {
+    let Some(Playing { source, notice, .. }) = session.as_mut().and_then(|s| s.playing.as_mut())
+    else {
+        return std::future::pending().await;
+    };
+    let frames = async {
+        match source {
+            Source::Output(rx) => rx.recv().await.map_or(Next::Ended, Next::Frame),
+            Source::Notice(feed) => feed.next().await,
+        }
+    };
+    let requested = async {
+        let Some(n) = notice.as_mut() else {
+            return std::future::pending().await;
+        };
+        loop {
+            if n.requests.changed().await.is_err() {
+                return std::future::pending().await;
+            }
+            if let Some(target) = n.requests.borrow_and_update().clone() {
+                return target;
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        target = requested => MediaEvent::Notice(target),
+        next = frames => MediaEvent::Next(next),
     }
 }
 

@@ -507,6 +507,7 @@ impl StatsHub {
                     sessions: count(sessions.iter().filter(|s| s.output == oid).count()),
                     encryption: None,
                     push: None,
+                    resolve: None,
                     low_latency: None,
                     gate_open: running
                         .filter(|o| o.gate.is_gated())
@@ -521,6 +522,12 @@ impl StatsHub {
                                 .collect()
                         })
                         .unwrap_or_default(),
+                    transport: running
+                        .and_then(|o| o.stats.transport.get())
+                        .map(|t| convert::transport_info(t)),
+                    bonding: running
+                        .and_then(|o| o.stats.bond.get())
+                        .map(|b| convert::bonding_info(&b)),
                 }
             })
             .collect();

@@ -91,17 +91,24 @@ gammity ships no keys, card data or server addresses, and you are responsible fo
 - [docs/dashboard.md](docs/dashboard.md): the dashboard: navigation and names, the overview, the streams list, the new stream wizard, the stream page, DVB, settings.
 - [docs/dvb.md](docs/dvb.md): receiving from DVB tuners (satellite, terrestrial, cable): configuration, scanning, running without root, troubleshooting.
 - [docs/capture.md](docs/capture.md): webcams, HDMI capture sticks and sound cards (V4L2 and ALSA) as inputs: configuration, the device picker, hot-plug, status, permissions (`scripts/capture-loopback-e2e.sh` is an opt-in loopback test). `scripts/capture-loopback-e2e.sh` is an opt-in loopback test (`v4l2loopback`, `snd-aloop`).
+- [docs/packet-capture.md](docs/packet-capture.md): recording what an input receives or an output sends, as a pcap (real UDP datagrams, or the TS in synthetic UDP/IP) or `.ts` file: dashboard, `gammity capture`, API, limits.
+- [docs/pcap.md](docs/pcap.md): replaying a pcap or pcapng recording as an input: the flow, RTP, pacing on the capture timestamps, looping.
+- [docs/ts-tools.md](docs/ts-tools.md): `gammity ts fix|resync|retime`: repair and retime transport stream files.
 - [docs/cas.md](docs/cas.md): conditional access: BISS, softcam (newcamd) descrambling, BISS output
   scrambling and the DVB Simulcrypt head-end.
-- [docs/hooks.md](docs/hooks.md): hooks: your own HTTP endpoints (or, insecurely, local scripts) that give an input its address, vet config changes or deliver an EPG that is not XMLTV; signed requests, status and metrics. Pages: [input.resolve](docs/hooks-input-resolve.md), [config.validate](docs/hooks-config-validate.md), [epg.fetch](docs/hooks-epg.md), [local scripts](docs/hooks-scripts.md).
+- [docs/hooks.md](docs/hooks.md): hooks: your own HTTP endpoints (or, insecurely, local scripts) that give an input or a push output its address and credentials, vet config changes, deliver an EPG that is not XMLTV, receive every viewer session, or provide a provider's channel list; signed requests, status and metrics. Pages: [input.resolve](docs/hooks-input-resolve.md), [output.resolve](docs/hooks-output-resolve.md), [session.events](docs/hooks-sessions.md), [source.discover and provisioning](docs/hooks-source-discover.md), [config.validate](docs/hooks-config-validate.md), [epg.fetch](docs/hooks-epg.md), [local scripts](docs/hooks-scripts.md).
 - [docs/auth-backend.md](docs/auth-backend.md): access control: the IP allow list (addresses, networks, ranges), static tokens and users, and an HTTP backend that answers with a status.
+- [docs/viewer-tokens.md](docs/viewer-tokens.md): signed, expiring viewer tokens (JWT, HS256 or Ed25519) checked offline, key rotation, and the per-viewer concurrent stream limit.
 - [docs/modulators.md](docs/modulators.md): DVB modulator outputs (experimental).
 - [docs/epg.md](docs/epg.md): the program guide.
 - [docs/pid-selectors.md](docs/pid-selectors.md): PID selectors (`audio:aac:nld`, `video#0`) for `drop_pids`, `keep_pids` and `pid_map`, and the global SDT provider.
 - [docs/track-selection.md](docs/track-selection.md): per-viewer track selection (`tracks`, `alang`) on HTTP-TS, HLS, DVR, the player page and SRT.
+- [docs/rist.md](docs/rist.md): RIST inputs and outputs (librist): simple, main and advanced profile, PSK encryption, bonding and redundant paths, link statistics.
 - [docs/srt-shared-port.md](docs/srt-shared-port.md): many SRT outputs on one UDP port (default 8891); callers pick the stream by stream id.
 - [docs/subtitles.md](docs/subtitles.md): teletext, CEA-608 and (with OCR) DVB subtitles as WebVTT, TTML and SRT in HLS and DASH outputs; teletext or DVB subtitle PIDs inserted into TS outputs.
 - [docs/scte35.md](docs/scte35.md): SCTE-35 ad cues: pass-through, HLS and DASH markers, manual insertion.
+- [docs/tr101290.md](docs/tr101290.md): the ETSI TR 101 290 report (priority 1, 2 and 3 indicators) per input and
+  outgoing stream, in the dashboard, the API, Prometheus metrics and alerts.
 - [docs/multiplex.md](docs/multiplex.md): multiplexes.
 - [docs/quality.md](docs/quality.md): picture and audio quality monitoring per stream (black and frozen picture,
   silence, EBU R128 loudness) with events, metrics and alerts; needs ffmpeg.

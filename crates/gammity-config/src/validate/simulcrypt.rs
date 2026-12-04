@@ -208,6 +208,7 @@ impl Validator {
                 Output::Icecast(_) => "icecast",
                 Output::Rtmp(_) => "rtmp",
                 Output::Rtsp(_) => "rtsp",
+                Output::WebRtc(_) => "webrtc",
                 Output::Preview(_) => "preview",
                 Output::Udp(u) if u.scramble.is_some() => {
                     self.error(

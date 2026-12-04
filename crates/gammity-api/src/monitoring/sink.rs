@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gammity_config::Config;
-use gammity_config::model::{AlertRouting, WebhookEvent};
+use gammity_config::model::{AlertRouting, AlertSeverity, QuietHours, WebhookEvent};
 use tokio::sync::Notify;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
@@ -25,6 +25,8 @@ use super::template::Fields;
 pub(super) const BACKOFF_START: Duration = Duration::from_secs(1);
 /// Longest retry delay.
 pub(super) const BACKOFF_MAX: Duration = Duration::from_secs(60);
+/// The window of `max_per_minute`.
+pub(super) const RATE_WINDOW: Duration = Duration::from_secs(60);
 /// Longest wait a receiver can ask for (`Retry-After`, Telegram's `retry_after`).
 pub(super) const RETRY_AFTER_MAX: Duration = Duration::from_secs(120);
 
@@ -294,6 +296,14 @@ pub struct SinkConfig {
     pub queue: usize,
     /// Events that arrive this long after the first one of a batch join its message.
     pub batch_window: Option<Duration>,
+    /// Alerts below this severity are not sent.
+    pub min_severity: Option<AlertSeverity>,
+    /// Hours in which only serious alerts are sent.
+    pub quiet_hours: Option<QuietHours>,
+    /// At most this many messages per minute.
+    pub max_per_minute: Option<u32>,
+    /// The exporter opens and closes incidents (PagerDuty, Opsgenie).
+    pub incident: bool,
 }
 
 impl SinkConfig {
@@ -309,6 +319,14 @@ impl SinkConfig {
             retries: routing.retries,
             queue: usize::try_from(routing.queue).unwrap_or(usize::MAX),
             batch_window: None,
+            // An incident exporter pages people: notices below a warning stay out unless
+            // the operator asks for them.
+            min_severity: routing
+                .min_severity
+                .or_else(|| routing.incident.then_some(AlertSeverity::Warning)),
+            quiet_hours: routing.quiet_hours.cloned(),
+            max_per_minute: routing.max_per_minute,
+            incident: routing.incident,
         }
     }
 
@@ -328,13 +346,26 @@ impl SinkConfig {
             retries: self.retries,
             queue: 0,
             template: None,
+            min_severity: None,
+            quiet_hours: None,
+            group_s: 0,
+            max_per_minute: None,
+            incident: self.incident,
         }
     }
 
     /// Whether the sink wants `event`.
     #[must_use]
     pub fn accepts(&self, event: &AlertEvent) -> bool {
+        // A rule that names its exporters reaches exactly those, whatever their event list.
+        if !event.targets.is_empty() {
+            return event.targets.contains(&self.id)
+                && self.min_severity.is_none_or(|min| event.severity() >= min);
+        }
         if !self.routing().wants(event.kind) {
+            return false;
+        }
+        if self.min_severity.is_some_and(|min| event.severity() < min) {
             return false;
         }
         if event.kind == WebhookEvent::ErrorsHigh {
@@ -343,6 +374,28 @@ impl SinkConfig {
         }
         true
     }
+}
+
+/// Whether the event falls in the quiet hours of the sink and is not serious enough to
+/// break them.
+#[must_use]
+pub fn is_quiet(quiet: Option<&QuietHours>, event: &AlertEvent) -> bool {
+    let Some(q) = quiet else {
+        return false;
+    };
+    if event.severity() >= q.allow_severity {
+        return false;
+    }
+    let Ok(zone) = jiff::tz::TimeZone::get(q.zone()) else {
+        return false;
+    };
+    let Ok(at) = jiff::Timestamp::from_millisecond(i64::try_from(event.at_ms).unwrap_or(0)) else {
+        return false;
+    };
+    let local = at.to_zoned_datetime(zone);
+    q.contains(
+        u32::try_from(local.hour()).unwrap_or(0) * 60 + u32::try_from(local.minute()).unwrap_or(0),
+    )
 }
 
 /// Runs one sink until `cancel` fires: takes events from `rx` (a receiver of the alert bus,
@@ -396,6 +449,10 @@ async fn feed(
         if !config.accepts(&event) {
             continue;
         }
+        if is_quiet(config.quiet_hours.as_ref(), &event) {
+            stats.suppressed.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
         if !config.cooldown.is_zero() {
             let now = Instant::now();
             let key = cooldown_key(&event);
@@ -424,7 +481,11 @@ fn cooldown_key(event: &AlertEvent) -> CooldownKey {
         WebhookEvent::HookFailing | WebhookEvent::HookRecovered | WebhookEvent::ConfigChanged => {
             event.input.clone()
         }
-        _ => None,
+        // A rule has its own cooldown, and so has every adapter a rule is about.
+        _ => event
+            .rule
+            .as_ref()
+            .map(|r| format!("{r}\u{0}{}", event.input.as_deref().unwrap_or(""))),
     };
     (event.stream.clone(), event.kind, about)
 }
@@ -437,6 +498,7 @@ async fn send_loop<D: Delivery>(
     stats: &SinkStats,
     cancel: &CancellationToken,
 ) {
+    let mut recent: std::collections::VecDeque<Instant> = std::collections::VecDeque::new();
     loop {
         let first = tokio::select! {
             () = cancel.cancelled() => return,
@@ -452,6 +514,30 @@ async fn send_loop<D: Delivery>(
                     e = queue.next() => batch.push(e),
                 }
             }
+        }
+        if let Some(limit) = config.max_per_minute {
+            // Shape the traffic: the messages over the limit wait in the queue.
+            loop {
+                let now = Instant::now();
+                while recent
+                    .front()
+                    .is_some_and(|t| now.duration_since(*t) >= RATE_WINDOW)
+                {
+                    recent.pop_front();
+                }
+                let Some(oldest) = recent
+                    .front()
+                    .copied()
+                    .filter(|_| recent.len() >= usize::try_from(limit).unwrap_or(usize::MAX))
+                else {
+                    break;
+                };
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    () = tokio::time::sleep_until(oldest + RATE_WINDOW) => {}
+                }
+            }
+            recent.push_back(Instant::now());
         }
         let mut delay = BACKOFF_START;
         let mut attempt = 0u32;
@@ -541,6 +627,10 @@ mod tests {
             retries: 0,
             queue: 10,
             batch_window: None,
+            min_severity: None,
+            quiet_hours: None,
+            max_per_minute: None,
+            incident: false,
         }
     }
 

@@ -12,11 +12,13 @@ import type { Node, SchemaModel } from './schema';
 export const INPUT_KEYS: Record<string, string[]> = {
   udp: ['address', 'port', 'interface'],
   srt: ['mode', 'host', 'port', 'latency_ms', 'passphrase'],
+  rist: ['mode', 'host', 'port', 'profile', 'secret', 'buffer_ms'],
   http: ['url'],
   hls: ['url', 'variant'],
   rtsp: ['url', 'transport'],
   rtmp: ['mode', 'url', 'name', 'key'],
   file: ['path', 'loop'],
+  pcap: ['path', 'flow', 'loop'],
   image: ['path'],
   dvb: ['adapter', 'pnr'],
   capture: ['video_device', 'audio_device', 'format', 'width', 'height', 'fps'],
@@ -32,6 +34,7 @@ export const OUTPUT_KEYS: Record<string, string[]> = {
   hls: ['path', 'segment_s', 'window', 'container', 'drm'],
   dash: ['path', 'segment_s', 'window', 'drm'],
   srt: ['mode', 'host', 'port', 'latency_ms', 'passphrase'],
+  rist: ['mode', 'host', 'port', 'profile', 'secret', 'buffer_ms'],
   rtmp: ['mode', 'url', 'key'],
   icecast: ['path', 'name'],
   http_push: ['url', 'method'],
@@ -48,9 +51,11 @@ export const TYPE_WORD: Record<string, string> = {
   http: 'HTTP',
   hls: 'HLS',
   srt: 'SRT',
+  rist: 'RIST',
   rtsp: 'RTSP',
   rtmp: 'RTMP',
   file: 'File',
+  pcap: 'Capture file',
   image: 'Picture',
   dvb: 'DVB',
   capture: 'Capture',
@@ -105,6 +110,7 @@ export function describeItem(item: Obj, library: MediaFile[] = []): string {
       return a ? `${item.rtp === true ? 'rtp' : 'udp'}://${a}${port}` : 'address not set';
     }
     case 'srt':
+    case 'rist':
       return `${str('mode') ?? 'caller'} ${str('host') ?? '0.0.0.0'}${port}`;
     case 'http':
     case 'hls':
@@ -119,6 +125,10 @@ export function describeItem(item: Obj, library: MediaFile[] = []): string {
       // A library file shows its display name, not the internal path.
       const p = str('path');
       return p ? libraryName(library, p) : 'path not set';
+    }
+    case 'pcap': {
+      const p = str('path');
+      return p ? `${p.split('/').pop()}${str('flow') ? ` (${str('flow')})` : ''}` : 'path not set';
     }
     case 'dvb':
       return `adapter ${str('adapter') ?? '?'}${typeof item.pnr === 'number' ? `, program ${item.pnr}` : ''}`;

@@ -38,6 +38,13 @@ default_value!(balancer_max_load: f64 = 0.85);
 default_value!(standby_dead_after_ms: u32 = 1500);
 default_value!(standby_priority: u32 = 100);
 default_value!(standby_preempt_delay_ms: u32 = 30_000);
+default_value!(yes: bool = true);
+default_value!(gpu_upgrade_after_s: u32 = 120);
+
+/// Shortest `cluster.scheduler.gpu_upgrade_after_s`.
+pub const MIN_GPU_UPGRADE_AFTER_S: u32 = 5;
+/// Longest `cluster.scheduler.gpu_upgrade_after_s`.
+pub const MAX_GPU_UPGRADE_AFTER_S: u32 = 3600;
 
 /// Shortest allowed `cluster.lease_ms`.
 pub const MIN_LEASE_MS: u32 = 1000;
@@ -150,7 +157,7 @@ pub struct Cluster {
     /// `play_url`; `off` answers `404`. A node's own `dvr.fallback` wins over it. While it is
     /// left out (and the node has none of its own), an archive with `dvr.encryption` is
     /// redirected instead, because the relay is clear. Read per request, so a change applies
-    /// live. Before 0.8.1 the default was `redirect`.
+    /// live. Before 0.8.2 the default was `redirect`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = super::defaults::default_schema::<DvrFallback>)]
     pub dvr_fallback: Option<DvrFallback>,
@@ -328,13 +335,15 @@ impl WitnessTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DvrFallback {
-    /// `302` to the `play_url` of a node that has the range, same path and query, marked
-    /// with `_r=1` so the other node never redirects again.
-    Redirect,
+    // Declared first on purpose: the dashboard offers the options in schema order, and this is
+    // the default.
     /// Authorise the viewer on this node and relay the answer of a node that has the range
     /// over the cluster link (the default).
     #[default]
     Proxy,
+    /// `302` to the `play_url` of a node that has the range, same path and query, marked
+    /// with `_r=1` so the other node never redirects again.
+    Redirect,
     /// `404`: only what this node recorded itself.
     Off,
 }
@@ -437,7 +446,7 @@ pub struct Hop {
 }
 
 /// The scheduler of the controller (`cluster.scheduler`).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SchedulerSettings {
     /// When jobs move to even out the load of a group. `manual` (default): only on
@@ -446,6 +455,34 @@ pub struct SchedulerSettings {
     /// Exclusive jobs (tuners, push outputs, Simulcrypt) never move for balance.
     #[serde(default, skip_serializing_if = "super::defaults::is_default")]
     pub rebalance: RebalanceMode,
+    /// Move a transcode ladder that asks for a GPU but runs on the CPU (no GPU node had room
+    /// when it was placed, or the GPU node joined late) to a node where the whole ladder fits
+    /// on GPUs, once that node has had the room for `gpu_upgrade_after_s`. The move is
+    /// make-before-break: the old node keeps the ladder until the new one delivers. At most
+    /// once per ladder in 10 minutes; a ladder moved by hand, an exclusive one and one with
+    /// `placement.gpu_upgrade: false` stay where they are. Default: true.
+    #[serde(default = "yes::get", skip_serializing_if = "yes::is")]
+    #[schemars(transform = yes::schema)]
+    pub gpu_upgrade: bool,
+    /// How long a GPU node must have room for a ladder that runs on the CPU before the ladder
+    /// moves there, seconds (5 to 3600). Default: 120.
+    #[serde(
+        default = "gpu_upgrade_after_s::get",
+        skip_serializing_if = "gpu_upgrade_after_s::is"
+    )]
+    #[schemars(transform = gpu_upgrade_after_s::schema)]
+    #[schemars(range(min = 5, max = 3600))]
+    pub gpu_upgrade_after_s: u32,
+}
+
+impl Default for SchedulerSettings {
+    fn default() -> Self {
+        Self {
+            rebalance: RebalanceMode::default(),
+            gpu_upgrade: true,
+            gpu_upgrade_after_s: gpu_upgrade_after_s::get(),
+        }
+    }
 }
 
 /// When the scheduler rebalances (`cluster.scheduler.rebalance`).
@@ -538,6 +575,12 @@ pub struct TranscoderPlacement {
     /// Only nodes with this `zone` may run the transcoder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<String>,
+    /// Whether the scheduler may move the ladder to a GPU node once one has room, when it was
+    /// placed on the CPU (`cluster.scheduler.gpu_upgrade`). `false` keeps it where it is.
+    /// Default: true.
+    #[serde(default = "yes::get", skip_serializing_if = "yes::is")]
+    #[schemars(transform = yes::schema)]
+    pub gpu_upgrade: bool,
 }
 
 /// Where a multiplex runs in a cluster (`multiplexes[].placement`):

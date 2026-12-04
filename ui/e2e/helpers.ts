@@ -1,15 +1,15 @@
 // Helpers shared by the dashboard specs (shell, streams, stream-detail, multiplexes, settings).
-// The tests run against one server and one config file, in file order (see playwright.config.ts).
+// Each worker has its own server and config file, fresh for every spec file (see test.ts).
 import { expect, type Browser, type Locator, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { pick } from './pick';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-// The data directory of the test server (see serve.mjs; GAMMITY_E2E_RUN_DIR overrides it).
-export const RUN_DIR = process.env.GAMMITY_E2E_RUN_DIR ? resolve(process.env.GAMMITY_E2E_RUN_DIR) : join(here, '.run');
-export const CONFIG = join(RUN_DIR, 'config.json');
+// The run directory and config file of this worker's server (see worker.ts).
+export { CONFIG, PORT, RUN_DIR } from './worker';
+import { CONFIG } from './worker';
 export const SCHEMA = join(here, '..', '..', 'schema', 'gammity.schema.json');
 // The password serve.mjs gives the three test users.
 export const PASSWORD = 'e2e-password-1';

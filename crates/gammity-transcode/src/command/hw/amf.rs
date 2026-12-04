@@ -1,4 +1,4 @@
-//! AMD AMF encoders (`h264_amf`, `hevc_amf`).
+//! AMD AMF encoders (`h264_amf`, `hevc_amf`, `av1_amf`).
 //!
 //! On Linux the AMF encoders read frames from system memory (`nv12`, `yuv420p`, `p010`; ffmpeg
 //! 8.0 `amfenc.c` takes VAAPI frames nowhere), so the family decodes and filters through VAAPI
@@ -71,10 +71,16 @@ pub(super) fn encode(e: &Encode<'_>, args: &mut Vec<String>) -> Result<(), Build
         RateControl::Crf => {
             opt(args, "rc", "cqp");
             if let Some(crf) = e.rc.crf {
-                opt(args, "qp_i", crf);
-                opt(args, "qp_p", crf);
+                // av1_amf takes the quantiser as an AV1 qindex (0 to 255).
+                let qp = if e.av1() {
+                    Encode::av1_qindex(crf)
+                } else {
+                    crf
+                };
+                opt(args, "qp_i", qp);
+                opt(args, "qp_p", qp);
                 if v.codec == VideoCodec::H264 {
-                    opt(args, "qp_b", crf);
+                    opt(args, "qp_b", qp);
                 }
             }
         }
@@ -86,6 +92,9 @@ pub(super) fn encode(e: &Encode<'_>, args: &mut Vec<String>) -> Result<(), Build
         opt(args, "bf", n);
     }
     e.keyframe_args(args);
-    opt(args, "forced_idr", 1);
+    // av1_amf has no `forced_idr`: a forced AV1 keyframe is a key frame already.
+    if !e.av1() {
+        opt(args, "forced_idr", 1);
+    }
     Ok(())
 }

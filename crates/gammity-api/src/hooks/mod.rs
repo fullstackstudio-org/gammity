@@ -8,24 +8,39 @@
 //! - `http`: the HTTP transport; `exec`: the script transport.
 //! - [`HookSet`]: the callers of the running config; a caller whose definition did not change
 //!   is kept across config changes (with its connection pool, breaker and counters).
+//! - [`binding`]: the per-binding cache, rate limit, shared call and stale rule of the cached
+//!   decision hooks (`input.resolve`, `output.resolve`).
 //! - `resolve`, `validate`, `epg`: the hook points `input.resolve`, `config.validate` and
 //!   `epg.fetch`.
+//! - `output_resolve`: `output.resolve`; `notify` and `spool`: the notify class (queue, batches,
+//!   the on-disk spool); `session`: `session.events` over it. Provisioning (`source.discover`)
+//!   lives in [`crate::provisioning`].
+//! - [`start_background`]: the background tasks of the hooks, started once by the binary.
 //!
 //! Nothing here runs on a data path, and no lock is held across an await (only the slot
 //! permit is). URLs, bodies and header values are never logged or stored.
 
+pub mod binding;
 pub mod breaker;
 pub mod call;
 pub mod epg;
 pub mod exec;
 mod http;
+pub mod notify;
+pub mod output_resolve;
 pub mod resolve;
+pub mod session;
 pub(crate) mod sign;
+pub mod spool;
 pub mod stats;
 pub mod validate;
 
 #[cfg(test)]
+mod binding_tests;
+#[cfg(test)]
 mod exec_tests;
+#[cfg(test)]
+mod output_resolve_tests;
 #[cfg(test)]
 mod resolve_tests;
 #[cfg(test)]
@@ -37,11 +52,13 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gammity_config::model::{Config, HookEndpoint};
+use tokio_util::sync::CancellationToken;
 
+use crate::ApiState;
 use crate::monitoring::{AlertBus, AlertEvent};
 pub use call::{
-    CallOpts, DEFAULT_ANSWER_CAP, EPG_ANSWER_CAP, HookAnswer, HookCaller, HookFailure, HookState,
-    RESOLVE_SLOT_WAIT, SlotWait,
+    CallOpts, DEFAULT_ANSWER_CAP, DISCOVER_ANSWER_CAP, EPG_ANSWER_CAP, HookAnswer, HookCaller,
+    HookFailure, HookState, RESOLVE_SLOT_WAIT, SlotWait,
 };
 pub use stats::{CallResult, HookStats, LastCall, LastError, StatsSnapshot};
 
@@ -131,6 +148,12 @@ impl HookSet {
         self.alerts.set(bus);
     }
 
+    /// Publishes `event` on the alert bus of the hooks (nothing before it is set): the
+    /// `provisioning_pending` event of the provisioning runner.
+    pub(crate) fn publish_alert(&self, event: AlertEvent) {
+        self.alerts.publish(event);
+    }
+
     /// The caller of hook `id` in `config`, building or rebuilding the set when the config
     /// changed. Disabled endpoints have a caller too; whoever calls decides what `enabled:
     /// false` means for its hook point.
@@ -192,6 +215,15 @@ impl HookSet {
             })
             .collect()
     }
+}
+
+/// Starts the background work of the hooks: the notify deliveries of the session hooks and
+/// the provisioning schedule. Called once by the binary, after the alert bus is set; every
+/// task ends with `cancel`.
+pub fn start_background(state: &ApiState, cancel: CancellationToken) {
+    state.hook_notify().start(state, cancel.child_token());
+    session::start(state, cancel.child_token());
+    crate::provisioning::start(state, cancel);
 }
 
 /// Unix milliseconds now.

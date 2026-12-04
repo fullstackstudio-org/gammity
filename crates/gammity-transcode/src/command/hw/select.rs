@@ -7,9 +7,9 @@
 //!   node for the others, `auto` for the first one that works; task 13.6 adds placement by free
 //!   sessions), its encoder test passed for at least one rendition's codec, and the device
 //!   scaler of the family exists in the build and did not fail its test on that device.
-//! - Renditions the device cannot encode (MPEG-2, AV1 until task 13.10, 10-bit H.264,
-//!   interlaced output with a size change or on VAAPI/AMF, a codec whose test failed) are
-//!   encoded on the CPU in the same process.
+//! - Renditions the device cannot encode (MPEG-2, 10-bit H.264, interlaced output with a size
+//!   change or on VAAPI/AMF, a codec whose test failed, such as AV1 on an NVIDIA GPU older
+//!   than Ada) are encoded on the CPU in the same process.
 //! - Decoding: `decode: "sw"` is software; `auto` decodes on the device when the probe's decode
 //!   test of the source codec passed on it, else in software with one upload; `hw` needs the
 //!   device decoder and fails when its test failed or the codec has no hardware decoder.
@@ -262,10 +262,7 @@ fn cpu_reason(
     v: &VideoEncode,
 ) -> Option<String> {
     let Some(encoder) = family.encoder(v.codec) else {
-        return Some(match v.codec {
-            VideoCodec::Av1 => "AV1 hardware encoders are not enabled yet".into(),
-            _ => format!("{} has no {:?} encoder", family.as_str(), v.codec),
-        });
+        return Some(format!("{} has no {:?} encoder", family.as_str(), v.codec));
     };
     let ten_bit = v.pix_fmt.is_some_and(PixFmt::is_10bit);
     if v.codec == VideoCodec::H264 && (ten_bit || v.profile.as_deref() == Some("high10")) {
@@ -301,6 +298,9 @@ fn cpu_reason(
             return Some("MBAFF needs libx264".into());
         }
     }
+    if !caps.has_encoder(encoder) {
+        return Some(format!("this ffmpeg has no {encoder}"));
+    }
     if !caps.encoder_works(device_id, encoder) {
         let why = caps
             .tests
@@ -310,8 +310,20 @@ fn cpu_reason(
                 || ": it did not run".to_owned(),
                 |t| format!(": {}", t.error.as_deref().unwrap_or("no reason")),
             );
+        let hint = if v.codec == VideoCodec::Av1 {
+            match family {
+                HwFamily::Nvidia => " (AV1 encoding needs an NVIDIA Ada (RTX 40) or newer GPU)",
+                HwFamily::Qsv => " (AV1 encoding needs Intel Arc or a Meteor Lake or newer iGPU)",
+                HwFamily::Vaapi => {
+                    " (AV1 encoding needs Intel Arc or newer, or AMD RDNA3 or newer)"
+                }
+                HwFamily::Amf => " (AV1 encoding needs AMD RDNA3 (RX 7000) or newer)",
+            }
+        } else {
+            ""
+        };
         return Some(format!(
-            "the probe test of {encoder} did not pass on {device_id}{why}"
+            "the probe test of {encoder} did not pass on {device_id}{why}{hint}"
         ));
     }
     None

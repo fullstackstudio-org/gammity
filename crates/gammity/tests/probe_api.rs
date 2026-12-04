@@ -451,7 +451,8 @@ impl Rig {
         let config = self.server.store.config();
         match &config.auth.backends[0] {
             gammity_config::model::AuthBackend::Http(h) => h.url.clone(),
-            gammity_config::model::AuthBackend::Static(_) => unreachable!(),
+            gammity_config::model::AuthBackend::Static(_)
+            | gammity_config::model::AuthBackend::Signed(_) => unreachable!(),
         }
     }
 }

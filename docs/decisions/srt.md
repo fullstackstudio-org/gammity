@@ -271,3 +271,9 @@ SRT output listener -> ffmpeg caller, file -> SRT output caller -> ffmpeg listen
   disappear at 400 ms. The SRT input and output are ready for task 3.2.
 - Cost: C/C++ sources in the tree (~4.3 MB) and a C++ toolchain in the build (cmake, g++;
   a musl C++ cross compiler for the static release binary).
+
+## Amendment: librist (0.8.2)
+
+AD-4 was amended to allow librist as a further vendored C dependency for RIST, and the
+vendored mbedTLS moved into its own crate (`gammity-mbedtls-sys`) that libsrt and librist share.
+See [rist.md](rist.md).

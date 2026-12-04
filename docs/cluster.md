@@ -9,6 +9,12 @@ controller.
 
 Without a `cluster` section gammity is a single server and none of this runs.
 
+> [!NOTE]
+> In the dashboard a cluster is managed under **Nodes**: its members are *neighbor* nodes, and what they take of the
+> shared configuration, what they record and how they transcode is set per node. This page explains how the cluster
+> works; for adding servers and per-node choices start at [nodes.md](nodes.md). The members can be written as `nodes[]`
+> entries with `relation: "neighbor"` or, as in the examples on this page, as `cluster.nodes`; both mean the same.
+
 ## A minimal cluster
 
 Every node has the same `nodes` and `groups`, its own `id`, and the same secret. Three nodes on a private network:
@@ -74,7 +80,10 @@ A node (`nodes[]`):
 | `roles` | What the node may do: `controller`, `ingest`, `transcode`, `dvr`, `origin`, `deliver`, `balancer`. |
 | `zone` | A location label (site, data centre). |
 | `capacity` | Declared limits: `cpu` (cores), `mbps_in`, `mbps_out`, `sessions`, `dvr_gb`. What is not declared is probed (CPU cores, tuners, the link speed of the network interface for `mbps_in` and `mbps_out`, see [Bandwidth per node](#bandwidth-per-node)) or unlimited. |
+| `sync` | What the node takes of the shared configuration, see [What one node takes of it](#what-one-node-takes-of-it). Controller-managed. |
 | `dvr` | The node's DVR policy: `record`, `retention_h`, `storage_sync`, `fallback`; see [DVR policy per node](#dvr-policy-per-node). Controller-managed. |
+| `transcoding` | Lighter settings of shared transcode profiles on this node, see [Transcoding per node](#transcoding-per-node). Controller-managed. |
+| `manage` | `{ url, token, name }`: also open this node's dashboard from here, see [nodes.md](nodes.md#dashboard-access). |
 
 A group (`groups[]`) has an `id`, its member `nodes` and the `roles` it shares; every member must hold each of
 those roles. A node may be in several groups.
@@ -182,7 +191,7 @@ environment or a secrets store (`${env:NAME}`), never in a repository. It never 
 
 ### Adding a node with a join code
 
-Nobody copies the cluster secret. On a member (A), **Add node** on the Cluster page (or
+Nobody copies the cluster secret. On a member (A), **Add node, Neighbor** on the Nodes page (or
 `POST /api/v1/cluster/join-codes { "node_id"?, "roles"?, "zone"?, "expires_in_s"?, "allow_insecure"?, "url"? }`) makes a
 one-time **join code** for the new node's id: a random token (160 bits), A's cluster address (this node's `url` in
 `cluster.nodes`, or the optional `url` of the request when the new node reaches A elsewhere, for example over a separate
@@ -192,7 +201,7 @@ of the certificate A's cluster listener presents, and an expiry (15 minutes by d
 once, can be revoked (`DELETE /api/v1/pairing/codes/{id}`, listed by `GET /api/v1/pairing/codes`), and making, using,
 refusing and revoking it are in the audit log. Codes are never logged.
 
-On the new node (B), which needs a listener with the `cluster` role and no `cluster` section yet, **Connect with a code**
+On the new node (B), which needs a listener with the `cluster` role and no `cluster` section yet, **Add node, Neighbor, Join its cluster with a code**
 (or `POST /api/v1/cluster/join { "code", "url", "play_url"?, "api_url"?, "allow_insecure"? }`, where `url` is B's own
 cluster address) connects to A over TLS and accepts **only** the certificate of the fingerprint in the code: another
 certificate stops the join before anything is sent (`fingerprint_mismatch`). B sends the token and its address; A
@@ -234,7 +243,7 @@ A node on 0.8.0 can still join: it gets the cluster section without the fields i
 ### Rotating the cluster key
 
 Nobody rotates the cluster key by hand: gammity does it by itself, and the dashboard shows only one line (Cluster,
-Settings and Settings, Link & cluster): **Cluster key: rotated automatically · last rotation *date* · next *date***,
+Nodes, Settings and Settings, Link & cluster): **Cluster key: rotated automatically · last rotation *date* · next *date***,
 with **Rotate now** for when you think the key leaked.
 
 **Who and when.** The *rotator* is the controller (in a cluster without controller candidates, such as a hot-standby
@@ -509,7 +518,7 @@ What can be shared (`share`, and `exclude` for parts of what is shared):
 
 | Selector | Shares |
 |---|---|
-| `auth`, `epg`, `monitoring`, `logging`, `ui`, `rtmp`, `descramble`, `hooks` | the whole section |
+| `auth`, `epg`, `monitoring`, `logging`, `ui`, `rtmp`, `descramble`, `hooks`, `provisioning` | the whole section |
 | `users`, `api_tokens`, `streams`, `multiplexes`, `adapters`, `softcam`, `cas`, `transcoders`, `transcode_profiles` | every entry of the list |
 | `<section>.<key>`, for example `epg.sources`, `settings.failover`, `settings.quality`, `link.mirrors` | one key of a section (`settings` and `link` only this way; of `link` only `mirrors`, `srt` and `srt_passphrase`) |
 | `<list>:tag=<tag>` (streams, multiplexes), `<list>:id=<pattern>` (`*` matches any run of characters) | the entries of a list with that tag, or whose id matches |
@@ -540,9 +549,23 @@ choose at once (tags `ams` and `news` on one stream for a node whose two groups 
 `cluster.groups` themselves are written into every node's file by the controller, so every node agrees on who
 shares what.
 
-**Hooks.** `hooks` can be shared like any section; the `${env:NAME}` references in it are resolved on every node. A
-`config_validate` [hook](hooks-config-validate.md) is asked about a change on the node that receives it (on the controller before the change is
-stored on the candidates); the shared config a member receives from its controller is never sent to a validator.
+**Hooks and provisioning.** `hooks` and `provisioning` can be shared like any section; the `${env:NAME}` references in
+them are resolved on every node. A `config_validate` [hook](hooks-config-validate.md) is asked about a change on the node
+that receives it (on the controller before the change is stored on the candidates); the shared config a member receives
+from its controller is never sent to a validator.
+
+- A `session_events` endpoint has a queue and a spool on every node: each node sends the sessions it serves, with its own
+  `host`, and the `seq` numbers are per node. A receiver keeps its position per `host`
+  ([hooks-sessions.md](hooks-sessions.md)).
+- An `output_resolve` hook is asked by the node that runs the output, and only while its send gate is open: the passive
+  node of a [hot-standby pair](#the-hot-standby-pair) does not ask.
+- The schedule of a [provisioning source](hooks-source-discover.md) runs on the controller only (the `schedules` field of
+  `GET /provisioning` says which node does). *Run now* and applying are ordinary API calls and work on any node; applying
+  changes `streams`, so for shared streams the usual rule holds that only the controller accepts the change.
+- **Mixed versions.** A node that does not know the `provisioning` section, the endpoint types `output_resolve`,
+  `session_events` and `source_discover`, or the `resolve` of an output refuses a shared config that holds them
+  (`config_out_of_sync`) and keeps its last good one. Do not share `provisioning` or use the new endpoint types in shared
+  `hooks` until every node runs the new version; upgrade all nodes first.
 
 **Changing shared config.** Only the controller accepts a change of shared parts. Any other node answers
 `409 not_controller` with the controller's `id`, `api_url` (the new optional `cluster.nodes[].api_url`, the base URL
@@ -632,6 +655,16 @@ pair is not part of this release); a single candidate already works as a majorit
 `GET /api/v1/cluster/shared` (admins) shows the sync state of this node, the revision it applied with the manifest
 and the documents (secrets redacted), and per node the shared parts and the scope they come from (`*` for the whole
 cluster, else the group).
+
+### What one node takes of it
+
+A node can take less than its cluster and groups share: `sync` on the node (the `sync` of a neighbor in `nodes[]`)
+narrows the shared channels, multiplexes and transcoders to `"none"` or a selection by id, category or tag, keeps
+parts local (`local`) and keeps fields of the shared channels for itself (`own`: `inputs`, `outputs`, `dvr`,
+`transcode`, `epg`; also valid in `cluster.sync` and `groups[].sync`, as the default of every node). A node can never
+take more than is shared. Like a node's `dvr` and `transcoding` it is written by the controller into every node's file
+and needs cluster protocol 1.2 on every node. The choices, how a narrowed-away channel leaves a node and what the
+dashboard shows are on [nodes.md](nodes.md#sharing-and-inheritance).
 
 ## Placement and the scheduler
 
@@ -797,8 +830,8 @@ run, which a node with the role `transcode` starts at once):
 - `capacity.transcode`: the video `encoders` that work on the CPU (`libx264`, ...) and the `filters` (of `scale`,
   `overlay`, `drawtext`, `yadif`, `bwdif` and the device filters) that ffmpeg lists; `usage.transcode.cores`: the CPU
   cores the transcoder workers take (software renditions by resolution, 0.5 per worker).
-- Per transcode job in `jobs[]`: `gpu[]` (the sessions and memory its worker holds on each GPU), `cpu_cores` and
-  `gpu_degraded`.
+- Per transcode job in `jobs[]`: `gpu[]` (the sessions and memory its worker holds on each GPU), `cpu_cores`,
+  `gpu_degraded` and `software` (a ladder that asks for a GPU encodes video on the CPU).
 
 **What a ladder asks for.** From the resolved transcoder (its profile and defaults count): the hardware pipeline
 (`hw`) and the GPU it is pinned to (`device`), whether the source is decoded on the GPU (one decode session), one
@@ -825,10 +858,11 @@ not place (the node's sessions minus what its jobs report holding):
 
 Nodes are ranked by how well the ladder fits (whole ladder on GPUs, then some renditions on the CPU, then all of it on
 the CPU), and only then by free capacity. The **CPU is a last resort**: it is chosen only when no node of the group has
-a GPU with room, even when a CPU node has more headroom. A kept ladder is not moved when a better fit appears
-(by design: a move starts the ladder again on the other node). That includes a cold start where a GPU node joins after the controller
-placed the ladder: it stays on the CPU node until it fails over, its node drains, its GPU is degraded (below) or it is
-moved with `POST /api/v1/cluster/jobs/{id}/move`.
+a GPU with room, even when a CPU node has more headroom. A kept ladder is not moved for a slightly better fit, with
+one exception: a ladder that runs on the CPU (a cold start where the GPU node joined after the controller placed the
+ladder, or every GPU was full) moves once, make-before-break, to a node where the whole ladder fits on GPUs once such a
+node has had the room for `cluster.scheduler.gpu_upgrade_after_s` (`cause: gpu_upgrade`, at most once per ladder in
+10 minutes, never for a ladder moved by hand). See [gpu-upgrade.md](gpu-upgrade.md).
 
 **Measured replaces estimated.** Once a node reports a ladder running, the scheduler counts what its worker holds
 (`jobs[].gpu`, `cpu_cores`) instead of the estimate, on the CPU as on every GPU.
@@ -1690,14 +1724,16 @@ does not matter.
 
 ## The dashboard
 
-The Cluster page of the dashboard (`#/cluster`) shows the whole cluster from the node the browser talks to. It reads
+The cluster views are tabs of the **Nodes** page (`#/nodes`, with the tabs below when the config has a `cluster`; the
+older addresses `#/cluster/<tab>` open the same tab). The page shows the whole cluster from the node the browser
+talks to. It reads
 one WebSocket topic, `cluster` (`cluster.snapshot` after subscribing, then `cluster.update` once per second while
 something changed; latest wins, a dropped message is replaced by the next), whose message holds the answers of
 `GET /cluster`, `/cluster/jobs`, `/cluster/dvr` and `/cluster/balancer`. No browser-to-peer call is made and no node
 asks another for the page: what a node shows is the view it has (so a node that is cut off shows the others as down,
 and an observer sees exactly the same, read only). The tabs, with a cluster configured:
 
-- **Nodes**: state (with the words, not only a lamp), roles, groups, zone, gammity version, load bars for CPU,
+- **Nodes**: the list of every other server, with the cluster's neighbors in it ([nodes.md](nodes.md)): state (with the words, not only a lamp), roles, groups, zone, gammity version, load bars for CPU,
   outgoing bandwidth (`Out 3.2 / 10 Gbit/s`) and viewer sessions (against the declared or detected capacity; without
   a capacity only the number), GPUs with
   their sessions and memory and a mark when one is degraded, clock skew (red above 5 s), the shared-config state
@@ -1730,10 +1766,12 @@ and an observer sees exactly the same, read only). The tabs, with a cluster conf
   last decisions (see [The balancer](#the-balancer)).
 - **Alignment**: every channel that is aligned across servers, with the number of servers that are aligned, the target,
   the spread and the clock bound of every server; see [Cluster alignment](alignment.md#in-the-dashboard).
-- **Link**: peers, upstreams and mirror rules (see [the link](link.md)); **Shared configuration**: what the nodes take
-  from the controller; **Settings**: the `cluster` section (nodes, groups, scheduler, balancer, standby, the rest
+- **Shared configuration**: what the cluster shares, as the defaults per component, and what each node takes of it
+  (the per-node choices are on the page of the node, see [nodes.md](nodes.md#sharing-and-inheritance));
+  **Settings**: the `cluster` section (groups, scheduler, balancer, standby, the catch-up fallback, the rest
   under Advanced) as the usual schema-driven form with a review before saving. The same keys are also in Settings,
-  Link & cluster.
+  Link & cluster. The link (peers, upstreams, mirror rules) is no tab of its own: its servers are nodes on the list
+  ([the link](link.md)).
 
 Placement is edited where the thing lives. On a stream (Overview, when a cluster is configured) and in a transcoder's
 settings the **Placement** form has group pickers (only groups that share the role the stage needs) with a capacity
@@ -1771,7 +1809,8 @@ cores (a transcoder). Settings left at their default are not written, so the rev
 - Placement (see [Placement and the scheduler](#placement-and-the-scheduler)): `GET /api/v1/cluster/jobs` (every
   job with its kind, group, priority, why it is exclusive, `state` `assigned`, `moving` or `pending`, its node,
   generation, the old node of a handover, what the node reports, and why it waits; per node its jobs, draining and the
-  share of its scarcest resource; the move cause `gpu_degraded` shows in the events), `POST /api/v1/cluster/nodes/{id}/drain` and `/undrain`,
+  share of its scarcest resource; `cause` says why a job got its node and `encoding` where a GPU ladder encodes; the
+  move causes `gpu_degraded` and `gpu_upgrade` show in the events), `POST /api/v1/cluster/nodes/{id}/drain` and `/undrain`,
   `POST /api/v1/cluster/rebalance?preview=1`, `POST /api/v1/cluster/jobs/{id}/move`; every status document carries
   `draining`, `jobs` and `assignments`, the controller's also `controller_table`; metrics (on the controller only)
   `gammity_cluster_jobs` (label `state`: `assigned`, `moving`, `no_group`, `no_candidates`, `no_capacity`,
@@ -1840,17 +1879,19 @@ table without moving a job.
 Transcode ladders are tested in the scheduler with fake node reports (`scheduler_ladder_tests.rs`, and
 `ladder.rs` for the fit of one ladder on one node): GPU sessions are never exceeded across nodes, a missing encoder or
 filter is a constraint, the CPU is chosen only when no node has a GPU with room, what a running ladder holds replaces
-the estimate, a degraded GPU moves a ladder once and not again within the hold. `crates/gammity/tests/cluster_transcode.rs`
+the estimate, a degraded GPU moves a ladder once and not again within the hold, a ladder on the CPU moves to a GPU node
+only after the room lasted, once per hold, never when moved by hand, opted out or exclusive. `crates/gammity/tests/cluster_transcode.rs`
 runs four real processes with the fake transcoding backend: the ladder goes to the node with the GPU, the report shows
 the GPU and its sessions, the ABR master of a deliver node plays; when the GPU node is killed the ladder starts on the
-other node (in software) and the master keeps advancing.
+other node (in software) and the master keeps advancing. When the GPU node comes back the ladder moves back to its GPU after
+`gpu_upgrade_after_s` (`cause: gpu_upgrade`) and the master keeps both variants.
 
 `crates/gammity/tests/cluster_dvr.rs` covers DVR replication with three processes (slow set): a mirror node keeps
 byte-identical sealed extents of the recording node's archive, a third node shows both archives with the mirror's
-provider and lag, and with the recording node killed the mirror serves catch-up alone; two recorders that name the
-DVR group in `sync.from` repair each other, serve the outage of one from the other, and converge without a hole after
-the restart (`GAMMITY_TEST_REPAIR_DOWN_S` shortens the two-minute outage for a quick run). The provider choice is
-tested as a pure function (`cluster/dvr_ranges.rs`).
+provider and lag, and with the recording node killed the mirror serves catch-up alone; two recorders that name the DVR
+group in `sync.from` repair each other, serve the outage of one from the other, and converge without a hole after the
+restart (the outage lasts 45 s; `GAMMITY_TEST_REPAIR_DOWN_S` sets it, default 45, `120` for the two minutes of the
+original acceptance run). The provider choice is tested as a pure function (`cluster/dvr_ranges.rs`).
 
 `crates/gammity/tests/cluster_dvr_catchup.rs` covers the catch-up fallback with three processes (slow set): two
 recording nodes and a delivery node without an archive. The delivery node redirects to a node that has the range
