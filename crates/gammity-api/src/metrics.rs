@@ -409,9 +409,7 @@ pub fn render(api: &ApiState) -> String {
         }
     }
     render_link(api, &mut out);
-<<<<<<< HEAD
     render_hooks(api, &mut out);
-=======
     let sides: Vec<Tr101290Sides> = api
         .hub()
         .rows()
@@ -427,7 +425,6 @@ pub fn render(api: &ApiState) -> String {
         })
         .collect();
     render_tr101290(&sides, &mut out);
->>>>>>> tr101290-0.8.2
     if let Some(transcoders) = api.hub().transcoders() {
         render_transcoders(
             &transcoders.list(),

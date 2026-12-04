@@ -483,7 +483,7 @@ impl WebhookEvent {
     }
 
     /// Every event.
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 47] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,

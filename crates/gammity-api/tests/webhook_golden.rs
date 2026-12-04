@@ -190,15 +190,12 @@ fn the_golden_table_covers_every_original_event() {
                 | WebhookEvent::DvrSyncLag
                 | WebhookEvent::TlsCertExpiring
                 | WebhookEvent::ListenerFailed
-<<<<<<< HEAD
                 | WebhookEvent::HookFailing
                 | WebhookEvent::HookRecovered
                 | WebhookEvent::ConfigChanged
-=======
                 | WebhookEvent::Tr101290P1
                 | WebhookEvent::Tr101290P2
                 | WebhookEvent::Tr101290P3
->>>>>>> tr101290-0.8.2
         ) {
             continue;
         }
