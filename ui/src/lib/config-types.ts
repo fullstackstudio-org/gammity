@@ -149,6 +149,9 @@ export type AlertSeverity = "info" | "warning" | "critical";
 /** The keyword `all`, used where either a list or everything can be given. */
 export type AllKeyword = "all";
 
+/** The keyword `all` or `none` of a node's `dvr.record`. */
+export type AllOrNone = "all" | "none";
+
 /** ITU-T J.83 annex of a cable channel. */
 export type Annex = "a" | "b" | "c";
 
@@ -571,11 +574,14 @@ export interface Cluster {
   /** A node that has not answered for this long is `down`. Default: 4000. */
   dead_after_ms?: number;
   /** What a node does with a catch-up (DVR) request for a range its own archive lacks when
-   * another node's archive holds it: `redirect` (default) answers `302`
-   * to that node's `play_url`; `proxy` authorises the viewer here and relays the answer of
-   * that node over the cluster link (for nodes viewers cannot reach); `off` answers `404`.
-   * Read per request, so a change applies live. */
-  dvr_fallback?: DvrFallback;
+   * another node's archive holds it: `proxy` (default) authorises the viewer here and
+   * relays the answer of that node over the cluster link (it works for nodes viewers
+   * cannot reach and needs no `play_url`); `redirect` answers `302` to that node's
+   * `play_url`; `off` answers `404`. A node's own `dvr.fallback` wins over it. While it is
+   * left out (and the node has none of its own), an archive with `dvr.encryption` is
+   * redirected instead, because the relay is clear. Read per request, so a change applies
+   * live. Before 0.8.2 the default was `redirect`. */
+  dvr_fallback?: DvrFallback | null;
   /** Sets of nodes that share work for some roles. A role in a group must be held by every
    * member. */
   groups?: ClusterGroup[];
@@ -586,8 +592,9 @@ export interface Cluster {
   /** Deprecated (advanced): a secret already accepted for a rotation by hand. gammity
    * rotates the cluster key by itself; this stays valid for clusters that rotate by hand. */
   next_secret?: Secret | null;
-  /** Every node of the cluster, this one included (at most 64). */
-  nodes: ClusterNode[];
+  /** Every node of the cluster, this one included (at most 64). They may also be written
+   * in `nodes[]` with `"relation": "neighbor"`. */
+  nodes?: ClusterNode[];
   /** Deprecated (advanced): a secret still accepted from a rotation by hand. gammity
    * rotates the cluster key by itself; this stays valid for clusters that rotate by hand. */
   previous_secret?: Secret | null;
@@ -658,6 +665,10 @@ export interface ClusterNode {
   api_url?: string | null;
   /** Declared limits per resource; what is not declared is probed or unlimited. */
   capacity?: NodeCapacity;
+  /** The DVR policy of this node: which channels it records, how long it keeps them at
+   * most, whether it exchanges archive data with other nodes and what it does with a
+   * catch-up request it cannot answer. Controller-managed like `sync`. */
+  dvr?: NodeDvr | null;
   /** The SHA-256 fingerprint of the certificate the node's cluster listener presents (64
    * hex digits, `:` between the bytes allowed). Filled in by joining with a join code:
    * the cluster client accepts that certificate from any node even when the
@@ -666,11 +677,20 @@ export interface ClusterNode {
   fingerprint?: string | null;
   /** Node id, unique in the cluster (letters, digits, `-`, `_`, `.`). */
   id: string;
+  /** Dashboard access: also list this node in the server switcher and on All servers
+   * (`url` defaults to `api_url`). */
+  manage?: NodeManage | null;
   /** Base URL viewers use to reach the node (redirects of the balancer and of catch-up);
    * default: none. */
   play_url?: string | null;
   /** What the node may do. */
   roles?: ClusterRole[];
+  /** What this node takes of the shared config: less than its cluster and groups share.
+   * Controller-managed: the controller writes it into every node's file. */
+  sync?: NodeSync | null;
+  /** The transcoding policy of this node: lighter settings of shared transcode profiles
+   * for this node (same rendition ids). Controller-managed like `sync`. */
+  transcoding?: NodeTranscoding | null;
   /** Base URL of the node's cluster listener, for example `https://10.0.0.11:8443`. */
   url: string;
   /** Location label (a site or a data centre), for placement and the balancer. */
@@ -718,6 +738,11 @@ export interface ClusterSync {
   /** Parts of what `share` names that stay local: a part of a shared section
    * (`"epg.sources"`) or entries of a shared list (`"streams:tag=local"`). */
   exclude?: string[];
+  /** Fields of the shared streams that every node of the cluster (or of the group) keeps
+   * for itself: `inputs` (with `backup`), `outputs`, `dvr`, `transcode`, `epg`. A stream
+   * that arrives new starts with the controller's value; after that each node changes its
+   * own. Needs cluster protocol 1.2 on every node. */
+  own?: StreamPart[];
   /** The shared parts: a section (`"auth"`), a part of a section (`"epg.sources"`,
    * `"settings.failover"`, `"link.mirrors"`), entries of a list by tag or id pattern
    * (`"streams:tag=news"`, `"streams:id=npo-*"`), `"<section>:none"` (local, also when the
@@ -1278,7 +1303,7 @@ export type DrmSystem = "clearkey" | "widevine" | "playready" | "fairplay";
 
 /** What a node does with a catch-up request for a range only another node has
  * (`cluster.dvr_fallback`). */
-export type DvrFallback = "redirect" | "proxy" | "off";
+export type DvrFallback = "proxy" | "redirect" | "off";
 
 /** What to do when the archive disk is full and nothing is old enough to delete. */
 export type DvrOnFull = "delete_oldest" | "pause";
@@ -3328,6 +3353,8 @@ export interface LinkPeer {
   /** The key this peer signs with (`${env:NAME}` recommended), at least 32 characters. One
    * key per peer, never shared between peers. */
   key: Secret;
+  /** Dashboard access: also list this server in the server switcher and on All servers. */
+  manage?: NodeManage | null;
   /** Concurrent TS pulls of this peer. Default: 1000. */
   max_streams?: number;
   /** The key before a rotation: still accepted (answers are signed with the key that
@@ -3393,6 +3420,12 @@ export interface LinkUpstream {
   id: string;
   /** The key of that peer entry (`${env:NAME}` recommended), at least 32 characters. */
   key: Secret;
+  /** Dashboard access: also list this server in the server switcher and on All servers. */
+  manage?: NodeManage | null;
+  /** The most any channel takes over from this upstream (name and logos, guide, preview,
+   * archive), whatever its input or mirror rule asks for. Default: no limit (everything
+   * on, archive `mirror`). */
+  mirror?: MirrorCeiling;
   /** The id this server has at the other one: the `id` of its entry in the other server's
    * `link.peers`. Sent as `X-Gammity-Node`. */
   peer: string;
@@ -3414,6 +3447,9 @@ export interface LinkUpstream {
    * another port than the one it announces (a port forward). Default: the port in the
    * upstream's descriptor. */
   srt_port?: number | null;
+  /** Channels of this upstream that this server takes by itself (one mirror rule
+   * `_node_<id>`). Absent: none; a `gammity` input names the channels. */
+  take?: NodeTake | null;
   /** How the transport stream is pulled from this upstream: `http`, `srt`, or `auto`
    * (HTTP-TS). A `gammity` input's own `transport` wins over this one. Default: `auto`. */
   transport?: LinkPull;
@@ -3565,6 +3601,22 @@ export interface MediaSettings {
   /** Largest video (TS or MP4) the library accepts, in MiB. Pictures are limited to
    * 16 MiB, like the picture input. */
   max_video_mb?: number;
+}
+
+/** The most the channels of an upstream take over from it (`link.upstreams[].mirror`, the
+ * `mirror` of an upstream node): a ceiling over the `mirror` of each `gammity` input and
+ * mirror rule. Unlike an input's `mirror`, every field defaults to the most (the archive to
+ * `mirror`), so an upstream that sets nothing limits nothing. */
+export interface MirrorCeiling {
+  /** The most of the archive: `mirror` (default: a copy may be kept), `proxy` (only
+   * relayed) or `off`. */
+  dvr?: GammityDvrMirror;
+  /** The programme guide may be taken over. */
+  epg?: boolean;
+  /** Name, description, category, tags, guide id and logo may be taken over. */
+  meta?: boolean;
+  /** The preview picture may be taken over. */
+  preview?: boolean;
 }
 
 /** Whether the streams a mirror rule derives run on demand. */
@@ -3804,6 +3856,150 @@ export type NitMode = "generate" | "off";
 /** Which transport streams the NIT lists. */
 export type NitScope = "network" | "self";
 
+/** One other gammity server and what it is to this one. The `relation` key selects the
+ * variant; it cannot change in place (remove the entry and add it again). */
+export type Node = {
+  /** Allow an `http://` URL. Requests and answers are signed either way, but over plain
+   * HTTP anyone on the path can read the streams. */
+  allow_plaintext?: boolean;
+  /** A PEM file with the CA certificates that sign the other server's certificate (for a
+   * private CA); only these are trusted for this upstream. Default: the system roots. */
+  ca?: string | null;
+  /** A disabled upstream is not contacted. */
+  enabled?: boolean;
+  /** The SHA-256 fingerprint of the other server's certificate (64 hex digits, `:` between
+   * the bytes allowed): only that certificate is accepted, whoever issued it. Set by
+   * pairing with a join code when the other server's certificate is not trusted by the
+   * system (a self-signed one). A renewed certificate has another fingerprint: pair again,
+   * or remove the pin once the certificate is signed by a trusted CA. Wins over `ca`. */
+  fingerprint?: string | null;
+  /** Upstream id, unique among the upstreams (a-z, 0-9, `_`, `-`); `gammity` inputs name
+   * it in `from`. */
+  id: string;
+  /** The key of that peer entry (`${env:NAME}` recommended), at least 32 characters. */
+  key: Secret;
+  /** Dashboard access: also list this server in the server switcher and on All servers. */
+  manage?: NodeManage | null;
+  /** The most any channel takes over from this upstream (name and logos, guide, preview,
+   * archive), whatever its input or mirror rule asks for. Default: no limit (everything
+   * on, archive `mirror`). */
+  mirror?: MirrorCeiling;
+  /** The id this server has at the other one: the `id` of its entry in the other server's
+   * `link.peers`. Sent as `X-Gammity-Node`. */
+  peer: string;
+  /** The key before a rotation: tried once when the current key is refused, so either
+   * side can be switched first. */
+  previous_key?: Secret | null;
+  /** The link id of the other server (its `link.id`): what every request is signed to.
+   * Default: the upstream's own `id`. */
+  publisher?: string | null;
+  relation: "upstream";
+  /** SRT latency in milliseconds for pulls from this upstream; the pull uses the largest
+   * of this, the input's `latency_ms` and what the upstream offers. Default: what the
+   * upstream offers. */
+  srt_latency_ms?: number | null;
+  /** The SRT passphrase of the other server's link (its `link.srt_passphrase`, 10 to 79
+   * characters), for SRT pulls when it has one. Default: this server's own
+   * `link.srt_passphrase` (the one of the cluster). */
+  srt_passphrase?: Secret | null;
+  /** The UDP port to call for SRT pulls when the upstream's SRT listener is reached on
+   * another port than the one it announces (a port forward). Default: the port in the
+   * upstream's descriptor. */
+  srt_port?: number | null;
+  /** Channels of this upstream that this server takes by itself (one mirror rule
+   * `_node_<id>`). Absent: none; a `gammity` input names the channels. */
+  take?: NodeTake | null;
+  /** How the transport stream is pulled from this upstream: `http`, `srt`, or `auto`
+   * (HTTP-TS). A `gammity` input's own `transport` wins over this one. Default: `auto`. */
+  transport?: LinkPull;
+  /** Base URL of the other server's link listener: `https://host:port`, without user info,
+   * path or query. `http://` needs `allow_plaintext`. */
+  url: string;
+} | {
+  /** Addresses the peer may connect from (addresses, CIDR networks or ranges, after `http.trusted_proxies`); empty: any. */
+  allow?: IpRule[];
+  /** A disabled peer is refused like an unknown one, and its running pulls end. */
+  enabled?: boolean;
+  /** Which components of every stream this peer reads travel to it, by type. Applied on
+   * top of the filter of the stream's `link` output (a component passes only when both let
+   * it through). */
+  filter?: ComponentFilter;
+  /** Peer id, unique among the peers (a-z, 0-9, `_`, `-`); the peer sends it in
+   * `X-Gammity-Node`. */
+  id: string;
+  /** The key this peer signs with (`${env:NAME}` recommended), at least 32 characters. One
+   * key per peer, never shared between peers. */
+  key: Secret;
+  /** Dashboard access: also list this server in the server switcher and on All servers. */
+  manage?: NodeManage | null;
+  /** Concurrent TS pulls of this peer. Default: 1000. */
+  max_streams?: number;
+  /** The key before a rotation: still accepted (answers are signed with the key that
+   * verified the request), so the peer can be switched later. */
+  previous_key?: Secret | null;
+  relation: "downstream";
+  /** What the peer may read of a granted stream. Default: `ts`, `meta`, `epg`, `preview`,
+   * `dvr`; `dvr_mirror` (raw archive copy) must be named explicitly. */
+  share?: LinkShare[];
+  /** Which streams the peer may see: `"linked"` (the streams with an enabled `link`
+   * output, default), `"all"`, or a selector. A stream outside the grant does not exist
+   * for the peer. */
+  streams?: LinkStreams;
+} | {
+  /** Base URL of the node's dashboard and API, for example `https://n1.example:8000`. A
+   * node that refuses a change of shared config (`409 not_controller`) names the
+   * controller's `api_url`, so the dashboard can send the operator there. */
+  api_url?: string | null;
+  /** Declared limits per resource; what is not declared is probed or unlimited. */
+  capacity?: NodeCapacity;
+  /** The DVR policy of this node: which channels it records, how long it keeps them at
+   * most, whether it exchanges archive data with other nodes and what it does with a
+   * catch-up request it cannot answer. Controller-managed like `sync`. */
+  dvr?: NodeDvr | null;
+  /** The SHA-256 fingerprint of the certificate the node's cluster listener presents (64
+   * hex digits, `:` between the bytes allowed). Filled in by joining with a join code:
+   * the cluster client accepts that certificate from any node even when the
+   * system does not trust it (a self-signed one); a certificate the system trusts is
+   * accepted as well, so a renewal by a trusted CA needs no change. Ignored with `tls`. */
+  fingerprint?: string | null;
+  /** Node id, unique in the cluster (letters, digits, `-`, `_`, `.`). */
+  id: string;
+  /** Dashboard access: also list this node in the server switcher and on All servers
+   * (`url` defaults to `api_url`). */
+  manage?: NodeManage | null;
+  /** Base URL viewers use to reach the node (redirects of the balancer and of catch-up);
+   * default: none. */
+  play_url?: string | null;
+  relation: "neighbor";
+  /** What the node may do. */
+  roles?: ClusterRole[];
+  /** What this node takes of the shared config: less than its cluster and groups share.
+   * Controller-managed: the controller writes it into every node's file. */
+  sync?: NodeSync | null;
+  /** The transcoding policy of this node: lighter settings of shared transcode profiles
+   * for this node (same rendition ids). Controller-managed like `sync`. */
+  transcoding?: NodeTranscoding | null;
+  /** Base URL of the node's cluster listener, for example `https://10.0.0.11:8443`. */
+  url: string;
+  /** Location label (a site or a data centre), for placement and the balancer. */
+  zone?: string | null;
+} | {
+  /** Node id, unique among the nodes (a-z, 0-9, `_`, `-`). */
+  id: string;
+  /** Display name in the server switcher and on All servers. Default: the id. */
+  name?: string | null;
+  relation: "managed";
+  /** API token of the other server (`gammity token create` there): what the All servers
+   * summary uses; dashboard users with the operator or admin role receive it to talk to
+   * the other API directly, observers never do. Use a token with the lowest role that is
+   * enough. */
+  token?: Secret | null;
+  /** Base URL of the other server's API listener, for example
+   * `https://tv2.example.net:8000`. The other server must list the origin of this
+   * dashboard in its `http.cors_origins`. */
+  url: string;
+};
+
 /** Declared capacity of a node. Every field is optional. */
 export interface NodeCapacity {
   /** CPU cores available to gammity (default: the cores of the machine). */
@@ -3821,6 +4017,129 @@ export interface NodeCapacity {
   /** Viewer sessions. */
   sessions?: number | null;
 }
+
+/** The DVR policy of one node (`cluster.nodes[].dvr`, the `dvr` of a neighbor node). It is
+ * applied on top of the streams' own `dvr` sections; stream configs are not rewritten.
+ * Written by the controller into every node's file; change it on the controller. Needs
+ * cluster protocol 1.2 on every node. */
+export interface NodeDvr {
+  /** What this node does with a catch-up request for a range only another node holds.
+   * Absent: `cluster.dvr_fallback`. */
+  fallback?: DvrFallback | null;
+  /** Which channels this node records. Absent: every channel with `dvr`. A channel it
+   * does not record keeps its catch-up through `fallback` (from the nodes that record it),
+   * and the scheduler places no DVR replica of it here. */
+  record?: NodeRecord | null;
+  /** The most hours this node keeps any archive: the lower of this and the stream's
+   * `dvr.retention_h`. */
+  retention_h?: number | null;
+  /** Whether this node exchanges archive data with other nodes (`dvr.sync` with `repair` or
+   * `mirror`). `false` works both ways: it copies nothing from other nodes and is no
+   * source for theirs. Default: `true`. */
+  storage_sync?: boolean | null;
+}
+
+/** Dashboard access to a node (`manage`): it is also listed in the server switcher and on
+ * All servers. An API token is a different trust class than a link key or the cluster
+ * secret; pairing never creates one. */
+export interface NodeManage {
+  /** Display name in the server switcher. Default: the node's id. */
+  name?: string | null;
+  /** API token of the node (`gammity token create` there); see `ui.servers[].token`. */
+  token?: Secret | null;
+  /** Base URL of the node's API listener. Default for a neighbor: its `api_url`. */
+  url?: string | null;
+}
+
+/** The changes one node makes to one profile (`transcoding.profiles[]` of a node). */
+export interface NodeProfileOverride {
+  /** Hardware pipeline on this node, instead of the profile's. */
+  hw?: HwKind | null;
+  /** Id of the `transcode_profiles[]` entry this changes. */
+  id: string;
+  /** What happens to renditions that do not fit on a GPU of this node, instead of the
+   * profile's. */
+  on_full?: OnFull | null;
+  /** Changes to renditions of the profile on this node, by rendition id, like a transcoder's
+   * `rendition_overrides`. A node override cannot switch a rendition between copying and
+   * encoding its video (the streams of the ladder are the same on every node). */
+  rendition_overrides?: RenditionOverride[];
+}
+
+/** Which channels a node records (`dvr.record` of a node): `"all"`, `"none"` or a selector
+ * by id, category or tag (a channel that matches any list is recorded). */
+export type NodeRecord = AllOrNone | LinkSelector;
+
+/** Which of the shared entries of a list a node takes: `"none"` or a selector by id,
+ * category or tag (an entry that matches any list is taken). */
+export type NodeSelection = NoneKeyword | LinkSelector;
+
+/** What one node takes of what its cluster and groups share (`cluster.nodes[].sync`, the
+ * `sync` of a neighbor node). A node can only take less: it narrows lists, keeps parts
+ * local and keeps fields of the shared streams for itself. Written by the controller into
+ * every node's file, so every node agrees on who takes what; change it on the controller.
+ * Needs cluster protocol 1.2 on every node. */
+export interface NodeSync {
+  /** Shared parts the node keeps local: a section (`"users"`, `"transcode_profiles"`) or
+   * a part of one (`"epg.sources"`, `"settings.failover"`). */
+  local?: string[];
+  /** Which shared multiplexes the node takes (absent: every one). */
+  multiplexes?: NodeSelection | null;
+  /** Fields of the shared streams the node keeps for itself. Absent: those of the cluster
+   * or group (`own` there); `[]`: none. */
+  own?: StreamPart[] | null;
+  /** Which shared streams the node takes. Absent: every shared stream. A shared stream
+   * it does not take is removed from the node when the node's copy equals the shared one
+   * (fields it keeps for itself aside); a different stream with that id stays. */
+  streams?: NodeSelection | null;
+  /** Which shared transcoders the node takes, by id (absent: every one). */
+  transcoders?: NodeSelection | null;
+}
+
+/** Channels of an upstream that this server takes by itself (`take`): one mirror rule
+ * `_node_<id>` in `link.mirrors` that mirrors this upstream, then the `failover` ones.
+ * Absent: no channel is taken by itself (a `gammity` input names the channels). */
+export interface NodeTake {
+  /** The archive of every taken channel (like `streams[].dvr`): it records locally. */
+  dvr?: StreamDvr | null;
+  /** Off: no channel is taken by itself (the rule derives nothing). */
+  enabled?: boolean;
+  /** Channels that match this selector are left out (applied after `streams`). */
+  exclude?: LinkSelector;
+  /** Further upstreams (ids of upstream nodes or `link.upstreams`) the channels are pulled
+   * from when this one fails, best first. */
+  failover?: string[];
+  /** Which components the taken channels accept from the upstream. */
+  filter?: ComponentFilter;
+  /** Which facilities of the upstream the taken channels take over (like the `mirror` of a
+   * `gammity` input). */
+  mirror?: GammityMirror;
+  /** Whether the taken channels run on demand (like `link.mirrors[].on_demand`). */
+  on_demand?: MirrorOnDemand;
+  /** The outputs of every taken channel (like `link.mirrors[].outputs`). */
+  outputs?: Output[];
+  /** The play policy of every taken channel (like `streams[].play`). */
+  play?: PlayPolicy | null;
+  /** Which channels: `"all"` (default) or a selector by id, category or tag. */
+  streams?: NodeTakeStreams;
+}
+
+/** Which channels of an upstream `take` adds by itself: `"all"` or a selector. */
+export type NodeTakeStreams = AllKeyword | LinkSelector;
+
+/** The transcoding policy of one cluster node (`cluster.nodes[].transcoding`, the
+ * `transcoding` of a neighbor node, AD-N13): lighter settings of shared profiles for this
+ * node only. Every user of a profile (a transcoder, a stream's `transcode`, a capture input)
+ * that runs on the node gets the profile with the node's changes; what the user sets itself
+ * still wins (profile, then node, then user). Rendition ids never change per node.
+ * Controller-managed like `sync`; needs cluster protocol 1.2 on every node. */
+export interface NodeTranscoding {
+  /** The profiles this node runs with other settings, at most one entry per profile. */
+  profiles?: NodeProfileOverride[];
+}
+
+/** The keyword `none`, used where either a selection or nothing can be given. */
+export type NoneKeyword = "none";
 
 /** Distance from the edge the position names, in pixels of the output picture. */
 export interface Offset {
@@ -5782,6 +6101,9 @@ export interface StreamEpg {
   /** Channel id of this stream in exports; overrides the export's `channel_id` template. */
   xmltv_id?: string | null;
 }
+
+/** A field of a shared stream that a node can keep for itself (`own`). */
+export type StreamPart = "inputs" | "outputs" | "dvr" | "transcode" | "epg";
 
 /** Where the stages of a stream run in a cluster (`streams[].placement`). The
  * controller's scheduler places the ingest stage on one node of the `ingest` group and each

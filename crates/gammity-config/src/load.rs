@@ -8,10 +8,10 @@ use serde::de::DeserializeOwned;
 
 use crate::{
     model::{
-        Config, DashOutput, DvbInput, DvbcTune, Dvbs2Tune, DvbsTune, Dvbt2Tune, DvbtTune,
-        FileInput, HlsInput, HlsOutput, HttpInput, HttpTsOutput, IcecastOutput, PcapInput,
-        PreviewOutput, RtmpInput, RtmpOutput, RtspInput, SrtInput, SrtOutput, StreamInput,
-        UdpInput, UdpOutput,
+        ClusterNode, Config, DashOutput, DvbInput, DvbcTune, Dvbs2Tune, DvbsTune, Dvbt2Tune,
+        DvbtTune, FileInput, HlsInput, HlsOutput, HttpInput, HttpTsOutput, IcecastOutput, LinkPeer,
+        LinkUpstream, ManagedNode, PcapInput, PreviewOutput, RtmpInput, RtmpOutput, RtspInput,
+        SrtInput, SrtOutput, StreamInput, UdpInput, UdpOutput,
     },
     validate::{Issue, has_errors, validate},
 };
@@ -162,7 +162,7 @@ pub fn parse_value(value: &Value) -> Result<Config, ConfigError> {
 
 fn parse_expanded(value: &Value) -> Result<Config, ConfigError> {
     match serde_path_to_error::deserialize::<_, Config>(value) {
-        Ok(config) => Ok(config),
+        Ok(config) => Ok(config.resolved()),
         Err(err) => {
             let path = err.path().to_string();
             let path = if path == "." { String::new() } else { path };
@@ -190,6 +190,16 @@ fn refine(root: &Value, path: String, message: String) -> (String, String) {
             "dvbt" => variant_error::<DvbtTune>(value),
             "dvbt2" => variant_error::<Dvbt2Tune>(value),
             "dvbc" => variant_error::<DvbcTune>(value),
+            _ => None,
+        });
+    }
+    // `nodes[]` is tagged by `relation`.
+    if path.starts_with("nodes[") && is_element_of(&path, "nodes") {
+        return refine_tag(element, "relation", path, message, |tag, value| match tag {
+            "upstream" => variant_error::<LinkUpstream>(value),
+            "downstream" => variant_error::<LinkPeer>(value),
+            "neighbor" => variant_error::<ClusterNode>(value),
+            "managed" => variant_error::<ManagedNode>(value),
             _ => None,
         });
     }

@@ -4,7 +4,7 @@
 // (sessionStorage) and is never sent anywhere but to that server.
 
 import { api, ApiFailure } from './api';
-import type { MeInfo, UiServerInfo } from './api-types';
+import type { MeInfo, NodeRow, NodesOverview, UiServerInfo } from './api-types';
 import { live } from './live.svelte';
 import { target } from './target.svelte';
 
@@ -20,19 +20,45 @@ function session(): Storage | null {
 }
 
 class Servers {
-  list = $state<UiServerInfo[]>([]);
+  /** What `GET /servers` lists (with the API token of each, for admins). */
+  private base = $state.raw<UiServerInfo[]>([]);
+  /** The nodes of the last `GET /nodes`; the `nodes` topic replaces it while a page watches it. */
+  private fetched = $state.raw<NodeRow[]>([]);
   loaded = $state(false);
+
+  /**
+   * The servers the switcher offers: every node with dashboard access (`manage`), whatever it is to
+   * this server, plus what `GET /servers` lists that the nodes do not (an older server has no
+   * `/nodes`). A node of the same name takes its address and token from `GET /servers`.
+   */
+  get list(): UiServerInfo[] {
+    const rows = live.nodes?.nodes ?? this.fetched;
+    const out: UiServerInfo[] = [];
+    for (const row of rows) {
+      if (!row.manage?.url || out.some((s) => s.name === row.id)) continue;
+      const known = this.base.find((s) => s.name === row.id);
+      out.push(known ?? { name: row.id, url: row.manage.url, has_token: row.manage.has_token });
+    }
+    for (const s of this.base) if (!out.some((o) => o.name === s.name)) out.push(s);
+    return out;
+  }
   /** Why switching failed, for the switcher. */
   error = $state<string | null>(null);
   /** A server that needs a token from the user before it can be shown. */
   needsToken = $state<UiServerInfo | null>(null);
 
+  /** Asks the server again which other servers can be shown (after a config change). */
+  async refresh(): Promise<void> {
+    const [base, nodes] = await Promise.all([
+      api.get<UiServerInfo[]>('/servers').catch(() => [] as UiServerInfo[]),
+      api.get<NodesOverview>('/nodes').catch(() => null),
+    ]);
+    this.base = base;
+    this.fetched = nodes?.nodes ?? [];
+  }
+
   async load(): Promise<void> {
-    try {
-      this.list = await api.get<UiServerInfo[]>('/servers');
-    } catch {
-      this.list = [];
-    }
+    await this.refresh();
     this.loaded = true;
     // Back to the server of the last visit in this tab.
     const last = session()?.getItem(SELECTED_KEY);

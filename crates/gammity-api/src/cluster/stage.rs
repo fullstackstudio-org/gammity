@@ -15,8 +15,10 @@
 //!   deliver group: the chain collapses to one local stream without a link hop.
 //! - **dvr** on the nodes of the `dvr:<id>#<n>` jobs: the recording (the stream's `dvr`
 //!   section). With two or more replicas and no `dvr.sync` of its own each replica repairs
-//!   its archive from the others (`sync: { from: [<dvr group>], mode: "repair" }`). Without
-//!   `placement.dvr` the stream records where it is ingested.
+//!   its archive from the others (`sync: { from: [<dvr group>], mode: "repair" }`), unless
+//!   the node's DVR policy says `storage_sync: false`. Without `placement.dvr` the stream
+//!   records where it is ingested. The node's DVR policy (AD-N11) is applied on top by the
+//!   merge.
 //! - **deliver** on every member of the deliver groups: the stream's `deliver` outputs.
 //! - A node that delivers or records but does not ingest pulls the stream with one `gammity`
 //!   input from the ingest group (`stage: "ingest"`). The cluster resolver (task 15.4) finds
@@ -452,8 +454,10 @@ fn placed_stream(
     } else if let (Some(d), Some(dvr)) = (&p.dvr, s.dvr.as_mut())
         && d.replicas >= 2
         && dvr.sync.is_none()
+        && gammity_config::nodes::policy::syncs_storage(file, own)
     {
-        // The replicas keep each other complete: each fills its holes from the archives of
+        // The replicas keep each other complete (not on a node with `storage_sync: false`,
+        // AD-N11): each fills its holes from the archives of
         // the other members of the DVR group (AD-48, the repair sync of task 15.10).
         dvr.sync = Some(DvrSync {
             from: DvrSyncFrom::Upstreams(vec![d.group.clone()]),
@@ -571,6 +575,7 @@ fn inline_rendition(
     } else if let (Some(d), Some(dvr)) = (&p.dvr, s.dvr.as_mut())
         && d.replicas >= 2
         && dvr.sync.is_none()
+        && gammity_config::nodes::policy::syncs_storage(file, own)
     {
         // The replicas keep each other complete, as those of a placed stream do.
         dvr.sync = Some(DvrSync {

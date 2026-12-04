@@ -110,9 +110,13 @@ page first; one that must set up two-factor authentication (`auth.require_2fa`) 
 | EPG | What is on now and the health of the sources, see [epg.md](epg.md). |
 | Mosaic | Only when switched on under Settings > Features. The multiviewer wall, see [operations.md](operations.md#mosaic). |
 | Logs | The live server log: search, a level control, stream and module filters, follow live, pause, copy and download. |
-| Cluster | Only when the config has a `cluster`, link peers, upstreams or mirror rules. Tabs: Nodes, Topology, Jobs, Archives, Balancer, Link, Shared configuration and Settings; without a `cluster` in the config only Nodes and Link. See [link.md](link.md#the-link-in-the-dashboard) and [cluster.md](cluster.md). |
-| Servers | Only when `ui.servers` lists other servers (the page is called All servers); the server switcher is in the page header. |
+| Nodes | Every other gammity server and what it is to this one: upstream, downstream, neighbor or managed. The list, **Add node** and a page per node; with a `cluster` also the tabs Topology, Jobs, Archives, Balancer, Shared configuration and Settings. The server switcher in the page header lists the nodes that can be opened. See [nodes.md](nodes.md), [link.md](link.md#the-link-in-the-dashboard) and [cluster.md](cluster.md#the-dashboard). The older Cluster, Link and Servers pages are gone; their addresses open Nodes. |
 | Settings | A vertical list of sections, see [Settings](#settings). |
+
+**Nodes** replaces the Cluster, Link and All servers pages: one list for every other server, a wizard to add one and a
+page per node. [nodes.md](nodes.md) has the page by page description.
+
+<!-- screenshot: nodes-list -->
 
 Every page has a title (a breadcrumb on detail pages, for example `Streams > News 24 > Outputs`) and, at the right, the
 status pill: connection, version, streams online of the total (and how many are off air), clients, inbound and outbound
@@ -505,11 +509,9 @@ the progress of an order, see [letsencrypt.md](letsencrypt.md)); certbot stays a
 that wants it. A change of the listener the page itself uses opens **Reconnect on the new address** with a 60 s
 countdown; see [tls.md](tls.md).
 
-**Link & cluster** has the same Link view as the Cluster page above its form (a server that shares nothing yet has no
-Cluster item in the rail, so this is where you start): peers, upstreams and mirror rules with their live state, managed
-in the block itself, and a form for the link id, the address other servers reach this one at and the SRT settings; the
-cluster's nodes are managed on the Cluster pages. See
-[link.md](link.md#the-link-in-the-dashboard).
+**Link & cluster** is a form for the link id, the address other servers reach this one at, the SRT settings and the
+`cluster` section, with a link to **Nodes**: the servers themselves (peers, upstreams, cluster members, other
+dashboards) are added and edited there, see [nodes.md](nodes.md) and [link.md](link.md#the-link-in-the-dashboard).
 
 **Access** holds the users and the API tokens as two sections with one primary action each ("Add user", "Create token";
 full-width rows with an avatar, role, two-factor state, the networks a user may sign in from and icon actions), two-factor

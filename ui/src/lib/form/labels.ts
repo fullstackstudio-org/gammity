@@ -341,6 +341,11 @@ export const KEY_LABELS: Record<string, string> = {
   alg: 'Algorithm',
   created: 'Created (Unix time)',
   retire_at: 'Stops checking tokens at (Unix time)',
+  // Nodes
+  relation: 'What it is to this server',
+  own: 'Kept by the node itself',
+  local: 'Kept on the node',
+  failover: 'Other upstreams to fail over to',
   // Adapters, descrambling and CAS
   max_services: 'Most channels to descramble',
   ts_node: 'Transport stream device',
@@ -396,7 +401,8 @@ export const KEY_LABELS: Record<string, string> = {
   allow_plaintext: 'Allow traffic without encryption',
   max_load: 'Most load before a node is skipped',
   dead_after_ms: 'A node counts as down after',
-  dvr_fallback: 'Recording fallback',
+  dvr_fallback: 'When a recording is not here',
+  storage_sync: 'Exchange recordings with other nodes',
   dvr_gb: 'Recording space',
   mbps_in: 'Incoming capacity',
   mbps_out: 'Outgoing capacity',
@@ -571,6 +577,9 @@ export const ENUM_LABELS: Record<string, Record<string, string>> = {
   'monitoring.exporters.style': { rich: 'Coloured message with details', plain: 'One line of text' },
   'monitoring.exporters.region': { us: 'United States (api.opsgenie.com)', eu: 'Europe (api.eu.opsgenie.com)' },
   'monitoring.exporters.min_severity': { info: 'Information', warning: 'Warning', critical: 'Critical only' },
+  // What a node does when a viewer asks it for a recording only another node has (the cluster, and one node).
+  'cluster.dvr_fallback': { proxy: 'Fetch it through this server', redirect: 'Send the viewer there', off: 'Nothing' },
+  'cluster.nodes.dvr.fallback': { proxy: 'Fetch it through this server', redirect: 'Send the viewer there', off: 'Nothing' },
   'settings.known_clients.combine': { any: 'Any of these', all: 'All of these' },
   'settings.known_players.combine': { any: 'Any of these', all: 'All of these' },
   'backup.mode': { active: 'Automatic, with return', passive: 'Automatic, in turn', disabled: 'Manual only' },
@@ -589,7 +598,7 @@ export const ENUM_WORDS: Record<string, string> = {
   signed: 'Signed viewer tokens', kill_oldest: 'End the oldest session', refuse: 'Refuse the new session', notice: 'Switch the old session to a notice stream',
   hs256: 'HS256 (shared secret)', ed25519: 'Ed25519 (private and public key)',
   // General
-  on: 'On', off: 'Off', auto: 'Automatic', none: 'None', any: 'Any', all: 'All', both: 'Both', other: 'Other',
+  inputs: 'Inputs', on: 'On', off: 'Off', auto: 'Automatic', none: 'None', any: 'Any', all: 'All', both: 'Both', other: 'Other',
   enabled: 'On', disabled: 'Off', manual: 'Manual', always: 'Always', single: 'Single', false: 'Nobody',
   input: 'Input', output: 'Output', source: 'Source', stream: 'Stream', user: 'Signed-in users', root: 'Root',
   allow: 'Allow', deny: 'Deny', stop: 'Stop', fail: 'Fail', pause: 'Pause', copy: 'Copy', drop: 'Remove',
@@ -687,7 +696,7 @@ export const ENUM_WORDS: Record<string, string> = {
   application_name: 'Application name', transport_protocol: 'Transport protocol', simple_application_location: 'Application location',
   // Provisioning sources
   review: 'Wait for my review', discover: 'A list of channels from a hook', disable: 'Turn its stream off', remove: 'Remove its stream', keep: 'Leave its stream alone',
-  name: 'Name', category: 'Category', logo: 'Logo', tvg_id: 'Guide id', inputs: 'Inputs', description: 'Description', tags: 'Tags', service_name: 'Service name', provider: 'Provider',
+  name: 'Name', category: 'Category', logo: 'Logo', tvg_id: 'Guide id', description: 'Description', tags: 'Tags', service_name: 'Service name', provider: 'Provider',
   provisioning_pending: 'A provisioning source waits for review',
   caller: 'Caller', listener: 'Listener', v4: 'IPv4', v6: 'IPv6', push: 'Push', gold: 'Gold', half: 'Half', full: 'Full',
 };
@@ -716,6 +725,7 @@ export const FIELD_HELP: Record<string, string> = {
   'settings.known_players.combine': 'Any: one address or one user agent is enough. All: both must match, so callers without a user agent never match.',
   'cluster.id': 'How this server is known inside the cluster. Each node has its own.',
   'cluster.nodes.zone': 'A site or data centre name, e.g. ams. Used to keep streams, transport and viewers local.',
+  'cluster.dvr_fallback': 'A viewer asks a server for a recording that only another server has. Fetch it through this server: the viewer stays here and needs no address for the other server. Send the viewer there: the other server needs an address for viewers. A server can choose its own on its page.',
   'cluster.balancer.zones': 'Viewers on a network are sent to a node in the zone you pick while one has room. The first matching network wins.',
   'cluster.transport_rules': 'Which transport two places use towards each other, e.g. SRT with extra latency between zone ams and zone fra. The most specific rule wins.',
   'cluster.transport_rules.a': 'Nodes, groups or whole zones.',

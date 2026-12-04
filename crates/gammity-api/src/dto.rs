@@ -21,6 +21,7 @@ mod media;
 mod media_library;
 mod monitoring;
 mod mux;
+mod nodes;
 mod packet_capture;
 mod provisioning;
 mod rtmp;
@@ -43,6 +44,7 @@ pub use media::*;
 pub use media_library::*;
 pub use monitoring::*;
 pub use mux::*;
+pub use nodes::*;
 pub use packet_capture::*;
 pub use provisioning::*;
 pub use rtmp::*;
@@ -2398,6 +2400,13 @@ pub enum ServerMessage {
     /// burst of changes can arrive as one message.
     #[serde(rename = "provisioning.changed")]
     ProvisioningChanged(ProvisioningChanged),
+    /// The other servers (what `GET /nodes` answers); sent after subscribing to `nodes`.
+    #[serde(rename = "nodes.snapshot")]
+    NodesSnapshot(Box<NodesOverview>),
+    /// The other servers, once per second while something changed (topic `nodes`); "latest
+    /// wins": a dropped message is replaced by the next one.
+    #[serde(rename = "nodes.update")]
+    NodesUpdate(Box<NodesOverview>),
     /// Progress of a scan of an adapter, at once (topic `adapter:<id>`).
     #[serde(rename = "adapter.scan")]
     AdapterScan(Box<AdapterScan>),
@@ -4279,6 +4288,9 @@ struct ApiTypes {
     cluster_moves: ClusterMoves,
     cluster_standby: StandbyView,
     link: LinkOverview,
+    nodes: NodesOverview,
+    node_detail: NodeDetail,
+    nodes_convert: NodesConvertResult,
     link_descriptor: LinkDescriptor,
     link_catalogue: LinkCataloguePage,
     link_watch: LinkWatchAnswer,

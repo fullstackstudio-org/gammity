@@ -42,5 +42,9 @@ npx playwright test e2e/dvb.spec.ts      # one file (the UI must have been built
   `test.beforeAll(async ({ playwright, gammity }, testInfo) => { await gammity.forFile(testInfo.file); ... })`.
   Tests get the fresh server on their own; a `beforeAll` runs before them.
 - Never bind a fixed port: use `PORT + n` with n from 1 to 19, one that no other spec uses.
+  The exception are the specs that start servers of their own for the Nodes pages (`nodes-page`,
+  `nodes-wizard`, `nodes-sharing`, `nodes-recording`): they share `PORT + 2` .. `+ 7` and `+ 12` .. `+ 17`.
+  That is safe because a worker runs one spec file at a time and each of them stops its servers in
+  `afterAll`; they stay clear of the ports the other specs bind.
 
 `node e2e/serve.mjs` starts the same server by hand on port 18080 in `e2e/.run/manual`.

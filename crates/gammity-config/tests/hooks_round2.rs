@@ -1138,6 +1138,8 @@ fn provisioning_can_be_shared_whole() {
         scope: "*".to_owned(),
         section: "provisioning",
         part: Part::Whole { except: Vec::new() },
+        narrow: None,
+        local_fields: Vec::new(),
     };
     let controller = serde_json::to_value(parsed(&with_source(|_| {}))).unwrap();
     let shared = extract_piece(&controller, &piece);

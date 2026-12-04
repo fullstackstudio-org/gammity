@@ -280,8 +280,8 @@ export const MENU: { title: string; sections: Section[] }[] = [
         title: 'Link & cluster',
         context: 'Share streams with other gammity servers, take streams from them, and run several servers as one cluster.',
         kind: 'form',
-        // Peers, upstreams and mirror rules are managed in the block above the form (state next to each
-        // setting); the form below keeps the link id; peers, upstreams and mirrors are managed in the block above.
+        // Peers, upstreams and mirror rules are managed on the Nodes pages; the block above the form points
+        // there. The form below keeps the link id, the address and SRT.
         blocks: ['link', 'cluster'],
         groups: [
           { path: 'link', title: 'Link', intro: 'The name of this server towards linked servers, the address they reach it at, and how they may pull streams over SRT. Everything fills itself in; type only to change it.', only: ['id', 'advertise', 'srt', 'srt_passphrase'] },
@@ -374,7 +374,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
           { path: 'settings', title: 'Update options', intro: 'The same switches as above, kept here with the rest of the config: updates from the dashboard and pre-releases.', only: ['update'], advanced: true, parent: 'Updates' },
           { path: 'settings', title: 'Transcoding hardware', intro: 'The ffmpeg gammity runs, the GPUs it can encode on, and how many processes and GPU sessions transcoding may use.', only: ['ffmpeg_path', 'transcoding'], lead: 'hardware' },
           { path: 'logging', title: 'Logging', intro: 'How much gammity logs, in which format and where it goes. The level and format apply at once, without a restart.' },
-          { path: 'ui', title: 'Other dashboards', intro: 'Other gammity servers this dashboard can show. They are listed on the All servers page.', only: ['servers'] },
+          { path: 'ui', title: 'Other dashboards', intro: 'Other gammity servers this dashboard can show. They are listed on the Nodes page.', only: ['servers'] },
           { path: 'settings', title: 'Performance', intro: 'Worker threads and buffer sizes. Change them only when Optimize advises it; they apply after a restart.', only: ['threads', 'source_bus_chunks', 'stream_bus_chunks'], advanced: true, collapsed: true },
           { path: 'settings', title: 'ClearKey test licences', intro: 'Hands out content keys of outputs that signal ClearKey, for testing players. Keep it limited to trusted addresses.', only: ['clearkey_licence'], advanced: true },
         ],
@@ -462,10 +462,10 @@ export function keysFor(group: Group, allKeys: string[]): string[] {
 }
 
 /**
- * The cluster settings as a form of their own on the Cluster page (task 15.14): nodes and groups,
+ * The cluster settings as a form of their own on the Settings tab of the Nodes page: nodes and groups,
  * balancer and scheduler, the standby pair, and the rest under Advanced. It is not in the menu:
  * Settings, Link & cluster keeps the same keys, so either place edits them. Mirror rules, peers and
- * upstreams are the Link tab's.
+ * upstreams are on the Nodes pages.
  */
 export const CLUSTER_SECTION: Section = {
   key: 'cluster',
@@ -474,9 +474,10 @@ export const CLUSTER_SECTION: Section = {
   context: 'The nodes and groups of the cluster and how work is placed and balanced.',
   kind: 'form',
   groups: [
-    { path: 'cluster', title: 'Nodes', intro: 'Every node of the cluster, this one included, and which node this is.', only: ['id', 'nodes'] },
+    { path: 'cluster', title: 'This node', intro: 'Which node of the cluster this is. Add, edit and remove nodes on the Nodes page.', only: ['id'] },
     { path: 'cluster', title: 'Groups', intro: 'Sets of nodes that share roles. A role of a group must be held by every member.', only: ['groups'] },
-    { path: 'cluster', title: 'Placement and balancing', intro: 'Which node runs which stream, and how viewers are spread over the nodes.', only: ['scheduler', 'balancer', 'dvr_fallback'] },
+    { path: 'cluster', title: 'Placement and balancing', intro: 'Which node runs which stream, and how viewers are spread over the nodes.', only: ['scheduler', 'balancer'] },
+    { path: 'cluster', title: 'Recordings', intro: 'What a server does when a viewer asks for a recording it does not hold, but another server does. Fetching it through the server is the default.', only: ['dvr_fallback'] },
     { path: 'cluster', title: 'Hot standby', intro: 'Two nodes that run every stream warm. Exclusive with placement and the controller role.', only: ['standby'] },
     {
       path: 'cluster',
@@ -493,7 +494,8 @@ export const CLUSTER_SECTION: Section = {
  * cluster key is rotated automatically, so the secrets of a rotation by hand stay out of sight.
  */
 export const HIDDEN_KEYS: Record<string, string[]> = {
-  cluster: ['previous_secret', 'next_secret'],
+  // The node list is managed on the Nodes pages, not as a raw list here.
+  cluster: ['previous_secret', 'next_secret', 'nodes'],
   // Peers, upstreams and mirror rules are managed in the Link block above the form (drawers), not as raw lists.
   link: ['peers', 'upstreams', 'mirrors'],
   // Drawn by the alert rules block, not by the form.

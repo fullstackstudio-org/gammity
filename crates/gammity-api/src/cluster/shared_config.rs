@@ -251,6 +251,13 @@ impl SharedConfig {
             .find(|s| s.rev == applied)
     }
 
+    /// The state the dashboard shows: the one this node applied, else the controller's
+    /// committed one.
+    #[must_use]
+    pub fn shown_state(&self) -> Option<Arc<SharedState>> {
+        self.applied_state().or_else(|| self.published().committed)
+    }
+
     // ---- candidate side --------------------------------------------------------------
 
     /// Runs `f` on the voter and persists what it changed before returning its answer.
@@ -590,7 +597,12 @@ impl SharedConfig {
                     controller: self.inner.own_id.clone(),
                     actor: None,
                     manifest: Manifest::of(own),
-                    docs: shared::extract(&config, &pieces),
+                    docs: shared::rebuild(
+                        &shared::Docs::new(),
+                        &config,
+                        &pieces,
+                        &shared::all_pieces(own),
+                    ),
                 }
             }
         };
@@ -792,6 +804,7 @@ impl SharedConfig {
             .map(|(id, p)| (id.clone(), known_protocol(p)))
             .collect();
         inline_version_gate(before, &loaded.config, &peers).map_err(MutationError::Invalid)?;
+        node_policy_gate(before, &loaded.config, &peers).map_err(MutationError::Invalid)?;
         let handle = tokio::runtime::Handle::current();
         handle
             .block_on(self.write_change(svc, &loaded.config, actor, prepared.base))
@@ -1082,9 +1095,7 @@ impl SharedConfig {
     /// `GET /api/v1/cluster/shared`).
     #[must_use]
     pub fn view(&self) -> Option<serde_json::Value> {
-        let state = self
-            .applied_state()
-            .or_else(|| self.published().committed)?;
+        let state = self.shown_state()?;
         let mut docs = serde_json::to_value(&state.docs).unwrap_or_default();
         if let serde_json::Value::Object(scopes) = &mut docs {
             for doc in scopes.values_mut() {
@@ -1262,27 +1273,14 @@ pub fn inline_version_gate(
     after: &Config,
     peers: &[(String, Option<String>)],
 ) -> Result<(), Vec<gammity_config::ConfigProblem>> {
-    let old: Vec<String> = peers
-        .iter()
-        .filter(|(_, protocol)| {
-            !protocol
-                .as_deref()
-                .is_some_and(super::view::supports_inline_transcoding)
-        })
-        .map(|(id, protocol)| match protocol {
-            Some(protocol) => format!("{id} (cluster protocol {protocol})"),
-            None => format!("{id} (cluster protocol not known: no answer)"),
-        })
-        .collect();
+    let old = older_than(peers, super::view::supports_inline_transcoding);
     if old.is_empty() {
         return Ok(());
     }
     let message = |what: &str| {
         format!(
-            "not every node of the cluster can run {what} yet: {} may run an older gammity; \
-             update every node first (and wait until each answers), or transcode with a \
-             separate transcoder (transcoders[])",
-            old.join(", ")
+            "{}, or transcode with a separate transcoder (transcoders[])",
+            not_every_node(what, &old)
         )
     };
     let problem = |path: String, what: &str| gammity_config::ConfigProblem {
@@ -1325,6 +1323,118 @@ pub fn inline_version_gate(
             "settings.transcoding.separate_streams".to_owned(),
             "the setting separate_streams",
         ));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems)
+    }
+}
+
+/// The peers (id and the protocol version its status reports, `None` when it is not known)
+/// that may run a build without a feature `supports` says a protocol has, for people. A node
+/// whose protocol is not known counts as old.
+fn older_than(peers: &[(String, Option<String>)], supports: fn(&str) -> bool) -> Vec<String> {
+    peers
+        .iter()
+        .filter(|(_, protocol)| !protocol.as_deref().is_some_and(supports))
+        .map(|(id, protocol)| match protocol {
+            Some(protocol) => format!("{id} (cluster protocol {protocol})"),
+            None => format!("{id} (cluster protocol not known: no answer)"),
+        })
+        .collect()
+}
+
+/// The message of a version gate.
+fn not_every_node(what: &str, old: &[String]) -> String {
+    format!(
+        "not every node of the cluster can run {what} yet: {} may run an older gammity; \
+         update every node first (and wait until each answers)",
+        old.join(", ")
+    )
+}
+
+/// The version gate of node-level sharing (AD-N15): a change of shared config that brings in
+/// a node policy (`cluster.nodes[].sync`, `.dvr` or `.transcoding`, the same keys of a neighbor
+/// node) or
+/// `own` (of the
+/// cluster or a group), or changes one, is refused while a node of the cluster may run a
+/// build before cluster protocol 1.2: such a node ignores the policies of the manifest (it
+/// would take what it should not) and refuses a document with `own` as a whole. Fails closed
+/// like the inline gate; removing a policy passes.
+pub fn node_policy_gate(
+    before: &Config,
+    after: &Config,
+    peers: &[(String, Option<String>)],
+) -> Result<(), Vec<gammity_config::ConfigProblem>> {
+    let (Some(b), Some(a)) = (before.cluster.as_ref(), after.cluster.as_ref()) else {
+        return Ok(());
+    };
+    let old = older_than(peers, super::view::supports_node_policy);
+    if old.is_empty() {
+        return Ok(());
+    }
+    let problem = |path: String, what: &str| gammity_config::ConfigProblem {
+        path,
+        message: not_every_node(what, &old),
+        line: None,
+        column: None,
+    };
+    let own = |sync: Option<&gammity_config::model::ClusterSync>| {
+        sync.map(|s| s.own.clone()).unwrap_or_default()
+    };
+    let mut problems = Vec::new();
+    if !own(a.sync.as_ref()).is_empty() && own(a.sync.as_ref()) != own(b.sync.as_ref()) {
+        problems.push(problem(
+            "cluster.sync.own".to_owned(),
+            "fields of shared streams that each node keeps for itself (own)",
+        ));
+    }
+    for (i, g) in a.groups.iter().enumerate() {
+        let prior = b
+            .groups
+            .iter()
+            .find(|p| p.id == g.id)
+            .and_then(|p| p.sync.as_ref());
+        if !own(g.sync.as_ref()).is_empty() && own(g.sync.as_ref()) != own(prior) {
+            problems.push(problem(
+                format!("cluster.groups[{i}].sync.own"),
+                "fields of shared streams that each node keeps for itself (own)",
+            ));
+        }
+    }
+    for (j, n) in a.nodes.iter().enumerate() {
+        let at = || {
+            n.node.made().map_or_else(
+                || format!("cluster.nodes[{j}]"),
+                gammity_config::model::Made::path,
+            )
+        };
+        let prior = b.node(&n.id);
+        if n.sync.is_some() && prior.and_then(|p| p.sync.as_ref()) != n.sync.as_ref() {
+            problems.push(problem(
+                format!("{}.sync", at()),
+                "a node that takes less of the shared config (sync of a node)",
+            ));
+        }
+        // A DVR policy fails closed the same way (AD-N11): an older node would record, keep
+        // and copy what the policy says it must not.
+        if n.dvr.is_some() && prior.and_then(|p| p.dvr.as_ref()) != n.dvr.as_ref() {
+            problems.push(problem(
+                format!("{}.dvr", at()),
+                "a DVR policy of a node (dvr of a node)",
+            ));
+        }
+        // So does a transcoding policy (AD-N13): an older node would run the profile's
+        // settings, which the policy says are too heavy for it.
+        if n.transcoding.is_some()
+            && prior.and_then(|p| p.transcoding.as_ref()) != n.transcoding.as_ref()
+        {
+            problems.push(problem(
+                format!("{}.transcoding", at()),
+                "a transcoding policy of a node (transcoding of a node)",
+            ));
+        }
     }
     if problems.is_empty() {
         Ok(())
@@ -1421,6 +1531,171 @@ mod tests {
                 .message
                 .contains("c (cluster protocol not known")
         );
+    }
+
+    fn policy(json: &str) -> Config {
+        gammity_config::parse_str(&format!(
+            r#"{{ "version": 1, "cluster": {{ "id": "a",
+                "secret": "test-cluster-secret-0123456789abcdef", "allow_plaintext": true,
+                "sync": {{ "share": ["streams"] {json} }},
+                "nodes": [ {{ "id": "a", "url": "http://127.0.0.1:1", "roles": ["controller"] }} ] }},
+              "nodes": [ {{ "id": "b", "relation": "neighbor", "url": "http://127.0.0.1:2" }} ] }}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_node_policy_waits_until_every_node_speaks_1_2() {
+        let plain = policy("");
+        let mut narrowed = plain.clone();
+        narrowed.nodes[0] = serde_json::from_value(serde_json::json!({
+            "id": "b", "relation": "neighbor", "url": "http://127.0.0.1:2",
+            "sync": { "streams": "none" } }))
+        .unwrap();
+        narrowed.resolve();
+        let own = policy(r#", "own": ["inputs"]"#);
+        let new = [("b".to_owned(), Some("1.2".to_owned()))];
+        let old = [("b".to_owned(), Some("1.1".to_owned()))];
+        let unknown = [("b".to_owned(), None)];
+        assert!(node_policy_gate(&plain, &narrowed, &new).is_ok());
+        assert!(node_policy_gate(&plain, &own, &new).is_ok());
+        // A node on 1.1: refused with the message of the version gates, at the place the
+        // policy is written.
+        let p = node_policy_gate(&plain, &narrowed, &old).unwrap_err();
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].path, "nodes[0].sync");
+        assert!(
+            p[0].message
+                .starts_with("not every node of the cluster can run")
+                && p[0].message.contains("b (cluster protocol 1.1)")
+                && p[0].message.contains("update every node first"),
+            "{}",
+            p[0].message
+        );
+        let p = node_policy_gate(&plain, &own, &unknown).unwrap_err();
+        assert_eq!(p[0].path, "cluster.sync.own");
+        assert!(p[0].message.contains("not known"));
+        // Unchanged policies pass, and so does removing one.
+        assert!(node_policy_gate(&narrowed, &narrowed, &old).is_ok());
+        assert!(node_policy_gate(&narrowed, &plain, &old).is_ok());
+        assert!(node_policy_gate(&own, &plain, &old).is_ok());
+    }
+
+    /// A 0.8.0 member reads the manifest of the shared state with `ClusterSync` and
+    /// `ClusterGroup` that refuse unknown fields (its schema is the fixture of the pairing
+    /// tests): a manifest that carries `own` does not parse there, so the whole shared state
+    /// is refused. The gate must therefore stop `own` while any member may be older.
+    #[test]
+    fn own_in_a_manifest_does_not_parse_on_0_8_0_so_it_is_gated() {
+        let schema: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../gammity/tests/fixtures/cluster-0.8.0.schema.json"
+        ))
+        .unwrap();
+        let sync = &schema["$defs"]["ClusterSync"];
+        assert_eq!(sync["additionalProperties"], false);
+        assert!(sync["properties"].get("own").is_none());
+        assert!(sync["properties"].get("share").is_some());
+        // The manifest of a cluster with `own` writes the field into `sync`.
+        let with_own = policy(r#", "own": ["inputs"]"#);
+        let manifest = gammity_config::shared::Manifest::of(with_own.cluster.as_ref().unwrap());
+        let json = serde_json::to_value(&manifest).unwrap();
+        assert_eq!(json["sync"]["own"][0], "inputs");
+        // Every release before 1.2 refuses it: changing or setting `own` is refused, for the
+        // cluster and for a group, for an old and for an unknown member.
+        let plain = policy("");
+        let old = [("b".to_owned(), Some("1.1".to_owned()))];
+        let unknown = [("b".to_owned(), None)];
+        for peers in [&old[..], &unknown[..]] {
+            let p = node_policy_gate(&plain, &with_own, peers).unwrap_err();
+            assert_eq!(p[0].path, "cluster.sync.own");
+            assert!(
+                p[0].message
+                    .starts_with("not every node of the cluster can run")
+            );
+            // Changing the list is a change as well.
+            let other = policy(r#", "own": ["outputs"]"#);
+            assert!(node_policy_gate(&with_own, &other, peers).is_err());
+        }
+        let group_own = |own: &str| {
+            let mut c = policy("");
+            c.cluster.as_mut().unwrap().groups = serde_json::from_value(serde_json::json!([
+                { "id": "g", "nodes": ["b"], "sync": { "share": ["users"], "own": [own] } }
+            ]))
+            .unwrap();
+            c
+        };
+        let p = node_policy_gate(&plain, &group_own("inputs"), &old).unwrap_err();
+        assert_eq!(p[0].path, "cluster.groups[0].sync.own");
+        // A newer cluster passes, and so does leaving it as it is.
+        let new = [("b".to_owned(), Some("1.2".to_owned()))];
+        assert!(node_policy_gate(&plain, &with_own, &new).is_ok());
+        assert!(node_policy_gate(&with_own, &with_own, &old).is_ok());
+    }
+
+    #[test]
+    fn a_dvr_policy_of_a_node_waits_until_every_node_speaks_1_2() {
+        let plain = policy("");
+        let mut recording = plain.clone();
+        recording.nodes[0] = serde_json::from_value(serde_json::json!({
+            "id": "b", "relation": "neighbor", "url": "http://127.0.0.1:2",
+            "dvr": { "record": { "tags": ["important"] }, "retention_h": 120,
+                     "storage_sync": false, "fallback": "redirect" } }))
+        .unwrap();
+        recording.resolve();
+        let new = [("b".to_owned(), Some("1.2".to_owned()))];
+        let old = [("b".to_owned(), Some("1.1".to_owned()))];
+        assert!(node_policy_gate(&plain, &recording, &new).is_ok());
+        let p = node_policy_gate(&plain, &recording, &old).unwrap_err();
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].path, "nodes[0].dvr");
+        assert!(
+            p[0].message.contains("b (cluster protocol 1.1)"),
+            "{}",
+            p[0].message
+        );
+        // A changed policy is gated too; an unchanged or removed one passes.
+        let mut changed = recording.clone();
+        changed.nodes[0] = serde_json::from_value(serde_json::json!({
+            "id": "b", "relation": "neighbor", "url": "http://127.0.0.1:2",
+            "dvr": { "record": "none" } }))
+        .unwrap();
+        changed.resolve();
+        assert!(node_policy_gate(&recording, &changed, &old).is_err());
+        assert!(node_policy_gate(&recording, &recording, &old).is_ok());
+        assert!(node_policy_gate(&recording, &plain, &old).is_ok());
+    }
+
+    #[test]
+    fn a_transcoding_policy_of_a_node_waits_until_every_node_speaks_1_2() {
+        let plain = policy("");
+        let mut lighter = plain.clone();
+        lighter.nodes[0] = serde_json::from_value(serde_json::json!({
+            "id": "b", "relation": "neighbor", "url": "http://127.0.0.1:2",
+            "transcoding": { "profiles": [ { "id": "hd", "hw": "none",
+                "rendition_overrides": [ { "id": "1080p", "video": { "bitrate_kbps": 3000 } } ] } ] } }))
+        .unwrap();
+        lighter.resolve();
+        let new = [("b".to_owned(), Some("1.2".to_owned()))];
+        let old = [("b".to_owned(), Some("1.1".to_owned()))];
+        assert!(node_policy_gate(&plain, &lighter, &new).is_ok());
+        let p = node_policy_gate(&plain, &lighter, &old).unwrap_err();
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].path, "nodes[0].transcoding");
+        assert!(
+            p[0].message.contains("b (cluster protocol 1.1)"),
+            "{}",
+            p[0].message
+        );
+        // A changed policy is gated too; an unchanged or removed one passes.
+        let mut changed = lighter.clone();
+        changed.nodes[0] = serde_json::from_value(serde_json::json!({
+            "id": "b", "relation": "neighbor", "url": "http://127.0.0.1:2",
+            "transcoding": { "profiles": [ { "id": "hd", "on_full": "cpu" } ] } }))
+        .unwrap();
+        changed.resolve();
+        assert!(node_policy_gate(&lighter, &changed, &old).is_err());
+        assert!(node_policy_gate(&lighter, &lighter, &old).is_ok());
+        assert!(node_policy_gate(&lighter, &plain, &old).is_ok());
     }
 
     #[test]

@@ -35,7 +35,7 @@ test('the cluster settings page is clean too', async ({ page }) => {
     asked.push(d.message());
     void d.dismiss();
   });
-  await page.goto('/#/cluster/settings');
+  await page.goto('/#/nodes/settings');
   await page.waitForTimeout(800);
   await expect(page.getByText('You have unsaved changes.')).toHaveCount(0);
   expect(asked).toEqual([]);

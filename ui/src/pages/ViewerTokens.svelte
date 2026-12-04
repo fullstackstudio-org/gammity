@@ -34,7 +34,7 @@
   import Icon from '../lib/components/Icon.svelte';
   import Modal from '../lib/components/Modal.svelte';
   import PageHeader from '../lib/components/PageHeader.svelte';
-  import './link/drawer.css';
+  import '../lib/drawer.css';
 
   const uid = $props.id();
   const origin = window.location.origin;

@@ -40,6 +40,8 @@ pub const OUTPUTS: &str = "outputs";
 pub const CLI: &str = "cli";
 /// `gammity check`.
 pub const CHECK: &str = "cli#gammity-check";
+/// `gammity config convert-nodes`.
+pub const CONVERT_NODES: &str = "cli#gammity-config-convert-nodes";
 /// `gammity doctor tls`.
 pub const DOCTOR_TLS: &str = "tls#gammity-doctor-tls";
 /// The DNS check of Let's Encrypt.
@@ -90,6 +92,7 @@ pub const ALL: &[&str] = &[
     OUTPUTS,
     CLI,
     CHECK,
+    CONVERT_NODES,
     DOCTOR_TLS,
     LE_DNS,
     LE_CHALLENGE,

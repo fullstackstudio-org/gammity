@@ -1,0 +1,592 @@
+{
+  "$comment": "The cluster section as gammity 0.8.0 reads it (from schema/gammity.schema.json at v0.8.0). Every object refuses unknown fields.",
+  "$ref": "#/$defs/Cluster",
+  "$defs": {
+    "BalancerSettings": {
+      "additionalProperties": false,
+      "description": "How the balancer picks a delivery node (`cluster.balancer`). It only acts on nodes\nwith the `balancer` role, and the settings are read per request, so a change applies live.",
+      "properties": {
+        "max_load": {
+          "default": 0.85,
+          "description": "A node whose scarcest resource (CPU, outgoing bandwidth or viewer sessions, as far as\nit reports a capacity) is used above this share counts as full: it is only chosen\nwhen no other delivery node is available. Default: 0.85.",
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.05,
+          "type": "number"
+        },
+        "zones": {
+          "description": "Client networks and the zone they belong to (at most 64): a client in `cidr` is sent\nto a node of that `zone` (`cluster.nodes[].zone`) while one of them is available. The\nfirst matching entry wins; a client that matches none is not tied to a zone.",
+          "items": {
+            "$ref": "#/$defs/BalancerZone"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "BalancerZone": {
+      "additionalProperties": false,
+      "description": "A client network and its zone (`cluster.balancer.zones[]`).",
+      "properties": {
+        "cidr": {
+          "$ref": "#/$defs/Cidr",
+          "description": "The client network, for example `10.1.0.0/16`."
+        },
+        "zone": {
+          "description": "The zone of the nodes these clients prefer.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cidr",
+        "zone"
+      ],
+      "type": "object"
+    },
+    "Cidr": {
+      "description": "An IP network in CIDR notation, for example `10.0.0.0/8`. A bare address means a single host.",
+      "examples": [
+        "10.0.0.0/8",
+        "2001:db8::/32",
+        "192.168.1.10"
+      ],
+      "type": "string"
+    },
+    "Cluster": {
+      "additionalProperties": false,
+      "description": "The cluster this node belongs to.",
+      "properties": {
+        "allow_plaintext": {
+          "description": "Allow `http://` node URLs without `tls`. Node-to-node traffic is then readable on the\nnetwork (requests stay signed): only for a private network.",
+          "type": "boolean"
+        },
+        "balancer": {
+          "$ref": "#/$defs/BalancerSettings",
+          "description": "The balancer: how nodes with the `balancer` role answer `/lb/`."
+        },
+        "dead_after_ms": {
+          "default": 4000,
+          "description": "A node that has not answered for this long is `down`. Default: 4000.",
+          "format": "uint32",
+          "maximum": 600000,
+          "minimum": 1000,
+          "type": "integer"
+        },
+        "dvr_fallback": {
+          "$ref": "#/$defs/DvrFallback",
+          "default": "redirect",
+          "description": "What a node does with a catch-up (DVR) request for a range its own archive lacks when\nanother node's archive holds it: `redirect` (default) answers `302`\nto that node's `play_url`; `proxy` authorises the viewer here and relays the answer of\nthat node over the cluster link (for nodes viewers cannot reach); `off` answers `404`.\nRead per request, so a change applies live."
+        },
+        "groups": {
+          "description": "Sets of nodes that share work for some roles. A role in a group must be held by every\nmember.",
+          "items": {
+            "$ref": "#/$defs/ClusterGroup"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "The id of this node; it must be one of `nodes[].id`. Changing it needs a restart.",
+          "type": "string"
+        },
+        "lease_ms": {
+          "default": 3000,
+          "description": "Length of a controller lease (used by the controller election). Default: 3000.",
+          "format": "uint32",
+          "maximum": 60000,
+          "minimum": 1000,
+          "type": "integer"
+        },
+        "next_secret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "deprecated": true,
+          "description": "Deprecated (advanced): a secret already accepted for a rotation by hand. gammity\nrotates the cluster key by itself; this stays valid for clusters that rotate by hand."
+        },
+        "nodes": {
+          "description": "Every node of the cluster, this one included (at most 64).",
+          "items": {
+            "$ref": "#/$defs/ClusterNode"
+          },
+          "type": "array"
+        },
+        "previous_secret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "deprecated": true,
+          "description": "Deprecated (advanced): a secret still accepted from a rotation by hand. gammity\nrotates the cluster key by itself; this stays valid for clusters that rotate by hand."
+        },
+        "scheduler": {
+          "$ref": "#/$defs/SchedulerSettings",
+          "description": "The scheduler of the controller: how jobs of placed streams and\ntranscoders are moved between nodes."
+        },
+        "secret": {
+          "$ref": "#/$defs/Secret",
+          "description": "The cluster secret the cluster starts with (a join code fills it in). Every\nnode-to-node request is signed with keys derived from the cluster key; it never travels\nover the network in the clear. gammity rotates the key by itself (every 30 days, the\nold key stays accepted for 7 days) and keeps the rotated keys in its own state\n(`<data_dir>/cluster/keyring.json`), not in this file: this value stays as written.\nChanging it here replaces the rotated key on this node (do it on every node, as after\na leak). With `${env:NAME}` the secret is managed in the variable and gammity does not\nrotate it. Whoever holds the key has full access to the cluster. At least 32\ncharacters."
+        },
+        "srt_latency_ms": {
+          "description": "SRT latency in milliseconds for hops over SRT that have none of their own; the pull\nuses the larger of this and what the providing node offers. Default: what the\nproviding node offers (200 ms unless its link output says otherwise).",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 20,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "standby": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClusterStandby"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The hot-standby pair: two nodes run every stream warm, and the\noutputs that must not exist twice (multicast, modulators, SRT callers, RTMP and HTTP\npush, Simulcrypt) send only on the active one. Exclusive with `placement` and with the\n`controller` role. Changing it needs a restart."
+        },
+        "sync": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClusterSync"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What every node shares through the controller: sections and\nselectors such as `\"softcam\"`, `\"epg.sources\"`, `\"settings.failover\"`,\n`\"streams:tag=news\"`, `\"streams:id=npo-*\"` or `\"defaults\"`. Everything not listed stays\nlocal to the node. A group's `sync` wins for its members, section by section. Absent\nhere and on every group: nothing is shared."
+        },
+        "tls": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClusterTls"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Mutual TLS for the cluster listeners and the cluster client: listeners with the\n`cluster` role present `cert` and require a client certificate that chains to `ca`;\nthe client presents the same certificate and verifies peers against `ca`."
+        },
+        "transport": {
+          "$ref": "#/$defs/ClusterTransport",
+          "default": "http",
+          "description": "How a node pulls a stream from another node: `http` (default;\nHTTP-TS on the cluster link) or `srt` (the link's SRT transport, for lossy hops). It\nis the default for every hop; `transport_rules` override it per pair of nodes, groups\nor zones. A `gammity` input with its own `transport` other than `auto` wins over both."
+        },
+        "transport_rules": {
+          "description": "Transport per pair of nodes, groups or zones (at most 64). A hop between two nodes\ntakes the transport of the most specific rule that covers it (a node id counts more\nthan a group, a group more than a zone; equal: the first rule); a hop no rule covers\ntakes `transport`. Changing the rules applies live: a running pull whose transport\nchanged is restarted, the others are left alone.",
+          "items": {
+            "$ref": "#/$defs/TransportRule"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "secret",
+        "nodes"
+      ],
+      "type": "object"
+    },
+    "ClusterGroup": {
+      "additionalProperties": false,
+      "description": "A named set of nodes that share work for some roles.",
+      "properties": {
+        "id": {
+          "description": "Group id, unique among the groups.",
+          "type": "string"
+        },
+        "nodes": {
+          "description": "The member nodes, by id.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "roles": {
+          "description": "The roles the group shares; every member must hold each of them.",
+          "items": {
+            "$ref": "#/$defs/ClusterRole"
+          },
+          "type": "array"
+        },
+        "sync": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClusterSync"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the members share through the controller (see `cluster.sync`). For a section\nit names, this wins over `cluster.sync` for the members. A node in several groups\ngets the parts of all of them; two of its groups sharing the same part is an error."
+        }
+      },
+      "required": [
+        "id",
+        "nodes"
+      ],
+      "type": "object"
+    },
+    "ClusterNode": {
+      "additionalProperties": false,
+      "description": "One node of the cluster.",
+      "properties": {
+        "api_url": {
+          "description": "Base URL of the node's dashboard and API, for example `https://n1.example:8000`. A\nnode that refuses a change of shared config (`409 not_controller`) names the\ncontroller's `api_url`, so the dashboard can send the operator there.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "capacity": {
+          "$ref": "#/$defs/NodeCapacity",
+          "description": "Declared limits per resource; what is not declared is probed or unlimited."
+        },
+        "fingerprint": {
+          "description": "The SHA-256 fingerprint of the certificate the node's cluster listener presents (64\nhex digits, `:` between the bytes allowed). Filled in by joining with a join code:\nthe cluster client accepts that certificate from any node even when the\nsystem does not trust it (a self-signed one); a certificate the system trusts is\naccepted as well, so a renewal by a trusted CA needs no change. Ignored with `tls`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Node id, unique in the cluster (letters, digits, `-`, `_`, `.`).",
+          "type": "string"
+        },
+        "play_url": {
+          "description": "Base URL viewers use to reach the node (redirects of the balancer and of catch-up);\ndefault: none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "roles": {
+          "description": "What the node may do.",
+          "items": {
+            "$ref": "#/$defs/ClusterRole"
+          },
+          "type": "array"
+        },
+        "url": {
+          "description": "Base URL of the node's cluster listener, for example `https://10.0.0.11:8443`.",
+          "type": "string"
+        },
+        "zone": {
+          "description": "Location label (a site or a data centre), for placement and the balancer.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "url"
+      ],
+      "type": "object"
+    },
+    "ClusterRole": {
+      "description": "What a node may do. Roles are composable; a small setup gives one node all of\nthem.",
+      "oneOf": [
+        {
+          "const": "controller",
+          "description": "May be elected controller (1, 3 or 5 nodes have it).",
+          "type": "string"
+        },
+        {
+          "const": "ingest",
+          "description": "Receives sources: tuners, CAM, IP, RTMP, SRT.",
+          "type": "string"
+        },
+        {
+          "const": "transcode",
+          "description": "Runs transcoders.",
+          "type": "string"
+        },
+        {
+          "const": "dvr",
+          "description": "Records archives.",
+          "type": "string"
+        },
+        {
+          "const": "origin",
+          "description": "Keeps processed streams available for other nodes.",
+          "type": "string"
+        },
+        {
+          "const": "deliver",
+          "description": "Packages and serves streams to viewers.",
+          "type": "string"
+        },
+        {
+          "const": "balancer",
+          "description": "Redirects viewers to a delivery node (`/lb/`).",
+          "type": "string"
+        }
+      ]
+    },
+    "ClusterStandby": {
+      "additionalProperties": false,
+      "description": "The hot-standby pair (`cluster.standby`).\n\nThe two nodes exchange a heartbeat every 300 ms. At start a node waits `dead_after_ms`\nfor its peer: when the peer is active it becomes passive; when the peer does not answer\nit becomes active, but only while a majority of the `witness` targets is reachable (an\nisolated node stays passive); when both start together the higher `priority` wins, then\nthe lower node id. A node that comes back stays passive unless `preempt`. Two actives\nafter a partition heals: the one that ranks lower becomes passive at once.",
+      "properties": {
+        "dead_after_ms": {
+          "default": 1500,
+          "description": "The peer is down when its heartbeat has not been answered for this long, in\nmilliseconds (1000 to 60000). Default: 1500.",
+          "format": "uint32",
+          "maximum": 60000,
+          "minimum": 1000,
+          "type": "integer"
+        },
+        "peer": {
+          "description": "The other node of the pair (an id of `cluster.nodes`).",
+          "type": "string"
+        },
+        "preempt": {
+          "default": false,
+          "description": "A node that comes back takes the active role from a peer that ranks lower (the peer\nhands it over first, so there are never two actives). Default: false (a returning\nnode stays passive).",
+          "type": "boolean"
+        },
+        "preempt_delay_ms": {
+          "default": 30000,
+          "description": "With `preempt`: how long a returning node runs, and its streams with outputs that\nsend only on the active node must be on air, before it asks for the role, in\nmilliseconds (0 to 3600000). Default: 30000.",
+          "format": "uint32",
+          "maximum": 3600000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "priority": {
+          "default": 100,
+          "description": "The rank of this node when both decide at once (0 to 1000, higher wins; equal: the\nlower node id). Default: 100.",
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "witness": {
+          "description": "Things a node must reach before it takes the active role from a peer it cannot hear\n(at most 8): `tcp://host:port` (a TCP connect) or an `http://` / `https://` URL (a GET\nanswered below 500). A majority must answer. Use things on the path to the viewers,\nsuch as the gateway. Empty: a node that cannot hear its peer always becomes active.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "peer"
+      ],
+      "type": "object"
+    },
+    "ClusterSync": {
+      "additionalProperties": false,
+      "description": "What a cluster or a group shares through the controller.",
+      "properties": {
+        "exclude": {
+          "description": "Parts of what `share` names that stay local: a part of a shared section\n(`\"epg.sources\"`) or entries of a shared list (`\"streams:tag=local\"`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "share": {
+          "description": "The shared parts: a section (`\"auth\"`), a part of a section (`\"epg.sources\"`,\n`\"settings.failover\"`, `\"link.mirrors\"`), entries of a list by tag or id pattern\n(`\"streams:tag=news\"`, `\"streams:id=npo-*\"`), `\"<section>:none\"` (local, also when the\nwhole cluster shares it), or `\"defaults\"` (auth, users, api_tokens, epg, monitoring,\nstreams, multiplexes, transcoders, transcode_profiles, softcam, cas and link.mirrors).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ClusterTls": {
+      "additionalProperties": false,
+      "description": "Mutual TLS material for the cluster (PEM files).",
+      "properties": {
+        "ca": {
+          "description": "The CA (PEM) that every node certificate must chain to.",
+          "type": "string"
+        },
+        "cert": {
+          "description": "This node's certificate chain (PEM).",
+          "type": "string"
+        },
+        "key": {
+          "description": "This node's private key (PEM file path).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ca",
+        "cert",
+        "key"
+      ],
+      "type": "object"
+    },
+    "ClusterTransport": {
+      "description": "The transport of a hop between two nodes (`cluster.transport`).",
+      "oneOf": [
+        {
+          "const": "http",
+          "description": "HTTP-TS on the cluster link (the default; TCP, TLS and signing of the cluster).",
+          "type": "string"
+        },
+        {
+          "const": "srt",
+          "description": "SRT on the providing node's `link.srt_port`, authorised in the handshake with the link\nkeys derived from the cluster secret.",
+          "type": "string"
+        }
+      ]
+    },
+    "DvrFallback": {
+      "description": "What a node does with a catch-up request for a range only another node has\n(`cluster.dvr_fallback`).",
+      "oneOf": [
+        {
+          "const": "redirect",
+          "description": "`302` to the `play_url` of a node that has the range, same path and query, marked\nwith `_r=1` so the other node never redirects again (the default).",
+          "type": "string"
+        },
+        {
+          "const": "proxy",
+          "description": "Authorise the viewer on this node and relay the answer of a node that has the range\nover the cluster link.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "`404`: only what this node recorded itself.",
+          "type": "string"
+        }
+      ]
+    },
+    "NodeCapacity": {
+      "additionalProperties": false,
+      "description": "Declared capacity of a node. Every field is optional.",
+      "properties": {
+        "cpu": {
+          "description": "CPU cores available to gammity (default: the cores of the machine).",
+          "format": "double",
+          "minimum": 0.1,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "dvr_gb": {
+          "description": "Archive space, GB (default: the free space of the archive filesystem).",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "mbps_in": {
+          "description": "Incoming bandwidth, Mbit/s. Default: the link speed detected on the network interface\nthe node serves on (Linux); nothing detected is no limit. The scheduler, the balancer\nand the nodes that pull from this one count against it.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "mbps_out": {
+          "description": "Outgoing bandwidth, Mbit/s. Default: the link speed detected on the network interface\nthe node serves on (Linux); nothing detected is no limit. The scheduler, the balancer\nand the nodes that pull from this one count against it.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sessions": {
+          "description": "Viewer sessions.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RebalanceMode": {
+      "description": "When the scheduler rebalances (`cluster.scheduler.rebalance`).",
+      "oneOf": [
+        {
+          "const": "manual",
+          "description": "Only when asked (`POST /api/v1/cluster/rebalance`).",
+          "type": "string"
+        },
+        {
+          "const": "auto",
+          "description": "Also by itself, guarded (one job per 30 s, a node above 85% and another below 50%).",
+          "type": "string"
+        }
+      ]
+    },
+    "SchedulerSettings": {
+      "additionalProperties": false,
+      "description": "The scheduler of the controller (`cluster.scheduler`).",
+      "properties": {
+        "rebalance": {
+          "$ref": "#/$defs/RebalanceMode",
+          "description": "When jobs move to even out the load of a group. `manual` (default): only on\n`POST /api/v1/cluster/rebalance`. `auto`: also by itself, at most one job per 30 s and\nonly while a node of a group is above 85% of a resource and another member below 50%.\nExclusive jobs (tuners, push outputs, Simulcrypt) never move for balance."
+        }
+      },
+      "type": "object"
+    },
+    "Secret": {
+      "description": "A secret value. Either a literal or a reference `${env:NAME}` to an environment variable that is resolved when the value is used.",
+      "type": "string"
+    },
+    "TransportRule": {
+      "additionalProperties": false,
+      "description": "A transport for the hops between two sets of nodes (`cluster.transport_rules[]`).\n\nEach side lists selectors: a node id, a group id, or `zone:<name>` (the nodes with that\n`zone`). A hop (one node pulling a stream from another) is covered when one end is on side\n`a` and the other on side `b`, in either direction. When several rules cover a hop the most\nspecific wins: per side a node id counts 3, a group 2 and a zone 1 (the best selector that\nmatches), and the rule with the highest sum wins; equal sums go to the first rule in the\nlist.",
+      "properties": {
+        "a": {
+          "description": "One side of the hop: node ids, group ids or `zone:<name>`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "b": {
+          "description": "The other side of the hop.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "latency_ms": {
+          "description": "SRT latency in milliseconds for these hops (only with `srt`). Default:\n`cluster.srt_latency_ms`, else what the providing node offers.",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 20,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "transport": {
+          "$ref": "#/$defs/ClusterTransport",
+          "description": "The transport of the covered hops."
+        }
+      },
+      "required": [
+        "a",
+        "b",
+        "transport"
+      ],
+      "type": "object"
+    }
+  }
+}

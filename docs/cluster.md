@@ -9,6 +9,12 @@ controller.
 
 Without a `cluster` section gammity is a single server and none of this runs.
 
+> [!NOTE]
+> In the dashboard a cluster is managed under **Nodes**: its members are *neighbor* nodes, and what they take of the
+> shared configuration, what they record and how they transcode is set per node. This page explains how the cluster
+> works; for adding servers and per-node choices start at [nodes.md](nodes.md). The members can be written as `nodes[]`
+> entries with `relation: "neighbor"` or, as in the examples on this page, as `cluster.nodes`; both mean the same.
+
 ## A minimal cluster
 
 Every node has the same `nodes` and `groups`, its own `id`, and the same secret. Three nodes on a private network:
@@ -61,7 +67,7 @@ The other two nodes use the same file with their own `id` (and their own listene
 | `transport` | `http` | How a node pulls a stream from another node: `http` (HTTP-TS) or `srt`. The default of every hop; see [Transport per hop](#transport-per-hop-srt-between-sites). |
 | `srt_latency_ms` | what the providing node offers | SRT latency (20 to 10000) for hops over SRT that have none of their own. |
 | `transport_rules[]` | none | Transport per pair of nodes, groups or zones: `{ "a", "b", "transport", "latency_ms" }`, at most 64. |
-| `dvr_fallback` | `redirect` | What a node does with a catch-up request for a range its own archive lacks and another node holds: `redirect`, `proxy` or `off`; see [Catch-up from the node that has the range](#catch-up-from-the-node-that-has-the-range). |
+| `dvr_fallback` | `proxy` (`redirect` before 0.8.2) | What a node does with a catch-up request for a range its own archive lacks and another node holds: `proxy`, `redirect` or `off`; a node's own `dvr.fallback` wins. Left out, an encrypted archive is redirected. See [Catch-up from the node that has the range](#catch-up-from-the-node-that-has-the-range). |
 | `balancer` | `{ "max_load": 0.85, "zones": [] }` | How nodes with the `balancer` role answer `/lb/`; see [The balancer](#the-balancer). |
 
 A node (`nodes[]`):
@@ -74,6 +80,10 @@ A node (`nodes[]`):
 | `roles` | What the node may do: `controller`, `ingest`, `transcode`, `dvr`, `origin`, `deliver`, `balancer`. |
 | `zone` | A location label (site, data centre). |
 | `capacity` | Declared limits: `cpu` (cores), `mbps_in`, `mbps_out`, `sessions`, `dvr_gb`. What is not declared is probed (CPU cores, tuners, the link speed of the network interface for `mbps_in` and `mbps_out`, see [Bandwidth per node](#bandwidth-per-node)) or unlimited. |
+| `sync` | What the node takes of the shared configuration, see [What one node takes of it](#what-one-node-takes-of-it). Controller-managed. |
+| `dvr` | The node's DVR policy: `record`, `retention_h`, `storage_sync`, `fallback`; see [DVR policy per node](#dvr-policy-per-node). Controller-managed. |
+| `transcoding` | Lighter settings of shared transcode profiles on this node, see [Transcoding per node](#transcoding-per-node). Controller-managed. |
+| `manage` | `{ url, token, name }`: also open this node's dashboard from here, see [nodes.md](nodes.md#dashboard-access). |
 
 A group (`groups[]`) has an `id`, its member `nodes` and the `roles` it shares; every member must hold each of
 those roles. A node may be in several groups.
@@ -181,7 +191,7 @@ environment or a secrets store (`${env:NAME}`), never in a repository. It never 
 
 ### Adding a node with a join code
 
-Nobody copies the cluster secret. On a member (A), **Add node** on the Cluster page (or
+Nobody copies the cluster secret. On a member (A), **Add node, Neighbor** on the Nodes page (or
 `POST /api/v1/cluster/join-codes { "node_id"?, "roles"?, "zone"?, "expires_in_s"?, "allow_insecure"?, "url"? }`) makes a
 one-time **join code** for the new node's id: a random token (160 bits), A's cluster address (this node's `url` in
 `cluster.nodes`, or the optional `url` of the request when the new node reaches A elsewhere, for example over a separate
@@ -191,7 +201,7 @@ of the certificate A's cluster listener presents, and an expiry (15 minutes by d
 once, can be revoked (`DELETE /api/v1/pairing/codes/{id}`, listed by `GET /api/v1/pairing/codes`), and making, using,
 refusing and revoking it are in the audit log. Codes are never logged.
 
-On the new node (B), which needs a listener with the `cluster` role and no `cluster` section yet, **Connect with a code**
+On the new node (B), which needs a listener with the `cluster` role and no `cluster` section yet, **Add node, Neighbor, Join its cluster with a code**
 (or `POST /api/v1/cluster/join { "code", "url", "play_url"?, "api_url"?, "allow_insecure"? }`, where `url` is B's own
 cluster address) connects to A over TLS and accepts **only** the certificate of the fingerprint in the code: another
 certificate stops the join before anything is sent (`fingerprint_mismatch`). B sends the token and its address; A
@@ -201,6 +211,12 @@ for ten minutes, then the audit log says which node needs B added by hand), and 
 the cluster key in use (after an automatic rotation the current key, not the bootstrap secret), nodes, groups and
 settings. B writes it through its normal config write path and becomes a member after
 a restart of gammity (the cluster identity is fixed at start-up). Both sides keep a config version and an audit record.
+These routes write the members in `cluster.nodes`; the same join through `POST /api/v1/nodes/codes` and
+`POST /api/v1/nodes/join` writes every member as a `neighbor` entry of `nodes`, on the new node, on A and on every member A
+tells, and `POST /api/v1/nodes/cluster` starts a cluster with this server as its first node
+([api.md](api.md#nodes-endpoints)).
+A node on 0.8.0 can still join: it gets the cluster section without the fields it does not know (the members'
+`sync` policy and `own` of the cluster and its groups).
 
 - The pairing route `POST /pair/v1/cluster` is served on listeners with the `cluster` role without a signature; the
   code is its only credential. Wrong codes count towards a lockout: 5 per address (the real client, after
@@ -227,7 +243,7 @@ a restart of gammity (the cluster identity is fixed at start-up). Both sides kee
 ### Rotating the cluster key
 
 Nobody rotates the cluster key by hand: gammity does it by itself, and the dashboard shows only one line (Cluster,
-Settings and Settings, Link & cluster): **Cluster key: rotated automatically · last rotation *date* · next *date***,
+Nodes, Settings and Settings, Link & cluster): **Cluster key: rotated automatically · last rotation *date* · next *date***,
 with **Rotate now** for when you think the key leaked.
 
 **Who and when.** The *rotator* is the controller (in a cluster without controller candidates, such as a hot-standby
@@ -640,6 +656,16 @@ pair is not part of this release); a single candidate already works as a majorit
 and the documents (secrets redacted), and per node the shared parts and the scope they come from (`*` for the whole
 cluster, else the group).
 
+### What one node takes of it
+
+A node can take less than its cluster and groups share: `sync` on the node (the `sync` of a neighbor in `nodes[]`)
+narrows the shared channels, multiplexes and transcoders to `"none"` or a selection by id, category or tag, keeps
+parts local (`local`) and keeps fields of the shared channels for itself (`own`: `inputs`, `outputs`, `dvr`,
+`transcode`, `epg`; also valid in `cluster.sync` and `groups[].sync`, as the default of every node). A node can never
+take more than is shared. Like a node's `dvr` and `transcoding` it is written by the controller into every node's file
+and needs cluster protocol 1.2 on every node. The choices, how a narrowed-away channel leaves a node and what the
+dashboard shows are on [nodes.md](nodes.md#sharing-and-inheritance).
+
 ## Placement and the scheduler
 
 A stream can say where its stages run instead of running on every node that has it. The controller turns
@@ -853,6 +879,34 @@ turn do not pass a ladder back and forth, and ladders that want a GPU are never 
 ingest node when the node does not ingest it; the deliver nodes of the source pull the renditions from the transcode
 group, and follow the job to its new node at once ([Stage derivation](#stage-derivation)). An ABR master on a deliver
 node (an HLS output with `variants`) keeps serving while the ladder restarts elsewhere.
+
+### Transcoding per node
+
+`cluster.nodes[].transcoding` (the `transcoding` of a neighbor in `nodes[]`) gives one node lighter settings of
+shared transcode profiles: `profiles[] { id, hw?, on_full?, rendition_overrides[] }`, with the same rendition ids.
+The merge order is profile, then node, then user; the details are in
+[transcoding-profiles.md](transcoding-profiles.md#per-node-in-a-cluster).
+
+```json
+{ "id": "n3", "url": "https://192.0.2.33:8443", "roles": ["transcode"],
+  "transcoding": { "profiles": [ { "id": "hd", "hw": "none",
+    "rendition_overrides": [ { "id": "1080p", "video": { "height": 720, "bitrate_kbps": 3000 } } ] } ] } }
+```
+
+- **The scheduler counts it.** The demand of a ladder (`transcode:<id>`) is computed per candidate node: the node's
+  `hw`, `on_full` and rendition sizes decide which encoders it needs, how many sessions and how much video memory.
+  A ladder that does not fit a weak node at the profile's settings (no NVENC there, too little video memory) fits
+  with the node's override; every other node is asked for the profile's settings.
+- **Applied per node.** Every node applies its own policy to its effective config (only profiles change); its
+  transcoders run with the node's settings, and a change restarts only the transcoders whose settings change, never
+  a stream or its input. `GET /api/v1/transcoders/{id}/effective` and `GET /api/v1/streams/{id}/transcode/effective`
+  show the settings in force on the node that answers.
+- **Controller-managed** like a node's `sync` and `dvr`: the controller writes it into every node's file, and it
+  needs cluster protocol 1.2 on every node (the controller refuses to introduce or change one while a node may run
+  an older build).
+- **On the node page** (Nodes, a neighbor, Transcoding) you see its GPUs with their sessions, the ladders it runs
+  and where, and the profiles it runs lighter, with hardware, a full GPU and bit rate, width and height per
+  rendition.
 
 ### Streams that are transcoded inline
 
@@ -1286,13 +1340,21 @@ providers, the range tables and the view:
 A viewer asks one node for catch-up (`/dvr/{stream}/index-{from}-{duration}.m3u8`, a timeshift, an export, a
 thumbnail, `programme-{unix}.m3u8`); the archive that holds the range may be on another node. When the node's own
 archive does not hold the requested time and the DVR range table of another node does, `cluster.dvr_fallback` decides
-what happens (applied per request, so a change takes effect on a reload):
+what happens (applied per request, so a change takes effect on a reload). The node's own `dvr.fallback`
+([DVR policy per node](#dvr-policy-per-node)) wins over the cluster's setting:
 
 | `dvr_fallback` | The viewer gets |
 | --- | --- |
-| `redirect` (default) | `302` to the `play_url` of a node that has the range: the canonical path `/dvr/{stream}/{file}` (the file name rendered again from what was parsed, so the Flussonic layout lands on it), the same query, with `_r=1` added. The target serves it. |
-| `proxy` | The playlist, segments, clips and thumbnails of that node, through this node: the access policy of *this* node decides first, the request goes to the node over the cluster link, and the answer is rewritten like any catch-up the link relays ([link.md](link.md)). For nodes viewers cannot reach. |
+| `proxy` (default) | The playlist, segments, clips and thumbnails of that node, through this node: the access policy of *this* node decides first, the request goes to the node over the cluster link, and the answer is rewritten like any catch-up the link relays ([link.md](link.md)). Works for nodes viewers cannot reach and needs no `play_url`. |
+| `redirect` | `302` to the `play_url` of a node that has the range: the canonical path `/dvr/{stream}/{file}` (the file name rendered again from what was parsed, so the Flussonic layout lands on it), the same query, with `_r=1` added. The target serves it. |
 | `off` | Only what this node recorded itself; anything else is the `404` it always was. |
+
+**Changed default (0.8.2).** Before 0.8.2 the default was `redirect`. A cluster that leaves `dvr_fallback` out now
+proxies; set `"dvr_fallback": "redirect"` to keep the old behaviour. `GET /api/v1/config/changed-defaults` (System,
+Defaults in the dashboard) lists the setting while it is left out. While it is left out (at the cluster and on the
+node), a stream with `dvr.encryption` is still redirected, because the relay is clear; validation warns when no node
+has a `play_url` for that. Nodes of different versions may briefly apply different defaults during an update; the
+choice is made per request on the node the viewer asked, so this is harmless.
 
 - **The lookup** reads the range tables of the [replication](#dvr-replication-between-nodes) and the node states from
   the cluster view: O(nodes), no I/O on the request path. A node qualifies when it is `up` or `draining` and one range
@@ -1314,7 +1376,8 @@ what happens (applied per request, so a change takes effect on a reload):
   the body; the limits per peer and per viewer stay. A growing playlist (`index-{from}-now`, `timeshift_rel`) keeps its
   node for as long as the client keeps asking, so segment names never jump between two archives. When the node asked
   first fails or answers `404` (its archive moved on since its table was read), the next holder is asked; with none left the viewer gets `502`/`404`. A stream with `dvr.encryption`
-  is not relayed (the other node's segments are clear): use `redirect`, validation warns.
+  is not relayed (the other node's segments are clear): with a written `proxy` validation warns; with the setting
+  left out such a stream is redirected.
 - **A node can be a pure delivery node.** A stream whose `dvr` section has `enabled: false` (and no `sync`) keeps no
   archive; with a cluster its catch-up is redirected or relayed to the recording nodes, its M3U playlist offers the
   catch-up attributes, and the programme lookups (`programme-{unix}.m3u8`, `GET /streams/{id}/dvr/programmes`) and
@@ -1329,6 +1392,37 @@ what happens (applied per request, so a change takes effect on a reload):
   or cluster link from another node is answered from this node's archive (or by its own link relay) and never
   forwarded to a third node.
 - **Outside a cluster** nothing changes: only the link relay of `dvr.sync.mode: "proxy"` exists.
+
+### DVR policy per node
+
+`cluster.nodes[].dvr` (the `dvr` of a neighbor in `nodes[]`) is a policy for one server, applied on top of the
+streams' own `dvr` sections: stream configs are not rewritten per node. Like a node's `sync` it is
+controller-managed: the controller writes it into every node's file, and it needs cluster protocol 1.2 on every
+node (the controller refuses to introduce or change one while a node may run an older build).
+
+```json
+{ "id": "dvr-2", "url": "https://192.0.2.32:8443", "play_url": "https://dvr2.example.net",
+  "roles": ["dvr", "deliver"],
+  "dvr": { "record": { "tags": ["important"] }, "retention_h": 120,
+           "storage_sync": false, "fallback": "proxy" } }
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `record` | all | Which channels this node records: `"all"`, `"none"` or `{ "ids", "categories", "tags" }` (a channel that matches any list). A channel it does not record keeps its catch-up on this node through the fallback, from the nodes that record it. |
+| `retention_h` | none | A ceiling: the node keeps every archive at most this many hours (the lower of this and the stream's `dvr.retention_h`). |
+| `storage_sync` | `true` | `false`: the node exchanges no archive data with other nodes, in either direction. It removes its own `repair` and `mirror` syncs (a `proxy` sync copies nothing and stays), gets no repair sync from the stage derivation, and the other nodes never choose it as a source. |
+| `fallback` | `cluster.dvr_fallback` | `proxy`, `redirect` or `off` for a catch-up request this node cannot answer from its own archive. |
+
+- **Applied per node.** Every node applies its own policy to its effective config: a channel it does not record
+  runs with `dvr.enabled: false` here (only the recorder stops; the stream and its other outputs keep running), and
+  the retention cap is applied to the ones it records. Without a policy the effective config is unchanged.
+- **The scheduler honours it.** A DVR replica (`placement.dvr`) is never placed on a member whose policy does not
+  record the stream; with no other member left the replica is pending, and the reason names the node
+  (`dvr-2: its DVR policy does not record this stream`).
+- **Validation warns** about a policy under which no node that could record a stream with `dvr` does, about
+  `placement.dvr.replicas` larger than the members that record the stream, about a written `redirect` without any
+  `play_url`, about a written `proxy` with an encrypted archive, and about an empty `record` selection.
 
 ## The balancer
 
@@ -1621,14 +1715,16 @@ does not matter.
 
 ## The dashboard
 
-The Cluster page of the dashboard (`#/cluster`) shows the whole cluster from the node the browser talks to. It reads
+The cluster views are tabs of the **Nodes** page (`#/nodes`, with the tabs below when the config has a `cluster`; the
+older addresses `#/cluster/<tab>` open the same tab). The page shows the whole cluster from the node the browser
+talks to. It reads
 one WebSocket topic, `cluster` (`cluster.snapshot` after subscribing, then `cluster.update` once per second while
 something changed; latest wins, a dropped message is replaced by the next), whose message holds the answers of
 `GET /cluster`, `/cluster/jobs`, `/cluster/dvr` and `/cluster/balancer`. No browser-to-peer call is made and no node
 asks another for the page: what a node shows is the view it has (so a node that is cut off shows the others as down,
 and an observer sees exactly the same, read only). The tabs, with a cluster configured:
 
-- **Nodes**: state (with the words, not only a lamp), roles, groups, zone, gammity version, load bars for CPU,
+- **Nodes**: the list of every other server, with the cluster's neighbors in it ([nodes.md](nodes.md)): state (with the words, not only a lamp), roles, groups, zone, gammity version, load bars for CPU,
   outgoing bandwidth (`Out 3.2 / 10 Gbit/s`) and viewer sessions (against the declared or detected capacity; without
   a capacity only the number), GPUs with
   their sessions and memory and a mark when one is degraded, clock skew (red above 5 s), the shared-config state
@@ -1659,10 +1755,12 @@ and an observer sees exactly the same, read only). The tabs, with a cluster conf
   copy, the holes of a repair, and the time held.
 - **Balancer**: per node the status, load, weight and share of the viewers, the redirect counters per reason and the
   last decisions (see [The balancer](#the-balancer)).
-- **Link**: peers, upstreams and mirror rules (see [the link](link.md)); **Shared configuration**: what the nodes take
-  from the controller; **Settings**: the `cluster` section (nodes, groups, scheduler, balancer, standby, the rest
+- **Shared configuration**: what the cluster shares, as the defaults per component, and what each node takes of it
+  (the per-node choices are on the page of the node, see [nodes.md](nodes.md#sharing-and-inheritance));
+  **Settings**: the `cluster` section (groups, scheduler, balancer, standby, the catch-up fallback, the rest
   under Advanced) as the usual schema-driven form with a review before saving. The same keys are also in Settings,
-  Link & cluster.
+  Link & cluster. The link (peers, upstreams, mirror rules) is no tab of its own: its servers are nodes on the list
+  ([the link](link.md)).
 
 Placement is edited where the thing lives. On a stream (Overview, when a cluster is configured) and in a transcoder's
 settings the **Placement** form has group pickers (only groups that share the role the stage needs) with a capacity
@@ -1776,10 +1874,10 @@ other node (in software) and the master keeps advancing. When the GPU node comes
 
 `crates/gammity/tests/cluster_dvr.rs` covers DVR replication with three processes (slow set): a mirror node keeps
 byte-identical sealed extents of the recording node's archive, a third node shows both archives with the mirror's
-provider and lag, and with the recording node killed the mirror serves catch-up alone; two recorders that name the
-DVR group in `sync.from` repair each other, serve the outage of one from the other, and converge without a hole after
-the restart (`GAMMITY_TEST_REPAIR_DOWN_S` shortens the two-minute outage for a quick run). The provider choice is
-tested as a pure function (`cluster/dvr_ranges.rs`).
+provider and lag, and with the recording node killed the mirror serves catch-up alone; two recorders that name the DVR
+group in `sync.from` repair each other, serve the outage of one from the other, and converge without a hole after the
+restart (the outage lasts 45 s; `GAMMITY_TEST_REPAIR_DOWN_S` sets it, default 45, `120` for the two minutes of the
+original acceptance run). The provider choice is tested as a pure function (`cluster/dvr_ranges.rs`).
 
 `crates/gammity/tests/cluster_dvr_catchup.rs` covers the catch-up fallback with three processes (slow set): two
 recording nodes and a delivery node without an archive. The delivery node redirects to a node that has the range

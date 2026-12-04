@@ -942,8 +942,9 @@ impl DvrPlay {
     }
 
     /// Task 15.11 (AD-54): for a request the local archive cannot answer, looks in the DVR
-    /// range tables of the cluster for nodes that hold the range and, per
-    /// `cluster.dvr_fallback`, redirects to one (`302` to its `play_url`, same path and query,
+    /// range tables of the cluster for nodes that hold the range and, per the fallback of this
+    /// node (`nodes::policy::fallback_for`: its `dvr.fallback`, else `cluster.dvr_fallback`),
+    /// redirects to one (`302` to its `play_url`, same path and query,
     /// marked `_r=1`; a marked request is never redirected again), relays from them, or does
     /// nothing. The lookup reads the cluster view only: no I/O, O(nodes). Outside a cluster
     /// this is always [`Fallback::Local`].
@@ -969,12 +970,16 @@ impl DvrPlay {
         let Some(cluster) = self.relay.get().and_then(|r| r.cluster()) else {
             return Ok(Fallback::Local);
         };
-        let mode = self
-            .config
-            .effective()
-            .cluster
-            .as_ref()
-            .map_or(DvrFallback::Off, |c| c.dvr_fallback);
+        // This node's policy, else the cluster's (AD-N16): read per request.
+        let mode = {
+            let config = self.config.effective();
+            let own = config.cluster.as_ref().map_or("", |c| c.id.as_str());
+            gammity_config::nodes::policy::fallback_for(
+                &config,
+                own,
+                stream_dvr.encryption.is_some(),
+            )
+        };
         if mode == DvrFallback::Off {
             return Ok(Fallback::Local);
         }

@@ -201,6 +201,50 @@ fn dvr_replicas_pull_and_record() {
 }
 
 #[test]
+fn a_replica_on_a_node_without_storage_sync_repairs_nothing() {
+    let mut file = config(
+        serde_json::json!([tv(serde_json::json!({
+            "ingest": "in", "deliver": ["edge"], "dvr": { "group": "in", "replicas": 2 }
+        }))]),
+        serde_json::json!([]),
+    );
+    file.cluster.as_mut().unwrap().nodes[1].dvr = Some(gammity_config::model::NodeDvr {
+        storage_sync: Some(false),
+        retention_h: Some(1),
+        ..gammity_config::model::NodeDvr::default()
+    });
+    let t = table(&[
+        ("ingest:tv", "a", None, true),
+        ("dvr:tv#1", "a", None, false),
+        ("dvr:tv#2", "b", None, false),
+    ]);
+    // a still repairs (from the group; the ranking leaves b out as a source).
+    let a = run(&file, "a", &t, true).stage.streams.remove(0);
+    assert!(a.stream.dvr.as_ref().unwrap().sync.is_some());
+    // b records, with no repair.
+    let b = run(&file, "b", &t, true).stage.streams.remove(0);
+    assert_eq!(b.stage, "dvr");
+    assert!(b.stream.dvr.as_ref().unwrap().sync.is_none());
+    // The merge on b applies the rest of its policy to the staged stream: the retention cap.
+    let file_b = {
+        let mut f = file.clone();
+        f.cluster.as_mut().unwrap().id = "b".to_owned();
+        Arc::new(f)
+    };
+    let staged = run(&file_b, "b", &t, true);
+    let merged = merge(
+        &file_b,
+        &Overlay {
+            stage: staged.stage,
+            ..Overlay::default()
+        },
+    );
+    let dvr = merged.config.stream("tv").unwrap().dvr.clone().unwrap();
+    assert_eq!(dvr.retention_h, Some(1));
+    assert!(dvr.enabled && dvr.sync.is_none());
+}
+
+#[test]
 fn the_old_node_of_a_handover_keeps_ingesting() {
     let file = config(
         serde_json::json!([tv(

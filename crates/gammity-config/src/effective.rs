@@ -421,11 +421,20 @@ pub fn placed(file: &Arc<Config>) -> Arc<Config> {
     placed_lowered(&inline::lower(file).config)
 }
 
-/// [`placed`] of a config that is lowered already.
+/// [`placed`] of a config that is lowered already. The DVR policy of this node
+/// (`cluster.nodes[].dvr`, AD-N11) and its transcoding policy (`cluster.nodes[].transcoding`,
+/// AD-N13) are applied last. The transcoding policy changes only profiles, never rendition
+/// ids, so the lowering of inline transcoding before it is the same on every node.
 fn placed_lowered(file: &Arc<Config>) -> Arc<Config> {
     let Some(own) = file.cluster.as_ref().map(|c| c.id.as_str()) else {
         return Arc::clone(file);
     };
+    let placed = crate::nodes::policy::apply_dvr_policy(&placed_nodes(file, own), own);
+    crate::nodes::policy::apply_transcoding_policy(&placed, own)
+}
+
+/// The streams, transcoders and multiplexes of `file` that do not run on `own` disabled.
+fn placed_nodes(file: &Arc<Config>, own: &str) -> Arc<Config> {
     let elsewhere = |s: &Stream| {
         s.enabled
             && (s
@@ -469,8 +478,8 @@ fn placed_lowered(file: &Arc<Config>) -> Arc<Config> {
 }
 
 /// Applies `stage` to `base` (the result of [`placed`]): every staged stream replaces the
-/// stream with its id, every staged transcoder runs again. Pure. Without anything staged:
-/// `base` itself.
+/// stream with its id (with this node's DVR policy applied, as [`placed`] does for the
+/// others), every staged transcoder runs again. Pure. Without anything staged: `base` itself.
 #[must_use]
 pub fn apply_stage(base: &Arc<Config>, stage: &Stage) -> Arc<Config> {
     if *stage == Stage::default() {
@@ -492,7 +501,13 @@ pub fn apply_stage(base: &Arc<Config>, stage: &Stage) -> Arc<Config> {
             m.enabled = true;
         }
     }
-    Arc::new(config)
+    let config = Arc::new(config);
+    // The staged streams come from the file: the node's DVR policy applies to them as well
+    // (idempotent for the others, which have it already).
+    match base.cluster.as_ref().map(|c| c.id.as_str()) {
+        Some(own) => crate::nodes::policy::apply_dvr_policy(&config, own),
+        None => config,
+    }
 }
 
 /// Merges `overlay` into `file`: `apply_stage(placed(lower(file)), stage)` plus the derived

@@ -3,9 +3,9 @@
 //!
 //! - n0 and n2 record `cam`; n1 is a delivery node for it: `dvr.enabled: false`, so its own
 //!   archive is empty, and it has a guide for `cam`. Everything is requested from n1.
-//! - `redirect` (default): a request for a range n1 lacks is a `302` to the `play_url` of a node
-//!   that has it, same path and query, marked `_r=1`; the target plays it, and a request that
-//!   already carries the mark is never redirected again (a `404`).
+//! - `redirect` (written; the default before 0.8.1): a request for a range n1 lacks is a `302`
+//!   to the `play_url` of a node that has it, same path and query, marked `_r=1`; the target
+//!   plays it, and a request that already carries the mark is never redirected again (a `404`).
 //! - `off`: a `404`.
 //! - `proxy`: n1 authorises the viewer itself and plays the range through the cluster link: the
 //!   playlist, its segments, an export, the programme redirect of the guide and the catch-up
@@ -15,6 +15,12 @@
 //!
 //! The setting is changed in the config file and applied with a reload, which shows that it
 //! is read per request.
+//!
+//! The DVR policy per node (AD-N11, AD-N16), with two nodes: n1 records only tagged channels
+//! and keeps at most 120 of the 168 hours; what it does not hold is answered through its
+//! fallback (left out: proxied, an encrypted archive redirected; written on the node:
+//! `proxy`, `redirect`, `off`). A node with `storage_sync: false` copies no archive data in
+//! either direction.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -123,9 +129,14 @@ fn data(c: &TestCluster, i: usize, path: &str) -> Value {
 
 /// The ranges of node `node` for `cam` in `GET /cluster/dvr` of node `i`, in milliseconds.
 fn ranges_of(c: &TestCluster, i: usize, node: &str) -> Vec<(i64, i64)> {
+    ranges_for(c, i, "cam", node)
+}
+
+/// The ranges of node `node` for `stream` in `GET /cluster/dvr` of node `i`, in milliseconds.
+fn ranges_for(c: &TestCluster, i: usize, stream: &str, node: &str) -> Vec<(i64, i64)> {
     data(c, i, "/api/v1/cluster/dvr")["streams"]
         .as_array()
-        .and_then(|s| s.iter().find(|s| s["stream"] == "cam"))
+        .and_then(|s| s.iter().find(|s| s["stream"] == stream))
         .and_then(|s| s["nodes"].as_array())
         .and_then(|n| n.iter().find(|n| n["node"] == node))
         .and_then(|n| n["ranges"].as_array())
@@ -259,6 +270,10 @@ fn a_node_without_the_range_sends_catch_up_to_the_node_that_has_it_or_plays_it_t
         play_urls: true,
         http_extra: vec![(1, json!({ "playlist": { "enabled": true } }))],
         env: env("GAMMITY_DVR_EXTENT_S", EXTENT_S),
+        // Written: the default is `proxy` since 0.8.1.
+        cluster_extra: (0..3)
+            .map(|i| (i, json!({ "dvr_fallback": "redirect" })))
+            .collect(),
         ..Options::default()
     };
     options.env.extend(env("GAMMITY_TEST", "1"));
@@ -289,7 +304,7 @@ fn a_node_without_the_range_sends_catch_up_to_the_node_that_has_it_or_plays_it_t
     let own = data(&c, 1, "/api/v1/streams/cam/dvr");
     assert_eq!(own["enabled"], false, "{own}");
 
-    // ---- redirect (the default) ----
+    // ---- redirect (written) ----
     let r = fetch(api(1), &query);
     assert_eq!(r.status, 302, "{}", r.text());
     let location = r.header("location").expect("a location").to_owned();
@@ -477,6 +492,9 @@ fn the_local_policy_decides_before_a_redirect_or_a_relay() {
         play: vec![0, 1, 2],
         play_urls: true,
         env: env("GAMMITY_DVR_EXTENT_S", EXTENT_S),
+        cluster_extra: (0..3)
+            .map(|i| (i, json!({ "dvr_fallback": "redirect" })))
+            .collect(),
         ..Options::default()
     };
     options.env.extend(env("GAMMITY_TEST", "1"));
@@ -495,7 +513,7 @@ fn the_local_policy_decides_before_a_redirect_or_a_relay() {
     let from_s = ranges_of(&c, 1, "n0")[0].0 / 1000 + 3;
     let range = format!("/dvr/cam/index-{from_s}-8.m3u8");
 
-    // redirect (the default): the token decides.
+    // redirect (written): the token decides.
     let no_token = fetch(n1, &range);
     assert_eq!(no_token.status, 401, "{}", no_token.text());
     assert!(no_token.header("location").is_none());
@@ -519,4 +537,242 @@ fn the_local_policy_decides_before_a_redirect_or_a_relay() {
     }
     let refused = fetch(n1, &range);
     assert_eq!(refused.status, 401, "{}", refused.text());
+}
+
+/// Sets the `dvr.fallback` of node `i`'s own entry in its config file and reloads it, then
+/// waits until `probe` (a request on that node) answers `expect`.
+fn set_node_fallback(c: &TestCluster, i: usize, mode: &str, probe: &str, expect: u16) {
+    let path = c.nodes[i].config_path();
+    let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let own = format!("n{i}");
+    let entry = config["cluster"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|n| n["id"] == own.as_str())
+        .unwrap();
+    entry["dvr"]["fallback"] = json!(mode);
+    std::fs::write(&path, serde_json::to_string_pretty(&config).unwrap()).unwrap();
+    c.reload(i);
+    let started = Instant::now();
+    loop {
+        let r = fetch(c.nodes[i].api(), probe);
+        if r.status == expect {
+            return;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "node fallback {mode}: wanted {expect} for {probe}, got {} {}",
+            r.status,
+            r.text()
+        );
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+fn recorded(id: &str, tags: &[&str], encrypted: bool) -> Value {
+    let mut dvr = json!({ "retention_h": 168, "segment_s": 1 });
+    if encrypted {
+        dvr["encryption"] = json!({ "method": "aes-128" });
+    }
+    json!({ "id": id, "tags": tags, "inputs": [looping()],
+        "outputs": [{ "type": "http_ts", "id": "ts" }], "dvr": dvr })
+}
+
+fn two_node_options(
+    node_extra: Vec<(usize, Value)>,
+    cluster_extra: Vec<(usize, Value)>,
+) -> Options {
+    let env = |name: &str, value: &str| -> Vec<(usize, String, String)> {
+        (0..2)
+            .map(|i| (i, name.to_owned(), value.to_owned()))
+            .collect()
+    };
+    let mut options = Options {
+        play: vec![0, 1],
+        play_urls: true,
+        env: env("GAMMITY_DVR_EXTENT_S", EXTENT_S),
+        node_extra,
+        cluster_extra,
+        ..Options::default()
+    };
+    options.env.extend(env("GAMMITY_TEST", "1"));
+    options
+}
+
+/// n0 (A) records everything for 7 days; n1 (B) records only channels tagged `important` and
+/// keeps at most 5 days. Whatever B does not hold (a channel it does not record, a range of
+/// one it records but lacks) is answered through B's fallback: left out it is proxied (the new
+/// default) and an encrypted archive is redirected; written on B, `proxy` serves it through B
+/// from A, `redirect` is a `302` to A and `off` a `404`.
+#[test]
+fn a_node_policy_decides_what_a_node_records_and_its_fallback_serves_the_rest() {
+    let streams = json!({ "streams": [
+        recorded("cam", &[], false),
+        recorded("news", &["important"], false),
+        recorded("enc", &[], true),
+    ] });
+    let options = two_node_options(
+        vec![(
+            1,
+            json!({ "dvr": { "record": { "tags": ["important"] }, "retention_h": 120 } }),
+        )],
+        Vec::new(),
+    );
+    let mut options = options;
+    options.extra = vec![(0, streams.clone()), (1, streams)];
+    let mut c = TestCluster::start("dvr-node-policy", 2, &options);
+    let (a, b) = (c.nodes[0].api(), c.nodes[1].api());
+    let play_a = format!("http://{a}");
+
+    // B sees what A holds of every channel.
+    wait_or_dump(
+        &c,
+        "n1 sees 15 s of cam, news and enc recorded on n0",
+        Duration::from_secs(150),
+        |c| {
+            ["cam", "news", "enc"].iter().all(|s| {
+                ranges_for(c, 1, s, "n0")
+                    .first()
+                    .is_some_and(|r| r.1 - r.0 >= 15_000)
+            })
+        },
+    );
+    // The policy applies on B only, and to the effective config only.
+    assert_eq!(data(&c, 1, "/api/v1/streams/cam/dvr")["enabled"], false);
+    assert_eq!(data(&c, 1, "/api/v1/streams/enc/dvr")["enabled"], false);
+    let news_b = data(&c, 1, "/api/v1/streams/news/dvr");
+    assert_eq!(news_b["enabled"], true, "{news_b}");
+    assert_eq!(news_b["retention_h"], 120, "{news_b}");
+    let news_a = data(&c, 0, "/api/v1/streams/news/dvr");
+    assert_eq!(news_a["retention_h"], 168, "{news_a}");
+    assert_eq!(data(&c, 0, "/api/v1/streams/cam/dvr")["enabled"], true);
+
+    let from = |stream: &str| ranges_for(&c, 1, stream, "n0")[0].0 / 1000 + 3;
+    let cam = format!("/dvr/cam/index-{}-8.m3u8", from("cam"));
+    let enc = format!("/dvr/enc/index-{}-8.m3u8", from("enc"));
+
+    // ---- nothing written: proxied (the new default), an encrypted archive redirected ----
+    let proxied = fetch(b, &format!("{cam}?token=ab"));
+    assert_eq!(proxied.status, 200, "{}", proxied.text());
+    assert!(proxied.text().contains("#EXTINF"), "{}", proxied.text());
+    let uris = segment_uris(&proxied.text());
+    let seg = fetch(b, &format!("/dvr/cam/{}", uris[0]));
+    assert_eq!(seg.status, 200);
+    assert!(seg.body.len() > 188 && seg.body[0] == 0x47);
+    let redirected = fetch(b, &enc);
+    assert_eq!(redirected.status, 302, "{}", redirected.text());
+    assert_eq!(
+        redirected.header("location"),
+        Some(format!("{play_a}{enc}?_r=1").as_str())
+    );
+    // The changed default is listed for this cluster config, which leaves it out.
+    let changed = data(&c, 1, "/api/v1/config/changed-defaults");
+    assert!(
+        changed["changed"]
+            .as_array()
+            .is_some_and(|l| l.iter().any(|f| f["path"] == "cluster.dvr_fallback")),
+        "{changed}"
+    );
+
+    // ---- a range of a channel B records but lacks (its 5 days are A's 7 days' "day 6") ----
+    // B is down for a while; A keeps recording, so B's archive of `news` has a hole.
+    let down_s = now_s();
+    c.stop(1);
+    std::thread::sleep(Duration::from_secs(14));
+    c.restart(1);
+    let hole = format!("/dvr/news/index-{}-6.m3u8", down_s + 3);
+    wait_or_dump(
+        &c,
+        "n1 sees n0's news range across its own outage",
+        Duration::from_secs(120),
+        |c| {
+            ranges_for(c, 1, "news", "n0")
+                .first()
+                .is_some_and(|r| r.0 <= (down_s - 5) * 1000 && r.1 >= (down_s + 12) * 1000)
+        },
+    );
+    let own = data(&c, 1, "/api/v1/streams/news/dvr");
+    assert!(
+        own["ranges"].as_array().is_some_and(|r| r.iter().all(|r| {
+            r["to_ms"].as_i64().unwrap_or(0) <= (down_s + 3) * 1000
+                || r["from_ms"].as_i64().unwrap_or(0) >= (down_s + 9) * 1000
+        })),
+        "n1 holds nothing of the hole: {own}"
+    );
+    // proxy (written on B): served through B from A.
+    set_node_fallback(&c, 1, "proxy", &hole, 200);
+    let through = fetch(b, &hole);
+    assert!(through.text().contains("#EXTINF"), "{}", through.text());
+    assert!(!through.text().contains("http://"), "{}", through.text());
+    // redirect: a 302 to A.
+    set_node_fallback(&c, 1, "redirect", &hole, 302);
+    let r = fetch(b, &hole);
+    assert_eq!(
+        r.header("location"),
+        Some(format!("{play_a}{hole}?_r=1").as_str())
+    );
+    let played = fetch(a, &format!("{hole}?_r=1"));
+    assert_eq!(played.status, 200, "{}", played.text());
+    // off: a 404, also for the channel B does not record.
+    set_node_fallback(&c, 1, "off", &hole, 404);
+    assert_eq!(fetch(b, &cam).status, 404);
+}
+
+/// A node with `storage_sync: false` copies nothing from the other recorder and is no source
+/// for it, although both name each other's group for `repair`.
+#[test]
+fn a_node_without_storage_sync_copies_nothing_in_either_direction() {
+    let dvr = json!({ "retention_h": 1, "segment_s": 1,
+                      "sync": { "from": ["dvr"], "mode": "repair" } });
+    let stream = json!({ "streams": [{ "id": "cam", "inputs": [looping()],
+        "outputs": [{ "type": "http_ts", "id": "ts" }], "dvr": dvr }] });
+    let groups = json!({ "groups": [{ "id": "dvr", "nodes": ["n0", "n1"] }] });
+    let mut options = two_node_options(
+        vec![(1, json!({ "dvr": { "storage_sync": false } }))],
+        vec![(0, groups.clone()), (1, groups)],
+    );
+    options.extra = vec![(0, stream.clone()), (1, stream)];
+    let mut c = TestCluster::start("dvr-no-storage-sync", 2, &options);
+    let info = |c: &TestCluster, i: usize| data(c, i, "/api/v1/streams/cam/dvr");
+    let ranges = |c: &TestCluster, i: usize| info(c, i)["ranges"].as_array().map_or(0, Vec::len);
+
+    wait_or_dump(
+        &c,
+        "both recording for 20 s",
+        Duration::from_secs(90),
+        |c| {
+            [0, 1]
+                .iter()
+                .all(|&i| info(c, i)["seconds"].as_f64().unwrap_or(0.0) > 20.0)
+        },
+    );
+    // n1 keeps no repair sync of its own; n0 keeps its own.
+    assert!(info(&c, 1)["sync"].is_null(), "{}", info(&c, 1));
+    assert_eq!(info(&c, 0)["sync"]["mode"], "repair", "{}", info(&c, 0));
+
+    // n1 is down for a while: its archive keeps the hole (it copies nothing from n0).
+    c.stop(1);
+    std::thread::sleep(Duration::from_secs(12));
+    c.restart(1);
+    // n0 is down for a while: its repair finds no source (n1 is none) and the hole stays.
+    wait_or_dump(&c, "n1 records again", Duration::from_secs(60), |c| {
+        ranges(c, 1) >= 2
+    });
+    c.stop(0);
+    std::thread::sleep(Duration::from_secs(12));
+    c.restart(0);
+    wait_or_dump(&c, "n0 records again", Duration::from_secs(60), |c| {
+        ranges(c, 0) >= 2
+    });
+    // Several repair passes later (the first runs 5 s after the start), both holes are there.
+    std::thread::sleep(Duration::from_secs(25));
+    assert!(ranges(&c, 1) >= 2, "n1 repaired from n0: {}", info(&c, 1));
+    assert!(ranges(&c, 0) >= 2, "n0 repaired from n1: {}", info(&c, 0));
+    assert_eq!(
+        info(&c, 0)["sync"]["repaired"].as_u64().unwrap_or(0),
+        0,
+        "{}",
+        info(&c, 0)
+    );
 }

@@ -48,7 +48,6 @@
     users: () => import('./Users.svelte'),
     versions: () => import('./ConfigHistory.svelte'),
     audit: () => import('./AuditLog.svelte'),
-    link: () => import('./Link.svelte'),
     profiles: () => import('./ProfilesSettings.svelte'),
   };
 
@@ -120,9 +119,10 @@
           {:else if block === 'host'}
             <System />
           {:else if block === 'link'}
-            {#await lazy.link() then page}
-              <page.default />
-            {/await}
+            <p class="nodes-note" data-nodes-note>
+              Servers that read from this one, servers this one reads from, mirror rules and the nodes of a cluster are on the
+              <a href="#/nodes" onclick={leave}>Nodes</a> page. What is set here is this server's own link: its name, its address and SRT.
+            </p>
           {/if}
         {/each}
 
@@ -160,6 +160,11 @@
 </div>
 
 <style>
+  .nodes-note {
+    margin: 0;
+    color: var(--muted);
+    font-size: var(--t-small);
+  }
   .phead {
     position: sticky;
     top: 0;

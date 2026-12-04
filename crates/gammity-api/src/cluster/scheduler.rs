@@ -568,7 +568,7 @@ impl<'a> Round<'a> {
     /// checked then). Once the node reports the job running, its plan is what the worker
     /// holds.
     fn plan_on(&self, job: &Job, node: &NodeFacts) -> Option<Result<Plan, String>> {
-        let t = job.transcode.as_ref()?;
+        let t = job.transcode_on(&node.id)?;
         let nt = node.transcode.as_ref()?;
         let running = node
             .jobs
@@ -600,8 +600,7 @@ impl<'a> Round<'a> {
             }
             Some(Err(why)) => Err(why),
             None if job
-                .transcode
-                .as_ref()
+                .transcode_on(&node.id)
                 .is_some_and(TranscodeDemand::wants_gpu) =>
             {
                 Ok((Tier::Partial, 1.0))
@@ -641,6 +640,7 @@ impl<'a> Round<'a> {
     /// Whether `node` is a member of `job`'s group and meets its constraints.
     fn meets(job: &Job, node: &NodeFacts) -> bool {
         job.candidates.contains(&node.id)
+            && !job.refused.contains_key(&node.id)
             && job.adapters.iter().all(|a| node.tuners.contains(a))
             && job
                 .zone
@@ -652,7 +652,7 @@ impl<'a> Round<'a> {
     /// Whether the node has what a ladder needs of ffmpeg and its GPUs (a node that has not
     /// reported its capabilities is not checked).
     fn capable(job: &Job, node: &NodeFacts) -> Result<(), String> {
-        match (&job.transcode, &node.transcode) {
+        match (job.transcode_on(&node.id), &node.transcode) {
             (Some(t), Some(nt)) => ladder::supports(t, nt),
             _ => Ok(()),
         }
@@ -792,7 +792,9 @@ impl<'a> Round<'a> {
                 reasons.insert(format!("{id}: not a cluster node"));
                 continue;
             };
-            if node.health != Health::Up {
+            if let Some(why) = job.refused.get(id) {
+                reasons.insert(format!("{id}: {why}"));
+            } else if node.health != Health::Up {
                 reasons.insert(format!("{id}: not up"));
             } else if node.draining {
                 reasons.insert(format!("{id}: draining"));
@@ -1189,16 +1191,15 @@ impl<'a> Round<'a> {
     fn gpu_degraded(&mut self) {
         let mut left: BTreeSet<String> = BTreeSet::new();
         for job in self.order() {
+            let Some(entry) = self.entries.get(&job.id).cloned() else {
+                continue;
+            };
             if !job
-                .transcode
-                .as_ref()
+                .transcode_on(&entry.node)
                 .is_some_and(TranscodeDemand::wants_gpu)
             {
                 continue;
             }
-            let Some(entry) = self.entries.get(&job.id).cloned() else {
-                continue;
-            };
             if entry.handover_from.is_some()
                 || self.touched.contains(&job.id)
                 || left.contains(&entry.node)
@@ -1415,7 +1416,10 @@ impl<'a> Round<'a> {
                     })
                     .filter_map(|(id, _)| self.jobs.get(id.as_str()).copied())
                     .filter(|j| !j.is_exclusive())
-                    .filter(|j| !j.transcode.as_ref().is_some_and(TranscodeDemand::wants_gpu))
+                    .filter(|j| {
+                        !j.transcode_on(&from.id)
+                            .is_some_and(TranscodeDemand::wants_gpu)
+                    })
                     .collect();
                 movable.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id)));
                 for job in movable {

@@ -16,7 +16,7 @@
   import FormSection from '../form/FormSection.svelte';
   import CopyField from './CopyField.svelte';
   import Icon from './Icon.svelte';
-  import '../../pages/link/drawer.css';
+  import '../drawer.css';
 
   interface Finding {
     kind: string;

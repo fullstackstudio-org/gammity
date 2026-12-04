@@ -903,6 +903,10 @@ impl ConfigStore {
         let mut draft = Draft::new((*current.config).clone(), (*current.document).clone());
         mutate(&mut draft)?;
         let (next, next_document) = draft.into_parts();
+        debug_assert!(
+            next.is_resolved(),
+            "a typed change left entries of nodes[] unresolved"
+        );
         let loaded =
             finish(next).map_err(|e| MutationError::Invalid(ConfigProblem::from_error(&e)))?;
         // The script switch is the line between "administrator of gammity" and "runs code on

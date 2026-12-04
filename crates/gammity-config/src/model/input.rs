@@ -1691,6 +1691,10 @@ impl GammityInput {
             ca: self.ca.clone(),
             fingerprint: None,
             enabled: true,
+            take: None,
+            mirror: super::MirrorCeiling::default(),
+            manage: None,
+            node: super::NodeMark::default(),
         })
     }
 }

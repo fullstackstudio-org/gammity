@@ -104,6 +104,24 @@ impl Style {
         self.paint("36", text)
     }
 
+    /// The colour of a line a diff adds.
+    #[must_use]
+    pub fn added(self, text: &str) -> String {
+        self.green(text)
+    }
+
+    /// The colour of a line a diff removes.
+    #[must_use]
+    pub fn removed(self, text: &str) -> String {
+        self.red(text)
+    }
+
+    /// The colour of the header of a diff hunk.
+    #[must_use]
+    pub fn hunk(self, text: &str) -> String {
+        self.cyan(text)
+    }
+
     /// Success mark.
     #[must_use]
     pub fn ok(self) -> String {

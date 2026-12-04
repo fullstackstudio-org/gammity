@@ -56,6 +56,15 @@ enum Command {
         #[arg(long)]
         extra_args: bool,
     },
+    /// Change the configuration file in a checked way.
+    ///
+    /// Commands that rewrite parts of the configuration file; each prints what it would
+    /// change and only writes with `--write`.
+    #[command(subcommand_required = true, arg_required_else_help = true)]
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
     /// Hash a password for use in the configuration file.
     HashPassword,
     /// Create API tokens; sign viewer tokens and manage their keys.
@@ -216,6 +225,28 @@ enum Command {
     Tls {
         #[command(subcommand)]
         command: TlsCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ConfigCommand {
+    /// Write the other servers of a config as `nodes`.
+    ///
+    /// Moves the entries of `link.upstreams`, `link.peers`, `cluster.nodes` and `ui.servers`
+    /// into `nodes[]` (relations `upstream`, `downstream`, `neighbor` and `managed`), and
+    /// turns a mirror rule that is the only one of its upstream into the `take` of that
+    /// upstream. Prints what would change as a unified diff, with secrets hidden; with
+    /// `--write` the file is replaced atomically and the old one is kept as `<name>.bak`.
+    /// Gammity checks that the converted config resolves to exactly the same servers before
+    /// it writes. What stays where it is is listed with the reason. Exit code 0: converted or
+    /// nothing to convert; 1: not possible.
+    ConvertNodes {
+        /// The configuration file (default: the one the systemd unit uses).
+        #[arg(short, long, value_name = "PATH")]
+        config: Option<PathBuf>,
+        /// Write the converted file; the current one is kept as `<name>.bak`.
+        #[arg(long)]
+        write: bool,
     },
 }
 
@@ -797,6 +828,7 @@ const GROUPS: &[(&str, &[&str])] = &[
         "Configure",
         &[
             "check",
+            "config",
             "schema",
             "import",
             "hash-password",
@@ -823,6 +855,10 @@ const EXAMPLES: &[(&str, &str)] = &[
     (
         "check",
         "gammity check /etc/gammity/gammity.json\n  gammity check gammity.json --verbose",
+    ),
+    (
+        "config convert-nodes",
+        "gammity config convert-nodes -c /etc/gammity/gammity.json\n  gammity config convert-nodes -c /etc/gammity/gammity.json --write",
     ),
     ("schema", "gammity schema > gammity.schema.json"),
     ("hash-password", "gammity hash-password"),
@@ -897,6 +933,7 @@ const PAGES: &[(&str, &str)] = &[
     ("run", gammity::docs::QUICK_START),
     ("init", gammity::docs::QUICK_START),
     ("check", gammity::docs::CHECK),
+    ("config", gammity::docs::CONVERT_NODES),
     ("schema", gammity::docs::CONFIG),
     ("import", gammity::docs::IMPORT),
     ("token", gammity::docs::API_AUTH),
@@ -1132,6 +1169,11 @@ fn main() -> ExitCode {
             }
         },
         Command::Check { path, verbose } => cli::check::run(&path, verbose),
+        Command::Config { command } => match command {
+            ConfigCommand::ConvertNodes { config, write } => {
+                cli::convert_nodes::run(&cli::convert_nodes::Options { config, write })
+            }
+        },
         Command::Schema { extra_args } => report(cli::schema::run(extra_args).map_err(Into::into)),
         Command::HashPassword => report(cli::hash_password::run()),
         Command::Init { path } => report(cli::init::run(&path)),

@@ -20,6 +20,8 @@
 //! The state of a rotation is the config itself (`previous_key` on either side), so a
 //! restart of either side in the middle simply goes on: the subscriber keeps confirming
 //! while it has a `previous_key`. Keys from an environment variable are not rotated here.
+//! A key is changed where its entry is written (`nodes[]` or `link.peers` / `link.upstreams`;
+//! see `gammity_config::nodes::edit`).
 
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -31,7 +33,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use gammity_config::MutationError;
-use gammity_config::model::{LinkUpstream, MIN_LINK_KEY_LEN};
+use gammity_config::model::{LinkPeer, LinkUpstream, MIN_LINK_KEY_LEN};
+use gammity_config::nodes;
 use gammity_config::secret::Secret;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -185,26 +188,27 @@ pub(crate) async fn serve(
             "link.peer_rotate",
             json!({ "peer": id, "by": "peer" }),
             move |c| {
-                let p = c
-                    .link
-                    .peers
-                    .iter_mut()
-                    .find(|p| p.id == id)
-                    .ok_or_else(|| {
-                        MutationError::rejected(404, "unknown_peer", "the peer is gone")
-                    })?;
-                if literal(&p.key).as_deref() == Some(new.as_str()) {
-                    return Ok(());
-                }
-                if literal(&p.key).as_deref() != Some(current.as_str()) {
-                    return Err(MutationError::rejected(
-                        409,
-                        "changed",
-                        "the key changed meanwhile",
-                    ));
-                }
-                p.previous_key = Some(std::mem::replace(&mut p.key, Secret::new(new.as_str())));
-                Ok(())
+                nodes::edit::<LinkPeer, _>(c, &id, |p| {
+                    if literal(&p.key).as_deref() == Some(new.as_str()) {
+                        return Ok(());
+                    }
+                    if literal(&p.key).as_deref() != Some(current.as_str()) {
+                        return Err(MutationError::rejected(
+                            409,
+                            "changed",
+                            "the key changed meanwhile",
+                        ));
+                    }
+                    p.previous_key = Some(std::mem::replace(&mut p.key, Secret::new(new.as_str())));
+                    Ok(())
+                })
+                .unwrap_or_else(|| {
+                    Err(MutationError::rejected(
+                        404,
+                        "unknown_peer",
+                        "the peer is gone",
+                    ))
+                })
             },
         )
         .await;
@@ -232,9 +236,7 @@ async fn retire(api: &ApiState, id: &str) -> Result<(), String> {
         "link.peer_rotate_done",
         detail,
         move |c| {
-            if let Some(p) = c.link.peers.iter_mut().find(|p| p.id == id) {
-                p.previous_key = None;
-            }
+            nodes::edit::<LinkPeer, _>(c, &id, |p| p.previous_key = None);
             Ok(())
         },
     )
@@ -290,21 +292,19 @@ pub async fn rotate_peer(api: &ApiState, id: &str) -> Result<(), String> {
         "link.peer_rotate",
         json!({ "peer": id, "by": "publisher" }),
         move |c| {
-            let p = c
-                .link
-                .peers
-                .iter_mut()
-                .find(|p| p.id == id)
-                .ok_or_else(|| MutationError::rejected(404, "unknown_peer", "no such peer"))?;
-            if literal(&p.key).as_deref() != Some(current.as_str()) || p.previous_key.is_some() {
-                return Err(MutationError::rejected(
-                    409,
-                    "changed",
-                    "the key changed meanwhile",
-                ));
-            }
-            p.previous_key = Some(std::mem::replace(&mut p.key, Secret::new(new.as_str())));
-            Ok(())
+            nodes::edit::<LinkPeer, _>(c, &id, |p| {
+                if literal(&p.key).as_deref() != Some(current.as_str()) || p.previous_key.is_some()
+                {
+                    return Err(MutationError::rejected(
+                        409,
+                        "changed",
+                        "the key changed meanwhile",
+                    ));
+                }
+                p.previous_key = Some(std::mem::replace(&mut p.key, Secret::new(new.as_str())));
+                Ok(())
+            })
+            .unwrap_or_else(|| Err(MutationError::rejected(404, "unknown_peer", "no such peer")))
         },
     )
     .await
@@ -341,26 +341,27 @@ async fn adopt_key(
         action,
         json!({ "upstream": id }),
         move |c| {
-            let u = c
-                .link
-                .upstreams
-                .iter_mut()
-                .find(|u| u.id == id2)
-                .ok_or_else(|| {
-                    MutationError::rejected(404, "unknown_upstream", "no such upstream")
-                })?;
-            if literal(&u.key).as_deref() == Some(new.as_str()) {
-                return Ok(());
-            }
-            if literal(&u.key).as_deref() != Some(old.as_str()) {
-                return Err(MutationError::rejected(
-                    409,
-                    "changed",
-                    "the key changed meanwhile",
-                ));
-            }
-            u.previous_key = Some(std::mem::replace(&mut u.key, Secret::new(new.as_str())));
-            Ok(())
+            nodes::edit::<LinkUpstream, _>(c, &id2, |u| {
+                if literal(&u.key).as_deref() == Some(new.as_str()) {
+                    return Ok(());
+                }
+                if literal(&u.key).as_deref() != Some(old.as_str()) {
+                    return Err(MutationError::rejected(
+                        409,
+                        "changed",
+                        "the key changed meanwhile",
+                    ));
+                }
+                u.previous_key = Some(std::mem::replace(&mut u.key, Secret::new(new.as_str())));
+                Ok(())
+            })
+            .unwrap_or_else(|| {
+                Err(MutationError::rejected(
+                    404,
+                    "unknown_upstream",
+                    "no such upstream",
+                ))
+            })
         },
     )
     .await
@@ -394,11 +395,11 @@ pub async fn finish(api: &ApiState, id: &str) -> Result<(), String> {
         "link.upstream_rotate_done",
         json!({ "upstream": id }),
         move |c| {
-            if let Some(u) = c.link.upstreams.iter_mut().find(|u| u.id == id)
-                && literal(&u.key) == key
-            {
-                u.previous_key = None;
-            }
+            nodes::edit::<LinkUpstream, _>(c, &id, |u| {
+                if literal(&u.key) == key {
+                    u.previous_key = None;
+                }
+            });
             Ok(())
         },
     )

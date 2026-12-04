@@ -28,6 +28,7 @@ pub(crate) mod media_library;
 pub(crate) mod monitoring;
 pub(crate) mod multiplexes;
 pub(crate) mod mutate;
+pub(crate) mod nodes;
 pub(crate) mod optimize;
 pub(crate) mod packet_captures;
 pub(crate) mod pid_select;

@@ -36,6 +36,7 @@
   import Switch from '../../lib/components/Switch.svelte';
   import T2miPanel from '../../lib/components/T2miPanel.svelte';
   import StableLine from '../../lib/components/StableLine.svelte';
+  import OwnFieldNote from './OwnFieldNote.svelte';
   import SettingsBoundary from './SettingsBoundary.svelte';
   import type { StreamState } from './state.svelte';
 
@@ -150,6 +151,7 @@
 </script>
 
 <SettingsBoundary {s}>
+  <OwnFieldNote field="inputs" />
   <section aria-label="Inputs">
     <div class="head">
       <h2 class="t-section">Inputs</h2>
