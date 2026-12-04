@@ -82,6 +82,11 @@ export const PRIMARY: Record<string, string[]> = {
   EpgExport: ['id', 'sources', 'file', 'http', 'gzip', 'days'],
   'AuthBackend:http': ['id', 'url', 'method', 'format', 'headers', 'timeout_ms', 'on_error'],
   'AuthBackend:static': ['id', 'users', 'tokens'],
+  // Hooks: the address and the signing secret; the secret is made when the endpoint is added. The name,
+  // timing, caching, error handling and the script live under "More options".
+  'HookEndpoint:input_resolve': ['url', 'secret'],
+  'HookEndpoint:config_validate': ['url', 'secret'],
+  'HookEndpoint:epg_fetch': ['url', 'secret'],
   'Exporter:influxdb': ['id', 'url', 'api', 'org', 'bucket', 'database', 'token', 'username', 'password', 'interval_s'],
   'Exporter:webhook': ['id', 'url', 'events', 'headers', 'template', 'content_type', 'cooldown_s', 'timeout_s'],
   'Exporter:slack': ['id', 'url', 'events', 'template', 'cooldown_s'],
@@ -109,6 +114,14 @@ export const PRIMARY: Record<string, string[]> = {
   Burn: ['type', 'name', 'text', 'format', 'timezone', 'track', 'position', 'size', 'color'],
   AdapterCi: ['enabled', 'device', 'ts_node', 'ca_delay_s', 'max_services'],
 };
+
+/** The order of the "More options" of a type, for the ones that read better than the schema order. */
+export const MORE_ORDER: Record<string, string[]> = Object.fromEntries(
+  ['input_resolve', 'config_validate', 'epg_fetch'].map((t) => [
+    `HookEndpoint:${t}`,
+    ['id', 'timeout_ms', 'on_error', 'cache_s', 'max_stale_s', 'max_concurrency', 'allowed_hosts', 'headers', 'exec'],
+  ]),
+);
 
 /**
  * Whether a known client (`match` and `user_agents`) or known player (`addresses` and `user_agent`)
@@ -166,6 +179,9 @@ export const TYPE_LABEL: Record<string, string> = {
   telegram: 'Telegram',
   email: 'E-mail (SMTP)',
   zabbix: 'Zabbix',
+  input_resolve: 'Get the address of an input',
+  config_validate: 'Check a change before it is saved',
+  epg_fetch: 'Fetch a programme guide',
 };
 
 /** Labels of a type tag that differ per kind of entry (`static` is also an access backend). */
@@ -197,6 +213,7 @@ export const SINGULAR: Record<string, string> = {
   sources: 'source',
   exports: 'export',
   exporters: 'exporter',
+  endpoints: 'hook',
 };
 
 /** Settings that carry over when the type of an input or output changes. */
@@ -221,6 +238,9 @@ const CARRY = [
   'url',
 ];
 
+/** What a new hook endpoint of each type is called until its owner renames it: `resolve`, `validate`, `guide`. */
+const HOOK_ID: Record<string, string> = { input_resolve: 'resolve', config_validate: 'validate', epg_fetch: 'guide' };
+
 /** A new input or output of `tag` with an id not used in `taken`; carries over what fits from `previous`. */
 export function newItem(
   model: SchemaModel,
@@ -239,8 +259,8 @@ export function newItem(
   }
   // An id that only said what the old type was (`hls`, `hls-2`) says what the new one is; an id
   // somebody typed stays.
-  if (typeof item.id === 'string' && typeof previous?.type === 'string' && isTypeId(item.id, previous.type)) delete item.id;
-  if (item.id === undefined) item.id = uniqueId(typeBase(tag), taken);
+  if (typeof item.id === 'string' && typeof previous?.type === 'string' && (isTypeId(item.id, previous.type) || isTypeId(item.id, HOOK_ID[previous.type] ?? ''))) delete item.id;
+  if (item.id === undefined) item.id = uniqueId(model.shape(unionNode).ref === 'HookEndpoint' ? (HOOK_ID[tag] ?? typeBase(tag)) : typeBase(tag), taken);
   // A new SRT output listens on the shared SRT port of the server (fewest clicks): callers pick
   // the stream with their stream id, no port to choose.
   if (tag === 'srt' && model.shape(unionNode).ref === 'Output' && item.mode === undefined && 'shared' in props) {

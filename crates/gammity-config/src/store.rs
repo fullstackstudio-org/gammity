@@ -106,6 +106,13 @@ impl fmt::Display for Revision {
     }
 }
 
+/// The path of the script switch of the hooks.
+pub const HOOK_SCRIPTS_PATH: &str = "settings.hook_scripts";
+/// Why a change of the script switch through the API, an import, a restore or the cluster is
+/// refused.
+pub const HOOK_SCRIPTS_FILE_ONLY: &str =
+    "this setting can only be changed in the config file; restart gammity afterwards";
+
 /// One reason why a config file was rejected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigProblem {
@@ -898,6 +905,16 @@ impl ConfigStore {
         let (next, next_document) = draft.into_parts();
         let loaded =
             finish(next).map_err(|e| MutationError::Invalid(ConfigProblem::from_error(&e)))?;
+        // The script switch is the line between "administrator of gammity" and "runs code on
+        // the host" (AD-H2 of the hooks plan): only the config file can move it.
+        if loaded.config.settings.hook_scripts != current.config.settings.hook_scripts {
+            return Err(MutationError::Invalid(vec![ConfigProblem {
+                path: HOOK_SCRIPTS_PATH.to_owned(),
+                message: HOOK_SCRIPTS_FILE_ONLY.to_owned(),
+                line: None,
+                column: None,
+            }]));
+        }
         let extra = self.extra_findings(Some(&current.config), &loaded.config);
         if crate::validate::has_errors(&extra) {
             return Err(MutationError::Invalid(ConfigProblem::from_error(
@@ -1202,6 +1219,58 @@ mod tests {
         assert!(!state.config.multiplex("m").expect("m").enabled);
         // The derivation of a node that runs nothing placed changes nothing.
         assert!(!store.set_overlay(Overlay::default()));
+    }
+
+    #[test]
+    fn the_script_switch_is_refused_through_a_mutation_but_loads_from_the_file() {
+        let dir = TempDir::new("hook-scripts");
+        std::fs::write(dir.file(), ONE).expect("write");
+        let store = ConfigStore::open(dir.file()).expect("open");
+        let before = std::fs::read(dir.file()).expect("read");
+        for change in [
+            (|c: &mut Config| c.settings.hook_scripts.enabled = true) as fn(&mut Config),
+            |c: &mut Config| c.settings.hook_scripts.dir = "/srv/hooks".to_owned(),
+            |c: &mut Config| {
+                c.settings.hook_scripts.uid = Some(990);
+                c.settings.hook_scripts.gid = Some(990);
+            },
+        ] {
+            let rev = store.revision();
+            let refused = store.apply_mutation(rev.short(), |c: &mut Config| {
+                change(c);
+                Ok(())
+            });
+            let Err(MutationError::Invalid(problems)) = refused else {
+                panic!("expected a refusal, got {refused:?}");
+            };
+            assert_eq!(problems[0].path, HOOK_SCRIPTS_PATH);
+            assert_eq!(problems[0].message, HOOK_SCRIPTS_FILE_ONLY);
+            assert_eq!(std::fs::read(dir.file()).expect("read"), before);
+        }
+        // The file may switch it; the change is restart-required, and further API changes
+        // that leave it alone are fine.
+        let text = String::from_utf8(before).expect("utf8").replacen(
+            "\"version\": 1",
+            "\"version\": 1, \"settings\": { \"hook_scripts\": { \"enabled\": true } }",
+            1,
+        );
+        std::fs::write(dir.file(), text).expect("write");
+        assert!(matches!(store.reload(), ReloadOutcome::Changed { .. }));
+        assert!(store.config().settings.hook_scripts.enabled);
+        assert!(!store.boot_settings().hook_scripts.enabled);
+        assert!(
+            store
+                .restart_required()
+                .iter()
+                .any(|p| p.contains("hook_scripts"))
+        );
+        let rev = store.revision();
+        store
+            .apply_mutation(rev.short(), |c: &mut Config| {
+                c.settings.hook_scripts.enabled = true;
+                Ok(())
+            })
+            .expect("an unchanged switch is no refusal");
     }
 
     #[test]

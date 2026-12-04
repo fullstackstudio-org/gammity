@@ -334,6 +334,17 @@ pub enum WebhookEvent {
     /// or a listener change that was not confirmed in time was rolled back. The stream is
     /// empty, `input` names the listener, `reason` what happened.
     ListenerFailed,
+    /// A hook endpoint (`hooks.endpoints`) stopped working: its circuit breaker opened after
+    /// repeated failures. Once per episode. The stream is empty, `input` names the hook id,
+    /// `reason` what failed.
+    HookFailing,
+    /// A hook endpoint that was failing answered again. Once per episode. The stream is
+    /// empty, `input` names the hook id.
+    HookRecovered,
+    /// The config was changed through the API or the dashboard. Only sent when listed in
+    /// `events`. The stream is empty, `input` is the new short revision and `reason` the
+    /// origin and the actor; the event carries no config content.
+    ConfigChanged,
 }
 
 impl WebhookEvent {
@@ -382,6 +393,9 @@ impl WebhookEvent {
             Self::DvrSyncLag => "dvr_sync_lag",
             Self::TlsCertExpiring => "tls_cert_expiring",
             Self::ListenerFailed => "listener_failed",
+            Self::HookFailing => "hook_failing",
+            Self::HookRecovered => "hook_recovered",
+            Self::ConfigChanged => "config_changed",
         }
     }
 
@@ -398,11 +412,12 @@ impl WebhookEvent {
                 | Self::DvrDiskFull
                 | Self::DvrRecording
                 | Self::LinkPeerRefused
+                | Self::ConfigChanged
         )
     }
 
     /// Every event.
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 44] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -444,6 +459,9 @@ impl WebhookEvent {
         Self::DvrSyncLag,
         Self::TlsCertExpiring,
         Self::ListenerFailed,
+        Self::HookFailing,
+        Self::HookRecovered,
+        Self::ConfigChanged,
     ];
 }
 
@@ -463,9 +481,15 @@ pub struct WebhookExporter {
     /// Extra request headers (for example an `Authorization` header).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, Secret>,
+    /// Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+    /// timestamp and the request, so the receiver can check that gammity sent it. Optional;
+    /// see docs/hooks.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<Secret>,
     /// Events to send. Default: all of them, except `session_start`, `session_end`,
-    /// `rtmp_publish_start`, `rtmp_publish_end`, `dvr_disk_full` and `dvr_recording`, which are
-    /// only sent when listed here (they are one event per viewer, publisher or archive).
+    /// `rtmp_publish_start`, `rtmp_publish_end`, `dvr_disk_full`, `dvr_recording` and
+    /// `config_changed`, which are only sent when listed here (they are one event per viewer,
+    /// publisher, archive or config change).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<WebhookEvent>,
     /// Send an alert when a stream's continuity errors over the last minute reach this number.

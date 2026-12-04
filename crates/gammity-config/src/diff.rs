@@ -30,6 +30,10 @@
 //!   [`StreamChange::Restart`];
 //! - new or newly enabled: [`StreamChange::Add`]; gone or disabled: [`StreamChange::Remove`].
 //!
+//! `hooks` (the endpoint definitions) is applied live; a changed `resolve` binding of an input is
+//! an ordinary change of that input. `settings.hook_scripts` is read once at start and needs a
+//! process restart.
+//!
 //! Global sections: `users`, `api_tokens`, `auth`, `logging`, `epg` and `monitoring` are applied
 //! `http` rebinds listeners; `settings.flush_ms` restarts every running stream (it is a
 //! datapath tunable); `settings.failover` is applied live (the failover controllers of the
@@ -215,6 +219,9 @@ pub enum Section {
     Epg,
     /// `monitoring`.
     Monitoring,
+    /// `hooks`: the endpoints are applied live (an unchanged one keeps its state); an input
+    /// whose `resolve` binding changes is an ordinary input change.
+    Hooks,
     /// `adapters`; the per-adapter changes are in [`ConfigDiff::adapters`].
     Adapters,
     /// `softcam`; the changed entries are named in [`SectionDiff::fields`].
@@ -251,6 +258,7 @@ impl Section {
             Self::Logging => "logging",
             Self::Epg => "epg",
             Self::Monitoring => "monitoring",
+            Self::Hooks => "hooks",
             Self::Adapters => "adapters",
             Self::Softcam => "softcam",
             Self::Cas => "cas",
@@ -789,6 +797,7 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
         old.monitoring != new.monitoring,
         SectionAction::Live,
     );
+    whole(Section::Hooks, old.hooks != new.hooks, SectionAction::Live);
     whole(
         Section::Rtmp,
         old.rtmp != new.rtmp,
@@ -1209,6 +1218,12 @@ fn settings(old: &Settings, new: &Settings, out: &mut Vec<SectionDiff>) {
     );
     // The streams that inherit it update their SDT live (see `diff`).
     field(old.service != new.service, "service", &mut live);
+    // Read once at start (the file-only switch for hook scripts, AD-H2): never applied live.
+    field(
+        old.hook_scripts != new.hook_scripts,
+        "hook_scripts",
+        &mut process,
+    );
     for (action, fields) in [
         (SectionAction::ProcessRestartRequired, process),
         (SectionAction::RestartStreams, streams),

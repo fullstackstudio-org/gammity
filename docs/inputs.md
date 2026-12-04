@@ -220,6 +220,22 @@ source is therefore invisible as long as another source has that GOP.
 
 Real stream addresses belong in a local `*.local.json`, never in the repository.
 
+## Addresses from your own service: `resolve`
+
+An `http`, `hls` or `rtsp` input, and an `rtmp` or `srt` input in caller mode, can ask a [hook](hooks.md) for its address
+and credentials every time it connects, for example a CDN URL with a token that expires or an SRT passphrase kept in a
+vault:
+
+```json
+{ "type": "hls", "id": "main", "url": "https://origin.example.net/live/news/index.m3u8",
+  "resolve": { "hook": "provider", "params": { "channel": "news-hd" } } }
+```
+
+The hook supplies the address and the credentials, never the tuning; an HLS input refreshes the address before it expires and
+an input that is refused asks again at once. A slow or dead hook falls back to an earlier answer, then to a failed attempt (the
+normal backoff and failover) or to the configured address, as `on_error` says. See
+[hooks-input-resolve.md](hooks-input-resolve.md).
+
 ## SRT listener addresses
 
 An `srt` input in `listener` mode with `"interface": "eth0"` (a name, no `host`) listens on **all IPv4 addresses

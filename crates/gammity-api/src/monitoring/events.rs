@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gammity_config::model::WebhookEvent;
+use gammity_config::{ChangeSource, ConfigEvent};
 use gammity_core::StreamEventKind;
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
@@ -60,6 +61,10 @@ pub struct AlertEvent {
     pub threshold: Option<u32>,
     /// A message that tests an exporter; it never comes from the engine.
     pub test: bool,
+    /// The delivery id the webhook exporter sends (`X-Gammity-Delivery`): set by each sink when
+    /// it queues the event, so every retry of one event carries the same id. Not part of any
+    /// body.
+    pub delivery: Option<String>,
 }
 
 impl AlertEvent {
@@ -78,6 +83,7 @@ impl AlertEvent {
             session: None,
             threshold: None,
             test: false,
+            delivery: None,
         }
     }
 
@@ -216,8 +222,50 @@ pub(super) async fn produce(api: ApiState, bus: AlertBus, cancel: CancellationTo
     tokio::join!(
         bus_events(&api, &bus, &cancel),
         state_events(&api, &bus, &cancel),
-        session_events(&api, &bus, &cancel)
+        session_events(&api, &bus, &cancel),
+        config_events(&api, &bus, &cancel)
     );
+}
+
+/// Publishes `config_changed` for every change of the config written by the store (through
+/// the API or the dashboard, a restore, shared cluster config) that changed something:
+/// `input` is the new short revision, `reason` the origin and the actor of the version it
+/// saved. Never any config content. Edits of the file itself are not announced.
+async fn config_events(api: &ApiState, bus: &AlertBus, cancel: &CancellationToken) {
+    let mut rx = api.config().subscribe();
+    loop {
+        let event = tokio::select! {
+            () = cancel.cancelled() => return,
+            e = rx.recv() => e,
+        };
+        let revision = match event {
+            Ok(ConfigEvent::Changed {
+                revision,
+                diff,
+                source: ChangeSource::Api,
+            }) if !diff.is_empty() => revision.short().to_owned(),
+            Ok(_) | Err(RecvError::Lagged(_)) => continue,
+            Err(RecvError::Closed) => return,
+        };
+        let history = api.config().history();
+        let short = revision.clone();
+        let version = tokio::task::spawn_blocking(move || history.find(&short))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten();
+        let reason = match version {
+            Some(v) => match v.actor {
+                Some(actor) => format!("{} by {actor}", v.source.as_str()),
+                None => v.source.as_str().to_owned(),
+            },
+            None => "api".to_owned(),
+        };
+        let mut e = AlertEvent::new(WebhookEvent::ConfigChanged, "");
+        e.input = Some(revision);
+        e.reason = Some(reason);
+        bus.publish(e);
+    }
 }
 
 /// Publishes the starts and ends of client sessions.

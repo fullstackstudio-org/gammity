@@ -31,6 +31,7 @@ mod dvr;
 mod fallback;
 mod filter;
 mod geoip;
+mod hooks;
 mod inline;
 mod ladder;
 mod link;
@@ -213,6 +214,9 @@ struct Validator {
     /// The internal ids of a lowered config (AD-75): stream and transcoder ids that do not
     /// follow the id rule because they are made of a stream id, `~` and a part name.
     internal_ids: std::collections::HashSet<String>,
+    /// `(id, type, enabled)` of `hooks.endpoints`, for the `resolve` of inputs and the `hook`
+    /// of EPG sources.
+    hook_endpoints: Vec<(String, &'static str, bool)>,
 }
 
 /// The names of the cluster, for the `from` of `gammity` inputs.
@@ -391,6 +395,7 @@ impl Validator {
                 ),
             );
         }
+        self.hook_index(c);
         self.settings(c);
         self.http(c);
         self.drm(c);
@@ -403,6 +408,7 @@ impl Validator {
         self.softcams(c);
         self.transcoder_index(c);
         self.link_upstream_index(c);
+        self.hooks(c);
         self.streams(c);
         self.stream_references(c);
         self.multiplexes(c);
@@ -894,6 +900,7 @@ impl Validator {
             match s.kind {
                 EpgSourceType::Xmltv => self.xmltv_source(&base, s),
                 EpgSourceType::Eit => self.eit_source(c, &base, s),
+                EpgSourceType::Hook => self.hook_source(&base, s),
             }
             self.id_map(&format!("{base}.id_map"), &s.id_map);
         }
@@ -956,6 +963,7 @@ impl Validator {
                 );
             }
         }
+        self.no_hook_keys(base, s);
     }
 
     fn eit_source(&mut self, c: &Config, base: &str, s: &EpgSource) {
@@ -973,6 +981,7 @@ impl Validator {
                 "only valid for sources of type \"xmltv\"",
             );
         }
+        self.no_hook_keys(base, s);
         match (s.stream.as_deref(), s.adapter.as_deref()) {
             (None, None) => self.error(
                 &format!("{base}.stream"),
@@ -1436,6 +1445,7 @@ impl Validator {
             // Checked with the other references between streams, see `stream_references`.
             Input::Stream(_) => {}
         }
+        self.input_resolve(base, input);
     }
 
     /// The `stable` block of an input of stream `s`.

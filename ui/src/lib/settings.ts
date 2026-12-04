@@ -18,6 +18,7 @@ export type SectionKey =
   | 'link'
   | 'cluster'
   | 'alerts'
+  | 'hooks'
   | 'storage'
   | 'system'
   | 'transcoding'
@@ -52,6 +53,14 @@ export interface Group {
    * (and nothing else but the list's own Add button) instead of "No entries yet".
    */
   empty?: EmptyList;
+  /** A second line under the intro that points to other sections ("Events go to Alerts"). */
+  see?: SeeAlso;
+}
+
+/** A line that sends the reader to other sections of Settings: `before`, then the links. */
+export interface SeeAlso {
+  before: string;
+  links: { label: string; section: SectionKey; after?: string }[];
 }
 
 /** The empty state of a list of entries in a form section (see Group.empty). */
@@ -62,7 +71,7 @@ export interface EmptyList {
 }
 
 /** Live blocks a group can lead with (see Group.lead). */
-export type LeadKey = 'updates' | 'hardware' | 'geoip';
+export type LeadKey = 'updates' | 'hardware' | 'geoip' | 'hooks';
 
 /** A live block drawn above the form of a section (state that sits next to the setting it belongs to). */
 export type BlockKey = 'users' | 'tokens' | 'cas-live' | 'host' | 'link' | 'cluster' | 'drm' | 'tls';
@@ -282,6 +291,35 @@ export const MENU: { title: string; sections: Section[] }[] = [
         ],
       },
       {
+        key: 'hooks',
+        label: 'Hooks',
+        title: 'Hooks',
+        context: 'Your own code that gammity asks for an input address, to check a change or for a programme guide.',
+        kind: 'form',
+        groups: [
+          {
+            path: 'hooks',
+            title: 'Hook endpoints',
+            intro: 'Your own code, at an address or as a local script, that gammity asks at fixed moments: to get the real address of an input, to check a change before it is saved, or to fetch a programme guide. A hook never slows a stream down.',
+            see: {
+              before: 'To be told about events, see',
+              links: [
+                { label: 'Alerts', section: 'alerts', after: '. To decide who may watch or publish, see' },
+                { label: 'Access', section: 'access', after: '.' },
+              ],
+            },
+            only: ['endpoints'],
+            lead: 'hooks',
+          },
+          {
+            path: 'settings',
+            title: 'Local scripts',
+            intro: 'Whether hooks may run a script from a folder on this server. The switch is set in the config file only.',
+            only: ['hook_scripts'],
+          },
+        ],
+      },
+      {
         key: 'storage',
         label: 'Storage & DVR',
         title: 'Storage & DVR',
@@ -438,7 +476,7 @@ export const HIDDEN_KEYS: Record<string, string[]> = {
 };
 
 /** The objects of the config the forms are responsible for; every key of them must be in a group. */
-export const COVERED_OBJECTS = ['settings', 'http', 'auth', 'logging', 'epg', 'monitoring', 'ui', 'rtmp', 'rtsp', 'srt', 'link', 'cluster', 'drm'];
+export const COVERED_OBJECTS = ['settings', 'http', 'auth', 'logging', 'epg', 'monitoring', 'ui', 'rtmp', 'rtsp', 'srt', 'link', 'cluster', 'drm', 'hooks'];
 
 /** Top-level keys that have a home in a section on their own (a list, or a block with its own page). */
 export const COVERED_TOP_LEVEL = ['users', 'api_tokens', 'cas', 'softcam', 'descramble'];

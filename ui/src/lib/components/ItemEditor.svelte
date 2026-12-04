@@ -13,6 +13,8 @@
   import { OFFERED, TYPE_LABEL, newItem, refusedTypes } from '../form/layout';
   import { followLabel } from '../descramble';
   import { live } from '../live.svelte';
+  import { refOptions } from '../form/refs';
+  import { settingsHref } from '../router.svelte';
   import { labelOf, type Node } from '../schema';
   import { findByPath } from '../media';
   import { media } from '../media.svelte';
@@ -82,7 +84,11 @@
 
   /** A stream that is transcoded: the output says which part of it it carries (a select of its own). */
   const perPart = $derived(list === 'outputs' && 'rendition' in parts.props && s.draft?.transcode != null);
-  const advancedKeys = $derived(perPart ? split.advanced.filter((k) => k !== 'rendition') : split.advanced);
+  // A hook can give the address of an SRT or RTMP input only when it connects out (caller mode).
+  const noHookHere = $derived(list === 'inputs' && (type === 'srt' || type === 'rtmp') && item?.mode !== 'caller');
+  const advancedKeys = $derived((perPart ? split.advanced.filter((k) => k !== 'rendition') : split.advanced).filter((k) => !(k === 'resolve' && noHookHere)));
+  /** There is no hook to ask yet: the setting gives way to a line that says where hooks are made. */
+  const noHooks = $derived(list === 'inputs' && item?.resolve == null && refOptions('resolve-hooks', ctx.draftConfig?.() ?? live.configRaw).length === 0);
   const hasEnabled = $derived('enabled' in parts.props);
   const descrambleNow = $derived(split.descramble && list === 'inputs' && (item?.descramble != null || showDescramble));
   const descrambleAdvanced = $derived(split.descramble && list === 'inputs' && !descrambleNow);
@@ -202,7 +208,11 @@
             {#if descrambleAdvanced && !keysOnly}<div class="fs-wide">{@render descrambleField()}</div>{/if}
             {#each advancedKeys as key (key)}
               <div data-setting={key} class:fs-wide={['object', 'array', 'union'].includes(ctx.model.shape(parts.props[key]).kind)}>
-                <Field node={parts.props[key]} bind:value={item[key]} path="{base}.{key}" required={parts.required.includes(key)} />
+                {#if key === 'resolve' && noHooks}
+                  <p class="t-small nohook">To get the address of this input from a hook, add the hook in <a href={settingsHref('hooks')}>Settings, Hooks</a>.</p>
+                {:else}
+                  <Field node={parts.props[key]} bind:value={item[key]} path="{base}.{key}" required={parts.required.includes(key)} />
+                {/if}
               </div>
             {:else}
               {#if !descrambleAdvanced}<p class="t-meta">This type has no further settings.</p>{/if}

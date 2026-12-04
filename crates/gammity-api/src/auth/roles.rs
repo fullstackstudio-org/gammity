@@ -160,6 +160,10 @@ const MATRIX: &[(On, &str, Level)] = &[
     // Monitoring exporters: their state shows delivery errors of the receivers, and a test
     // sends a message to an outside system; both are for admins, like the exporters' config.
     (On::Get, "/monitoring", Level::Admin),
+    // Hooks: the status names the hosts of the endpoints' errors and what scripts run as, and a
+    // test calls an address of the body (or runs a script); both are for admins.
+    (On::Get, "/hooks", Level::Admin),
+    (On::Post, "/hooks/test", Level::Admin),
     (On::Post, "/monitoring/exporters/*/test", Level::Admin),
     // DRM key providers (AD-67): their errors name the key servers, and a test asks one for a
     // content key with the stored credentials; both are for admins, like `drm` in the config.
@@ -294,6 +298,7 @@ mod tests {
             Level::Operate
         );
         assert_eq!(required(&Method::GET, "/monitoring"), Level::Admin);
+        assert_eq!(required(&Method::GET, "/hooks"), Level::Admin);
         // Tests and probes are admin; the capture is stream content (operator); the helpers
         // that only read the config are for every dashboard role.
         for path in [
@@ -303,6 +308,7 @@ mod tests {
             "/link/peers/test",
             "/link/upstreams/test",
             "/monitoring/test",
+            "/hooks/test",
             "/inputs/probe",
             "/outputs/test",
         ] {

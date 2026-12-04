@@ -245,6 +245,161 @@ async fn the_cooldown_limits_an_event_per_stream() {
     fake.wait_for(4).await;
 }
 
+// ---- hook contract (hooks plan, task 9) -------------------------------------------------
+
+/// Checks `X-Gammity-Signature` of `got` over its body with `secret`.
+fn assert_signed(got: &Recorded, secret: &str) {
+    let header = got.header("x-gammity-signature").expect("signed");
+    let t: u64 = header
+        .strip_prefix("t=")
+        .and_then(|r| r.split(',').next())
+        .unwrap()
+        .parse()
+        .unwrap();
+    let expected = crate::hooks::sign::signature_with(
+        &crate::hooks::sign::key(secret.as_bytes()),
+        t,
+        got.body.as_bytes(),
+    );
+    assert_eq!(header, expected);
+}
+
+#[tokio::test]
+async fn the_webhook_sends_the_hook_headers_and_signs_the_body_as_sent() {
+    const SECRET: &str = "webhook-secret-0123456789";
+    let fake = FakeHttp::start(Vec::new()).await;
+    let rig = Rig::start(
+        &exporter(json!({
+            "type": "webhook", "id": "w", "url": fake.url("/hook"), "secret": SECRET
+        })),
+        |_| {},
+    );
+    let event = switch("news");
+    rig.bus.publish(event.clone());
+    let got = &fake.wait_for(1).await[0];
+    // The body is byte for byte the one without a secret.
+    assert_eq!(got.body, event.to_json(Some("edge1")).to_string());
+    assert_eq!(got.header("x-gammity-hook"), Some("event.notify"));
+    assert_eq!(got.header("x-gammity-hook-version"), Some("1"));
+    assert_eq!(got.header("x-gammity-delivery").unwrap().len(), 32);
+    assert_signed(got, SECRET);
+
+    // A template body is signed as it is sent.
+    let fake = FakeHttp::start(Vec::new()).await;
+    let rig = Rig::start(
+        &exporter(json!({
+            "type": "webhook", "id": "w", "url": fake.url("/hook"), "secret": SECRET,
+            "template": "{\"msg\": \"{{stream}}: {{event}}\"}",
+        })),
+        |_| {},
+    );
+    rig.bus.publish(switch("news"));
+    let got = &fake.wait_for(1).await[0];
+    assert_eq!(got.body, r#"{"msg": "news: input_switch"}"#);
+    assert_signed(got, SECRET);
+}
+
+#[tokio::test]
+async fn the_delivery_id_repeats_on_a_retry_and_no_secret_means_no_signature() {
+    let fake = FakeHttp::start(vec![Reply::status(503, "later")]).await;
+    let rig = Rig::start(
+        &exporter(json!({
+            "type": "webhook", "id": "w", "url": fake.url("/"), "retries": 2
+        })),
+        |_| {},
+    );
+    rig.bus.publish(switch("news"));
+    rig.bus.publish(switch("sport"));
+    let got = fake.wait_for(3).await;
+    let first = got[0].header("x-gammity-delivery").unwrap();
+    assert_eq!(got[1].header("x-gammity-delivery"), Some(first));
+    assert_ne!(got[2].header("x-gammity-delivery"), Some(first));
+    assert!(
+        got.iter()
+            .all(|r| r.header("x-gammity-signature").is_none())
+    );
+    assert_eq!(got[0].header("x-gammity-hook"), Some("event.notify"));
+}
+
+fn hook_event(kind: WebhookEvent, hook: &str) -> AlertEvent {
+    let mut e = AlertEvent::new(kind, "");
+    e.input = Some(hook.to_owned());
+    e
+}
+
+#[tokio::test]
+async fn hook_events_reach_a_default_exporter_and_have_a_cooldown_per_hook() {
+    let fake = FakeHttp::start(Vec::new()).await;
+    let rig = Rig::start(
+        &exporter(json!({ "type": "webhook", "id": "w", "url": fake.url("/") })),
+        |c| c.cooldown = Duration::from_secs(60),
+    );
+    rig.bus
+        .publish(hook_event(WebhookEvent::HookFailing, "policy"));
+    // Another hook failing within the cooldown is not hidden by the first.
+    rig.bus
+        .publish(hook_event(WebhookEvent::HookFailing, "provider"));
+    // The same hook again is.
+    rig.bus
+        .publish(hook_event(WebhookEvent::HookFailing, "policy"));
+    rig.bus
+        .publish(hook_event(WebhookEvent::HookRecovered, "policy"));
+    // config_changed is opt-in: not for this exporter.
+    rig.bus
+        .publish(hook_event(WebhookEvent::ConfigChanged, "0123456789abcdef"));
+    fake.wait_for(3).await;
+    settle().await;
+    let got = fake.requests();
+    let events: Vec<(String, String)> = got
+        .iter()
+        .map(|r| {
+            let j = r.json();
+            (
+                j["event"].as_str().unwrap().to_owned(),
+                j["input"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        events,
+        vec![
+            ("hook_failing".to_owned(), "policy".to_owned()),
+            ("hook_failing".to_owned(), "provider".to_owned()),
+            ("hook_recovered".to_owned(), "policy".to_owned()),
+        ]
+    );
+    assert_eq!(rig.stats.snapshot().suppressed, 1);
+}
+
+#[tokio::test]
+async fn config_changed_reaches_only_the_exporters_that_list_it() {
+    let fake = FakeHttp::start(Vec::new()).await;
+    let rig = Rig::start(
+        &exporter(json!({
+            "type": "webhook", "id": "w", "url": fake.url("/"),
+            "events": ["config_changed"]
+        })),
+        |c| c.cooldown = Duration::from_secs(60),
+    );
+    let mut e = hook_event(WebhookEvent::ConfigChanged, "0123456789abcdef");
+    e.reason = Some("api by admin".into());
+    rig.bus.publish(e);
+    // Every change is announced, also within the cooldown.
+    rig.bus
+        .publish(hook_event(WebhookEvent::ConfigChanged, "fedcba9876543210"));
+    rig.bus
+        .publish(hook_event(WebhookEvent::HookFailing, "policy"));
+    fake.wait_for(2).await;
+    settle().await;
+    let got = fake.requests();
+    assert_eq!(got.len(), 2);
+    let j = got[0].json();
+    assert_eq!(j["event"], "config_changed");
+    assert_eq!(j["input"], "0123456789abcdef");
+    assert_eq!(j["reason"], "api by admin");
+    assert_eq!(j["stream"], "");
+}
+
 #[tokio::test]
 async fn a_full_queue_drops_the_oldest_events() {
     let sink_config = {

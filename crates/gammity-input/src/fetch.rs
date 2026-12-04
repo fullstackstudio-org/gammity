@@ -101,6 +101,38 @@ impl Mirrors {
         m
     }
 
+    /// Switches to another target (`input.resolve`): `main` and `mirrors` replace the list;
+    /// a URL that was in the list before keeps its score and state.
+    pub(crate) fn retarget(&mut self, main: Url, mirrors: Vec<Url>) {
+        let old = std::mem::take(&mut self.list);
+        self.list = std::iter::once(main)
+            .chain(mirrors)
+            .map(|url| {
+                old.iter()
+                    .find(|m| m.url == url)
+                    .cloned()
+                    .unwrap_or_else(|| Mirror {
+                        label: label_of(&url),
+                        url,
+                        score: FULL_SCORE,
+                        failures_in_row: 0,
+                        down_until: None,
+                        successes: 0,
+                        failures: 0,
+                    })
+            })
+            .collect();
+        self.active = 0;
+        self.publish();
+    }
+
+    /// Whether the list is `main` followed by `mirrors`.
+    pub(crate) fn is_target(&self, main: &Url, mirrors: &[Url]) -> bool {
+        self.list.len() == mirrors.len() + 1
+            && self.list[0].url == *main
+            && self.list[1..].iter().zip(mirrors).all(|(m, u)| m.url == *u)
+    }
+
     /// Number of URLs (main plus mirrors).
     pub(crate) fn len(&self) -> usize {
         self.list.len()
@@ -192,11 +224,22 @@ impl Mirrors {
 #[derive(Debug, Default)]
 pub(crate) struct RotatingResolver {
     turns: Mutex<HashMap<String, Arc<AtomicUsize>>>,
+    /// The address guard of an input bound to a hook: addresses it refuses are left out.
+    guard: Option<Arc<crate::resolve::GuardSlot>>,
 }
 
 impl RotatingResolver {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// A resolver that leaves out the addresses `guard` refuses (`input.resolve`: a name of a
+    /// resolved target must not lead to a loopback or metadata address).
+    pub(crate) fn guarded(guard: Arc<crate::resolve::GuardSlot>) -> Arc<Self> {
+        Arc::new(Self {
+            turns: Mutex::default(),
+            guard: Some(guard),
+        })
     }
 
     fn turn(&self, host: &str) -> usize {
@@ -213,10 +256,17 @@ impl Resolve for RotatingResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_owned();
         let turn = self.turn(&host);
+        let guard = self.guard.clone();
         Box::pin(async move {
             let mut addrs: Vec<SocketAddr> =
                 tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
             addrs.dedup();
+            if let Some(guard) = guard {
+                addrs.retain(|a| guard.allows(a.ip()));
+                if addrs.is_empty() {
+                    return Err("address not allowed".into());
+                }
+            }
             if !addrs.is_empty() {
                 let n = turn % addrs.len();
                 addrs.rotate_left(n);
@@ -296,6 +346,27 @@ mod tests {
         }
         assert_eq!(m.best(later), 0);
         assert_eq!(report.mirrors()[0].score, FULL_SCORE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_target_keeps_the_state_of_urls_that_stay() {
+        let report = FetchReport::new();
+        let mut m = Mirrors::new(
+            u("http://a.test/x?t=1"),
+            vec![u("http://b.test/x?t=1")],
+            Arc::clone(&report),
+        );
+        let now = Instant::now();
+        m.failure(1, now);
+        m.failure(1, now);
+        assert!(m.is_target(&u("http://a.test/x?t=1"), &[u("http://b.test/x?t=1")]));
+        m.retarget(u("http://c.test/x?t=2"), vec![u("http://b.test/x?t=1")]);
+        assert!(m.is_target(&u("http://c.test/x?t=2"), &[u("http://b.test/x?t=1")]));
+        assert_eq!(m.len(), 2);
+        // b keeps its failures; c starts fresh.
+        assert!(!m.is_up(1, now));
+        assert_eq!(m.best(now), 0);
+        assert_eq!(report.mirrors()[0].label, "c.test");
     }
 
     #[test]

@@ -72,6 +72,7 @@ const SECTIONS: &[(&str, Kind)] = &[
     ("logging", Kind::Object),
     ("epg", Kind::Object),
     ("monitoring", Kind::Object),
+    ("hooks", Kind::Object),
     (
         "streams",
         Kind::List {
@@ -158,7 +159,12 @@ const LINK_SHARED: &[&str] = &["mirrors", "srt", "srt_passphrase"];
 /// Keys of a section that stay local whatever is shared (`settings.data_dir`), and the only
 /// key of `link` that may be shared (AD-72: `link.mirrors`; the peers, upstreams and SRT port
 /// are a node's own trust relations).
-const LOCAL_ONLY: &[(&str, &str)] = &[("settings", "data_dir"), ("settings", "config_writable")];
+const LOCAL_ONLY: &[(&str, &str)] = &[
+    ("settings", "data_dir"),
+    ("settings", "config_writable"),
+    // The file-only switch for hook scripts (AD-H2): a node's own decision, never shared.
+    ("settings", "hook_scripts"),
+];
 
 fn kind_of(section: &str) -> Option<(&'static str, Kind)> {
     SECTIONS.iter().find(|(s, _)| *s == section).copied()

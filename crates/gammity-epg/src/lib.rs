@@ -12,6 +12,8 @@
 //! - [`assemble`], [`eit_source`]: sources of type `eit`, which collect the EIT of a stream's
 //!   input into the store.
 //!
+//! - [`hook_source`]: sources of type `hook`, whose guide a hook of the application delivers as
+//!   gammity EPG JSON (`epg.fetch`).
 //! - [`remote`]: the hook that lets the application fetch the document of a source itself (the
 //!   guide of a gammity upstream, over the signed link).
 //! - [`export`], [`xmltv_write`]: XMLTV exports of any combination of sources, to a file and/or
@@ -27,6 +29,7 @@ pub mod eit;
 pub mod eit_source;
 pub mod export;
 pub mod generator;
+pub mod hook_source;
 pub mod idmap;
 pub mod manager;
 pub mod model;
@@ -43,6 +46,7 @@ pub use export::{
     ChannelFilter, ExportManager, ExportSpec, ExportState, ExportStatus, Rendered, StreamLink,
 };
 pub use generator::{Clock, EitGenerator, EitTarget, SystemClock};
+pub use hook_source::{EpgHook, EpgHookAnswer, EpgHookRequest, EpgHooks};
 pub use idmap::{IdTable, SourceIdMap, apply_tables};
 pub use manager::{EpgManager, SourceTest, test_source};
 pub use model::{Channel, ChannelSnapshot, DvbService, LangText, NowNext, Programme, SystemValue};

@@ -87,7 +87,7 @@ fn parse(text: &str) -> HashMap<String, f64> {
                     assert!(
                         [
                             "stream", "input", "output", "protocol", "state", "version", "reason",
-                            "le"
+                            "le", "hook", "point", "result"
                         ]
                         .contains(&k),
                         "unexpected label {k}"
@@ -300,4 +300,65 @@ async fn input_switches_are_counted_as_failovers() {
     assert!(m["gammity_input_switches_total{stream=\"fo\",reason=\"failover\"}"] >= 1.0);
     // The first input never delivered a packet: no gap to measure.
     assert!(!m.contains_key("gammity_input_switch_gap_seconds_count{stream=\"fo\"}"));
+}
+
+#[tokio::test]
+async fn hook_calls_show_in_the_metrics() {
+    // A hook that answers an address nobody listens on: the input keeps trying, the hook is
+    // asked, and its counters move.
+    let app = axum::Router::new().route(
+        "/resolve",
+        axum::routing::post(|| async {
+            axum::Json(serde_json::json!({
+                "url": "http://127.0.0.1:9/live.ts?token=metrics-token-4f2a",
+                "ttl_s": 30
+            }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let text = format!(
+        r#"{{ "version": 1,
+            "hooks": {{ "endpoints": [
+              {{ "type": "input_resolve", "id": "provider", "allowed_hosts": ["127.0.0.1"],
+                 "url": "http://127.0.0.1:{port}/resolve", "timeout_ms": 1000 }},
+              {{ "type": "config_validate", "id": "idle", "url": "http://127.0.0.1:9/v" }} ] }},
+            "streams": [{{ "id": "h",
+              "inputs": [{{ "type": "http", "id": "in", "url": "http://127.0.0.1:9/configured.ts",
+                           "resolve": {{ "hook": "provider" }} }}],
+              "outputs": [{{ "type": "http_ts", "id": "http" }}] }}] }}"#
+    );
+    let s = Server::start("metrics-hooks", &text).await;
+    let ok = "gammity_hook_calls_total{hook=\"provider\",point=\"input.resolve\",result=\"ok\"}";
+    s.wait_until("the hook was asked", async |s| {
+        parse(&s.get("/metrics").await.text)
+            .get(ok)
+            .is_some_and(|v| *v >= 1.0)
+    })
+    .await;
+    let r = s.get("/metrics").await;
+    let m = parse(&r.text);
+    assert!(!r.text.contains("metrics-token-4f2a"), "{}", r.text);
+    assert!(!r.text.contains("127.0.0.1"), "no address in the metrics");
+    for result in ["refused", "error", "timeout", "breaker_open"] {
+        assert_eq!(
+            m[&format!(
+                "gammity_hook_calls_total{{hook=\"provider\",point=\"input.resolve\",result=\"{result}\"}}"
+            )],
+            0.0
+        );
+    }
+    // A hook never called still has its series, at zero.
+    assert_eq!(
+        m["gammity_hook_calls_total{hook=\"idle\",point=\"config.validate\",result=\"ok\"}"],
+        0.0
+    );
+    assert_eq!(m["gammity_hook_breaker_open{hook=\"provider\"}"], 0.0);
+    assert!(m.contains_key("gammity_hook_in_flight{hook=\"provider\"}"));
+    assert!(m["gammity_hook_call_duration_seconds_count{hook=\"provider\"}"] >= 1.0);
+    assert!(m["gammity_hook_call_duration_seconds_bucket{hook=\"provider\",le=\"+Inf\"}"] >= 1.0);
+    assert!(m.contains_key("gammity_hook_call_duration_seconds_sum{hook=\"provider\"}"));
+    assert!(m.contains_key("gammity_hook_cache_total{hook=\"provider\",result=\"hit\"}"));
+    assert!(m.contains_key("gammity_hook_cache_total{hook=\"provider\",result=\"stale\"}"));
 }

@@ -35,6 +35,7 @@ export const SECTION_TESTS: Partial<Record<SectionKey, TestSpec[]>> = {
   epg: [{ kind: 'source', label: 'EPG source', path: '/epg/sources/test', entries: (c) => list(at(c, 'epg', 'sources')) }],
   access: [{ kind: 'backend', label: 'Access backend', path: '/auth/backends/test', entries: (c) => list(at(c, 'auth', 'backends')) }],
   alerts: [{ kind: 'exporter', label: 'Exporter', path: '/monitoring/test', entries: (c) => list(at(c, 'monitoring', 'exporters')) }],
+  hooks: [{ kind: 'endpoint', label: 'Hook', path: '/hooks/test', entries: (c) => list(at(c, 'hooks', 'endpoints')).filter((e) => e.enabled !== false) }],
   drm: [
     {
       kind: 'provider',

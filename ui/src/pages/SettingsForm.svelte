@@ -60,6 +60,9 @@
   import QualitySettings from '../lib/components/QualitySettings.svelte';
   import FailoverSettings from '../lib/components/FailoverSettings.svelte';
   import ExporterStatus from '../lib/components/ExporterStatus.svelte';
+  import HookStatus from '../lib/components/HookStatus.svelte';
+  import HookScripts from '../lib/components/HookScripts.svelte';
+  import { settingsHref } from '../lib/router.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import ReadOnlyNote from '../lib/components/ReadOnlyNote.svelte';
   import ReviewDialog from '../lib/components/ReviewDialog.svelte';
@@ -672,6 +675,9 @@
                     onchange={(name, next) => setAt(`${p}.${name}`, next)}
                     path={p}
                   />
+                {:else if p === 'settings.hook_scripts'}
+                  <!-- The script switch is set in the config file only: shown, never edited. -->
+                  <HookScripts />
                 {:else if p === 'settings.failover'}
                   <FailoverSettings
                     bind:value={() => getAt(p) as Obj | undefined, (v) => setAt(p, v)}
@@ -731,15 +737,21 @@
           <!-- A group never shows only a "More options" toggle: an advanced group with no group above it shows its settings directly (unless it is `collapsed`). -->
             <FormSection
               title={group.title ?? section.title}
-              intro={group.intro}
+              intro={group.see ? seeView : group.intro}
               moreChanged={extra.reduce((n, g) => n + changedIn(g), 0)}
               moreProblems={extra.reduce((n, g) => n + problemsIn(g), 0)}
               moreKey={`settings:${section.key}:${group.title ?? ''}`}
               more={extra.length > 0 ? moreView : undefined}
             >
-              {#if group.lead === 'updates'}<UpdatesBlock />{:else if group.lead === 'hardware'}<CapabilitiesPanel />{:else if group.lead === 'geoip'}<GeoIpBlock />{/if}
+              {#if group.lead === 'updates'}<UpdatesBlock />{:else if group.lead === 'hardware'}<CapabilitiesPanel />{:else if group.lead === 'geoip'}<GeoIpBlock />{:else if group.lead === 'hooks'}<HookStatus />{/if}
               {@render fieldsView(group, ks)}
             </FormSection>
+            {#snippet seeView()}
+              <span class="see">
+                <span>{group.intro}</span>
+                <span>{group.see?.before}{#each group.see?.links ?? [] as l (l.section)}{' '}<a href={settingsHref(l.section)}>{l.label}</a>{l.after ?? ''}{/each}</span>
+              </span>
+            {/snippet}
             {#snippet moreView()}
               <div class="more-groups">
                 {#each extra as g (g.title)}
@@ -841,6 +853,11 @@
 </div>
 
 <style>
+  .see {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+  }
   .id-note {
     margin: 6px 0 0;
     font-size: var(--t-meta);
