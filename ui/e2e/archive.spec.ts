@@ -20,6 +20,33 @@ const ok = (data: unknown) => ({ status: 200, contentType: 'application/json', b
 
 const MIN = 60_000;
 
+/**
+ * The archive timeline once the page around it has stopped moving: the DVR settings above it have
+ * rendered and its box (scrolled into view) stayed the same for 500 ms. Measure it only after this;
+ * a box taken earlier can be off-screen by the time the pointer gets there.
+ */
+async function settledTimeline(page: Page) {
+  const timeline = page.getByTestId('archive-timeline');
+  await expect(page.getByText('Record this stream (DVR)', { exact: true })).toBeVisible();
+  let last = '';
+  let since = 0;
+  await expect
+    .poll(
+      async () => {
+        await timeline.scrollIntoViewIfNeeded();
+        const key = JSON.stringify(await timeline.boundingBox());
+        if (key !== last) {
+          last = key;
+          since = Date.now();
+        }
+        return Date.now() - since;
+      },
+      { intervals: [100], timeout: 15_000 },
+    )
+    .toBeGreaterThanOrEqual(500);
+  return { timeline, box: (await timeline.boundingBox())! };
+}
+
 /** Two recordings with a hole of ten minutes between them, ending a minute ago, and a guide for the hour. */
 function mockArchive(page: Page, now: number) {
   const ranges = [
@@ -131,9 +158,9 @@ test('clicking a recorded moment plays from there; a hole moves on to the next r
   await expect(page.getByTestId('timeline-range')).toHaveCount(2);
 
   // The page can move after a click (the player opens) and while the settings above render, so the
-  // click is relative to the timeline: Playwright scrolls it into view and waits until it is stable.
+  // timeline is measured once it is settled, and the click is relative to it.
   const clickAt = async (minutesAgo: number) => {
-    const box = (await timeline.boundingBox())!;
+    const { box } = await settledTimeline(page);
     // The window is an hour that ends 2 % after now (see ArchiveTimeline).
     const end = now + 0.02 * 3_600_000;
     const frac = (now - minutesAgo * MIN - (end - 3_600_000)) / 3_600_000;
@@ -231,15 +258,10 @@ test('a range marked by hand is exported with its own start and length, and warn
   await page.goto('/#/streams/second/dvr');
   await expect(page.getByTestId('timeline-range')).toHaveCount(2);
 
-  // Shift+drag over the hole: 40 to 15 minutes ago. The settings above the archive may still be
-  // rendering, so the start is reached through the timeline itself (scrolled into view, stable) and
-  // the rest is measured from there.
-  const timeline = page.getByTestId('archive-timeline');
+  // Shift+drag over the hole: 40 to 15 minutes ago, measured once the timeline has settled.
   const end = now + 0.02 * 3_600_000;
   const frac = (minutesAgo: number) => (now - minutesAgo * MIN - (end - 3_600_000)) / 3_600_000;
-  const size = (await timeline.boundingBox())!;
-  await timeline.hover({ position: { x: frac(40) * size.width, y: size.height - 15 } });
-  const box = (await timeline.boundingBox())!;
+  const { box } = await settledTimeline(page);
   const x = (minutesAgo: number) => box.x + frac(minutesAgo) * box.width;
   const y = box.y + box.height - 15;
   await page.keyboard.down('Shift');
@@ -307,10 +329,9 @@ test('against the real archive: ranges render and a click starts a playlist the 
 const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 
 /** The x and y (page pixels) of `minutesAgo` on the hour window of the timeline, in its track. */
-async function trackPoint(page: Page, now: number, minutesAgo: number) {
-  const timeline = page.getByTestId('archive-timeline');
-  await timeline.scrollIntoViewIfNeeded();
-  const box = (await timeline.boundingBox())!;
+async function trackPoint(page: Page, now: number, minutesAgo: number, settle = true) {
+  // settle = false for a sweep that settled once before it: waiting at every step would rest the pointer.
+  const box = settle ? (await settledTimeline(page)).box : (await page.getByTestId('archive-timeline').boundingBox())!;
   // The window is an hour that ends 2 % after now (see ArchiveTimeline).
   const end = now + 0.02 * 3_600_000;
   const frac = (now - minutesAgo * MIN - (end - 3_600_000)) / 3_600_000;
@@ -330,8 +351,9 @@ test('hovering a recorded moment shows its picture, once the pointer rests', asy
   await expect(page.getByTestId('timeline-range')).toHaveCount(2);
 
   // A pointer that sweeps over the first recording asks for the picture where it stops, not on the way.
+  await settledTimeline(page);
   for (const minutes of [48, 46, 44, 42, 40, 38, 36, 34]) {
-    const p = await trackPoint(page, now, minutes);
+    const p = await trackPoint(page, now, minutes, false);
     await page.mouse.move(p.x, p.y);
   }
   await expect(page.getByTestId('timeline-thumb')).toBeVisible();
@@ -388,7 +410,7 @@ test('a picture the archive cannot make is simply left out', async ({ page }) =>
   await expect(page.getByTestId('archive-timeline')).toBeVisible();
   // It does not hammer the archive: more moves within the pause ask for nothing more.
   for (const minutes of [38, 36, 10]) {
-    const q = await trackPoint(page, now, minutes);
+    const q = await trackPoint(page, now, minutes, false);
     await page.mouse.move(q.x, q.y);
     await page.waitForTimeout(250);
   }

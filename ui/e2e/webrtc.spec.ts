@@ -1,5 +1,5 @@
 // WebRTC playback over WHEP (AD-66) in a real browser against a real `gammity run` of its own (a
-// second server on other ports, so the config of the other specs stays as it is): a looping file
+// second server on other ports of this worker, so the config of the other specs stays as it is): a looping file
 // stream with Constrained Baseline H.264 and Opus, an HLS output and a webrtc output. The embeddable
 // player with `?mode=realtime` must play it over WebRTC (decoded video frames and audio), start
 // within about a second, end the session with a WHEP DELETE, and a token policy must hold. A second
@@ -8,13 +8,14 @@ import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
+import { PORT, sideDir } from './worker';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..', '..');
-const run = join(here, '.run', 'webrtc');
-const port = Number(process.env.GAMMITY_E2E_WEBRTC_PORT ?? 18092);
-const udp = port + 100;
+const run = sideDir('webrtc');
+const port = PORT + 12;
+const udp = PORT + 13;
 const base = `http://127.0.0.1:${port}`;
 const bin = join(root, 'target', 'debug', 'gammity');
 const fixture = join(root, 'tests', 'fixtures', 'h264cb_opus_spts.ts');
