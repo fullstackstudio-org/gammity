@@ -528,7 +528,7 @@ fn tools_skip_the_parts() {
 
     // The config the operator exports, and the optimisation report, know no part.
     for path in ["/api/v1/config", "/api/v1/system/optimize"] {
-        let r = n.get(path).unwrap();
+        let r = n.get_slow(path).unwrap();
         assert!(r.status < 500, "{path}: {}", r.status);
         assert!(!r.body.contains('~'), "{path} names an internal id");
     }

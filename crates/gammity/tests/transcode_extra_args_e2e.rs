@@ -430,6 +430,15 @@ fn every_cpu_option_of_the_allow_list_is_a_real_option_with_one_value() {
                 skipped.push(format!("{codec_flag} {}", key.name));
                 continue;
             }
+            // libsvtav1 always warns that it could not raise its thread priority when it runs
+            // unprivileged; that line is benign and holds the word "Invalid". Drop exactly it.
+            let stderr: String = stderr
+                .lines()
+                .filter(|l| {
+                    !l.contains("Svt[warn]: Failed to set thread priority: Invalid argument")
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
             for bad in ["Error parsing", "unknown", "Unknown", "invalid", "Invalid"] {
                 assert!(!stderr.contains(bad), "{codec_flag} {item}: {stderr}");
             }

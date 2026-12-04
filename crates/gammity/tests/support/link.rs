@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::cluster::{Reply, free_port, get};
+use super::cluster::{Reply, free_port, get, get_within};
 
 /// Test keys only (at least 32 characters).
 pub const KEY_A: &str = "link-key-for-peer-a-0123456789abcdef-0001";
@@ -230,6 +230,24 @@ impl LinkNode {
             path,
             &[("authorization", super::test_auth::BEARER)],
         )
+    }
+
+    /// A `GET` on the API that may take long (the first transcoding capability probe or the
+    /// optimisation report on a host with GPUs: ~20 s); waits up to two minutes.
+    pub fn get_slow(&self, path: &str) -> Option<Reply> {
+        get_within(
+            self.api(),
+            path,
+            &[("authorization", super::test_auth::BEARER)],
+            std::time::Duration::from_secs(120),
+        )
+    }
+
+    /// The `data` of [`Self::get_slow`].
+    pub fn data_slow(&self, path: &str) -> Value {
+        self.get_slow(path)
+            .map(|r| r.json()["data"].clone())
+            .unwrap_or(Value::Null)
     }
 
     /// The `data` of a `GET` on the API.

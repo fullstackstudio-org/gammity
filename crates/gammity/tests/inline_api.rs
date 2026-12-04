@@ -231,7 +231,7 @@ fn an_inline_stream_is_one_stream_in_the_api() {
     assert_eq!(entry["stream"], "tv");
     let (code, body) = call(&n, "GET", "/api/v1/streams/tv/transcode/burn", None);
     assert_eq!(code, 200, "{body}");
-    let caps = n.data("/api/v1/transcoding/capabilities");
+    let caps = n.data_slow("/api/v1/transcoding/capabilities");
     assert_eq!(caps["separate_streams"]["offered"], false, "{caps}");
     assert_eq!(caps["separate_streams"]["setting"], false, "{caps}");
 

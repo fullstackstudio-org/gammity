@@ -237,10 +237,19 @@ impl Reply {
 
 /// A plain-HTTP GET with extra headers.
 pub fn get(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) -> Option<Reply> {
+    get_within(addr, path, headers, Duration::from_secs(10))
+}
+
+/// Like [`get`] with its own read timeout, for the few endpoints whose first answer is slow
+/// (the transcoding capability probe starts ffmpeg per encoder and per GPU: ~20 s on a GPU host).
+pub fn get_within(
+    addr: SocketAddr,
+    path: &str,
+    headers: &[(&str, &str)],
+    read_timeout: Duration,
+) -> Option<Reply> {
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .ok()?;
+    stream.set_read_timeout(Some(read_timeout)).ok()?;
     let mut head = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
     for (n, v) in headers {
         head.push_str(&format!("{n}: {v}\r\n"));
