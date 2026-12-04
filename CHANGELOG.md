@@ -27,6 +27,14 @@ All notable changes to gammity are documented in this file. The format is based 
 - Hook answers are untrusted: `input.resolve` refuses answers that point at loopback, link-local, unspecified or multicast addresses (also through DNS) unless the host is in `allowed_hosts`, sends the headers and credentials of an input only to its own host or to `allowed_hosts`, and the API, the logs and the status never show a resolved address. Requests to hooks carry the config and addresses in redacted form only, so a hook cannot read what the API hides.
 - `settings.hook_scripts` cannot be changed through the dashboard, the API, an import, a restore or the cluster: a stolen token can not switch on code execution.
 
+### Fixed
+
+- A config save from the dashboard or API no longer loses an edit made in place to the config file (for example by an
+  editor that writes into the file) in the moment between the check and the rename: the save is refused as a conflict
+  and the edited file is kept.
+- SRT: a caller with a wrong passphrase is reported as such again on a listener that also refuses many other callers
+  (the reason no longer drops out of a shared list of reasons).
+
 ## [0.8.1] - 2026-12-04
 
 A fix release: servers on 0.7.0 can update with `gammity update` again.
