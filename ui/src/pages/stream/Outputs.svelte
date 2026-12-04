@@ -84,6 +84,7 @@
     dash: { title: 'DASH', text: 'Segmented streaming for players that speak MPEG-DASH.', art: art.http },
     icecast: { title: 'Internet radio', text: 'The audio of the stream for Icecast and SHOUTcast players.', art: art.stream },
     srt: { title: 'SRT', text: 'A reliable feed over the internet, as caller or listener.', art: art.srt },
+    rist: { title: 'RIST', text: 'A reliable feed over the internet (VSF TR-06), as caller or listener.', art: art.srt },
     rtmp: { title: 'RTMP push', text: 'Publish the stream to a server such as YouTube or Twitch.', art: art.rtsp },
     rtsp: { title: 'RTSP', text: 'Let players pull the stream from the RTSP server of gammity.', art: art.rtsp },
     http_push: { title: 'HTTP push', text: 'Send the transport stream to a server with one long POST or PUT.', art: art.file },

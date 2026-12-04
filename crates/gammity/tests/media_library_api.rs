@@ -195,6 +195,60 @@ impl Harness {
         .await
     }
 
+    /// `PUT /media/{id}/file` with one file part.
+    async fn replace(&self, token: &str, id: &str, name: &str, data: &[u8]) -> Reply {
+        let boundary = "----gammity-test-boundary";
+        let mut body: Vec<u8> = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(data);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        self.send(
+            token,
+            Method::PUT,
+            &format!("/api/v1/media/{id}/file"),
+            Some(&format!("multipart/form-data; boundary={boundary}")),
+            None,
+            body,
+        )
+        .await
+    }
+
+    /// A `GET` with an optional `Range` header.
+    async fn get_range(&self, token: &str, uri: &str, range: Option<&str>) -> Reply {
+        let mut builder = Request::builder()
+            .method(Method::GET)
+            .uri(uri)
+            .header("authorization", format!("Bearer {token}"));
+        if let Some(r) = range {
+            builder = builder.header(header::RANGE, r);
+        }
+        let mut request = builder.body(Body::empty()).unwrap();
+        let peer: SocketAddr = "192.0.2.10:50000".parse().unwrap();
+        request.extensions_mut().insert(ConnectInfo(peer));
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let raw = response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec();
+        let body = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+        Reply {
+            status,
+            headers,
+            raw,
+            body,
+        }
+    }
+
     fn media_dir(&self) -> PathBuf {
         self.dir.join("data").join("media")
     }
@@ -301,9 +355,12 @@ async fn uploads_are_recognised_by_content_and_listed() {
         )
         .await;
     assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(
-        r.body["data"]["thumbnail_url"],
-        format!("/api/v1/media/{id}/thumbnail")
+    // The address carries the version of the stored file (`?v=`), so a replaced file's thumbnail
+    // is a new address.
+    let thumbnail_url = r.body["data"]["thumbnail_url"].as_str().unwrap();
+    assert!(
+        thumbnail_url.starts_with(&format!("/api/v1/media/{id}/thumbnail?v=")),
+        "{thumbnail_url}"
     );
     let r = h
         .send(
@@ -856,4 +913,281 @@ async fn mp4_is_converted_to_a_transport_stream() {
         "{:?}",
         h.stored_files()
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn play_sends_the_file_inline_with_byte_ranges() {
+    let h = Harness::start("play").await;
+    let ts = bytes_of("h264_aac_spts.ts");
+    let r = h.upload(&h.operator, &[("loop.ts", &ts)]).await;
+    let id = first_id(&r);
+    let uri = format!("/api/v1/media/{id}/play");
+
+    // Whole file: byte for byte, inline, with ranges announced, readable by an observer.
+    let r = h.get_range(&h.observer, &uri, None).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.raw, ts);
+    assert_eq!(r.headers[header::CONTENT_TYPE], "video/mp2t");
+    assert_eq!(r.headers[header::ACCEPT_RANGES], "bytes");
+    assert_eq!(r.headers[header::CONTENT_DISPOSITION], "inline");
+    assert_eq!(r.headers[header::CONTENT_LENGTH], ts.len().to_string());
+
+    // A range from the start, from the middle to the end, and the last bytes.
+    let r = h.get_range(&h.observer, &uri, Some("bytes=0-187")).await;
+    assert_eq!(r.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(r.raw, &ts[..188]);
+    assert_eq!(
+        r.headers[header::CONTENT_RANGE],
+        format!("bytes 0-187/{}", ts.len())
+    );
+    assert_eq!(r.headers[header::CONTENT_LENGTH], "188");
+    let r = h.get_range(&h.observer, &uri, Some("bytes=1880-")).await;
+    assert_eq!(r.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(r.raw, &ts[1880..]);
+    assert_eq!(
+        r.headers[header::CONTENT_RANGE],
+        format!("bytes 1880-{}/{}", ts.len() - 1, ts.len())
+    );
+    let r = h.get_range(&h.observer, &uri, Some("bytes=-376")).await;
+    assert_eq!(r.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(r.raw, &ts[ts.len() - 376..]);
+    // An end beyond the file is cut to it.
+    let r = h
+        .get_range(&h.observer, &uri, Some("bytes=188-99999999"))
+        .await;
+    assert_eq!(r.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(r.raw, &ts[188..]);
+
+    // Beyond the end: 416 with the length. A list of ranges or junk is answered with the whole file.
+    let r = h
+        .get_range(&h.observer, &uri, Some(&format!("bytes={}-", ts.len())))
+        .await;
+    assert_eq!(r.status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        r.headers[header::CONTENT_RANGE],
+        format!("bytes */{}", ts.len())
+    );
+    for odd in ["bytes=0-1,5-6", "items=0-5", "bytes=abc", "bytes=9-3"] {
+        let r = h.get_range(&h.observer, &uri, Some(odd)).await;
+        assert_eq!(r.status, StatusCode::OK, "{odd}");
+        assert_eq!(r.raw.len(), ts.len(), "{odd}");
+    }
+
+    // `file` takes ranges too and stays a download.
+    let r = h
+        .get_range(
+            &h.observer,
+            &format!("/api/v1/media/{id}/file"),
+            Some("bytes=0-9"),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(r.raw, &ts[..10]);
+    assert!(
+        r.headers[header::CONTENT_DISPOSITION]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment")
+    );
+
+    // A picture is sent inline too; a stranger and bad ids get nothing.
+    let png = bytes_of("media_slate.png");
+    let pid = first_id(&h.upload(&h.operator, &[("s.png", &png)]).await);
+    let r = h
+        .get_range(&h.observer, &format!("/api/v1/media/{pid}/play"), None)
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.headers[header::CONTENT_TYPE], "image/png");
+    for bad in ["m000000000000", "..%2F..%2Fetc%2Fpasswd", "nope"] {
+        let r = h
+            .get_range(&h.observer, &format!("/api/v1/media/{bad}/play"), None)
+            .await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{bad}");
+    }
+    let r = h.get_range("not-a-token", &uri, None).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_video_tells_its_codecs() {
+    if !ffmpeg_present() {
+        eprintln!("skipped: ffmpeg is not installed");
+        return;
+    }
+    let h = Harness::start("codecs").await;
+    let a = h
+        .upload(
+            &h.operator,
+            &[
+                ("h264.ts", &bytes_of("h264_aac_spts.ts")),
+                ("mpeg2.ts", &bytes_of("mpeg2_mp2_spts.ts")),
+            ],
+        )
+        .await;
+    let items = a.body["data"]["uploaded"].as_array().unwrap();
+    assert_eq!(items[0]["video_codec"], "h264");
+    assert_eq!(items[0]["audio_codec"], "aac");
+    assert_eq!(items[1]["video_codec"], "mpeg2video");
+    assert_eq!(items[1]["audio_codec"], "mp2");
+
+    // A record from before the library kept codecs gets them on the first read of the file.
+    let id = items[0]["id"].as_str().unwrap();
+    let meta_path = h.media_dir().join(format!("{id}.json"));
+    let mut meta: Value = serde_json::from_slice(&std::fs::read(&meta_path).unwrap()).unwrap();
+    let object = meta.as_object_mut().unwrap();
+    object.remove("video_codec");
+    object.remove("audio_codec");
+    std::fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+    let r = h
+        .send(
+            &h.observer,
+            Method::GET,
+            &format!("/api/v1/media/{id}"),
+            None,
+            None,
+            vec![],
+        )
+        .await;
+    assert_eq!(r.body["data"]["video_codec"], "h264", "{}", r.body);
+    assert_eq!(r.body["data"]["audio_codec"], "aac");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&meta_path).unwrap()).unwrap();
+    assert_eq!(saved["video_codec"], "h264");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replace_keeps_the_id_name_path_and_use() {
+    let h = Harness::start("replace").await;
+    let png = bytes_of("media_slate.png");
+    let jpg = bytes_of("media_slate.jpg");
+    let ts = bytes_of("h264_aac_spts.ts");
+    let up = h
+        .upload(&h.operator, &[("slate.png", &png), ("loop.ts", &ts)])
+        .await;
+    let items = up.body["data"]["uploaded"].as_array().unwrap().clone();
+    let pid = items[0]["id"].as_str().unwrap().to_owned();
+    let vid = items[1]["id"].as_str().unwrap().to_owned();
+    let path = items[0]["path"].as_str().unwrap().to_owned();
+    let ask = json!({ "action": "set_fallback", "ids": ["b"], "fallback": { "kind": "picture", "media": pid } });
+    let r = h
+        .json(&h.admin, Method::POST, "/api/v1/bulk/streams", Some(ask))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    // Roles: an observer may not; an operator may.
+    let r = h.replace(&h.observer, &pid, "n.png", &png).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+
+    // The same format only (the path of a stream ends in it), and the same kind.
+    let r = h.replace(&h.operator, &pid, "photo.jpg", &jpg).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.body["error"]["code"], "media_format_mismatch");
+    let r = h.replace(&h.operator, &pid, "clip.ts", &ts).await;
+    assert_eq!(r.body["error"]["code"], "media_format_mismatch");
+    let r = h
+        .replace(&h.operator, &pid, "x.png", b"not a picture at all, nope")
+        .await;
+    assert_eq!(r.status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{}", r.body);
+    let r = h.replace(&h.operator, "m000000000000", "n.png", &png).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    // Nothing changed and nothing is left behind.
+    assert_eq!(std::fs::read(&path).unwrap(), png);
+    let leftovers: Vec<String> = h
+        .stored_files()
+        .into_iter()
+        .filter(|n| n.starts_with('.'))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+
+    // A PNG with a few bytes after its end is another file with the same picture: the new bytes
+    // are at the same path, under the same id and name, and the stream still uses it.
+    let before_files = h.stored_files();
+    let png2 = [png.as_slice(), b"gammity-replaced"].concat();
+    let r = h.replace(&h.operator, &pid, "other name.png", &png2).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["id"], pid);
+    assert_eq!(r.body["data"]["name"], "slate.png", "the name stays");
+    assert_eq!(r.body["data"]["path"], path);
+    assert_eq!(r.body["data"]["size_bytes"], png2.len());
+    assert_eq!(std::fs::read(&path).unwrap(), png2);
+    assert_eq!(
+        r.body["data"]["used_by"][0]["stream"], "b",
+        "the use stays: {}",
+        r.body
+    );
+    assert_eq!(h.stored_files(), before_files);
+
+    // A video is replaced by a video: new bytes at the same path, new facts.
+    let r = h.replace(&h.operator, &vid, "other.ts", &ts).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["data"]["id"], vid);
+    assert_eq!(r.body["data"]["format"], "ts");
+    let vpath = r.body["data"]["path"].as_str().unwrap();
+    assert_eq!(std::fs::read(vpath).unwrap(), ts);
+
+    // The new content really is what is served, with a new thumbnail address when the file
+    // changed (`?v=` follows the modified time).
+    let r = h
+        .get_range(&h.observer, &format!("/api/v1/media/{vid}/play"), None)
+        .await;
+    assert_eq!(r.raw, ts);
+
+    // It is in the audit log.
+    h.api.audit().flush().await;
+    let r = h
+        .send(
+            &h.admin,
+            Method::GET,
+            "/api/v1/audit?limit=50",
+            None,
+            None,
+            vec![],
+        )
+        .await;
+    assert!(r.body.to_string().contains("media.replace"), "{}", r.body);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replace_is_refused_while_the_file_has_variants() {
+    if !ffmpeg_present() {
+        eprintln!("skipped: ffmpeg is not installed");
+        return;
+    }
+    let h = Harness::start("replace-variants").await;
+    let png = bytes_of("media_slate.png");
+    let id = first_id(&h.upload(&h.operator, &[("slate.png", &png)]).await);
+    let r = h
+        .json(
+            &h.operator,
+            Method::POST,
+            &format!("/api/v1/media/{id}/variants"),
+            Some(json!({ "recipe": { "kind": "picture", "format": "jpeg" } })),
+        )
+        .await;
+    assert!(
+        r.status == StatusCode::ACCEPTED || r.status == StatusCode::OK,
+        "{}",
+        r.body
+    );
+    let variant = r.body["data"]["id"].as_str().unwrap().to_owned();
+    let r = h.replace(&h.operator, &id, "slate.png", &png).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(r.body["error"]["code"], "media_has_variants");
+    // A variant cannot be replaced at all.
+    let r = h
+        .replace(&h.operator, &variant, "v.jpg", &bytes_of("media_slate.jpg"))
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(r.body["error"]["code"], "media_is_variant");
+    // Deleting the variant makes replacing possible again.
+    let r = h
+        .json(
+            &h.operator,
+            Method::DELETE,
+            &format!("/api/v1/media/{variant}"),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = h.replace(&h.operator, &id, "slate.png", &png).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
 }

@@ -139,6 +139,7 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("PATCH", "/media/{id}", "media.rename"),
     ("DELETE", "/media/{id}", "media.delete"),
     ("POST", "/media/{id}/variants", "media.variant"),
+    ("PUT", "/media/{id}/file", "media.replace"),
     ("POST", "/multiplexes", "multiplex.create"),
     ("PUT", "/multiplexes/{id}", "multiplex.update"),
     ("PATCH", "/multiplexes/{id}", "multiplex.update"),

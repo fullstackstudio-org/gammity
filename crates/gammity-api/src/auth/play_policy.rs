@@ -17,10 +17,10 @@
 //! id) use `auth.play` as it is.
 //!
 //! The most specific policy wins as a whole: output, then stream, then `auth.play`. For the
-//! archive (output id `dvr`) the output step is `streams[].dvr.play`. For SRT and RTMP
-//! publishers (protocols `srt_publish` and `rtmp_publish`, where the request's output is the
-//! input id) the policy is the input's `publish`, else `auth.publish`; the stream's `play`
-//! never applies to publishers.
+//! archive (output id `dvr`) the output step is `streams[].dvr.play`. For SRT, RIST and RTMP
+//! publishers (protocols `srt_publish`, `rist_publish` and `rtmp_publish`, where the request's
+//! output is the input id) the policy is the input's `publish`, else `auth.publish`; the
+//! stream's `play` never applies to publishers.
 //!
 //! Every refusal is logged ([`super::refusal`]).
 
@@ -30,6 +30,7 @@ use async_trait::async_trait;
 use gammity_config::ConfigStore;
 use gammity_config::model::{Config, Input, Output, PlayPolicy, PlayRequire};
 use gammity_core::access::{AccessDecider, AccessProtocol, AccessRequest, Decision};
+use gammity_core::{SessionRegistry, WeakSessionRegistry};
 
 use super::backend::{BackendSet, Detail};
 use super::refusal::{RefusalLog, Source};
@@ -45,6 +46,9 @@ pub struct PolicyDecider {
     config: ConfigStore,
     backends: Arc<BackendSet>,
     refusals: Arc<RefusalLog>,
+    /// The live sessions (a `signed` backend counts a viewer's sessions in them). Weak: the
+    /// registry holds this decider through its gate.
+    sessions: WeakSessionRegistry,
 }
 
 impl PolicyDecider {
@@ -55,7 +59,17 @@ impl PolicyDecider {
             config,
             backends: Arc::new(BackendSet::default()),
             refusals: Arc::new(RefusalLog::default()),
+            sessions: WeakSessionRegistry::default(),
         }
+    }
+
+    /// The decider with the live sessions of `sessions`: the per-viewer limit of `signed`
+    /// backends (`on_limit: "refuse"`) and HLS/DASH clients continuing their session need
+    /// them.
+    #[must_use]
+    pub fn with_sessions(mut self, sessions: &SessionRegistry) -> Self {
+        self.sessions = sessions.downgrade();
+        self
     }
 
     /// The access backends of the current config (for tests and diagnostics).
@@ -111,7 +125,8 @@ impl PolicyDecider {
                 Source::backend(detail),
             );
         };
-        let (mut answer, detail) = backend.decide_detailed(request).await;
+        let sessions = self.sessions.upgrade();
+        let (mut answer, detail) = backend.decide_with(request, sessions.as_ref()).await;
         if answer.allow {
             answer.user = answer.user.or(decision.user);
             answer.recheck = backend.recheck();
@@ -132,7 +147,7 @@ pub fn parent_request(request: &AccessRequest) -> Option<AccessRequest> {
 }
 
 /// The policy that applies to `request`: [`effective_policy`] for play clients,
-/// [`publish_policy`] for SRT and RTMP publishers.
+/// [`publish_policy`] for SRT, RIST and RTMP publishers.
 #[must_use]
 pub fn request_policy<'a>(config: &'a Config, request: &AccessRequest) -> &'a PlayPolicy {
     if request.protocol.is_publish() {
@@ -153,6 +168,7 @@ pub fn publish_policy<'a>(config: &'a Config, stream: &str, input: &str) -> &'a 
         .and_then(|s| {
             s.inputs.iter().find_map(|i| match i {
                 Input::Srt(srt) if srt.id == input => srt.publish.as_ref(),
+                Input::Rist(rist) if rist.id == input => rist.publish.as_ref(),
                 Input::Rtmp(rtmp) if rtmp.id == input => rtmp.publish.as_ref(),
                 _ => None,
             })

@@ -12,6 +12,7 @@ const KINDS: Record<string, string> = {
   udp: 'UDP',
   rtp: 'RTP',
   srt: 'SRT',
+  rist: 'RIST',
   http: 'HTTP',
   https: 'HTTP',
   hls: 'HLS',

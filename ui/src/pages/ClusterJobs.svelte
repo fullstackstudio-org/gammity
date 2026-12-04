@@ -9,7 +9,7 @@
   import { api, ApiFailure, errorText } from '../lib/api';
   import type { ClusterJobView, ClusterMove, ClusterMoves } from '../lib/api-types';
   import { auth } from '../lib/auth.svelte';
-  import { JOB_KIND_TEXT, jobStateText, MOVE_CAUSE_TEXT, pendingText, toneOf } from '../lib/cluster';
+  import { encodingText, JOB_KIND_TEXT, jobStateText, MOVE_CAUSE_TEXT, pendingText, toneOf } from '../lib/cluster';
   import { clockShort, duration } from '../lib/format';
   import { live } from '../lib/live.svelte';
   import { toasts } from '../lib/toast.svelte';
@@ -235,6 +235,7 @@
                   <td data-label="State">
                     <div class="cl-c">
                       <span class:cl-warn={j.state !== 'assigned'} class:cl-bad={j.reported === 'fenced'}>{jobStateText(j)}</span>
+                      {#if encodingText(j)}<span class="t-small">{encodingText(j)}</span>{/if}
                       {#if j.pending}<span class="t-small">{pendingText(j)}{j.pending.target ? ` (on its way to ${j.pending.target})` : ''}</span>{/if}
                     </div>
                   </td>

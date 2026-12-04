@@ -45,6 +45,7 @@ mod image;
 mod net;
 mod pcap;
 mod resolve;
+mod rist;
 pub mod rtmp;
 mod rtp;
 mod rtsp;
@@ -67,6 +68,7 @@ pub use image::{
 };
 pub use net::{NetInterface, list_interfaces};
 pub use pcap::{PcapFactory, PcapStats};
+pub use rist::{RistFactory, RistInputStats};
 pub use rtmp::{
     RtmpCallerFactory, RtmpCallerStats, RtmpFactory, RtmpRegistry, RtmpServer, RtmpServerConfig,
     RtmpServerListener,
@@ -124,6 +126,13 @@ pub fn factory_for_stream(
                 gate: gate.clone(),
             }),
         )),
+        Input::Rist(i) => Ok(Arc::new(RistFactory::new(i)?.with_publish_access(
+            PublishAccess {
+                stream: gammity_core::StreamId::new(stream),
+                input: i.id.clone(),
+                gate: gate.clone(),
+            },
+        ))),
         other => factory_for(other),
     }
 }
@@ -232,7 +241,7 @@ fn bound_factory(
 
 /// Builds the source factory for a configured input.
 ///
-/// Supports `udp` (including RTP), `http`, `hls`, `srt`, `rtsp`, `rtmp` in caller mode, `file` and `pcap`; other input types return
+/// Supports `udp` (including RTP), `http`, `hls`, `srt`, `rist`, `rtsp`, `rtmp` in caller mode, `file` and `pcap`; other input types return
 /// [`InputError::Unsupported`].
 pub fn factory_for(input: &Input) -> Result<Arc<dyn SourceFactory>, InputError> {
     match input {
@@ -240,6 +249,7 @@ pub fn factory_for(input: &Input) -> Result<Arc<dyn SourceFactory>, InputError> 
         Input::Http(i) => Ok(Arc::new(HttpFactory::new(i)?)),
         Input::Hls(i) => Ok(Arc::new(HlsFactory::new(i)?)),
         Input::Srt(i) => Ok(Arc::new(SrtFactory::new(i)?)),
+        Input::Rist(i) => Ok(Arc::new(RistFactory::new(i)?)),
         Input::Rtsp(i) => Ok(Arc::new(RtspFactory::new(i)?)),
         Input::Rtmp(i) if i.mode == gammity_config::model::RtmpMode::Caller => {
             Ok(Arc::new(RtmpCallerFactory::new(i)?))

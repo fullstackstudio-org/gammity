@@ -640,6 +640,42 @@ export interface BlockedStream {
   stream?: string;
 }
 
+/** The paths of a bonded SRT input or output (docs/srt-bonding.md). */
+export interface BondingInfo {
+  /** `broadcast` or `backup`. */
+  mode: string;
+  /** Every configured path, in config order. */
+  paths: BondingPathInfo[];
+}
+
+/** One path of a bonded SRT connection. The counters are those of the path's current link,
+ * since it connected. */
+export interface BondingPathInfo {
+  /** The path as configured (`host:port`; `*:port` for a listener on all addresses). */
+  address: string;
+  /** Bytes (received or sent). */
+  bytes: number;
+  /** Packets dropped as too late. */
+  dropped: number;
+  /** The local network interface of the path. */
+  interface?: string | null;
+  /** Packets lost (input: detected; output: reported by the peer). */
+  lost: number;
+  /** Data packets (received or sent), retransmissions included. */
+  packets: number;
+  /** The peer of the link. */
+  peer?: string | null;
+  /** Current rate in kbit/s (received for an input, sent for an output). */
+  rate_kbps: number;
+  /** Packets retransmitted. */
+  retransmitted: number;
+  /** Round-trip time in microseconds. */
+  rtt_us?: number | null;
+  /** `active` (carries the stream), `standby` (up, waiting: backup bonding), `connecting`,
+   * `broken` (the link just broke) or `down` (no link). */
+  state: string;
+}
+
 /** The fallback of the bulk action `set_fallback`. */
 export interface BulkFallback {
   /** Picture, video or none. */
@@ -1128,6 +1164,12 @@ export interface ClusterJobPending {
 
 /** One job and where it runs. */
 export interface ClusterJobView {
+  /** Why it got its node: `placed`, `failover`, `invalid`, `drain`, `rebalance`, `manual`,
+   * `gpu_degraded` or `gpu_upgrade` (absent: adopted by a new controller). */
+  cause?: string | null;
+  /** A transcode ladder that asks for a GPU, as its node reports it: `gpu` (all of it on
+   * GPUs), `partial` (some renditions on the CPU) or `cpu` (all of it on the CPU). */
+  encoding?: string | null;
   /** Why it is exclusive (empty: it is not). */
   exclusive?: string[];
   /** The table generation in which it got that node. */
@@ -1194,7 +1236,8 @@ export interface ClusterLive {
 
 /** One job that moves. */
 export interface ClusterMove {
-  /** `placed`, `failover`, `invalid`, `drain`, `rebalance` or `manual`. */
+  /** `placed`, `failover`, `invalid`, `drain`, `rebalance`, `manual`, `gpu_degraded` or
+   * `gpu_upgrade`. */
   cause: string;
   /** The node it leaves. */
   from?: string | null;
@@ -1506,6 +1549,16 @@ export interface ControllerView {
   voted_for?: string | null;
   /** The term this node last granted (its term file). */
   voted_term: number;
+}
+
+/** Body of `POST /access/signed`: a new signed backend with a generated key. */
+export interface CreateSignedBackend {
+  /** Algorithm of the first key; default `hs256`. */
+  alg?: SigningAlg | null;
+  /** Backend id; default `viewers` (or `viewers-2`, ... when taken). */
+  id?: string | null;
+  /** Also make it the backend of the default play policy (`auth.play.backend`). */
+  use_for_play?: boolean;
 }
 
 /** `POST /users` request body. The password is hashed on the server. */
@@ -3217,6 +3270,8 @@ export interface InputInfo {
   adapter?: string | null;
   /** Numbers of the raw TS of this input. */
   analyzer?: AnalyzerInfo | null;
+  /** The paths of a bonded SRT input (`bonding`); absent for every other input. */
+  bonding?: BondingInfo | null;
   /** The device state of a `capture` input. */
   capture?: CaptureInfo | null;
   /** Descrambling of this input, when it has `descramble`. */
@@ -3255,6 +3310,8 @@ export interface InputInfo {
   t2mi?: T2miInfo | null;
   /** Address, URL (without credentials) or path. */
   target?: string | null;
+  /** Link figures of a transport with retransmission (a `rist` input); absent for others. */
+  transport?: TransportInfo | null;
 }
 
 /** What the active input delivers, before processing. */
@@ -3312,6 +3369,10 @@ export interface JobReport {
   mbps?: number | null;
   /** Why the node cannot run it (`failed`). */
   reason?: string | null;
+  /** A transcode job whose ladder asks for a GPU encodes video on the CPU (no GPU had room
+   * when it started, or none is usable). The scheduler moves it once to a node where it
+   * fits on GPUs (`cluster.scheduler.gpu_upgrade`). */
+  software?: boolean;
   /** State of the job: `running` (on air), `starting`, `fenced` (an exclusive job that
    * produces nothing exclusive on the node: no controller that sees it for `lease_ms`, or
    * the table took it away) or `failed` (the node cannot run it, see `reason`). */
@@ -4011,6 +4072,8 @@ export interface MediaDeleted {
 
 /** One file of the media library. */
 export interface MediaFile {
+  /** Of a video: the codec of its first audio stream (`aac`, `ac3`, `mp2`); none without audio. */
+  audio_codec?: string | null;
   /** The format the file was uploaded in, when it was converted (`mp4`). */
   converted_from?: string | null;
   /** When the file was uploaded, in milliseconds since the Unix epoch. */
@@ -4058,6 +4121,9 @@ export interface MediaFile {
   variant_items?: MediaFile[] | null;
   /** Of an original: the ids of its variants, newest first. Empty for a variant. */
   variants: string[];
+  /** Of a video: the codec of its video stream in ffmpeg's name (`h264`, `mpeg2video`), when
+   * known (needs ffmpeg). The dashboard uses it to tell whether a browser can play the file. */
+  video_codec?: string | null;
   /** Picture width in pixels, when known. */
   width?: number | null;
 }
@@ -4889,6 +4955,9 @@ export interface OutputEncryption {
 
 /** One output of a stream, in the stream detail. */
 export interface OutputInfo {
+  /** The paths of a bonded SRT output (`bonding`; a listener shows its first caller);
+   * absent for every other output. */
+  bonding?: BondingInfo | null;
   /** Bytes taken from the stream bus. */
   bytes: number;
   /** Chunks missed because the output lagged. */
@@ -4905,8 +4974,9 @@ export interface OutputInfo {
   id: string;
   /** Output type. */
   kind: string;
-  /** The local addresses an SRT listener output is bound to right now (`ip:port`); absent
-   * when it does not listen (outputs on the shared SRT port: see `GET /srt`). */
+  /** The local addresses an SRT or RIST listener output is bound to right now
+   * (`ip:port`); absent when it does not listen (outputs on the shared SRT port: see
+   * `GET /srt`). */
   listening?: string[];
   /** Low-latency HLS figures of a running HLS output with `low_latency`. */
   low_latency?: OutputLowLatency | null;
@@ -4928,6 +4998,8 @@ export interface OutputInfo {
   state: OutputState;
   /** Destination address or path. */
   target?: string | null;
+  /** Link figures of a transport with retransmission (a `rist` output); absent for others. */
+  transport?: TransportInfo | null;
 }
 
 /** The low-latency HLS state of a running output, in the stream detail. */
@@ -5749,11 +5821,27 @@ export interface ResolveInfo {
   state: string;
 }
 
+/** Body of `POST /access/signed/{id}/revoke`. */
+export interface RevokeToken {
+  /** The token id (`jti`) to refuse from now on. */
+  jti: string;
+}
+
 /** Role of a user or API token. */
 export type Role = "admin" | "operator" | "observer" | "stream";
 
 /** Roll-off factor. */
 export type Rolloff = "auto" | "35" | "25" | "20";
+
+/** Body of `POST /access/signed/{id}/keys`: a key rotation. */
+export interface RotateSigningKey {
+  /** Algorithm of the new key; default that of the current signing key. */
+  alg?: SigningAlg | null;
+  /** How long the keys in use until now keep checking tokens, in seconds (default 86400, at
+   * most 31536000). Make it at least the lifetime of the tokens you issue; `0` retires them
+   * at once (every issued token stops working). */
+  overlap_s?: number | null;
+}
 
 /** One listener of the RTMP server. */
 export interface RtmpListenerInfo {
@@ -6352,6 +6440,8 @@ export type ServerMessage = (Hello & {
   type: "stream.detail";
 }) | (StreamPsi & {
   type: "stream.psi";
+}) | (StreamTr101290 & {
+  type: "stream.tr101290";
 }) | (MuxesSnapshot & {
   type: "multiplexes.snapshot";
 }) | (MuxesUpdate & {
@@ -6485,6 +6575,9 @@ export interface SessionInfo {
   user?: string | null;
   /** Client `User-Agent` (HTTP protocols). */
   user_agent?: string | null;
+  /** The viewer id of the signed token that admitted the session (`sub`): the per-viewer
+   * stream limit counts sessions by it. */
+  viewer?: string | null;
 }
 
 /** One query parameter of the request that opened a session. */
@@ -6515,7 +6608,10 @@ export interface SessionRecord {
   /** Seconds between start and end. */
   duration_s: number;
   /** Why the session ended: `client_closed`, `stream_stopped`, `access_revoked`, `timeout`,
-   * `shutdown`, `slow_consumer`, `closed_by_admin`, `max_duration` or `other`. */
+   * `shutdown`, `slow_consumer`, `closed_by_admin`, `max_duration`,
+   * `replaced_by_newer_session` (a newer session of the same viewer took its place),
+   * `viewer_limit` (the viewer was over its stream limit and the policy refuses the newest),
+   * `token_bound` (the token is bound to a session of another client) or `other`. */
   end_reason: string;
   /** End, RFC 3339 in UTC with milliseconds. */
   ended_at: string;
@@ -6543,6 +6639,8 @@ export interface SessionRecord {
   user?: string | null;
   /** Client `User-Agent` (HTTP protocols). */
   user_agent?: string | null;
+  /** The viewer id of the signed token that admitted the session (`sub`). */
+  viewer?: string | null;
 }
 
 /** One page of `GET /stats/sessions`. */
@@ -6627,6 +6725,101 @@ export interface SharedSync {
   /** The revision that was refused, while `out_of_sync`. */
   refused?: SharedRev | null;
 }
+
+/** Body of `POST /access/signed/{id}/sign`. */
+export interface SignTokenRequest {
+  /** Bind the token to one play session (claim `bind: "session"`): the first session binds
+   * it to its client and every other client is refused. */
+  bind_session?: boolean | null;
+  /** Bind the token to this client address, network or range. */
+  ip?: string | null;
+  /** Token id (`jti`) for revocation; default a random one. */
+  jti?: string | null;
+  /** Most streams the viewer may watch at once. */
+  max_streams?: number | null;
+  /** The streams the token opens (ids, `*`, or prefixes like `sport-*`); absent: all. */
+  streams?: string[] | null;
+  /** Lifetime in seconds (default 3600, at most 31536000). */
+  ttl_s?: number | null;
+  /** The viewer id (`sub`). */
+  viewer?: string | null;
+}
+
+/** A signed backend as `GET /access/signed` lists it. */
+export interface SignedBackendInfo {
+  /** Backend id. */
+  id: string;
+  /** Its keys, in config order. */
+  keys: SigningKeyInfo[];
+  /** Why the backend cannot be used, when it cannot (for example an unresolvable secret):
+   * every client is then refused. */
+  problem?: string | null;
+  /** Number of revoked token ids. */
+  revoked: number;
+  /** The policies that use it (`auth.play`, `streams[news].play`, ...). */
+  used_by: string[];
+}
+
+/** Answer of a key change: the backend as it is now. */
+export interface SignedBackendWrite {
+  /** The backend. */
+  backend: SignedBackendInfo;
+  /** The new short config revision. */
+  revision: string;
+}
+
+/** Answer of `POST /access/signed/{id}/sign`. */
+export interface SignedToken {
+  /** Expiry, Unix seconds. */
+  expires: number;
+  /** The token id. */
+  jti: string;
+  /** The key that signed it. */
+  kid: string;
+  /** The token: put it in `?token=` (HTTP, RTMP, RTSP) or in the `s` field of an SRT stream
+   * id. */
+  token: string;
+}
+
+/** Signing algorithm of a viewer token key. */
+export type SigningAlg = "hs256" | "ed25519";
+
+/** A key of a signed backend, without its secret. */
+export interface SigningKeyInfo {
+  /** The algorithm. */
+  alg: SigningAlg;
+  /** Whether gammity holds the secret (or private key) and can sign with it. */
+  can_sign: boolean;
+  /** Created, Unix seconds. */
+  created?: number | null;
+  /** The JWT `alg` of its tokens: `HS256` or `EdDSA`. */
+  jwt_alg: string;
+  /** Key id (the `kid` header of the tokens it signs). */
+  kid: string;
+  /** The Ed25519 public key, base64url (absent for `hs256`). */
+  public_key?: string | null;
+  /** From this Unix time (seconds) the key no longer checks tokens. */
+  retire_at?: number | null;
+  /** Where the key stands now. */
+  state: SigningKeyState;
+}
+
+/** Answer of `POST /access/signed/{id}/keys/{kid}/secret`. */
+export interface SigningKeySecret {
+  /** The algorithm. */
+  alg: SigningAlg;
+  /** Key id. */
+  kid: string;
+  /** `ed25519`: the private key as PKCS#8 PEM, for libraries that read PEM (PHP sodium
+   * takes the seed, PyJWT and openssl take PEM). */
+  private_key_pem?: string | null;
+  /** `hs256`: the shared secret (its UTF-8 bytes are the HMAC key). `ed25519`: the private
+   * key, the 32-byte seed in base64url. */
+  secret: string;
+}
+
+/** The state of a key at the moment of the answer. */
+export type SigningKeyState = "signing" | "active" | "retiring" | "retired";
 
 /** ECM numbers of a softcam (all its connections). */
 export interface SoftcamEcmStats {
@@ -7245,6 +7438,17 @@ export interface StreamStatus {
   warnings: string[];
 }
 
+/** WebSocket `stream.tr101290`: the TR 101 290 report of one side of a stream changed (topic
+ * `stream:<id>`). */
+export interface StreamTr101290 {
+  /** The input; absent for the outgoing stream. */
+  input?: string | null;
+  /** The report; absent when it was cleared (input stopped, stream gone). */
+  report?: Tr101290Report | null;
+  /** Stream id. */
+  stream: string;
+}
+
 /** The transcoding of a stream that is transcoded inline, in its row of `GET /streams`. */
 export interface StreamTranscodeBadge {
   /** The GPU it runs on. */
@@ -7675,6 +7879,81 @@ export interface TotInfo {
   descriptors: DescriptorInfo[];
 }
 
+/** One TR 101 290 indicator. */
+export interface Tr101290Indicator {
+  /** Errors since the counters started. */
+  count: number;
+  /** What it means, in one line. */
+  description: string;
+  /** First error, Unix milliseconds. */
+  first_ms?: number | null;
+  /** The indicator this one is part of (`PCR_error`, `NIT_error`, `SDT_error`, `EIT_error`). */
+  group?: string | null;
+  /** Errors in the last 15 minutes (1 min resolution). */
+  last_15m: number;
+  /** Errors in the last hour (1 min resolution). */
+  last_1h: number;
+  /** Errors in the last minute (15 s resolution). */
+  last_1m: number;
+  /** Last error, Unix milliseconds. */
+  last_ms?: number | null;
+  /** Official name (`PAT_error_2`, `PCR_accuracy_error`, ...). */
+  name: string;
+  /** Section number in TR 101 290 (`1.3.a`, `2.4`, ...). */
+  number: string;
+  /** Priority 1, 2 or 3. */
+  priority: number;
+  /** Current state. */
+  status: Tr101290Status;
+}
+
+/** The totals of one priority. */
+export interface Tr101290Priority {
+  /** Errors since the counters started. */
+  count: number;
+  /** An indicator of this priority is in error now. */
+  error: boolean;
+  /** Errors in the last minute. */
+  last_1m: number;
+  /** 1, 2 or 3. */
+  priority: number;
+}
+
+/** The TR 101 290 report of one analyzer. */
+export interface Tr101290Report {
+  /** The TS looked like constant bit rate in the last second (null packets, steady rate). */
+  constant_bitrate: boolean;
+  /** Every indicator, priority 1 first. */
+  indicators: Tr101290Indicator[];
+  /** Referenced PIDs that are missing now (at most 32). */
+  missing_pids: number[];
+  /** Largest PCR inaccuracy estimate of the last second, nanoseconds (constant bit rate
+   * only). */
+  pcr_accuracy_max_ns?: number | null;
+  /** Totals per priority (1, 2, 3). */
+  priorities: Tr101290Priority[];
+  /** Changes whenever the content changes. */
+  revision: number;
+  /** When the counters started (analyzer start or the last reset), Unix milliseconds. */
+  since_ms: number;
+  /** PIDs present that nothing refers to (at most 32). */
+  unreferenced_pids: number[];
+}
+
+/** `GET /streams/{id}/tr101290[?input=<id>]`. */
+export interface Tr101290Response {
+  /** The input analyzed; absent for the outgoing stream. */
+  input?: string | null;
+  /** The report; absent until the analyzer closed its first second (or while the input
+   * does not run). */
+  report?: Tr101290Report | null;
+  /** Stream id. */
+  stream: string;
+}
+
+/** The current state of one indicator. */
+export type Tr101290Status = "ok" | "error" | "not_present" | "not_applicable";
+
 /** One profile of `GET /transcoding/profiles`. */
 export interface TranscodeProfileUsage {
   /** Its description. */
@@ -7755,6 +8034,35 @@ export interface TranscodingCapabilities {
 
 /** OFDM transmission mode. */
 export type TransmissionMode = "auto" | "1k" | "2k" | "4k" | "8k" | "16k" | "32k";
+
+/** Link figures of a transport with retransmission (RIST): how the link below the transport
+ * stream is doing. Counters run since the input or output was created; the others describe
+ * the link right now. */
+export interface TransportInfo {
+  /** Bitrate on the wire in bit/s, retransmissions included. */
+  bitrate_bps: number;
+  /** Input: average time packets spent in the recovery buffer, milliseconds. */
+  buffer_ms: number;
+  /** Input: packets lost for good (not recovered within the buffer). */
+  lost: number;
+  /** Input: packets detected missing (each later recovered or lost). */
+  missing: number;
+  /** Data packets received (input) or sent (output). */
+  packets: number;
+  /** Peers connected right now. */
+  peers: number;
+  /** The protocol: `rist`. */
+  protocol: string;
+  /** Link quality of the last second in hundredths of a percent (10000 = nothing missing
+   * or resent). */
+  quality_hundredths: number;
+  /** Input: missing packets recovered by a retransmission. */
+  recovered: number;
+  /** Output: packets retransmitted. Input: retransmissions requested. */
+  retransmitted: number;
+  /** Round-trip time in microseconds (0 = unknown or no peer). */
+  rtt_us: number;
+}
 
 /** One transport stream of a NIT or BAT. */
 export interface TransportStreamDef {

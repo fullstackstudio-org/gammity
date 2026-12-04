@@ -119,6 +119,8 @@ impl RuntimeRegistry {
     /// An empty registry reading counters from `view` and sessions from `sessions`.
     pub fn new(view: SupervisorView, sessions: SessionRegistry) -> Self {
         let streams = Arc::new(ArcSwap::from_pointee(BTreeMap::new()));
+        // The per-viewer limit looks its notice stream up here.
+        sessions.set_view(view.clone());
         let on_demand = OnDemand::new(Arc::clone(&streams), view.clone(), sessions.clone());
         Self {
             streams,

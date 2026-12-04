@@ -328,6 +328,29 @@ export type AuthBackend = {
    * client presenting the name and password (`?user=&password=` on HTTP, `u=` and `s=` in
    * an SRT stream id). */
   users?: StaticUser[];
+} | {
+  /** End a running session when its token expires. When off, `exp` only limits when a
+   * session may start. */
+  close_at_expiry?: boolean;
+  /** Unique backend id. */
+  id: string;
+  /** The keys. New tokens are signed with the last key that can sign and is not retiring;
+   * every key that is not retired checks tokens, so tokens signed before a rotation stay
+   * valid until the old key's `retire_at`. */
+  keys?: SigningKey[];
+  /** Clock skew allowed on `exp` and `nbf`, in seconds. */
+  leeway_s?: number;
+  /** The per-viewer concurrent stream limit. */
+  limits?: ViewerLimits;
+  /** Seconds between re-checks of running sessions: a token that was revoked or whose key
+   * retired ends them with `access_revoked` (0 = off). */
+  recheck_s?: number;
+  /** Tokens must carry a viewer id (`sub`). */
+  require_viewer?: boolean;
+  /** Revoked token ids (the `jti` claim): refused, and running sessions end at their next
+   * re-check. */
+  revoked?: string[];
+  type: "signed";
 };
 
 /** Body format of a `POST` to an HTTP access backend. */
@@ -2625,6 +2648,10 @@ export type Input = {
   /** Variant to play when the URL is a master playlist. */
   variant?: HlsVariant;
 } | {
+  /** Bond several network paths into one connection (SRT socket groups): `broadcast`
+   * sends every packet over every path, `backup` uses one path and switches when it
+   * fails. Needs `paths`; the peer must support bonding. See docs/srt-bonding.md. */
+  bonding?: SrtBonding | null;
   /** Connection timeout in seconds. */
   connect_timeout_s?: number;
   /** Descramble this input. Descrambling is only lawful for content you hold the rights to
@@ -2639,8 +2666,15 @@ export type Input = {
   id: string;
   /** Local network interface (name or IP address). */
   interface?: string | null;
+  /** Listener on an interface name: which addresses of it to listen on (`v4`, `v6` or
+   * `both`). Default `v4`: only its IPv4 addresses, as before this setting existed. An
+   * IP address in `host` or `interface` decides by itself. */
+  ip_version?: SrtIpVersion | null;
   /** Receive latency in milliseconds. */
   latency_ms?: number;
+  /** Listener on an interface name with IPv6: also listen on the link-local address
+   * (`fe80::`, with the interface as scope). Callers must then use the scoped address. */
+  link_local?: boolean;
   /** `caller` connects to `host`, `listener` waits on `port`. */
   mode: SrtMode;
   /** libsrt packet filter (`SRTO_PACKETFILTER`), for example `fec,cols:10,rows:5` for
@@ -2648,13 +2682,17 @@ export type Input = {
   packetfilter?: string | null;
   /** Encryption passphrase (10 to 79 characters). */
   passphrase?: Secret | null;
+  /** With `bonding`: the network paths (2 to 8), each with its own `host`, `port` and
+   * optional `interface` and `weight`. They take the place of `host`, `port` and
+   * `interface`. */
+  paths?: SrtPath[];
   /** Key length in bytes: 16, 24 or 32. Only valid together with `passphrase`. */
   pbkeylen?: number | null;
   /** The program (service) to take from a source that carries several. Empty: the source
    * is taken as it is. */
   pnr?: number | null;
-  /** Remote port (caller) or local port (listener). */
-  port: number;
+  /** Remote port (caller) or local port (listener). Not set for a bonded input (`paths`). */
+  port?: number;
   /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
    * in the list. */
   priority?: number | null;
@@ -2682,6 +2720,68 @@ export type Input = {
   type: "srt";
   /** Address shorthand with Astra-style options after `#`, for example `udp://eth0@239.1.1.1:1234#src=10.0.0.1` or `srt://host:9000#latency=200`. Fields set explicitly win over the URL. See docs/config-urls.md. */
   url?: string;
+} | {
+  /** AES key length with `secret`: `128` (default) or `256`. */
+  aes?: RistAes;
+  /** Ceiling of the return traffic (retransmission requests) in kbit/s. Default: librist's. */
+  bandwidth_kbps?: number | null;
+  /** Recovery buffer in milliseconds: how long a lost packet may take to be resent. Use
+   * about 4 to 8 times the round-trip time, and the same value on the sender. */
+  buffer_ms?: number;
+  /** Name this side gives in its RTCP reports (CNAME). Default: librist's. */
+  cname?: string | null;
+  /** Descramble this input. Descrambling is only lawful for content you hold the rights to
+   * or have the provider's permission for; see docs/cas.md. */
+  descramble?: Descramble | null;
+  /** Use this input. Off: the input is kept in the list but never started or switched to. */
+  enabled?: boolean;
+  /** Remote host (caller), or local address or multicast group to bind (listener;
+   * default all IPv4 addresses). */
+  host?: string | null;
+  /** A short name for this input, unique within the stream. Logs, alerts and the failover
+   * history use it. */
+  id: string;
+  /** Network interface (name or IP address). */
+  interface?: string | null;
+  /** `listener` waits for the sender on `port`, `caller` connects to a sender that
+   * listens on `host:port`. */
+  mode: RistMode;
+  /** SRP password of `username`. */
+  password?: Secret | null;
+  /** Further paths (bonding or redundancy): what arrives on any of them is merged. */
+  peers?: RistPeer[];
+  /** The program (service) to take from a source that carries several. Empty: the source
+   * is taken as it is. */
+  pnr?: number | null;
+  /** Remote port (caller) or local port (listener). Even for the simple profile. */
+  port: number;
+  /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
+   * in the list. */
+  priority?: number | null;
+  /** RIST profile: `simple`, `main` (default) or `advanced`. Both sides must use the same. */
+  profile?: RistProfile;
+  /** Access policy for senders publishing to this listener; replaces `auth.publish`. Only
+   * `allow`, `deny` and `backend` apply: the sender's address and, with SRP, the user it
+   * authenticated as reach the backend. Checked once the sender has connected; its data is
+   * dropped until then and for good when refused. */
+  publish?: PlayPolicy | null;
+  /** Pre-shared passphrase for AES encryption (main and advanced profile). */
+  secret?: Secret | null;
+  /** Interoperate with librist older than 0.2.16 when authenticating with SRP (for instance
+   * the 0.2.11 `ristsender`/`ristreceiver` and TSDuck of Debian and Ubuntu): those use an
+   * unpadded SRP wire format and have no option for it. Set it on this side when the other
+   * end is such a version; leave it off against librist 0.2.16 or newer, gammity included.
+   * Needs SRP credentials. */
+  srp_compat?: boolean;
+  /** How long the input may deliver no data before it counts as failed. Default: 5 s. */
+  timeout_s?: number | null;
+  type: "rist";
+  /** SRP user name (main and advanced profile). A caller presents it to the listener it
+   * connects to; a listener without `users` accepts this one user. Needs `password`. */
+  username?: string | null;
+  /** SRP accounts a listener accepts (several senders with their own credentials). A sender
+   * that does not authenticate with one of them delivers nothing. */
+  users?: RistUser[];
 } | {
   /** Connection timeout in seconds. */
   connect_timeout_s?: number;
@@ -3496,6 +3596,10 @@ export interface Monitoring {
    * 
    * The alert event is `tls_cert_expiring`. */
   tls_expiry_days?: number;
+  /** Alerts on the ETSI TR 101 290 indicators of every stream: per priority the number of
+   * errors in the last minute (on the outgoing stream or one of its inputs) that raises an
+   * alert. Applies live. */
+  tr101290?: Tr101290Alerts;
 }
 
 /** One multiplex: an MPTS built from the streams in `services`, with its own outputs. Its `id`
@@ -3740,6 +3844,9 @@ export type OnFull = "cpu" | "split" | "fail";
 
 /** What to do with the data of an encrypted packet when no control word is available. */
 export type OnMissingKey = "drop" | "pass";
+
+/** What happens when a viewer opens more streams than its limit allows. */
+export type OnViewerLimit = "kill_oldest" | "refuse" | "notice";
 
 /** Which Opsgenie region hosts the account. */
 export type OpsgenieRegion = "us" | "eu";
@@ -4020,6 +4127,10 @@ export type Output = {
   standby?: OutputStandby | null;
   type: "icecast";
 } | {
+  /** Bond several network paths into one connection (SRT socket groups): `broadcast`
+   * sends every packet over every path, `backup` uses one path and switches when it
+   * fails. Needs `paths`; the peer must support bonding. See docs/srt-bonding.md. */
+  bonding?: SrtBonding | null;
   /** Connection timeout in seconds. */
   connect_timeout_s?: number;
   /** Disabled outputs are not started. */
@@ -4037,8 +4148,15 @@ export type Output = {
   inputbw_kbps?: number | null;
   /** Local network interface (name or IP address). */
   interface?: string | null;
+  /** Listener on an interface name: which addresses of it to listen on (`v4`, `v6` or
+   * `both`). Default `v4`: only its IPv4 addresses, as before this setting existed. An
+   * IP address in `host` or `interface` decides by itself. */
+  ip_version?: SrtIpVersion | null;
   /** Latency in milliseconds. */
   latency_ms?: number;
+  /** Listener on an interface name with IPv6: also listen on the link-local address
+   * (`fe80::`, with the interface as scope). Callers must then use the scoped address. */
+  link_local?: boolean;
   /** Maximum number of simultaneous callers (listener mode only). */
   max_clients?: number | null;
   /** Maximum send bandwidth in kbit/s, retransmissions included (`SRTO_MAXBW`).
@@ -4055,6 +4173,10 @@ export type Output = {
   packetfilter?: string | null;
   /** Encryption passphrase (10 to 79 characters). */
   passphrase?: Secret | null;
+  /** With `bonding`: the network paths (2 to 8), each with its own `host`, `port` and
+   * optional `interface` and `weight`. They take the place of `host`, `port` and
+   * `interface`. */
+  paths?: SrtPath[];
   /** Key length in bytes: 16, 24 or 32. Only valid together with `passphrase`. */
   pbkeylen?: number | null;
   /** Access policy for callers of this listener; replaces the stream's `play` and
@@ -4097,6 +4219,73 @@ export type Output = {
   /** Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track). */
   subtitles?: TsSubtitles;
   type: "srt";
+} | {
+  /** AES key length with `secret`: `128` (default) or `256`. */
+  aes?: RistAes;
+  /** Ceiling of payload plus retransmissions per path in kbit/s. Default: librist's
+   * (100000). Set it above the stream's bitrate with room for retransmissions. */
+  bandwidth_kbps?: number | null;
+  /** Recovery buffer in milliseconds: how long sent packets are kept for retransmission.
+   * Use the same value as the receiver. */
+  buffer_ms?: number;
+  /** Name this side gives in its RTCP reports (CNAME). Default: librist's. */
+  cname?: string | null;
+  /** Disabled outputs are not started. */
+  enabled?: boolean;
+  /** Which components of the stream this output carries, by type (`{ "drop": [...] }` or
+   * `{ "keep": [...] }`), applied after the stream's processing. See "Component filters" in
+   * docs/outputs.md. */
+  filter?: ComponentFilter;
+  /** Remote host or multicast group (caller), or local address to bind (listener). */
+  host?: string | null;
+  /** Output id, unique within the stream. */
+  id: string;
+  /** Network interface (name or IP address). */
+  interface?: string | null;
+  /** `caller` sends to a receiver that listens on `host:port`; `listener` waits on `port`
+   * for a receiver to connect. */
+  mode: RistMode;
+  /** SRP password of `username`. */
+  password?: Secret | null;
+  /** Further paths (bonding or redundancy, see `weight`). */
+  peers?: RistPeer[];
+  /** Remote port (caller) or local port (listener). Even for the simple profile. */
+  port: number;
+  /** RIST profile: `simple`, `main` (default) or `advanced`. Both sides must use the same. */
+  profile?: RistProfile;
+  /** Only for a stream with `transcode`: which part of the stream this output carries, a
+   * rendition id or `source` (the stream before transcoding). Default: the primary (first)
+   * rendition. */
+  rendition?: string | null;
+  /** Pre-shared passphrase for AES encryption (main and advanced profile). */
+  secret?: Secret | null;
+  /** Interoperate with librist older than 0.2.16 when authenticating with SRP (for instance
+   * the 0.2.11 `ristsender`/`ristreceiver` and TSDuck of Debian and Ubuntu): those use an
+   * unpadded SRP wire format and have no option for it. Set it on this side when the other
+   * end is such a version; leave it off against librist 0.2.16 or newer, gammity included.
+   * Needs SRP credentials. */
+  srp_compat?: boolean;
+  /** The stage of a placed stream this output runs with: `ingest` (on the node
+   * that ingests the stream) or `deliver` (on every node of the stream's deliver groups).
+   * Default: `ingest` for push outputs (`udp`, `modulator`, an `srt` or `rist` caller,
+   * `rtmp` push, `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the
+   * others. Only for streams with `placement`. */
+  stage?: OutputStage | null;
+  /** In a hot-standby pair (`cluster.standby`): `active_only` sends only on the
+   * active node, `always` on both. Default: `active_only` for push outputs (a `rist`
+   * caller among them), `always` for the others. Without `cluster.standby` it has no
+   * effect. */
+  standby?: OutputStandby | null;
+  type: "rist";
+  /** SRP user name (main and advanced profile). A caller presents it to the listener it
+   * connects to; a listener without `users` accepts this one user. Needs `password`. */
+  username?: string | null;
+  /** SRP accounts a listener accepts (several senders with their own credentials). A sender
+   * that does not authenticate with one of them delivers nothing. */
+  users?: RistUser[];
+  /** With `peers`: 0 sends every packet over the main path (redundancy, the default); above
+   * 0 takes part in bonding with this weight. */
+  weight?: number;
 } | {
   /** Seconds a generated image stays valid (mode `on_demand` only). */
   cache_s?: number;
@@ -4842,6 +5031,42 @@ export type Resize = "scale" | "fit" | "crop";
 /** What an `input_resolve` or `output_resolve` endpoint does when it fails or does not answer. */
 export type ResolveOnError = "fail" | "configured";
 
+/** AES key length of RIST PSK encryption. */
+export type RistAes = "128" | "256";
+
+/** Who opens the RIST connection. */
+export type RistMode = "caller" | "listener";
+
+/** A further path of a RIST input or output: a second line, another network or another
+ * site. An input merges what arrives on all its paths (bonding, redundancy); an output
+ * sends to all of them (see `weight`). */
+export interface RistPeer {
+  /** Remote host (caller) or local address or multicast group to bind (listener). */
+  host?: string | null;
+  /** Network interface (name or IP address) of this path. */
+  interface?: string | null;
+  /** `caller` or `listener`. Default: the mode of the input or output. */
+  mode?: RistMode | null;
+  /** Remote port (caller) or local port (listener). */
+  port: number;
+  /** Output only: 0 sends every packet over this path (redundancy, the default); above 0
+   * spreads the packets over the paths with a weight in that ratio (bonding). */
+  weight?: number;
+}
+
+/** RIST profile (VSF TR-06). */
+export type RistProfile = "simple" | "main" | "advanced";
+
+/** An SRP account of a RIST listener (main and advanced profile): the user name and password
+ * a sender has to present. The password is never stored by librist or gammity itself, only
+ * a salted verifier derived from it when the input or output starts. */
+export interface RistUser {
+  /** Password, 1 to 255 bytes. */
+  password: Secret;
+  /** User name, 1 to 255 bytes. */
+  username: string;
+}
+
 /** Role of a user or API token. */
 export type Role = "admin" | "operator" | "observer" | "stream";
 
@@ -4957,6 +5182,16 @@ export type SatipTransport = "udp" | "tcp";
 
 /** The scheduler of the controller (`cluster.scheduler`). */
 export interface SchedulerSettings {
+  /** Move a transcode ladder that asks for a GPU but runs on the CPU (no GPU node had room
+   * when it was placed, or the GPU node joined late) to a node where the whole ladder fits
+   * on GPUs, once that node has had the room for `gpu_upgrade_after_s`. The move is
+   * make-before-break: the old node keeps the ladder until the new one delivers. At most
+   * once per ladder in 10 minutes; a ladder moved by hand, an exclusive one and one with
+   * `placement.gpu_upgrade: false` stay where they are. Default: true. */
+  gpu_upgrade?: boolean;
+  /** How long a GPU node must have room for a ladder that runs on the CPU before the ladder
+   * moves there, seconds (5 to 3600). Default: 120. */
+  gpu_upgrade_after_s?: number;
   /** When jobs move to even out the load of a group. `manual` (default): only on
    * `POST /api/v1/cluster/rebalance`. `auto`: also by itself, at most one job per 30 s and
    * only while a node of a group is above 85% of a resource and another member below 50%.
@@ -5199,6 +5434,28 @@ export interface Settings {
   update_check?: boolean;
 }
 
+/** Signing algorithm of a viewer token key. */
+export type SigningAlg = "hs256" | "ed25519";
+
+/** A key of a signed backend. Tokens name the key that signed them in their `kid` header. */
+export interface SigningKey {
+  /** The algorithm of the key. */
+  alg?: SigningAlg;
+  /** When the key was created, Unix time in seconds (informational). */
+  created?: number | null;
+  /** Key id: letters, digits, `.`, `_` and `-`, at most 64 characters; unique in the backend. */
+  kid: string;
+  /** `ed25519`: the public key, 32 bytes in base64url. Derived from `secret` when absent. */
+  public_key?: string | null;
+  /** From this Unix time (seconds) the key no longer checks tokens: the end of the overlap
+   * window after a rotation. Absent: the key stays valid. */
+  retire_at?: number | null;
+  /** `hs256`: the shared secret (at least 32 characters; its UTF-8 bytes are the HMAC key).
+   * `ed25519`: the private key, its 32-byte seed in base64url. An `ed25519` key without it
+   * only checks tokens (set `public_key`); gammity cannot sign with it. */
+  secret?: Secret | null;
+}
+
 /** Silence detection. */
 export interface SilenceCheck {
   /** Seconds of silence before it is reported. Default: 5. */
@@ -5266,17 +5523,45 @@ export interface Softcam {
 /** The kind of softcam server. */
 export type SoftcamType = "newcamd";
 
+/** How an SRT connection uses several network paths at once (libsrt socket groups, "SRT
+ * bonding"). Both ends must support bonding. See docs/srt-bonding.md. */
+export type SrtBonding = "broadcast" | "backup";
+
+/** Which IP versions a listener binds when it listens on a network interface by name.
+ * Without an interface name (a `host`, or an IP address in `interface`) the address decides
+ * and this setting has no effect. */
+export type SrtIpVersion = "v4" | "v6" | "both";
+
 /** SRT connection mode. */
 export type SrtMode = "caller" | "listener";
+
+/** One network path of a bonded SRT input or output. */
+export interface SrtPath {
+  /** Remote host (caller) or local address to bind (listener). */
+  host?: string | null;
+  /** Local network interface (name or IP address) this path leaves from (caller) or
+   * listens on (listener). */
+  interface?: string | null;
+  /** Remote port (caller) or local port (listener). */
+  port: number;
+  /** `backup` bonding, caller side: the priority of the path; the highest weight is the
+   * main path. Default 0 (the order of the list breaks ties). */
+  weight?: number | null;
+}
 
 /** The shared SRT listener. It runs while at least one enabled `srt` output has `shared: true`. */
 export interface SrtSharedConfig {
   /** The stream a caller gets when its stream id names none (no stream id, or one with only
    * options such as `tracks`). Default: such callers are refused. */
   default_stream?: string | null;
-  /** Network interface to listen on: a name (every IPv4 address of it) or one IP address.
-   * Default: all IPv4 addresses. */
+  /** Network interface to listen on: a name (every address of it, see `ip_version`) or one
+   * IP address. Default: all IPv4 addresses. */
   interface?: string | null;
+  /** With an interface name: which addresses of it to listen on. Default `v4`. */
+  ip_version?: SrtIpVersion | null;
+  /** With an interface name and IPv6: also listen on its link-local address (`fe80::`, with
+   * the interface as scope). Callers must then use the scoped address. */
+  link_local?: boolean;
   /** UDP port of the shared listener (default 8891, next to the link's 8890). */
   port?: number;
 }
@@ -5902,6 +6187,21 @@ export interface TlsAcme {
 /** Tone burst position. */
 export type ToneBurst = "a" | "b";
 
+/** Thresholds of the TR 101 290 alerts (`monitoring.tr101290`). An alert goes out when the
+ * errors of a priority over the last minute reach the threshold, and again only after they
+ * fell below it. 0 turns the alert of that priority off. */
+export interface Tr101290Alerts {
+  /** Priority 1 errors per minute (sync, PAT, PMT, continuity, missing PIDs) that raise
+   * `tr101290_p1`. Default: 1. */
+  p1_threshold?: number;
+  /** Priority 2 errors per minute (TEI, CRC, PCR, PTS, CAT) that raise `tr101290_p2`.
+   * Default: 10. */
+  p2_threshold?: number;
+  /** Priority 3 errors per minute (DVB SI repetition, unreferenced PIDs) that raise
+   * `tr101290_p3`. Default: 0 (off): many IP streams carry no DVB SI. */
+  p3_threshold?: number;
+}
+
 /** What a stream that is transcoded inline sends while its transcoder is down
  * (`streams[].transcode.fallback`). */
 export type TranscodeFallback = "auto" | "off";
@@ -6023,6 +6323,10 @@ export interface TranscoderPlacement {
   /** CPU cores the scheduler counts for the transcoder. Default: an estimate per rendition
    * from its resolution. */
   cpu?: number | null;
+  /** Whether the scheduler may move the ladder to a GPU node once one has room, when it was
+   * placed on the CPU (`cluster.scheduler.gpu_upgrade`). `false` keeps it where it is.
+   * Default: true. */
+  gpu_upgrade?: boolean;
   /** The group whose nodes may run the transcoder; it must share the role `transcode`. */
   group: string;
   /** Higher is placed first when capacity is short (0 to 1000). Default: 0. */
@@ -6368,6 +6672,20 @@ export interface VideoEncode {
 /** The `video` of a rendition override: `"copy"` or the video fields that change. */
 export type VideoOverride = CopyMarker | Record<string, unknown>;
 
+/** The per-viewer concurrent stream limit of a signed backend. */
+export interface ViewerLimits {
+  /** Most streams one viewer (the token's `sub`) may watch at the same time, over all
+   * streams and protocols, for tokens without their own `max_streams` claim. `0`: no limit. */
+  max_streams?: number;
+  /** How long the notice plays before the session ends, in seconds. */
+  notice_s?: number;
+  /** The stream a session over the limit switches to with `on_limit: "notice"` (for example
+   * a looping file saying "You are watching on another device"). */
+  notice_stream?: string | null;
+  /** What happens when a viewer goes over the limit. */
+  on_limit?: OnViewerLimit;
+}
+
 /** The WebRTC server: one UDP port shared by every viewer of every `webrtc` output. It runs
  * while at least one stream has a `webrtc` output. */
 export interface WebRtcConfig {
@@ -6399,7 +6717,7 @@ export interface WebRtcConfig {
 }
 
 /** An event a webhook can be told about. */
-export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag" | "tls_cert_expiring" | "listener_failed" | "hook_failing" | "hook_recovered" | "config_changed" | "rule_firing" | "rule_resolved" | "hook_queue_dropping" | "provisioning_pending";
+export type WebhookEvent = "stream_onair" | "stream_offair" | "input_switch" | "input_down" | "input_up" | "all_failed" | "errors_high" | "tr101290_p1" | "tr101290_p2" | "tr101290_p3" | "session_start" | "session_end" | "black_start" | "black_end" | "freeze_start" | "freeze_end" | "silence_start" | "silence_end" | "loudness_out_of_range" | "loudness_in_range" | "rtmp_publish_start" | "rtmp_publish_end" | "dvr_disk_full" | "dvr_recording" | "transcoder_down" | "transcoder_up" | "transcoder_slow" | "gpu_degraded" | "link_peer_refused" | "cluster_controller_changed" | "cluster_config_out_of_sync" | "cluster_job_unplaced" | "cluster_job_moved" | "cluster_node_down" | "standby_active" | "standby_passive" | "input_stalled" | "mirror_down" | "buffer_underrun" | "softcam_failover" | "softcam_recovered" | "dvr_sync_lag" | "tls_cert_expiring" | "listener_failed" | "hook_failing" | "hook_recovered" | "config_changed" | "rule_firing" | "rule_resolved" | "hook_queue_dropping" | "provisioning_pending";
 
 /** Orbital position side. */
 export type WestEast = "west" | "east";

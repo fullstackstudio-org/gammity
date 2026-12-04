@@ -11,7 +11,8 @@
 //!   that do not fit are counted in `dropped`.
 //! - `stream.detail` (topic `stream:<id>`) is "latest wins" too; `stream.psi` is sent when a
 //!   tree revision differs from the one the client last received, so a dropped tree is sent
-//!   again on the next tick.
+//!   again on the next tick; `stream.tr101290` (the ETSI TR 101 290 report of a side) follows
+//!   the same rule with the report revision.
 //! - `multiplexes.update` follows the same rules as `streams.update` (a dropped update is
 //!   followed by a full `multiplexes.snapshot`); `multiplex.detail` (topic `multiplex:<id>`)
 //!   is "latest wins" and `multiplex.psi` is sent when the tree revision differs from the one
@@ -128,6 +129,8 @@ struct DetailTopic {
     stream: String,
     /// Tree revision the client last received per side (`None` = outgoing stream).
     sent: Vec<(Option<String>, u64)>,
+    /// TR 101 290 report revision the client last received per side.
+    sent_tr: Vec<(Option<String>, u64)>,
 }
 
 /// One `multiplex:<id>` subscription.
@@ -410,6 +413,53 @@ impl Conn<'_> {
         }
     }
 
+    /// Sends `stream.tr101290` for every side of subscription `i` whose report revision
+    /// differs from the one the client has; same rules as [`Self::sync_psi`].
+    fn sync_tr101290(&mut self, i: usize) {
+        let Some(topic) = self.details.get_mut(i) else {
+            return;
+        };
+        let stream = topic.stream.clone();
+        let mut sent = std::mem::take(&mut topic.sent_tr);
+        let sides = self.api.hub().analyzer_sides(&stream);
+        for (input, rev) in &mut sent {
+            if *rev != 0 && !sides.iter().any(|(side, _)| side == input) {
+                let message = crate::dto::StreamTr101290 {
+                    stream: stream.clone(),
+                    input: input.clone(),
+                    report: None,
+                };
+                if self.send(&ServerMessage::StreamTr101290(Box::new(message))) {
+                    *rev = 0;
+                }
+            }
+        }
+        for (input, handle) in sides {
+            let rev = handle.tr101290_revision();
+            let known = sent.iter().position(|(side, _)| *side == input);
+            if known.and_then(|k| sent.get(k)).map_or(0, |(_, r)| *r) == rev {
+                continue;
+            }
+            let message = crate::dto::StreamTr101290 {
+                stream: stream.clone(),
+                input: input.clone(),
+                report: handle
+                    .tr101290()
+                    .map(|r| crate::dto::Tr101290Report::of(&r)),
+            };
+            if self.send(&ServerMessage::StreamTr101290(Box::new(message))) {
+                match known.and_then(|k| sent.get_mut(k)) {
+                    Some(entry) => entry.1 = rev,
+                    None => sent.push((input, rev)),
+                }
+            }
+        }
+        sent.retain(|(_, rev)| *rev != 0);
+        if let Some(topic) = self.details.get_mut(i) {
+            topic.sent_tr = sent;
+        }
+    }
+
     fn subscribe_detail(&mut self, stream: &str) {
         if self.api.config().effective().stream(stream).is_none() {
             self.error(
@@ -423,6 +473,7 @@ impl Conn<'_> {
                 // Subscribing again sends everything again.
                 if let Some(d) = self.details.get_mut(i) {
                     d.sent.clear();
+                    d.sent_tr.clear();
                 }
                 i
             }
@@ -437,12 +488,14 @@ impl Conn<'_> {
                 self.details.push(DetailTopic {
                     stream: stream.to_owned(),
                     sent: Vec::new(),
+                    sent_tr: Vec::new(),
                 });
                 self.details.len() - 1
             }
         };
         self.send_detail(i);
         self.sync_psi(i);
+        self.sync_tr101290(i);
     }
 
     /// The adapter hub, or an error to the client when this server runs no adapters.
@@ -727,6 +780,7 @@ impl Conn<'_> {
         while i < self.details.len() {
             if self.send_detail(i) {
                 self.sync_psi(i);
+                self.sync_tr101290(i);
                 i += 1;
             } else {
                 let gone = self.details.remove(i).stream;

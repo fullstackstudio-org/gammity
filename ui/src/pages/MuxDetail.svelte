@@ -731,8 +731,8 @@
       {/snippet}
       {#snippet outputsBody()}
         <div class="fs-list">
-        <SettingsPanel title="Outputs" intro="The multiplexer sets the pace, so outputs send what it produces. UDP, HTTP-TS and SRT are available.">
-          <Field node={s.props.outputs} bind:value={s.draft.outputs} path="outputs" label="Outputs" headless offer={['udp', 'http_ts', 'srt']} entry={creating ? undefined : outputEntry} />
+        <SettingsPanel title="Outputs" intro="The multiplexer sets the pace, so outputs send what it produces. UDP, HTTP-TS, SRT and RIST are available.">
+          <Field node={s.props.outputs} bind:value={s.draft.outputs} path="outputs" label="Outputs" headless offer={['udp', 'http_ts', 'srt', 'rist']} entry={creating ? undefined : outputEntry} />
         </SettingsPanel>
         </div>
       {/snippet}

@@ -56,8 +56,10 @@ pub mod refusal;
 pub mod remember;
 pub mod roles;
 pub mod session;
+pub mod signed;
 pub mod totp;
 pub(crate) mod two_factor;
+pub mod viewer_token;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};

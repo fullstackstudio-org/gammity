@@ -1019,6 +1019,67 @@
             "id"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Signed, expiring viewer tokens: middleware or a CMS signs a token with a key of this\nbackend and gammity checks it offline. See `docs/viewer-tokens.md`.",
+          "properties": {
+            "close_at_expiry": {
+              "description": "End a running session when its token expires. When off, `exp` only limits when a\nsession may start.",
+              "type": "boolean"
+            },
+            "id": {
+              "description": "Unique backend id.",
+              "type": "string"
+            },
+            "keys": {
+              "description": "The keys. New tokens are signed with the last key that can sign and is not retiring;\nevery key that is not retired checks tokens, so tokens signed before a rotation stay\nvalid until the old key's `retire_at`.",
+              "items": {
+                "$ref": "#/$defs/SigningKey"
+              },
+              "type": "array"
+            },
+            "leeway_s": {
+              "default": 30,
+              "description": "Clock skew allowed on `exp` and `nbf`, in seconds.",
+              "format": "uint32",
+              "maximum": 3600,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "limits": {
+              "$ref": "#/$defs/ViewerLimits",
+              "default": {},
+              "description": "The per-viewer concurrent stream limit."
+            },
+            "recheck_s": {
+              "default": 60,
+              "description": "Seconds between re-checks of running sessions: a token that was revoked or whose key\nretired ends them with `access_revoked` (0 = off).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "require_viewer": {
+              "description": "Tokens must carry a viewer id (`sub`).",
+              "type": "boolean"
+            },
+            "revoked": {
+              "description": "Revoked token ids (the `jti` claim): refused, and running sessions end at their next\nre-check.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "signed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -8376,6 +8437,17 @@
           "additionalProperties": false,
           "description": "SRT, as caller or listener.",
           "properties": {
+            "bonding": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SrtBonding"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Bond several network paths into one connection (SRT socket groups): `broadcast`\nsends every packet over every path, `backup` uses one path and switches when it\nfails. Needs `paths`; the peer must support bonding. See docs/srt-bonding.md."
+            },
             "connect_timeout_s": {
               "default": 5,
               "description": "Connection timeout in seconds.",
@@ -8417,12 +8489,28 @@
                 "null"
               ]
             },
+            "ip_version": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SrtIpVersion"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "v4",
+              "description": "Listener on an interface name: which addresses of it to listen on (`v4`, `v6` or\n`both`). Default `v4`: only its IPv4 addresses, as before this setting existed. An\nIP address in `host` or `interface` decides by itself."
+            },
             "latency_ms": {
               "default": 120,
               "description": "Receive latency in milliseconds.",
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
+            },
+            "link_local": {
+              "description": "Listener on an interface name with IPv6: also listen on the link-local address\n(`fe80::`, with the interface as scope). Callers must then use the scoped address.",
+              "type": "boolean"
             },
             "mode": {
               "$ref": "#/$defs/SrtMode",
@@ -8446,6 +8534,13 @@
               ],
               "description": "Encryption passphrase (10 to 79 characters)."
             },
+            "paths": {
+              "description": "With `bonding`: the network paths (2 to 8), each with its own `host`, `port` and\noptional `interface` and `weight`. They take the place of `host`, `port` and\n`interface`.",
+              "items": {
+                "$ref": "#/$defs/SrtPath"
+              },
+              "type": "array"
+            },
             "pbkeylen": {
               "description": "Key length in bytes: 16, 24 or 32. Only valid together with `passphrase`.",
               "format": "uint8",
@@ -8467,7 +8562,7 @@
               ]
             },
             "port": {
-              "description": "Remote port (caller) or local port (listener).",
+              "description": "Remote port (caller) or local port (listener). Not set for a bonded input (`paths`).",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 0,
@@ -8559,6 +8654,190 @@
             "url": {
               "description": "Address shorthand with Astra-style options after `#`, for example `udp://eth0@239.1.1.1:1234#src=10.0.0.1` or `srt://host:9000#latency=200`. Fields set explicitly win over the URL. See docs/config-urls.md.",
               "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "mode"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "RIST (simple, main or advanced profile), as caller or listener.",
+          "properties": {
+            "aes": {
+              "$ref": "#/$defs/RistAes",
+              "default": "128",
+              "description": "AES key length with `secret`: `128` (default) or `256`."
+            },
+            "bandwidth_kbps": {
+              "description": "Ceiling of the return traffic (retransmission requests) in kbit/s. Default: librist's.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "buffer_ms": {
+              "default": 1000,
+              "description": "Recovery buffer in milliseconds: how long a lost packet may take to be resent. Use\nabout 4 to 8 times the round-trip time, and the same value on the sender.",
+              "format": "uint32",
+              "maximum": 30000,
+              "minimum": 50,
+              "type": "integer"
+            },
+            "cname": {
+              "description": "Name this side gives in its RTCP reports (CNAME). Default: librist's.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "descramble": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Descramble"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Descramble this input. Descrambling is only lawful for content you hold the rights to\nor have the provider's permission for; see docs/cas.md."
+            },
+            "enabled": {
+              "default": true,
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
+              "type": "boolean"
+            },
+            "host": {
+              "description": "Remote host (caller), or local address or multicast group to bind (listener;\ndefault all IPv4 addresses).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
+              "type": "string"
+            },
+            "interface": {
+              "description": "Network interface (name or IP address).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mode": {
+              "$ref": "#/$defs/RistMode",
+              "description": "`listener` waits for the sender on `port`, `caller` connects to a sender that\nlistens on `host:port`."
+            },
+            "password": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "SRP password of `username`."
+            },
+            "peers": {
+              "description": "Further paths (bonding or redundancy): what arrives on any of them is merged.",
+              "items": {
+                "$ref": "#/$defs/RistPeer"
+              },
+              "type": "array"
+            },
+            "pnr": {
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "port": {
+              "description": "Remote port (caller) or local port (listener). Even for the simple profile.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "priority": {
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "profile": {
+              "$ref": "#/$defs/RistProfile",
+              "default": "main",
+              "description": "RIST profile: `simple`, `main` (default) or `advanced`. Both sides must use the same."
+            },
+            "publish": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlayPolicy"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Access policy for senders publishing to this listener; replaces `auth.publish`. Only\n`allow`, `deny` and `backend` apply: the sender's address and, with SRP, the user it\nauthenticated as reach the backend. Checked once the sender has connected; its data is\ndropped until then and for good when refused."
+            },
+            "secret": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Pre-shared passphrase for AES encryption (main and advanced profile)."
+            },
+            "srp_compat": {
+              "description": "Interoperate with librist older than 0.2.16 when authenticating with SRP (for instance\nthe 0.2.11 `ristsender`/`ristreceiver` and TSDuck of Debian and Ubuntu): those use an\nunpadded SRP wire format and have no option for it. Set it on this side when the other\nend is such a version; leave it off against librist 0.2.16 or newer, gammity included.\nNeeds SRP credentials.",
+              "type": "boolean"
+            },
+            "timeout_s": {
+              "default": 5,
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "rist",
+              "type": "string"
+            },
+            "username": {
+              "description": "SRP user name (main and advanced profile). A caller presents it to the listener it\nconnects to; a listener without `users` accepts this one user. Needs `password`.",
+              "maxLength": 255,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "users": {
+              "description": "SRP accounts a listener accepts (several senders with their own credentials). A sender\nthat does not authenticate with one of them delivers nothing.",
+              "items": {
+                "$ref": "#/$defs/RistUser"
+              },
+              "type": "array"
             }
           },
           "required": [
@@ -10941,6 +11220,11 @@
           "maximum": 365,
           "minimum": 0,
           "type": "integer"
+        },
+        "tr101290": {
+          "$ref": "#/$defs/Tr101290Alerts",
+          "default": {},
+          "description": "Alerts on the ETSI TR 101 290 indicators of every stream: per priority the number of\nerrors in the last minute (on the outgoing stream or one of its inputs) that raises an\nalert. Applies live."
         }
       },
       "type": "object"
@@ -11611,6 +11895,26 @@
         {
           "const": "pass",
           "description": "Pass the scrambled packet on.",
+          "type": "string"
+        }
+      ]
+    },
+    "OnViewerLimit": {
+      "description": "What happens when a viewer opens more streams than its limit allows.",
+      "oneOf": [
+        {
+          "const": "kill_oldest",
+          "description": "The oldest sessions of the viewer end (\"last one wins\"), with the reason\n`replaced_by_newer_session`.",
+          "type": "string"
+        },
+        {
+          "const": "refuse",
+          "description": "The new session is refused (HTTP 429), the running ones go on.",
+          "type": "string"
+        },
+        {
+          "const": "notice",
+          "description": "The oldest sessions switch to `notice_stream` for `notice_s` seconds and then end\n(HTTP-TS; other protocols end them as `kill_oldest` does).",
           "type": "string"
         }
       ]
@@ -12316,6 +12620,17 @@
           "additionalProperties": false,
           "description": "SRT, as caller or listener.",
           "properties": {
+            "bonding": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SrtBonding"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Bond several network paths into one connection (SRT socket groups): `broadcast`\nsends every packet over every path, `backup` uses one path and switches when it\nfails. Needs `paths`; the peer must support bonding. See docs/srt-bonding.md."
+            },
             "connect_timeout_s": {
               "default": 5,
               "description": "Connection timeout in seconds.",
@@ -12359,12 +12674,28 @@
                 "null"
               ]
             },
+            "ip_version": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SrtIpVersion"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "v4",
+              "description": "Listener on an interface name: which addresses of it to listen on (`v4`, `v6` or\n`both`). Default `v4`: only its IPv4 addresses, as before this setting existed. An\nIP address in `host` or `interface` decides by itself."
+            },
             "latency_ms": {
               "default": 120,
               "description": "Latency in milliseconds.",
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
+            },
+            "link_local": {
+              "description": "Listener on an interface name with IPv6: also listen on the link-local address\n(`fe80::`, with the interface as scope). Callers must then use the scoped address.",
+              "type": "boolean"
             },
             "max_clients": {
               "description": "Maximum number of simultaneous callers (listener mode only).",
@@ -12415,6 +12746,13 @@
                 }
               ],
               "description": "Encryption passphrase (10 to 79 characters)."
+            },
+            "paths": {
+              "description": "With `bonding`: the network paths (2 to 8), each with its own `host`, `port` and\noptional `interface` and `weight`. They take the place of `host`, `port` and\n`interface`.",
+              "items": {
+                "$ref": "#/$defs/SrtPath"
+              },
+              "type": "array"
             },
             "pbkeylen": {
               "description": "Key length in bytes: 16, 24 or 32. Only valid together with `passphrase`.",
@@ -12528,6 +12866,179 @@
             "type",
             "id",
             "mode"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "RIST (simple, main or advanced profile), as caller or listener.",
+          "properties": {
+            "aes": {
+              "$ref": "#/$defs/RistAes",
+              "default": "128",
+              "description": "AES key length with `secret`: `128` (default) or `256`."
+            },
+            "bandwidth_kbps": {
+              "description": "Ceiling of payload plus retransmissions per path in kbit/s. Default: librist's\n(100000). Set it above the stream's bitrate with room for retransmissions.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "buffer_ms": {
+              "default": 1000,
+              "description": "Recovery buffer in milliseconds: how long sent packets are kept for retransmission.\nUse the same value as the receiver.",
+              "format": "uint32",
+              "maximum": 30000,
+              "minimum": 50,
+              "type": "integer"
+            },
+            "cname": {
+              "description": "Name this side gives in its RTCP reports (CNAME). Default: librist's.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled outputs are not started.",
+              "type": "boolean"
+            },
+            "filter": {
+              "$ref": "#/$defs/ComponentFilter",
+              "description": "Which components of the stream this output carries, by type (`{ \"drop\": [...] }` or\n`{ \"keep\": [...] }`), applied after the stream's processing. See \"Component filters\" in\ndocs/outputs.md."
+            },
+            "host": {
+              "description": "Remote host or multicast group (caller), or local address to bind (listener).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "Output id, unique within the stream.",
+              "type": "string"
+            },
+            "interface": {
+              "description": "Network interface (name or IP address).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mode": {
+              "$ref": "#/$defs/RistMode",
+              "description": "`caller` sends to a receiver that listens on `host:port`; `listener` waits on `port`\nfor a receiver to connect."
+            },
+            "password": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "SRP password of `username`."
+            },
+            "peers": {
+              "description": "Further paths (bonding or redundancy, see `weight`).",
+              "items": {
+                "$ref": "#/$defs/RistPeer"
+              },
+              "type": "array"
+            },
+            "port": {
+              "description": "Remote port (caller) or local port (listener). Even for the simple profile.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "profile": {
+              "$ref": "#/$defs/RistProfile",
+              "default": "main",
+              "description": "RIST profile: `simple`, `main` (default) or `advanced`. Both sides must use the same."
+            },
+            "rendition": {
+              "description": "Only for a stream with `transcode`: which part of the stream this output carries, a\nrendition id or `source` (the stream before transcoding). Default: the primary (first)\nrendition.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "secret": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Pre-shared passphrase for AES encryption (main and advanced profile)."
+            },
+            "srp_compat": {
+              "description": "Interoperate with librist older than 0.2.16 when authenticating with SRP (for instance\nthe 0.2.11 `ristsender`/`ristreceiver` and TSDuck of Debian and Ubuntu): those use an\nunpadded SRP wire format and have no option for it. Set it on this side when the other\nend is such a version; leave it off against librist 0.2.16 or newer, gammity included.\nNeeds SRP credentials.",
+              "type": "boolean"
+            },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` or `rist` caller,\n`rtmp` push, `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the\nothers. Only for streams with `placement`."
+            },
+            "standby": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStandby"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (a `rist`\ncaller among them), `always` for the others. Without `cluster.standby` it has no\neffect."
+            },
+            "type": {
+              "const": "rist",
+              "type": "string"
+            },
+            "username": {
+              "description": "SRP user name (main and advanced profile). A caller presents it to the listener it\nconnects to; a listener without `users` accepts this one user. Needs `password`.",
+              "maxLength": 255,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "users": {
+              "description": "SRP accounts a listener accepts (several senders with their own credentials). A sender\nthat does not authenticate with one of them delivers nothing.",
+              "items": {
+                "$ref": "#/$defs/RistUser"
+              },
+              "type": "array"
+            },
+            "weight": {
+              "description": "With `peers`: 0 sends every packet over the main path (redundancy, the default); above\n0 takes part in bonding with this weight.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "mode",
+            "port"
           ],
           "type": "object"
         },
@@ -14707,6 +15218,125 @@
         }
       ]
     },
+    "RistAes": {
+      "description": "AES key length of RIST PSK encryption.",
+      "oneOf": [
+        {
+          "const": "128",
+          "description": "AES-128.",
+          "type": "string"
+        },
+        {
+          "const": "256",
+          "description": "AES-256.",
+          "type": "string"
+        }
+      ]
+    },
+    "RistMode": {
+      "description": "Who opens the RIST connection.",
+      "oneOf": [
+        {
+          "const": "caller",
+          "description": "Connect to `host:port`.",
+          "type": "string"
+        },
+        {
+          "const": "listener",
+          "description": "Bind `port` (on `host`, if set) and wait for the other side.",
+          "type": "string"
+        }
+      ]
+    },
+    "RistPeer": {
+      "additionalProperties": false,
+      "description": "A further path of a RIST input or output: a second line, another network or another\nsite. An input merges what arrives on all its paths (bonding, redundancy); an output\nsends to all of them (see `weight`).",
+      "properties": {
+        "host": {
+          "description": "Remote host (caller) or local address or multicast group to bind (listener).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "interface": {
+          "description": "Network interface (name or IP address) of this path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RistMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`caller` or `listener`. Default: the mode of the input or output."
+        },
+        "port": {
+          "description": "Remote port (caller) or local port (listener).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "weight": {
+          "description": "Output only: 0 sends every packet over this path (redundancy, the default); above 0\nspreads the packets over the paths with a weight in that ratio (bonding).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "port"
+      ],
+      "type": "object"
+    },
+    "RistProfile": {
+      "description": "RIST profile (VSF TR-06).",
+      "oneOf": [
+        {
+          "const": "simple",
+          "description": "TR-06-1: RTP over UDP with RTCP NACKs on the next port. Even ports; no encryption;\none flow per port.",
+          "type": "string"
+        },
+        {
+          "const": "main",
+          "description": "TR-06-2: a GRE tunnel over one UDP port, PSK encryption, several peers.",
+          "type": "string"
+        },
+        {
+          "const": "advanced",
+          "description": "TR-06-3: the main profile with the advanced framing (32-bit sequence numbers).",
+          "type": "string"
+        }
+      ]
+    },
+    "RistUser": {
+      "additionalProperties": false,
+      "description": "An SRP account of a RIST listener (main and advanced profile): the user name and password\na sender has to present. The password is never stored by librist or gammity itself, only\na salted verifier derived from it when the input or output starts.",
+      "properties": {
+        "password": {
+          "$ref": "#/$defs/Secret",
+          "description": "Password, 1 to 255 bytes."
+        },
+        "username": {
+          "description": "User name, 1 to 255 bytes.",
+          "maxLength": 255,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "username",
+        "password"
+      ],
+      "type": "object"
+    },
     "Role": {
       "description": "Role of a user or API token.",
       "oneOf": [
@@ -15230,6 +15860,19 @@
       "additionalProperties": false,
       "description": "The scheduler of the controller (`cluster.scheduler`).",
       "properties": {
+        "gpu_upgrade": {
+          "default": true,
+          "description": "Move a transcode ladder that asks for a GPU but runs on the CPU (no GPU node had room\nwhen it was placed, or the GPU node joined late) to a node where the whole ladder fits\non GPUs, once that node has had the room for `gpu_upgrade_after_s`. The move is\nmake-before-break: the old node keeps the ladder until the new one delivers. At most\nonce per ladder in 10 minutes; a ladder moved by hand, an exclusive one and one with\n`placement.gpu_upgrade: false` stay where they are. Default: true.",
+          "type": "boolean"
+        },
+        "gpu_upgrade_after_s": {
+          "default": 120,
+          "description": "How long a GPU node must have room for a ladder that runs on the CPU before the ladder\nmoves there, seconds (5 to 3600). Default: 120.",
+          "format": "uint32",
+          "maximum": 3600,
+          "minimum": 5,
+          "type": "integer"
+        },
         "rebalance": {
           "$ref": "#/$defs/RebalanceMode",
           "description": "When jobs move to even out the load of a group. `manual` (default): only on\n`POST /api/v1/cluster/rebalance`. `auto`: also by itself, at most one job per 30 s and\nonly while a node of a group is above 85% of a resource and another member below 50%.\nExclusive jobs (tuners, push outputs, Simulcrypt) never move for balance."
@@ -15722,6 +16365,76 @@
       },
       "type": "object"
     },
+    "SigningAlg": {
+      "description": "Signing algorithm of a viewer token key.",
+      "oneOf": [
+        {
+          "const": "hs256",
+          "description": "HMAC-SHA256 with a shared secret (JWT `HS256`): whoever signs also holds the secret.",
+          "type": "string"
+        },
+        {
+          "const": "ed25519",
+          "description": "Ed25519 signatures (JWT `EdDSA`): gammity only needs the public key to check them.",
+          "type": "string"
+        }
+      ]
+    },
+    "SigningKey": {
+      "additionalProperties": false,
+      "description": "A key of a signed backend. Tokens name the key that signed them in their `kid` header.",
+      "properties": {
+        "alg": {
+          "$ref": "#/$defs/SigningAlg",
+          "default": "hs256",
+          "description": "The algorithm of the key."
+        },
+        "created": {
+          "description": "When the key was created, Unix time in seconds (informational).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kid": {
+          "description": "Key id: letters, digits, `.`, `_` and `-`, at most 64 characters; unique in the backend.",
+          "type": "string"
+        },
+        "public_key": {
+          "description": "`ed25519`: the public key, 32 bytes in base64url. Derived from `secret` when absent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retire_at": {
+          "description": "From this Unix time (seconds) the key no longer checks tokens: the end of the overlap\nwindow after a rotation. Absent: the key stays valid.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "secret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`hs256`: the shared secret (at least 32 characters; its UTF-8 bytes are the HMAC key).\n`ed25519`: the private key, its 32-byte seed in base64url. An `ed25519` key without it\nonly checks tokens (set `public_key`); gammity cannot sign with it."
+        }
+      },
+      "required": [
+        "kid"
+      ],
+      "type": "object"
+    },
     "SilenceCheck": {
       "additionalProperties": false,
       "description": "Silence detection.",
@@ -15905,6 +16618,41 @@
         }
       ]
     },
+    "SrtBonding": {
+      "description": "How an SRT connection uses several network paths at once (libsrt socket groups, \"SRT\nbonding\"). Both ends must support bonding. See docs/srt-bonding.md.",
+      "oneOf": [
+        {
+          "const": "broadcast",
+          "description": "Every packet goes over every path; the receiver keeps the first copy. A path can fail\nwithout a single lost packet, at the price of the bandwidth times the number of paths.",
+          "type": "string"
+        },
+        {
+          "const": "backup",
+          "description": "Main/backup: one path carries the stream, the others stand by and take over when it\nbecomes unstable. The path with the highest `weight` is the main path.",
+          "type": "string"
+        }
+      ]
+    },
+    "SrtIpVersion": {
+      "description": "Which IP versions a listener binds when it listens on a network interface by name.\nWithout an interface name (a `host`, or an IP address in `interface`) the address decides\nand this setting has no effect.",
+      "oneOf": [
+        {
+          "const": "v4",
+          "description": "Every IPv4 address of the interface (the behaviour before this setting existed).",
+          "type": "string"
+        },
+        {
+          "const": "v6",
+          "description": "Every global IPv6 address of the interface (see `link_local` for `fe80::`).",
+          "type": "string"
+        },
+        {
+          "const": "both",
+          "description": "Both of the above.",
+          "type": "string"
+        }
+      ]
+    },
     "SrtMode": {
       "description": "SRT connection mode.",
       "oneOf": [
@@ -15920,6 +16668,48 @@
         }
       ]
     },
+    "SrtPath": {
+      "additionalProperties": false,
+      "description": "One network path of a bonded SRT input or output.",
+      "properties": {
+        "host": {
+          "description": "Remote host (caller) or local address to bind (listener).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "interface": {
+          "description": "Local network interface (name or IP address) this path leaves from (caller) or\nlistens on (listener).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Remote port (caller) or local port (listener).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "weight": {
+          "default": 0,
+          "description": "`backup` bonding, caller side: the priority of the path; the highest weight is the\nmain path. Default 0 (the order of the list breaks ties).",
+          "format": "uint16",
+          "maximum": 32767,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "port"
+      ],
+      "type": "object"
+    },
     "SrtSharedConfig": {
       "additionalProperties": false,
       "description": "The shared SRT listener. It runs while at least one enabled `srt` output has `shared: true`.",
@@ -15932,11 +16722,27 @@
           ]
         },
         "interface": {
-          "description": "Network interface to listen on: a name (every IPv4 address of it) or one IP address.\nDefault: all IPv4 addresses.",
+          "description": "Network interface to listen on: a name (every address of it, see `ip_version`) or one\nIP address. Default: all IPv4 addresses.",
           "type": [
             "string",
             "null"
           ]
+        },
+        "ip_version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SrtIpVersion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "v4",
+          "description": "With an interface name: which addresses of it to listen on. Default `v4`."
+        },
+        "link_local": {
+          "description": "With an interface name and IPv6: also listen on its link-local address (`fe80::`, with\nthe interface as scope). Callers must then use the scoped address.",
+          "type": "boolean"
         },
         "port": {
           "default": 8891,
@@ -18005,6 +18811,34 @@
         }
       ]
     },
+    "Tr101290Alerts": {
+      "additionalProperties": false,
+      "description": "Thresholds of the TR 101 290 alerts (`monitoring.tr101290`). An alert goes out when the\nerrors of a priority over the last minute reach the threshold, and again only after they\nfell below it. 0 turns the alert of that priority off.",
+      "properties": {
+        "p1_threshold": {
+          "default": 1,
+          "description": "Priority 1 errors per minute (sync, PAT, PMT, continuity, missing PIDs) that raise\n`tr101290_p1`. Default: 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p2_threshold": {
+          "default": 10,
+          "description": "Priority 2 errors per minute (TEI, CRC, PCR, PTS, CAT) that raise `tr101290_p2`.\nDefault: 10.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p3_threshold": {
+          "default": 0,
+          "description": "Priority 3 errors per minute (DVB SI repetition, unreferenced PIDs) that raise\n`tr101290_p3`. Default: 0 (off): many IP streams carry no DVB SI.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "TranscodeFallback": {
       "description": "What a stream that is transcoded inline sends while its transcoder is down\n(`streams[].transcode.fallback`).",
       "oneOf": [
@@ -18490,6 +19324,11 @@
             "number",
             "null"
           ]
+        },
+        "gpu_upgrade": {
+          "default": true,
+          "description": "Whether the scheduler may move the ladder to a GPU node once one has room, when it was\nplaced on the CPU (`cluster.scheduler.gpu_upgrade`). `false` keeps it where it is.\nDefault: true.",
+          "type": "boolean"
         },
         "group": {
           "description": "The group whose nodes may run the transcoder; it must share the role `transcode`.",
@@ -19546,6 +20385,39 @@
       ],
       "description": "The `video` of a rendition override: `\"copy\"` or the video fields that change."
     },
+    "ViewerLimits": {
+      "additionalProperties": false,
+      "description": "The per-viewer concurrent stream limit of a signed backend.",
+      "properties": {
+        "max_streams": {
+          "description": "Most streams one viewer (the token's `sub`) may watch at the same time, over all\nstreams and protocols, for tokens without their own `max_streams` claim. `0`: no limit.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "notice_s": {
+          "default": 300,
+          "description": "How long the notice plays before the session ends, in seconds.",
+          "format": "uint32",
+          "maximum": 86400,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "notice_stream": {
+          "description": "The stream a session over the limit switches to with `on_limit: \"notice\"` (for example\na looping file saying \"You are watching on another device\").",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on_limit": {
+          "$ref": "#/$defs/OnViewerLimit",
+          "default": "kill_oldest",
+          "description": "What happens when a viewer goes over the limit."
+        }
+      },
+      "type": "object"
+    },
     "WebRtcConfig": {
       "additionalProperties": false,
       "description": "The WebRTC server: one UDP port shared by every viewer of every `webrtc` output. It runs\nwhile at least one stream has a `webrtc` output.",
@@ -19639,6 +20511,21 @@
         {
           "const": "errors_high",
           "description": "A stream's continuity errors over the last minute reached `errors_threshold`.",
+          "type": "string"
+        },
+        {
+          "const": "tr101290_p1",
+          "description": "The ETSI TR 101 290 priority 1 errors of a stream (outgoing or an input) over the last\nminute reached `monitoring.tr101290.p1_threshold`. `input` names the input when it is\none, `value` is the number, `reason` names the indicators.",
+          "type": "string"
+        },
+        {
+          "const": "tr101290_p2",
+          "description": "Same for priority 2 (`monitoring.tr101290.p2_threshold`).",
+          "type": "string"
+        },
+        {
+          "const": "tr101290_p3",
+          "description": "Same for priority 3 (`monitoring.tr101290.p3_threshold`, off by default).",
           "type": "string"
         },
         {

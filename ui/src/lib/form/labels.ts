@@ -73,6 +73,9 @@ export const FIELD_LABELS: Record<string, string> = {
   'webrtc.ice_servers.credential_ttl_s': 'Short-lived credentials valid for',
   'cluster.transport': 'How nodes pull streams from each other',
   'cluster.scheduler.rebalance': 'Rebalance jobs',
+  'cluster.scheduler.gpu_upgrade': 'Move ladders from the CPU to a GPU',
+  'cluster.scheduler.gpu_upgrade_after_s': 'GPU room needed for',
+  'placement.gpu_upgrade': 'Move to a GPU when one has room',
   'cluster.standby': 'Hot-standby pair',
   'cluster.sync': 'Shared configuration',
   'cluster.tls': 'Mutual TLS',
@@ -327,6 +330,17 @@ export const KEY_LABELS: Record<string, string> = {
   application_type: 'Application type', application_control_code: 'Control code', application_id: 'Application ID',
   organization_id: 'Organisation ID', test_application_flag: 'Test application', private_indicator: 'Private indicator',
   sections: 'Sections', table_id: 'Table ID', table_id_extension: 'Table ID extension', payload: 'Payload',
+  // Signed viewer tokens (Settings, Access: the Viewer tokens block makes and rotates the keys)
+  close_at_expiry: 'End sessions when the token expires',
+  leeway_s: 'Clock skew allowed',
+  require_viewer: 'Require a viewer id',
+  revoked: 'Revoked token ids',
+  notice_stream: 'Notice stream',
+  notice_s: 'Notice plays for',
+  kid: 'Key id',
+  alg: 'Algorithm',
+  created: 'Created (Unix time)',
+  retire_at: 'Stops checking tokens at (Unix time)',
   // Adapters, descrambling and CAS
   max_services: 'Most channels to descramble',
   ts_node: 'Transport stream device',
@@ -421,9 +435,18 @@ export const KEY_LABELS: Record<string, string> = {
   oheadbw: 'Overhead allowed',
   packetfilter: 'Packet filter',
   passphrase: 'Passphrase',
+  aes: 'Key length',
+  srp_compat: 'Old librist compatibility (before 0.2.16)',
+  buffer_ms: 'Recovery buffer',
+  bandwidth_kbps: 'Bandwidth limit',
+  cname: 'Name in reports (CNAME)',
+  weight: 'Weight',
   pbkeylen: 'Key length',
   statsout_s: 'Write statistics every',
   streamid: 'Stream ID',
+  bonding: 'Bonding',
+  ip_version: 'Listen on',
+  link_local: 'Also on the link-local address',
   reconnect_s: 'Reconnect after',
   attenuation_db: 'Attenuation',
   // Logging, monitoring
@@ -453,6 +476,10 @@ export const KEY_LABELS: Record<string, string> = {
   max_per_minute: 'Most messages per minute',
   group_s: 'Combine alerts that follow each other within',
   tls_expiry_days: 'Warn before a certificate expires',
+  tr101290: 'TR 101 290 alerts',
+  p1_threshold: 'Priority 1 errors per minute',
+  p2_threshold: 'Priority 2 errors per minute',
+  p3_threshold: 'Priority 3 errors per minute',
   // Multiplex
   fec_inner: 'Inner error correction',
   constellation: 'Modulation',
@@ -558,6 +585,9 @@ export const ENUM_LABELS: Record<string, Record<string, string>> = {
  * has no word here, so a new enum option cannot reach the dashboard raw.
  */
 export const ENUM_WORDS: Record<string, string> = {
+  // Signed viewer tokens
+  signed: 'Signed viewer tokens', kill_oldest: 'End the oldest session', refuse: 'Refuse the new session', notice: 'Switch the old session to a notice stream',
+  hs256: 'HS256 (shared secret)', ed25519: 'Ed25519 (private and public key)',
   // General
   on: 'On', off: 'Off', auto: 'Automatic', none: 'None', any: 'Any', all: 'All', both: 'Both', other: 'Other',
   enabled: 'On', disabled: 'Off', manual: 'Manual', always: 'Always', single: 'Single', false: 'Nobody',
@@ -566,10 +596,13 @@ export const ENUM_WORDS: Record<string, string> = {
   pass: 'Pass on', strip: 'Remove', generate: 'Generate', preserve: 'Keep the PIDs of the input', normalize: 'Fixed numbering',
   regenerate: 'Rebuild for this stream', passthrough: 'Pass through', continuous: 'Continuous',
   // Input and output types
-  udp: 'UDP', tcp: 'TCP', tls: 'TLS', starttls: 'STARTTLS', http: 'HTTP', http_ts: 'HTTP-TS', hls: 'HLS', dash: 'DASH', srt: 'SRT',
+  udp: 'UDP', tcp: 'TCP', tls: 'TLS', starttls: 'STARTTLS', http: 'HTTP', http_ts: 'HTTP-TS', hls: 'HLS', dash: 'DASH', srt: 'SRT', rist: 'RIST',
+  simple: 'Simple', main: 'Main', advanced: 'Advanced', '128': 'AES-128', '256': 'AES-256',
   rtsp: 'RTSP', webrtc: 'WebRTC (WHEP)', rtmp: 'RTMP', file: 'File', pcap: 'Capture file (pcap)', dvb: 'DVB', capture: 'Capture device', image: 'Still picture', gammity: 'Gammity link',
   satip: 'SAT>IP', linux: 'Linux DVB', icecast: 'Internet radio (Icecast)', modulator: 'DVB modulator', http_push: 'HTTP push (TS)',
   preview: 'Preview', meta: 'Metadata', epg: 'Programme guide', link: 'Link', static: 'Static',
+  // SRT bonding
+  broadcast: 'Broadcast', backup: 'Backup',
   // Tuning
   dvb_c: 'DVB-C (cable)', dvb_s: 'DVB-S (satellite)', dvb_s2: 'DVB-S2 (satellite)', dvb_t: 'DVB-T (terrestrial)',
   dvbs: 'DVB-S', dvbs2: 'DVB-S2', dvbt: 'DVB-T', dvbt2: 'DVB-T2', dvbc: 'DVB-C',
@@ -619,7 +652,7 @@ export const ENUM_WORDS: Record<string, string> = {
   silence: 'Silence', loudness: 'Loudness', error: 'Error', warn: 'Warning', info: 'Information', debug: 'Debug', trace: 'Trace',
   daily: 'Every day', size: 'By size', before_resize: 'Before it grows', after_resize: 'After it grows',
   stream_onair: 'A stream goes on air', stream_offair: 'A stream goes off air', input_switch: 'An input is switched', input_down: 'An input fails',
-  input_up: 'An input recovers', all_failed: 'Every input has failed', errors_high: 'Many errors', session_start: 'A viewer connects', session_end: 'A viewer disconnects',
+  input_up: 'An input recovers', all_failed: 'Every input has failed', errors_high: 'Many errors', tr101290_p1: 'TR 101 290 priority 1 errors', tr101290_p2: 'TR 101 290 priority 2 errors', tr101290_p3: 'TR 101 290 priority 3 errors', session_start: 'A viewer connects', session_end: 'A viewer disconnects',
   black_start: 'Black picture starts', black_end: 'Black picture ends', freeze_start: 'Frozen picture starts', freeze_end: 'Frozen picture ends',
   silence_start: 'Silence starts', silence_end: 'Silence ends', loudness_out_of_range: 'Loudness out of range', loudness_in_range: 'Loudness back in range',
   rtmp_publish_start: 'A publisher connects over RTMP', rtmp_publish_end: 'A publisher disconnects over RTMP', dvr_disk_full: 'The recording disk is full',
@@ -641,7 +674,6 @@ export const ENUM_WORDS: Record<string, string> = {
   bottom_left: 'Bottom left', bottom_right: 'Bottom right', eacem: 'EACEM', nordig_v1: 'NorDig 1', nordig_v2: 'NorDig 2',
   digital_devices: 'Digital Devices', tbs: 'TBS', hides: 'HiDes', network: 'Network', self: 'This server', keep_last: 'Keep sending the last input',
   active: 'Automatic, with return', passive: 'Automatic, in turn', active_only: 'Only while active', on_demand: 'On demand',
-  caller: 'Caller', listener: 'Listener', push: 'Push', gold: 'Gold', half: 'Half', full: 'Full',
   // Custom PSI/SI tables: modes, table types and descriptor types
   add: 'Next to the generated tables', replace: 'Instead of the generated table',
   pat: 'PAT', pmt: 'PMT', cat: 'CAT', nit: 'NIT', bat: 'BAT', sdt: 'SDT', tdt: 'TDT', tot: 'TOT', ait: 'AIT',
@@ -657,6 +689,7 @@ export const ENUM_WORDS: Record<string, string> = {
   review: 'Wait for my review', discover: 'A list of channels from a hook', disable: 'Turn its stream off', remove: 'Remove its stream', keep: 'Leave its stream alone',
   name: 'Name', category: 'Category', logo: 'Logo', tvg_id: 'Guide id', inputs: 'Inputs', description: 'Description', tags: 'Tags', service_name: 'Service name', provider: 'Provider',
   provisioning_pending: 'A provisioning source waits for review',
+  caller: 'Caller', listener: 'Listener', v4: 'IPv4', v6: 'IPv6', push: 'Push', gold: 'Gold', half: 'Half', full: 'Full',
 };
 /** The word of an enum option: the setting's own, else the general one; undefined when there is none. */
 export const enumWord = (path: string, value: string): string | undefined => ENUM_LABELS[plainPath(path)]?.[value] ?? ENUM_WORDS[value];
@@ -695,7 +728,7 @@ export const FIELD_HELP: Record<string, string> = {
   'link.id': 'The name other gammity servers see and sign their requests to. Empty uses the host name, or in a cluster the node name of this server.',
   'link.advertise': 'Put in every join code you make; empty uses the address of the first link listener on this machine.',
   'link.srt_port': 'Set a port only to keep it fixed, for a firewall rule.',
-  'srt.interface': 'A name listens on every IPv4 address of it, an IP address on that one; empty: all IPv4 addresses.',
+  'srt.interface': 'A name listens on every address of it that "Listen on" asks for (default IPv4), an IP address on that one; empty: all IPv4 addresses.',
   'srt.default_stream': 'Empty: a caller that names no stream is refused.',
   'link.srt': 'Automatic: one port serves every stream; SRT output: a stream goes over SRT only through its own SRT output in listener mode, else over HTTP; Off: HTTP only.',
   'descramble': 'The key source for channels that set none of their own: a softcam, a BISS key or a CI module. An input or adapter can follow it, pick another, or choose None.',

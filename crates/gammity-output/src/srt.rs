@@ -32,34 +32,52 @@
 //!   for 5 s; datapath rule 5) is disconnected with the reason `slow_consumer`; the other
 //!   peers are not affected. A peer that stops answering is dropped by libsrt after the
 //!   peer idle timeout (5 s).
+//! - Notice stream (`on_limit: "notice"` of the per-viewer limit): a caller admitted with such a
+//!   limit runs its chunks through a [`SourceSwitch`] of its own (only these callers pay that
+//!   copy; with a track selection the switch comes after the filter). When the limit picks its
+//!   session, the caller leaves the shared fan-out: a task of its own sends the notice stream
+//!   ([`crate::notice::switch`]) on the same SRT connection, with continuity counters, PAT/PMT
+//!   versions and the PCR/PTS/DTS timeline continued, until the notice ends (`notice_s`), and
+//!   then disconnects it. The notice stream is sent whole: a track selection of the caller
+//!   counted over the programme it asked for, not over the notice. It keeps the slow-consumer
+//!   rule and the link statistics of the output.
 
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use gammity_config::model::{SrtMode, SrtOutput};
-use gammity_core::access::{AccessProtocol, AccessRequest, Decision, supervise};
+use gammity_core::access::{
+    AccessProtocol, AccessRequest, Decision, NoticeTarget, OnLimit, supervise,
+};
 use gammity_core::gate::SESSION_STOP;
 use gammity_core::session::{
     REASON_CLIENT_CLOSED, REASON_SLOW_CONSUMER, REASON_STREAM_STOPPED, SessionProtocol,
 };
 use gammity_core::stats::Counter;
+use gammity_core::{BondPathSnapshot, BondPathState, BondSnapshot};
 use gammity_core::{
     FilterState, NewSession, Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId,
     OutputResolveGate, OutputResolveKind, OutputResolveOutcome, OutputStatus, ResolveReport,
     Session, SessionGuard, SessionRegistry, StreamId, TsChunk,
 };
 use gammity_srt::{
-    Handshake, HandshakeHook, HandshakeInfo, RejectKind, Sent, SrtConnection, SrtEndpoint,
-    SrtError, SrtLinkStats, SrtOptions, SrtPassphrase, SrtRequest, SrtServer,
+    BondMode, BondPath, Handshake, HandshakeHook, HandshakeInfo, PathState, RejectKind, Sent,
+    SrtConnection, SrtEndpoint, SrtError, SrtLinkStats, SrtOptions, SrtPassphrase, SrtRequest,
+    SrtServer,
 };
+use gammity_ts::SourceSwitch;
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::MissedTickBehavior;
+use tokio_util::sync::CancellationToken;
 
 use crate::OutputBuildError;
 use crate::http_ts::{LagTracker, SlowPolicy};
 use crate::net;
+use crate::notice::{self, NoticeTs};
 use crate::resolve::{Asked, CallerResolving, PushBinding, allowed_addrs};
 use crate::srt_shared::{RouteGuard, RouteSpec, SrtSharedPort};
 use crate::tracks::{self, TrackError, TrackSelection};
@@ -213,6 +231,8 @@ impl SrtOutputStats {
 pub struct SrtOutputFactory {
     cfg: SrtOutput,
     endpoint: SrtEndpoint,
+    /// Set for a bonded output (`bonding` with `paths`).
+    bond: Option<BondMode>,
     stream: StreamId,
     output: OutputId,
     sessions: SessionRegistry,
@@ -233,28 +253,48 @@ impl SrtOutputFactory {
         cfg: &SrtOutput,
         sessions: SessionRegistry,
     ) -> Result<Self, OutputBuildError> {
+        let bond = bond_of(cfg)?;
         let endpoint = if cfg.shared {
             if cfg.mode != SrtMode::Listener {
                 return Err(OutputBuildError::Invalid(
                     "`shared` is only possible in listener mode".into(),
                 ));
             }
+            if bond.is_some() {
+                return Err(OutputBuildError::Invalid(
+                    "SRT bonding is not possible on the shared SRT port".into(),
+                ));
+            }
             SrtEndpoint::Listener { port: 0 }
+        } else if bond.is_some() {
+            // A bonded output has its addresses in `paths`; the endpoint only tells the mode.
+            match cfg.mode {
+                SrtMode::Caller => SrtEndpoint::Caller {
+                    host: String::new(),
+                    port: 0,
+                },
+                SrtMode::Listener => SrtEndpoint::Listener { port: 0 },
+            }
         } else {
             SrtEndpoint::new(cfg.mode, cfg.host.as_deref(), cfg.port)
                 .map_err(|e| OutputBuildError::Invalid(e.to_string()))?
         };
-        if cfg.mode == SrtMode::Listener
-            && let Some(host) = &cfg.host
-            && host
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .parse::<IpAddr>()
-                .is_err()
-        {
-            return Err(OutputBuildError::Invalid(
-                "SRT listener `host` must be a local IP address".into(),
-            ));
+        if cfg.mode == SrtMode::Listener {
+            let hosts = std::iter::once(cfg.host.as_ref())
+                .chain(cfg.paths.iter().map(|p| p.host.as_ref()))
+                .flatten();
+            for host in hosts {
+                if host
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse::<IpAddr>()
+                    .is_err()
+                {
+                    return Err(OutputBuildError::Invalid(
+                        "SRT listener `host` must be a local IP address".into(),
+                    ));
+                }
+            }
         }
         if let Some(len) = cfg.pbkeylen {
             if !matches!(len, 16 | 24 | 32) {
@@ -283,6 +323,7 @@ impl SrtOutputFactory {
         Ok(Self {
             cfg: cfg.clone(),
             endpoint,
+            bond,
             stream: StreamId::new(stream_id),
             output: OutputId::new(&cfg.id),
             sessions,
@@ -345,14 +386,135 @@ impl OutputFactory for SrtOutputFactory {
         // picked up at the next restart.
         let mut opts =
             SrtOptions::from_output(&self.cfg).map_err(|e| OutputError::Other(e.to_string()))?;
-        if !self.cfg.shared {
-            opts.local_ip = local_ip(&self.cfg)?;
-            opts.listen_ips = listen_ips(&self.cfg)?;
-        }
+        let paths = if self.bond.is_some() {
+            bond_paths(&self.cfg)?
+        } else {
+            if !self.cfg.shared {
+                let (ips, scope) = listen_ips(&self.cfg)?;
+                if ips.is_empty() {
+                    opts.local_ip = local_ip(&self.cfg)?;
+                }
+                opts.listen_ips = ips;
+                opts.listen_scope = scope;
+            }
+            Vec::new()
+        };
         Ok(Box::new(SrtOutputTask {
             factory: self.clone(),
             opts,
+            paths,
         }))
+    }
+}
+
+/// The bonding mode of `cfg`, checked against its paths.
+fn bond_of(cfg: &SrtOutput) -> Result<Option<BondMode>, OutputBuildError> {
+    match (cfg.bonding, cfg.paths.is_empty()) {
+        (None, true) => Ok(None),
+        (None, false) => Err(OutputBuildError::Invalid(
+            "SRT `paths` need `bonding`".into(),
+        )),
+        (Some(_), true) => Err(OutputBuildError::Invalid(
+            "SRT bonding needs `paths` (at least two)".into(),
+        )),
+        (Some(mode), false) => {
+            if cfg.paths.iter().any(|p| p.port == 0) {
+                return Err(OutputBuildError::Invalid(
+                    "every SRT path needs a port".into(),
+                ));
+            }
+            if cfg.mode == SrtMode::Caller && cfg.paths.iter().any(|p| p.host.is_none()) {
+                return Err(OutputBuildError::Invalid(
+                    "every SRT path of a caller needs a host".into(),
+                ));
+            }
+            Ok(Some(mode.into()))
+        }
+    }
+}
+
+/// The paths of a bonded output with their local addresses resolved: a caller path leaves
+/// from the address of its `interface`; a listener path listens on its `host`, else on the
+/// addresses of its `interface` (see `ip_version`), else on all IPv4 addresses.
+pub(crate) fn bond_paths(cfg: &SrtOutput) -> Result<Vec<BondPath>, OutputError> {
+    cfg.paths
+        .iter()
+        .map(|p| {
+            let mut local_scope = 0;
+            let local_ips = match (cfg.mode, &p.host, &p.interface) {
+                (SrtMode::Listener, Some(host), _) => {
+                    let host = host.trim_start_matches('[').trim_end_matches(']');
+                    vec![host.parse().map_err(|_| {
+                        OutputError::Other(format!("invalid listener address `{host}`"))
+                    })?]
+                }
+                (SrtMode::Listener, None, Some(iface)) => match iface.parse::<IpAddr>() {
+                    Ok(ip) => vec![ip],
+                    Err(_) => {
+                        let found = gammity_srt::interface_listen_addrs(
+                            iface,
+                            cfg.ip_version.unwrap_or_default(),
+                            cfg.link_local,
+                        )
+                        .map_err(|e| OutputError::Other(e.to_string()))?;
+                        local_scope = found.scope;
+                        found.ips
+                    }
+                },
+                (SrtMode::Caller, _, Some(iface)) => match iface.parse::<IpAddr>() {
+                    Ok(ip) => vec![ip],
+                    Err(_) => vec![IpAddr::V4(net::interface_ipv4(iface)?)],
+                },
+                _ => Vec::new(),
+            };
+            Ok(BondPath {
+                host: p.host.clone(),
+                port: p.port,
+                local_ips,
+                local_scope,
+                weight: p.weight.unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+/// The paths of a bonded output in the order of the config, `conn` the connection whose links
+/// are shown (`None` while there is none).
+fn bond_snapshot(cfg: &SrtOutput, mode: BondMode, conn: Option<&SrtConnection>) -> BondSnapshot {
+    let links = conn.map_or_else(Vec::new, |c| {
+        gammity_srt::links_by_path(c.paths(), cfg.paths.len())
+    });
+    let paths = cfg
+        .paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let link = links.get(i).and_then(Option::as_ref);
+            BondPathSnapshot {
+                address: p.address(),
+                interface: p.interface.clone(),
+                state: link.map_or(BondPathState::Down, |l| match l.state {
+                    PathState::Active => BondPathState::Active,
+                    PathState::Standby => BondPathState::Standby,
+                    PathState::Connecting => BondPathState::Connecting,
+                    PathState::Broken => BondPathState::Broken,
+                }),
+                peer: link.and_then(|l| l.peer).map(|a| a.to_string()),
+                rtt_us: link
+                    .and_then(|l| l.link.rtt)
+                    .map(|d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX)),
+                rate_kbps: link.map_or(0, |l| l.link.tx_rate_kbps),
+                packets: link.map_or(0, |l| l.link.tx_packets),
+                lost: link.map_or(0, |l| l.link.tx_lost),
+                retransmitted: link.map_or(0, |l| l.link.tx_retransmitted),
+                dropped: link.map_or(0, |l| l.link.tx_dropped),
+                bytes: link.map_or(0, |l| l.link.tx_bytes),
+            }
+        })
+        .collect();
+    BondSnapshot {
+        mode: mode.as_str(),
+        paths,
     }
 }
 
@@ -376,18 +538,26 @@ fn local_ip(cfg: &SrtOutput) -> Result<Option<IpAddr>, OutputError> {
     }
 }
 
-/// A listener with `interface: <name>` and no `host` binds every IPv4 address of the
-/// interface (as Astra does); an IP address in `interface` or `host` pins one address.
-fn listen_ips(cfg: &SrtOutput) -> Result<Vec<IpAddr>, OutputError> {
+/// A listener with `interface: <name>` and no `host` binds every address of the interface
+/// that `ip_version` asks for (default: its IPv4 addresses, as Astra does), with the scope id
+/// of the interface for link-local ones; an IP address in `interface` or `host` pins one
+/// address.
+fn listen_ips(cfg: &SrtOutput) -> Result<(Vec<IpAddr>, u32), OutputError> {
     match &cfg.interface {
         Some(iface)
             if cfg.mode == SrtMode::Listener
                 && cfg.host.is_none()
                 && iface.parse::<IpAddr>().is_err() =>
         {
-            gammity_srt::interface_ipv4s(iface).map_err(|e| OutputError::Other(e.to_string()))
+            gammity_srt::interface_listen_addrs(
+                iface,
+                cfg.ip_version.unwrap_or_default(),
+                cfg.link_local,
+            )
+            .map(|f| (f.ips, f.scope))
+            .map_err(|e| OutputError::Other(e.to_string()))
         }
-        _ => Ok(Vec::new()),
+        _ => Ok((Vec::new(), 0)),
     }
 }
 
@@ -395,6 +565,8 @@ fn listen_ips(cfg: &SrtOutput) -> Result<Vec<IpAddr>, OutputError> {
 struct SrtOutputTask {
     factory: SrtOutputFactory,
     opts: SrtOptions,
+    /// The paths of a bonded output (empty otherwise).
+    paths: Vec<BondPath>,
 }
 
 #[async_trait]
@@ -430,7 +602,17 @@ enum CallerEnd {
 impl SrtOutputTask {
     async fn run_caller(&self, mut ctx: OutputCtx) -> Result<(), OutputError> {
         let stats = &self.factory.stats;
-        let remote = self.factory.endpoint.remote().unwrap_or_default();
+        let remote = if self.factory.bond.is_some() {
+            self.factory
+                .cfg
+                .paths
+                .iter()
+                .map(gammity_config::model::SrtPath::address)
+                .collect::<Vec<_>>()
+                .join(" + ")
+        } else {
+            self.factory.endpoint.remote().unwrap_or_default()
+        };
         let mut delay = MIN_BACKOFF;
         let mut repeated = gammity_core::repeat::RepeatedFailure::new();
         let mut resolving = self
@@ -466,10 +648,19 @@ impl SrtOutputTask {
                 },
             };
             stats.attempts.inc();
+            self.report_bond(&ctx, None);
+            let connect = async {
+                match self.factory.bond {
+                    Some(mode) => gammity_srt::connect_bonded(mode, &self.paths, &self.opts).await,
+                    // Validation keeps `resolve` off a bonded output, so only a single
+                    // destination asks the hook.
+                    None => self.call(&remote, outcome).await,
+                }
+            };
             let attempt = tokio::select! {
                 biased;
                 () = ctx.cancel.cancelled() => return Ok(()),
-                r = self.call(&remote, outcome) => r,
+                r = connect => r,
             };
             let mut carried_data = false;
             let refused = matches!(&attempt, Err(SrtError::Rejected(_)));
@@ -485,6 +676,7 @@ impl SrtOutputTask {
                     stats.peers.set(1);
                     ctx.set_status(OutputStatus::Running);
                     let end = self.push(&conn, &mut ctx).await;
+                    self.report_bond(&ctx, None);
                     stats.peers.set(0);
                     stats.rtt_us.set(0);
                     match end {
@@ -635,6 +827,7 @@ impl SrtOutputTask {
                 _ = tick.tick() => {
                     link.sync(conn.stats(), stats);
                     stats.rtt_us.set(link.rtt_us());
+                    self.report_bond(ctx, Some(conn));
                 }
             }
         };
@@ -642,13 +835,48 @@ impl SrtOutputTask {
         end
     }
 
+    /// Writes the per-path report of a bonded output (`conn`: the connection whose links are
+    /// shown, `None` while there is none).
+    fn report_bond(&self, ctx: &OutputCtx, conn: Option<&SrtConnection>) {
+        if let Some(mode) = self.factory.bond {
+            ctx.stats
+                .bond
+                .set(bond_snapshot(&self.factory.cfg, mode, conn));
+        }
+    }
+
     async fn run_listener(&self, port: u16, ctx: OutputCtx) -> Result<(), OutputError> {
         let f = &self.factory;
         ctx.set_status(OutputStatus::Starting);
         let max = f.cfg.max_clients.map(|n| n as usize);
-        let server = SrtServer::bind_with_hook(port, &self.opts, max, Some(self.selection_hook()))
-            .await
-            .map_err(|e| OutputError::Other(format!("cannot listen on SRT port {port}: {e}")))?;
+        let bound = match f.bond {
+            Some(mode) => {
+                self.report_bond(&ctx, None);
+                SrtServer::bind_bonded(
+                    mode,
+                    &self.paths,
+                    &self.opts,
+                    max,
+                    Some(self.selection_hook()),
+                    None,
+                )
+                .await
+            }
+            None => {
+                SrtServer::bind_with_hook(port, &self.opts, max, Some(self.selection_hook())).await
+            }
+        };
+        let ports = if self.paths.is_empty() {
+            port.to_string()
+        } else {
+            self.paths
+                .iter()
+                .map(|p| p.port.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let server = bound
+            .map_err(|e| OutputError::Other(format!("cannot listen on SRT port {ports}: {e}")))?;
         let bound: Vec<String> = server
             .local_addrs()
             .iter()
@@ -695,6 +923,9 @@ impl SrtOutputTask {
             shared_ok = Some(set_shared_status(guard, &ctx, None));
         }
         let mut peers: Vec<Peer> = Vec::new();
+        // Callers switched to a notice stream: they run in tasks of their own.
+        let noticed = Arc::new(AtomicUsize::new(0));
+        let held = |peers: &Vec<Peer>| peers.len() + noticed.load(AtomicOrdering::Relaxed);
         // Callers waiting for their access decision; dropping the set disconnects them.
         let mut pending: JoinSet<Decided> = JoinSet::new();
         let mut tick = tokio::time::interval(TICK);
@@ -705,7 +936,7 @@ impl SrtOutputTask {
                 request = callers.next_request() => match request {
                     Some(request) => {
                         self.admit(request, &mut pending, &ctx).await;
-                        callers.set_busy(peers.len() + pending.len());
+                        callers.set_busy(held(&peers) + pending.len());
                     }
                     None => break Err(OutputError::Other("SRT listener stopped".into())),
                 },
@@ -713,10 +944,11 @@ impl SrtOutputTask {
                     if let Ok(decided) = decided {
                         self.open_peer(decided, &mut peers, &ctx);
                     }
-                    callers.set_busy(peers.len() + pending.len());
+                    callers.set_busy(held(&peers) + pending.len());
                 }
                 ev = ctx.next() => match ev {
                     OutputEvent::Chunk(chunk) => {
+                        self.switch_noticed(&mut peers, &noticed, &ctx.cancel);
                         let now = Instant::now();
                         peers.retain_mut(|p| p.deliver(&chunk, now, stats));
                     }
@@ -727,11 +959,14 @@ impl SrtOutputTask {
                     OutputEvent::Closed | OutputEvent::Cancelled => break Ok(()),
                 },
                 _ = tick.tick() => {
+                    self.switch_noticed(&mut peers, &noticed, &ctx.cancel);
                     peers.retain_mut(|p| p.check(stats));
+                    // A bonded listener shows the paths of its first caller.
+                    self.report_bond(&ctx, peers.first().map(|p| &p.conn));
                     let rtt = peers.iter().map(|p| p.link.rtt_us()).max().unwrap_or(0);
                     stats.rtt_us.set(rtt);
-                    stats.peers.set(peers.len() as u64);
-                    callers.set_busy(peers.len() + pending.len());
+                    stats.peers.set(held(&peers) as u64);
+                    callers.set_busy(held(&peers) + pending.len());
                     if let Callers::Shared(guard) = &callers {
                         shared_ok = Some(set_shared_status(guard, &ctx, shared_ok));
                     }
@@ -741,6 +976,7 @@ impl SrtOutputTask {
         for mut p in peers {
             p.end(REASON_STREAM_STOPPED, stats);
         }
+        self.report_bond(&ctx, None);
         stats.peers.set(0);
         stats.rtt_us.set(0);
         reason
@@ -884,6 +1120,13 @@ impl SrtOutputTask {
         match opened {
             Ok(guard) => {
                 stats.connections.inc();
+                // A session the per-viewer limit may switch to a notice stream says so before
+                // the limit is enforced (in `supervise`).
+                let notice = notice_capable(&decision).then(|| PeerNotice {
+                    requests: guard.session().notice_requests(),
+                    splice: SourceSwitch::new(),
+                    target: None,
+                });
                 supervise(f.sessions.access(), &access, &decision, guard.session());
                 let filter = selection.filter().map(FilterState::new);
                 if filter.is_some() {
@@ -900,6 +1143,7 @@ impl SrtOutputTask {
                     link: LinkSync::default(),
                     filter,
                     filtered: Vec::new(),
+                    notice,
                 });
             }
             Err(e) => {
@@ -908,6 +1152,144 @@ impl SrtOutputTask {
             }
         }
     }
+
+    /// Takes the peers the per-viewer limit picked for the notice stream out of the shared
+    /// fan-out and switches each to the notice on its own connection (see the module docs).
+    /// Without the notice stream on air the peer's session just ends (`kill_oldest`).
+    fn switch_noticed(
+        &self,
+        peers: &mut Vec<Peer>,
+        noticed: &Arc<AtomicUsize>,
+        cancel: &CancellationToken,
+    ) {
+        let f = &self.factory;
+        let stats = &f.stats;
+        for peer in peers.extract_if(.., Peer::notice_due) {
+            let Peer {
+                conn,
+                session,
+                _guard,
+                mut link,
+                notice,
+                ..
+            } = peer;
+            let Some(PeerNotice {
+                mut splice,
+                target: Some(target),
+                ..
+            }) = notice
+            else {
+                continue;
+            };
+            let Some(feed) = notice::switch(&f.sessions, &session, &target) else {
+                // The old session is closed (`replaced_by_newer_session`); the caller goes.
+                link.sync(conn.stats(), stats);
+                stats.disconnects.inc();
+                continue;
+            };
+            tracing::info!(stream = %f.log_stream, output = %f.output, session = %session.id(), notice_session = %feed.session().id(), "SRT caller {} switched to the notice stream {}", conn.peer(), target.stream);
+            splice.switch();
+            noticed.fetch_add(1, AtomicOrdering::Relaxed);
+            tokio::spawn(serve_notice(NoticePeer {
+                conn,
+                feed,
+                splice,
+                link,
+                stats: Arc::clone(stats),
+                cancel: cancel.clone(),
+                noticed: Arc::clone(noticed),
+            }));
+        }
+    }
+}
+
+/// Whether the per-viewer limit of `decision` may switch the session to a notice stream.
+fn notice_capable(decision: &Decision) -> bool {
+    decision
+        .grant
+        .as_ref()
+        .and_then(|g| g.limit.as_ref())
+        .is_some_and(|l| l.on_limit == OnLimit::Notice && l.notice.is_some())
+}
+
+/// What a peer needs to be switched to a notice stream.
+struct PeerNotice {
+    /// Where the per-viewer limit names the notice stream.
+    requests: watch::Receiver<Option<NoticeTarget>>,
+    /// Keeps the caller's stream continuous across the switch.
+    splice: SourceSwitch,
+    /// The notice stream once the limit picked the session.
+    target: Option<NoticeTarget>,
+}
+
+/// A caller switched to a notice stream, served by a task of its own.
+struct NoticePeer {
+    conn: SrtConnection,
+    feed: NoticeTs,
+    splice: SourceSwitch,
+    link: LinkSync,
+    stats: Arc<SrtOutputStats>,
+    /// The output's token: the notice ends with the output.
+    cancel: CancellationToken,
+    /// Callers on a notice stream, counted with the output's peers.
+    noticed: Arc<AtomicUsize>,
+}
+
+/// Sends the notice stream to a switched caller until the notice ends (its `notice_s`, the
+/// notice stream stops, an administrator), the caller goes or is too slow, or the output
+/// stops; then disconnects the caller.
+async fn serve_notice(mut p: NoticePeer) {
+    let session = Arc::clone(p.feed.session());
+    let stats = Arc::clone(&p.stats);
+    let mut lag = LagTracker::new(SlowPolicy::default());
+    let mut tick = tokio::time::interval(TICK);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut data = Vec::new();
+    loop {
+        tokio::select! {
+            biased;
+            () = p.cancel.cancelled() => {
+                session.close(REASON_STREAM_STOPPED);
+                break;
+            }
+            () = p.conn.closed() => {
+                session.close(REASON_CLIENT_CLOSED);
+                break;
+            }
+            chunk = p.feed.recv() => {
+                let Some(chunk) = chunk else { break };
+                data.clear();
+                data.extend_from_slice(&chunk);
+                p.splice.process(&mut data);
+                match p.conn.send(&data) {
+                    Ok(Sent::Queued) => {
+                        stats.chunks.inc();
+                        lag.on_delivered();
+                    }
+                    Ok(Sent::Dropped) => {
+                        stats.send_dropped.inc();
+                        session.dropped_chunks.inc();
+                        if lag.on_full(Instant::now()) {
+                            session.lag_events.inc();
+                            stats.slow_disconnects.inc();
+                            tracing::warn!(session = %session.id(), "SRT caller {} too slow, disconnecting", p.conn.peer());
+                            session.close(REASON_SLOW_CONSUMER);
+                            break;
+                        }
+                    }
+                    Err(_) => {
+                        session.close(REASON_CLIENT_CLOSED);
+                        break;
+                    }
+                }
+            }
+            _ = tick.tick() => p.link.sync(p.conn.stats(), &stats),
+        }
+    }
+    p.link.sync(p.conn.stats(), &stats);
+    stats.disconnects.inc();
+    p.noticed.fetch_sub(1, AtomicOrdering::Relaxed);
+    // Dropping the connection disconnects the caller.
 }
 
 /// Where the callers of a listener output come from.
@@ -953,7 +1335,11 @@ fn set_shared_status(guard: &RouteGuard, ctx: &OutputCtx, last: Option<bool>) ->
 }
 
 fn send(conn: &SrtConnection, chunk: &TsChunk, stats: &SrtOutputStats) -> Result<Sent, SrtError> {
-    let sent = conn.send(chunk.data())?;
+    send_bytes(conn, chunk.data(), stats)
+}
+
+fn send_bytes(conn: &SrtConnection, data: &[u8], stats: &SrtOutputStats) -> Result<Sent, SrtError> {
+    let sent = conn.send(data)?;
     match sent {
         Sent::Queued => stats.chunks.inc(),
         Sent::Dropped => stats.send_dropped.inc(),
@@ -973,6 +1359,8 @@ struct Peer {
     filter: Option<FilterState>,
     /// What the filter made of the current chunk (kept to reuse its allocation).
     filtered: Vec<TsChunk>,
+    /// Set when the per-viewer limit may switch the caller to a notice stream.
+    notice: Option<PeerNotice>,
 }
 
 impl Peer {
@@ -1001,8 +1389,29 @@ impl Peer {
         alive
     }
 
+    /// Whether the per-viewer limit picked this caller for its notice stream (the target is
+    /// kept for the switch).
+    fn notice_due(&mut self) -> bool {
+        let Some(n) = self.notice.as_mut() else {
+            return false;
+        };
+        if n.target.is_none() && n.requests.has_changed().unwrap_or(false) {
+            n.target = n.requests.borrow_and_update().clone();
+        }
+        n.target.is_some()
+    }
+
     fn send_one(&mut self, chunk: &TsChunk, now: Instant, stats: &SrtOutputStats) -> bool {
-        match send(&self.conn, chunk, stats) {
+        let sent = match self.notice.as_mut() {
+            None => send(&self.conn, chunk, stats),
+            Some(n) => {
+                // Watched by the caller's own switch, so the notice can continue it.
+                let mut data = chunk.data().to_vec();
+                n.splice.process(&mut data);
+                send_bytes(&self.conn, &data, stats)
+            }
+        };
+        match sent {
             Ok(Sent::Queued) => {
                 self.session.bytes_sent.add(chunk.len() as u64);
                 self.session.chunks_sent.inc();
@@ -1109,6 +1518,41 @@ mod tests {
 
     fn build(v: serde_json::Value) -> Result<SrtOutputFactory, OutputBuildError> {
         SrtOutputFactory::new("s", &cfg(v), SessionRegistry::new())
+    }
+
+    #[test]
+    fn bonded_outputs_need_paths_and_a_port_of_their_own() {
+        let paths = serde_json::json!([
+            { "host": "10.0.0.1", "port": 9000 }, { "host": "10.0.1.1", "port": 9000 }
+        ]);
+        let ok = build(serde_json::json!({
+            "mode": "caller", "port": 0, "bonding": "broadcast", "paths": paths
+        }))
+        .unwrap();
+        assert_eq!(ok.bond, Some(BondMode::Broadcast));
+        let snap = bond_snapshot(&ok.cfg, BondMode::Broadcast, None);
+        assert_eq!(snap.mode, "broadcast");
+        assert_eq!(snap.paths.len(), 2);
+        assert!(snap.paths.iter().all(|p| p.state == BondPathState::Down));
+        assert_eq!(snap.paths[1].address, "10.0.1.1:9000");
+        // Bonding without paths, paths without bonding, bonding on the shared port.
+        assert!(build(serde_json::json!({ "bonding": "backup" })).is_err());
+        assert!(build(serde_json::json!({ "port": 0, "paths": paths })).is_err());
+        assert!(
+            build(serde_json::json!({
+                "port": 0, "shared": true, "bonding": "broadcast",
+                "paths": [{ "port": 9000 }, { "port": 9001 }]
+            }))
+            .is_err()
+        );
+        // A caller path needs a host.
+        assert!(
+            build(serde_json::json!({
+                "mode": "caller", "port": 0, "bonding": "broadcast",
+                "paths": [{ "port": 9000 }, { "host": "a", "port": 9001 }]
+            }))
+            .is_err()
+        );
     }
 
     #[test]

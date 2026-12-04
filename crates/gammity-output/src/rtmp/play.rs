@@ -24,6 +24,17 @@
 //! - **SCTE-35.** With `ad_markers: "cue_point"` the converter turns cues into `Tag::Cue`;
 //!   every started player gets them as `onCuePoint` data messages.
 //!
+//! - **Notice stream.** A player admitted with a per-viewer limit of `on_limit: "notice"` can
+//!   be switched to the notice stream when the limit picks its session: its own task leaves
+//!   the shared conversion and converts the notice stream ([`crate::notice::switch`]) with a
+//!   [`Converter`] of its own. It starts at the notice's first keyframe (first audio frame
+//!   without video) with its `onMetaData` and sequence headers (new sequence headers are how
+//!   RTMP changes codec parameters mid-connection), and its time stamps continue right after
+//!   the last one sent ([`NOTICE_GAP_MS`] later), so the player never sees time go back. When
+//!   the notice ends (`notice_s`) the play ends as usual. A notice stream whose codecs RTMP
+//!   cannot carry is not switched to: the session ends with `replaced_by_newer_session` as
+//!   with `kill_oldest`, and the log says why.
+//!
 //! The players are unauthenticated until the server admitted them, and stay under the small
 //! message limits of `gammity-rtmp` afterwards: they only send acknowledgements, pings and
 //! commands. A second `play` or a `publish` on a player's connection is refused.
@@ -33,7 +44,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use gammity_core::access::supervise;
+use gammity_core::access::{NoticeTarget, OnLimit, REASON_REPLACED, supervise};
 use gammity_core::rtmp_play::{PlayClient, PlayRegistration, RtmpIo, RtmpPlayRegistry};
 use gammity_core::session::{
     REASON_CLIENT_CLOSED, REASON_SHUTDOWN, REASON_SLOW_CONSUMER, REASON_STREAM_STOPPED,
@@ -46,8 +57,10 @@ use gammity_core::{
 use gammity_rtmp::session::{CODE_PLAY_FAILED, CODE_PUBLISH_UNAUTHORIZED};
 use gammity_rtmp::{DataMessage, ServerSession, SessionEvent};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::time::MissedTickBehavior;
+
+use crate::notice::{self, NoticeTs};
 
 use super::convert::{Converter, Readiness, Tag};
 use super::{MAX_PENDING, READ_BUF, RtmpOutputStats, SLOW_STALL, TICK, count, enqueue};
@@ -62,6 +75,9 @@ const TRACKS_INVALID: &str = "invalid tracks or alang value";
 const CLIENT_QUEUE: usize = 512;
 /// Longest a refused player gets to read the refusal.
 const REFUSAL_WRITE: Duration = Duration::from_secs(1);
+/// How far after the last time stamp sent a notice stream starts (about one video frame), so
+/// its first frames never share a time stamp with the frames before the switch.
+pub(crate) const NOTICE_GAP_MS: u32 = 40;
 
 /// What a tag is, for the start of a player.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -377,6 +393,18 @@ impl PlayTask {
             }
         };
         let session = Arc::clone(guard.session());
+        // A session the per-viewer limit may switch to a notice stream says so before the
+        // limit is enforced (in `supervise`).
+        let notice_capable = client
+            .decision
+            .grant
+            .as_ref()
+            .and_then(|g| g.limit.as_ref())
+            .is_some_and(|l| l.on_limit == OnLimit::Notice && l.notice.is_some());
+        let notice = notice_capable.then(|| NoticeCtl {
+            requests: session.notice_requests(),
+            sessions: self.sessions.clone(),
+        });
         supervise(
             self.sessions.access(),
             &client.access,
@@ -400,7 +428,14 @@ impl PlayTask {
         self.stats.players.inc();
         self.stats.connected.set(clients.len() as u64);
         tracing::info!(stream = %self.stream, output = %self.output, session = %session.id(), "RTMP player {remote} connected");
-        tokio::spawn(serve(client, rx, session, guard, Arc::clone(&self.stats)));
+        tokio::spawn(serve(
+            client,
+            rx,
+            session,
+            guard,
+            notice,
+            Arc::clone(&self.stats),
+        ));
     }
 }
 
@@ -433,14 +468,48 @@ struct Player {
     started: bool,
     /// The time stamp (of the converter's timeline) the player counts from.
     base: u32,
+    /// What the player's time stamps start at (0, or after the last one sent before a switch
+    /// to a notice stream).
+    offset: u32,
+    /// The latest time stamp sent.
+    last: u32,
     meta: Option<Arc<Msg>>,
     video: Option<Arc<Msg>>,
     audio: Option<Arc<Msg>>,
 }
 
 impl Player {
+    fn new(stream_id: u32) -> Self {
+        Self {
+            stream_id,
+            started: false,
+            base: 0,
+            offset: 0,
+            last: 0,
+            meta: None,
+            video: None,
+            audio: None,
+        }
+    }
+
+    /// The player goes on with another conversion (a notice stream): it starts again at that
+    /// conversion's next keyframe, with its metadata and sequence headers, and its time stamps
+    /// continue after the last one sent.
+    fn continue_with_new_source(&mut self) {
+        let offset = if self.started {
+            self.last.saturating_add(NOTICE_GAP_MS)
+        } else {
+            self.offset
+        };
+        *self = Self {
+            offset,
+            last: offset,
+            ..Self::new(self.stream_id)
+        };
+    }
+
     fn rebase(&self, ts: u32) -> u32 {
-        ts.saturating_sub(self.base)
+        ts.saturating_sub(self.base).saturating_add(self.offset)
     }
 
     /// Takes one tag; what the player is to receive is written to `session`.
@@ -503,14 +572,16 @@ impl Player {
         if let Some(Tag::Metadata(value)) = self.meta.as_ref().map(|m| &m.tag) {
             session.send_play_data(self.stream_id, &DataMessage::OnMetaData(value.clone()))?;
         }
+        let at = self.offset;
         for header in [self.video.clone(), self.audio.clone()]
             .into_iter()
             .flatten()
         {
-            // The headers carry the time stamp of the start, so they are at zero.
+            // The headers carry the time stamp of the start (zero, or where a notice stream
+            // takes over).
             let at_start = match &header.tag {
-                Tag::Video { body, .. } => session.send_play_video(self.stream_id, 0, body),
-                Tag::Audio { body, .. } => session.send_play_audio(self.stream_id, 0, body),
+                Tag::Video { body, .. } => session.send_play_video(self.stream_id, at, body),
+                Tag::Audio { body, .. } => session.send_play_audio(self.stream_id, at, body),
                 _ => Ok(()),
             };
             at_start?;
@@ -520,17 +591,21 @@ impl Player {
     }
 
     fn send(
-        &self,
+        &mut self,
         msg: &Msg,
         session: &mut ServerSession,
         sess: &Session,
     ) -> Result<(), gammity_rtmp::RtmpError> {
         match &msg.tag {
             Tag::Video { ts, body } => {
-                session.send_play_video(self.stream_id, self.rebase(*ts), body)?;
+                let ts = self.rebase(*ts);
+                self.last = self.last.max(ts);
+                session.send_play_video(self.stream_id, ts, body)?;
             }
             Tag::Audio { ts, body } => {
-                session.send_play_audio(self.stream_id, self.rebase(*ts), body)?;
+                let ts = self.rebase(*ts);
+                self.last = self.last.max(ts);
+                session.send_play_audio(self.stream_id, ts, body)?;
             }
             Tag::Cue { cue, .. } => {
                 session.send_play_data(self.stream_id, &cue.data(self.base))?;
@@ -553,12 +628,99 @@ enum Ended {
     Gone(&'static str),
 }
 
+/// What a player's task needs to switch to a notice stream (`on_limit: "notice"`).
+struct NoticeCtl {
+    /// Where the per-viewer limit names the notice stream.
+    requests: watch::Receiver<Option<NoticeTarget>>,
+    sessions: SessionRegistry,
+}
+
+/// Waits until the per-viewer limit picks the session for its notice stream; never returns
+/// without a control.
+async fn notice_wanted(ctl: &mut Option<NoticeCtl>) -> NoticeTarget {
+    let Some(c) = ctl.as_mut() else {
+        return std::future::pending().await;
+    };
+    loop {
+        if let Some(target) = c.requests.borrow_and_update().clone() {
+            return target;
+        }
+        if c.requests.changed().await.is_err() {
+            return std::future::pending().await;
+        }
+    }
+}
+
+/// Where a player's tags come from.
+enum Feed {
+    /// The output's shared conversion.
+    Shared(mpsc::Receiver<Arc<Msg>>),
+    /// After a switch: the notice stream, converted for this player alone.
+    Notice(Box<NoticeFeed>),
+}
+
+/// The notice stream of one switched player.
+struct NoticeFeed {
+    ts: NoticeTs,
+    conv: Converter,
+    tags: Vec<Tag>,
+}
+
+/// One step of a [`Feed`].
+enum Step {
+    /// The tags to send (from the shared conversion: one).
+    Tags(Vec<Arc<Msg>>),
+    /// The notice stream has codecs RTMP cannot carry.
+    Unsupported(String),
+    /// The feed ended.
+    End,
+}
+
+impl Feed {
+    /// The next tags. Cancel safe.
+    async fn next(&mut self) -> Step {
+        match self {
+            Self::Shared(rx) => match rx.recv().await {
+                Some(msg) => Step::Tags(vec![msg]),
+                None => Step::End,
+            },
+            Self::Notice(n) => {
+                let Some(chunk) = n.ts.recv().await else {
+                    return Step::End;
+                };
+                n.conv.push(&chunk, &mut n.tags);
+                if let Readiness::Unsupported(reason) = n.conv.readiness() {
+                    return Step::Unsupported(reason.clone());
+                }
+                Step::Tags(n.tags.drain(..).map(|t| Arc::new(Msg::new(t))).collect())
+            }
+        }
+    }
+}
+
+/// Why a notice stream cannot be played over RTMP, judged by its PAT and PMT; `None` when it
+/// can or is not known yet.
+fn notice_unsupported(sessions: &SessionRegistry, target: &NoticeTarget) -> Option<String> {
+    let publisher = sessions.publisher(&target.stream)?;
+    let mut conv = Converter::new();
+    let mut tags = Vec::new();
+    for chunk in publisher.psi.chunks() {
+        conv.push(chunk.data(), &mut tags);
+    }
+    match conv.readiness() {
+        Readiness::Unsupported(reason) => Some(reason.clone()),
+        _ => None,
+    }
+}
+
 /// Serves one player until it ends.
+#[allow(clippy::too_many_lines)]
 async fn serve(
     client: PlayClient,
-    mut rx: mpsc::Receiver<Arc<Msg>>,
-    sess: Arc<Session>,
+    rx: mpsc::Receiver<Arc<Msg>>,
+    first: Arc<Session>,
     guard: SessionGuard,
+    mut notice: Option<NoticeCtl>,
     stats: Arc<RtmpOutputStats>,
 ) {
     let PlayClient {
@@ -571,6 +733,9 @@ async fn serve(
     } = client;
     // The connection limits are held until the player is gone.
     let _permit = permit;
+    // The session served now: the first one, or the notice session after a switch.
+    let mut sess = first;
+    let mut guard = Some(guard);
     if session.accept_play(stream_id).is_err() {
         sess.close(REASON_CLIENT_CLOSED);
         drop(guard);
@@ -581,17 +746,11 @@ async fn serve(
     let mut last_progress = Instant::now();
     let mut pending: Vec<u8> = Vec::new();
     enqueue(&mut pending, &session.take_output(), &mut last_progress);
-    let mut player = Player {
-        stream_id,
-        started: false,
-        base: 0,
-        meta: None,
-        video: None,
-        audio: None,
-    };
+    let mut player = Player::new(stream_id);
+    let mut feed = Feed::Shared(rx);
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let cancel = sess.cancel_token().clone();
+    let mut cancel = sess.cancel_token().clone();
     let ended = 'conn: loop {
         tokio::select! {
             biased;
@@ -600,6 +759,29 @@ async fn serve(
                 // The RTMP server restarts (a changed `rtmp` section) or stops.
                 sess.close(REASON_SHUTDOWN);
                 break Ended::Closed;
+            }
+            target = notice_wanted(&mut notice) => {
+                let Some(ctl) = notice.take() else { continue };
+                if let Some(reason) = notice_unsupported(&ctl.sessions, &target) {
+                    tracing::warn!(session = %sess.id(), notice = %target.stream, "RTMP player not switched to the notice stream: {reason}; the session ends");
+                    sess.close(REASON_REPLACED);
+                    break Ended::Closed;
+                }
+                let Some(ts) = notice::switch(&ctl.sessions, &sess, &target) else {
+                    // The old session ended (`replaced_by_newer_session`).
+                    break Ended::Closed;
+                };
+                tracing::info!(session = %sess.id(), notice_session = %ts.session().id(), "RTMP player switched to the notice stream {}", target.stream);
+                sess = Arc::clone(ts.session());
+                cancel = sess.cancel_token().clone();
+                // The old session leaves the registry; the output drops its queue.
+                drop(guard.take());
+                player.continue_with_new_source();
+                feed = Feed::Notice(Box::new(NoticeFeed {
+                    ts,
+                    conv: Converter::new(),
+                    tags: Vec::new(),
+                }));
             }
             r = rd.read(&mut rbuf) => match r {
                 Ok(0) => break Ended::Gone("closed by the player"),
@@ -628,14 +810,19 @@ async fn serve(
                 Ok(0) | Err(_) => break Ended::Gone("write failed"),
                 Ok(n) => {
                     pending.drain(..n);
-                    sess.bytes_sent.add(n as u64);
+                    // A notice session counts the transport stream it reads instead.
+                    if matches!(feed, Feed::Shared(_)) {
+                        sess.bytes_sent.add(n as u64);
+                    }
                     last_progress = Instant::now();
                 }
             },
-            msg = rx.recv() => match msg {
-                Some(msg) => {
-                    if player.on_msg(&msg, &mut session, &sess).is_err() {
-                        break Ended::Gone("protocol error");
+            step = feed.next() => match step {
+                Step::Tags(msgs) => {
+                    for msg in &msgs {
+                        if player.on_msg(msg, &mut session, &sess).is_err() {
+                            break 'conn Ended::Gone("protocol error");
+                        }
                     }
                     enqueue(&mut pending, &session.take_output(), &mut last_progress);
                     if pending.len() > MAX_PENDING {
@@ -645,7 +832,12 @@ async fn serve(
                         break Ended::Closed;
                     }
                 }
-                None => break Ended::Output,
+                Step::Unsupported(reason) => {
+                    tracing::warn!(session = %sess.id(), "RTMP player: the notice stream cannot be sent ({reason}); the session ends");
+                    sess.close(REASON_STREAM_STOPPED);
+                    break Ended::Closed;
+                }
+                Step::End => break Ended::Output,
             },
             _ = tick.tick() => {
                 if !pending.is_empty() && last_progress.elapsed() >= SLOW_STALL {
@@ -662,6 +854,7 @@ async fn serve(
             sess.close(REASON_CLIENT_CLOSED);
             tracing::debug!(session = %sess.id(), "RTMP player ended: {why}");
         }
+        // The output ended, or the notice did (its session tells why).
         Ended::Output => sess.close(REASON_STREAM_STOPPED),
         Ended::Closed => {}
     }
@@ -730,5 +923,30 @@ mod tests {
             }),
             Kind::Other
         );
+    }
+
+    #[test]
+    fn a_notice_continues_the_time_stamps_after_the_last_one_sent() {
+        let mut p = Player::new(1);
+        // Before any switch: counted from the start keyframe.
+        p.started = true;
+        p.base = 5_000;
+        assert_eq!(p.rebase(5_000), 0);
+        assert_eq!(p.rebase(6_200), 1_200);
+        p.last = 1_240;
+        p.continue_with_new_source();
+        assert!(!p.started && p.meta.is_none() && p.video.is_none() && p.audio.is_none());
+        // The notice's conversion starts its own timeline; its keyframe at 300 becomes the
+        // base and is sent right after the last time stamp.
+        p.started = true;
+        p.base = 300;
+        assert_eq!(p.rebase(300), 1_240 + NOTICE_GAP_MS);
+        assert_eq!(p.rebase(340), 1_280 + NOTICE_GAP_MS);
+        // A frame from before the keyframe (audio) never goes back past the start.
+        assert_eq!(p.rebase(100), 1_240 + NOTICE_GAP_MS);
+        // A switch before the player started keeps its origin.
+        let mut q = Player::new(1);
+        q.continue_with_new_source();
+        assert_eq!(q.offset, 0);
     }
 }

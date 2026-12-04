@@ -35,6 +35,7 @@ pub const USER_AGENT: &str = concat!("gammity/", env!("CARGO_PKG_VERSION"), "");
 pub mod access;
 pub mod analyzer;
 pub mod batch;
+pub mod bond;
 pub mod bus;
 pub mod capture;
 pub mod chunk;
@@ -72,12 +73,14 @@ pub mod mock;
 
 pub use access::{
     AccessDecider, AccessGate, AccessProtocol, AccessRequest, Decision, DemandHook, DenyKind,
+    NoticeTarget, OnLimit, SessionBind, ViewerGrant, ViewerLimit,
 };
 pub use analyzer::{
     Analyzer, AnalyzerHandle, AnalyzerSnapshot, AnalyzerStage, SectionSubscription, SectionTaps,
     TapSection,
 };
 pub use batch::{BatchError, TsBatch};
+pub use bond::{BondPathSnapshot, BondPathState, BondReport, BondSnapshot};
 pub use bus::{
     BusRx, BusTx, RecvError, SourceBusRx, SourceBusTx, StreamBusRx, StreamBusTx, TryRecvError,
 };
@@ -108,7 +111,7 @@ pub use runtime::{
 pub use session::{
     ClientRule, KnownClients, MAX_CLAIMED_CLIENT, NewSession, Session, SessionEnd, SessionError,
     SessionGuard, SessionId, SessionObserver, SessionProtocol, SessionRegistry, SessionSnapshot,
-    claimed_client, client_application,
+    TokenClient, WeakSessionRegistry, claimed_client, client_application,
 };
 pub use source::{
     AirState, Demand, ProviderChoice, ProviderResolver, ProviderState, PullHint, Source, SourceCtx,

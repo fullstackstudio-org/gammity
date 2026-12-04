@@ -437,6 +437,30 @@ pub fn output_state(status: &OutputStatus) -> (OutputState, Option<String>) {
 }
 
 /// The stable mode of an input as an API object.
+/// The paths of a bonded SRT input or output for the API.
+pub fn bonding_info(b: &gammity_core::BondSnapshot) -> crate::dto::BondingInfo {
+    crate::dto::BondingInfo {
+        mode: b.mode.to_owned(),
+        paths: b
+            .paths
+            .iter()
+            .map(|p| crate::dto::BondingPathInfo {
+                address: p.address.clone(),
+                interface: p.interface.clone(),
+                state: p.state.as_str().to_owned(),
+                peer: p.peer.clone(),
+                rtt_us: p.rtt_us,
+                rate_kbps: p.rate_kbps,
+                packets: p.packets,
+                lost: p.lost,
+                retransmitted: p.retransmitted,
+                dropped: p.dropped,
+                bytes: p.bytes,
+            })
+            .collect(),
+    }
+}
+
 pub fn stable_info(r: &gammity_core::stable::StableReport) -> crate::dto::StableInfo {
     use gammity_core::stable::BufferState;
     use gammity_core::stable::merge::Alignment;
@@ -524,6 +548,25 @@ pub fn resolve_info(s: &gammity_core::ResolveSnapshot) -> crate::dto::ResolveInf
 }
 
 /// The fetch figures of an input as an API object.
+/// The link figures of a RIST input or output.
+#[must_use]
+pub fn transport_info(t: &gammity_core::stats::TransportStats) -> crate::dto::TransportInfo {
+    let s = t.snapshot();
+    crate::dto::TransportInfo {
+        protocol: s.protocol.to_owned(),
+        peers: s.peers,
+        rtt_us: s.rtt_us,
+        bitrate_bps: s.bitrate_bps,
+        packets: s.packets,
+        missing: s.missing,
+        recovered: s.recovered,
+        lost: s.lost,
+        retransmitted: s.retransmitted,
+        buffer_ms: s.buffer_ms,
+        quality_hundredths: s.quality_centi,
+    }
+}
+
 pub fn fetch_info(r: &gammity_core::stable::FetchReport) -> crate::dto::FetchInfo {
     crate::dto::FetchInfo {
         segments: r.segments.get(),
@@ -601,6 +644,7 @@ pub fn session_info(s: &SessionSnapshot, bitrate_bps: u64) -> SessionInfo {
         user_agent: s.user_agent.clone(),
         peer_info: s.peer_info.clone(),
         user: s.user.clone(),
+        viewer: s.viewer.clone(),
         query: s
             .query
             .iter()

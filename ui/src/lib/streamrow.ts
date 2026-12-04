@@ -180,6 +180,7 @@ const OUTPUT_LABELS: Record<string, string> = {
   udp: 'UDP',
   rtp: 'RTP',
   srt: 'SRT',
+  rist: 'RIST',
   rtmp: 'RTMP',
   rtsp: 'RTSP',
   webrtc: 'WebRTC',

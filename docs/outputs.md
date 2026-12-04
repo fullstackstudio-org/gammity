@@ -1,7 +1,8 @@
 # Outputs
 
 Every stream sends its processed transport stream to its `outputs`. The output types and their fields are in the
-schema (`schema/gammity.schema.json`) and in the dashboard; this page covers what applies to all of them.
+schema (`schema/gammity.schema.json`) and in the dashboard; this page covers what applies to all of them. RIST outputs
+(and inputs) have their own page: [rist.md](rist.md).
 
 ## Component filters
 
@@ -151,16 +152,37 @@ filter; a caller of an unknown stream is refused with SRT reject code 1404. New 
 the shared port; outputs with a `port` work exactly as before. Adding, changing or removing an output never restarts
 the shared listener or touches the callers of other outputs. See [srt-shared-port.md](srt-shared-port.md).
 
+## SRT bonding
+
+An `srt` output can push over (caller) or serve on (listener) two or more network paths at once: `broadcast` sends
+every packet over every path, `backup` keeps standby paths for when the main path fails. Not on the shared SRT port.
+See [srt-bonding.md](srt-bonding.md).
+
 ## SRT listener addresses
 
 An `srt` output in `listener` mode with `"interface": "eth0"` (a name, no `host`) listens on **all IPv4 addresses
 of the interface**, on the same port; a caller can connect on any of them. This is how Astra's
 `srt://eth0@:9101` behaves. `max_clients` counts over all addresses together. The addresses are resolved when the
 output (re)starts; the output's status shows them ("Listening on", `listening` in `GET /api/v1/streams/{id}`) and the
-"SRT output listening on" log line lists them. IPv6 addresses of the interface are not bound; for IPv6 set `host` to
-the address. To listen on a single address, set
+"SRT output listening on" log line lists them. IPv6 addresses are bound only on request (see below). To listen on a single address, set
 `host` to that address or put the IP address in `interface`. Callers (mode `caller`) bind one source address:
 the first IPv4 address of the interface.
+
+### IPv6
+
+By default an interface name binds its IPv4 addresses only, so a listener that works today does not change. Two
+settings (under More options) add IPv6:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `ip_version` | `v4` | `v4`: the IPv4 addresses of the interface. `v6`: its global IPv6 addresses (a `2001:db8::` address, or a ULA). `both`: all of them, on the same port. With `both`, an interface without IPv6 just binds its IPv4 addresses; with `v6` it is an error. |
+| `link_local` | `false` | Also bind the link-local address (`fe80::`) of the interface, with the interface as its scope. Needs `ip_version` `v6` or `both`. A caller must then connect to the scoped address (`fe80::1%eth0`). |
+
+The status and the "listening" log line show the bound addresses, IPv6 ones in brackets (`[2001:db8::10]:9101`,
+`[fe80::1%2]:9101`; after the `%` is the interface index). Both settings only apply to an interface **name**: a `host`
+or an IP address in `interface` pins that one address, IPv4 or IPv6 (`"host": "::1"`). They are ignored in `caller`
+mode. On a bonded listener every path with an interface name follows the `ip_version` and `link_local` of the input
+or output.
 
 ## Address and credentials from your own service
 
@@ -171,11 +193,11 @@ keys, SRT passphrases and temporary upload credentials stay in a vault and rotat
 | Output | Where | What the hook can set |
 |---|---|---|
 | `rtmp`, `mode: "push"` | `resolve` | `url`, `key` |
-| `srt`, `mode: "caller"` | `resolve` | `url` (`srt://host:port`), `streamid`, `passphrase` |
+| `srt`, `mode: "caller"`, not bonded | `resolve` | `url` (`srt://host:port`), `streamid`, `passphrase` |
 | `http_push` | `resolve` | `url`, `headers`, `auth` |
 | `hls`, `dash` with `push` | `push.resolve` | `url`, `headers`, `auth` |
 
-Listeners and the other output types take no `resolve`. The configured address and credentials remain required: they
-are the fallback and the host that answers are checked against. By default a hook cannot move an output to another
-host. See [hooks-output-resolve.md](hooks-output-resolve.md) for the request, the answer, the checks and examples, and
-[push.md](push.md#address-and-credentials-from-your-own-service) for HLS, DASH and `http_push`.
+Listeners, bonded SRT outputs and the other output types take no `resolve`. The configured address and credentials
+remain required: they are the fallback and the host that answers are checked against. By default a hook cannot move an
+output to another host. See [hooks-output-resolve.md](hooks-output-resolve.md) for the request, the answer, the checks
+and examples, and [push.md](push.md#address-and-credentials-from-your-own-service) for HLS, DASH and `http_push`.

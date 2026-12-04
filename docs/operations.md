@@ -526,6 +526,8 @@ Labels are bounded by the config: `stream`, `input`, `output`, `mux`, `service` 
 | `gammity_stream_idle` | gauge | `stream` | 1 when an on-demand stream is stopped |
 | `gammity_stream_input_bitrate_bps`, `gammity_stream_output_bitrate_bps` | gauge | `stream` | bitrate of the active input / of the outgoing stream |
 | `gammity_stream_cc_errors_total`, `_pes_errors_total`, `_pcr_errors_total` | counter | `stream` | errors in the outgoing stream |
+| `gammity_stream_tr101290_errors_total` | counter | `stream`, `priority`, `indicator` | [TR 101 290](tr101290.md) errors per indicator in the outgoing stream (only indicators that counted an error) |
+| `gammity_stream_tr101290_error` | gauge | `stream`, `priority` | 1 when a TR 101 290 indicator of that priority is in error |
 | `gammity_stream_scrambled` | gauge | `stream` | 1 when scrambled packets are seen |
 | `gammity_stream_sessions` | gauge | `stream`, `protocol` | sessions per delivery protocol |
 | `gammity_stream_active_input_priority` | gauge | `stream` | priority of the input on air (1 = highest) |
@@ -535,6 +537,8 @@ Labels are bounded by the config: `stream`, `input`, `output`, `mux`, `service` 
 | `gammity_stream_restarts_total` | counter | `stream` | restarts of the stream task after a failure |
 | `gammity_input_up`, `gammity_input_bitrate_bps` | gauge | `stream`, `input` | data arrives / bitrate |
 | `gammity_input_cc_errors_total`, `_pes_errors_total`, `_pcr_errors_total` | counter | `stream`, `input` | errors on the input |
+| `gammity_input_tr101290_errors_total` | counter | `stream`, `input`, `priority`, `indicator` | TR 101 290 errors per indicator on the input (only indicators that counted an error) |
+| `gammity_input_tr101290_error` | gauge | `stream`, `input`, `priority` | 1 when a TR 101 290 indicator of that priority is in error on the input |
 | `gammity_input_health` | gauge | `stream`, `input`, `state` | one series per state (`stopped`, `starting`, `healthy`, `unhealthy`), 1 for the current one |
 | `gammity_input_stable_buffer_seconds` | gauge | `stream`, `input` | media held by the delay buffer of a stable input (its current delay; see [inputs.md](inputs.md#unstable-internet-sources)) |
 | `gammity_input_stable_delay_seconds` | gauge | `stream`, `input` | target delay of a stable input |
@@ -550,8 +554,15 @@ Labels are bounded by the config: `stream`, `input`, `output`, `mux`, `service` 
 | `gammity_input_fetch_refetches_total` | counter | `stream`, `input` | playlists fetched again out of turn (stuck playlist, expired token) |
 | `gammity_input_mirror_up` | gauge | `stream`, `input`, `host` | 1 while a URL (the main URL or a mirror) is usable; only for inputs with `mirrors` |
 | `gammity_input_mirror_score` | gauge | `stream`, `input`, `host` | health score (0 to 100) of a URL; only for inputs with `mirrors` |
+| `gammity_input_srt_path_state`, `gammity_output_srt_path_state` | gauge | `stream`, `input`/`output`, `path`, `state` | bonded SRT only ([srt-bonding.md](srt-bonding.md)): one series per state of each path (`active`, `standby`, `connecting`, `broken`, `down`), 1 for the current one; `path` is 1, 2, ... in config order |
+| `gammity_input_srt_path_rtt_seconds`, `_rate_bps` (and `gammity_output_...`) | gauge | `stream`, `input`/`output`, `path` | round-trip time and current rate of a path |
+| `gammity_input_srt_path_packets_total`, `_lost_packets_total`, `_retransmitted_packets_total`, `_dropped_packets_total`, `_bytes_total` (and `gammity_output_...`) | counter | `stream`, `input`/`output`, `path` | counters of a path's current link (they start again when the link reconnects) |
 | `gammity_output_status` | gauge | `stream`, `output`, `state` | one series per state, 1 for the current one |
 | `gammity_output_bytes_total`, `gammity_output_dropped_chunks_total`, `gammity_output_failures_total` | counter | `stream`, `output` | delivered bytes, chunks dropped for a slow receiver, restarts |
+| `gammity_input_link_peers`, `gammity_input_link_rtt_seconds`, `gammity_input_link_bitrate_bps` | gauge | `stream`, `input` | RIST input: connected peers, round-trip time, bitrate on the wire ([rist.md](rist.md)) |
+| `gammity_input_link_packets_total`, `gammity_input_link_missing_total`, `gammity_input_link_recovered_total`, `gammity_input_link_lost_total`, `gammity_input_link_retransmit_requests_total` | counter | `stream`, `input` | RIST input: packets received, detected missing, recovered, lost for good, retransmissions requested |
+| `gammity_output_link_peers`, `gammity_output_link_rtt_seconds`, `gammity_output_link_bitrate_bps` | gauge | `stream`, `output` | RIST output: connected peers, round-trip time, bitrate sent |
+| `gammity_output_link_packets_total`, `gammity_output_link_retransmitted_total` | counter | `stream`, `output` | RIST output: packets sent, packets resent |
 | `gammity_mux_onair` | gauge | `mux` | 1 when at least one service is on air |
 | `gammity_mux_target_bitrate_bps`, `gammity_mux_output_bitrate_bps`, `gammity_mux_payload_bitrate_bps` | gauge | `mux` | configured constant bitrate, measured bitrate, service packets |
 | `gammity_mux_null_fill_percent` | gauge | `mux` | share of the slots that carried null packets |

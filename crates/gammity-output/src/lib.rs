@@ -49,11 +49,14 @@ pub mod icecast;
 pub mod modulator;
 #[allow(unsafe_code)] // Interface lookups (`getifaddrs`, `if_nametoindex`) need libc; see `net`.
 mod net;
+pub mod notice;
+mod notice_splice;
 pub mod pacer;
 pub mod preview;
 pub(crate) mod push;
 pub mod quality;
 pub(crate) mod resolve;
+mod rist;
 mod rtmp;
 mod rtp;
 mod rtsp;
@@ -99,6 +102,7 @@ pub use preview::{
     PreviewState, RelayAnswer,
 };
 pub use push::{PushRegistry, PushStats, PushStatus};
+pub use rist::{RistOutputFactory, RistOutputStats};
 pub use rtmp::{RtmpOutputFactory, RtmpOutputStats};
 #[cfg(any(test, feature = "test-util"))]
 pub use rtp::{RtpHeader, parse_rtp};
@@ -206,7 +210,7 @@ pub(crate) fn variant_stream_ok(stream: &str) -> bool {
 
 /// Builds the factory of one output of multiplex `mux_id` (display name `name`) that sends a
 /// CBR transport stream of `bitrate_bps`. Only `udp` (paced pre-shaped: no padding, no PCR
-/// restamping), `http_ts` and `srt` are possible; validation keeps the others out. A
+/// restamping), `http_ts`, `srt` and `rist` are possible; validation keeps the others out. A
 /// multiplex is no stream, so no `output.resolve` binding: its outputs use their configured
 /// destination (validation refuses `resolve` on them).
 pub fn factory_for_mux(
@@ -222,7 +226,7 @@ pub fn factory_for_mux(
                 .with_pre_shaped(bitrate_bps)
                 .with_session_name(name.map(str::to_owned)),
         )),
-        Output::HttpTs(_) | Output::Srt(_) => factory_with_name(
+        Output::HttpTs(_) | Output::Srt(_) | Output::Rist(_) => factory_with_name(
             mux_id,
             name,
             None,
@@ -335,6 +339,7 @@ fn plain_factory(
             play.webrtc().clone(),
             play.sessions().clone(),
         )?)),
+        Output::Rist(o) => Ok(Arc::new(RistOutputFactory::new(stream_id, o)?)),
         Output::Modulator(o) => Ok(Arc::new(ModulatorFactory::new(stream_id, o)?)),
         Output::HttpPush(o) => Ok(Arc::new(
             HttpPushFactory::new(stream_id, o, play)?.with_resolve(resolve),

@@ -1994,6 +1994,110 @@
       },
       "type": "object"
     },
+    "BondingInfo": {
+      "description": "The paths of a bonded SRT input or output (docs/srt-bonding.md).",
+      "properties": {
+        "mode": {
+          "description": "`broadcast` or `backup`.",
+          "type": "string"
+        },
+        "paths": {
+          "description": "Every configured path, in config order.",
+          "items": {
+            "$ref": "#/$defs/BondingPathInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "mode",
+        "paths"
+      ],
+      "type": "object"
+    },
+    "BondingPathInfo": {
+      "description": "One path of a bonded SRT connection. The counters are those of the path's current link,\nsince it connected.",
+      "properties": {
+        "address": {
+          "description": "The path as configured (`host:port`; `*:port` for a listener on all addresses).",
+          "type": "string"
+        },
+        "bytes": {
+          "description": "Bytes (received or sent).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dropped": {
+          "description": "Packets dropped as too late.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "interface": {
+          "description": "The local network interface of the path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lost": {
+          "description": "Packets lost (input: detected; output: reported by the peer).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "packets": {
+          "description": "Data packets (received or sent), retransmissions included.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "peer": {
+          "description": "The peer of the link.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rate_kbps": {
+          "description": "Current rate in kbit/s (received for an input, sent for an output).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retransmitted": {
+          "description": "Packets retransmitted.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rtt_us": {
+          "description": "Round-trip time in microseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "`active` (carries the stream), `standby` (up, waiting: backup bonding), `connecting`,\n`broken` (the link just broke) or `down` (no link).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "address",
+        "state",
+        "rate_kbps",
+        "packets",
+        "lost",
+        "retransmitted",
+        "dropped",
+        "bytes"
+      ],
+      "type": "object"
+    },
     "BulkFallback": {
       "additionalProperties": false,
       "description": "The fallback of the bulk action `set_fallback`.",
@@ -3465,6 +3569,20 @@
     "ClusterJobView": {
       "description": "One job and where it runs.",
       "properties": {
+        "cause": {
+          "description": "Why it got its node: `placed`, `failover`, `invalid`, `drain`, `rebalance`, `manual`,\n`gpu_degraded` or `gpu_upgrade` (absent: adopted by a new controller).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "encoding": {
+          "description": "A transcode ladder that asks for a GPU, as its node reports it: `gpu` (all of it on\nGPUs), `partial` (some renditions on the CPU) or `cpu` (all of it on the CPU).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "exclusive": {
           "description": "Why it is exclusive (empty: it is not).",
           "items": {
@@ -3659,7 +3777,7 @@
       "description": "One job that moves.",
       "properties": {
         "cause": {
-          "description": "`placed`, `failover`, `invalid`, `drain`, `rebalance` or `manual`.",
+          "description": "`placed`, `failover`, `invalid`, `drain`, `rebalance`, `manual`, `gpu_degraded` or\n`gpu_upgrade`.",
           "type": "string"
         },
         "from": {
@@ -4606,6 +4724,38 @@
         "lease_ms",
         "voted_term"
       ],
+      "type": "object"
+    },
+    "CreateSignedBackend": {
+      "additionalProperties": false,
+      "description": "Body of `POST /access/signed`: a new signed backend with a generated key.",
+      "properties": {
+        "alg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SigningAlg"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Algorithm of the first key; default `hs256`."
+        },
+        "id": {
+          "default": null,
+          "description": "Backend id; default `viewers` (or `viewers-2`, ... when taken).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "use_for_play": {
+          "default": false,
+          "description": "Also make it the backend of the default play policy (`auth.play.backend`).",
+          "type": "boolean"
+        }
+      },
       "type": "object"
     },
     "CreateUserRequest": {
@@ -10337,6 +10487,17 @@
           ],
           "description": "Numbers of the raw TS of this input."
         },
+        "bonding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BondingInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The paths of a bonded SRT input (`bonding`); absent for every other input."
+        },
         "capture": {
           "anyOf": [
             {
@@ -10469,6 +10630,17 @@
             "string",
             "null"
           ]
+        },
+        "transport": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TransportInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Link figures of a transport with retransmission (a `rist` input); absent for others."
         }
       },
       "required": [
@@ -10629,6 +10801,10 @@
             "string",
             "null"
           ]
+        },
+        "software": {
+          "description": "A transcode job whose ladder asks for a GPU encodes video on the CPU (no GPU had room\nwhen it started, or none is usable). The scheduler moves it once to a node where it\nfits on GPUs (`cluster.scheduler.gpu_upgrade`).",
+          "type": "boolean"
         },
         "state": {
           "default": "",
@@ -12618,6 +12794,13 @@
     "MediaFile": {
       "description": "One file of the media library.",
       "properties": {
+        "audio_codec": {
+          "description": "Of a video: the codec of its first audio stream (`aac`, `ac3`, `mp2`); none without audio.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "converted_from": {
           "description": "The format the file was uploaded in, when it was converted (`mp4`).",
           "type": [
@@ -12750,6 +12933,13 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "video_codec": {
+          "description": "Of a video: the codec of its video stream in ffmpeg's name (`h264`, `mpeg2video`), when\nknown (needs ffmpeg). The dashboard uses it to tell whether a browser can play the file.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "width": {
           "description": "Picture width in pixels, when known.",
@@ -15416,6 +15606,17 @@
     "OutputInfo": {
       "description": "One output of a stream, in the stream detail.",
       "properties": {
+        "bonding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BondingInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The paths of a bonded SRT output (`bonding`; a listener shows its first caller);\nabsent for every other output."
+        },
         "bytes": {
           "description": "Bytes taken from the stream bus.",
           "format": "uint64",
@@ -15461,7 +15662,7 @@
           "type": "string"
         },
         "listening": {
-          "description": "The local addresses an SRT listener output is bound to right now (`ip:port`); absent\nwhen it does not listen (outputs on the shared SRT port: see `GET /srt`).",
+          "description": "The local addresses an SRT or RIST listener output is bound to right now\n(`ip:port`); absent when it does not listen (outputs on the shared SRT port: see\n`GET /srt`).",
           "items": {
             "type": "string"
           },
@@ -15530,6 +15731,17 @@
             "string",
             "null"
           ]
+        },
+        "transport": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TransportInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Link figures of a transport with retransmission (a `rist` output); absent for others."
         }
       },
       "required": [
@@ -18286,6 +18498,20 @@
       ],
       "type": "object"
     },
+    "RevokeToken": {
+      "additionalProperties": false,
+      "description": "Body of `POST /access/signed/{id}/revoke`.",
+      "properties": {
+        "jti": {
+          "description": "The token id (`jti`) to refuse from now on.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "jti"
+      ],
+      "type": "object"
+    },
     "Role": {
       "description": "Role of a user or API token.",
       "oneOf": [
@@ -18335,6 +18561,35 @@
           "type": "string"
         }
       ]
+    },
+    "RotateSigningKey": {
+      "additionalProperties": false,
+      "description": "Body of `POST /access/signed/{id}/keys`: a key rotation.",
+      "properties": {
+        "alg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SigningAlg"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Algorithm of the new key; default that of the current signing key."
+        },
+        "overlap_s": {
+          "default": null,
+          "description": "How long the keys in use until now keep checking tokens, in seconds (default 86400, at\nmost 31536000). Make it at least the lifetime of the tokens you issue; `0` retires them\nat once (every issued token stops working).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "RtmpListenerInfo": {
       "description": "One listener of the RTMP server.",
@@ -20301,6 +20556,20 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/StreamTr101290",
+          "description": "The ETSI TR 101 290 report of one side of a stream changed (topic `stream:<id>`).",
+          "properties": {
+            "type": {
+              "const": "stream.tr101290",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/MuxesSnapshot",
           "description": "All multiplexes; sent after subscribing to `multiplexes` and after a resync.",
           "properties": {
@@ -20821,6 +21090,13 @@
             "string",
             "null"
           ]
+        },
+        "viewer": {
+          "description": "The viewer id of the signed token that admitted the session (`sub`): the per-viewer\nstream limit counts sessions by it.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -20899,7 +21175,7 @@
           "type": "integer"
         },
         "end_reason": {
-          "description": "Why the session ended: `client_closed`, `stream_stopped`, `access_revoked`, `timeout`,\n`shutdown`, `slow_consumer`, `closed_by_admin`, `max_duration` or `other`.",
+          "description": "Why the session ended: `client_closed`, `stream_stopped`, `access_revoked`, `timeout`,\n`shutdown`, `slow_consumer`, `closed_by_admin`, `max_duration`,\n`replaced_by_newer_session` (a newer session of the same viewer took its place),\n`viewer_limit` (the viewer was over its stream limit and the policy refuses the newest),\n`token_bound` (the token is bound to a session of another client) or `other`.",
           "type": "string"
         },
         "ended_at": {
@@ -20956,6 +21232,13 @@
         },
         "user_agent": {
           "description": "Client `User-Agent` (HTTP protocols).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "viewer": {
+          "description": "The viewer id of the signed token that admitted the session (`sub`).",
           "type": [
             "string",
             "null"
@@ -21209,6 +21492,295 @@
         }
       },
       "type": "object"
+    },
+    "SignTokenRequest": {
+      "additionalProperties": false,
+      "description": "Body of `POST /access/signed/{id}/sign`.",
+      "properties": {
+        "bind_session": {
+          "default": null,
+          "description": "Bind the token to one play session (claim `bind: \"session\"`): the first session binds\nit to its client and every other client is refused.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "ip": {
+          "default": null,
+          "description": "Bind the token to this client address, network or range.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "jti": {
+          "default": null,
+          "description": "Token id (`jti`) for revocation; default a random one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_streams": {
+          "default": null,
+          "description": "Most streams the viewer may watch at once.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "streams": {
+          "default": null,
+          "description": "The streams the token opens (ids, `*`, or prefixes like `sport-*`); absent: all.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "ttl_s": {
+          "default": null,
+          "description": "Lifetime in seconds (default 3600, at most 31536000).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "viewer": {
+          "default": null,
+          "description": "The viewer id (`sub`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SignedBackendInfo": {
+      "description": "A signed backend as `GET /access/signed` lists it.",
+      "properties": {
+        "id": {
+          "description": "Backend id.",
+          "type": "string"
+        },
+        "keys": {
+          "description": "Its keys, in config order.",
+          "items": {
+            "$ref": "#/$defs/SigningKeyInfo"
+          },
+          "type": "array"
+        },
+        "problem": {
+          "description": "Why the backend cannot be used, when it cannot (for example an unresolvable secret):\nevery client is then refused.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revoked": {
+          "description": "Number of revoked token ids.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "used_by": {
+          "description": "The policies that use it (`auth.play`, `streams[news].play`, ...).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "keys",
+        "revoked",
+        "used_by"
+      ],
+      "type": "object"
+    },
+    "SignedBackendWrite": {
+      "description": "Answer of a key change: the backend as it is now.",
+      "properties": {
+        "backend": {
+          "$ref": "#/$defs/SignedBackendInfo",
+          "description": "The backend."
+        },
+        "revision": {
+          "description": "The new short config revision.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "backend",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "SignedToken": {
+      "description": "Answer of `POST /access/signed/{id}/sign`.",
+      "properties": {
+        "expires": {
+          "description": "Expiry, Unix seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "jti": {
+          "description": "The token id.",
+          "type": "string"
+        },
+        "kid": {
+          "description": "The key that signed it.",
+          "type": "string"
+        },
+        "token": {
+          "description": "The token: put it in `?token=` (HTTP, RTMP, RTSP) or in the `s` field of an SRT stream\nid.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "token",
+        "kid",
+        "expires",
+        "jti"
+      ],
+      "type": "object"
+    },
+    "SigningAlg": {
+      "description": "Signing algorithm of a viewer token key.",
+      "oneOf": [
+        {
+          "const": "hs256",
+          "description": "HMAC-SHA256 with a shared secret (JWT `HS256`): whoever signs also holds the secret.",
+          "type": "string"
+        },
+        {
+          "const": "ed25519",
+          "description": "Ed25519 signatures (JWT `EdDSA`): gammity only needs the public key to check them.",
+          "type": "string"
+        }
+      ]
+    },
+    "SigningKeyInfo": {
+      "description": "A key of a signed backend, without its secret.",
+      "properties": {
+        "alg": {
+          "$ref": "#/$defs/SigningAlg",
+          "description": "The algorithm."
+        },
+        "can_sign": {
+          "description": "Whether gammity holds the secret (or private key) and can sign with it.",
+          "type": "boolean"
+        },
+        "created": {
+          "description": "Created, Unix seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "jwt_alg": {
+          "description": "The JWT `alg` of its tokens: `HS256` or `EdDSA`.",
+          "type": "string"
+        },
+        "kid": {
+          "description": "Key id (the `kid` header of the tokens it signs).",
+          "type": "string"
+        },
+        "public_key": {
+          "description": "The Ed25519 public key, base64url (absent for `hs256`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retire_at": {
+          "description": "From this Unix time (seconds) the key no longer checks tokens.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/SigningKeyState",
+          "description": "Where the key stands now."
+        }
+      },
+      "required": [
+        "kid",
+        "alg",
+        "jwt_alg",
+        "state",
+        "can_sign"
+      ],
+      "type": "object"
+    },
+    "SigningKeySecret": {
+      "description": "Answer of `POST /access/signed/{id}/keys/{kid}/secret`.",
+      "properties": {
+        "alg": {
+          "$ref": "#/$defs/SigningAlg",
+          "description": "The algorithm."
+        },
+        "kid": {
+          "description": "Key id.",
+          "type": "string"
+        },
+        "private_key_pem": {
+          "description": "`ed25519`: the private key as PKCS#8 PEM, for libraries that read PEM (PHP sodium\ntakes the seed, PyJWT and openssl take PEM).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "secret": {
+          "description": "`hs256`: the shared secret (its UTF-8 bytes are the HMAC key). `ed25519`: the private\nkey, the 32-byte seed in base64url.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kid",
+        "alg",
+        "secret"
+      ],
+      "type": "object"
+    },
+    "SigningKeyState": {
+      "description": "The state of a key at the moment of the answer.",
+      "oneOf": [
+        {
+          "const": "signing",
+          "description": "New tokens are signed with it.",
+          "type": "string"
+        },
+        {
+          "const": "active",
+          "description": "It checks tokens (and can sign) but is not the key new tokens get.",
+          "type": "string"
+        },
+        {
+          "const": "retiring",
+          "description": "It checks tokens until its `retire_at`, then no longer.",
+          "type": "string"
+        },
+        {
+          "const": "retired",
+          "description": "It no longer checks tokens; it can be removed.",
+          "type": "string"
+        }
+      ]
     },
     "SoftcamEcmStats": {
       "description": "ECM numbers of a softcam (all its connections).",
@@ -23107,6 +23679,37 @@
       ],
       "type": "object"
     },
+    "StreamTr101290": {
+      "description": "WebSocket `stream.tr101290`: the TR 101 290 report of one side of a stream changed (topic\n`stream:<id>`).",
+      "properties": {
+        "input": {
+          "description": "The input; absent for the outgoing stream.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "report": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Tr101290Report"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The report; absent when it was cleared (input stopped, stream gone)."
+        },
+        "stream": {
+          "description": "Stream id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stream"
+      ],
+      "type": "object"
+    },
     "StreamTranscodeBadge": {
       "description": "The transcoding of a stream that is transcoded inline, in its row of `GET /streams`.",
       "properties": {
@@ -24557,6 +25160,260 @@
       ],
       "type": "object"
     },
+    "Tr101290Indicator": {
+      "description": "One TR 101 290 indicator.",
+      "properties": {
+        "count": {
+          "description": "Errors since the counters started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "description": {
+          "description": "What it means, in one line.",
+          "type": "string"
+        },
+        "first_ms": {
+          "description": "First error, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "group": {
+          "description": "The indicator this one is part of (`PCR_error`, `NIT_error`, `SDT_error`, `EIT_error`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_15m": {
+          "description": "Errors in the last 15 minutes (1 min resolution).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_1h": {
+          "description": "Errors in the last hour (1 min resolution).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_1m": {
+          "description": "Errors in the last minute (15 s resolution).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_ms": {
+          "description": "Last error, Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Official name (`PAT_error_2`, `PCR_accuracy_error`, ...).",
+          "type": "string"
+        },
+        "number": {
+          "description": "Section number in TR 101 290 (`1.3.a`, `2.4`, ...).",
+          "type": "string"
+        },
+        "priority": {
+          "description": "Priority 1, 2 or 3.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/Tr101290Status",
+          "description": "Current state."
+        }
+      },
+      "required": [
+        "name",
+        "number",
+        "priority",
+        "description",
+        "status",
+        "count",
+        "last_1m",
+        "last_15m",
+        "last_1h"
+      ],
+      "type": "object"
+    },
+    "Tr101290Priority": {
+      "description": "The totals of one priority.",
+      "properties": {
+        "count": {
+          "description": "Errors since the counters started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "description": "An indicator of this priority is in error now.",
+          "type": "boolean"
+        },
+        "last_1m": {
+          "description": "Errors in the last minute.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "priority": {
+          "description": "1, 2 or 3.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "priority",
+        "error",
+        "count",
+        "last_1m"
+      ],
+      "type": "object"
+    },
+    "Tr101290Report": {
+      "description": "The TR 101 290 report of one analyzer.",
+      "properties": {
+        "constant_bitrate": {
+          "description": "The TS looked like constant bit rate in the last second (null packets, steady rate).",
+          "type": "boolean"
+        },
+        "indicators": {
+          "description": "Every indicator, priority 1 first.",
+          "items": {
+            "$ref": "#/$defs/Tr101290Indicator"
+          },
+          "type": "array"
+        },
+        "missing_pids": {
+          "description": "Referenced PIDs that are missing now (at most 32).",
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "pcr_accuracy_max_ns": {
+          "description": "Largest PCR inaccuracy estimate of the last second, nanoseconds (constant bit rate\nonly).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "priorities": {
+          "description": "Totals per priority (1, 2, 3).",
+          "items": {
+            "$ref": "#/$defs/Tr101290Priority"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "description": "Changes whenever the content changes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "since_ms": {
+          "description": "When the counters started (analyzer start or the last reset), Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unreferenced_pids": {
+          "description": "PIDs present that nothing refers to (at most 32).",
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "revision",
+        "since_ms",
+        "priorities",
+        "indicators",
+        "unreferenced_pids",
+        "missing_pids",
+        "constant_bitrate"
+      ],
+      "type": "object"
+    },
+    "Tr101290Response": {
+      "description": "`GET /streams/{id}/tr101290[?input=<id>]`.",
+      "properties": {
+        "input": {
+          "description": "The input analyzed; absent for the outgoing stream.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "report": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Tr101290Report"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The report; absent until the analyzer closed its first second (or while the input\ndoes not run)."
+        },
+        "stream": {
+          "description": "Stream id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stream"
+      ],
+      "type": "object"
+    },
+    "Tr101290Status": {
+      "description": "The current state of one indicator.",
+      "oneOf": [
+        {
+          "const": "ok",
+          "description": "No error now.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "An error in the last 5 s, or a condition that lasts (a table that stays away, sync\nlost, unreferenced PIDs present).",
+          "type": "string"
+        },
+        {
+          "const": "not_present",
+          "description": "The table this indicator watches has not been seen (optional DVB SI, usual for IP).",
+          "type": "string"
+        },
+        {
+          "const": "not_applicable",
+          "description": "Not measured: needs the T-STD buffer model, or (PCR accuracy) a constant bit rate TS.",
+          "type": "string"
+        }
+      ]
+    },
     "TranscodeProfileUsage": {
       "description": "One profile of `GET /transcoding/profiles`.",
       "properties": {
@@ -24819,6 +25676,89 @@
           "type": "string"
         }
       ]
+    },
+    "TransportInfo": {
+      "description": "Link figures of a transport with retransmission (RIST): how the link below the transport\nstream is doing. Counters run since the input or output was created; the others describe\nthe link right now.",
+      "properties": {
+        "bitrate_bps": {
+          "description": "Bitrate on the wire in bit/s, retransmissions included.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "buffer_ms": {
+          "description": "Input: average time packets spent in the recovery buffer, milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lost": {
+          "description": "Input: packets lost for good (not recovered within the buffer).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "missing": {
+          "description": "Input: packets detected missing (each later recovered or lost).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "packets": {
+          "description": "Data packets received (input) or sent (output).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "peers": {
+          "description": "Peers connected right now.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "protocol": {
+          "description": "The protocol: `rist`.",
+          "type": "string"
+        },
+        "quality_hundredths": {
+          "description": "Link quality of the last second in hundredths of a percent (10000 = nothing missing\nor resent).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "recovered": {
+          "description": "Input: missing packets recovered by a retransmission.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retransmitted": {
+          "description": "Output: packets retransmitted. Input: retransmissions requested.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rtt_us": {
+          "description": "Round-trip time in microseconds (0 = unknown or no peer).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "protocol",
+        "peers",
+        "rtt_us",
+        "bitrate_bps",
+        "packets",
+        "missing",
+        "recovered",
+        "lost",
+        "retransmitted",
+        "buffer_ms",
+        "quality_hundredths"
+      ],
+      "type": "object"
     },
     "TransportStreamDef": {
       "additionalProperties": false,
@@ -25954,6 +26894,9 @@
     "config_view": {
       "$ref": "#/$defs/ConfigView"
     },
+    "create_signed_backend": {
+      "$ref": "#/$defs/CreateSignedBackend"
+    },
     "create_user": {
       "$ref": "#/$defs/CreateUserRequest"
     },
@@ -26134,6 +27077,12 @@
     "remembered_devices": {
       "$ref": "#/$defs/RememberedDevices"
     },
+    "revoke_token": {
+      "$ref": "#/$defs/RevokeToken"
+    },
+    "rotate_signing_key": {
+      "$ref": "#/$defs/RotateSigningKey"
+    },
     "rtmp": {
       "$ref": "#/$defs/RtmpOverview"
     },
@@ -26188,6 +27137,24 @@
     "set_password": {
       "$ref": "#/$defs/SetPasswordRequest"
     },
+    "sign_token_request": {
+      "$ref": "#/$defs/SignTokenRequest"
+    },
+    "signed_backend_write": {
+      "$ref": "#/$defs/SignedBackendWrite"
+    },
+    "signed_backends": {
+      "items": {
+        "$ref": "#/$defs/SignedBackendInfo"
+      },
+      "type": "array"
+    },
+    "signed_token": {
+      "$ref": "#/$defs/SignedToken"
+    },
+    "signing_key_secret": {
+      "$ref": "#/$defs/SigningKeySecret"
+    },
     "softcam": {
       "$ref": "#/$defs/SoftcamInfo"
     },
@@ -26229,6 +27196,9 @@
     },
     "test_response": {
       "$ref": "#/$defs/TestResponse"
+    },
+    "tr101290": {
+      "$ref": "#/$defs/Tr101290Response"
     },
     "transcode_profiles": {
       "$ref": "#/$defs/TranscodeProfilesView"
@@ -26275,10 +27245,19 @@
     "stream_status",
     "psi",
     "pids",
+    "tr101290",
     "pid_select",
     "stream_media",
     "stream_quality",
     "session",
+    "signed_backends",
+    "signed_backend_write",
+    "signing_key_secret",
+    "signed_token",
+    "create_signed_backend",
+    "rotate_signing_key",
+    "sign_token_request",
+    "revoke_token",
     "system",
     "optimize_report",
     "update_status",

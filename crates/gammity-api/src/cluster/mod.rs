@@ -138,6 +138,7 @@ fn fill_transcode(
             .running
             .then_some((used.cpu_cores * 100.0).round() / 100.0);
         job.gpu_degraded = used.gpu_degraded;
+        job.software = used.running && used.software;
         if used.running && job.state == "starting" {
             "running".clone_into(&mut job.state);
         }

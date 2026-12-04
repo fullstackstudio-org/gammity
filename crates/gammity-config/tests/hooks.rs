@@ -554,6 +554,17 @@ fn resolve_works_on_every_caller_input_and_not_on_listeners() {
     assert_error(&c, "streams[0].inputs[0].resolve", "caller mode");
 }
 
+#[test]
+fn resolve_is_refused_on_a_bonded_srt_input() {
+    let mut c = with_endpoints(vec![url_endpoint("input_resolve", "p")]);
+    c["streams"][0]["inputs"] = json!([{
+        "id": "i", "type": "srt", "mode": "caller", "bonding": "backup",
+        "paths": [{ "host": "a.example.net", "port": 9000 }, { "host": "b.example.net", "port": 9000 }],
+        "resolve": { "hook": "p" }
+    }]);
+    assert_error(&c, "streams[0].inputs[0].resolve", "bonded SRT input");
+}
+
 fn with_hook_source(source: Value, endpoints: Vec<Value>) -> Value {
     let mut c = with_endpoints(endpoints);
     c["epg"] = json!({ "sources": [source] });

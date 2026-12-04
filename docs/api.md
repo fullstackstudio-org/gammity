@@ -196,7 +196,7 @@ The policy of a client is the most specific of `outputs[].play` (HTTP-TS and SRT
 `require` applies to HTTP protocols only; SRT callers are checked by `allow` (a refused caller is disconnected right
 after the handshake). A policy can also name an access backend (`"backend": "<id>"`, an entry of `auth.backends`: an
 HTTP endpoint such as a PHP script, or a static list of tokens and users) that must admit the client after `allow` and
-`require`; backends decide about SRT callers and SRT and RTMP publishers too (policy `inputs[].publish`, else
+`require` (a `signed` backend checks [viewer tokens](viewer-tokens.md) offline); backends decide about SRT callers and SRT and RTMP publishers too (policy `inputs[].publish`, else
 `auth.publish`). See [auth-backend.md](auth-backend.md). The user of a decision is recorded in the session. A refused
 client gets 401, 403, 404 or 429 and the refusal is logged with its reason.
 
@@ -550,6 +550,15 @@ are installed). DVB subtitle tracks also carry `composition_page` and `ocr`: `st
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
 | `input` | string (query) | no | An input id. Default: the outgoing stream. `404 stream_not_found` or `404 input_not_found`. |
+
+```endpoint
+GET /api/v1/streams/{id}/tr101290
+POST /api/v1/streams/{id}/tr101290/reset
+```
+
+The ETSI TR 101 290 report of the outgoing stream or of one input (`?input=`), any dashboard role; `?format=csv` or
+`?format=json` answers a file to download. `reset` (administrators and operators) clears its counters. The indicators,
+fields and rules are in [tr101290.md](tr101290.md).
 
 ```endpoint
 GET /api/v1/streams/{id}/pids/select
@@ -1235,9 +1244,14 @@ originals and variants; `?originals=true` leaves the variants out.
 GET /api/v1/media/{id}
 GET /api/v1/media/{id}/thumbnail
 GET /api/v1/media/{id}/file
+GET /api/v1/media/{id}/play
 ```
 
-One item (an original with its variants as full items in `variant_items`); the stored file itself as a download (`Content-Disposition: attachment`); and a JPEG (320 pixels wide) of the picture or of a frame of the video. Without ffmpeg a small picture is sent
+One item (an original with its variants as full items in `variant_items`; a video also has `video_codec` and
+`audio_codec`, in ffmpeg's names such as `h264`, `mpeg2video`, `aac`, `mp2`, when known); the stored file itself as a
+download (`Content-Disposition: attachment`); the same bytes for the dashboard's player (`Content-Disposition: inline`).
+Both take one `Range: bytes=...` (`206`, `416` beyond the end); a variant that is not made yet has no file (`404`). The thumbnail address of an item ends in `?v=<time>`, which changes when the file is replaced. The thumbnail is
+a JPEG (320 pixels wide) of the picture or of a frame of the video. Without ffmpeg a small picture is sent
 as it is and anything else is `404 thumbnail_unavailable`.
 
 ```endpoint
@@ -1274,6 +1288,15 @@ per place. There is no override (`?force` is ignored). Deleting an original dele
 while the original or any of its variants is in use. The answer is `{ id, variants: [ids removed with it], affected: [] }`.
 
 ```endpoint
+PUT /api/v1/media/{id}/file
+```
+
+Operator. Replaces the stored file of an original with the one file part of a `multipart/form-data` body, keeping its id,
+name and path (see [Replace file](media-library.md#replace-file)). The answer is the item. Errors: `404 media_not_found`,
+`409 media_has_variants` (delete the variants first), `409 media_is_variant`, `422 media_format_mismatch` (another kind or
+stored format), and the errors of an upload (`415 media_type`, `413 media_too_large`, `422 media_invalid`, `422 ffmpeg_missing`).
+
+```endpoint
 POST /api/v1/media/{id}/variants
 ```
 
@@ -1286,8 +1309,8 @@ source again is `200` with the existing variant, or `202` with a failed one star
 `400 recipe_invalid`, `404 media_not_found`, `409 media_not_ready` (the source is a variant that is not ready),
 `422 ffmpeg_missing`, `503 variant_queue_full`, `507 insufficient_storage`.
 
-The actions are recorded in the [audit log](#audit-log) as `media.upload`, `media.rename`, `media.delete` and
-`media.variant`.
+The actions are recorded in the [audit log](#audit-log) as `media.upload`, `media.rename`, `media.delete`,
+`media.variant` and `media.replace`.
 
 ### DRM and monitoring endpoints
 
@@ -1587,6 +1610,22 @@ BISS session word). Answer `{ "secret" }`.
 Admin, with a revision. A new API token made by the server: body `{ "name"?, "role" }` (the name defaults to
 `token-1`, `token-2`, ...); `api_tokens` gets the entry with only the SHA-256 of the token, and the answer
 `{ "name", "role", "token" }` is the only place the token is ever shown. `409 token_exists` for a taken name.
+
+**Signed viewer tokens** ([viewer-tokens.md](viewer-tokens.md)). Every route names a `signed` backend of
+`auth.backends`; changes need a revision and are written like any config change.
+
+| Route | Role | What |
+| --- | --- | --- |
+| `GET /api/v1/access/signed` | every dashboard role | The signed backends: `id`, `keys[]` (`kid`, `alg`, `jwt_alg`, `state`: `signing`, `active`, `retiring` or `retired`, `can_sign`, `public_key`, `created`, `retire_at`; never a secret), `revoked` (count), `problem`, `used_by` (the policies that name it). |
+| `POST /api/v1/access/signed` | admin | A new backend with a generated key. Body `{ "id"?, "alg"?, "use_for_play"? }` (id `viewers` by default; `use_for_play` also sets `auth.play.backend`). `409 backend_exists`. |
+| `POST /api/v1/access/signed/{id}/keys` | admin | Rotation: body `{ "alg"?, "overlap_s"? }` (default 86400, at most a year; `0` retires the old keys at once). |
+| `DELETE /api/v1/access/signed/{id}/keys/{kid}` | admin | Removes a key; `409 last_key` for the last one. |
+| `POST /api/v1/access/signed/{id}/keys/{kid}/secret` | admin | `{ "kid", "alg", "secret", "private_key_pem"? }`: the secret of an HS256 key, or the private key of an Ed25519 key (seed and PKCS#8 PEM). `Cache-Control: no-store`. |
+| `GET /api/v1/access/signed/{id}/jwks` | every dashboard role | The Ed25519 public keys that are not retired as a JWKS (`application/jwk-set+json`, no envelope). |
+| `POST /api/v1/access/signed/{id}/sign` | admin | Signs a token: body `{ "viewer"?, "streams"?, "ttl_s"?, "ip"?, "max_streams"?, "jti"? }`, answer `{ "token", "kid", "expires", "jti" }`. |
+| `POST /api/v1/access/signed/{id}/revoke` | admin | Body `{ "jti" }`: the token id is refused from now on. |
+
+The changes answer `{ "backend", "revision" }` with the backend as `GET` lists it.
 
 `PUT /api/v1/config` (and the plan) generate the shared secrets a *new* entry leaves out (absent, `null` or empty):
 the `key` of a link peer that is not in the running config, the `secret` of a cluster section when the running config
@@ -2515,7 +2554,9 @@ Server to client: `hello`, `streams.snapshot`, `streams.update` (1 Hz, full rows
 answer of `GET /link`, sent after subscribing and then once per second while something changed; latest wins, a dropped
 message is replaced by the next one), `config.changed`, `config.invalid`, `error`, `pong`. `history.tick` (1 per minute, only with topic `history`),
 `multiplexes.snapshot` and `multiplexes.update` (topic `multiplexes`), `multiplex.detail` and `multiplex.psi` (topic
-`multiplex:<id>`), `provisioning.changed` (topic `provisioning`, see [Provisioning](#provisioning)), `config.changed` (with `streams` and `multiplexes`: the ids whose config changed).
+`multiplex:<id>`), `stream.detail`, `stream.psi` and `stream.tr101290` (topic `stream:<id>`; `stream.tr101290` carries the
+[TR 101 290 report](tr101290.md) of one side whenever it changed), `provisioning.changed` (topic `provisioning`, see
+[Provisioning](#provisioning)), `config.changed` (with `streams` and `multiplexes`: the ids whose config changed).
 
 ```json tab="Subscribe"
 { "type": "subscribe", "topics": ["streams", "sessions"] }

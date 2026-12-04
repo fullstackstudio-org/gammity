@@ -125,6 +125,7 @@
   const PROTOCOLS = [
     { value: 'udp', detail: 'UDP or RTP multicast and unicast' },
     { value: 'srt', detail: 'SRT caller or listener' },
+    { value: 'rist', detail: 'RIST caller or listener' },
     { value: 'http', detail: 'HTTP transport stream' },
     { value: 'hls', detail: 'HLS playlist' },
     { value: 'rtsp', detail: 'RTSP' },
@@ -136,6 +137,7 @@
   let port = $state<number | undefined>(undefined);
   let url = $state('');
   let srtMode = $state('caller');
+  let ristMode = $state('caller');
 
   function networkInput(): InputConfig | null {
     switch (proto) {
@@ -145,6 +147,10 @@
         return port === undefined || (srtMode !== 'listener' && address.trim() === '')
           ? null
           : ({ type: 'srt', id: freeId('srt'), mode: srtMode, ...(address.trim() === '' ? {} : { host: address.trim() }), port } as InputConfig);
+      case 'rist':
+        return port === undefined || (ristMode !== 'listener' && address.trim() === '')
+          ? null
+          : ({ type: 'rist', id: freeId('rist'), mode: ristMode, ...(address.trim() === '' ? {} : { host: address.trim() }), port } as InputConfig);
       default:
         return url.trim() === '' ? null : ({ type: proto, id: freeId(proto), url: url.trim() } as InputConfig);
     }
@@ -389,6 +395,19 @@
         <div class="pair">
           <label class="f"><span class="t-label">Host{#if srtMode !== 'listener'}<span class="req" aria-hidden="true"> *</span>{/if}</span><input class="field mono" placeholder="srt.example.net" bind:value={address} autocomplete="off" spellcheck="false" /><span class="help">{srtMode === 'caller' ? 'The server to connect to.' : 'Optional: the local address to listen on.'}</span></label>
           <label class="f"><span class="t-label">Port<span class="req" aria-hidden="true"> *</span></span><input class="field num" type="number" min="1" max="65535" placeholder="9000" bind:value={port} /><span class="help">1 to 65535.</span></label>
+        </div>
+      {:else if proto === 'rist'}
+        <div class="f">
+          <span class="t-label" id="{uid}-ristmode">Mode</span>
+          <div class="seg" role="group" aria-labelledby="{uid}-ristmode">
+            <button type="button" aria-pressed={ristMode === 'caller'} onclick={() => (ristMode = 'caller')}>Caller</button>
+            <button type="button" aria-pressed={ristMode === 'listener'} onclick={() => (ristMode = 'listener')}>Listener</button>
+          </div>
+          <span class="help">{ristMode === 'caller' ? 'Caller: gammity connects to the sender.' : 'Listener: the sender connects to gammity.'}</span>
+        </div>
+        <div class="pair">
+          <label class="f"><span class="t-label">Host{#if ristMode !== 'listener'}<span class="req" aria-hidden="true"> *</span>{/if}</span><input class="field mono" placeholder="rist.example.net" bind:value={address} autocomplete="off" spellcheck="false" /><span class="help">{ristMode === 'caller' ? 'The server to connect to.' : 'Optional: the local address to listen on.'}</span></label>
+          <label class="f"><span class="t-label">Port<span class="req" aria-hidden="true"> *</span></span><input class="field num" type="number" min="1" max="65535" placeholder="8000" bind:value={port} /><span class="help">1 to 65535.</span></label>
         </div>
       {:else}
         <label class="f"><span class="t-label">URL<span class="req" aria-hidden="true"> *</span></span><input class="field mono" placeholder={proto === 'hls' ? 'https://example.net/live/index.m3u8' : proto === 'rtsp' ? 'rtsp://camera.example.net/stream1' : proto === 'rtmp' ? 'rtmp://example.net/live/key' : 'https://example.net/live/stream.ts'} bind:value={url} autocomplete="off" spellcheck="false" /><span class="help">The full address of the source, including the path.</span></label>

@@ -73,6 +73,10 @@ pub struct Entry {
     /// a node that answers but keeps it fenced for `fence_ms` loses it (AD-49).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fenced_since_ms: Option<u64>,
+    /// Why the job got this node (absent: adopted by a new controller, or a table of an
+    /// older version). A job an operator moved by hand stays where it was put.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<super::scheduler::MoveCause>,
 }
 
 /// A job that is not assigned, and why.
@@ -209,6 +213,7 @@ mod tests {
             exclusive: false,
             since_ms: 0,
             fenced_since_ms: None,
+            cause: None,
         }
     }
 

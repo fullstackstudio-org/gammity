@@ -4,7 +4,7 @@
 // control of a stream, and the bulk "Set fallback" with its review.
 
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONFIG, RUN_DIR } from './helpers';
@@ -411,4 +411,151 @@ test('bulk actions on the Media page: tick tiles, a file in use is skipped with 
   await page.getByRole('menuitem', { name: 'Delete…' }).click();
   await page.getByRole('dialog', { name: 'Delete bulk-menu.png?' }).getByRole('button', { name: 'Delete', exact: true }).click();
   await expect(card(page, 'bulk-menu.png')).toHaveCount(0);
+});
+
+// ---- playing a video, the browser preview, replacing a file --------------------------------------
+
+const mpeg2 = join(FIXTURES, 'mpeg2_mp2_spts.ts');
+
+/** Uploads a file through the API; returns its id. */
+async function put(api: APIRequestContext, csrf: string, file: string, name: string, mimeType = 'video/mp2t'): Promise<string> {
+  const up = await api.post('/api/v1/media', { headers: { 'X-CSRF-Token': csrf }, multipart: { file: { name, mimeType, buffer: readFileSync(file) } } });
+  expect(up.ok(), await up.text()).toBe(true);
+  return ((await up.json()) as { data: { uploaded: { id: string }[] } }).data.uploaded[0].id;
+}
+
+/** Whether this browser decodes H.264 through Media Source (Playwright's Chromium does not ship it; Chrome does). */
+const h264 = (page: Page) => page.evaluate(() => !!(window as { MediaSource?: { isTypeSupported(t: string): boolean } }).MediaSource?.isTypeSupported('video/mp4; codecs="avc1.4d401f"'));
+
+test('a video with a codec the browser decodes plays on its page; one it cannot decode says so', async ({ page, playwright }) => {
+  const { api, csrf } = await admin(playwright);
+  const good = await put(api, csrf, clip, 'play-h264.ts');
+  const bad = await put(api, csrf, mpeg2, 'play-mpeg2.ts');
+  await login(page);
+
+  await page.goto(`/#/media/${good}`);
+  const player = page.getByTestId('media-player');
+  await expect(player).toBeVisible();
+  if (await h264(page)) {
+    const requests: { range: string | undefined; status: number }[] = [];
+    page.on('response', (r) => {
+      if (r.url().includes(`/media/${good}/play`)) requests.push({ range: r.request().headers()['range'], status: r.status() });
+    });
+    await expect(player).toHaveAttribute('data-verdict', 'ok');
+    await player.getByRole('button', { name: 'Play play-h264.ts' }).click();
+    const video = player.locator('video');
+    await expect(video).toBeVisible();
+    await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 15_000 }).toBeGreaterThan(0.3);
+    expect(requests.length).toBeGreaterThan(0);
+    await page.screenshot({ path: join(SHOTS, 'media-play.png') });
+  } else {
+    // A browser without H.264: the same note as for any codec it cannot decode.
+    await expect(player).toHaveAttribute('data-verdict', 'blocked');
+    await expect(page.getByTestId('media-play-note')).toContainText('H.264 video');
+  }
+
+  await page.goto(`/#/media/${bad}`);
+  await expect(player).toHaveAttribute('data-verdict', 'blocked');
+  await expect(page.getByTestId('media-play-note')).toContainText('MPEG-2 video');
+  // Nothing to play, only the way out.
+  await expect(player.getByRole('button', { name: /^Play / })).toHaveCount(0);
+  await expect(player.getByRole('button', { name: 'Make a browser preview' })).toBeVisible();
+  await page.screenshot({ path: join(SHOTS, 'media-play-blocked.png') });
+
+  for (const id of [good, bad]) await api.delete(`/api/v1/media/${id}`, { headers: { 'X-CSRF-Token': csrf } });
+  await api.dispose();
+});
+
+test('"Make a browser preview" makes an H.264 + AAC variant that plays instead of the original', async ({ page, playwright }) => {
+  const { api, csrf } = await admin(playwright);
+  const listed = (await (await api.get('/api/v1/media')).json()) as { data: { ffmpeg: boolean } };
+  test.skip(!listed.data.ffmpeg, 'the server has no ffmpeg');
+  const id = await put(api, csrf, mpeg2, 'preview-mpeg2.ts');
+  await login(page);
+  await page.goto(`/#/media/${id}`);
+  const player = page.getByTestId('media-player');
+  await expect(player).toHaveAttribute('data-verdict', 'blocked');
+  await player.getByRole('button', { name: 'Make a browser preview' }).click();
+
+  // The variant is made in the background: it is listed under Variants and ready after a while.
+  await expect
+    .poll(
+      async () => {
+        const d = (await (await api.get(`/api/v1/media/${id}`)).json()) as { data: { variant_items: { status: string; video_codec?: string; audio_codec?: string }[] } };
+        const v = d.data.variant_items[0];
+        return v ? `${v.status} ${v.video_codec ?? ''} ${v.audio_codec ?? ''}`.trim() : 'none';
+      },
+      { timeout: 60_000 },
+    )
+    .toBe('ready h264 aac');
+
+  if (await h264(page)) {
+    await expect(page.getByTestId('media-play-variant')).toBeVisible({ timeout: 15_000 });
+    await player.getByRole('button', { name: /^Play / }).click();
+    const video = player.locator('video');
+    await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 15_000 }).toBeGreaterThan(0.3);
+    await page.screenshot({ path: join(SHOTS, 'media-play-preview.png') });
+  }
+
+  // The original is untouched, and deleting it takes the preview along.
+  const del = await api.delete(`/api/v1/media/${id}`, { headers: { 'X-CSRF-Token': csrf } });
+  expect(del.ok(), await del.text()).toBe(true);
+  await api.dispose();
+});
+
+test('the server sends a video in byte ranges, and only to people who are signed in', async ({ playwright }) => {
+  const { api, csrf } = await admin(playwright);
+  const id = await put(api, csrf, clip, 'range.ts');
+  const whole = readFileSync(clip);
+  const part = await api.get(`/api/v1/media/${id}/play`, { headers: { Range: 'bytes=188-375' } });
+  expect(part.status()).toBe(206);
+  expect(part.headers()['content-range']).toBe(`bytes 188-375/${whole.length}`);
+  expect(Buffer.compare(await part.body(), whole.subarray(188, 376))).toBe(0);
+  expect((await api.get(`/api/v1/media/${id}/play`, { headers: { Range: `bytes=${whole.length + 5}-` } })).status()).toBe(416);
+  expect((await api.get('/api/v1/media/m000000000000/play')).status()).toBe(404);
+  const stranger = await playwright.request.newContext({ baseURL: `http://127.0.0.1:${port}` });
+  expect((await stranger.get(`/api/v1/media/${id}/play`)).status()).toBe(401);
+  await stranger.dispose();
+  await api.delete(`/api/v1/media/${id}`, { headers: { 'X-CSRF-Token': csrf } });
+  await api.dispose();
+});
+
+test('Replace file swaps the content under the same name; it is off while the file has variants', async ({ page, playwright }) => {
+  const { api, csrf } = await admin(playwright);
+  const id = await put(api, csrf, png, 'swap.png', 'image/png');
+  const before = readFileSync(png);
+  // A valid PNG with a few extra bytes after the end: another file with the same picture.
+  const other = join(here, '.run', 'swap-other.png');
+  writeFileSync(other, Buffer.concat([before, Buffer.from('gammity-replaced')]));
+  await login(page);
+  await page.goto(`/#/media/${id}`);
+
+  await page.getByLabel('Replacement file').setInputFiles(other);
+  const dialog = page.getByRole('dialog', { name: 'Replace file' });
+  await expect(dialog).toContainText('swap.png');
+  await expect(dialog).toContainText('swap-other.png');
+  await dialog.getByRole('button', { name: 'Replace', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText('swap.png replaced.')).toBeVisible();
+  const d = (await (await api.get(`/api/v1/media/${id}`)).json()) as { data: { id: string; name: string; size_bytes: number } };
+  expect(d.data.name).toBe('swap.png');
+  expect(d.data.size_bytes).toBe(before.length + 'gammity-replaced'.length);
+
+  // A different kind of file is refused, with the reason in the dialog.
+  await page.getByLabel('Replacement file').setInputFiles(clip);
+  await dialog.getByRole('button', { name: 'Replace', exact: true }).click();
+  await expect(dialog.getByTestId('replace-error')).toContainText('stored as PNG');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+
+  const listed = (await (await api.get('/api/v1/media')).json()) as { data: { ffmpeg: boolean } };
+  if (listed.data.ffmpeg) {
+    const made = await api.post(`/api/v1/media/${id}/variants`, { headers: { 'X-CSRF-Token': csrf }, data: { recipe: { kind: 'picture', format: 'jpeg' } } });
+    expect(made.ok(), await made.text()).toBe(true);
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Replace file' })).toBeDisabled();
+    await expect(page.getByText(/Delete its variant first/)).toBeVisible();
+    await page.screenshot({ path: join(SHOTS, 'media-replace-blocked.png') });
+  }
+  await api.delete(`/api/v1/media/${id}`, { headers: { 'X-CSRF-Token': csrf } });
+  await api.dispose();
 });

@@ -12,6 +12,7 @@ import type { Node, SchemaModel } from './schema';
 export const INPUT_KEYS: Record<string, string[]> = {
   udp: ['address', 'port', 'interface'],
   srt: ['mode', 'host', 'port', 'latency_ms', 'passphrase'],
+  rist: ['mode', 'host', 'port', 'profile', 'secret', 'buffer_ms'],
   http: ['url'],
   hls: ['url', 'variant'],
   rtsp: ['url', 'transport'],
@@ -33,6 +34,7 @@ export const OUTPUT_KEYS: Record<string, string[]> = {
   hls: ['path', 'segment_s', 'window', 'container', 'drm'],
   dash: ['path', 'segment_s', 'window', 'drm'],
   srt: ['mode', 'host', 'port', 'latency_ms', 'passphrase'],
+  rist: ['mode', 'host', 'port', 'profile', 'secret', 'buffer_ms'],
   rtmp: ['mode', 'url', 'key'],
   icecast: ['path', 'name'],
   http_push: ['url', 'method'],
@@ -49,6 +51,7 @@ export const TYPE_WORD: Record<string, string> = {
   http: 'HTTP',
   hls: 'HLS',
   srt: 'SRT',
+  rist: 'RIST',
   rtsp: 'RTSP',
   rtmp: 'RTMP',
   file: 'File',
@@ -107,6 +110,7 @@ export function describeItem(item: Obj, library: MediaFile[] = []): string {
       return a ? `${item.rtp === true ? 'rtp' : 'udp'}://${a}${port}` : 'address not set';
     }
     case 'srt':
+    case 'rist':
       return `${str('mode') ?? 'caller'} ${str('host') ?? '0.0.0.0'}${port}`;
     case 'http':
     case 'hls':

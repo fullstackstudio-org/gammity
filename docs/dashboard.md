@@ -392,8 +392,9 @@ the Encoder section says which picture the archive records; and the stream list 
 state of the transcoder. To get separate streams for the source
 and every rendition instead, see [transcoding.md](transcoding.md).
 
-**Analysis** shows the PID table with bit rate and continuity errors per PID, the PSI/SI tree and the quality panel for
-the outgoing stream or any input, subtitle tracks, SCTE-35 cues and the error charts; a Log view filtered to the stream
+**Analysis** shows the PID table with bit rate and continuity errors per PID, the PSI/SI tree, the quality panel and
+the [TR 101 290 report](tr101290.md) (priority 1, 2 and 3 tables with a lamp, counts and last error per indicator,
+Export CSV or JSON and Reset counters) for the outgoing stream or any input, subtitle tracks, SCTE-35 cues and the error charts; a Log view filtered to the stream
 and, when the server has them, debug tools (probe an input, capture a few seconds as a `.ts` file, the ECM and control
 word log). **Sessions** lists the viewers of the stream.
 
@@ -423,7 +424,8 @@ Unused, a sort and a drop zone to upload (PNG, JPEG, TS, MP4). Ticking tiles ope
 **Make variant...** and **Download**. Operators can upload, rename and delete files; a file that streams use cannot be
 deleted until they use another one, and the dialog names them.
 
-A tile opens the page of the file (`#/media/<id>`): a preview, the details and path, **Used by**, the **Variants** (the
+A tile opens the page of the file (`#/media/<id>`): a preview (a video plays right there, see
+[Play a video](media-library.md#play-a-video)), **Replace file**, the details and path, **Used by**, the **Variants** (the
 same picture or video resized, converted or transcoded) and **New variant**, with Rename, Download and Delete at the
 top. The same library opens as a dialog behind **Show a picture / Play a video** (When every input has failed) on the
 Inputs tab of a stream and behind the Media source of Add input, where you can also upload a new file and use it at
@@ -513,7 +515,12 @@ cluster's nodes are managed on the Cluster pages. See
 full-width rows with an avatar, role, two-factor state, the networks a user may sign in from and icon actions), two-factor
 sign-in (`auth.require_2fa`: everyone may turn it on for their own account, this decides who has to), remembered
 browsers, the playback and publishing policies and the known clients and players; the access backends and the dashboard
-session settings are under More options.
+session settings are under More options. The **Viewer tokens** block (administrators) is the live side of the signed
+backend ([viewer-tokens.md](viewer-tokens.md)): one button, "Create signing key", makes a key and turns token checking on;
+afterwards it lists the keys with their state (Signing, Active, Retiring until a date, Retired) and offers Show secret,
+Remove, Rotate key (overlap of 1 hour, 1 day, 7 days or immediately), Sign a test token (with ready play links), a field
+to revoke a token id and the JWKS address of Ed25519 keys. The Sessions page and the session statistics show the viewer
+of a session.
 
 **System** starts with **This server** (CPU, memory and the disk of the data directory as equal cells with a meter,
 then host name, system, version, uptime, streams, viewer sessions and the network rates), followed by the **Updates**

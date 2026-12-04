@@ -74,6 +74,7 @@ fn run_with(
         settings,
         requests,
         last_auto_ms: None,
+        upgrades: &crate::cluster::scheduler::GpuUpgrades::default(),
     })
 }
 
@@ -475,6 +476,7 @@ fn adoption_rebuilds_the_table_with_a_handover_in_flight() {
         settings: &settings(),
         requests: &Requests::default(),
         last_auto_ms: None,
+        upgrades: &crate::cluster::scheduler::GpuUpgrades::default(),
     });
     assert_eq!(strip(&out.table), strip(&second.table));
     assert!(out.table.version() > second.table.version());
@@ -817,6 +819,7 @@ proptest! {
             settings: &settings(),
             requests: &Requests::default(),
             last_auto_ms: None,
+            upgrades: &crate::cluster::scheduler::GpuUpgrades::default(),
         });
         let strip = |t: &Table| -> BTreeMap<String, (String, u64)> {
             t.entries.iter().map(|(k, e)| (k.clone(), (e.node.clone(), e.generation))).collect()
@@ -882,6 +885,7 @@ fn a_fenced_exclusive_job_returns_to_its_node_once_no_unknown_node_can_run_it() 
             settings: &s,
             requests: &Requests::default(),
             last_auto_ms: None,
+            upgrades: &crate::cluster::scheduler::GpuUpgrades::default(),
         })
     };
     let first = round(&Table::default(), 0);
@@ -916,6 +920,7 @@ fn early_in_a_term_only_reports_from_a_table_of_this_term_count() {
             settings: &s,
             requests: &Requests::default(),
             last_auto_ms: None,
+            upgrades: &crate::cluster::scheduler::GpuUpgrades::default(),
         })
     };
     let early = round(1000);
@@ -1047,6 +1052,7 @@ fn early_in_a_term_every_new_exclusive_placement_waits_a_fence() {
             settings: &s,
             requests: &Requests::default(),
             last_auto_ms: None,
+            upgrades: &crate::cluster::scheduler::GpuUpgrades::default(),
         })
     };
     let early = round(s.fence_ms - 1);

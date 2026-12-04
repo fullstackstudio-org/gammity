@@ -788,6 +788,7 @@ fn sample_session_events() -> Vec<Value> {
         duration_s: 60,
         bytes: 1_048_576,
         end_reason: "client_closed".to_owned(),
+        viewer: None,
         client: None,
         client_claimed: None,
         client_app: None,

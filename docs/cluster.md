@@ -804,8 +804,8 @@ run, which a node with the role `transcode` starts at once):
 - `capacity.transcode`: the video `encoders` that work on the CPU (`libx264`, ...) and the `filters` (of `scale`,
   `overlay`, `drawtext`, `yadif`, `bwdif` and the device filters) that ffmpeg lists; `usage.transcode.cores`: the CPU
   cores the transcoder workers take (software renditions by resolution, 0.5 per worker).
-- Per transcode job in `jobs[]`: `gpu[]` (the sessions and memory its worker holds on each GPU), `cpu_cores` and
-  `gpu_degraded`.
+- Per transcode job in `jobs[]`: `gpu[]` (the sessions and memory its worker holds on each GPU), `cpu_cores`,
+  `gpu_degraded` and `software` (a ladder that asks for a GPU encodes video on the CPU).
 
 **What a ladder asks for.** From the resolved transcoder (its profile and defaults count): the hardware pipeline
 (`hw`) and the GPU it is pinned to (`device`), whether the source is decoded on the GPU (one decode session), one
@@ -832,10 +832,11 @@ not place (the node's sessions minus what its jobs report holding):
 
 Nodes are ranked by how well the ladder fits (whole ladder on GPUs, then some renditions on the CPU, then all of it on
 the CPU), and only then by free capacity. The **CPU is a last resort**: it is chosen only when no node of the group has
-a GPU with room, even when a CPU node has more headroom. A kept ladder is not moved when a better fit appears
-(by design: a move starts the ladder again on the other node). That includes a cold start where a GPU node joins after the controller
-placed the ladder: it stays on the CPU node until it fails over, its node drains, its GPU is degraded (below) or it is
-moved with `POST /api/v1/cluster/jobs/{id}/move`.
+a GPU with room, even when a CPU node has more headroom. A kept ladder is not moved for a slightly better fit, with
+one exception: a ladder that runs on the CPU (a cold start where the GPU node joined after the controller placed the
+ladder, or every GPU was full) moves once, make-before-break, to a node where the whole ladder fits on GPUs once such a
+node has had the room for `cluster.scheduler.gpu_upgrade_after_s` (`cause: gpu_upgrade`, at most once per ladder in
+10 minutes, never for a ladder moved by hand). See [gpu-upgrade.md](gpu-upgrade.md).
 
 **Measured replaces estimated.** Once a node reports a ladder running, the scheduler counts what its worker holds
 (`jobs[].gpu`, `cpu_cores`) instead of the estimate, on the CPU as on every GPU.
@@ -1699,7 +1700,8 @@ cores (a transcoder). Settings left at their default are not written, so the rev
 - Placement (see [Placement and the scheduler](#placement-and-the-scheduler)): `GET /api/v1/cluster/jobs` (every
   job with its kind, group, priority, why it is exclusive, `state` `assigned`, `moving` or `pending`, its node,
   generation, the old node of a handover, what the node reports, and why it waits; per node its jobs, draining and the
-  share of its scarcest resource; the move cause `gpu_degraded` shows in the events), `POST /api/v1/cluster/nodes/{id}/drain` and `/undrain`,
+  share of its scarcest resource; `cause` says why a job got its node and `encoding` where a GPU ladder encodes; the
+  move causes `gpu_degraded` and `gpu_upgrade` show in the events), `POST /api/v1/cluster/nodes/{id}/drain` and `/undrain`,
   `POST /api/v1/cluster/rebalance?preview=1`, `POST /api/v1/cluster/jobs/{id}/move`; every status document carries
   `draining`, `jobs` and `assignments`, the controller's also `controller_table`; metrics (on the controller only)
   `gammity_cluster_jobs` (label `state`: `assigned`, `moving`, `no_group`, `no_candidates`, `no_capacity`,
@@ -1765,10 +1767,12 @@ table without moving a job.
 Transcode ladders are tested in the scheduler with fake node reports (`scheduler_ladder_tests.rs`, and
 `ladder.rs` for the fit of one ladder on one node): GPU sessions are never exceeded across nodes, a missing encoder or
 filter is a constraint, the CPU is chosen only when no node has a GPU with room, what a running ladder holds replaces
-the estimate, a degraded GPU moves a ladder once and not again within the hold. `crates/gammity/tests/cluster_transcode.rs`
+the estimate, a degraded GPU moves a ladder once and not again within the hold, a ladder on the CPU moves to a GPU node
+only after the room lasted, once per hold, never when moved by hand, opted out or exclusive. `crates/gammity/tests/cluster_transcode.rs`
 runs four real processes with the fake transcoding backend: the ladder goes to the node with the GPU, the report shows
 the GPU and its sessions, the ABR master of a deliver node plays; when the GPU node is killed the ladder starts on the
-other node (in software) and the master keeps advancing.
+other node (in software) and the master keeps advancing. When the GPU node comes back the ladder moves back to its GPU after
+`gpu_upgrade_after_s` (`cause: gpu_upgrade`) and the master keeps both variants.
 
 `crates/gammity/tests/cluster_dvr.rs` covers DVR replication with three processes (slow set): a mirror node keeps
 byte-identical sealed extents of the recording node's archive, a third node shows both archives with the mirror's

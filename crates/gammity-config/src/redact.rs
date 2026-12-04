@@ -587,7 +587,9 @@ fn key_server_origin(map: &Map<String, Value>) -> Option<String> {
 }
 
 /// The stored list entry that corresponds to `item`: the one with the same `id`, or, for an
-/// entry that has no `id`, the same `name`. Only the key that is present counts: an `id` that
+/// entry that has no `id`, the same `name` (or `kid`, the keys of a signed access backend), or,
+/// without either, the same `username` (the SRP accounts of a RIST listener). Only the key
+/// that is present counts: an `id` that
 /// matches nothing never falls through to the `name` (a new entry must not take the secrets of
 /// a stored one by copying its name). Entries with neither key are matched by position, only
 /// when the list kept or grew its length. A renamed entry is matched through an explicit
@@ -598,7 +600,7 @@ fn counterpart<'a>(
     index: usize,
     same_len: bool,
 ) -> Option<&'a Value> {
-    for key in ["id", "name"] {
+    for key in ["id", "name", "kid", "username"] {
         if let Some(wanted) = item.get(key).and_then(Value::as_str) {
             return stored
                 .iter()

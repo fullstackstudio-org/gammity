@@ -85,6 +85,107 @@ All notable changes to gammity are documented in this file. The format is based 
 - **Alert events `hook_failing` and `hook_recovered`** (on by default, once per episode), **`hook_queue_dropping`** (on by default, once per episode: a `session_events` endpoint drops events because its spool is full, they grew too old, the hand-off queue is full or the disk failed), **`provisioning_pending`** (on by default: an automatic apply was held back for review) and **`config_changed`** (opt-in; the new revision, the origin and the actor, no config content; edits of the file itself are not announced).
 - **Signing for the webhook exporter and the HTTP access backend**: an optional `secret` adds `X-Gammity-Signature` to every request; both now also send `X-Gammity-Hook`, `X-Gammity-Hook-Version` and a delivery id that stays the same on every retry. See [docs/hooks.md](docs/hooks.md#signing-requests) for verification code in PHP and Python.
 - **Dashboard: a Provisioning page under Streams** to connect a channel list, see what would change and apply it. Adding a source asks the hook address (the `source_discover` endpoint is created in the same save), the template stream (a disabled stream, or one made from an existing stream on the spot) and review or automatic; the rest is under More options. Each source shows a calm status line (last run, next run, error) and its proposal as New, Changed, Gone and Cannot apply, with checkboxes, Apply (the change plan first), Ignore and Run now, and refreshes by itself over the `provisioning` WebSocket topic. Streams a source made carry a small "from <source>" badge in the Streams list and in the stream header.
+- **Signed, expiring viewer tokens**: a new access backend `type: "signed"`. Middleware or a CMS signs a short JWT
+  (`HS256` with a shared secret, or `EdDSA`/Ed25519) without calling gammity; gammity checks it offline on every play
+  protocol (HTTP-TS, HLS and DASH including segments, Icecast, RTMP, RTSP, SRT via the stream id's `s` field, the embed
+  page, XMLTV). Claims: `exp`, `nbf`, `sub` (the viewer id), `jti` (revocation through `revoked`), `streams` (ids, `*`
+  or prefixes like `sport-*`), `ip` (address, network or range), `max_streams` and `bind`. The key comes from the token's `kid`
+  and fixes the algorithm. `exp` limits when a session may start (HLS/DASH clients continue their session);
+  `close_at_expiry` ends sessions at `exp`. Keys are generated in the background (dashboard: Settings, Access, Viewer
+  tokens, **Create signing key**, one click), rotated with an overlap window so issued tokens keep working, and
+  exported (secret or Ed25519 private key with PEM; public keys as JWKS). New API under `/api/v1/access/signed`
+  (list, create, rotate, remove key, show secret, JWKS, sign, revoke) and CLI `gammity token sign`, `gammity token
+  keygen` and `gammity token rotate`. See [docs/viewer-tokens.md](docs/viewer-tokens.md), with PHP and Python signing
+  examples.
+- **Per-viewer concurrent stream limit**: a token with a viewer (`sub`) and `max_streams` (or the backend's
+  `limits.max_streams`) counts the viewer's live sessions over all streams and protocols of the server. Over the
+  limit, `limits.on_limit` decides: `kill_oldest` (default, "last one wins": the oldest sessions end with the new end
+  reason `replaced_by_newer_session`; an HLS/DASH client gets `403` on its next request), `refuse` (`429` for the new
+  one; a race ends the newest with `viewer_limit`) or `notice`. Decided under one lock, so concurrent plays converge.
+  The viewer is shown in the sessions list, the session records, the CSV export (new last column `viewer`) and the
+  `session_end` webhook; `gammity_viewer_sessions_ended_total{reason}` counts the ended viewer sessions without a
+  viewer label.
+- **`on_limit: "notice"` on every play protocol**: the oldest session goes on with `notice_stream` for `notice_s`
+  seconds instead of being cut off. HTTP-TS and SRT callers get it on the same connection with continuous continuity
+  counters, table versions and timestamps; RTMP players get the notice's metadata and sequence headers at its first
+  keyframe, with timestamps continuing; RTSP players stay in the same RTP session (same SSRCs, sequence numbers and
+  timestamps continue; audio tracks whose codec does not match the SDP stay silent). HLS clients keep their URLs:
+  their media playlists continue with the notice stream's segments after `#EXT-X-DISCONTINUITY`; DASH manifests go on
+  with a new period. Where a notice cannot be spliced (notice stream off air, codecs RTMP or the session's SDP cannot
+  carry, ABR ladders and low-latency HLS, a notice stream without a matching HLS/DASH output) the session ends as
+  with `kill_oldest`; see [docs/viewer-tokens.md](docs/viewer-tokens.md#the-notice-per-protocol).
+- **Tokens bound to one session**: the claim `bind: "session"` (dashboard: *Bind to one session*, CLI `gammity token
+  sign --bind-session`, API `bind_session`) gives a token to the first session that plays it. That session's client
+  (its address; for HLS and DASH also its User-Agent) keeps the token until it expires: other clients get `403 token
+  bound to another session`, and a new session of the same client (a reconnect) replaces the old one. A race ends the
+  other client's session with the new end reason `token_bound`.
+- **RIST inputs and outputs** (`type: "rist"`, librist 0.2.20 built into the binary): caller or listener, the simple,
+  main (default) and advanced profile, PSK encryption (`secret`, AES-128 or AES-256), a recovery buffer (`buffer_ms`),
+  a bandwidth ceiling and further paths in `peers` for bonding (by `weight`) or redundancy (the receiver merges the
+  paths). RIST outputs also work in multiplexes. The input and output status show the link (`transport`: peers, RTT,
+  bitrate, packets missing, recovered and lost, retransmissions, quality) and `/metrics` has `gammity_input_link_*` and
+  `gammity_output_link_*`. Dashboard: a **RIST** card when adding an input or output, the key settings on the form, the
+  rest under *More options*. Tested against ristsender/ristreceiver and TSDuck.
+  See [docs/rist.md](docs/rist.md). Build: librist is vendored and compiled with the `cc` crate (an amendment of AD-4,
+  [docs/decisions/rist.md](docs/decisions/rist.md)); the vendored mbedTLS moved into a crate of its own,
+  `gammity-mbedtls-sys`, shared by libsrt and librist.
+- **RIST authentication.** RIST inputs and outputs (main and advanced profile) can authenticate with SRP: a caller sets
+  `username` and `password`, a listener `users` (or one `username`/`password`). Passwords are redacted like `secret`.
+  `srp_compat` interoperates with librist before 0.2.16 (the 0.2.11 tools of Debian and Ubuntu). See
+  [docs/rist.md](docs/rist.md#authentication-srp).
+- **RIST publish access.** A RIST input takes a `publish` policy (`allow`, `deny`, `backend`; else `auth.publish`) that
+  decides which senders may deliver, by address and, with SRP, by user name. The backend protocol is `rist_publish`. See
+  [docs/rist.md](docs/rist.md#publish-access) and [docs/auth-backend.md](docs/auth-backend.md).
+- **Play a library video in the dashboard**: the page of a video in the media library has a player (mpegts.js, the player
+  of the live view, loaded when you press play) and the chosen file of a fallback or input control has a **Preview**
+  button. The bytes come from the new `GET /api/v1/media/{id}/play` (the same login or token as every other route, `Content-Disposition:
+  inline`, byte ranges so the player reads ahead without loading the whole file); `GET /media/{id}/file` takes ranges too.
+  A browser that cannot decode the codecs (MPEG-2 video, AC-3 or MP2 audio) is told so by name instead of showing a black
+  picture, and **Make a browser preview** makes an H.264 + AAC variant with the existing variant queue (only the sound is
+  encoded when the video is playable); once it is ready it plays instead of the original. A video now reports its
+  `video_codec` and `audio_codec` (read with ffmpeg at upload, and on the first read of a file stored before). Pictures keep
+  their image preview.
+- **Replace file** on the page of a library file: `PUT /api/v1/media/{id}/file` (operator, audited as `media.replace`) puts a
+  new upload under the same id, name and path, so streams that use the file keep using it. It must be the same kind and
+  format (PNG for PNG, JPEG for JPEG, TS or MP4 for a video) and is refused while the file has variants
+  (`409 media_has_variants`: delete them first, they were made from the old content); a variant cannot be replaced
+  (`409 media_is_variant`). A thumbnail address now carries `?v=` (the modified time of the file), so a replaced
+  picture shows at once.
+- **Cluster: a ladder on the CPU moves to a GPU once one has room**: a transcode ladder the scheduler had to place on
+  the CPU (a GPU node that joined late after a cold start, or full GPUs) moves once, make-before-break, to a node where
+  the whole ladder fits on GPUs after that node has had the room for `cluster.scheduler.gpu_upgrade_after_s` (default
+  120 s). At most once per ladder in 10 minutes; ladders moved by hand, exclusive ones and those with
+  `placement.gpu_upgrade: false` stay; `cluster.scheduler.gpu_upgrade: false` switches it off. The jobs view shows where
+  a GPU ladder encodes and "Moved to GPU on n2", the event says the same (cause `gpu_upgrade`). Job reports carry
+  `software`. See [docs/gpu-upgrade.md](docs/gpu-upgrade.md).
+- **ETSI TR 101 290 report** per input and outgoing stream: the priority 1, 2 and 3 indicators with their official names
+  and timing rules (`TS_sync_loss`, `PAT_error_2`, `Continuity_count_error`, `PMT_error_2`, `PID_error`,
+  `Transport_error`, `CRC_error`, `PCR_repetition_error`, `PCR_discontinuity_indicator_error`, `PCR_accuracy_error`,
+  `PTS_error`, `CAT_error`, the NIT, SDT, EIT, RST and TDT errors, `SI_repetition_error`, `Unreferenced_PID`), each
+  with a count, first and last error, the errors of the last minute, 15 minutes and hour and its current state. Measured
+  by the analyzer that already runs on every input and stream, at a few comparisons per packet. Optional DVB SI only
+  counts once its table was seen, PCR accuracy only on a constant bit rate TS, and the T-STD buffer indicators are not
+  measured. New API: `GET /streams/{id}/tr101290` (also as CSV or JSON file) and `POST /streams/{id}/tr101290/reset`,
+  the WebSocket message `stream.tr101290`, the Prometheus families `gammity_stream_tr101290_*` and
+  `gammity_input_tr101290_*` (a counter only for indicators that counted errors), and the alert events
+  `tr101290_p1`, `tr101290_p2` and `tr101290_p3` with thresholds per priority in `monitoring.tr101290` (P1 from 1 error a
+  minute, P2 from 10, P3 off). The stream's Analysis tab shows a TR 101 290 section with a table per priority, Export
+  CSV or JSON and Reset counters. Exporters that send all events now also send `tr101290_p1` and `tr101290_p2`. See
+  [docs/tr101290.md](docs/tr101290.md).
+- **SRT listeners on IPv6.** An `srt` input or output (and the shared SRT port, `srt`) that listens on an interface
+  name can now also bind the IPv6 addresses of that interface: `ip_version` (`v4` default, `v6`, `both`) and
+  `link_local` (also the `fe80::` address, with the interface as its scope). The default is unchanged, so existing
+  listeners keep binding IPv4 only. The status shows the bound addresses, IPv6 ones as `[addr]:port`. Bonded paths follow
+  the same settings. See [docs/outputs.md](docs/outputs.md#srt-listener-addresses).
+- **SRT bonding**: an `srt` input or output can run one connection over 2 to 8 network paths (libsrt socket groups),
+  as caller or listener: `"bonding": "broadcast"` sends every packet over every path (a path can fail without a lost
+  packet, at twice the bandwidth), `"backup"` keeps standby paths that take over when the main path fails. Each path in
+  `paths` has its `host`, `port`, optional `interface` and (backup) `weight`; passphrase, latency and stream id apply to
+  every path. A caller connects lost paths again by itself. The stream page, the API (`inputs[].bonding`,
+  `outputs[].bonding`) and Prometheus (`gammity_input_srt_path_*`, `gammity_output_srt_path_*`) show every path with
+  its state, round-trip time, rate, loss and retransmissions; the dashboard's SRT form has a *Bonding* section under
+  More options. Not on the shared SRT port. libsrt is now built with bonding (`ENABLE_BONDING`). See
+  [docs/srt-bonding.md](docs/srt-bonding.md).
 
 ### Changed
 

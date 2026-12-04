@@ -563,6 +563,18 @@ fn resolve_is_refused_on_listeners() {
 }
 
 #[test]
+fn resolve_is_refused_on_a_bonded_srt_output() {
+    let c = with_output(
+        json!({ "id": "o", "type": "srt", "mode": "caller", "bonding": "broadcast",
+                "paths": [{ "host": "a.example.net", "port": 9000 },
+                          { "host": "b.example.net", "port": 9000 }],
+                "resolve": { "hook": "vault" } }),
+        vec![vault()],
+    );
+    assert_error(&c, "streams[0].outputs[0].resolve", "bonded SRT output");
+}
+
+#[test]
 fn resolve_must_name_an_output_resolve_endpoint() {
     let output = |hook: &str| {
         json!({ "id": "o", "type": "http_push", "url": "https://i.example.net/x.ts",

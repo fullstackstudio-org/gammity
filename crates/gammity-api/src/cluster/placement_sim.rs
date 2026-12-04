@@ -714,6 +714,7 @@ impl Sim {
             settings: &self.settings,
             requests: &requests,
             last_auto_ms: None,
+            upgrades: &crate::cluster::scheduler::GpuUpgrades::default(),
         });
         self.moves += out.moves.iter().filter(|m| m.from.is_some()).count();
         for m in &out.moves {

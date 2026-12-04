@@ -30,6 +30,9 @@ gammity-segment = { path = "crates/gammity-segment", version = "0.8.1" }
 gammity-update = { path = "crates/gammity-update", version = "0.8.1" }
 gammity-transcode = { path = "crates/gammity-transcode", version = "0.8.1" }
 gammity-srt-sys = { path = "crates/gammity-srt-sys", version = "0.8.1" }
+gammity-mbedtls-sys = { path = "crates/gammity-mbedtls-sys", version = "0.8.1" }
+gammity-rist-sys = { path = "crates/gammity-rist-sys", version = "0.8.1" }
+gammity-rist = { path = "crates/gammity-rist", version = "0.8.1" }
 
 gammity-ts = { path = "crates/gammity-ts", version = "0.8.1" }
 

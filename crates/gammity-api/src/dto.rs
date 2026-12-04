@@ -8,6 +8,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+mod access;
 mod cas;
 mod cluster;
 mod drm;
@@ -27,7 +28,9 @@ mod scte35;
 mod srt;
 mod stats;
 mod testing;
+mod tr101290;
 mod transcode;
+pub use access::*;
 pub use cas::*;
 pub use cluster::*;
 pub use drm::*;
@@ -47,6 +50,7 @@ pub use scte35::*;
 pub use srt::*;
 pub use stats::*;
 pub use testing::*;
+pub use tr101290::*;
 pub use transcode::*;
 
 pub use crate::audit::record::{AuditActor, AuditChange, AuditRecord, AuditRecords, AuditStatus};
@@ -972,6 +976,83 @@ pub struct InputInfo {
     /// address of the interface with `interface`); absent when it does not listen.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub listening: Vec<String>,
+    /// Link figures of a transport with retransmission (a `rist` input); absent for others.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub transport: Option<TransportInfo>,
+    /// The paths of a bonded SRT input (`bonding`); absent for every other input.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub bonding: Option<BondingInfo>,
+}
+
+/// Link figures of a transport with retransmission (RIST): how the link below the transport
+/// stream is doing. Counters run since the input or output was created; the others describe
+/// the link right now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TransportInfo {
+    /// The protocol: `rist`.
+    pub protocol: String,
+    /// Peers connected right now.
+    pub peers: u64,
+    /// Round-trip time in microseconds (0 = unknown or no peer).
+    pub rtt_us: u64,
+    /// Bitrate on the wire in bit/s, retransmissions included.
+    pub bitrate_bps: u64,
+    /// Data packets received (input) or sent (output).
+    pub packets: u64,
+    /// Input: packets detected missing (each later recovered or lost).
+    pub missing: u64,
+    /// Input: missing packets recovered by a retransmission.
+    pub recovered: u64,
+    /// Input: packets lost for good (not recovered within the buffer).
+    pub lost: u64,
+    /// Output: packets retransmitted. Input: retransmissions requested.
+    pub retransmitted: u64,
+    /// Input: average time packets spent in the recovery buffer, milliseconds.
+    pub buffer_ms: u64,
+    /// Link quality of the last second in hundredths of a percent (10000 = nothing missing
+    /// or resent).
+    pub quality_hundredths: u64,
+}
+
+/// The paths of a bonded SRT input or output (docs/srt-bonding.md).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BondingInfo {
+    /// `broadcast` or `backup`.
+    pub mode: String,
+    /// Every configured path, in config order.
+    pub paths: Vec<BondingPathInfo>,
+}
+
+/// One path of a bonded SRT connection. The counters are those of the path's current link,
+/// since it connected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BondingPathInfo {
+    /// The path as configured (`host:port`; `*:port` for a listener on all addresses).
+    pub address: String,
+    /// The local network interface of the path.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub interface: Option<String>,
+    /// `active` (carries the stream), `standby` (up, waiting: backup bonding), `connecting`,
+    /// `broken` (the link just broke) or `down` (no link).
+    pub state: String,
+    /// The peer of the link.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub peer: Option<String>,
+    /// Round-trip time in microseconds.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub rtt_us: Option<u64>,
+    /// Current rate in kbit/s (received for an input, sent for an output).
+    pub rate_kbps: u64,
+    /// Data packets (received or sent), retransmissions included.
+    pub packets: u64,
+    /// Packets lost (input: detected; output: reported by the peer).
+    pub lost: u64,
+    /// Packets retransmitted.
+    pub retransmitted: u64,
+    /// Packets dropped as too late.
+    pub dropped: u64,
+    /// Bytes (received or sent).
+    pub bytes: u64,
 }
 
 /// The state and figures of a `capture` input: the device, what it negotiated and how
@@ -1445,10 +1526,18 @@ pub struct OutputInfo {
     /// nothing). Absent for every other output.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub gate_open: Option<bool>,
-    /// The local addresses an SRT listener output is bound to right now (`ip:port`); absent
-    /// when it does not listen (outputs on the shared SRT port: see `GET /srt`).
+    /// The local addresses an SRT or RIST listener output is bound to right now
+    /// (`ip:port`); absent when it does not listen (outputs on the shared SRT port: see
+    /// `GET /srt`).
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub listening: Vec<String>,
+    /// Link figures of a transport with retransmission (a `rist` output); absent for others.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub transport: Option<TransportInfo>,
+    /// The paths of a bonded SRT output (`bonding`; a listener shows its first caller);
+    /// absent for every other output.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub bonding: Option<BondingInfo>,
 }
 
 /// The state of an HTTP push, in the stream detail.
@@ -1587,6 +1676,10 @@ pub struct SessionInfo {
     /// Authenticated user, if known.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub user: Option<String>,
+    /// The viewer id of the signed token that admitted the session (`sub`): the per-viewer
+    /// stream limit counts sessions by it.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub viewer: Option<String>,
     /// Query parameters of the request, with credentials redacted.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub query: Vec<SessionParam>,
@@ -2250,6 +2343,9 @@ pub enum ServerMessage {
     /// The PSI/SI tree of one side of a stream changed (topic `stream:<id>`).
     #[serde(rename = "stream.psi")]
     StreamPsi(Box<StreamPsi>),
+    /// The ETSI TR 101 290 report of one side of a stream changed (topic `stream:<id>`).
+    #[serde(rename = "stream.tr101290")]
+    StreamTr101290(Box<StreamTr101290>),
     /// All multiplexes; sent after subscribing to `multiplexes` and after a resync.
     #[serde(rename = "multiplexes.snapshot")]
     MuxesSnapshot(MuxesSnapshot),
@@ -4046,10 +4142,19 @@ struct ApiTypes {
     stream_status: StreamStatus,
     psi: PsiResponse,
     pids: PidsResponse,
+    tr101290: Tr101290Response,
     pid_select: PidSelectResponse,
     stream_media: StreamMedia,
     stream_quality: StreamQualityReport,
     session: SessionInfo,
+    signed_backends: Vec<SignedBackendInfo>,
+    signed_backend_write: SignedBackendWrite,
+    signing_key_secret: SigningKeySecret,
+    signed_token: SignedToken,
+    create_signed_backend: CreateSignedBackend,
+    rotate_signing_key: RotateSigningKey,
+    sign_token_request: SignTokenRequest,
+    revoke_token: RevokeToken,
     system: SystemInfo,
     optimize_report: crate::optimize::Report,
     update_status: UpdateStatus,

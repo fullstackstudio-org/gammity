@@ -7,11 +7,11 @@ import type { CfgStream } from './streamcfg';
 import { partIdOf, renditionIds } from './transcode/inline.ts';
 import { onSharedPort, sharedCallerUrl, sharedSrtPort, srtRouteName } from './srtshared.ts';
 
-export type PlayGroup = 'web' | 'srt' | 'rtmp' | 'rtsp' | 'push';
+export type PlayGroup = 'web' | 'srt' | 'rist' | 'rtmp' | 'rtsp' | 'push';
 
 export interface PlayUrl {
   group: PlayGroup;
-  /** Protocol badge: `Player` (the embeddable page), `Realtime` (that page over WebRTC), `WHEP`, `HLS`, `DASH`, `HTTP-TS`, `Radio`, `JPEG`, `SRT`, `RTMP`, `RTMPS`, `RTSP`, `RTSPS`, `UDP`, `RTP`. */
+  /** Protocol badge: `Player` (the embeddable page), `Realtime` (that page over WebRTC), `WHEP`, `HLS`, `DASH`, `HTTP-TS`, `Radio`, `JPEG`, `SRT`, `RIST`, `RTMP`, `RTMPS`, `RTSP`, `RTSPS`, `UDP`, `RTP`. */
   protocol: string;
   /** The output (`id` of the stream's `outputs[]`) the address belongs to. */
   output: string;
@@ -116,6 +116,17 @@ export function playUrls(stream: CfgStream, config: unknown, here: { protocol: s
           out.push({ group: 'srt', protocol: 'SRT', output: o.id, url: `srt://${host}:${port ?? ''}${streamid ? `?streamid=${streamid}` : ''}`, enabled });
         } else {
           out.push({ group: 'push', protocol: 'SRT', output: o.id, url: `srt://${str('host') ?? ''}:${port ?? ''}${streamid ? `?streamid=${streamid}` : ''}`, enabled });
+        }
+        break;
+      }
+      case 'rist': {
+        // A listener is played from the server's address, a caller is a destination (like SRT).
+        const port = num('port');
+        if (str('mode') === 'listener') {
+          const host = here.hostname.includes(':') ? `[${here.hostname}]` : here.hostname;
+          out.push({ group: 'rist', protocol: 'RIST', output: o.id, url: `rist://${host}:${port ?? ''}`, enabled });
+        } else {
+          out.push({ group: 'push', protocol: 'RIST', output: o.id, url: `rist://${str('host') ?? ''}:${port ?? ''}`, enabled });
         }
         break;
       }

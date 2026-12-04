@@ -77,6 +77,8 @@ const MATRIX: &[(On, &str, Level)] = &[
     // Stream actions. Enable/disable write `enabled` back to the file but count as stream
     // actions, like restart.
     (On::Post, "/streams/*/restart", Level::Operate),
+    // Clearing the TR 101 290 counters of a stream changes no config, like a restart.
+    (On::Post, "/streams/*/tr101290/reset", Level::Operate),
     (On::Post, "/streams/*/input", Level::Operate),
     // Inserting an SCTE-35 cue (an ad break now) is a stream action; reading the cues is for
     // every dashboard role through the default.
@@ -94,6 +96,8 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Delete, "/media/*", Level::Operate),
     // Making a variant of a library file (ffmpeg in the background) is an operator action too.
     (On::Post, "/media/*/variants", Level::Operate),
+    // Replacing the stored file of a library item keeps its id and name: an operator action.
+    (On::Put, "/media/*/file", Level::Operate),
     // Multiplex actions, like the stream ones. Creating, replacing, patching and deleting a
     // multiplex is admin through the default for mutating methods.
     (On::Post, "/multiplexes/*/restart", Level::Operate),
@@ -221,6 +225,11 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Get, "/cluster/secret/rotation", Level::Admin),
     (On::Get, "/users", Level::Admin),
     (On::Get, "/users/*", Level::Admin),
+    // Signed viewer tokens: reading the keys (public parts only) is for every dashboard role;
+    // signing, rotating, revoking and showing a secret are admin through the default for
+    // mutating methods (stated here so a later default cannot open them).
+    (On::Post, "/access/signed/*/sign", Level::Admin),
+    (On::Post, "/access/signed/*/keys/*/secret", Level::Admin),
 ];
 
 fn path_matches(pattern: &str, path: &str) -> bool {
@@ -282,6 +291,11 @@ mod tests {
             required(&Method::POST, "/streams/a/restart"),
             Level::Operate
         );
+        assert_eq!(
+            required(&Method::POST, "/streams/a/tr101290/reset"),
+            Level::Operate
+        );
+        assert_eq!(required(&Method::GET, "/streams/a/tr101290"), Level::Read);
         assert_eq!(required(&Method::DELETE, "/sessions/7"), Level::Operate);
         assert_eq!(
             required(&Method::DELETE, "/rtmp/publishers/7"),
@@ -297,6 +311,14 @@ mod tests {
         assert_eq!(
             required(&Method::DELETE, "/media/m0123456789ab"),
             Level::Operate
+        );
+        assert_eq!(
+            required(&Method::PUT, "/media/m0123456789ab/file"),
+            Level::Operate
+        );
+        assert_eq!(
+            required(&Method::GET, "/media/m0123456789ab/play"),
+            Level::Read
         );
         assert_eq!(required(&Method::GET, "/link"), Level::Read);
         assert_eq!(

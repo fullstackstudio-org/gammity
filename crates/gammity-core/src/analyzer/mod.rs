@@ -17,8 +17,9 @@
 //! Measured: packets, bitrate (total and per PID, 1 s window), CC errors per PID, sync byte
 //! errors, TEI, the scrambled flag (`transport_scrambling_control`), PES errors ([`pes`]),
 //! PCR interval, discontinuities and jitter ([`pcr`]), "on air", the PAT/PMT model and the
-//! PSI/SI tree (CAT, NIT, SDT, EIT p/f, TDT/TOT), and the closed caption channels of video
-//! PIDs (the caption data in the first packet of every video PES).
+//! PSI/SI tree (CAT, NIT, SDT, EIT p/f, TDT/TOT), the closed caption channels of video
+//! PIDs (the caption data in the first packet of every video PES), and the ETSI TR 101 290
+//! indicators ([`tr101290`]), published once per window like the PID table.
 //!
 //! "On air" means: the PAT and a PMT are known *and* elementary-stream data arrived in the
 //! last window. PSI alone does not count, because the stream's PSI carousel keeps sending
@@ -30,7 +31,8 @@
 //! per PID seen ([`pids`]) and at most [`pcr::MAX_PCR_PIDS`] PCR trackers of about 130 bytes.
 //! With 200 PIDs that is about 30 KiB ([`Analyzer::state_bytes`]). The PSI/SI tree and the
 //! section reassembly buffers (4 KiB per PSI/SI PID, allocated on its first section) come on
-//! top of that.
+//! top of that, and so do the TR 101 290 timers per sub-table and the error-rate buckets of
+//! an indicator (about 500 bytes, allocated on its first error).
 
 pub mod bitrate;
 pub mod cc;
@@ -40,12 +42,14 @@ pub mod pes;
 pub mod pids;
 pub mod psi;
 pub mod psi_tree;
+pub mod tr101290;
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use gammity_ts::TsPacket;
 use gammity_ts::packet::{SYNC_BYTE, TS_PACKET_SIZE};
 use tokio::sync::watch;
@@ -64,6 +68,7 @@ pub use pes::{PesEvent, PesState};
 pub use pids::PidSnapshot;
 pub use psi::{PmtEntry, ProgramFilter, PsiChange, PsiSnapshot, PsiTracker};
 pub use psi_tree::{EitPf, PsiTreeSnapshot, SiSnapshot, SiTracker};
+pub use tr101290::{Indicator, IndicatorSnapshot, IndicatorStatus, Tr101290Snapshot};
 
 use pids::{NO_PCR, PidTable};
 use psi::PidSet;
@@ -99,6 +104,10 @@ struct Shared {
     tree: watch::Sender<Option<Arc<PsiTreeSnapshot>>>,
     /// SCTE-35 cues (locked only when a cue arrives or is read).
     scte35: std::sync::Mutex<crate::scte35::Scte35Log>,
+    /// The TR 101 290 report of the last window that changed it.
+    tr101290: ArcSwapOption<Tr101290Snapshot>,
+    /// Bumped to ask the analyzer to reset its TR 101 290 counters.
+    tr101290_reset: AtomicU64,
 }
 
 impl fmt::Debug for AnalyzerHandle {
@@ -139,7 +148,26 @@ impl AnalyzerHandle {
             psi: watch::Sender::new(None),
             tree: watch::Sender::new(None),
             scte35: std::sync::Mutex::default(),
+            tr101290: ArcSwapOption::empty(),
+            tr101290_reset: AtomicU64::new(0),
         }))
+    }
+
+    /// The latest TR 101 290 report (`None` before the first window, or when nothing feeds
+    /// this handle any more).
+    pub fn tr101290(&self) -> Option<Arc<Tr101290Snapshot>> {
+        self.0.tr101290.load_full()
+    }
+
+    /// Revision of the latest TR 101 290 report (0 when there is none), without cloning it.
+    pub fn tr101290_revision(&self) -> u64 {
+        self.0.tr101290.load().as_ref().map_or(0, |r| r.revision)
+    }
+
+    /// Asks the analyzer to reset its TR 101 290 counters; it does so when its next window
+    /// closes (within a second).
+    pub fn reset_tr101290(&self) {
+        self.0.tr101290_reset.fetch_add(1, Ordering::Relaxed);
     }
 
     fn scte35_log(&self) -> std::sync::MutexGuard<'_, crate::scte35::Scte35Log> {
@@ -256,6 +284,7 @@ impl AnalyzerHandle {
         s.pids.store(Arc::new(Vec::new()));
         s.psi.send_if_modified(|psi| psi.take().is_some());
         s.tree.send_if_modified(|tree| tree.take().is_some());
+        s.tr101290.store(None);
     }
 }
 
@@ -308,6 +337,8 @@ struct Totals {
     pcr_disc: u64,
     pcr_rep: u64,
     psi_changed: bool,
+    /// TR 101 290 errors per indicator.
+    tr: tr101290::Tally,
 }
 
 /// The analyzer. See the module docs.
@@ -332,6 +363,12 @@ pub struct Analyzer {
     triplets: Vec<gammity_ts::cea608::CcTriplet>,
     /// Section reassembly per SCTE-35 PID of the PMTs.
     scte35: Vec<(u16, gammity_ts::SectionAssembler)>,
+    /// TR 101 290 state.
+    tr: tr101290::Tr101290,
+    /// The reset request of the handle last acted on.
+    tr_reset_seen: u64,
+    /// Arrival time of the current batch, nanoseconds since `epoch`.
+    now_ns: u64,
 }
 
 /// Windows a caption channel stays listed after it was last seen.
@@ -373,6 +410,8 @@ impl CaptionProbe {
 /// First PID that is not reserved for PSI/SI tables (PAT, CAT, NIT, SDT, EIT, TDT, ...).
 const FIRST_ES_PID: u16 = 0x0020;
 const PID_NULL: u16 = 0x1FFF;
+/// PID of the DVB running status table.
+const PID_RST: u16 = 0x0013;
 
 impl fmt::Debug for Analyzer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -411,6 +450,9 @@ impl Analyzer {
             captions: Vec::new(),
             triplets: Vec::new(),
             scte35: Vec::new(),
+            tr: tr101290::Tr101290::new(),
+            tr_reset_seen: 0,
+            now_ns: 0,
         }
     }
 
@@ -446,10 +488,25 @@ impl Analyzer {
     ) {
         let arrival_ns =
             u64::try_from(now.saturating_duration_since(self.epoch).as_nanos()).unwrap_or(u64::MAX);
+        self.now_ns = arrival_ns;
+        self.tr.begin_batch(arrival_ns);
         let mut t = Totals::default();
         for raw in packets {
             self.packet(raw, arrival_ns, &mut t);
         }
+        // The checks the analyzer already does are TR 101 290 indicators as well.
+        for (indicator, n) in [
+            (Indicator::SyncByteError, t.sync_errors),
+            (Indicator::TransportError, t.tei),
+            (Indicator::ContinuityCountError, t.cc_errors),
+            (Indicator::PcrRepetitionError, t.pcr_rep),
+            (Indicator::PcrDiscontinuityIndicatorError, t.pcr_disc),
+        ] {
+            if let Some(slot) = t.tr.get_mut(indicator.index()) {
+                *slot = slot.saturating_add(u32::try_from(n).unwrap_or(u32::MAX));
+            }
+        }
+        self.tr.batch(t.count, &t.tr, arrival_ns);
         self.window_es_packets = self.window_es_packets.saturating_add(t.es);
         let s = &self.handle.0;
         s.packets.add(t.count);
@@ -480,10 +537,15 @@ impl Analyzer {
     #[inline]
     fn packet(&mut self, raw: &[u8; TS_PACKET_SIZE], arrival_ns: u64, t: &mut Totals) {
         t.count += 1;
+        self.tr.packet_index += 1;
         if raw[0] != SYNC_BYTE {
             t.sync_errors += 1;
+            if self.tr.sync_bad() {
+                tr101290::bump(&mut t.tr, Indicator::TsSyncLoss);
+            }
             return;
         }
+        self.tr.sync_good();
         let p = TsPacket::new(raw);
         if p.tei() {
             t.tei += 1;
@@ -522,6 +584,10 @@ impl Analyzer {
                     t.pes_length += 1;
                 }
             }
+            if p.pusi() && self.tr.wants_pts(pid) && p.payload().is_some_and(tr101290::pes_has_pts)
+            {
+                self.tr.pts(pid, arrival_ns, &mut t.tr);
+            }
         }
         // PCR flag: adaptation field present, at least 7 bytes long, PCR_flag set.
         if raw[3] & 0x20 != 0 && raw[4] >= 7 && raw[5] & 0x10 != 0 {
@@ -533,11 +599,15 @@ impl Analyzer {
                 state.pcr = slot;
             }
             if let (Some(tracker), Some(value)) = (self.pcrs.get_mut(usize::from(slot)), p.pcr()) {
-                match tracker.push(value.to_27mhz(), arrival_ns, raw[5] & 0x80 != 0) {
+                let ticks = value.to_27mhz();
+                let event = tracker.push(ticks, arrival_ns, raw[5] & 0x80 != 0);
+                match event {
                     PcrEvent::Discontinuity => t.pcr_disc += 1,
                     PcrEvent::Repetition => t.pcr_rep += 1,
                     _ => {}
                 }
+                let continuous = matches!(event, PcrEvent::Ok | PcrEvent::Repetition);
+                self.tr.pcr(usize::from(slot), ticks, continuous, &mut t.tr);
             }
         }
         if p.pusi()
@@ -556,12 +626,30 @@ impl Analyzer {
             c.probe.clear();
         }
         if self.psi.is_psi_pid(pid) {
-            if self.psi.push(&p).any() {
+            if p.is_scrambled() {
+                // PAT and PMT must be sent in the clear.
+                let which = if pid == 0 {
+                    Indicator::PatError2
+                } else {
+                    Indicator::PmtError2
+                };
+                tr101290::bump(&mut t.tr, which);
+            }
+            let (tr, tally) = (&mut self.tr, &mut t.tr);
+            let change = self.psi.push_observed(&p, |pid, section| {
+                tr.on_section(pid, section, arrival_ns, tally);
+            });
+            if change.any() {
                 t.psi_changed = true;
                 self.on_psi_change();
             }
         } else if self.si.is_si_pid(pid) {
-            self.tree_dirty |= self.si.push(&p);
+            let (tr, tally) = (&mut self.tr, &mut t.tr);
+            self.tree_dirty |= self.si.push_observed(&p, |pid, section| {
+                tr.on_section(pid, section, arrival_ns, tally);
+            });
+        } else if pid == PID_RST {
+            self.tr.rst_packet(&p, arrival_ns, &mut t.tr);
         } else if pid >= FIRST_ES_PID && pid != PID_NULL {
             t.es += 1;
             if !self.scte35.is_empty()
@@ -607,6 +695,7 @@ impl Analyzer {
                 }
             }
         }
+        self.tr.set_psi(self.psi_refs(), self.now_ns);
         self.scte35.retain(|(pid, _)| scte.contains(pid));
         for pid in scte {
             if !self.scte35.iter().any(|(p, _)| *p == pid) {
@@ -627,6 +716,37 @@ impl Analyzer {
         }
     }
 
+    /// What TR 101 290 needs to know of the PAT and PMTs.
+    fn psi_refs(&self) -> tr101290::PsiRefs {
+        let mut refs = tr101290::PsiRefs {
+            nit_pid: self.psi.pat().and_then(gammity_ts::Pat::network_pid),
+            complete: self.psi.pat().is_some(),
+            ..tr101290::PsiRefs::default()
+        };
+        for (_, pmt_pid, pmt) in self.psi.programs() {
+            refs.pmt_pids.push(pmt_pid);
+            let Some(pmt) = pmt else {
+                refs.complete = false;
+                continue;
+            };
+            if pmt.pcr_pid != PID_NULL {
+                refs.es_pids.push(pmt.pcr_pid);
+            }
+            tr101290::ca_pids(&pmt.program_descriptors, &mut refs.ecm_pids);
+            for es in &pmt.streams {
+                refs.es_pids.push(es.pid);
+                tr101290::ca_pids(&es.descriptors, &mut refs.ecm_pids);
+                if matches!(
+                    es.kind(),
+                    gammity_ts::StreamKind::Video | gammity_ts::StreamKind::Audio
+                ) {
+                    refs.pts_pids.push(es.pid);
+                }
+            }
+        }
+        refs
+    }
+
     /// Closes the bitrate window when due and publishes the per-PID table (and the PSI/SI
     /// tree when a section changed). Call this periodically too, so a source that stops
     /// sending is seen as off air.
@@ -634,6 +754,40 @@ impl Analyzer {
         let Some((elapsed, bytes)) = self.window.roll(now) else {
             return;
         };
+        let now_ns =
+            u64::try_from(now.saturating_duration_since(self.epoch).as_nanos()).unwrap_or(u64::MAX);
+        let reset = self.handle.0.tr101290_reset.load(Ordering::Relaxed);
+        if reset != self.tr_reset_seen {
+            self.tr_reset_seen = reset;
+            self.tr.reset_counts();
+        }
+        {
+            // TR 101 290 per window: PID_error, Unreferenced_PID, CAT_error; before the
+            // window counters of the PID table are cleared below.
+            let pids = &self.pids;
+            let present: Vec<u16> = if self.tr.psi_complete() {
+                pids.pids
+                    .iter()
+                    .filter(|st| st.window_packets > 0 && !self.tr.is_known(st.pid))
+                    .map(|st| st.pid)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let scrambled = pids.pids.iter().any(|st| st.window_scrambled);
+            let nulls = pids.get(PID_NULL).is_some_and(|st| st.window_packets > 0);
+            self.tr.window(
+                &tr101290::WindowFacts {
+                    now: now_ns,
+                    elapsed_ns: u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX),
+                    present: &present,
+                    scrambled,
+                    bps: bps(bytes, elapsed),
+                    null_packets: nulls,
+                },
+                |pid| pids.get(pid).is_some_and(|st| st.window_packets > 0),
+            );
+        }
         let mut jitter = 0u64;
         let pcr_stats: Vec<PcrSnapshot> = self
             .pcrs
@@ -694,6 +848,9 @@ impl Analyzer {
                 self.si.snapshot(),
             )));
         }
+        if let Some(report) = self.tr.publish(now_ns) {
+            s.tr101290.store(Some(Arc::new(report)));
+        }
     }
 
     /// Forgets continuity, PES, PCR and PSI state (for example after an input restart);
@@ -709,6 +866,7 @@ impl Analyzer {
         self.psi.reset();
         self.si.reset();
         self.pes_pids.clear();
+        self.tr.reset_timing();
     }
 }
 

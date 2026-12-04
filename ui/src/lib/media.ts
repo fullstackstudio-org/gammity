@@ -39,7 +39,7 @@ export function rootOf<T extends MediaItem>(items: T[], item: T): T {
 }
 
 /** The URL of the stored file (`GET /media/{id}/file`). */
-export const fileUrl = (item: Pick<MediaFile, 'thumbnail_url'>): string => item.thumbnail_url.replace(/\/thumbnail$/, '/file');
+export const fileUrl = (item: Pick<MediaFile, 'thumbnail_url'>): string => item.thumbnail_url.replace(/\/thumbnail(\?.*)?$/, '/file');
 
 /** What an input points to: the `path` of an `image` or a looping `file` input. */
 export type FallbackMode = 'none' | 'picture' | 'video';

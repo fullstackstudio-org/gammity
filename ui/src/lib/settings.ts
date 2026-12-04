@@ -74,7 +74,7 @@ export interface EmptyList {
 export type LeadKey = 'updates' | 'hardware' | 'geoip' | 'hooks';
 
 /** A live block drawn above the form of a section (state that sits next to the setting it belongs to). */
-export type BlockKey = 'alertrules' | 'users' | 'tokens' | 'cas-live' | 'host' | 'link' | 'cluster' | 'drm' | 'tls';
+export type BlockKey = 'alertrules' | 'users' | 'tokens' | 'viewer-tokens' | 'cas-live' | 'host' | 'link' | 'cluster' | 'drm' | 'tls';
 
 export interface Section {
   key: SectionKey;
@@ -144,7 +144,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
             only: ['listen', 'tcp_listen', 'public_ips', 'stun_server'],
           },
           { path: 'srt', title: 'SRT', intro: 'One port for all SRT outputs; callers pick the stream by stream id.', only: ['port'] },
-          { path: 'srt', title: 'Shared SRT port', only: ['interface', 'default_stream'], advanced: true, parent: 'SRT' },
+          { path: 'srt', title: 'Shared SRT port', only: ['interface', 'ip_version', 'link_local', 'default_stream'], advanced: true, parent: 'SRT' },
           { path: 'http', title: 'Playlist', intro: 'An M3U playlist of the streams that players and middleware can load.', only: ['playlist'] },
           { path: 'http', title: 'Cross-origin and proxies', intro: 'Reverse proxies in front of gammity, and which other websites may call the API or embed the player.', only: ['trusted_proxies', 'cors_origins', 'embed_origins', 'metrics_public'], advanced: true, parent: 'Listeners' },
           { path: 'rtmp', title: 'RTMP publishing', only: ['app', 'max_connections', 'max_connections_per_ip'], advanced: true, parent: 'RTMP server' },
@@ -234,7 +234,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
         title: 'Access',
         context: 'Who may sign in, watch and publish.',
         kind: 'form',
-        blocks: ['users', 'tokens'],
+        blocks: ['users', 'tokens', 'viewer-tokens'],
         owns: ['users', 'api_tokens'],
         groups: [
           { path: 'auth', title: 'Two-factor sign-in', intro: 'Ask for a code from an authenticator app at sign-in. Everyone may turn it on for their own account; this decides who has to.', only: ['require_2fa'] },
@@ -303,6 +303,12 @@ export const MENU: { title: string; sections: Section[] }[] = [
             title: 'Certificate expiry',
             intro: 'How many days before the HTTPS certificate of a listener expires an alert goes out (once more when it has expired). 0 turns it off.',
             only: ['tls_expiry_days'],
+          },
+          {
+            path: 'monitoring',
+            title: 'TR 101 290 alerts',
+            intro: 'How many TR 101 290 errors of a priority in one minute, on a stream or one of its inputs, send an alert. 0 turns it off; priority 3 is off by default because many IP streams carry no DVB service information.',
+            only: ['tr101290'],
           },
           { path: 'monitoring', title: 'Dashboard link', intro: 'The address of this dashboard, put in alerts so a click opens the stream.', only: ['dashboard_url'], advanced: true, parent: 'Exporters' },
         ],

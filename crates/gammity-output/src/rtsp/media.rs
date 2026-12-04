@@ -246,6 +246,20 @@ impl MediaReader {
         &self.readiness
     }
 
+    /// The codecs the PMT announces for the tracks: the video (track 0) and the audio tracks
+    /// RTSP can carry, in track order. `None` until a PMT RTSP can send was seen.
+    pub(crate) fn codecs(&self) -> Option<(Option<VideoCodec>, Vec<AudioCodec>)> {
+        let plan = self.plan.as_ref()?;
+        Some((
+            plan.video.map(|(_, codec)| codec),
+            plan.audio
+                .iter()
+                .flatten()
+                .map(|&(_, codec, _)| codec)
+                .collect(),
+        ))
+    }
+
     /// The current description.
     pub(crate) fn desc(&self) -> &MediaDesc {
         &self.desc

@@ -233,6 +233,22 @@ pub fn router_with_api(
                     post(routes::multiplexes::disable),
                 )
                 .route(
+                    "/access/signed",
+                    get(routes::access::list).post(routes::access::create),
+                )
+                .route("/access/signed/{id}/keys", post(routes::access::rotate))
+                .route(
+                    "/access/signed/{id}/keys/{kid}",
+                    delete(routes::access::remove_key),
+                )
+                .route(
+                    "/access/signed/{id}/keys/{kid}/secret",
+                    post(routes::access::reveal),
+                )
+                .route("/access/signed/{id}/jwks", get(routes::access::jwks))
+                .route("/access/signed/{id}/sign", post(routes::access::sign))
+                .route("/access/signed/{id}/revoke", post(routes::access::revoke))
+                .route(
                     "/users",
                     get(routes::users::list).post(routes::users::create),
                 )
@@ -250,6 +266,7 @@ pub fn router_with_api(
                 .route("/streams/{id}/quality", get(stream_quality))
                 .route("/streams/{id}/psi", get(stream_psi))
                 .route("/streams/{id}/pids", get(stream_pids))
+                .route("/streams/{id}/tr101290", get(routes::tr101290::get))
                 .route("/streams/{id}/pids/select", get(routes::pid_select::get))
                 .route("/streams/{id}/media", get(stream_media))
                 .route("/streams/{id}/preview.jpg", get(routes::preview::get))
@@ -307,6 +324,10 @@ pub fn router_with_api(
                 .route("/servers", get(routes::servers::list))
                 .route("/servers/overview", get(routes::servers::overview))
                 .route("/streams/{id}/restart", post(restart_stream))
+                .route(
+                    "/streams/{id}/tr101290/reset",
+                    post(routes::tr101290::reset),
+                )
                 .route("/streams/{id}/input", post(select_input))
                 .route(
                     "/streams/{id}/scte35",
@@ -445,7 +466,14 @@ pub fn router_with_api(
                     "/media/{id}/thumbnail",
                     get(routes::media_library::thumbnail),
                 )
-                .route("/media/{id}/file", get(routes::media_library::file))
+                .route(
+                    "/media/{id}/file",
+                    get(routes::media_library::file)
+                        .put(routes::media_library::replace)
+                        // Like an upload: streamed to disk and capped by `settings.media`.
+                        .layer(axum::extract::DefaultBodyLimit::disable()),
+                )
+                .route("/media/{id}/play", get(routes::media_library::play))
                 .route(
                     "/media/{id}/variants",
                     axum::routing::post(routes::media_library::create_variant),

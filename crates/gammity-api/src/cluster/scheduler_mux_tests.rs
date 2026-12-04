@@ -64,6 +64,7 @@ fn run_req(
         settings: &Settings::for_lease(3000, RebalanceMode::Manual),
         requests,
         last_auto_ms: None,
+        upgrades: &crate::cluster::scheduler::GpuUpgrades::default(),
     })
 }
 

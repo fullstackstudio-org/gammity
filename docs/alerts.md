@@ -51,6 +51,7 @@ answer is waited out as the receiver asks (`Retry-After`, Telegram's `retry_afte
 | `input_down`, `input_up` | an input became unavailable or available | `input`, `reason` |
 | `all_failed` | every input of a stream failed | `reason` |
 | `errors_high` | continuity errors reached `errors_threshold` (once per episode) | `value`, `reason` |
+| `tr101290_p1`, `tr101290_p2`, `tr101290_p3` | the [TR 101 290](tr101290.md) errors of that priority over the last minute, on the outgoing stream or an input, reached `monitoring.tr101290.p1_threshold` (default 1), `p2_threshold` (default 10) or `p3_threshold` (default 0: off); once per episode | `input` (absent for the outgoing stream), `value`, `reason` (the indicators) |
 | `black_start`, `black_end`, `freeze_start`, `freeze_end`, `silence_start`, `silence_end`, `loudness_out_of_range`, `loudness_in_range` | quality monitoring ([quality.md](quality.md)) | `reason` |
 | `session_start`, `session_end` | a client session started or ended (opt-in) | `session` (webhook only) |
 | `rtmp_publish_start`, `rtmp_publish_end` | a publisher connected to or left an RTMP listener input (opt-in) | `input`, `reason` |

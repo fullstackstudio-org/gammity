@@ -522,6 +522,12 @@ impl StatsHub {
                                 .collect()
                         })
                         .unwrap_or_default(),
+                    transport: running
+                        .and_then(|o| o.stats.transport.get())
+                        .map(|t| convert::transport_info(t)),
+                    bonding: running
+                        .and_then(|o| o.stats.bond.get())
+                        .map(|b| convert::bonding_info(&b)),
                 }
             })
             .collect();

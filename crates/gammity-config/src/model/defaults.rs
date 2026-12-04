@@ -57,6 +57,9 @@ default_value!(preview_concurrency: u32 = 2);
 default_value!(ocr_threads: u32 = 1);
 default_value!(yes: bool = true);
 default_value!(tls_expiry_days: u32 = 14);
+default_value!(tr101290_p1_threshold: u32 = 1);
+default_value!(tr101290_p2_threshold: u32 = 10);
+default_value!(tr101290_p3_threshold: u32 = 0);
 default_value!(session_retention_days: u32 = 90);
 default_value!(media_max_video_mb: u32 = 500);
 default_value!(audit_retention_days: u32 = 365);
@@ -73,6 +76,9 @@ default_value!(auth_timeout_ms: u32 = 2000);
 default_value!(auth_cache_s: u32 = 30);
 default_value!(auth_deny_cache_s: u32 = 5);
 default_value!(auth_max_concurrency: u32 = 32);
+default_value!(token_leeway_s: u32 = 30);
+default_value!(signed_recheck_s: u32 = 60);
+default_value!(notice_s: u32 = 300);
 
 // logging
 default_value!(ring_size: u32 = 2000);
@@ -129,6 +135,7 @@ default_value!(hls_segment_timeout_s: u32 = 10);
 default_value!(hls_live_edge_segments: u32 = 3);
 default_value!(srt_latency_ms: u32 = 120);
 default_value!(srt_connect_timeout_s: u32 = 5);
+default_value!(rist_buffer_ms: u32 = 1000);
 default_value!(srt_shared_port: u16 = 8891);
 default_value!(rtsp_connect_timeout_s: u32 = 5);
 default_value!(stable_delay_s: u32 = 15);

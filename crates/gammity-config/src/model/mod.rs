@@ -24,6 +24,7 @@ mod pid;
 mod provisioning;
 mod push;
 mod quality;
+mod rist;
 mod rtmp;
 mod rtsp;
 mod settings;
@@ -46,8 +47,9 @@ pub use adapter::{
     UnicablePosition, parse_hex_command,
 };
 pub use auth::{
-    ApiToken, Auth, AuthBackend, AuthFormat, AuthMethod, AuthOnError, HttpAuthBackend, PlayPolicy,
-    PlayRequire, Require2fa, Role, StaticAuthBackend, StaticToken, StaticUser, User, UserTotp,
+    ApiToken, Auth, AuthBackend, AuthFormat, AuthMethod, AuthOnError, HttpAuthBackend,
+    OnViewerLimit, PlayPolicy, PlayRequire, Require2fa, Role, SignedAuthBackend, SigningAlg,
+    SigningKey, StaticAuthBackend, StaticToken, StaticUser, User, UserTotp, ViewerLimits,
 };
 pub use cas::{
     BissChecksum, BissDescramble, BissEDescramble, BissScramble, CaMode, Caid, CamDescramble,
@@ -64,11 +66,12 @@ pub use clients::{
 pub use cluster::{
     BalancerSettings, BalancerZone, Cluster, ClusterGroup, ClusterNode, ClusterRole,
     ClusterStandby, ClusterSync, ClusterTls, ClusterTransport, DvrFallback, DvrPlacement, Hop,
-    HopSource, MAX_BALANCER_ZONES, MAX_CLUSTER_NODES, MAX_DVR_REPLICAS, MAX_LEASE_MS,
-    MAX_PLACEMENT_PRIORITY, MAX_STANDBY_DEAD_AFTER_MS, MAX_STANDBY_PREEMPT_DELAY_MS,
-    MAX_STANDBY_WITNESSES, MAX_TRANSPORT_RULES, MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS,
-    MIN_STANDBY_DEAD_AFTER_MS, MuxPlacement, NodeCapacity, RebalanceMode, SchedulerSettings,
-    StreamPlacement, TranscoderPlacement, TransportRule, WitnessTarget, ZONE_SELECTOR,
+    HopSource, MAX_BALANCER_ZONES, MAX_CLUSTER_NODES, MAX_DVR_REPLICAS, MAX_GPU_UPGRADE_AFTER_S,
+    MAX_LEASE_MS, MAX_PLACEMENT_PRIORITY, MAX_STANDBY_DEAD_AFTER_MS, MAX_STANDBY_PREEMPT_DELAY_MS,
+    MAX_STANDBY_WITNESSES, MAX_TRANSPORT_RULES, MIN_CLUSTER_SECRET_LEN, MIN_GPU_UPGRADE_AFTER_S,
+    MIN_LEASE_MS, MIN_STANDBY_DEAD_AFTER_MS, MuxPlacement, NodeCapacity, RebalanceMode,
+    SchedulerSettings, StreamPlacement, TranscoderPlacement, TransportRule, WitnessTarget,
+    ZONE_SELECTOR,
 };
 pub use custom_table::{
     AitApplicationDef, AitDef, AppNameDef, AppProfileDef, BatDef, CatDef, ContentEntryDef,
@@ -115,7 +118,7 @@ pub use monitoring::{
     AlertRouting, AlertRule, AlertSeverity, EmailExporter, EmailTls, Exporter, InfluxApi,
     InfluxExporter, Monitoring, OpsgenieExporter, OpsgenieRegion, PagerDutyExporter, QuietHours,
     RuleMetric, RuleOp, RuleScope, SlackExporter, SlackStyle, TeamsExporter, TelegramExporter,
-    WebhookEvent, WebhookExporter, ZabbixExporter,
+    Tr101290Alerts, WebhookEvent, WebhookExporter, ZabbixExporter,
 };
 pub use multiplex::{
     CableDelivery, CableModulation as MuxCableModulation, CodeRate, Constellation, Delivery,
@@ -146,6 +149,10 @@ pub use quality::{
     AudioCheck, BlackCheck, EffectiveQuality, FreezeCheck, LoudnessCheck, QualityDefaults,
     SilenceCheck, StreamQuality, VideoCheck, defaults as quality_defaults,
 };
+pub use rist::{
+    RIST_BUFFER_RANGE_MS, RIST_MAX_PEERS, RIST_MAX_SECRET_LEN, RIST_MAX_SRP_LEN, RIST_MAX_USERS,
+    RistAes, RistInput, RistLink, RistMode, RistOutput, RistPath, RistPeer, RistProfile, RistUser,
+};
 pub use rtmp::{RtmpConfig, RtmpListener};
 pub use rtsp::{RtspConfig, RtspListener, RtspOutput};
 pub use settings::{
@@ -154,7 +161,10 @@ pub use settings::{
     PlaylistOutput, ServiceDefaults, SessionStats, Settings, SubtitleSettings, Syslog,
     SyslogFacility, SyslogTarget, Tls, TlsAcme, UpdateSettings,
 };
-pub use srt::{SrtSharedConfig, srt_route_key};
+pub use srt::{
+    MAX_SRT_PATH_WEIGHT, MAX_SRT_PATHS, SrtBonding, SrtIpVersion, SrtPath, SrtSharedConfig,
+    srt_route_key,
+};
 pub use stream::{
     Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,
     PassDrop, PidLayout, PidMapEntry, Processing, Psi, PsiMode, Scte35, ServiceInfo, Stream,

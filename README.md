@@ -98,13 +98,17 @@ gammity ships no keys, card data or server addresses, and you are responsible fo
   scrambling and the DVB Simulcrypt head-end.
 - [docs/hooks.md](docs/hooks.md): hooks: your own HTTP endpoints (or, insecurely, local scripts) that give an input or a push output its address and credentials, vet config changes, deliver an EPG that is not XMLTV, receive every viewer session, or provide a provider's channel list; signed requests, status and metrics. Pages: [input.resolve](docs/hooks-input-resolve.md), [output.resolve](docs/hooks-output-resolve.md), [session.events](docs/hooks-sessions.md), [source.discover and provisioning](docs/hooks-source-discover.md), [config.validate](docs/hooks-config-validate.md), [epg.fetch](docs/hooks-epg.md), [local scripts](docs/hooks-scripts.md).
 - [docs/auth-backend.md](docs/auth-backend.md): access control: the IP allow list (addresses, networks, ranges), static tokens and users, and an HTTP backend that answers with a status.
+- [docs/viewer-tokens.md](docs/viewer-tokens.md): signed, expiring viewer tokens (JWT, HS256 or Ed25519) checked offline, key rotation, and the per-viewer concurrent stream limit.
 - [docs/modulators.md](docs/modulators.md): DVB modulator outputs (experimental).
 - [docs/epg.md](docs/epg.md): the program guide.
 - [docs/pid-selectors.md](docs/pid-selectors.md): PID selectors (`audio:aac:nld`, `video#0`) for `drop_pids`, `keep_pids` and `pid_map`, and the global SDT provider.
 - [docs/track-selection.md](docs/track-selection.md): per-viewer track selection (`tracks`, `alang`) on HTTP-TS, HLS, DVR, the player page and SRT.
+- [docs/rist.md](docs/rist.md): RIST inputs and outputs (librist): simple, main and advanced profile, PSK encryption, bonding and redundant paths, link statistics.
 - [docs/srt-shared-port.md](docs/srt-shared-port.md): many SRT outputs on one UDP port (default 8891); callers pick the stream by stream id.
 - [docs/subtitles.md](docs/subtitles.md): teletext, CEA-608 and (with OCR) DVB subtitles as WebVTT, TTML and SRT in HLS and DASH outputs; teletext or DVB subtitle PIDs inserted into TS outputs.
 - [docs/scte35.md](docs/scte35.md): SCTE-35 ad cues: pass-through, HLS and DASH markers, manual insertion.
+- [docs/tr101290.md](docs/tr101290.md): the ETSI TR 101 290 report (priority 1, 2 and 3 indicators) per input and
+  outgoing stream, in the dashboard, the API, Prometheus metrics and alerts.
 - [docs/multiplex.md](docs/multiplex.md): multiplexes.
 - [docs/quality.md](docs/quality.md): picture and audio quality monitoring per stream (black and frozen picture,
   silence, EBU R128 loudness) with events, metrics and alerts; needs ffmpeg.
