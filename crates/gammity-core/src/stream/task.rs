@@ -2678,6 +2678,7 @@ mod tests {
             carry: StreamCarry::default(),
             cancel: cancel.clone(),
             live: None,
+            align: None,
         };
         let task = tokio::spawn(run_stream(ctx));
         let mut sa = Synth::new(0, 0);
