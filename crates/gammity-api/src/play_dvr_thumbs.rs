@@ -5,6 +5,7 @@
 //! | --- | --- |
 //! | `{unix}-preview.jpg` | JPEG of the nearest keyframe at or before `unix` |
 //! | `{unix}-preview.mp4` | the same keyframe as a one-frame MP4 (no `ffmpeg`); a time that is not the keyframe's own second is redirected (302) to the keyframe's |
+//! | `YYYY/MM/DD/HH/MM/SS-preview.jpg`, `...-preview.mp4` | Flussonic's dated form of the two above (UTC); the redirect of the MP4 keeps the dated form |
 //! | `preview.mp4` | redirect (302) to the `{unix}-preview.mp4` of the newest keyframe |
 //! | `thumbnails-{from}-{duration}.vtt` | WebVTT thumbnail track of the range: one cue per step, each pointing at a `{unix}-preview.jpg` |
 //!
@@ -38,7 +39,7 @@ use gammity_output::{PreviewError, PreviewParams, PreviewRuntime, SegmentClient}
 use gammity_segment::{ThumbError as WrapError, first_fragment, keyframe_mp4};
 use tokio::sync::{Semaphore, watch};
 
-use super::{DvrPlay, Request, now_ms, plain, seconds, unix_s};
+use super::{DvrPlay, MAX_UNIX_S, MIN_UNIX_S, Request, digits, now_ms, plain, seconds, unix_s};
 
 /// Longest keyframe fragment handed to the decoder or the MP4 writer (and the most read from
 /// a segment).
@@ -85,17 +86,102 @@ pub enum ThumbFile {
     },
 }
 
+/// The time of a picture name: Unix seconds (`1796040012`) or Flussonic's dated form
+/// (`2026/12/04/10/20/12`, UTC).
+fn at(name: &str) -> Option<i64> {
+    unix_s(name).or_else(|| dated_s(name))
+}
+
+/// Parses `YYYY/MM/DD/HH/MM/SS` (UTC) as Unix seconds. Strict like the other names: a
+/// four-digit year and two digits for each of the others, digits only, and the date must
+/// exist (no month 13, no 30 February, no second 60); the result lies in the same range as a
+/// plain Unix time.
+fn dated_s(name: &str) -> Option<i64> {
+    let mut parts = name.split('/');
+    let mut field = |len: usize| -> Option<i64> {
+        let part = parts.next()?;
+        if part.len() != len {
+            return None;
+        }
+        i64::try_from(digits(part, len)?).ok()
+    };
+    let (year, month, day) = (field(4)?, field(2)?, field(2)?);
+    let (hour, minute, second) = (field(2)?, field(2)?, field(2)?);
+    if parts.next().is_some()
+        || !(1..=12).contains(&month)
+        || !(1..=days_in_month(year, month)).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    let s = days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second;
+    u64::try_from(s)
+        .ok()
+        .filter(|v| (MIN_UNIX_S..MAX_UNIX_S).contains(v))?;
+    Some(s)
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// Days since 1970-01-01 of a civil date (proleptic Gregorian).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// The dated name (`2026/12/04/10/20/12`) of Unix second `s`: the inverse of [`dated_s`].
+pub(crate) fn dated_name(s: i64) -> String {
+    let days = s.div_euclid(86_400);
+    let rem = s.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}/{month:02}/{day:02}/{:02}/{:02}/{:02}",
+        rem / 3600,
+        rem / 60 % 60,
+        rem % 60
+    )
+}
+
+/// For a request path that ends in a dated picture name (`.../YYYY/MM/DD/HH/MM/SS-<ext>`),
+/// the part of the path before that name (the stream directory). `None` for the plain form.
+fn dated_dir<'a>(path: &'a str, suffix: &str) -> Option<&'a str> {
+    let dir = path.rsplitn(7, '/').nth(6)?;
+    let tail = path[dir.len() + 1..].strip_suffix(suffix)?;
+    dated_s(tail).map(|_| dir)
+}
+
 /// Parses a file name below the stream directory as a thumbnail file.
 pub(super) fn parse(file: &str) -> Option<ThumbFile> {
     if file == "preview.mp4" {
         return Some(ThumbFile::Mp4 { at_s: None });
     }
-    if let Some(at) = file.strip_suffix("-preview.jpg") {
-        return Some(ThumbFile::Jpg { at_s: unix_s(at)? });
+    if let Some(name) = file.strip_suffix("-preview.jpg") {
+        return Some(ThumbFile::Jpg { at_s: at(name)? });
     }
-    if let Some(at) = file.strip_suffix("-preview.mp4") {
+    if let Some(name) = file.strip_suffix("-preview.mp4") {
         return Some(ThumbFile::Mp4 {
-            at_s: Some(unix_s(at)?),
+            at_s: Some(at(name)?),
         });
     }
     let rest = file.strip_prefix("thumbnails-")?.strip_suffix(".vtt")?;
@@ -530,13 +616,27 @@ async fn mp4(
     let canonical = canonical_s(&meta);
     let reachable = canonical * 1000 < meta.end_ms();
     if reachable && at_s != Some(canonical) {
-        // A link peer gets the bare file name (relative to the request): it re-renders the
-        // address in its own layout and never shows a link path to a viewer.
+        // The same address form the client used: plain, or Flussonic's dated one. A link peer
+        // gets a name relative to the request: it re-renders the address in its own layout
+        // and never shows a link path to a viewer.
+        let dated = dated_dir(uri.path(), "-preview.mp4");
+        let name = match dated {
+            Some(_) => format!("{}-preview.mp4", dated_name(canonical)),
+            None => format!("{canonical}-preview.mp4"),
+        };
         let location = if req.peer {
-            format!("{canonical}-preview.mp4")
+            // Up from the dated directories of the request (five levels) to its stream directory.
+            let up = if dated.is_some() {
+                "../../../../../"
+            } else {
+                ""
+            };
+            format!("{up}{name}")
         } else {
-            let dir = uri.path().rsplit_once('/').map_or("", |(d, _)| d);
-            format!("{dir}/{canonical}-preview.mp4{}", client.uri_suffix())
+            let dir = dated
+                .or_else(|| uri.path().rsplit_once('/').map(|(d, _)| d))
+                .unwrap_or("");
+            format!("{dir}/{name}{}", client.uri_suffix())
         };
         let mut r = plain(StatusCode::FOUND, "see the keyframe\n");
         if let Ok(v) = HeaderValue::from_str(&location) {
@@ -706,6 +806,108 @@ mod tests {
         ] {
             assert_eq!(parse(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_dated_form_is_flussonics_layout_in_utc() {
+        // 1796040012 = 2026-11-30T12:00:12Z.
+        assert_eq!(dated_s("2026/11/30/12/00/12"), Some(1_796_040_012));
+        assert_eq!(dated_name(1_796_040_012), "2026/11/30/12/00/12");
+        assert_eq!(
+            parse("2026/11/30/12/00/12-preview.jpg"),
+            Some(ThumbFile::Jpg {
+                at_s: 1_796_040_012
+            })
+        );
+        assert_eq!(
+            parse("2026/11/30/12/00/12-preview.mp4"),
+            Some(ThumbFile::Mp4 {
+                at_s: Some(1_796_040_012)
+            })
+        );
+        // Leap day, end of the day, the year bounds of a plain time.
+        assert_eq!(dated_s("2028/02/29/23/59/59"), Some(1_835_481_599));
+        assert_eq!(dated_s("2000/01/01/00/00/00"), Some(946_684_800));
+        // Name and time agree for a spread of seconds (also across leap years and months).
+        for s in (946_684_800..4_102_444_800_i64).step_by(7_654_321) {
+            assert_eq!(dated_s(&dated_name(s)), Some(s), "{s}");
+        }
+        for bad in [
+            // Impossible dates and times.
+            "2026/13/01/00/00/00",
+            "2026/00/10/00/00/00",
+            "2026/02/29/00/00/00",
+            "2100/02/29/00/00/00",
+            "2026/04/31/00/00/00",
+            "2026/11/00/00/00/00",
+            "2026/11/32/00/00/00",
+            "2026/11/30/24/00/00",
+            "2026/11/30/12/60/00",
+            "2026/11/30/12/00/60",
+            // Outside the range of a plain time.
+            "1999/12/31/23/59/59",
+            "2100/01/01/00/00/00",
+            "0000/01/01/00/00/00",
+            // Not exactly four, then two digits each.
+            "26/11/30/12/00/12",
+            "02026/11/30/12/00/12",
+            "2026/1/30/12/00/12",
+            "2026/11/3/12/00/12",
+            "2026/11/30/12/0/12",
+            "2026/11/30/12/00/012",
+            "2026/11/30/12/00/1",
+            // Not digits only.
+            "2026/11/30/12/00/+1",
+            "2026/11/30/12/00/1a",
+            "2026/11/30/12/00/-1",
+            "2026/11/30/12/ 0/12",
+            "2026-11-30/12/00/12",
+            "20261130120012",
+            // Wrong number of parts.
+            "2026/11/30/12/00",
+            "2026/11/30/12/00/12/00",
+            "/2026/11/30/12/00/12",
+            "2026/11/30/12/00/12/",
+            "2026//30/12/00/12",
+            "",
+        ] {
+            assert_eq!(dated_s(bad), None, "{bad:?}");
+            assert_eq!(parse(&format!("{bad}-preview.jpg")), None, "{bad:?}");
+            assert_eq!(parse(&format!("{bad}-preview.mp4")), None, "{bad:?}");
+        }
+        // The dated form is only for the two picture files, and not for the track.
+        for bad in [
+            "2026/11/30/12/00/12.jpg",
+            "2026/11/30/12/00/12-preview.jpeg",
+            "2026/11/30/12/00/12-Preview.jpg",
+            "2026/11/30/12/00/12-preview.mp4/",
+            "../2026/11/30/12/00/12-preview.jpg",
+            "x/2026/11/30/12/00/12-preview.jpg",
+            "thumbnails-2026/11/30/12/00/12-60.vtt",
+            "2026/11/30/12/00/12-1-preview.jpg",
+        ] {
+            assert_eq!(parse(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_dated_request_path_names_its_stream_directory() {
+        assert_eq!(
+            dated_dir("/news/2026/11/30/12/00/12-preview.mp4", "-preview.mp4"),
+            Some("/news")
+        );
+        assert_eq!(
+            dated_dir("/dvr/news/2026/11/30/12/00/12-preview.mp4", "-preview.mp4"),
+            Some("/dvr/news")
+        );
+        assert_eq!(
+            dated_dir("/dvr/news/1796040012-preview.mp4", "-preview.mp4"),
+            None
+        );
+        assert_eq!(
+            dated_dir("/news/2026/13/30/12/00/12-preview.mp4", "-preview.mp4"),
+            None
+        );
     }
 
     #[test]

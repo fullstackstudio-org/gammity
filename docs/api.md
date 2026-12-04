@@ -719,8 +719,9 @@ Admin. Deletes the closed extents that ended at or before `before`. Answers `{ e
 `POST /api/v1/streams/{id}/dvr/urls`
 
 Operator. The catch-up (`vod`), `event`, `timeshift`, `clip` (a `.ts` download of the range), `timeshift_ts`
-(HTTP-TS) and thumbnail (`thumbnail`, `thumbnail_mp4`, `thumbnails`) addresses of the archive (paths relative to a
-play listener). Answers `{ stream, from, duration_s, delay_s, requires_user, urls, flussonic? }`; `404 dvr_not_found`,
+(HTTP-TS) and thumbnail (`thumbnail`, `thumbnail_mp4`, `thumbnail_dated`, `thumbnails`) addresses of the archive (paths relative to a
+play listener). Answers `{ stream, from, duration_s, delay_s, requires_user, urls, flussonic?, live_preview? }`
+(`live_preview` is `/{stream}/preview.jpg`, with `flussonic_urls`); `404 dvr_not_found`,
 `400` for a range over `max_clip_h` (see [dvr.md](dvr.md#access)). The DASH, HLS-fMP4 and MP4 forms of the same
 windows follow from these names: `.mpd` instead of `.m3u8`, `.m3u8?container=fmp4` (or `.fmp4.m3u8`), and
 `archive-{from}-{duration}.mp4` (`?faststart=1` for a progressive file) instead of the `.ts` clip; see
@@ -1992,7 +1993,9 @@ The framing origins are `http.embed_origins`. See
 
 `GET /{stream}/media_info.json` and `GET /{stream}/recording_status.json` answer in Flussonic's shape for middleware
 made for Flussonic (with `settings.dvr.flussonic_urls`, on listeners with the `play` role); see
-[stream-info-json.md](stream-info-json.md).
+[stream-info-json.md](stream-info-json.md). The same switch gives `GET /{stream}/preview.jpg` (the live picture, as
+`/preview/{id}.jpg`) and the dated archive pictures `/{stream}/YYYY/MM/DD/HH/MM/SS-preview.jpg`; see
+[dvr.md](dvr.md#thumbnails).
 
 `/link/v1/...` is the gammity link, on listeners with the `link` role: signed requests of `link.peers` and nothing
 else (no session, API token or play token); 404 while `link.peers` is empty. On listeners with the `cluster` role:

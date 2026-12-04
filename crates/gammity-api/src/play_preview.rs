@@ -38,12 +38,52 @@ pub(super) async fn serve(
             )
         });
     };
+    Some(serve_endpoint(state, &endpoint, method, uri, headers, peer).await)
+}
+
+/// Serves the picture of `stream` at the Flussonic live address `/{stream}/preview.jpg`: the
+/// answer, the access gate and the errors are those of the preview route of its output (the
+/// output with the lowest id when a stream has several). A stream without a preview output
+/// answers `preview_disabled`.
+pub(super) async fn serve_stream(
+    state: &PlayState,
+    stream: &str,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+) -> Response {
+    let Some(endpoint) = state
+        .registry
+        .previews()
+        .for_stream(&gammity_core::StreamId::new(stream))
+    else {
+        return with_cors(
+            state,
+            (
+                StatusCode::NOT_FOUND,
+                "preview_disabled: the stream has no preview output\n",
+            )
+                .into_response(),
+        );
+    };
+    serve_endpoint(state, &endpoint, method, uri, headers, peer).await
+}
+
+async fn serve_endpoint(
+    state: &PlayState,
+    endpoint: &std::sync::Arc<gammity_output::PreviewEndpoint>,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+) -> Response {
     let head = method == Method::HEAD;
     if method != Method::GET && !head {
         let mut r = (StatusCode::METHOD_NOT_ALLOWED, "method not allowed\n").into_response();
         r.headers_mut()
             .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
-        return Some(with_cors(state, r));
+        return with_cors(state, r);
     }
 
     let remote = forwarded_client(peer, headers, &state.trusted_proxies.load());
@@ -74,10 +114,7 @@ pub(super) async fn serve(
             StatusCode::from_u16(decision.deny.http_status()).unwrap_or(StatusCode::FORBIDDEN);
         let reason = decision.reason.as_deref().unwrap_or("access denied");
         tracing::debug!(stream = %endpoint.stream(), client = ?ip, %reason, "preview client refused");
-        return Some(with_cors(
-            state,
-            (status, format!("{reason}\n")).into_response(),
-        ));
+        return with_cors(state, (status, format!("{reason}\n")).into_response());
     }
 
     let reply = endpoint.fetch().await;
@@ -94,7 +131,7 @@ pub(super) async fn serve(
             None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         },
     };
-    Some(with_cors(state, response))
+    with_cors(state, response)
 }
 
 fn with_cors(state: &PlayState, mut response: Response) -> Response {

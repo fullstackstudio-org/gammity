@@ -51,6 +51,7 @@ fn url_set(dir: &str, from: i64, duration_s: u32, delay_s: u32) -> DvrUrlSet {
         timeshift_ts: format!("{dir}timeshift_rel-{delay_s}.ts"),
         thumbnail: format!("{dir}{from}-preview.jpg"),
         thumbnail_mp4: format!("{dir}{from}-preview.mp4"),
+        thumbnail_dated: format!("{dir}{}-preview.jpg", crate::play::dvr::dated_name(from)),
         thumbnails: format!("{dir}thumbnails-{from}-{duration_s}.vtt"),
     }
 }
@@ -122,6 +123,11 @@ pub(crate) async fn build(
                 .dvr
                 .flussonic_urls
                 .then(|| url_set(&alias, from, duration_s, delay_s)),
+            live_preview: config
+                .settings
+                .dvr
+                .flussonic_urls
+                .then(|| format!("{alias}preview.jpg")),
         },
     )
 }
@@ -187,6 +193,7 @@ mod tests {
         assert_eq!(s.clip, "/news/archive-1796040000-120.ts");
         assert_eq!(s.thumbnail, "/news/1796040000-preview.jpg");
         assert_eq!(s.thumbnail_mp4, "/news/1796040000-preview.mp4");
+        assert_eq!(s.thumbnail_dated, "/news/2026/11/30/12/00/00-preview.jpg");
         assert_eq!(s.thumbnails, "/news/thumbnails-1796040000-120.vtt");
     }
 }
