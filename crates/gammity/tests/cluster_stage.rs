@@ -11,7 +11,8 @@
 //! ingests it; a drain moves the ingest with at most one discontinuity for the viewers and no
 //! reconnect; killing the ingest node moves the job and the viewers recover within
 //! `dead_after_ms` + 5 s; with the controller down every viewer keeps playing. Throughout, the
-//! UDP receiver never hears the push from two nodes within 200 ms.
+//! UDP receiver never hears the push from two nodes at once (their datagrams never
+//! interleave).
 
 #![allow(
     clippy::unwrap_used,
@@ -96,7 +97,7 @@ fn index(node: &str) -> usize {
 /// What a viewer saw.
 #[derive(Default)]
 struct ViewerLog {
-    /// When bytes arrived.
+    /// When stream bytes arrived (not the response head).
     arrivals: Vec<Instant>,
     /// Times the connection ended.
     reconnects: usize,
@@ -141,6 +142,7 @@ impl Viewer {
                         Ok(0) => break,
                         Ok(n) => {
                             let mut data = &buf[..n];
+                            let had = pending.len();
                             if !in_body {
                                 head.extend_from_slice(data);
                                 let Some(p) = head.windows(4).position(|w| w == b"\r\n\r\n") else {
@@ -156,6 +158,12 @@ impl Viewer {
                                 }
                             }
                             pending.extend_from_slice(data);
+                            // Only stream bytes count as playing: the deliver node answers
+                            // 200 at once and holds the body until its pull of the ingest
+                            // node is on air, which can take seconds after a move.
+                            if pending.len() == had {
+                                continue;
+                            }
                             let now = Instant::now();
                             let mut log = l.lock().unwrap();
                             log.arrivals.push(now);
@@ -297,23 +305,81 @@ impl Receiver {
             .is_some_and(|(t, _)| t.elapsed() < window)
     }
 
-    /// Asserts that no 200 ms window holds datagrams of two sources: the push is never sent
-    /// by two nodes at once.
+    /// Whether a datagram arrived in the last `window` from a source first heard at or after
+    /// `since`. After a move the old node's push goes on until it applied the table, so
+    /// [`Receiver::hearing`] alone can still be the old sender.
+    fn hearing_new(&self, window: Duration, since: Instant) -> bool {
+        let seen = self.seen.lock().unwrap();
+        let Some((last, from)) = seen.last() else {
+            return false;
+        };
+        last.elapsed() < window
+            && seen
+                .iter()
+                .find(|(_, f)| f == from)
+                .is_some_and(|(first, _)| *first >= since)
+    }
+
+    /// Asserts that the push is never sent by two nodes at once: no datagram of another source
+    /// lies between two datagrams of one source that arrived less than 200 ms apart (the
+    /// source was sending on both sides of it).
+    ///
+    /// The check reads the order of the datagrams, not the gap between two senders: the socket
+    /// queue keeps the order in which the kernel received them even when this thread is
+    /// starved, and a move is break-before-make with no minimum gap (under load the old node
+    /// can apply the table late and its report then reach the controller within 100 ms, so
+    /// the new sender follows the old one's last datagram by about 100 ms). An overlap of the
+    /// two senders longer than the push's datagram interval (tens of ms) interleaves them.
     fn assert_one_sender(&self) {
         let seen = self.seen.lock().unwrap();
         let window = Duration::from_millis(200);
         for (i, (t, from)) in seen.iter().enumerate() {
-            for (u, other) in seen[i + 1..].iter() {
-                if u.duration_since(*t) > window {
-                    break;
-                }
-                assert_eq!(
-                    from, other,
-                    "two nodes sent the exclusive push within 200 ms"
+            let Some(next) = seen[i + 1..].iter().position(|(_, f)| f == from) else {
+                continue;
+            };
+            let (u, _) = seen[i + 1 + next];
+            if next > 0 && u.duration_since(*t) <= window {
+                panic!(
+                    "two nodes sent the exclusive push at once: {} between two datagrams of {from} \
+                     {:?} apart; runs:\n{}",
+                    seen[i + 1].1,
+                    u.duration_since(*t),
+                    runs(&seen)
                 );
             }
         }
     }
+}
+
+/// The datagrams as runs of one source: first and last arrival (ms after the first datagram),
+/// source, count, and the longest gap between two reads inside the run, for a failure message.
+fn runs(seen: &[(Instant, SocketAddr)]) -> String {
+    let Some((start, _)) = seen.first() else {
+        return String::new();
+    };
+    let ms = |t: &Instant| t.duration_since(*start).as_millis();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < seen.len() {
+        let mut j = i;
+        let mut gap = Duration::ZERO;
+        while j + 1 < seen.len() && seen[j + 1].1 == seen[i].1 {
+            gap = gap.max(seen[j + 1].0.duration_since(seen[j].0));
+            j += 1;
+        }
+        let before = (i > 0).then(|| seen[i].0.duration_since(seen[i - 1].0));
+        out.push_str(&format!(
+            "  {}..{} ms from {}: {} datagrams, longest gap {:?}, {:?} after the previous run\n",
+            ms(&seen[i].0),
+            ms(&seen[j].0),
+            seen[i].1,
+            j - i + 1,
+            gap,
+            before
+        ));
+        i = j + 1;
+    }
+    out
 }
 
 impl Drop for Receiver {
@@ -477,11 +543,18 @@ fn a_placed_stream_plays_on_the_deliver_nodes_and_a_drain_moves_its_ingest() {
 
 #[test]
 fn a_killed_ingest_node_moves_its_jobs_and_the_viewers_recover() {
+    let began = Instant::now();
     let rx = Receiver::start();
     let mut c = start("stage-kill", rx.port);
     let (ctl, ingest) = settled(&c, &[0, 1, 2, 3]);
     // Both jobs on the ingest node that is not the controller (if one of them is).
     let victim = if ctl < 2 { 1 - ctl } else { ingest["web"] };
+    // The push to wait for: the victim's, a new sender when tv has to move there.
+    let push_since = if ingest["tv"] == victim {
+        began
+    } else {
+        Instant::now()
+    };
     for job in ["ingest:tv", "ingest:web"] {
         if placement(&c, ctl)[job].0 != format!("n{victim}") {
             let path = format!("/api/v1/cluster/jobs/{job}/move");
@@ -505,8 +578,8 @@ fn a_killed_ingest_node_moves_its_jobs_and_the_viewers_recover() {
     });
     let web = viewers(&c, "web");
     let tv = viewers(&c, "tv");
-    c.wait_until("the push arrives", Duration::from_secs(20), |_| {
-        rx.hearing(Duration::from_millis(500))
+    c.wait_until("the push from the victim", Duration::from_secs(20), |_| {
+        rx.hearing_new(Duration::from_millis(500), push_since)
     });
     std::thread::sleep(Duration::from_secs(1));
     let killed = Instant::now();
@@ -628,11 +701,20 @@ fn with_the_controller_down_everything_keeps_playing() {
 /// ingest node send. After the heal there is still one sender.
 #[test]
 fn a_partitioned_ingest_node_stops_its_push_before_another_node_starts() {
+    let began = Instant::now();
     let rx = Receiver::start();
     let c = start_with("stage-part", rx.port, json!({ "cbr_kbps": 4000 }));
     let (ctl, ingest) = settled(&c, &[0, 1, 2, 3]);
     // tv on the ingest node that is not the controller.
     let victim = if ctl < 2 { 1 - ctl } else { ingest["tv"] };
+    // The push to wait for: the victim's, a new sender when tv has to move there (the old
+    // node's push goes on until it applied the table; a victim cut off before it ever sent
+    // leaves one sender after the cut, not two).
+    let push_since = if ingest["tv"] == victim {
+        began
+    } else {
+        Instant::now()
+    };
     if ingest["tv"] != victim {
         let r = send(
             c.nodes[ctl].api(),
@@ -649,8 +731,8 @@ fn a_partitioned_ingest_node_stops_its_push_before_another_node_starts() {
             .get("ingest:tv")
             .is_some_and(|(n, from)| *n == format!("n{victim}") && from.is_none())
     });
-    c.wait_until("the push arrives", Duration::from_secs(20), |_| {
-        rx.hearing(Duration::from_millis(500))
+    c.wait_until("the push from the victim", Duration::from_secs(20), |_| {
+        rx.hearing_new(Duration::from_millis(500), push_since)
     });
     let others: Vec<usize> = (0..4).filter(|&i| i != victim).collect();
     let cut = Instant::now();
@@ -680,4 +762,36 @@ fn a_partitioned_ingest_node_stops_its_push_before_another_node_starts() {
         rx.hearing(Duration::from_millis(500)),
         "still one sender after the heal"
     );
+}
+
+/// The one-sender check passes the handover seen under load (the new sender's first datagram
+/// 111 ms after the old one's last) and fails two senders whose datagrams interleave.
+#[test]
+fn the_one_sender_check_tells_a_handover_from_an_overlap() {
+    let a: SocketAddr = "127.0.0.1:49645".parse().unwrap();
+    let b: SocketAddr = "127.0.0.1:55912".parse().unwrap();
+    let t0 = Instant::now();
+    let at = |ms: u64| t0 + Duration::from_millis(ms);
+    let receiver = |seen: Vec<(Instant, SocketAddr)>| Receiver {
+        port: 0,
+        seen: Arc::new(Mutex::new(seen)),
+        stop: Arc::new(AtomicBool::new(true)),
+    };
+    let handover = receiver(
+        (0..10)
+            .map(|i| (at(i * 30), a))
+            .chain((0..10).map(|i| (at(270 + 111 + i * 30), b)))
+            .collect(),
+    );
+    handover.assert_one_sender();
+    let overlap = receiver(
+        (0..10)
+            .map(|i| (at(i * 30), a))
+            .chain([(at(285), b), (at(300), a), (at(315), b)])
+            .collect(),
+    );
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        overlap.assert_one_sender();
+    }));
+    assert!(caught.is_err(), "interleaved senders pass the check");
 }

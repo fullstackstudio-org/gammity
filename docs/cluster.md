@@ -1859,7 +1859,7 @@ with a gate that closes and lapses on the wire, and with four real processes in
 `crates/gammity/tests/cluster_stage.rs` (two ingest and two deliver nodes): a placed stream plays on both deliver
 nodes, a drain moves its ingest with at most one discontinuity and no reconnect, a killed ingest node's shared job
 plays again within `dead_after_ms` + 5 s, the controller going down stops no viewer, and a UDP receiver never hears the
-exclusive push from two nodes within 200 ms. `crates/gammity/tests/cluster_placement.rs` places jobs with real
+exclusive push from two nodes at once (their datagrams never interleave). `crates/gammity/tests/cluster_placement.rs` places jobs with real
 processes: every node gets the same table, a job of a killed node moves (the exclusive one after the fence), a drain
 asked on another node empties the drained node, moves are refused off the controller, and a new controller adopts the
 table without moving a job.
