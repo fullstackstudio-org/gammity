@@ -1200,6 +1200,219 @@
       ],
       "type": "object"
     },
+    "AlignMemberView": {
+      "description": "One member of a set.",
+      "properties": {
+        "delay_ms": {
+          "description": "Its buffer, milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error_ms": {
+          "description": "Its error against the plan, milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lag_ms": {
+          "description": "How much later than the earliest member it receives the content, milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "node": {
+          "description": "The node id.",
+          "type": "string"
+        },
+        "present": {
+          "description": "Whether it answered the decider's last exchange.",
+          "type": "boolean"
+        },
+        "reason": {
+          "description": "Why it is not aligned.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "Its state as the decider sees it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node",
+        "state",
+        "present"
+      ],
+      "type": "object"
+    },
+    "AlignSetView": {
+      "description": "One set of servers that carry the same channel.",
+      "properties": {
+        "generation": {
+          "description": "The generation of the plan.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "key": {
+          "description": "The align key.",
+          "type": "string"
+        },
+        "members": {
+          "description": "The members.",
+          "items": {
+            "$ref": "#/$defs/AlignMemberView"
+          },
+          "type": "array"
+        },
+        "target_ms": {
+          "description": "How long after the earliest member the group sends, milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "generation",
+        "members"
+      ],
+      "type": "object"
+    },
+    "AlignStreamView": {
+      "description": "One aligned stream of this server.",
+      "properties": {
+        "buffer_bytes": {
+          "description": "Bytes held.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "delay_ms": {
+          "description": "The buffer now, milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error_ms": {
+          "description": "Against the plan, milliseconds (positive: later).",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "floor_ms": {
+          "description": "The smallest buffer of this server, milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gaps": {
+          "description": "Gaps of missing content.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "generation": {
+          "description": "The generation of the plan it applies.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "input": {
+          "description": "The input on air.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key": {
+          "description": "The align key.",
+          "type": "string"
+        },
+        "max_ms": {
+          "description": "The largest buffer of this server, milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "description": "Why it is not aligned: `too_far_behind`, `max_reached`, `byte_cap`, `no_video` or\n`timeline_jump`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason_ms": {
+          "description": "The time behind or beyond, milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "`aligned`, `converging`, `behind`, `ahead`, `alone`, `no_plan`, `different_source`,\n`unsupported`, `fed_by_member` or `off`.",
+          "type": "string"
+        },
+        "steps_drop": {
+          "description": "Steps that skipped content.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "steps_wait": {
+          "description": "Steps that made the output wait.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stream": {
+          "description": "The stream id.",
+          "type": "string"
+        },
+        "target_delay_ms": {
+          "description": "The buffer the plan asks, milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "stream",
+        "key",
+        "state",
+        "floor_ms",
+        "max_ms",
+        "buffer_bytes",
+        "steps_wait",
+        "steps_drop",
+        "gaps"
+      ],
+      "type": "object"
+    },
     "AnalyzerInfo": {
       "description": "Numbers of one analyzer (an input or the outgoing stream).",
       "properties": {
@@ -2982,6 +3195,42 @@
           "type": "object"
         }
       ]
+    },
+    "ClusterAlign": {
+      "description": "`GET /api/v1/cluster/align`: the streams of this server that align with others and the sets\nthey belong to, as this server knows them (on the controller every set is complete). The\nfirst cut of the alignment API: the stream pages and the cluster view build on it.",
+      "properties": {
+        "controller": {
+          "description": "The controller this server knows of.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "decider": {
+          "description": "Whether this server runs the decider.",
+          "type": "boolean"
+        },
+        "sets": {
+          "description": "The sets (one per align key), from the last plan this server received or, on the\ndecider, as the decider has them.",
+          "items": {
+            "$ref": "#/$defs/AlignSetView"
+          },
+          "type": "array"
+        },
+        "streams": {
+          "description": "The aligned streams that run here.",
+          "items": {
+            "$ref": "#/$defs/AlignStreamView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "decider",
+        "streams",
+        "sets"
+      ],
+      "type": "object"
     },
     "ClusterBalancer": {
       "description": "`GET /api/v1/cluster/balancer`: how the balancer of this node weighs the\ndelivery nodes now, its counters and the last decisions.",
@@ -22638,6 +22887,9 @@
     "cluster": {
       "$ref": "#/$defs/ClusterOverview"
     },
+    "cluster_align": {
+      "$ref": "#/$defs/ClusterAlign"
+    },
     "cluster_balancer": {
       "$ref": "#/$defs/ClusterBalancer"
     },
@@ -23069,6 +23321,7 @@
     "cluster",
     "cluster_live",
     "cluster_jobs",
+    "cluster_align",
     "cluster_balancer",
     "cluster_moves",
     "cluster_standby",

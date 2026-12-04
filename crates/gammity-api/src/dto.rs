@@ -4096,6 +4096,7 @@ struct ApiTypes {
     cluster: ClusterOverview,
     cluster_live: ClusterLive,
     cluster_jobs: ClusterJobs,
+    cluster_align: ClusterAlign,
     cluster_balancer: ClusterBalancer,
     cluster_moves: ClusterMoves,
     cluster_standby: StandbyView,

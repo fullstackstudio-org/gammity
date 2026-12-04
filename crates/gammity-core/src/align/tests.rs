@@ -759,6 +759,21 @@ fn the_maximum_is_never_exceeded_and_the_server_reports_ahead() {
 }
 
 #[test]
+fn a_plan_a_hair_before_the_floor_is_on_the_edge_not_behind() {
+    let t0 = Instant::now();
+    let enc = Encoder::new();
+    // The plan asks for 2 s less 5 ms: what the slowest server of a group gets when the
+    // decider's lag is a few milliseconds off the server's own.
+    let schedule = plan(1, &enc, t0 + secs(2) - ms(5));
+    let mut s = Sim::new(settings(2.0, 30), t0, Feed::live(t0, secs(0), 0, 2000));
+    s.p.set_schedule(Some(schedule));
+    s.run(t0 + secs(30));
+    let f = s.p.facts();
+    assert_eq!(f.state, AlignState::Aligned, "{f:?}");
+    assert!(f.delay.unwrap().abs_diff(secs(2)) < ms(10));
+}
+
+#[test]
 fn lowering_the_maximum_while_holding_more_skips_at_a_keyframe() {
     let t0 = Instant::now();
     let mut s = Sim::new(settings(20.0, 30), t0, Feed::live(t0, secs(0), 0, 2000));

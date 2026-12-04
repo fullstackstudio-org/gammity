@@ -425,7 +425,7 @@ impl ClusterService {
                 balancer: balancer::Stats::default(),
                 standby: standby::Standby::new(cluster),
                 maintenance: std::sync::Mutex::new(maintenance::Coordinator::default()),
-                align: align::Align::new(),
+                align: align::Align::in_data_dir(&data_dir),
             }),
         })
     }
@@ -779,6 +779,10 @@ impl ClusterService {
         let token = cancel.clone();
         tokio::spawn(async move { stage_loop(placement, deriver, token).await });
         let this = self.clone();
+        let align_api = api.clone();
+        let token = cancel.clone();
+        tokio::spawn(async move { this.align_loop(&align_api, token).await });
+        let this = self.clone();
         let api = api.clone();
         tokio::spawn(async move {
             let controller = this.inner.controller.clone();
@@ -793,6 +797,28 @@ impl ClusterService {
         self.inner
             .placement
             .set_running(running, stages, clock::now_ms());
+    }
+
+    /// Cluster alignment, once a second: the decider on the controller and the fallback of
+    /// every member (see [`align::runtime`]). Nothing runs while the config has no aligned
+    /// stream; the plans are written once more when the node stops.
+    async fn align_loop(&self, api: &ApiState, cancel: CancellationToken) {
+        let mut tick = tokio::time::interval(align::runtime::TICK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                () = cancel.cancelled() => break,
+                _ = tick.tick() => {}
+            }
+            let enabled = api
+                .config()
+                .config()
+                .streams
+                .iter()
+                .any(|s| s.enabled && s.align.is_some());
+            align::runtime::tick(self, enabled).await;
+        }
+        self.inner.align.persist(true);
     }
 
     async fn placement_loop(&self, api: &ApiState, cancel: CancellationToken) {
@@ -1678,6 +1704,7 @@ pub fn peer_router(api: ApiState) -> Router {
         .route("/members/add", post(members_add))
         .route("/secret", post(secret_step))
         .route(align::exchange::ROUTE, post(align_exchange))
+        .route(align::runtime::RETARGET_ROUTE, post(align_retarget))
         .fallback(|| async { refuse(StatusCode::NOT_FOUND, "not_found", "unknown path") })
         .layer(middleware::from_fn_with_state(api.clone(), guard));
     Router::new().nest(PREFIX, routes.with_state(api))
@@ -1793,6 +1820,14 @@ async fn align_exchange(
 ) -> Response {
     match api.cluster() {
         Some(c) => align::exchange::serve(c, &sender, &body).await,
+        None => refuse(StatusCode::NOT_FOUND, "not_found", "no cluster"),
+    }
+}
+
+/// `POST /cluster/v1/align/retarget`: a member forwards an operator's request to the decider.
+async fn align_retarget(State(api): State<ApiState>, body: Bytes) -> Response {
+    match api.cluster() {
+        Some(c) => align::runtime::serve_retarget(c, &body),
         None => refuse(StatusCode::NOT_FOUND, "not_found", "no cluster"),
     }
 }

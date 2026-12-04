@@ -215,6 +215,11 @@ pub struct MemberRow {
     pub delay_us: Option<i64>,
     /// Its error against the plan, microseconds.
     pub error_us: Option<i64>,
+    /// Its smallest buffer, microseconds (kept so a new decider knows what an absent member
+    /// can follow).
+    pub floor_us: Option<i64>,
+    /// Its largest buffer, microseconds.
+    pub max_us: Option<i64>,
     /// Whether it answered the last exchange.
     pub present: bool,
 }

@@ -38,6 +38,15 @@
 //!
 //! A decider without a plan for a key first adopts the plan most of the aligned members apply,
 //! so a change of controller moves nothing.
+//!
+//! # What a decider is given at its start
+//!
+//! The nodes persist the plans they received (`store`): the group target and the lag table of
+//! the members, absent ones included. [`Decider::restore`] hands that to a new decider. It
+//! brings back the lags (and windows) of the members that are not there, so a server that was
+//! away when the controller changed or the cluster restarted still counts, and it makes the
+//! first plan keep the earlier target when that fits as many members as the best choice: a full
+//! restart lands on the same target.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -98,6 +107,33 @@ pub const ADOPT_DRIFT_PPB: i64 = 10_000;
 pub const ADOPT_WAIT_US: i64 = 60 * US_PER_S;
 /// A member away this long is forgotten.
 pub const FORGET_US: i64 = 24 * 3600 * US_PER_S;
+
+/// What a previous decider knew of a key (see the module documentation).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Restored {
+    /// The highest generation it issued.
+    pub generation: u64,
+    /// Its group target: how long after the earliest member the group sent.
+    pub target_us: Option<i64>,
+    /// The members of its table.
+    pub members: Vec<RestoredMember>,
+}
+
+/// One member of a [`Restored`] table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoredMember {
+    /// The node.
+    pub node: String,
+    /// How much later than the earliest member it received the content.
+    pub lag_us: i64,
+    /// Its smallest buffer.
+    pub floor_us: i64,
+    /// Its largest buffer.
+    pub max_us: i64,
+}
+
+/// A restored table is dropped when it found no member to take its reference from after this.
+const RESTORE_WAIT_US: i64 = 600 * US_PER_S;
 
 /// An operator's request for a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,6 +268,8 @@ struct Key {
     request: Option<Request>,
     last_move: Option<i64>,
     retargets: u64,
+    /// What an earlier decider knew, until it is used.
+    restored: Option<Restored>,
 }
 
 /// A target interval of one member.
@@ -353,6 +391,8 @@ pub struct Decider {
     keys: BTreeMap<String, Key>,
     /// The highest generation issued or seen.
     generation: u64,
+    /// Restored tables of keys that have no member yet.
+    restored: BTreeMap<String, Restored>,
 }
 
 impl Decider {
@@ -360,6 +400,13 @@ impl Decider {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Hands the decider what an earlier one knew of `key` (see the module documentation).
+    /// Call it before the first step.
+    pub fn restore(&mut self, key: &str, restored: Restored) {
+        self.generation = self.generation.max(restored.generation);
+        self.restored.insert(key.to_owned(), restored);
     }
 
     /// An operator's request for `key`; carried out at the next step.
@@ -414,6 +461,12 @@ impl Decider {
         {
             let present = by_key.get(name.as_str()).cloned().unwrap_or_default();
             let mut key = self.keys.remove(&name).unwrap_or_default();
+            if !present.is_empty()
+                && key.restored.is_none()
+                && let Some(r) = self.restored.remove(&name)
+            {
+                key.restored = Some(r);
+            }
             // While a takeover waits, nothing is sent: the members keep the plan they have.
             if self.step_key(&mut key, now, &present) {
                 out.extend(plans_of(&name, &key, now));
@@ -445,6 +498,7 @@ impl Decider {
         }
         let components = components(key);
         self.follow_timeline(key, now, &components);
+        restore_absent(key, now);
         if let Some(plan) = key.plan.as_mut() {
             // Fold a change that took effect into the plan.
             if let Some((from, t)) = plan.next
@@ -659,9 +713,28 @@ impl Decider {
                 })
             })
             .collect();
-        let Some(target) = requested_target(&intervals, None, Request::Tighten) else {
+        let Some(mut target) = requested_target(&intervals, None, Request::Tighten) else {
             return;
         };
+        // The target an earlier decider chose stays when it fits as many members as the best
+        // choice (it is in the frame of the earliest member then; the lags of the members that
+        // are here say how far that frame is from this one).
+        if let Some(r) = key.restored.as_ref()
+            && let Some(old) = r.target_us
+        {
+            let fresh: Vec<(&str, i64)> = members
+                .iter()
+                .zip(component)
+                .filter_map(|(m, id)| Some((id.as_str(), m.arrival_of(p)? - earliest)))
+                .collect();
+            if let Some(delta) = restored_delta(r, &fresh) {
+                let hint = old - delta;
+                let best = count(&intervals, target, 0);
+                if count(&intervals, hint, MARGIN_US) >= best {
+                    target = hint;
+                }
+            }
+        }
         let generation = self.next_generation();
         for m in key.members.values_mut() {
             m.rate_track.clear();
@@ -803,6 +876,63 @@ impl Decider {
         p.generation = generation;
         key.last_move = Some(now);
         key.retargets += 1;
+    }
+}
+
+/// How far the frame of a restored table (lags behind its earliest member) is from the frame
+/// of `offsets` (the same members measured now): the median of the differences.
+fn restored_delta(r: &Restored, offsets: &[(&str, i64)]) -> Option<i64> {
+    median(
+        offsets
+            .iter()
+            .filter_map(|(node, o)| {
+                let m = r.members.iter().find(|m| m.node == *node)?;
+                Some(o - m.lag_us)
+            })
+            .collect(),
+    )
+}
+
+/// Brings the members of a restored table that are not here back as absent members with
+/// their last lag and window, once the offsets of the members that are here give the frame.
+fn restore_absent(key: &mut Key, now: i64) {
+    let Some(r) = key.restored.as_ref() else {
+        return;
+    };
+    if key.plan.is_none() {
+        return;
+    }
+    let offsets: Vec<(&str, i64)> = key
+        .members
+        .iter()
+        .filter(|(_, m)| m.present && m.on_plan)
+        .filter_map(|(id, m)| Some((id.as_str(), m.offset()?)))
+        .collect();
+    let Some(delta) = restored_delta(r, &offsets) else {
+        if now - key.seen_since.unwrap_or(now) > RESTORE_WAIT_US {
+            key.restored = None;
+        }
+        return;
+    };
+    let Some(r) = key.restored.take() else {
+        return;
+    };
+    for rm in r.members {
+        if key.members.contains_key(&rm.node) {
+            continue;
+        }
+        // No input name: its own offsets take over when it is back.
+        key.members.insert(
+            rm.node,
+            Member {
+                present: false,
+                last_seen: now,
+                offsets: BTreeMap::from([(String::new(), rm.lag_us + delta)]),
+                floor: rm.floor_us,
+                max: rm.max_us.max(rm.floor_us),
+                ..Member::default()
+            },
+        );
     }
 }
 
@@ -956,6 +1086,8 @@ fn row(
         lag_us: m.offset().zip(earliest).map(|(a, e)| a - e),
         delay_us: facts.and_then(|f| f.delay_us),
         error_us: facts.and_then(|f| f.error_us),
+        floor_us: (m.max > 0).then_some(m.floor),
+        max_us: (m.max > 0).then_some(m.max),
         present: m.present,
     };
     let mut reason_ms = None;

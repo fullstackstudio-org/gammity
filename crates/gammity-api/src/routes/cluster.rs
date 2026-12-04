@@ -14,7 +14,7 @@ use crate::ApiState;
 use crate::cluster::assignments::{self, StepError};
 use crate::cluster::scheduler::{MoveRequest, Requests};
 use crate::cluster::view::PROTOCOL;
-use crate::dto::{ClusterDvr, ClusterJobs, ClusterNodeView, ClusterOverview};
+use crate::dto::{ClusterAlign, ClusterDvr, ClusterJobs, ClusterNodeView, ClusterOverview};
 use crate::router::{fail, ok};
 
 /// `GET /cluster`.
@@ -294,6 +294,22 @@ pub(crate) async fn jobs(State(api): State<ApiState>) -> Response {
     };
     let config = api.config().config();
     ok(&api, &assignments::jobs_view(c, &config))
+}
+
+/// `GET /cluster/align`: the aligned streams of this server and their sets.
+pub(crate) async fn align(State(api): State<ApiState>) -> Response {
+    let Some(c) = api.cluster() else {
+        return ok(
+            &api,
+            &ClusterAlign {
+                controller: None,
+                decider: false,
+                streams: Vec::new(),
+                sets: Vec::new(),
+            },
+        );
+    };
+    ok(&api, &crate::cluster::align::view::cluster_align(c))
 }
 
 async fn set_drain(api: &ApiState, id: &str, draining: bool) -> Response {

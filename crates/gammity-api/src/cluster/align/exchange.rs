@@ -138,6 +138,12 @@ pub struct WireMember {
     /// Its error against the plan, microseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_us: Option<i64>,
+    /// Its smallest buffer, microseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor_us: Option<i64>,
+    /// Its largest buffer, microseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_us: Option<i64>,
     /// Whether it answered the decider's last exchange.
     #[serde(default)]
     pub present: bool,
@@ -521,6 +527,8 @@ pub fn wire_plan(clock: &Estimate, plan: &Plan) -> WirePlan {
                 lag_us: m.lag_us,
                 delay_us: m.delay_us,
                 error_us: m.error_us,
+                floor_us: m.floor_us,
+                max_us: m.max_us,
                 present: m.present,
             })
             .collect(),

@@ -6,6 +6,10 @@
 //!   member side and the conversions between the clocks.
 //! - [`plan`]: the decider's data in the decider's clock.
 //! - [`decider`]: the pure decider: from the members' facts to plans.
+//! - [`runtime`]: the task of the controller that runs the decider over the live view of the
+//!   cluster, and what every member does without one (hold the delay after ten minutes).
+//! - [`store`]: the file `<data_dir>/align/plans.json`.
+//! - [`view`]: `GET /api/v1/cluster/align`.
 //!
 //! [`Align`] is the state of this node: the streams it aligns (given by the wiring through
 //! [`AlignStreams`]), what it last heard from a decider, and, on the decider, one link per
@@ -15,8 +19,12 @@ pub mod clockfit;
 pub mod decider;
 pub mod exchange;
 pub mod plan;
+pub mod runtime;
+pub mod store;
+pub mod view;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use gammity_core::align::{AlignStatus, Schedule};
@@ -82,11 +90,27 @@ struct Link {
     unsupported_until: Option<Instant>,
 }
 
+/// The last plan of one key on a member.
+#[derive(Debug, Clone)]
+struct PlanEntry {
+    /// As it came.
+    wire: WirePlan,
+    /// The schedule it gave.
+    schedule: Option<Schedule>,
+    /// When it came.
+    at: Instant,
+    /// The same, Unix milliseconds (for the file).
+    seen_ms: u64,
+}
+
 #[derive(Debug, Default)]
 struct MemberSide {
-    /// The last wire plan per key and the schedule it gave.
-    plans: HashMap<String, (WirePlan, Option<Schedule>)>,
+    /// The last plan per key.
+    plans: HashMap<String, PlanEntry>,
     heard: Option<Heard>,
+    /// Keys whose schedule this node replaced by a hold because no decider spoke for
+    /// [`runtime::NO_DECIDER_HOLD`]; a plan that comes in takes them back.
+    held: HashSet<String>,
 }
 
 /// See the module documentation. Cheap to share inside the cluster service.
@@ -95,6 +119,12 @@ pub struct Align {
     streams: RwLock<Option<Arc<dyn AlignStreams>>>,
     member: Mutex<MemberSide>,
     links: Mutex<HashMap<String, Link>>,
+    /// The decider, while this node is the controller.
+    decider: Mutex<Option<runtime::DeciderSide>>,
+    /// `<data_dir>/align/plans.json` (none in unit tests that do not need it).
+    store: Option<store::Store>,
+    /// What the file held when this node started.
+    loaded: Mutex<store::Saved>,
 }
 
 /// Clears the in-flight mark of a link when the exchange ends, however it ends.
@@ -116,6 +146,22 @@ impl Align {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// No streams yet; the plans are kept in `<data_dir>/align/plans.json`, which is read now.
+    #[must_use]
+    pub fn in_data_dir(data_dir: &Path) -> Self {
+        let store = store::Store::new(data_dir);
+        let loaded = store.load();
+        Self {
+            store: Some(store),
+            loaded: Mutex::new(loaded),
+            ..Self::default()
+        }
+    }
+
+    fn decider(&self) -> std::sync::MutexGuard<'_, Option<runtime::DeciderSide>> {
+        self.decider.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn links(&self) -> std::sync::MutexGuard<'_, HashMap<String, Link>> {
@@ -156,25 +202,157 @@ impl Align {
 
     /// Hands received plans to the streams. A plan whose wire form is the one received before
     /// keeps the schedule made of it then, so the conversion does not nudge a running buffer.
+    /// A key the plans do not mention keeps the schedule it has (a decider that waits to take
+    /// over sends nothing for it).
     pub(crate) fn apply(&self, streams: &dyn AlignStreams, plans: Vec<MemberPlan>) {
         let mut out = Vec::with_capacity(plans.len());
         {
+            let at = Instant::now();
+            let seen_ms = crate::peer::auth::now_ms();
             let mut member = self.member();
             for p in plans {
-                let schedule = match member.plans.get(&p.wire.key) {
-                    Some((wire, schedule)) if *wire == p.wire => *schedule,
+                let key = p.wire.key.clone();
+                let held = member.held.remove(&key);
+                let schedule = match member.plans.get_mut(&key) {
+                    Some(e) if e.wire == p.wire && !held => {
+                        e.at = at;
+                        e.seen_ms = seen_ms;
+                        e.schedule
+                    }
                     _ => {
-                        member
-                            .plans
-                            .insert(p.wire.key.clone(), (p.wire.clone(), p.schedule));
+                        member.plans.insert(
+                            key.clone(),
+                            PlanEntry {
+                                wire: p.wire,
+                                schedule: p.schedule,
+                                at,
+                                seen_ms,
+                            },
+                        );
                         p.schedule
                     }
                 };
-                out.push((p.wire.key, schedule));
+                out.push((key, schedule));
             }
         }
         for (key, schedule) in out {
             streams.apply(&key, schedule);
+        }
+    }
+
+    /// The set of every key this node knows, as the last plan describes it: the target and
+    /// the members with their lags, states and buffers. On the controller the decider's own
+    /// table (every member, also for keys it does not run itself).
+    #[must_use]
+    pub fn sets(&self) -> Vec<WirePlan> {
+        // A decider that waits to take over has no table yet: the last plans stand.
+        if let Some(side) = self.decider().as_ref()
+            && !side.sets.is_empty()
+        {
+            return side.sets.clone();
+        }
+        let mut sets: Vec<WirePlan> = self
+            .member()
+            .plans
+            .values()
+            .map(|e| e.wire.clone())
+            .collect();
+        sets.sort_by(|a, b| a.key.cmp(&b.key));
+        sets
+    }
+
+    /// Whether this node runs the decider now.
+    #[must_use]
+    pub fn is_decider(&self) -> bool {
+        self.decider().is_some()
+    }
+
+    /// What this node would persist now: the last plan of every key it received.
+    fn saved(&self) -> store::Saved {
+        let mut saved = store::Saved::default();
+        for (key, e) in &self.member().plans {
+            if let Some(k) = store::Saved::of_plan(&e.wire, e.seen_ms) {
+                saved.keys.insert(key.clone(), k);
+            }
+        }
+        saved
+    }
+
+    /// Writes `plans.json` when it changed (at most once a minute unless `force`, which the
+    /// shutdown sets). The file keeps keys this run has not heard of, so a stream that is
+    /// off for a while does not lose its table (it expires by itself).
+    pub fn persist(&self, force: bool) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        let mut saved = self
+            .loaded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let now_ms = crate::peer::auth::now_ms();
+        saved
+            .keys
+            .retain(|_, k| now_ms.saturating_sub(k.seen_ms) <= store::MAX_AGE_MS);
+        saved.keys.extend(self.saved().keys);
+        store.save(&saved, Instant::now(), force);
+    }
+
+    /// What the decider is given for `key` when it starts: the plans this node received
+    /// (fresher than the file), else the file of the start.
+    fn restored_tables(&self) -> HashMap<String, decider::Restored> {
+        let now_ms = crate::peer::auth::now_ms();
+        let mut saved = self
+            .loaded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        saved.keys.extend(self.saved().keys);
+        saved
+            .keys
+            .keys()
+            .filter_map(|k| Some((k.clone(), saved.restored(k, now_ms)?)))
+            .collect()
+    }
+
+    /// Replaces the schedules of keys whose last plan is older than
+    /// [`runtime::NO_DECIDER_HOLD`] by one that holds the delay each stream has now: no
+    /// decider has spoken for ten minutes, so the members stop following a plan whose rate
+    /// nobody keeps correct.
+    pub fn hold_without_decider(&self, now: Instant) {
+        let Some(streams) = self.local() else {
+            return;
+        };
+        let stale: Vec<String> = {
+            let member = self.member();
+            member
+                .plans
+                .iter()
+                .filter(|(key, e)| {
+                    e.schedule.is_some()
+                        && now.saturating_duration_since(e.at) >= runtime::NO_DECIDER_HOLD
+                        && !member.held.contains(*key)
+                })
+                .map(|(k, _)| k.clone())
+                .collect()
+        };
+        if stale.is_empty() {
+            return;
+        }
+        for local in streams.streams() {
+            if !stale.contains(&local.key) {
+                continue;
+            }
+            let Some(hold) = runtime::hold_schedule(&local) else {
+                continue;
+            };
+            tracing::warn!(
+                key = %local.key,
+                stream = %local.stream,
+                "no alignment decider for ten minutes: holding the current delay"
+            );
+            self.member().held.insert(local.key.clone());
+            streams.apply(&local.key, Some(hold));
         }
     }
 

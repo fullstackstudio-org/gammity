@@ -1399,6 +1399,8 @@ mod tests {
                     lag_us: Some(12_000_000),
                     delay_us: Some(21_000_000),
                     error_us: Some(-40),
+                    floor_us: None,
+                    max_us: None,
                     present: true,
                 }],
             }],

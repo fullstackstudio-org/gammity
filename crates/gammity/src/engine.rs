@@ -105,6 +105,8 @@ pub struct Engine {
     ladder_holds: HashMap<StreamId, Vec<gammity_core::DemandHold>>,
     /// Whether the loop that looks for a missing `ffmpeg` again was started.
     ffmpeg_watch: bool,
+    /// The aligned streams, for the cluster's alignment (see [`crate::align`]).
+    align: Arc<crate::align::AlignRegistry>,
 }
 
 impl Engine {
@@ -194,6 +196,7 @@ impl Engine {
             boot: boot.clone(),
             applied: Arc::new(empty_config()),
             extras: HashMap::new(),
+            align: crate::align::AlignRegistry::new(),
             cam: None,
             simulcrypt: None,
             cas: gammity_cas::CasRegistry::new(),
@@ -497,10 +500,31 @@ impl Engine {
         self.simulcrypt.as_ref()
     }
 
+    /// The aligned streams of this node, for the cluster (kept up to date by every apply).
+    #[must_use]
+    pub fn align_streams(&self) -> Arc<crate::align::AlignRegistry> {
+        Arc::clone(&self.align)
+    }
+
     /// The alignment handle of an aligned stream (`None`: not aligned or not running).
     #[must_use]
     pub fn align(&self, id: &StreamId) -> Option<gammity_core::align::AlignHandle> {
         self.extras.get(id)?.analyzers.align.clone()
+    }
+
+    /// Hands the cluster the aligned streams of `config` that have a handle.
+    fn sync_align_registry(&self, config: &Config) {
+        self.align
+            .set(config.streams.iter().filter(|s| s.enabled).filter_map(|s| {
+                let align = gammity_config::model::effective_align(s, &config.settings)?;
+                let handle = self
+                    .extras
+                    .get(&StreamId::new(&s.id))?
+                    .analyzers
+                    .align
+                    .clone()?;
+                Some((s.id.clone(), align, handle))
+            }));
     }
 
     /// The config applied last.
@@ -707,6 +731,7 @@ impl Engine {
             }
         }
         self.apply_ci(&config);
+        self.sync_align_registry(&config);
         self.applied = config;
         // The ladders of the running on-demand streams follow the config.
         let held: Vec<StreamId> = self.ladder_holds.keys().cloned().collect();

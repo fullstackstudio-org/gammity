@@ -400,6 +400,8 @@ fn plan_pages_stay_within_the_body_limit() {
                     lag_us: Some(1_000_000),
                     delay_us: Some(2_000_000),
                     error_us: Some(-3),
+                    floor_us: None,
+                    max_us: None,
                     present: true,
                 })
                 .collect();
@@ -458,6 +460,8 @@ fn plans_and_facts_convert_between_the_clocks() {
             lag_us: Some(12_000_000),
             delay_us: Some(21_000_000),
             error_us: None,
+            floor_us: None,
+            max_us: None,
             present: true,
         }],
     };
@@ -580,6 +584,8 @@ async fn the_decider_exchanges_with_a_member_over_the_network() {
                     lag_us: Some(1),
                     delay_us: Some(2),
                     error_us: Some(3),
+                    floor_us: None,
+                    max_us: None,
                     present: true,
                 })
                 .collect(),

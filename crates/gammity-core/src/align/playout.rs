@@ -894,7 +894,10 @@ impl Playout {
                 ..free(AlignState::DifferentSource, None)
             };
         }
-        if plan < lo {
+        // A plan a hair earlier than the floor allows is on its edge, not behind it: the
+        // slowest server of a group sits exactly there by design, and the lags the decider
+        // measured may differ from the server's own by a millisecond.
+        if plan < lo - self.settings.step_ns() {
             Target {
                 plan: Some(plan),
                 reason_ns: Some(lo - plan),
@@ -914,7 +917,7 @@ impl Playout {
             }
         } else {
             Target {
-                at: plan,
+                at: plan.max(lo),
                 rate_ppb: anchor.rate_ppb,
                 plan: Some(plan),
                 ..free(AlignState::Converging, None)

@@ -1,0 +1,528 @@
+//! Cluster alignment end to end: three real `gammity run` processes on loopback
+//! (`support/cluster.rs`), each running the stream `news` with `align` from a synthetic
+//! source that carries the same content, one lagging the others by 0, 4 and 9 seconds
+//! (the source of node `i` starts `lag` seconds after the fastest one and sends the same
+//! frames from the first one), and a UDP output into a receiver of the test that records when
+//! every keyframe arrives. The sources never stop: a node that is killed misses what they
+//! send meanwhile and picks up where they are when it is back.
+//!
+//! The cluster clocks of the nodes are shifted against each other (the test hook of
+//! `GAMMITY_TEST_CLUSTER_CLOCK_OFFSET_MS`), so a node that took its neighbour's clock for its
+//! own would be seconds off.
+//!
+//! What it proves:
+//!
+//! - all three report `aligned` within 20 s of the last source starting (the first plan needs
+//!   four keyframes of every member; the fastest server then waits out the 9 s its buffer
+//!   still has to fill), and their outputs then carry every keyframe within 100 ms of each
+//!   other (target: 11 s after the fastest, so the nodes hold 11, 7 and 2 s);
+//! - killing and restarting the slowest node moves no target;
+//! - killing the controller moves no target (a new decider adopts what the members apply and
+//!   still knows the lag of the node that is away), and the survivors' outputs stay together;
+//! - a full restart of the cluster lands on the same target.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::needless_pass_by_value
+)]
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::net::UdpSocket;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use gammity_core::stable::synth::SynthTs;
+use serde_json::{Value, json};
+use support::cluster::{Options, TestCluster, free_port, get};
+
+/// Frames per second of the synthetic source.
+const FPS: u64 = 25;
+/// A keyframe every second.
+const GOP: u64 = 25;
+/// The frame the fastest source sends when the sources start.
+const FIRST_FRAME: u64 = 1000;
+/// The PTS of frame 0 of the synthetic source.
+const PTS_BASE: u64 = 900_000;
+/// 90 kHz ticks per frame.
+const FRAME_TICKS: u64 = 3600;
+/// Keyframes of the nodes may differ by this much at the receivers.
+const TOGETHER: Duration = Duration::from_millis(100);
+/// Targets are the same within this (they are measured, not given).
+const SAME_TARGET_MS: i64 = 150;
+
+/// A synthetic source: the same frames on every node, `lag_s` later than the fastest.
+struct Source {
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Source {
+    /// Sends frame `FIRST_FRAME + k` at `epoch + lag_s + k / FPS`.
+    fn start(port: u16, lag_s: u64, epoch: Instant) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let mut ts = SynthTs::new(GOP, 6);
+            ts.seek(FIRST_FRAME);
+            let begin = epoch + Duration::from_secs(lag_s);
+            let mut j = 0u64;
+            while !flag.load(Ordering::Relaxed) {
+                let due = begin + Duration::from_millis(j * 1000 / FPS);
+                std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                let bytes = ts.frames(1);
+                for chunk in bytes.chunks(7 * 188) {
+                    let _ = sock.send_to(chunk, ("127.0.0.1", port));
+                }
+                j += 1;
+            }
+        });
+        Self {
+            stop,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for Source {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+/// Where the keyframes of one output arrive.
+struct Receiver {
+    port: u16,
+    frames: Arc<Mutex<BTreeMap<u64, Instant>>>,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Receiver {
+    fn start() -> Self {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sock.set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let port = sock.local_addr().unwrap().port();
+        let frames = Arc::new(Mutex::new(BTreeMap::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (seen, flag) = (Arc::clone(&frames), Arc::clone(&stop));
+        let handle = std::thread::spawn(move || {
+            let mut buf = vec![0u8; 2048];
+            while !flag.load(Ordering::Relaxed) {
+                let Ok(n) = sock.recv(&mut buf) else {
+                    continue;
+                };
+                let at = Instant::now();
+                for packet in buf[..n].as_chunks::<188>().0 {
+                    if let Some(frame) = keyframe_of(packet) {
+                        seen.lock().unwrap().entry(frame).or_insert(at);
+                    }
+                }
+            }
+        });
+        Self {
+            port,
+            frames,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn frames(&self) -> BTreeMap<u64, Instant> {
+        self.frames.lock().unwrap().clone()
+    }
+}
+
+impl Drop for Receiver {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+/// The frame number of the video PES that starts in `packet` when it is a keyframe.
+fn keyframe_of(packet: &[u8]) -> Option<u64> {
+    if packet[0] != 0x47 || packet[1] & 0x40 == 0 {
+        return None;
+    }
+    let pid = (u16::from(packet[1] & 0x1F) << 8) | u16::from(packet[2]);
+    if pid != 0x100 {
+        return None;
+    }
+    let mut at = 4;
+    if packet[3] & 0x20 != 0 {
+        at += 1 + usize::from(packet[4]);
+    }
+    let pes = packet.get(at..at + 14)?;
+    if pes[..3] != [0, 0, 1] || pes[7] & 0x80 == 0 {
+        return None;
+    }
+    let b = &pes[9..14];
+    let pts = (u64::from(b[0] >> 1) & 7) << 30
+        | u64::from(b[1]) << 22
+        | u64::from(b[2] >> 1) << 15
+        | u64::from(b[3]) << 7
+        | u64::from(b[4] >> 1);
+    let frame = pts.checked_sub(PTS_BASE)? / FRAME_TICKS;
+    frame.is_multiple_of(GOP).then_some(frame)
+}
+
+/// The cluster of the test: three nodes with the same stream, one input port and one
+/// receiver each.
+struct Rig {
+    cluster: TestCluster,
+    inputs: Vec<u16>,
+    receivers: Vec<Receiver>,
+}
+
+fn stream(input: u16, output: u16) -> Value {
+    json!({
+        "id": "news",
+        "inputs": [ { "type": "udp", "id": "in", "address": "127.0.0.1", "port": input } ],
+        "outputs": [ { "type": "udp", "id": "out", "address": "127.0.0.1", "port": output } ],
+        "align": { "min_s": 2, "max_s": 30 },
+    })
+}
+
+fn start_rig(tag: &str) -> Rig {
+    let receivers: Vec<Receiver> = (0..3).map(|_| Receiver::start()).collect();
+    let inputs: Vec<u16> = (0..3).map(|_| free_port()).collect();
+    let mut options = Options::default();
+    for (i, offset_ms) in [0i64, 1500, -2500].into_iter().enumerate() {
+        options.extra.push((
+            i,
+            json!({ "streams": [stream(inputs[i], receivers[i].port)] }),
+        ));
+        options.env.push((
+            i,
+            "GAMMITY_TEST_CLUSTER_CLOCK_OFFSET_MS".to_owned(),
+            offset_ms.to_string(),
+        ));
+    }
+    let cluster = TestCluster::start(tag, 3, &options);
+    Rig {
+        cluster,
+        inputs,
+        receivers,
+    }
+}
+
+/// `GET /api/v1/cluster/align` of node `i`.
+fn align_view(c: &TestCluster, i: usize) -> Value {
+    get(c.nodes[i].api(), "/api/v1/cluster/align", &[])
+        .map(|r| r.json()["data"].clone())
+        .unwrap_or(Value::Null)
+}
+
+/// The stream `news` of node `i` as its align view has it.
+fn news(c: &TestCluster, i: usize) -> Value {
+    align_view(c, i)["streams"]
+        .as_array()
+        .and_then(|l| l.iter().find(|s| s["stream"] == "news").cloned())
+        .unwrap_or(Value::Null)
+}
+
+fn state(c: &TestCluster, i: usize) -> String {
+    news(c, i)["state"].as_str().unwrap_or("").to_owned()
+}
+
+/// Waits until every node of `nodes` is aligned; on a timeout the panic shows the align view
+/// of every node.
+fn wait_aligned(c: &TestCluster, nodes: &[usize], what: &str, timeout: Duration) -> Duration {
+    let started = Instant::now();
+    while started.elapsed() < timeout {
+        if all_aligned(c, nodes) {
+            return started.elapsed();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let views: Vec<String> = nodes
+        .iter()
+        .map(|&i| format!("n{i}: {}", align_view(c, i)))
+        .collect();
+    panic!("timed out waiting for {what}:\n{}", views.join("\n"));
+}
+
+fn all_aligned(c: &TestCluster, nodes: &[usize]) -> bool {
+    nodes.iter().all(|&i| state(c, i) == "aligned")
+}
+
+/// The buffer node `i`'s plan asks, milliseconds.
+fn target_delay(c: &TestCluster, i: usize) -> i64 {
+    news(c, i)["target_delay_ms"].as_i64().unwrap_or(-1)
+}
+
+/// The set `news` as node `i` has it.
+fn set(c: &TestCluster, i: usize) -> Value {
+    align_view(c, i)["sets"]
+        .as_array()
+        .and_then(|l| l.iter().find(|s| s["key"] == "news").cloned())
+        .unwrap_or(Value::Null)
+}
+
+fn member(set: &Value, node: &str) -> Value {
+    set["members"]
+        .as_array()
+        .and_then(|l| l.iter().find(|m| m["node"] == node).cloned())
+        .unwrap_or(Value::Null)
+}
+
+/// The controller node `observers` agree on.
+fn controller_of(c: &TestCluster, observers: &[usize]) -> Option<usize> {
+    let ids: Vec<String> = observers
+        .iter()
+        .map(|&i| {
+            get(c.nodes[i].api(), "/api/v1/cluster/controller", &[])
+                .and_then(|r| r.json()["data"]["id"].as_str().map(str::to_owned))
+                .unwrap_or_default()
+        })
+        .collect();
+    let first = ids.first()?.clone();
+    if first.is_empty() || ids.iter().any(|i| *i != first) {
+        return None;
+    }
+    first.strip_prefix('n')?.parse().ok()
+}
+
+/// How far apart the nodes' outputs carry the keyframes both have of the frames from
+/// `from_frame` on: the largest spread over those frames, and how many frames were compared.
+fn spread(receivers: &[&Receiver], from_frame: u64) -> (Duration, usize) {
+    let maps: Vec<BTreeMap<u64, Instant>> = receivers.iter().map(|r| r.frames()).collect();
+    let mut worst = Duration::ZERO;
+    let mut compared = 0;
+    for frame in maps[0].keys().filter(|f| **f >= from_frame) {
+        let times: Vec<Instant> = maps.iter().filter_map(|m| m.get(frame).copied()).collect();
+        if times.len() != maps.len() {
+            continue;
+        }
+        compared += 1;
+        let (lo, hi) = (times.iter().min().unwrap(), times.iter().max().unwrap());
+        worst = worst.max(*hi - *lo);
+    }
+    (worst, compared)
+}
+
+/// The newest frame every receiver has.
+fn newest_common(receivers: &[&Receiver]) -> u64 {
+    receivers
+        .iter()
+        .filter_map(|r| r.frames().keys().next_back().copied())
+        .min()
+        .unwrap_or(0)
+}
+
+fn assert_together(receivers: &[&Receiver], from_frame: u64, what: &str) {
+    let (worst, compared) = spread(receivers, from_frame);
+    assert!(
+        compared >= 5,
+        "{what}: only {compared} keyframes to compare"
+    );
+    if worst > TOGETHER {
+        let maps: Vec<BTreeMap<u64, Instant>> = receivers.iter().map(|r| r.frames()).collect();
+        let t0 = maps.iter().filter_map(|m| m.values().min().copied()).min();
+        for (i, m) in maps.iter().enumerate() {
+            let line: Vec<String> = m
+                .range(from_frame..)
+                .take(16)
+                .map(|(f, t)| format!("{f}@{}ms", t.duration_since(t0.unwrap()).as_millis()))
+                .collect();
+            eprintln!("receiver {i}: {}", line.join(" "));
+        }
+    }
+    assert!(
+        worst <= TOGETHER,
+        "{what}: keyframes {worst:?} apart over {compared} frames (limit {TOGETHER:?})"
+    );
+}
+
+/// Waits until every node has switched to its planned delay (a node that held less before
+/// stalls its output once, for as long as the difference, and the longest delay is 11 s), then
+/// checks that the keyframes of the following seconds arrive together.
+fn assert_settled(receivers: &[&Receiver], what: &str) {
+    let from = newest_common(receivers) + 12 * FPS;
+    std::thread::sleep(Duration::from_secs(21));
+    assert_together(receivers, from, what);
+}
+
+fn near(a: i64, b: i64, what: &str) {
+    assert!(
+        (a - b).abs() <= SAME_TARGET_MS,
+        "{what}: {a} ms against {b} ms"
+    );
+}
+
+#[test]
+fn three_servers_with_lags_of_0_4_and_9_seconds_align_and_stay_aligned() {
+    let mut rig = start_rig("align");
+    let nodes = [0usize, 1, 2];
+    let controller = rig.cluster.stable_controller();
+    // The controller is the fastest server, another the slowest: the kills below then are
+    // two separate events.
+    let slowest = (controller + 1) % 3;
+    let middle = (controller + 2) % 3;
+    let mut lags = [0u64; 3];
+    lags[controller] = 0;
+    lags[middle] = 4;
+    lags[slowest] = 9;
+    let epoch = Instant::now();
+    let _sources: Vec<Source> = (0..3)
+        .map(|i| Source::start(rig.inputs[i], lags[i], epoch))
+        .collect();
+    // The slowest source starts 9 s from now.
+    std::thread::sleep(Duration::from_secs(9));
+
+    // 1. Aligned within 20 s, and the outputs carry every keyframe together.
+    let took = wait_aligned(
+        &rig.cluster,
+        &nodes,
+        "all three aligned",
+        Duration::from_secs(20),
+    );
+    eprintln!("aligned after {took:?}");
+    let all: Vec<&Receiver> = rig.receivers.iter().collect();
+    assert_settled(&all, "after the first alignment");
+    // The group sends 11 s after the fastest server receives: it holds 11 s, the middle one
+    // 7 s and the slowest 2 s.
+    let delays: Vec<i64> = nodes
+        .iter()
+        .map(|&i| target_delay(&rig.cluster, i))
+        .collect();
+    near(delays[controller], 11_000, "the fastest holds 11 s");
+    near(delays[middle], 7_000, "the middle one holds 7 s");
+    near(delays[slowest], 2_000, "the slowest holds 2 s");
+    let generation = set(&rig.cluster, controller)["generation"]
+        .as_u64()
+        .unwrap();
+    let target = set(&rig.cluster, controller)["target_ms"].as_i64().unwrap();
+    near(target, 11_000, "the group target");
+
+    // 2. The slowest node is killed and comes back: no target moves anywhere.
+    let node_id = |i: usize| format!("n{i}");
+    rig.cluster.stop(slowest);
+    std::thread::sleep(Duration::from_secs(6));
+    rig.cluster.restart(slowest);
+    wait_aligned(
+        &rig.cluster,
+        &nodes,
+        "all three aligned again",
+        Duration::from_secs(60),
+    );
+    for &i in &nodes {
+        near(
+            target_delay(&rig.cluster, i),
+            delays[i],
+            &format!("target of n{i} after the slowest came back"),
+        );
+    }
+    let again = set(&rig.cluster, controller);
+    assert_eq!(again["generation"].as_u64().unwrap(), generation);
+    near(again["target_ms"].as_i64().unwrap(), target, "group target");
+    assert_settled(&all, "after the slowest came back");
+
+    // 3. The controller is killed: the others keep their targets and stay together; the new
+    // decider adopts the plan and still knows the lag of the node that is away.
+    let alive: Vec<usize> = nodes.iter().copied().filter(|&i| i != controller).collect();
+    let killed_at = newest_common(&all);
+    rig.cluster.stop(controller);
+    let new_controller =
+        rig.cluster
+            .wait_for_value("a new controller", Duration::from_secs(40), |c| {
+                controller_of(c, &alive).filter(|&n| n != controller)
+            });
+    assert_ne!(new_controller, controller);
+    // A decider that takes over waits for the clocks (up to a minute) before it sends.
+    rig.cluster.wait_until(
+        "the new decider has taken over the plan",
+        Duration::from_secs(120),
+        |c| {
+            let view = align_view(c, new_controller);
+            view["decider"] == true
+                && member(&set(c, new_controller), &node_id(controller))["present"] == false
+        },
+    );
+    for &i in &alive {
+        assert_eq!(state(&rig.cluster, i), "aligned", "n{i} after the change");
+        near(
+            target_delay(&rig.cluster, i),
+            delays[i],
+            &format!("target of n{i} after the controller changed"),
+        );
+    }
+    let table = set(&rig.cluster, new_controller);
+    assert_eq!(table["generation"].as_u64().unwrap(), generation);
+    near(table["target_ms"].as_i64().unwrap(), target, "group target");
+    // The lags are those of the whole set, the fastest (away) node included.
+    let gone = member(&table, &node_id(controller));
+    near(
+        gone["lag_ms"].as_i64().unwrap(),
+        0,
+        "lag of the node that is away",
+    );
+    near(
+        member(&table, &node_id(middle))["lag_ms"].as_i64().unwrap(),
+        4_000,
+        "lag of the middle node",
+    );
+    near(
+        member(&table, &node_id(slowest))["lag_ms"]
+            .as_i64()
+            .unwrap(),
+        9_000,
+        "lag of the slowest node",
+    );
+    let survivors: Vec<&Receiver> = alive.iter().map(|&i| &rig.receivers[i]).collect();
+    std::thread::sleep(Duration::from_secs(8));
+    assert_together(&survivors, killed_at, "through the change of controller");
+
+    // 4. The old controller returns: aligned again on its old target.
+    rig.cluster.restart(controller);
+    wait_aligned(
+        &rig.cluster,
+        &nodes,
+        "all three aligned after the return",
+        Duration::from_secs(90),
+    );
+    for &i in &nodes {
+        near(
+            target_delay(&rig.cluster, i),
+            delays[i],
+            &format!("target of n{i} after the controller came back"),
+        );
+    }
+    assert_settled(&all, "after the controller came back");
+
+    // 5. Everything restarts (the plans are in `plans.json` on every node by now, written at
+    // most once a minute): the same target again.
+    std::thread::sleep(Duration::from_secs(65));
+    for &i in &nodes {
+        rig.cluster.stop(i);
+    }
+    for &i in &nodes {
+        rig.cluster.restart(i);
+    }
+    wait_aligned(
+        &rig.cluster,
+        &nodes,
+        "all three aligned after a full restart",
+        Duration::from_secs(90),
+    );
+    for &i in &nodes {
+        near(
+            target_delay(&rig.cluster, i),
+            delays[i],
+            &format!("target of n{i} after a full restart"),
+        );
+    }
+    assert_settled(&all, "after a full restart");
+}

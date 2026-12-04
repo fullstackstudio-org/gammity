@@ -203,6 +203,104 @@ fn old_plan(f: &Fake, _all: &[Fake], _at: i64) -> Plan {
     }
 }
 
+/// What a node persists of a plan it received.
+fn restored_of(plan: &Plan) -> Restored {
+    Restored {
+        generation: plan.generation,
+        target_us: plan.target_us,
+        members: plan
+            .members
+            .iter()
+            .filter_map(|m| {
+                Some(RestoredMember {
+                    node: m.node.clone(),
+                    lag_us: m.lag_us?,
+                    floor_us: m.floor_us?,
+                    max_us: m.max_us?,
+                })
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn a_restored_table_brings_an_absent_member_back_with_its_lag() {
+    let mut fakes = vec![
+        Fake::new("n0", 0, 2, 30),
+        Fake::new("n1", 6, 2, 30),
+        Fake::new("n2", 9, 2, 30),
+    ];
+    let mut old = Decider::new();
+    let plans = steps(&mut old, 0, 100, &fakes);
+    let table = restored_of(&plans["n0"]);
+    assert_eq!(table.members.len(), 3);
+    for f in &mut fakes {
+        let p = &plans[f.node];
+        f.applied = Some(Applied {
+            generation: p.generation,
+            anchor: p.anchor.unwrap(),
+            next: None,
+        });
+    }
+    // The slowest member is away when the new decider starts: it knows it from the table.
+    let mut new = Decider::new();
+    new.restore(KEY, table);
+    let plans = steps(&mut new, 100, 110, &fakes[..2]);
+    let row = plans["n0"].members.iter().find(|m| m.node == "n2").unwrap();
+    assert!(!row.present);
+    assert!(close(row.lag_us.unwrap(), 9 * S, 1_000), "{row:?}");
+    assert_eq!(row.max_us, Some(30 * S));
+    // The target is the earlier one, in the frame of the earliest member, absent or not.
+    assert!(close(
+        new.target(KEY).unwrap().0,
+        old.target(KEY).unwrap().0,
+        1_000
+    ));
+    // The member that comes back is not a new member: the target does not move.
+    let target = new.target(KEY).unwrap();
+    steps(&mut new, 110, 130, &fakes);
+    assert_eq!(new.target(KEY), Some(target));
+    assert_eq!(new.retargets(KEY), 0);
+}
+
+#[test]
+fn a_first_plan_keeps_the_restored_target_when_it_fits_as_many_members() {
+    let fakes = [
+        Fake::new("n0", 0, 3, 35),
+        Fake::new("n1", 12, 3, 35),
+        Fake::new("n2", 30, 3, 35),
+    ];
+    let mut old = Decider::new();
+    let plans = steps(&mut old, 0, 60, &fakes);
+    let table = restored_of(&plans["n0"]);
+    assert!(close(old.target(KEY).unwrap().0, 33 * S, 1_000));
+    // Without the table the two that are there would settle on 15 s; with it, the 33 s that
+    // fits both just as well.
+    let mut plain = Decider::new();
+    steps(&mut plain, 0, 60, &fakes[..2]);
+    assert!(close(plain.target(KEY).unwrap().0, 15 * S, 1_000));
+    let mut restored = Decider::new();
+    restored.restore(KEY, table);
+    steps(&mut restored, 0, 60, &fakes[..2]);
+    assert!(close(restored.target(KEY).unwrap().0, 33 * S, 1_000));
+    // The generation goes on from the earlier decider's.
+    assert!(restored.target(KEY).unwrap().1 > old.target(KEY).unwrap().1);
+}
+
+#[test]
+fn a_restored_target_that_fits_fewer_members_is_not_kept() {
+    let fakes = [Fake::new("n0", 0, 3, 35), Fake::new("n1", 12, 3, 35)];
+    let mut old = Decider::new();
+    let plans = steps(&mut old, 0, 60, &fakes);
+    let mut table = restored_of(&plans["n0"]);
+    // A table from a time when the target was far above what fits n0.
+    table.target_us = Some(50 * S);
+    let mut d = Decider::new();
+    d.restore(KEY, table);
+    steps(&mut d, 0, 60, &fakes);
+    assert!(close(d.target(KEY).unwrap().0, 15 * S, 1_000));
+}
+
 #[test]
 fn a_takeover_waits_for_the_clocks_and_sends_nothing_meanwhile() {
     let mut fakes = vec![Fake::new("n0", 0, 2, 30), Fake::new("n1", 6, 2, 30)];

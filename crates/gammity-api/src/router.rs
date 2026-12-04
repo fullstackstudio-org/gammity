@@ -264,6 +264,7 @@ pub fn router_with_api(
                 .route("/cluster/dvr", get(routes::cluster::dvr))
                 .route("/cluster/balancer", get(routes::cluster::balancer))
                 .route("/cluster/jobs", get(routes::cluster::jobs))
+                .route("/cluster/align", get(routes::cluster::align))
                 .route("/cluster/streams/{id}", get(routes::cluster::stream))
                 .route("/cluster/jobs/{id}/move", post(routes::cluster::move_job))
                 .route("/cluster/rebalance", post(routes::cluster::rebalance))

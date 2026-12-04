@@ -993,3 +993,103 @@ pub struct ClusterBalancerDecision {
     /// Why.
     pub reason: String,
 }
+
+/// `GET /api/v1/cluster/align`: the streams of this server that align with others and the sets
+/// they belong to, as this server knows them (on the controller every set is complete). The
+/// first cut of the alignment API: the stream pages and the cluster view build on it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ClusterAlign {
+    /// The controller this server knows of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller: Option<String>,
+    /// Whether this server runs the decider.
+    pub decider: bool,
+    /// The aligned streams that run here.
+    pub streams: Vec<AlignStreamView>,
+    /// The sets (one per align key), from the last plan this server received or, on the
+    /// decider, as the decider has them.
+    pub sets: Vec<AlignSetView>,
+}
+
+/// One aligned stream of this server.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AlignStreamView {
+    /// The stream id.
+    pub stream: String,
+    /// The align key.
+    pub key: String,
+    /// `aligned`, `converging`, `behind`, `ahead`, `alone`, `no_plan`, `different_source`,
+    /// `unsupported`, `fed_by_member` or `off`.
+    pub state: String,
+    /// Why it is not aligned: `too_far_behind`, `max_reached`, `byte_cap`, `no_video` or
+    /// `timeline_jump`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The time behind or beyond, milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_ms: Option<u64>,
+    /// The input on air.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
+    /// The generation of the plan it applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    /// The buffer now, milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_ms: Option<u64>,
+    /// The buffer the plan asks, milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_delay_ms: Option<u64>,
+    /// Against the plan, milliseconds (positive: later).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_ms: Option<i64>,
+    /// The smallest buffer of this server, milliseconds.
+    pub floor_ms: u64,
+    /// The largest buffer of this server, milliseconds.
+    pub max_ms: u64,
+    /// Bytes held.
+    pub buffer_bytes: u64,
+    /// Steps that made the output wait.
+    pub steps_wait: u64,
+    /// Steps that skipped content.
+    pub steps_drop: u64,
+    /// Gaps of missing content.
+    pub gaps: u64,
+}
+
+/// One set of servers that carry the same channel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AlignSetView {
+    /// The align key.
+    pub key: String,
+    /// The generation of the plan.
+    pub generation: u64,
+    /// How long after the earliest member the group sends, milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_ms: Option<i64>,
+    /// The members.
+    pub members: Vec<AlignMemberView>,
+}
+
+/// One member of a set.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AlignMemberView {
+    /// The node id.
+    pub node: String,
+    /// Its state as the decider sees it.
+    pub state: String,
+    /// Why it is not aligned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// How much later than the earliest member it receives the content, milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lag_ms: Option<i64>,
+    /// Its buffer, milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_ms: Option<i64>,
+    /// Its error against the plan, milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_ms: Option<i64>,
+    /// Whether it answered the decider's last exchange.
+    pub present: bool,
+}
