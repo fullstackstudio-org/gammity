@@ -2,7 +2,10 @@
 // words for jobs and moves, the capacity hint of a group in the placement form and the standby
 // switch rules. Pure functions of the API answers; the unit tests load this file on its own.
 
+import { secs, tightenEffect } from './align.ts';
 import type {
+  AlignMemberView,
+  AlignSetView,
   ClusterJobView,
   ClusterNodeView,
   GpuReport,
@@ -337,4 +340,113 @@ export function capacityPlaceholder(
   if (!node?.status) return undefined;
   const d = node.status.detected?.mbps;
   return d != null && d > 0 ? `Detected: ${linkSpeed(d)}` : 'Not detected: no limit';
+}
+
+// ---- Alignment view (Nodes, Alignment) ------------------------------------------------------------
+
+/** A clock bound above this many milliseconds is marked: the plan's timing is then only as good as that. */
+export const CLOCK_HIGH_MS = 100;
+
+/** One channel of the alignment table. */
+export interface AlignRow {
+  key: string;
+  members: AlignMemberView[];
+  /** Members that are present and aligned. */
+  aligned: number;
+  /** Every member of the set, absent ones too. */
+  total: number;
+  absent: number;
+  targetMs: number | null;
+  spreadMs: number | null;
+  worstMs: number | null;
+  /** Some member is not aligned (an absent one counts). */
+  notAligned: boolean;
+}
+
+/** The channels of the sets, the ones that are not aligned first, then by name. */
+export function alignRows(sets: AlignSetView[]): AlignRow[] {
+  const rows = sets.map((s): AlignRow => {
+    const absent = s.members.filter((m) => !m.present).length;
+    const aligned = s.members.filter((m) => m.present && m.state === 'aligned').length;
+    return {
+      key: s.key,
+      members: s.members,
+      aligned,
+      total: s.members.length,
+      absent,
+      targetMs: s.target_ms ?? null,
+      spreadMs: s.spread_ms ?? null,
+      worstMs: s.worst_error_ms ?? null,
+      notAligned: aligned < s.members.length,
+    };
+  });
+  return rows.sort((a, b) => Number(b.notAligned) - Number(a.notAligned) || a.key.localeCompare(b.key, 'en', { numeric: true }));
+}
+
+/** `3 of 3`, and how many of the others are not here. */
+export function alignedText(r: Pick<AlignRow, 'aligned' | 'total'>): string {
+  return `${r.aligned} of ${r.total}`;
+}
+
+/** Whole milliseconds for the spread and the error: `45 ms`. */
+export const msText = (ms: number | null | undefined): string => (ms == null ? '-' : `${Math.round(Math.abs(ms))} ms`);
+
+/** The bound of the clock of one server against the decider's. */
+export interface ClockBound {
+  node: string;
+  /** The largest bound over the channels it is a member of; null: none reported (the decider itself). */
+  boundMs: number | null;
+  high: boolean;
+}
+
+/** The clock bound per server over every set, the highest first. */
+export function clockBounds(sets: AlignSetView[]): ClockBound[] {
+  const map = new Map<string, number | null>();
+  for (const s of sets) {
+    for (const m of s.members) {
+      const prev = map.get(m.node);
+      const v = m.present && m.clock_uncertain_ms != null ? m.clock_uncertain_ms : null;
+      map.set(m.node, v == null ? (prev ?? null) : Math.max(prev ?? 0, v));
+    }
+  }
+  return [...map.entries()]
+    .map(([node, boundMs]) => ({ node, boundMs, high: boundMs != null && boundMs > CLOCK_HIGH_MS }))
+    .sort((a, b) => (b.boundMs ?? -1) - (a.boundMs ?? -1) || a.node.localeCompare(b.node, 'en', { numeric: true }));
+}
+
+/**
+ * Servers of the cluster that take part in no set while sets exist: they run none of the aligned
+ * channels or, being an older version, do not know alignment yet (the decider leaves such a server
+ * out). A member reported `unsupported` counts too.
+ */
+export function unsupportedServers(sets: AlignSetView[], clusterNodes: string[]): string[] {
+  if (sets.length === 0) return [];
+  const inSets = new Set<string>();
+  const flagged = new Set<string>();
+  for (const s of sets) {
+    for (const m of s.members) {
+      inSets.add(m.node);
+      if (m.state === 'unsupported') flagged.add(m.node);
+    }
+  }
+  for (const n of clusterNodes) if (!inSets.has(n)) flagged.add(n);
+  return [...flagged].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+}
+
+/** The confirmation of "Tighten" for a selection: what it does and which channels skip picture. */
+export function tightenSelection(rows: AlignRow[]): { title: string; detail: string } {
+  const n = rows.length;
+  const title = n === 1 ? 'Tighten this channel?' : `Tighten ${n} channels?`;
+  const skips = rows
+    .map((r) => ({ key: r.key, skipMs: tightenEffect(r.targetMs, r.members).skipMs }))
+    .filter((r) => r.skipMs >= 250)
+    .sort((a, b) => b.skipMs - a.skipMs);
+  const lead = `Each moves to the smallest delay that fits the servers that are here. Servers that are absent are not counted.`;
+  if (skips.length === 0) return { title, detail: `${lead} Nothing is skipped.` };
+  const shown = skips.slice(0, 4).map((r) => `${r.key} (${secs(r.skipMs)})`);
+  const more = skips.length > shown.length ? ` and ${skips.length - shown.length} more` : '';
+  return {
+    title,
+    detail: `${lead} ${skips.length === 1 ? 'One channel skips' : `${skips.length} channels skip`} picture at one moment on every server, so viewers see one jump forward: ${shown.join(', ')}${more}.`,
+  };
 }

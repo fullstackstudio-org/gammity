@@ -193,7 +193,7 @@ const MOVED: Record<string, string> = {
 };
 
 /** The tabs of the Nodes page that are the cluster views (`#/nodes/<tab>`); the list itself is `#/nodes`. */
-export const NODES_CLUSTER_TABS = ['topology', 'jobs', 'dvr', 'balancer', 'shared', 'settings'] as const;
+export const NODES_CLUSTER_TABS = ['topology', 'jobs', 'dvr', 'balancer', 'align', 'shared', 'settings'] as const;
 export type NodesTab = (typeof NODES_CLUSTER_TABS)[number];
 
 export interface NodesTabItem {
@@ -208,6 +208,7 @@ const NODES_TAB_LABEL: Record<NodesTab, string> = {
   jobs: 'Jobs',
   dvr: 'Archives',
   balancer: 'Balancer',
+  align: 'Alignment',
   shared: 'Shared configuration',
   settings: 'Settings',
 };

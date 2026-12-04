@@ -71,7 +71,7 @@ test('with a cluster the cluster views are tabs under Nodes', async ({ page }) =
   await login(page, 'admin');
   await page.goto('/#/nodes');
   const tabs = page.getByRole('navigation', { name: 'Nodes sections' });
-  await expect(tabs.getByRole('link')).toHaveText(['Nodes', 'Topology', 'Jobs', 'Archives', 'Balancer', 'Shared configuration', 'Settings']);
+  await expect(tabs.getByRole('link')).toHaveText(['Nodes', 'Topology', 'Jobs', 'Archives', 'Balancer', 'Alignment', 'Shared configuration', 'Settings']);
   await expect(tabs.getByRole('link', { name: 'Nodes' })).toHaveAttribute('aria-current', 'page');
   await tabs.getByRole('link', { name: 'Jobs' }).click();
   await expect(page).toHaveURL(/#\/nodes\/jobs$/);

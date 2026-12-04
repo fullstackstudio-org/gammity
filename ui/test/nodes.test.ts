@@ -201,7 +201,7 @@ test('the cluster tabs moved under Nodes and their old addresses redirect', () =
 test('the Nodes tabs: the list alone, and with a cluster the cluster views', () => {
   assert.deepEqual(nodesTabs(null, false).map((t) => t.label), ['Nodes']);
   const tabs = nodesTabs('jobs', true);
-  assert.deepEqual(tabs.map((t) => t.label), ['Nodes', 'Topology', 'Jobs', 'Archives', 'Balancer', 'Shared configuration', 'Settings']);
+  assert.deepEqual(tabs.map((t) => t.label), ['Nodes', 'Topology', 'Jobs', 'Archives', 'Balancer', 'Alignment', 'Shared configuration', 'Settings']);
   assert.equal(tabs.find((t) => t.active)?.key, 'jobs');
   assert.equal(nodesTabs(null, true)[0].active, true);
   assert.equal(tabs[0].href, '#/nodes');
