@@ -1589,7 +1589,9 @@ between nodes; each exchange informs both sides). The rules are a pure state mac
 - **At start** a node is `init` and waits up to `dead_after_ms` for its peer. Peer active: passive. Peer passive:
   active. Both deciding: the higher `priority` becomes active, then the lower id. No answer in time: active, but only
   while a majority of the witnesses answers; without that majority the node stays passive (an isolated node never
-  becomes active on a timeout alone).
+  becomes active on a timeout alone). While the witnesses have not answered at all yet (the first probe is still
+  running), the node is passive with the reason "waiting for the first answer of the witnesses", not "isolated";
+  "isolated" means the witnesses were probed and did not answer.
 - **Peer lost** (no heartbeat for `dead_after_ms`): a passive node becomes active while the witnesses answer. An
   active node that loses both its peer and the witnesses becomes passive: it is the isolated one. Without witnesses a
   node that cannot hear its peer is always active.

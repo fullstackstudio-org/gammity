@@ -1136,6 +1136,7 @@ dependencies = [
  "mimalloc",
  "rcgen",
  "rpassword",
+ "rustix",
  "rustls",
  "semver",
  "serde",

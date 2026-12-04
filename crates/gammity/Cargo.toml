@@ -38,6 +38,7 @@ semver.workspace = true
 argon2.workspace = true
 getrandom.workspace = true
 rpassword.workspace = true
+rustix = { workspace = true, features = ["process"] }
 serde.workspace = true
 serde_json.workspace = true
 
