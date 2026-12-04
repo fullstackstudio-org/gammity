@@ -67,6 +67,7 @@ All notable changes to gammity are documented in this file. The format is based 
   TSDuck XML table files import as they are (`POST /api/v1/custom-tables/import/tsduck`); the encoder matches sections
   compiled by TSDuck byte for byte. The dashboard has a Custom tables editor with a live decoded preview under *Program
   tables* on a stream's Processing tab and on a multiplex's Delivery tab. See [docs/custom-tables.md](docs/custom-tables.md).
+- **Compatibility page** ([docs/compatibility.md](docs/compatibility.md), data in `docs/compatibility.json`): ffmpeg versions, operating systems, kernel features, GPUs, DVB hardware, protocol peers, dashboard browsers and import formats, each with how it was verified (test, machine, date) or "not tested". `scripts/ffmpeg-compat.sh` runs the ffmpeg-dependent tests against the distribution ffmpeg of other Ubuntu and Debian releases in chroots, and `GAMMITY_E2E_BROWSER=firefox|webkit` runs the dashboard e2e in another engine.
 ### Added
 
 - WebRTC (WHEP) output: H.265 (RFC 7798) and AV1 video pass through to browsers that offer the codec; a browser

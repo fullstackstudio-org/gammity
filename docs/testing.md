@@ -669,6 +669,8 @@ other PIDs interleaved), so they prove the wiring and self-consistency, not conf
 cd ui
 npm ci
 npx playwright install chromium   # once; the tests use the Chromium that matches @playwright/test 1.63
+# GAMMITY_E2E_BROWSER=webkit (or firefox) npx playwright test e2e/shell.spec.ts runs a spec in another engine;
+# install it with `npx playwright install webkit firefox`. Results per engine: compatibility.md.
 npm run test:e2e                  # builds the UI, then runs the tests
 ```
 
