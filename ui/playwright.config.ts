@@ -8,7 +8,9 @@
 // parallel; the tests inside a file run in order on that file's server.
 //
 // GAMMITY_E2E_WORKERS sets the number of workers (default 4; 1 runs everything one after another).
+import { join } from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
+import { RUN_ROOT } from './e2e/worker';
 
 const workers = Number(process.env.GAMMITY_E2E_WORKERS ?? 4);
 
@@ -28,7 +30,8 @@ export default defineConfig({
   workers,
   retries: 0,
   reporter: [['list']],
-  outputDir: 'e2e/.run/results',
+  // Under the run root, so GAMMITY_E2E_RUN_DIR moves the traces and screenshots too.
+  outputDir: join(RUN_ROOT, 'results'),
   globalSetup: './e2e/global-setup.ts',
   globalTeardown: './e2e/global-teardown.ts',
   use: {
