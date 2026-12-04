@@ -940,3 +940,327 @@ pub(crate) async fn rotate(
         }
     }
 }
+
+// ---- pairing: codes, join, start a cluster ----------------------------------------------
+//
+// Thin wrappers over the pairing of `crate::pairing`: the same code creation, redemption,
+// lockout, pinning, `allow_insecure` rules and audit records as `POST /link/join-codes`,
+// `/link/join`, `/cluster/join-codes` and `/cluster/join`. What differs is where a new entry
+// is written: these routes write it in `nodes[]` (on both sides, and on every cluster member
+// that is told about a new neighbor); the older routes keep writing the older spelling.
+
+/// The grant of a downstream code: what it may see and read (as `link.peers[]`).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CodeGrant {
+    #[serde(default)]
+    streams: Option<Value>,
+    #[serde(default)]
+    share: Option<Value>,
+}
+
+/// `POST /nodes/codes`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CodesBody {
+    /// `downstream` (a link code) or `neighbor` (a cluster code).
+    relation: String,
+    /// The id the new node gets (default: generated).
+    #[serde(default)]
+    id: Option<String>,
+    /// This server's address as the other server reaches it (the link listener for a
+    /// downstream, the cluster listener for a neighbor).
+    #[serde(default)]
+    url: Option<String>,
+    /// Lifetime of the code in seconds (60 to 86400, default 900).
+    #[serde(default)]
+    expires_in_s: Option<u64>,
+    /// Allow pairing over a plain HTTP listener (the other side must allow it too).
+    #[serde(default)]
+    allow_insecure: bool,
+    /// Downstream only: its grant.
+    #[serde(default)]
+    grant: Option<CodeGrant>,
+    /// Neighbor only: its `roles`, `zone`, `sync` (and the further policy of a node entry).
+    #[serde(default)]
+    policy: Option<serde_json::Map<String, Value>>,
+}
+
+/// `POST /nodes/codes`: a join code for a new downstream or neighbor, with its grant or policy
+/// bound to the code. The answer is the one of the older join-code routes.
+pub(crate) async fn codes(State(api): State<ApiState>, body: Bytes) -> Response {
+    let body: CodesBody = match crate::pairing::cluster::parse(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    match body.relation.as_str() {
+        "downstream" => {
+            if body.policy.is_some() {
+                return fail(
+                    StatusCode::BAD_REQUEST,
+                    "bad_request",
+                    "a downstream gets a grant (streams, share), not a policy",
+                    &[],
+                );
+            }
+            let grant = body.grant.unwrap_or_default();
+            crate::pairing::link::make_link_code(
+                &api,
+                crate::pairing::link::LinkCodeRequest {
+                    url: body.url,
+                    peer_id: body.id,
+                    streams: grant.streams,
+                    share: grant.share,
+                    expires_in_s: body.expires_in_s,
+                    allow_insecure: body.allow_insecure,
+                    spelling: gammity_config::nodes::Spelling::Nodes,
+                },
+            )
+            .await
+        }
+        "neighbor" => {
+            if body.grant.is_some() {
+                return fail(
+                    StatusCode::BAD_REQUEST,
+                    "bad_request",
+                    "a neighbor gets a policy (roles, zone, sync), not a grant",
+                    &[],
+                );
+            }
+            let mut policy = body.policy.unwrap_or_default();
+            let roles = match policy.remove("roles").filter(|v| !v.is_null()) {
+                None => None,
+                Some(v) => match serde_json::from_value(v) {
+                    Ok(r) => Some(r),
+                    Err(e) => {
+                        return fail(
+                            StatusCode::BAD_REQUEST,
+                            "bad_policy",
+                            &format!("policy.roles: {e}"),
+                            &[],
+                        );
+                    }
+                },
+            };
+            let zone = match policy.remove("zone") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(z)) => Some(z),
+                Some(_) => {
+                    return fail(
+                        StatusCode::BAD_REQUEST,
+                        "bad_policy",
+                        "policy.zone is a text",
+                        &[],
+                    );
+                }
+            };
+            crate::pairing::cluster::make_cluster_code(
+                &api,
+                crate::pairing::cluster::ClusterCodeRequest {
+                    node_id: body.id,
+                    roles,
+                    zone,
+                    policy,
+                    expires_in_s: body.expires_in_s,
+                    allow_insecure: body.allow_insecure,
+                    url: body.url,
+                    rejoin: false,
+                    spelling: gammity_config::nodes::Spelling::Nodes,
+                },
+            )
+            .await
+        }
+        other => fail(
+            StatusCode::BAD_REQUEST,
+            "bad_relation",
+            &format!(
+                "a join code is made for a downstream or a neighbor, not {other:?} (an upstream is added with the code of the other server, a managed server with its address and token)"
+            ),
+            &[],
+        ),
+    }
+}
+
+/// `POST /nodes/join`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct JoinBody {
+    /// The join code of the other server.
+    code: String,
+    /// Link code: the id of the new upstream (default: the other server's link id). Cluster
+    /// code: the node id of the code (it is not chosen here).
+    #[serde(default)]
+    id: Option<String>,
+    /// Cluster code: this server's cluster address as the other nodes reach it.
+    #[serde(default)]
+    url: Option<String>,
+    /// Cluster code: base URL viewers use to reach this server.
+    #[serde(default)]
+    play_url: Option<String>,
+    /// Cluster code: base URL of this server's dashboard and API.
+    #[serde(default)]
+    api_url: Option<String>,
+    /// Link code: channels taken from the upstream by themselves.
+    #[serde(default)]
+    take: Option<gammity_config::model::NodeTake>,
+    /// Link code: the most the channels take over from the upstream.
+    #[serde(default)]
+    mirror: Option<gammity_config::model::MirrorCeiling>,
+    /// Allow pairing over plain HTTP (the other side must allow it too).
+    #[serde(default)]
+    allow_insecure: bool,
+}
+
+impl std::fmt::Debug for JoinBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JoinBody")
+            .field("code", &"***")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The answer of `POST /nodes/join` and `POST /nodes/cluster`: the answer of the older route
+/// with `kind`, `relation` and `id` in front.
+fn joined_answer(api: &ApiState, kind: &str, relation: &str, id: &str, joined: Value) -> Response {
+    let mut answer = json!({ "kind": kind, "relation": relation, "id": id });
+    if let (Some(a), Value::Object(j)) = (answer.as_object_mut(), joined) {
+        a.extend(j);
+    }
+    ok(api, &answer)
+}
+
+/// `POST /nodes/join`: uses a join code of another server. A link code adds that server as an
+/// `upstream` node, a cluster code joins its cluster (every member a `neighbor` node; restart
+/// required, as with `POST /cluster/join`).
+pub(crate) async fn join(State(api): State<ApiState>, body: Bytes) -> Response {
+    let body: JoinBody = match crate::pairing::cluster::parse(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let kind = match crate::pairing::code::JoinCode::decode(&body.code) {
+        Ok(c) => c.kind,
+        Err(e) => return fail(StatusCode::BAD_REQUEST, "bad_code", &e.to_string(), &[]),
+    };
+    let only = |what: &str, which: &str| {
+        fail(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            &format!("{what} is only for {which}"),
+            &[],
+        )
+    };
+    match kind {
+        crate::pairing::code::CodeKind::Link => {
+            if body.url.is_some() || body.play_url.is_some() || body.api_url.is_some() {
+                return only("url, play_url and api_url are", "a cluster code");
+            }
+            let code = match crate::pairing::read_code(
+                &body.code,
+                crate::pairing::code::CodeKind::Link,
+                body.allow_insecure,
+            ) {
+                Ok(c) => c,
+                Err(r) => return r,
+            };
+            let joined = crate::pairing::link::join_link(
+                &api,
+                &code,
+                crate::pairing::link::LinkJoin {
+                    upstream_id: body.id,
+                    take: body.take,
+                    mirror: body.mirror,
+                    spelling: gammity_config::nodes::Spelling::Nodes,
+                },
+            )
+            .await;
+            match joined {
+                Ok(j) => {
+                    let id = j.upstream_id.clone();
+                    joined_answer(
+                        &api,
+                        "link",
+                        "upstream",
+                        &id,
+                        serde_json::to_value(&j).unwrap_or_default(),
+                    )
+                }
+                Err(r) => r,
+            }
+        }
+        crate::pairing::code::CodeKind::Cluster => {
+            if body.take.is_some() || body.mirror.is_some() {
+                return only("take and mirror are", "a link code");
+            }
+            let Some(url) = body.url else {
+                return fail(
+                    StatusCode::BAD_REQUEST,
+                    "url_required",
+                    "give url: the base address of this server's cluster listener as the other nodes reach it",
+                    &[],
+                );
+            };
+            if let Some(id) = body.id.as_deref().filter(|s| !s.is_empty())
+                && crate::pairing::code::JoinCode::decode(&body.code).is_ok_and(|c| c.target != id)
+            {
+                return fail(
+                    StatusCode::BAD_REQUEST,
+                    "bad_id",
+                    "the node id of a cluster code is chosen where the code was made",
+                    &[],
+                );
+            }
+            // A member joins again with a re-join code for its own id.
+            let rejoin = api.config().config().cluster.is_some();
+            let joined = crate::pairing::cluster::join_cluster(
+                &api,
+                crate::pairing::cluster::ClusterJoin {
+                    code: body.code,
+                    url,
+                    play_url: body.play_url,
+                    api_url: body.api_url,
+                    allow_insecure: body.allow_insecure,
+                    rejoin,
+                    spelling: gammity_config::nodes::Spelling::Nodes,
+                },
+            )
+            .await;
+            match joined {
+                Ok(j) => {
+                    let id = j.node_id.clone();
+                    joined_answer(
+                        &api,
+                        "cluster",
+                        "neighbor",
+                        &id,
+                        serde_json::to_value(&j).unwrap_or_default(),
+                    )
+                }
+                Err(r) => r,
+            }
+        }
+    }
+}
+
+/// `POST /nodes/cluster`: "Start a cluster here". A `cluster` section with a generated secret
+/// that shares guide sources and transcoding profiles (unless `share` says otherwise), and this
+/// server as its first `neighbor` node. The cluster starts after a restart.
+pub(crate) async fn start_cluster(State(api): State<ApiState>, body: Bytes) -> Response {
+    let body: crate::pairing::cluster::StartBody = match crate::pairing::cluster::parse(&body) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    match crate::pairing::cluster::start(&api, body).await {
+        Ok(j) => {
+            let id = j.node_id.clone();
+            crate::pairing::cluster::no_store(joined_answer(
+                &api,
+                "cluster",
+                "neighbor",
+                &id,
+                serde_json::to_value(&j).unwrap_or_default(),
+            ))
+        }
+        Err(r) => r,
+    }
+}

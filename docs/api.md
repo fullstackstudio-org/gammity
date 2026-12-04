@@ -1775,6 +1775,47 @@ The key rotation of `POST /link/peers/{id}/rotate` and `POST /link/upstreams/{id
 when the id has one entry with a link key. Answers `{ "id", "relation", "rotating" }`; `409 rotation_refused` as the
 older routes.
 
+`POST /api/v1/nodes/codes` (admin)
+
+A join code for a new node, the same code as `POST /link/join-codes` and `POST /cluster/join-codes` (same store, lifetime,
+lockout, pinning, `allow_insecure` rules and audit records), but the new node is written in `nodes` when the code is used:
+
+```json
+{ "relation": "downstream", "id": "edge", "url": "https://origin.example.net:8443", "expires_in_s": 900,
+  "allow_insecure": false, "grant": { "streams": "linked", "share": ["ts", "epg"] } }
+{ "relation": "neighbor", "id": "edge-2", "url": "https://10.0.0.11:8443",
+  "policy": { "roles": ["deliver"], "zone": "ams", "sync": { "streams": "none" } } }
+```
+
+`relation` is `downstream` (a link code; `grant` as `link.peers[].streams` and `share`) or `neighbor` (a cluster code;
+`policy` with `roles`, `zone` and `sync` of the node entry). Everything else is optional: the id is generated, the address
+is derived as for the older routes. The grant or policy is bound to the code; the joining side cannot change it. A policy
+with `sync` decides what a node takes of the shared config, so it is only accepted on the controller (`409
+not_controller` elsewhere) and needs cluster protocol 1.2 on every node when the code is used. The answer is the one of the
+older routes (`code`, `id`, `kind`, `target`, `expires_ms`, `url`, `fingerprint`). `400 bad_relation` for another relation,
+`400 bad_policy` for a policy that does not make a valid node entry.
+
+`POST /api/v1/nodes/join` (admin)
+
+`{ "code", "id"?, "url"?, "play_url"?, "api_url"?, "take"?, "mirror"?, "allow_insecure"? }`. Uses a join code of another
+server; the kind is read from the code. A link code adds that server as an `upstream` node (`id`: the upstream id, default
+its link id; `take` and `mirror` as in an upstream node), a cluster code joins its cluster (`url`: this server's cluster
+address, required; every member is written as a `neighbor` node, members this server lists already stay where they are
+written; a member joins again with a re-join code for its own id). The answer is the one of `POST /link/join` or
+`POST /cluster/join` with `kind` (`link` or `cluster`), `relation` (`upstream` or `neighbor`) and `id` in front. A joined
+cluster starts after a restart (`restart_required`). The other server writes this server in `nodes` as well, and a cluster
+member tells the other members to do the same.
+
+`POST /api/v1/nodes/cluster` (admin)
+
+"Start a cluster here": `{ "url", "id"?, "play_url"?, "api_url"?, "roles"?, "zone"?, "share"?, "allow_plaintext"? }`. Writes a
+`cluster` section with a generated secret and this server as its first `neighbor` node: `id` defaults to the link id (so
+peers keep signing to the same id), `roles` to every role but `balancer`, `share` (`cluster.sync.share`) to
+`["epg.sources", "transcode_profiles"]` (an empty list shares nothing; access is never shared by default). A `http://`
+address needs `allow_plaintext: true` (`400 plaintext_refused`). Answers `{ "kind": "cluster", "relation": "neighbor", "id",
+"node_id", "nodes": 1, "restart_required": true }`; `409 already_member` when there is a `cluster` section already, `400
+no_cluster_listener` without a listener with the `cluster` role. Recorded as `cluster.start`.
+
 WebSocket topic `nodes` (any dashboard role): `nodes.snapshot` after subscribing, then `nodes.update` once per second
 while something changed; both carry the whole answer of `GET /nodes`, latest wins (a dropped message is replaced by the
 next one). The managed servers are read from the cache of the servers overview, which a subscription keeps fresh.

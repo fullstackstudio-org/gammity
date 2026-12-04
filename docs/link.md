@@ -247,7 +247,9 @@ an upstream (its id defaults to A's link id). When A's certificate is not truste
 upstream keeps the fingerprint (`fingerprint`, below) and accepts only that certificate from then on; after a renewal
 pair again or remove the pin once the certificate is signed by a trusted CA. Plain HTTP pairing needs
 `allow_insecure` on both sides (the key would cross the network readable); wrong codes count towards the same
-lockout as cluster joins ([cluster.md](cluster.md#adding-a-node-with-a-join-code)).
+lockout as cluster joins ([cluster.md](cluster.md#adding-a-node-with-a-join-code)). These routes write the peer and
+the upstream in `link.peers` and `link.upstreams`; the same pairing through `POST /api/v1/nodes/codes` and
+`POST /api/v1/nodes/join` writes them as `downstream` and `upstream` entries of `nodes` ([api.md](api.md#nodes-endpoints)).
 
 A new peer written without `key` (in the config editor or `PUT /api/v1/config`) gets a generated key as well; the
 answer lists it once under `generated`.

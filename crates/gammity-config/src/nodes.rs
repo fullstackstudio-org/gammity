@@ -9,10 +9,12 @@
 //! document at the authored path. See [`resolve`] for the rules.
 
 mod convert;
+pub mod entry;
 pub mod policy;
 mod resolve;
 
 pub use convert::{Moved, Note, convert_counted, convert_document, resolves_equal};
+pub use entry::{NodeEntry, Spelling, edit, insert, neighbor_spelling, written_at};
 pub use resolve::resolve;
 
 use crate::model::{Config, Link, Node, UiConfig};

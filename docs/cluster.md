@@ -201,6 +201,10 @@ for ten minutes, then the audit log says which node needs B added by hand), and 
 the cluster key in use (after an automatic rotation the current key, not the bootstrap secret), nodes, groups and
 settings. B writes it through its normal config write path and becomes a member after
 a restart of gammity (the cluster identity is fixed at start-up). Both sides keep a config version and an audit record.
+These routes write the members in `cluster.nodes`; the same join through `POST /api/v1/nodes/codes` and
+`POST /api/v1/nodes/join` writes every member as a `neighbor` entry of `nodes`, on the new node, on A and on every member A
+tells, and `POST /api/v1/nodes/cluster` starts a cluster with this server as its first node
+([api.md](api.md#nodes-endpoints)).
 
 - The pairing route `POST /pair/v1/cluster` is served on listeners with the `cluster` role without a signature; the
   code is its only credential. Wrong codes count towards a lockout: 5 per address (the real client, after
