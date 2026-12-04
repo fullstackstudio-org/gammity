@@ -1433,6 +1433,7 @@ impl Validator {
             Input::Http(i) => self.http_input(base, i),
             Input::Hls(i) => self.hls_input(base, i),
             Input::Srt(i) => self.srt_input(base, i),
+            Input::Rist(i) => self.rist_input(base, i),
             Input::Rtsp(i) => self.rtsp_input(base, i),
             // Checked with the RTMP server, see `rtmp`.
             Input::Rtmp(_) => {}
@@ -1646,6 +1647,40 @@ impl Validator {
         self.srt_packetfilter(base, i.packetfilter.as_deref());
         if let Some(s) = i.statsout_s {
             self.min(&format!("{base}.statsout_s"), s, 1);
+        }
+    }
+
+    /// A `rist` input: the transport settings and the publish policy.
+    fn rist_input(&mut self, base: &str, i: &crate::model::RistInput) {
+        self.rist_link(base, &i.link());
+        if let Some(publish) = &i.publish {
+            self.publish_policy(&format!("{base}.publish"), publish);
+            if !i
+                .link()
+                .paths()
+                .any(|p| p.mode == crate::model::RistMode::Listener)
+            {
+                self.warn(
+                    &format!("{base}.publish"),
+                    "is ignored: only relevant for a listening path",
+                );
+            }
+        }
+    }
+
+    /// A `rist` input or output: the transport settings (see `RistLink::check`).
+    fn rist_link(&mut self, base: &str, link: &crate::model::RistLink<'_>) {
+        if let Err(problem) = link.check() {
+            self.error(base, problem);
+        }
+        if let Some(secret) = link.secret {
+            self.secret(&format!("{base}.secret"), secret);
+        }
+        if let Some(password) = link.password {
+            self.secret(&format!("{base}.password"), password);
+        }
+        for (k, user) in link.users.iter().enumerate() {
+            self.secret(&format!("{base}.users[{k}].password"), &user.password);
         }
     }
 
@@ -1944,6 +1979,7 @@ impl Validator {
                     }
                 }
             }
+            Output::Rist(o) => self.rist_link(base, &o.link()),
             Output::Preview(o) => {
                 self.min(&format!("{base}.interval_s"), o.interval_s, 1);
                 self.range(&format!("{base}.width"), o.width.into(), 16, 4096);
@@ -2309,6 +2345,28 @@ impl Validator {
                                 &format!("{here}.port"),
                                 format!("SRT port {} is already used by {first}", srt.port),
                             );
+                        }
+                    }
+                    Output::Rist(rist) => {
+                        // Listening paths bind UDP ports (the simple profile the next one too).
+                        let link = rist.link();
+                        let simple = link.profile == crate::model::RistProfile::Simple;
+                        for path in link
+                            .paths()
+                            .filter(|p| p.mode == crate::model::RistMode::Listener)
+                        {
+                            let ports =
+                                [Some(path.port), simple.then(|| path.port.wrapping_add(1))];
+                            for port in ports.into_iter().flatten() {
+                                if let Some(first) = srt_ports.insert(port, here.clone())
+                                    && first != here
+                                {
+                                    self.error(
+                                        &format!("{here}.port"),
+                                        format!("UDP port {port} is already used by {first}"),
+                                    );
+                                }
+                            }
                         }
                     }
                     _ => {}

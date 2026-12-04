@@ -17,10 +17,10 @@
 //! id) use `auth.play` as it is.
 //!
 //! The most specific policy wins as a whole: output, then stream, then `auth.play`. For the
-//! archive (output id `dvr`) the output step is `streams[].dvr.play`. For SRT and RTMP
-//! publishers (protocols `srt_publish` and `rtmp_publish`, where the request's output is the
-//! input id) the policy is the input's `publish`, else `auth.publish`; the stream's `play`
-//! never applies to publishers.
+//! archive (output id `dvr`) the output step is `streams[].dvr.play`. For SRT, RIST and RTMP
+//! publishers (protocols `srt_publish`, `rist_publish` and `rtmp_publish`, where the request's
+//! output is the input id) the policy is the input's `publish`, else `auth.publish`; the
+//! stream's `play` never applies to publishers.
 //!
 //! Every refusal is logged ([`super::refusal`]).
 
@@ -147,7 +147,7 @@ pub fn parent_request(request: &AccessRequest) -> Option<AccessRequest> {
 }
 
 /// The policy that applies to `request`: [`effective_policy`] for play clients,
-/// [`publish_policy`] for SRT and RTMP publishers.
+/// [`publish_policy`] for SRT, RIST and RTMP publishers.
 #[must_use]
 pub fn request_policy<'a>(config: &'a Config, request: &AccessRequest) -> &'a PlayPolicy {
     if request.protocol.is_publish() {
@@ -168,6 +168,7 @@ pub fn publish_policy<'a>(config: &'a Config, stream: &str, input: &str) -> &'a 
         .and_then(|s| {
             s.inputs.iter().find_map(|i| match i {
                 Input::Srt(srt) if srt.id == input => srt.publish.as_ref(),
+                Input::Rist(rist) if rist.id == input => rist.publish.as_ref(),
                 Input::Rtmp(rtmp) if rtmp.id == input => rtmp.publish.as_ref(),
                 _ => None,
             })

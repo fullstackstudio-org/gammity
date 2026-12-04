@@ -978,6 +978,10 @@ impl StatsHub {
                         .and_then(|i| i.factory.as_ref())
                         .map(|f| f.listening().iter().map(ToString::to_string).collect())
                         .unwrap_or_default(),
+                    transport: irt
+                        .and_then(|i| i.factory.as_ref())
+                        .and_then(|f| f.transport_stats())
+                        .map(|t| convert::transport_info(&t)),
                 }
             })
             .collect();
@@ -1052,6 +1056,9 @@ impl StatsHub {
                                 .collect()
                         })
                         .unwrap_or_default(),
+                    transport: running
+                        .and_then(|o| o.stats.transport.get())
+                        .map(|t| convert::transport_info(t)),
                 }
             })
             .collect();

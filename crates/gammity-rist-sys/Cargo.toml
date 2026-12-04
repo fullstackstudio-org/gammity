@@ -1,0 +1,22 @@
+[package]
+name = "gammity-rist-sys"
+description = "Minimal FFI bindings to librist, built statically from vendored librist sources (crypto from gammity-mbedtls-sys)."
+version.workspace = true
+edition.workspace = true
+# Our own code is Apache-2.0 OR MIT; the vendored librist and its bundled LZ4 are BSD-2-Clause,
+# its bundled cJSON is MIT (vendor/librist/COPYING and the file headers).
+license = "(Apache-2.0 OR MIT) AND BSD-2-Clause AND MIT"
+repository.workspace = true
+authors.workspace = true
+links = "rist"
+build = "build.rs"
+
+[dependencies]
+gammity-mbedtls-sys.workspace = true
+libc.workspace = true
+
+[build-dependencies]
+cc.workspace = true
+
+[lints]
+workspace = true

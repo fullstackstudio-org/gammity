@@ -1,0 +1,17 @@
+[package]
+name = "gammity-mbedtls-sys"
+description = "The crypto part of mbedTLS, built statically from vendored sources for libsrt and librist."
+version.workspace = true
+edition.workspace = true
+# Our own code is Apache-2.0 OR MIT; the vendored mbedTLS is Apache-2.0 (vendor/mbedtls/LICENSE).
+license = "(Apache-2.0 OR MIT) AND Apache-2.0"
+repository.workspace = true
+authors.workspace = true
+links = "mbedcrypto"
+build = "build.rs"
+
+[build-dependencies]
+cc.workspace = true
+
+[lints]
+workspace = true

@@ -524,6 +524,25 @@ pub fn resolve_info(s: &gammity_core::ResolveSnapshot) -> crate::dto::ResolveInf
 }
 
 /// The fetch figures of an input as an API object.
+/// The link figures of a RIST input or output.
+#[must_use]
+pub fn transport_info(t: &gammity_core::stats::TransportStats) -> crate::dto::TransportInfo {
+    let s = t.snapshot();
+    crate::dto::TransportInfo {
+        protocol: s.protocol.to_owned(),
+        peers: s.peers,
+        rtt_us: s.rtt_us,
+        bitrate_bps: s.bitrate_bps,
+        packets: s.packets,
+        missing: s.missing,
+        recovered: s.recovered,
+        lost: s.lost,
+        retransmitted: s.retransmitted,
+        buffer_ms: s.buffer_ms,
+        quality_hundredths: s.quality_centi,
+    }
+}
+
 pub fn fetch_info(r: &gammity_core::stable::FetchReport) -> crate::dto::FetchInfo {
     crate::dto::FetchInfo {
         segments: r.segments.get(),

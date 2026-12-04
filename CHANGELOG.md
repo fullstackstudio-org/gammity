@@ -51,6 +51,23 @@ All notable changes to gammity are documented in this file. The format is based 
   (its address; for HLS and DASH also its User-Agent) keeps the token until it expires: other clients get `403 token
   bound to another session`, and a new session of the same client (a reconnect) replaces the old one. A race ends the
   other client's session with the new end reason `token_bound`.
+- **RIST inputs and outputs** (`type: "rist"`, librist 0.2.20 built into the binary): caller or listener, the simple,
+  main (default) and advanced profile, PSK encryption (`secret`, AES-128 or AES-256), a recovery buffer (`buffer_ms`),
+  a bandwidth ceiling and further paths in `peers` for bonding (by `weight`) or redundancy (the receiver merges the
+  paths). RIST outputs also work in multiplexes. The input and output status show the link (`transport`: peers, RTT,
+  bitrate, packets missing, recovered and lost, retransmissions, quality) and `/metrics` has `gammity_input_link_*` and
+  `gammity_output_link_*`. Dashboard: a **RIST** card when adding an input or output, the key settings on the form, the
+  rest under *More options*. Tested against ristsender/ristreceiver and TSDuck.
+  See [docs/rist.md](docs/rist.md). Build: librist is vendored and compiled with the `cc` crate (an amendment of AD-4,
+  [docs/decisions/rist.md](docs/decisions/rist.md)); the vendored mbedTLS moved into a crate of its own,
+  `gammity-mbedtls-sys`, shared by libsrt and librist.
+- **RIST authentication.** RIST inputs and outputs (main and advanced profile) can authenticate with SRP: a caller sets
+  `username` and `password`, a listener `users` (or one `username`/`password`). Passwords are redacted like `secret`.
+  `srp_compat` interoperates with librist before 0.2.16 (the 0.2.11 tools of Debian and Ubuntu). See
+  [docs/rist.md](docs/rist.md#authentication-srp).
+- **RIST publish access.** A RIST input takes a `publish` policy (`allow`, `deny`, `backend`; else `auth.publish`) that
+  decides which senders may deliver, by address and, with SRP, by user name. The backend protocol is `rist_publish`. See
+  [docs/rist.md](docs/rist.md#publish-access) and [docs/auth-backend.md](docs/auth-backend.md).
 
 ### Changed
 

@@ -452,13 +452,13 @@ impl Validator {
                         );
                     }
                 }
-                Output::HttpTs(_) | Output::Srt(_) => {}
+                Output::HttpTs(_) | Output::Srt(_) | Output::Rist(_) => {}
                 other => {
                     self.error(
                         &format!("{obase}.type"),
                         format!(
-                            "output type {:?} is not supported in a multiplex: use udp, http_ts \
-                             or srt",
+                            "output type {:?} is not supported in a multiplex: use udp, http_ts, \
+                             srt or rist",
                             other.kind()
                         ),
                     );

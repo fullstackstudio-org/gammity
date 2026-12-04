@@ -1,7 +1,7 @@
 //! Minimal hand-written FFI bindings to libsrt 1.5 (only what `gammity-srt` uses).
 //!
-//! libsrt and the crypto part of mbedTLS are built statically from `vendor/` by `build.rs`
-//! (see there); with the feature `srt-system` the system libsrt is linked instead. The
+//! libsrt is built statically from `vendor/` by `build.rs` (see there), against the crypto part
+//! of mbedTLS from `gammity-mbedtls-sys`; with the feature `srt-system` the system libsrt is linked instead. The
 //! declarations follow `vendor/srt/srtcore/srt.h`; the test module checks the structure
 //! layout and a few constants against the C headers.
 //!
@@ -11,6 +11,9 @@
 #![allow(non_camel_case_types)]
 
 use libc::{c_char, c_int, c_void, sockaddr};
+
+// Links libgammity_mbedcrypto.a, which libsrt's haicrypt calls.
+use gammity_mbedtls_sys as _;
 
 /// An SRT socket id.
 pub type SRTSOCKET = i32;

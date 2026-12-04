@@ -33,6 +33,8 @@ pub enum Output {
     Icecast(IcecastOutput),
     /// SRT, as caller or listener.
     Srt(SrtOutput),
+    /// RIST (simple, main or advanced profile), as caller or listener.
+    Rist(super::RistOutput),
     /// JPEG preview images.
     Preview(PreviewOutput),
     /// RTMP(S) push to a server (YouTube, Twitch, another gammity).
@@ -59,6 +61,7 @@ impl Output {
             Self::Dash(o) => &o.id,
             Self::Icecast(o) => &o.id,
             Self::Srt(o) => &o.id,
+            Self::Rist(o) => &o.id,
             Self::Preview(o) => &o.id,
             Self::Rtmp(o) => &o.id,
             Self::Rtsp(o) => &o.id,
@@ -78,6 +81,7 @@ impl Output {
             Self::Dash(o) => &o.filter,
             Self::Icecast(o) => &o.filter,
             Self::Srt(o) => &o.filter,
+            Self::Rist(o) => &o.filter,
             Self::Preview(o) => &o.filter,
             Self::Rtmp(o) => &o.filter,
             Self::Rtsp(o) => &o.filter,
@@ -103,6 +107,7 @@ impl Output {
             Self::Dash(_) => "dash",
             Self::Icecast(_) => "icecast",
             Self::Srt(_) => "srt",
+            Self::Rist(_) => "rist",
             Self::Preview(_) => "preview",
             Self::Rtmp(_) => "rtmp",
             Self::Rtsp(_) => "rtsp",
@@ -122,6 +127,7 @@ impl Output {
             Self::Dash(o) => o.enabled,
             Self::Icecast(o) => o.enabled,
             Self::Srt(o) => o.enabled,
+            Self::Rist(o) => o.enabled,
             Self::Preview(o) => o.enabled,
             Self::Rtmp(o) => o.enabled,
             Self::Rtsp(o) => o.enabled,
@@ -143,6 +149,7 @@ impl Output {
             Self::Preview(o) => (&o.path, "/preview/{id}.jpg"),
             Self::Udp(_)
             | Self::Srt(_)
+            | Self::Rist(_)
             | Self::Rtmp(_)
             | Self::Rtsp(_)
             | Self::Modulator(_)
@@ -156,7 +163,7 @@ impl Output {
 
 impl Output {
     /// Whether the output pushes to a destination of its own (`udp`, `modulator`, an `srt`
-    /// caller, `rtmp` in `push` mode, `http_push`, and `hls`/`dash` with `push`, which upload
+    /// caller, a `rist` output with a caller path, `rtmp` in `push` mode, `http_push`, and `hls`/`dash` with `push`, which upload
     /// to an origin, CDN or object store): two copies of it on two nodes would send twice.
     #[must_use]
     pub fn is_push(&self) -> bool {
@@ -164,6 +171,7 @@ impl Output {
             Self::Udp(_) | Self::Modulator(_) | Self::HttpPush(_) => true,
             Self::Rtmp(r) => r.mode == RtmpOutputMode::Push,
             Self::Srt(s) => s.mode == SrtMode::Caller,
+            Self::Rist(r) => r.is_push(),
             Self::Hls(h) => h.push.is_some(),
             Self::Dash(d) => d.push.is_some(),
             _ => false,
@@ -180,6 +188,7 @@ impl Output {
             Self::Dash(o) => o.stage,
             Self::Icecast(o) => o.stage,
             Self::Srt(o) => o.stage,
+            Self::Rist(o) => o.stage,
             Self::Preview(o) => o.stage,
             Self::Rtmp(o) => o.stage,
             Self::Rtsp(o) => o.stage,
@@ -208,6 +217,7 @@ impl Output {
             Self::Dash(o) => &o.rendition,
             Self::Icecast(o) => &o.rendition,
             Self::Srt(o) => &o.rendition,
+            Self::Rist(o) => &o.rendition,
             Self::Preview(o) => &o.rendition,
             Self::Rtmp(o) => &o.rendition,
             Self::Rtsp(o) => &o.rendition,
@@ -225,6 +235,7 @@ impl Output {
             Self::Dash(o) => &mut o.rendition,
             Self::Icecast(o) => &mut o.rendition,
             Self::Srt(o) => &mut o.rendition,
+            Self::Rist(o) => &mut o.rendition,
             Self::Preview(o) => &mut o.rendition,
             Self::Rtmp(o) => &mut o.rendition,
             Self::Rtsp(o) => &mut o.rendition,
@@ -282,6 +293,7 @@ impl Output {
             Self::Dash(o) => o.standby,
             Self::Icecast(o) => o.standby,
             Self::Srt(o) => o.standby,
+            Self::Rist(o) => o.standby,
             Self::Preview(o) => o.standby,
             Self::Rtmp(o) => o.standby,
             Self::Rtsp(o) => o.standby,

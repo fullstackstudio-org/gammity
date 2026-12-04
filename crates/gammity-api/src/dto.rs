@@ -970,6 +970,39 @@ pub struct InputInfo {
     /// address of the interface with `interface`); absent when it does not listen.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub listening: Vec<String>,
+    /// Link figures of a transport with retransmission (a `rist` input); absent for others.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub transport: Option<TransportInfo>,
+}
+
+/// Link figures of a transport with retransmission (RIST): how the link below the transport
+/// stream is doing. Counters run since the input or output was created; the others describe
+/// the link right now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TransportInfo {
+    /// The protocol: `rist`.
+    pub protocol: String,
+    /// Peers connected right now.
+    pub peers: u64,
+    /// Round-trip time in microseconds (0 = unknown or no peer).
+    pub rtt_us: u64,
+    /// Bitrate on the wire in bit/s, retransmissions included.
+    pub bitrate_bps: u64,
+    /// Data packets received (input) or sent (output).
+    pub packets: u64,
+    /// Input: packets detected missing (each later recovered or lost).
+    pub missing: u64,
+    /// Input: missing packets recovered by a retransmission.
+    pub recovered: u64,
+    /// Input: packets lost for good (not recovered within the buffer).
+    pub lost: u64,
+    /// Output: packets retransmitted. Input: retransmissions requested.
+    pub retransmitted: u64,
+    /// Input: average time packets spent in the recovery buffer, milliseconds.
+    pub buffer_ms: u64,
+    /// Link quality of the last second in hundredths of a percent (10000 = nothing missing
+    /// or resent).
+    pub quality_hundredths: u64,
 }
 
 /// The state and figures of a `capture` input: the device, what it negotiated and how
@@ -1438,10 +1471,14 @@ pub struct OutputInfo {
     /// nothing). Absent for every other output.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub gate_open: Option<bool>,
-    /// The local addresses an SRT listener output is bound to right now (`ip:port`); absent
-    /// when it does not listen (outputs on the shared SRT port: see `GET /srt`).
+    /// The local addresses an SRT or RIST listener output is bound to right now
+    /// (`ip:port`); absent when it does not listen (outputs on the shared SRT port: see
+    /// `GET /srt`).
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub listening: Vec<String>,
+    /// Link figures of a transport with retransmission (a `rist` output); absent for others.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub transport: Option<TransportInfo>,
 }
 
 /// The state of an HTTP push, in the stream detail.

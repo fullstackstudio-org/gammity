@@ -117,6 +117,9 @@ pub enum AccessProtocol {
     Srt,
     /// SRT caller publishing to a listener input.
     SrtPublish,
+    /// RIST sender publishing to a listener input. Its address is [`AccessRequest::ip`]; with
+    /// SRP authentication the user name it authenticated with is [`AccessRequest::user`].
+    RistPublish,
     /// RTMP client publishing to a listener input. Its credentials come from the query of
     /// the stream key (`name?key=..&token=..`), which fills [`AccessRequest::query`] and
     /// [`AccessRequest::token`].
@@ -138,7 +141,7 @@ pub enum AccessProtocol {
 
 impl AccessProtocol {
     /// Stable lowercase name (`http_ts`, `hls`, `dash`, `icecast`, `srt`, `srt_publish`,
-    /// `rtmp_publish`, `rtmp`, `rtsp`, `epg`).
+    /// `rist_publish`, `rtmp_publish`, `rtmp`, `rtsp`, `epg`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -148,6 +151,7 @@ impl AccessProtocol {
             Self::Icecast => "icecast",
             Self::Srt => "srt",
             Self::SrtPublish => "srt_publish",
+            Self::RistPublish => "rist_publish",
             Self::RtmpPublish => "rtmp_publish",
             Self::Rtmp => "rtmp",
             Self::Rtsp => "rtsp",
@@ -175,7 +179,10 @@ impl AccessProtocol {
     /// Whether the client publishes to an input rather than receiving a stream.
     #[must_use]
     pub fn is_publish(self) -> bool {
-        matches!(self, Self::SrtPublish | Self::RtmpPublish)
+        matches!(
+            self,
+            Self::SrtPublish | Self::RistPublish | Self::RtmpPublish
+        )
     }
 }
 

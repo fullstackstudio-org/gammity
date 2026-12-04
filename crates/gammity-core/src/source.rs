@@ -338,6 +338,12 @@ pub trait SourceFactory: Send + Sync + fmt::Debug + 'static {
     fn listening(&self) -> Vec<std::net::SocketAddr> {
         Vec::new()
     }
+
+    /// The link figures of a transport with retransmission (a RIST input); `None` for every
+    /// other source.
+    fn transport_stats(&self) -> Option<Arc<crate::stats::TransportStats>> {
+        None
+    }
 }
 
 /// What a provider of a stream is worth to a source right now (AD-72 point 6). The resolver

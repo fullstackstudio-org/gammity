@@ -27,6 +27,8 @@ pub enum Input {
     Hls(HlsInput),
     /// SRT, as caller or listener.
     Srt(SrtInput),
+    /// RIST (simple, main or advanced profile), as caller or listener.
+    Rist(super::RistInput),
     /// RTSP (IP cameras): MPEG-TS or H.264/H.265 and AAC over RTP, muxed into TS.
     Rtsp(RtspInput),
     /// RTMP: a publisher (OBS, an encoder) sends H.264/H.265 and AAC to the RTMP server,
@@ -64,6 +66,7 @@ impl Input {
             Self::Http(i) => &i.id,
             Self::Hls(i) => &i.id,
             Self::Srt(i) => &i.id,
+            Self::Rist(i) => &i.id,
             Self::Rtsp(i) => &i.id,
             Self::Rtmp(i) => &i.id,
             Self::File(i) => &i.id,
@@ -85,6 +88,7 @@ impl Input {
             Self::Http(_) => "http",
             Self::Hls(_) => "hls",
             Self::Srt(_) => "srt",
+            Self::Rist(_) => "rist",
             Self::Rtsp(_) => "rtsp",
             Self::Rtmp(_) => "rtmp",
             Self::File(_) => "file",
@@ -106,6 +110,7 @@ impl Input {
             Self::Http(i) => i.enabled,
             Self::Hls(i) => i.enabled,
             Self::Srt(i) => i.enabled,
+            Self::Rist(i) => i.enabled,
             Self::Rtsp(i) => i.enabled,
             Self::Rtmp(i) => i.enabled,
             Self::File(i) => i.enabled,
@@ -127,6 +132,7 @@ impl Input {
             Self::Http(i) => i.pnr,
             Self::Hls(i) => i.pnr,
             Self::Srt(i) => i.pnr,
+            Self::Rist(i) => i.pnr,
             Self::Rtsp(i) => i.pnr,
             Self::Rtmp(_) => None,
             Self::File(i) => i.pnr,
@@ -149,6 +155,7 @@ impl Input {
             Self::Http(i) => i.descramble.as_ref(),
             Self::Hls(i) => i.descramble.as_ref(),
             Self::Srt(i) => i.descramble.as_ref(),
+            Self::Rist(i) => i.descramble.as_ref(),
             Self::Rtsp(i) => i.descramble.as_ref(),
             Self::Rtmp(_) => None,
             Self::File(i) => i.descramble.as_ref(),
@@ -173,6 +180,7 @@ impl Input {
                 | Self::Http(_)
                 | Self::Hls(_)
                 | Self::Srt(_)
+                | Self::Rist(_)
                 | Self::Rtsp(_)
                 | Self::File(_)
                 | Self::Dvb(_)
@@ -225,6 +233,7 @@ impl Input {
             Self::Http(i) => i.priority,
             Self::Hls(i) => i.priority,
             Self::Srt(i) => i.priority,
+            Self::Rist(i) => i.priority,
             Self::Rtsp(i) => i.priority,
             Self::Rtmp(i) => i.priority,
             Self::File(i) => i.priority,
@@ -246,6 +255,7 @@ impl Input {
             Self::Http(i) => i.timeout_s,
             Self::Hls(i) => i.timeout_s,
             Self::Srt(i) => i.timeout_s,
+            Self::Rist(i) => i.timeout_s,
             Self::Rtsp(i) => i.timeout_s,
             Self::Rtmp(i) => i.timeout_s,
             Self::File(i) => i.timeout_s,
