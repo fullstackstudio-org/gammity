@@ -177,12 +177,14 @@ async fn a_slow_script_is_killed_with_its_children() {
         "slow.sh",
         json!({ "args": [pid_file.display().to_string()] }),
     );
+    // 1 s: at 300 ms a busy machine sometimes killed the shell before it had started its
+    // child and written the pid file.
     if let HookEndpoint::InputResolve(e) = &mut def {
-        e.timeout_ms = 300;
+        e.timeout_ms = 1000;
     }
     let started = Instant::now();
     assert_eq!(run(&caller(&dir, &def)).await, Err(HookFailure::Timeout));
-    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(started.elapsed() < Duration::from_secs(4));
     let child: i32 = std::fs::read_to_string(&pid_file)
         .unwrap()
         .trim()
