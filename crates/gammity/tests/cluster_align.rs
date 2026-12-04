@@ -349,9 +349,20 @@ fn check_api(c: &TestCluster, controller: usize, other: usize) {
         400
     );
     // The metrics.
-    let r = send(c.nodes[other].api(), "GET", "/api/v1/metrics", None, &[]).unwrap();
+    // The retargets above move the group target, so the stream may be converging again for a
+    // moment: wait until it is back in step before reading the state gauge.
+    c.wait_until(
+        "the stream aligned in the metrics",
+        Duration::from_secs(60),
+        |c| {
+            get(c.nodes[other].api(), "/metrics", &[]).is_some_and(|r| {
+                r.body
+                    .contains("gammity_stream_align_state{stream=\"news\",state=\"aligned\"} 1")
+            })
+        },
+    );
+    let r = get(c.nodes[other].api(), "/metrics", &[]).unwrap();
     for line in [
-        "gammity_stream_align_state{stream=\"news\",state=\"aligned\"} 1",
         "gammity_stream_align_steps_total{stream=\"news\",kind=\"wait\"}",
         "gammity_stream_align_retargets_total{stream=\"news\"}",
         "gammity_cluster_align_clock_bound_seconds{node=",
@@ -393,16 +404,16 @@ fn start_rig(tag: &str) -> Rig {
     let inputs: Vec<u16> = (0..3).map(|_| free_port()).collect();
     let mut options = Options::default();
     for (i, offset_ms) in [0i64, 1500, -2500].into_iter().enumerate() {
-        options.extra.push((
-            i,
-            json!({
-                "streams": [stream(inputs[i], receivers[i].port)],
-                "api_tokens": [
-                    token_entry("op", "operator", OPERATOR),
-                    token_entry("obs", "observer", OBSERVER),
-                ],
-            }),
-        ));
+        let mut extra = json!({
+            "streams": [stream(inputs[i], receivers[i].port)],
+            "api_tokens": [
+                token_entry("op", "operator", OPERATOR),
+                token_entry("obs", "observer", OBSERVER),
+            ],
+        });
+        // The extra config replaces `api_tokens`: keep the harness token in it.
+        support::test_auth::add_token(&mut extra);
+        options.extra.push((i, extra));
         options.env.push((
             i,
             "GAMMITY_TEST_CLUSTER_CLOCK_OFFSET_MS".to_owned(),
