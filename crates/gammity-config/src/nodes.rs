@@ -8,6 +8,7 @@
 //! the canonical JSON of a config is the document as written and a typed change reaches the
 //! document at the authored path. See [`resolve`] for the rules.
 
+pub mod components;
 mod convert;
 pub mod entry;
 pub mod policy;

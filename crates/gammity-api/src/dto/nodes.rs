@@ -3,6 +3,7 @@
 //! one (see `gammity_config::model::Node`). Built from the link state, the cluster view and
 //! the servers overview; no key, token or secret appears in any of them.
 
+use gammity_config::nodes::components::ComponentState;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -195,6 +196,15 @@ pub struct NodeEntryDetail {
     /// Neighbor: everything `GET /cluster/nodes/{id}` shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster: Option<ClusterNodeView>,
+    /// Neighbor: what it effectively takes of the shared config, per component, with the
+    /// source (cluster, group or the node) and counts from the shared documents this server
+    /// holds. Read-only: the policy is written on the controller.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<ComponentState>,
+    /// Why `components` is empty although the cluster shares config (a conflict in the
+    /// groups of the node).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub component_problems: Vec<String>,
 }
 
 /// What `POST /nodes/convert` moved.

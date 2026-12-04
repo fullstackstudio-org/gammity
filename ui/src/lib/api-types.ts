@@ -1262,6 +1262,18 @@ export interface CodecEntry {
 /** Kind of an ffmpeg codec entry. */
 export type CodecKind = "video" | "audio" | "subtitle" | "other";
 
+/** How many entries of a list the node takes. */
+export interface ComponentCount {
+  /** What the entries are called (`channels`). */
+  noun: string;
+  /** The config section (`streams`). */
+  section: string;
+  /** Entries the node takes. */
+  taken: number;
+  /** Entries the shared document holds for it. */
+  total: number;
+}
+
 /** The options one encoder or filter takes, from `ffmpeg -h encoder=<name>` or
  * `-h filter=<name>`. */
 export interface ComponentOptions {
@@ -1269,6 +1281,26 @@ export interface ComponentOptions {
   name: string;
   /** Names of its options (`preset`, `cbr_padding`, `format`). */
   options: string[];
+}
+
+/** What one node effectively shares of one component. */
+export interface ComponentState {
+  /** Counts per list section, when the shared documents are known. */
+  counts?: ComponentCount[];
+  /** One line for people ("42 of 182 channels"). */
+  detail: string;
+  /** The component id (`channels`, `inputs`, ...). */
+  id: string;
+  /** The state without the node's override. */
+  inherited: InheritedSharing;
+  /** The name people read. */
+  label: string;
+  /** The node's own `sync` changes this component (the dashboard offers Reset). */
+  overridden: boolean;
+  /** Where that comes from: the cluster, a group, or the node itself. */
+  source: SharingSource;
+  /** What the node does with it. */
+  state: SharingState;
 }
 
 /** A new config is running (`config.changed`). */
@@ -2722,6 +2754,15 @@ export interface ImportResponse {
   report: ReportItem[];
 }
 
+/** The state and source a component would have without the node's own `sync`: what "Reset"
+ * brings back. */
+export interface InheritedSharing {
+  /** Where it comes from (`cluster`, `group` or `none`). */
+  source: SharingSource;
+  /** The inherited state. */
+  state: SharingState;
+}
+
 /** Health of an input as the failover controller sees it. */
 export type InputHealth = "stopped" | "starting" | "healthy" | "unhealthy";
 
@@ -4172,6 +4213,13 @@ export interface NodeDetail {
 export interface NodeEntryDetail {
   /** Neighbor: everything `GET /cluster/nodes/{id}` shows. */
   cluster?: ClusterNodeView | null;
+  /** Why `components` is empty although the cluster shares config (a conflict in the
+   * groups of the node). */
+  component_problems?: string[];
+  /** Neighbor: what it effectively takes of the shared config, per component, with the
+   * source (cluster, group or the node) and counts from the shared documents this server
+   * holds. Read-only: the policy is written on the controller. */
+  components?: ComponentState[];
   /** The entry as it is written, secrets shown as `***`. */
   entry: unknown;
   /** The row of the list. */
@@ -5973,6 +6021,17 @@ export interface SharedSync {
   refused?: SharedRev | null;
 }
 
+/** The origin of a [`SharingState`]. */
+export interface SharingSource {
+  /** The group id, for `group`. */
+  id?: string | null;
+  /** `cluster`, `group`, `node` or `none`. */
+  kind: SourceKind;
+}
+
+/** What a node does with a component. */
+export type SharingState = "shared" | "selection" | "own" | "local";
+
 /** ECM numbers of a softcam (all its connections). */
 export interface SoftcamEcmStats {
   /** Mean response time, in ms. */
@@ -6094,6 +6153,9 @@ export interface SourceEntry {
    * (HTTP-TS over the link). */
   transports: string[];
 }
+
+/** Where the state of a component comes from. */
+export type SourceKind = "cluster" | "group" | "node" | "none";
 
 /** One provider of [`SourceCatalogue`]. */
 export interface SourceProvider {

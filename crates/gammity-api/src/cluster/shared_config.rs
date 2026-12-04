@@ -251,6 +251,13 @@ impl SharedConfig {
             .find(|s| s.rev == applied)
     }
 
+    /// The state the dashboard shows: the one this node applied, else the controller's
+    /// committed one.
+    #[must_use]
+    pub fn shown_state(&self) -> Option<Arc<SharedState>> {
+        self.applied_state().or_else(|| self.published().committed)
+    }
+
     // ---- candidate side --------------------------------------------------------------
 
     /// Runs `f` on the voter and persists what it changed before returning its answer.
@@ -1088,9 +1095,7 @@ impl SharedConfig {
     /// `GET /api/v1/cluster/shared`).
     #[must_use]
     pub fn view(&self) -> Option<serde_json::Value> {
-        let state = self
-            .applied_state()
-            .or_else(|| self.published().committed)?;
+        let state = self.shown_state()?;
         let mut docs = serde_json::to_value(&state.docs).unwrap_or_default();
         if let serde_json::Value::Object(scopes) = &mut docs {
             for doc in scopes.values_mut() {
@@ -1552,6 +1557,57 @@ mod tests {
         assert!(node_policy_gate(&narrowed, &narrowed, &old).is_ok());
         assert!(node_policy_gate(&narrowed, &plain, &old).is_ok());
         assert!(node_policy_gate(&own, &plain, &old).is_ok());
+    }
+
+    /// A 0.8.0 member reads the manifest of the shared state with `ClusterSync` and
+    /// `ClusterGroup` that refuse unknown fields (its schema is the fixture of the pairing
+    /// tests): a manifest that carries `own` does not parse there, so the whole shared state
+    /// is refused. The gate must therefore stop `own` while any member may be older.
+    #[test]
+    fn own_in_a_manifest_does_not_parse_on_0_8_0_so_it_is_gated() {
+        let schema: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../gammity/tests/fixtures/cluster-0.8.0.schema.json"
+        ))
+        .unwrap();
+        let sync = &schema["$defs"]["ClusterSync"];
+        assert_eq!(sync["additionalProperties"], false);
+        assert!(sync["properties"].get("own").is_none());
+        assert!(sync["properties"].get("share").is_some());
+        // The manifest of a cluster with `own` writes the field into `sync`.
+        let with_own = policy(r#", "own": ["inputs"]"#);
+        let manifest = gammity_config::shared::Manifest::of(with_own.cluster.as_ref().unwrap());
+        let json = serde_json::to_value(&manifest).unwrap();
+        assert_eq!(json["sync"]["own"][0], "inputs");
+        // Every release before 1.2 refuses it: changing or setting `own` is refused, for the
+        // cluster and for a group, for an old and for an unknown member.
+        let plain = policy("");
+        let old = [("b".to_owned(), Some("1.1".to_owned()))];
+        let unknown = [("b".to_owned(), None)];
+        for peers in [&old[..], &unknown[..]] {
+            let p = node_policy_gate(&plain, &with_own, peers).unwrap_err();
+            assert_eq!(p[0].path, "cluster.sync.own");
+            assert!(
+                p[0].message
+                    .starts_with("not every node of the cluster can run")
+            );
+            // Changing the list is a change as well.
+            let other = policy(r#", "own": ["outputs"]"#);
+            assert!(node_policy_gate(&with_own, &other, peers).is_err());
+        }
+        let group_own = |own: &str| {
+            let mut c = policy("");
+            c.cluster.as_mut().unwrap().groups = serde_json::from_value(serde_json::json!([
+                { "id": "g", "nodes": ["b"], "sync": { "share": ["users"], "own": [own] } }
+            ]))
+            .unwrap();
+            c
+        };
+        let p = node_policy_gate(&plain, &group_own("inputs"), &old).unwrap_err();
+        assert_eq!(p[0].path, "cluster.groups[0].sync.own");
+        // A newer cluster passes, and so does leaving it as it is.
+        let new = [("b".to_owned(), Some("1.2".to_owned()))];
+        assert!(node_policy_gate(&plain, &with_own, &new).is_ok());
+        assert!(node_policy_gate(&with_own, &with_own, &old).is_ok());
     }
 
     #[test]

@@ -162,6 +162,18 @@ const LINK_SHARED: &[&str] = &["mirrors", "srt", "srt_passphrase"];
 /// are a node's own trust relations).
 const LOCAL_ONLY: &[(&str, &str)] = &[("settings", "data_dir"), ("settings", "config_writable")];
 
+/// Every section that can be shared, in the order of the table.
+pub fn sections() -> impl Iterator<Item = &'static str> {
+    SECTIONS.iter().map(|(s, _)| *s)
+}
+
+/// Whether `section` is a list of entries (`streams`, `users`, ...): the sections a node can
+/// take a number of entries of.
+#[must_use]
+pub fn is_list(section: &str) -> bool {
+    matches!(kind_of(section), Some((_, Kind::List { .. })))
+}
+
 fn kind_of(section: &str) -> Option<(&'static str, Kind)> {
     SECTIONS.iter().find(|(s, _)| *s == section).copied()
 }
@@ -457,6 +469,19 @@ impl Piece {
             Some((_, Kind::List { key, .. })) => key,
             _ => "id",
         }
+    }
+
+    /// How many entries the document of this piece holds and how many of them this node takes
+    /// (its `narrow`). `None` for a piece that is not a list of entries or has no document yet.
+    #[must_use]
+    pub fn entry_counts(&self, docs: &Docs) -> Option<(u32, u32)> {
+        if !matches!(self.part, Part::Entries { .. }) {
+            return None;
+        }
+        let entries = docs.get(&self.scope)?.get(&self.key())?.as_array()?;
+        let held = entries.iter().filter(|e| self.holds(e)).count();
+        let taken = entries.iter().filter(|e| self.takes(e)).count();
+        Some((u32::try_from(held).ok()?, u32::try_from(taken).ok()?))
     }
 
     /// Whether the node takes less of the piece than its document holds.

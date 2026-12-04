@@ -498,6 +498,30 @@ pub(crate) async fn list(State(api): State<ApiState>) -> Response {
     ok(&api, &Sources::of(&api, Some(remote)).overview())
 }
 
+/// What node `id` effectively takes of the shared config, per component, from the cluster
+/// section and the shared documents this server holds (the second value: why there is no
+/// answer). Empty without a cluster.
+pub(crate) fn components_of(
+    api: &ApiState,
+    id: &str,
+) -> (
+    Vec<gammity_config::nodes::components::ComponentState>,
+    Vec<String>,
+) {
+    let Some(cluster) = api.cluster() else {
+        return (Vec::new(), Vec::new());
+    };
+    let state = cluster.shared().shown_state();
+    match gammity_config::nodes::components::effective_sync(
+        &cluster.current(),
+        id,
+        state.as_ref().map(|s| &s.docs),
+    ) {
+        Ok(components) => (components, Vec::new()),
+        Err(problems) => (Vec::new(), problems),
+    }
+}
+
 /// `GET /nodes/{id}`.
 pub(crate) async fn get(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
     let config = api.config().config();
@@ -537,12 +561,18 @@ pub(crate) async fn get(State(api): State<ApiState>, Path(id): Path<String>) -> 
                     .and_then(|c| c.nodes.iter().find(|v| v.id == n.id).cloned()),
                 _ => None,
             };
+            let (components, component_problems) = match entry {
+                Entry::Neighbor(n) => components_of(&api, &n.id),
+                _ => (Vec::new(), Vec::new()),
+            };
             NodeEntryDetail {
                 row,
                 entry: value,
                 streams,
                 sessions,
                 cluster,
+                components,
+                component_problems,
             }
         })
         .collect();

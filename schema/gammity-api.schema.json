@@ -3925,6 +3925,38 @@
         }
       ]
     },
+    "ComponentCount": {
+      "description": "How many entries of a list the node takes.",
+      "properties": {
+        "noun": {
+          "description": "What the entries are called (`channels`).",
+          "type": "string"
+        },
+        "section": {
+          "description": "The config section (`streams`).",
+          "type": "string"
+        },
+        "taken": {
+          "description": "Entries the node takes.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "Entries the shared document holds for it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "section",
+        "noun",
+        "taken",
+        "total"
+      ],
+      "type": "object"
+    },
     "ComponentOptions": {
       "description": "The options one encoder or filter takes, from `ffmpeg -h encoder=<name>` or\n`-h filter=<name>`.",
       "properties": {
@@ -3943,6 +3975,56 @@
       "required": [
         "name",
         "options"
+      ],
+      "type": "object"
+    },
+    "ComponentState": {
+      "description": "What one node effectively shares of one component.",
+      "properties": {
+        "counts": {
+          "description": "Counts per list section, when the shared documents are known.",
+          "items": {
+            "$ref": "#/$defs/ComponentCount"
+          },
+          "type": "array"
+        },
+        "detail": {
+          "description": "One line for people (\"42 of 182 channels\").",
+          "type": "string"
+        },
+        "id": {
+          "description": "The component id (`channels`, `inputs`, ...).",
+          "type": "string"
+        },
+        "inherited": {
+          "$ref": "#/$defs/InheritedSharing",
+          "description": "The state without the node's override."
+        },
+        "label": {
+          "description": "The name people read.",
+          "type": "string"
+        },
+        "overridden": {
+          "description": "The node's own `sync` changes this component (the dashboard offers Reset).",
+          "type": "boolean"
+        },
+        "source": {
+          "$ref": "#/$defs/SharingSource",
+          "description": "Where that comes from: the cluster, a group, or the node itself."
+        },
+        "state": {
+          "$ref": "#/$defs/SharingState",
+          "description": "What the node does with it."
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "state",
+        "source",
+        "overridden",
+        "inherited",
+        "detail"
       ],
       "type": "object"
     },
@@ -8591,6 +8673,24 @@
       ],
       "type": "object"
     },
+    "InheritedSharing": {
+      "description": "The state and source a component would have without the node's own `sync`: what \"Reset\"\nbrings back.",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/SharingSource",
+          "description": "Where it comes from (`cluster`, `group` or `none`)."
+        },
+        "state": {
+          "$ref": "#/$defs/SharingState",
+          "description": "The inherited state."
+        }
+      },
+      "required": [
+        "state",
+        "source"
+      ],
+      "type": "object"
+    },
     "InputHealth": {
       "description": "Health of an input as the failover controller sees it.",
       "oneOf": [
@@ -12992,6 +13092,20 @@
             }
           ],
           "description": "Neighbor: everything `GET /cluster/nodes/{id}` shows."
+        },
+        "component_problems": {
+          "description": "Why `components` is empty although the cluster shares config (a conflict in the\ngroups of the node).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "components": {
+          "description": "Neighbor: what it effectively takes of the shared config, per component, with the\nsource (cluster, group or the node) and counts from the shared documents this server\nholds. Read-only: the policy is written on the controller.",
+          "items": {
+            "$ref": "#/$defs/ComponentState"
+          },
+          "type": "array"
         },
         "entry": {
           "description": "The entry as it is written, secrets shown as `***`."
@@ -18994,6 +19108,51 @@
       },
       "type": "object"
     },
+    "SharingSource": {
+      "description": "The origin of a [`SharingState`].",
+      "properties": {
+        "id": {
+          "description": "The group id, for `group`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/SourceKind",
+          "description": "`cluster`, `group`, `node` or `none`."
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "SharingState": {
+      "description": "What a node does with a component.",
+      "oneOf": [
+        {
+          "const": "shared",
+          "description": "It takes all of what is shared.",
+          "type": "string"
+        },
+        {
+          "const": "selection",
+          "description": "It takes part of it: a selection of the entries, or without some parts.",
+          "type": "string"
+        },
+        {
+          "const": "own",
+          "description": "It takes the shared streams but keeps this field of them for itself.",
+          "type": "string"
+        },
+        {
+          "const": "local",
+          "description": "It takes none of it (or nothing is shared).",
+          "type": "string"
+        }
+      ]
+    },
     "SoftcamEcmStats": {
       "description": "ECM numbers of a softcam (all its connections).",
       "properties": {
@@ -19377,6 +19536,31 @@
         "transports"
       ],
       "type": "object"
+    },
+    "SourceKind": {
+      "description": "Where the state of a component comes from.",
+      "oneOf": [
+        {
+          "const": "cluster",
+          "description": "The cluster-wide `sync`.",
+          "type": "string"
+        },
+        {
+          "const": "group",
+          "description": "A group the node is in (see `SharingSource::id`).",
+          "type": "string"
+        },
+        {
+          "const": "node",
+          "description": "The node's own `sync`: an override.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "Nobody shares it.",
+          "type": "string"
+        }
+      ]
     },
     "SourceProvider": {
       "description": "One provider of [`SourceCatalogue`].",

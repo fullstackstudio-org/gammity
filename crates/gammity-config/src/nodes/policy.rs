@@ -7,6 +7,8 @@
 
 use crate::model::{ClusterNode, Config, Node, NodeSync};
 
+pub use super::components::effective_sync;
+
 /// Runs `f` on every neighbor entry of `config` in the places a typed change reaches the
 /// file: the `neighbor` entries of `nodes[]` and every entry of `cluster.nodes` (those made
 /// from `nodes[]` included, so the resolved lists agree without resolving again).
