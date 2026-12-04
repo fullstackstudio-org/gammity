@@ -77,7 +77,7 @@ test.afterAll(async ({ playwright }) => {
   await api.dispose();
 });
 
-test('a source is added against a mocked hook, two of three new channels are applied and carry the badge', async ({ page }) => {
+test('a source is added against a mocked hook, two of three new channels are applied and carry the badge', async ({ page, playwright }) => {
   await page.setViewportSize({ width: 1360, height: 1000 });
   await login(page, 'admin');
 
@@ -104,9 +104,24 @@ test('a source is added against a mocked hook, two of three new channels are app
     await page.screenshot({ path: `${shots}/r2-12-add-source-more.png` });
   }
   await dialog.getByRole('button', { name: 'Add source' }).click();
-
-  // The hook is asked once at once: three new channels.
   const card = page.locator(`[data-source="${SOURCE}"]`);
+  await expect(page.getByText(`Source ${SOURCE} added.`)).toBeVisible();
+
+  // The hosts of provisioned inputs are screened when the answer is fetched: a name that does not
+  // resolve (origin.example.net is made up) is skipped unless the hook's allowed_hosts lists it.
+  // The dialog has no field for that, so it is set on the hook endpoint the dialog wrote, and the
+  // source runs again.
+  const { api, csrf, rev } = await admin(playwright);
+  const full = configInFile();
+  const endpoint = full.hooks.endpoints.find((e: { id: string }) => e.id === `${SOURCE}-channels`);
+  endpoint.allowed_hosts = ['origin.example.net'];
+  const put = await api.put('/api/v1/config', { data: full, headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
+  expect(put.ok(), await put.text()).toBe(true);
+  await api.dispose();
+  // The only source on the page; its Run now sits in the head of its section, next to the card.
+  await page.getByRole('button', { name: 'Run now' }).click();
+
+  // The hook answers three new channels.
   const group = card.getByRole('region', { name: 'New' });
   await expect(group.getByRole('listitem')).toHaveCount(3);
   await expect(page.getByText('Working', { exact: true })).toBeVisible();
