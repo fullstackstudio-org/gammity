@@ -16,6 +16,8 @@
 //!   followed by a full `multiplexes.snapshot`); `multiplex.detail` (topic `multiplex:<id>`)
 //!   is "latest wins" and `multiplex.psi` is sent when the tree revision differs from the one
 //!   the client last received.
+//! - `align.update` (topic `align`) is "latest wins" like `cluster.update`: the aligned streams
+//!   and sets of this server once per second while something changed.
 //! - a client whose queue stays full for [`WsLimits::stall_limit`], or whose socket accepts
 //!   nothing for [`WsLimits::write_timeout`], is disconnected. A browser that stopped reading
 //!   therefore costs a bounded amount of memory and never slows the hub or other clients.
@@ -31,9 +33,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ApiState;
 use crate::dto::{
-    ClientMessage, ClusterLive, ConfigChanged, ConfigInvalid, Hello, LinkOverview, LogBatch,
-    LogLine, MuxPsi, ServerMessage, StreamDetail, StreamEventInfo, StreamPreview, StreamPsi,
-    UserRole, WsError,
+    ClientMessage, ClusterAlign, ClusterLive, ConfigChanged, ConfigInvalid, Hello, LinkOverview,
+    LogBatch, LogLine, MuxPsi, ServerMessage, StreamDetail, StreamEventInfo, StreamPreview,
+    StreamPsi, UserRole, WsError,
 };
 use crate::logs::LogFilter;
 use crate::stats_hub::HubFrame;
@@ -65,6 +67,15 @@ fn link_change(last: &mut Option<LinkOverview>, now: LinkOverview) -> Option<Lin
 
 /// The update the `cluster` topic owes a client; same rule as [`link_change`].
 fn cluster_change(last: &mut Option<ClusterLive>, now: ClusterLive) -> Option<ClusterLive> {
+    if last.as_ref() == Some(&now) {
+        return None;
+    }
+    *last = Some(now.clone());
+    Some(now)
+}
+
+/// The update the `align` topic owes a client; same rule as [`link_change`].
+fn align_change(last: &mut Option<ClusterAlign>, now: ClusterAlign) -> Option<ClusterAlign> {
     if last.as_ref() == Some(&now) {
         return None;
     }
@@ -146,6 +157,7 @@ struct Topics {
     cas: bool,
     link: bool,
     cluster: bool,
+    align: bool,
 }
 
 /// State of one connection.
@@ -184,6 +196,8 @@ struct Conn<'a> {
     link_last: Option<LinkOverview>,
     /// What the `cluster` topic last sent (`None` before the snapshot).
     cluster_last: Option<ClusterLive>,
+    /// What the `align` topic last sent (`None` before the snapshot).
+    align_last: Option<ClusterAlign>,
 }
 
 impl Conn<'_> {
@@ -524,6 +538,18 @@ impl Conn<'_> {
         }
     }
 
+    /// Sends `align.update` when the aligned streams or their sets changed since the last
+    /// message. Latest wins, like the cluster topic.
+    fn align_tick(&mut self) {
+        if !self.topics.align {
+            return;
+        }
+        let now = crate::routes::cluster::align_view(self.api, None);
+        if let Some(update) = align_change(&mut self.align_last, now) {
+            self.send(&ServerMessage::AlignUpdate(Box::new(update)));
+        }
+    }
+
     fn adapters_tick(&mut self) {
         let Some(hub) = self.api.adapters().cloned() else {
             return;
@@ -572,6 +598,12 @@ impl Conn<'_> {
                     self.topics.cluster = true;
                     self.cluster_last = Some(live.clone());
                     self.send(&ServerMessage::ClusterSnapshot(Box::new(live)));
+                }
+                "align" => {
+                    let view = crate::routes::cluster::align_view(self.api, None);
+                    self.topics.align = true;
+                    self.align_last = Some(view.clone());
+                    self.send(&ServerMessage::AlignSnapshot(Box::new(view)));
                 }
                 "adapters" => {
                     if let Some(hub) = self.adapter_hub() {
@@ -642,6 +674,10 @@ impl Conn<'_> {
                 "cluster" => {
                     self.topics.cluster = false;
                     self.cluster_last = None;
+                }
+                "align" => {
+                    self.topics.align = false;
+                    self.align_last = None;
                 }
                 "streams" => self.topics.streams = false,
                 "multiplexes" => self.topics.multiplexes = false,
@@ -967,6 +1003,7 @@ where
         cas_last: None,
         link_last: None,
         cluster_last: None,
+        align_last: None,
     };
     conn.hello();
 
@@ -1058,6 +1095,7 @@ where
                 conn.cas_tick();
                 conn.link_tick();
                 conn.cluster_tick();
+                conn.align_tick();
             }
             _ = check.tick() => {}
         }
@@ -1171,6 +1209,32 @@ mod tests {
         let update =
             serde_json::to_value(ServerMessage::ClusterUpdate(Box::new(live))).expect("serialises");
         assert_eq!(update["type"], "cluster.update");
+    }
+
+    #[test]
+    fn the_align_topic_sends_the_first_view_and_then_only_changes() {
+        let view = |controller: &str| ClusterAlign {
+            node: Some("n0".to_owned()),
+            controller: Some(controller.to_owned()),
+            decider: false,
+            streams: Vec::new(),
+            sets: Vec::new(),
+        };
+        let mut last = Some(view("n0"));
+        assert_eq!(align_change(&mut last, view("n0")), None);
+        assert_eq!(align_change(&mut last, view("n1")), Some(view("n1")));
+        assert_eq!(align_change(&mut last, view("n1")), None);
+        // After an unsubscribe the first view is always sent.
+        let mut none = None;
+        assert_eq!(align_change(&mut none, view("n1")), Some(view("n1")));
+        let snapshot = serde_json::to_value(ServerMessage::AlignSnapshot(Box::new(view("n0"))))
+            .expect("serialises");
+        assert_eq!(snapshot["type"], "align.snapshot");
+        assert_eq!(snapshot["controller"], "n0");
+        assert_eq!(snapshot["streams"], serde_json::json!([]));
+        let update = serde_json::to_value(ServerMessage::AlignUpdate(Box::new(view("n0"))))
+            .expect("serialises");
+        assert_eq!(update["type"], "align.update");
     }
 
     #[test]

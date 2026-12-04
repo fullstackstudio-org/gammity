@@ -147,6 +147,9 @@ pub struct WireMember {
     /// Whether it answered the decider's last exchange.
     #[serde(default)]
     pub present: bool,
+    /// The bound of the error of its clock against the decider's, microseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock_bound_us: Option<i64>,
 }
 
 /// The plan of one channel on the wire.
@@ -530,6 +533,7 @@ pub fn wire_plan(clock: &Estimate, plan: &Plan) -> WirePlan {
                 floor_us: m.floor_us,
                 max_us: m.max_us,
                 present: m.present,
+                clock_bound_us: m.clock_bound_us,
             })
             .collect(),
     }

@@ -1402,6 +1402,7 @@ mod tests {
                     floor_us: None,
                     max_us: None,
                     present: true,
+                    clock_bound_us: None,
                 }],
             }],
         };

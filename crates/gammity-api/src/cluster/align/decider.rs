@@ -144,6 +144,21 @@ pub enum Request {
     Fit,
 }
 
+/// A move of the group target of a key (the event `align_retarget`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetargetEvent {
+    /// The align key.
+    pub key: String,
+    /// The group target before, how long after the earliest member the group sent,
+    /// microseconds.
+    pub from_us: i64,
+    /// The group target after, microseconds. The members hold `to - from` longer (a pause
+    /// at a keyframe) or, when negative, skip that much content.
+    pub to_us: i64,
+    /// Who asked: `auto` for the automatic rise, else the actor of the operator's request.
+    pub by: String,
+}
+
 /// The plan of one key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct GroupPlan {
@@ -266,6 +281,8 @@ struct Key {
     plan: Option<GroupPlan>,
     members: BTreeMap<String, Member>,
     request: Option<Request>,
+    /// Who asked for `request`.
+    request_by: Option<String>,
     last_move: Option<i64>,
     retargets: u64,
     /// What an earlier decider knew, until it is used.
@@ -393,6 +410,8 @@ pub struct Decider {
     generation: u64,
     /// Restored tables of keys that have no member yet.
     restored: BTreeMap<String, Restored>,
+    /// Moves of targets not yet taken with [`Decider::take_events`].
+    events: Vec<RetargetEvent>,
 }
 
 impl Decider {
@@ -411,9 +430,20 @@ impl Decider {
 
     /// An operator's request for `key`; carried out at the next step.
     pub fn request(&mut self, key: &str, request: Request) {
+        self.request_by(key, request, "");
+    }
+
+    /// [`Decider::request`] with the name of who asked (for the event of the move).
+    pub fn request_by(&mut self, key: &str, request: Request, actor: &str) {
         if let Some(k) = self.keys.get_mut(key) {
             k.request = Some(request);
+            k.request_by = Some(actor.to_owned());
         }
+    }
+
+    /// The moves of targets since the last call.
+    pub fn take_events(&mut self) -> Vec<RetargetEvent> {
+        std::mem::take(&mut self.events)
     }
 
     /// The keys the decider knows.
@@ -468,7 +498,7 @@ impl Decider {
                 key.restored = Some(r);
             }
             // While a takeover waits, nothing is sent: the members keep the plan they have.
-            if self.step_key(&mut key, now, &present) {
+            if self.step_key(&name, &mut key, now, &present) {
                 out.extend(plans_of(&name, &key, now));
             }
             if !key.members.is_empty() {
@@ -479,7 +509,7 @@ impl Decider {
     }
 
     /// `false`: a takeover is waiting for the clocks (send nothing for the key).
-    fn step_key(&mut self, key: &mut Key, now: i64, present: &[&MemberFacts]) -> bool {
+    fn step_key(&mut self, name: &str, key: &mut Key, now: i64, present: &[&MemberFacts]) -> bool {
         for m in key.members.values_mut() {
             m.present = false;
         }
@@ -508,7 +538,7 @@ impl Decider {
                 plan.next = None;
             }
             refine_base(key, now);
-            self.retarget(key, now);
+            self.retarget(name, key, now);
         }
         true
     }
@@ -795,7 +825,7 @@ impl Decider {
     }
 
     /// Requests and the automatic rise.
-    fn retarget(&mut self, key: &mut Key, now: i64) {
+    fn retarget(&mut self, name: &str, key: &mut Key, now: i64) {
         let Some(plan) = key.plan else {
             return;
         };
@@ -841,6 +871,7 @@ impl Decider {
             return;
         }
         let request = key.request.take();
+        let asked_by = key.request_by.take();
         let target = if let Some(r) = request {
             let pool = if r == Request::Tighten {
                 &present
@@ -868,10 +899,23 @@ impl Decider {
             return;
         }
         let generation = self.next_generation();
+        let earliest = key.members.values().filter_map(Member::offset).min();
         let Some(p) = key.plan.as_mut() else {
             return;
         };
         let from = p.base.pts_at(now + LEAD_US - p.target);
+        if let Some(e) = earliest {
+            let by = match request {
+                Some(_) => asked_by.filter(|a| !a.is_empty()),
+                None => Some("auto".to_owned()),
+            };
+            self.events.push(RetargetEvent {
+                key: name.to_owned(),
+                from_us: p.target - e,
+                to_us: target - e,
+                by: by.unwrap_or_else(|| "operator".to_owned()),
+            });
+        }
         p.next = Some((from, target));
         p.generation = generation;
         key.last_move = Some(now);
@@ -1089,6 +1133,7 @@ fn row(
         floor_us: (m.max > 0).then_some(m.floor),
         max_us: (m.max > 0).then_some(m.max),
         present: m.present,
+        clock_bound_us: facts.map(|f| f.clock_bound_us),
     };
     let mut reason_ms = None;
     if m.fed() {

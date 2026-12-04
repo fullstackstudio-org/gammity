@@ -327,6 +327,9 @@ async fn bus_events(api: &ApiState, bus: &AlertBus, cancel: &CancellationToken) 
             StreamEventKind::DvrSyncLag => WebhookEvent::DvrSyncLag,
             StreamEventKind::TlsCertExpiring => WebhookEvent::TlsCertExpiring,
             StreamEventKind::ListenerFailed => WebhookEvent::ListenerFailed,
+            StreamEventKind::AlignLost => WebhookEvent::AlignLost,
+            StreamEventKind::AlignRestored => WebhookEvent::AlignRestored,
+            StreamEventKind::AlignRetarget => WebhookEvent::AlignRetarget,
             StreamEventKind::Stopped | StreamEventKind::Manual => continue,
         };
         let mut ev = AlertEvent::new(kind, e.stream.as_str());

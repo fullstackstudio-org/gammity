@@ -67,6 +67,12 @@ fn sample(kind: WebhookEvent) -> Event {
             e.reason = Some("softcam oscam-b took over: oscam-a gave no answer".into());
         }
         K::DvrSyncLag | K::TlsCertExpiring | K::ListenerFailed => {}
+        K::AlignLost => e.reason = Some("behind: too_far_behind (2300 ms)".into()),
+        K::AlignRestored => e.reason = Some("aligned with the group again".into()),
+        K::AlignRetarget => {
+            e.reason =
+                Some("target 11000 ms -> 13500 ms (pause 2500 ms), requested by alice".into());
+        }
     }
     e
 }
@@ -183,6 +189,9 @@ fn the_golden_table_covers_every_original_event() {
                 | WebhookEvent::DvrSyncLag
                 | WebhookEvent::TlsCertExpiring
                 | WebhookEvent::ListenerFailed
+                | WebhookEvent::AlignLost
+                | WebhookEvent::AlignRestored
+                | WebhookEvent::AlignRetarget
         ) {
             continue;
         }
@@ -202,5 +211,32 @@ fn the_payload_without_a_host_has_no_host_key() {
 fn print_table() {
     for (kind, _) in GOLDEN {
         println!("{:?}\t{}", kind, sample(kind).to_json(Some("edge1")));
+    }
+}
+
+/// The alignment events (cluster alignment, Task 7), with the exact bytes posted: they are new,
+/// and what a receiver reads of them must not change either.
+#[test]
+fn webhook_payloads_of_the_alignment_events_are_byte_identical() {
+    const ALIGN: [(WebhookEvent, &str); 3] = [
+        (
+            WebhookEvent::AlignLost,
+            "{\"event\":\"align_lost\",\"host\":\"edge1\",\"reason\":\"behind: too_far_behind (2300 ms)\",\"source\":\"gammity\",\"stream\":\"news\",\"time\":\"2026-11-28T11:34:56.789Z\",\"time_ms\":1795865696789,\"version\":\"@V@\"}",
+        ),
+        (
+            WebhookEvent::AlignRestored,
+            "{\"event\":\"align_restored\",\"host\":\"edge1\",\"reason\":\"aligned with the group again\",\"source\":\"gammity\",\"stream\":\"news\",\"time\":\"2026-11-28T11:34:56.789Z\",\"time_ms\":1795865696789,\"version\":\"@V@\"}",
+        ),
+        (
+            WebhookEvent::AlignRetarget,
+            "{\"event\":\"align_retarget\",\"host\":\"edge1\",\"reason\":\"target 11000 ms -> 13500 ms (pause 2500 ms), requested by alice\",\"source\":\"gammity\",\"stream\":\"news\",\"time\":\"2026-11-28T11:34:56.789Z\",\"time_ms\":1795865696789,\"version\":\"@V@\"}",
+        ),
+    ];
+    for (kind, expected) in ALIGN {
+        let posted = sample(kind).to_json(Some("edge1")).to_string();
+        let expected = expected.replace("@V@", env!("CARGO_PKG_VERSION"));
+        assert_eq!(posted, expected, "payload of {} changed", kind.as_str());
+        // They go to every receiver that did not narrow its events, like the other alerts.
+        assert!(!kind.opt_in(), "{}", kind.as_str());
     }
 }

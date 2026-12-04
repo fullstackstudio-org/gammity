@@ -64,6 +64,7 @@ fn wire(key: &str, generation: u64, now: &Now) -> WirePlan {
             floor_us: Some(2_000_000),
             max_us: Some(30_000_000),
             present: true,
+            clock_bound_us: None,
         }],
     }
 }
@@ -213,4 +214,34 @@ fn a_hold_needs_a_plan_and_a_live_edge() {
 fn a_retarget_without_a_decider_here_is_not_queued() {
     let align = Align::new();
     assert!(!align.queue_retarget(&["news".to_owned()], Request::Tighten, "admin"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_generation_with_a_coordinated_change_counts_as_a_retarget() {
+    use crate::cluster::align::exchange::WireNext;
+    let (align, fake, now) = rig(&["news"]);
+    let first = wire("news", 3, &now);
+    align.apply(fake.as_ref(), vec![plan_of(&first, &now)]);
+    assert_eq!(align.retargets_of("news"), 0, "the first plan is no move");
+    // The same plan again, and a re-anchored one of the same generation: no move.
+    align.apply(fake.as_ref(), vec![plan_of(&first, &now)]);
+    let mut shifted = first;
+    shifted.anchor.as_mut().unwrap().at_us += 40;
+    align.apply(fake.as_ref(), vec![plan_of(&shifted, &now)]);
+    assert_eq!(align.retargets_of("news"), 0);
+    // A decider moves the target: a new generation that carries the change.
+    let mut moved = shifted.clone();
+    moved.generation = 4;
+    moved.next = Some(WireNext {
+        from_pts: 990_000,
+        anchor: moved.anchor.unwrap(),
+    });
+    align.apply(fake.as_ref(), vec![plan_of(&moved, &now)]);
+    assert_eq!(align.retargets_of("news"), 1);
+    // Sent again, and refined within the generation: still one.
+    align.apply(fake.as_ref(), vec![plan_of(&moved, &now)]);
+    assert_eq!(align.retargets_of("news"), 1);
+    assert_eq!(align.retargets_of("other"), 0);
+    assert!(align.plan_age("news").is_some());
+    assert!(align.plan_age("other").is_none());
 }

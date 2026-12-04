@@ -543,6 +543,15 @@ Labels are bounded by the config: `stream`, `input`, `output`, `mux` and `servic
 | `gammity_input_stable_skips_total` | counter | `stream`, `input` | skips forward to the delay after an outage |
 | `gammity_input_stable_gaps_total` | counter | `stream`, `input` | GOPs missing on every source |
 | `gammity_input_stable_source_units_total` | counter | `stream`, `input`, `source` | GOPs of each source (0 = the input, then its `redundant` partners) that went to the output |
+| `gammity_stream_align_state` | gauge | `stream`, `state` | 1 for the alignment state of an aligned stream, 0 for the other states (`aligned`, `converging`, `behind`, `ahead`, `alone`, `no_plan`, `different_source`, `unsupported`, `fed_by_member`, `off`) |
+| `gammity_stream_align_delay_seconds` | gauge | `stream` | how long the stream holds the content now |
+| `gammity_stream_align_target_delay_seconds` | gauge | `stream` | how long the plan of the group asks it to hold the content |
+| `gammity_stream_align_error_seconds` | gauge | `stream` | when it sends against the plan (positive: later) |
+| `gammity_stream_align_lag_seconds` | gauge | `stream` | how much later than the earliest member of its set it receives the content |
+| `gammity_stream_align_buffer_bytes` | gauge | `stream` | bytes held by its playout buffer |
+| `gammity_stream_align_steps_total` | counter | `stream`, `kind` | waits (`wait`), skips (`drop`) and gaps of missing content (`gap`) of the buffer |
+| `gammity_stream_align_retargets_total` | counter | `stream` | moves of the group target the stream was told of |
+| `gammity_cluster_align_clock_bound_seconds` | gauge | `node` | bound of the error of a node's cluster clock against the alignment decider's |
 | `gammity_input_fetch_segments_total` | counter | `stream`, `input` | HLS segments (HTTP: connections) that delivered |
 | `gammity_input_fetch_segment_failures_total` | counter | `stream`, `input` | segments given up after their retries |
 | `gammity_input_fetch_retries_total` | counter | `stream`, `input` | requests repeated after a failure |
@@ -997,6 +1006,9 @@ One JSON object per event is posted (`Content-Type: application/json`):
 | `dvr_sync_lag` | the mirrored archive of a stream (`dvr.sync.mode: "mirror"`) is more than 60 s behind its upstream's newest data; at most once a minute per stream (see [link.md](link.md#mirror-a-copy-of-the-upstreams-archive)) | `input` (the upstream), `reason` (the lag) |
 | `tls_cert_expiring` | the TLS certificate of an HTTP listener expires within `monitoring.tls_expiry_days` days (default 14), once per certificate, and once more when it expired: a renewal did not happen in time (see [tls.md](tls.md#renewal-and-the-expiry-alert)); the stream is empty | `input` (the listener), `reason` (the names, the end date and what to do) |
 | `listener_failed` | an HTTP listener problem gammity worked around: a changed listener did not start (bind or TLS) and the previous one keeps running, a renewed certificate did not load (the previous one stays in use), a reload with unusable TLS files was refused, or a change of the dashboard's own listener was not confirmed in time and rolled back (see [tls.md](tls.md#lock-out-protection)); the stream is empty | `input` (the listener), `reason` |
+| `align_lost` | a stream with `align` has been behind, ahead, without a plan or on another timeline for 10 s (sent once, until it is aligned again; a stream that is alone, off, unsupported or fed by a member never raises it) | `reason` (the state and why, e.g. `behind: too_far_behind (2300 ms)`) |
+| `align_restored` | a stream reported with `align_lost` is aligned (or converging) again | `reason` |
+| `align_retarget` | the alignment decider moved the group target of a set, on an operator's request or by the automatic rise; sent by the controller; the stream is that of the controller with the align key (empty without one, `input` then names the key) | `reason` (old and new target, the pause or skip in ms, who asked) |
 
 `events` selects what is sent (default: all, except the per-viewer and per-publisher events above). `cooldown_s`
 limits an event to once per that many seconds per stream, `template` and `content_type` change the body

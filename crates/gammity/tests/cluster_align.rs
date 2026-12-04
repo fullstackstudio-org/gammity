@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 
 use gammity_core::stable::synth::SynthTs;
 use serde_json::{Value, json};
-use support::cluster::{Options, TestCluster, free_port, get};
+use support::cluster::{Options, TestCluster, free_port, get, send};
 
 /// Frames per second of the synthetic source.
 const FPS: u64 = 25;
@@ -186,6 +186,199 @@ struct Rig {
     receivers: Vec<Receiver>,
 }
 
+/// An operator and an observer token, to try the roles of the alignment routes.
+const OPERATOR: &str = "gmt_test_operator_token_0123456789abcdef";
+const OBSERVER: &str = "gmt_test_observer_token_0123456789abcdef";
+
+fn token_entry(name: &str, role: &str, token: &str) -> Value {
+    json!({
+        "name": name,
+        "role": role,
+        "token_hash": gammity_api::auth::crypto::sha256_hex(token.as_bytes()),
+    })
+}
+
+fn bearer(token: &str) -> String {
+    format!("Bearer {token}")
+}
+
+/// `GET path` of node `i` with `token` (`None`: the admin token of the harness): status and
+/// body.
+fn api_get(c: &TestCluster, i: usize, path: &str, token: Option<&str>) -> (u16, Value) {
+    let header = token.map(bearer);
+    let headers: Vec<(&str, &str)> = header
+        .as_deref()
+        .map(|h| vec![("Authorization", h)])
+        .unwrap_or_default();
+    let r = send(c.nodes[i].api(), "GET", path, None, &headers).expect("the API answers");
+    let json = serde_json::from_str(&r.body).unwrap_or(Value::Null);
+    (r.status, json)
+}
+
+fn api_post(
+    c: &TestCluster,
+    i: usize,
+    path: &str,
+    body: &Value,
+    token: Option<&str>,
+) -> (u16, Value) {
+    let header = token.map(bearer);
+    let headers: Vec<(&str, &str)> = header
+        .as_deref()
+        .map(|h| vec![("Authorization", h)])
+        .unwrap_or_default();
+    let r = send(c.nodes[i].api(), "POST", path, Some(body), &headers).expect("the API answers");
+    let json = serde_json::from_str(&r.body).unwrap_or(Value::Null);
+    (r.status, json)
+}
+
+/// What the API of alignment says once all three servers are aligned: the block of the
+/// stream, the set, the filter, the roles of the retarget routes, the metrics and the audit.
+fn check_api(c: &TestCluster, controller: usize, other: usize) {
+    let controller_id = format!("n{controller}");
+    // The block in the stream status, on a server that is not the decider.
+    let (status, body) = api_get(c, other, "/api/v1/streams/news/status", None);
+    assert_eq!(status, 200, "{body}");
+    let block = &body["data"]["align"];
+    assert_eq!(block["state"], "aligned", "{block}");
+    assert_eq!(block["key"], "news");
+    assert_eq!(block["decider"], controller_id.as_str(), "{block}");
+    assert!(block["plan_age_ms"].as_u64().unwrap() < 5_000, "{block}");
+    assert_eq!(block["floor_ms"], 2000);
+    assert!(
+        block["target_delay_ms"].as_u64().unwrap() >= 2000,
+        "{block}"
+    );
+    assert!(block["lag_ms"].is_i64(), "{block}");
+    assert!(block["clock_uncertain_ms"].is_i64(), "{block}");
+    assert!(block["last_change"].is_u64(), "{block}");
+    assert_eq!(block["retargets"], 0);
+    // The set, with every member.
+    for i in 0..3 {
+        let (status, body) = api_get(c, i, "/api/v1/streams/news/align", Some(OBSERVER));
+        assert_eq!(status, 200, "n{i}: {body}");
+        assert_eq!(body["data"]["stream"], "news");
+        let set = &body["data"]["set"];
+        assert_eq!(set["key"], "news", "n{i}: {set}");
+        assert_eq!(set["members"].as_array().unwrap().len(), 3, "n{i}: {set}");
+        assert_eq!(
+            (set["aligned"].as_u64(), set["present"].as_u64()),
+            (Some(3), Some(3))
+        );
+        assert!(
+            set["spread_ms"].as_i64().unwrap().abs() < 500,
+            "n{i}: {set}"
+        );
+        assert!(set["worst_error_ms"].as_i64().unwrap() < 500, "n{i}: {set}");
+    }
+    assert_eq!(
+        api_get(c, other, "/api/v1/streams/nope/align", None).0,
+        404,
+        "a stream without alignment"
+    );
+    // The filter.
+    let (_, aligned) = api_get(c, other, "/api/v1/cluster/align?state=aligned", None);
+    assert_eq!(aligned["data"]["streams"].as_array().unwrap().len(), 1);
+    assert_eq!(aligned["data"]["node"], format!("n{other}").as_str());
+    let (_, behind) = api_get(c, other, "/api/v1/cluster/align?state=behind", None);
+    assert!(behind["data"]["streams"].as_array().unwrap().is_empty());
+    assert!(behind["data"]["sets"].as_array().unwrap().is_empty());
+    assert_eq!(
+        api_get(c, other, "/api/v1/cluster/align?state=bogus", None).0,
+        400
+    );
+    // The roles: an observer reads and may not ask; an operator may.
+    let fit = json!({ "ids": ["news"], "action": "fit" });
+    let (status, _) = api_post(
+        c,
+        other,
+        "/api/v1/cluster/align/retarget",
+        &fit,
+        Some(OBSERVER),
+    );
+    assert_eq!(status, 403);
+    let (status, _) = api_post(
+        c,
+        other,
+        "/api/v1/streams/news/align/retarget",
+        &json!({ "action": "fit" }),
+        Some(OBSERVER),
+    );
+    assert_eq!(status, 403);
+    let (status, body) = api_post(
+        c,
+        other,
+        "/api/v1/cluster/align/retarget",
+        &fit,
+        Some(OPERATOR),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["data"]["keys"], json!(["news"]));
+    assert_eq!(body["data"]["action"], "fit");
+    // Forwarded by a member and asked of the decider itself: both are carried out.
+    let (status, body) = api_post(
+        c,
+        other,
+        "/api/v1/streams/news/align/retarget",
+        &json!({ "action": "fit" }),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    let (status, _) = api_post(
+        c,
+        controller,
+        "/api/v1/streams/news/align/retarget",
+        &json!({ "action": "tighten" }),
+        Some(OPERATOR),
+    );
+    assert_eq!(status, 200);
+    // What is wrong with the request.
+    let unknown = json!({ "ids": ["ghost"], "action": "fit" });
+    assert_eq!(
+        api_post(c, other, "/api/v1/cluster/align/retarget", &unknown, None).0,
+        404
+    );
+    let empty = json!({ "ids": [], "action": "fit" });
+    assert_eq!(
+        api_post(c, other, "/api/v1/cluster/align/retarget", &empty, None).0,
+        400
+    );
+    let bad = json!({ "ids": ["news"], "action": "rise" });
+    assert_eq!(
+        api_post(c, other, "/api/v1/cluster/align/retarget", &bad, None).0,
+        400
+    );
+    // The metrics.
+    let r = send(c.nodes[other].api(), "GET", "/api/v1/metrics", None, &[]).unwrap();
+    for line in [
+        "gammity_stream_align_state{stream=\"news\",state=\"aligned\"} 1",
+        "gammity_stream_align_steps_total{stream=\"news\",kind=\"wait\"}",
+        "gammity_stream_align_retargets_total{stream=\"news\"}",
+        "gammity_cluster_align_clock_bound_seconds{node=",
+    ] {
+        assert!(r.body.contains(line), "metrics miss {line}");
+    }
+    for name in ["delay", "target_delay", "error", "lag"] {
+        assert!(
+            r.body.contains(&format!(
+                "gammity_stream_align_{name}_seconds{{stream=\"news\"}}"
+            )),
+            "metrics miss {name}"
+        );
+    }
+    assert!(
+        r.body
+            .contains("gammity_stream_align_buffer_bytes{stream=\"news\"}")
+    );
+    // The audit log of the server that was asked.
+    std::thread::sleep(Duration::from_millis(500));
+    let (status, audit) = api_get(c, other, "/api/v1/audit?action=align", None);
+    assert_eq!(status, 200, "{audit}");
+    let text = audit.to_string();
+    assert!(text.contains("align.retarget"), "{text}");
+    assert!(text.contains("\"op\""), "the operator is named: {text}");
+}
+
 fn stream(input: u16, output: u16) -> Value {
     json!({
         "id": "news",
@@ -202,7 +395,13 @@ fn start_rig(tag: &str) -> Rig {
     for (i, offset_ms) in [0i64, 1500, -2500].into_iter().enumerate() {
         options.extra.push((
             i,
-            json!({ "streams": [stream(inputs[i], receivers[i].port)] }),
+            json!({
+                "streams": [stream(inputs[i], receivers[i].port)],
+                "api_tokens": [
+                    token_entry("op", "operator", OPERATOR),
+                    token_entry("obs", "observer", OBSERVER),
+                ],
+            }),
         ));
         options.env.push((
             i,
@@ -401,6 +600,7 @@ fn three_servers_with_lags_of_0_4_and_9_seconds_align_and_stay_aligned() {
     near(delays[controller], 11_000, "the fastest holds 11 s");
     near(delays[middle], 7_000, "the middle one holds 7 s");
     near(delays[slowest], 2_000, "the slowest holds 2 s");
+    check_api(&rig.cluster, controller, slowest);
     let generation = set(&rig.cluster, controller)["generation"]
         .as_u64()
         .unwrap();

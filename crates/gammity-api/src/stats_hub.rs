@@ -125,6 +125,8 @@ struct Inner {
     dvr: OnceLock<gammity_dvr::DvrHandle>,
     /// The transcoders, once the server has set them up.
     transcoders: OnceLock<gammity_transcode::TranscoderManager>,
+    /// The aligned streams of this server (`align` in the stream status).
+    align: OnceLock<crate::cluster::align::view::AlignSource>,
     /// Decoded PSI/SI trees of the multiplexes, by id, with the revision they were made from.
     mux_trees: Mutex<HashMap<String, (u64, Arc<PsiDetail>)>>,
     /// The result of the background update check (`settings.update_check`).
@@ -164,6 +166,7 @@ impl StatsHub {
                 quality: OnceLock::new(),
                 dvr: OnceLock::new(),
                 transcoders: OnceLock::new(),
+                align: OnceLock::new(),
                 mux_trees: Mutex::new(HashMap::new()),
                 update: Mutex::new(None),
                 update_api: OnceLock::new(),
@@ -234,6 +237,18 @@ impl StatsHub {
     /// handle set counts.
     pub fn set_dvr(&self, dvr: gammity_dvr::DvrHandle) {
         let _ = self.inner.dvr.set(dvr);
+    }
+
+    /// Lets the stream status show how the aligned streams hold their plan. Only the first
+    /// source set counts.
+    pub fn set_align(&self, source: crate::cluster::align::view::AlignSource) {
+        let _ = self.inner.align.set(source);
+    }
+
+    /// The aligned streams of this server, once the wiring has set them.
+    #[must_use]
+    pub fn align(&self) -> Option<&crate::cluster::align::view::AlignSource> {
+        self.inner.align.get()
     }
 
     /// Lets the API show and restart the transcoders. Only the first manager set counts.
@@ -1101,6 +1116,7 @@ impl StatsHub {
             dvr: crate::dvr::status(self.inner.dvr.get(), cfg),
             transcode: None,
             parts: Vec::new(),
+            align: self.inner.align.get().and_then(|a| a.stream_align(id)),
         })
     }
 }

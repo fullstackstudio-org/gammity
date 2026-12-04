@@ -51,10 +51,13 @@ export const EVENT_TEXT: Record<string, string> = {
   dvr_sync_lag: 'Archive mirror behind',
   tls_cert_expiring: 'Certificate expiring',
   listener_failed: 'Listener problem',
+  align_lost: 'Alignment lost',
+  align_restored: 'Alignment restored',
+  align_retarget: 'Alignment target moved',
 };
 
 /** Events that are bad news, for the colour of the line. */
-export const BAD_EVENTS = new Set(['all_failed', 'input_down', 'bad_key', 'cam_down', 'ecmg_down', 'cw_timeout', 'transcoder_down', 'softcam_failover']);
+export const BAD_EVENTS = new Set(['all_failed', 'input_down', 'bad_key', 'cam_down', 'ecmg_down', 'cw_timeout', 'transcoder_down', 'softcam_failover', 'align_lost']);
 
 export class StreamState {
   readonly id!: string;

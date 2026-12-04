@@ -252,6 +252,12 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     );
     let mut listeners = Listeners::new(play.clone(), Some(api.clone()));
     let cluster = start_cluster(&store, &api, &mut listeners, &cancel)?;
+    // The `align` block of the stream status and the alignment metrics.
+    api.hub()
+        .set_align(gammity_api::cluster::align::view::AlignSource::new(
+            engine.align_streams(),
+            cluster.clone(),
+        ));
     if let Some(c) = &cluster {
         // The aligned streams of this node: plans go in, facts come out (cluster alignment).
         c.align().set_streams(Some(engine.align_streams()));

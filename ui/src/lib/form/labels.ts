@@ -516,6 +516,7 @@ export const ENUM_WORDS: Record<string, string> = {
   cluster_node_down: 'A node goes down', standby_active: 'The standby takes over', standby_passive: 'The standby steps back', input_stalled: 'An input stalls',
   mirror_down: 'A mirror stops', buffer_underrun: 'A buffer runs empty', softcam_failover: 'A softcam fails over', softcam_recovered: 'A softcam recovers',
   dvr_sync_lag: 'Recording mirror falls behind', tls_cert_expiring: 'A certificate is about to expire', listener_failed: 'A listener fails to start',
+  align_lost: 'A stream loses its alignment', align_restored: 'A stream is aligned again', align_retarget: 'The alignment target moves',
   // Syslog facilities
   kern: 'Kernel', mail: 'Mail', daemon: 'Daemon', auth: 'Authorization', syslog: 'Syslog', lpr: 'Printer', news: 'News', uucp: 'UUCP', cron: 'Cron',
   authpriv: 'Private authorization', ftp: 'FTP', local0: 'Local 0', local1: 'Local 1', local2: 'Local 2', local3: 'Local 3', local4: 'Local 4',

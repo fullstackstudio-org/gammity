@@ -133,6 +133,8 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("POST", "/streams/{id}/restart", "stream.restart"),
     ("POST", "/streams/{id}/input", "stream.input"),
     ("POST", "/streams/{id}/scte35", "stream.scte35"),
+    ("POST", "/streams/{id}/align/retarget", "align.retarget"),
+    ("POST", "/cluster/align/retarget", "align.retarget"),
     ("POST", "/streams/{id}/image", "stream.image_set"),
     ("DELETE", "/streams/{id}/image", "stream.image_delete"),
     ("POST", "/media", "media.upload"),
@@ -243,6 +245,16 @@ mod tests {
             "session.close"
         );
         assert_eq!(action_of(&Method::POST, "/new/{x}"), "post:/new/{x}");
+    }
+
+    #[test]
+    fn a_retarget_request_is_audited_under_one_name() {
+        for template in ["/streams/{id}/align/retarget", "/cluster/align/retarget"] {
+            assert!(is_audited(&Method::POST, template), "{template}");
+            assert_eq!(action_of(&Method::POST, template), "align.retarget");
+        }
+        assert!(!is_audited(&Method::GET, "/streams/{id}/align"));
+        assert!(!is_audited(&Method::GET, "/cluster/align"));
     }
 
     #[test]

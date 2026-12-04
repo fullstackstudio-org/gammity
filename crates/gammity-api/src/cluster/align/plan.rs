@@ -222,6 +222,9 @@ pub struct MemberRow {
     pub max_us: Option<i64>,
     /// Whether it answered the last exchange.
     pub present: bool,
+    /// The bound of the error of its clock against the decider's, microseconds (the decider
+    /// itself: 0); `None` while unknown (restored absent members).
+    pub clock_bound_us: Option<i64>,
 }
 
 /// What one member is told for one channel, in the decider's clock.

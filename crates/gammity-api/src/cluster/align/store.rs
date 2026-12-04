@@ -254,6 +254,7 @@ mod tests {
                     floor_us: Some(2_000_000),
                     max_us: Some(30_000_000),
                     present: true,
+                    clock_bound_us: None,
                 },
                 WireMember {
                     node: "n2".to_owned(),
@@ -265,6 +266,7 @@ mod tests {
                     floor_us: None,
                     max_us: None,
                     present: false,
+                    clock_bound_us: None,
                 },
             ],
         }

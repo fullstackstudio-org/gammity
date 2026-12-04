@@ -9,7 +9,9 @@
 //! - [`runtime`]: the task of the controller that runs the decider over the live view of the
 //!   cluster, and what every member does without one (hold the delay after ten minutes).
 //! - [`store`]: the file `<data_dir>/align/plans.json`.
-//! - [`view`]: `GET /api/v1/cluster/align`.
+//! - [`events`]: `align_lost`, `align_restored` and `align_retarget`.
+//! - [`view`]: the API views (`GET /api/v1/cluster/align`, the `align` block of a stream and
+//!   `GET /api/v1/streams/{id}/align`) and the retarget requests.
 //!
 //! [`Align`] is the state of this node: the streams it aligns (given by the wiring through
 //! [`AlignStreams`]), what it last heard from a decider, and, on the decider, one link per
@@ -17,6 +19,7 @@
 
 pub mod clockfit;
 pub mod decider;
+pub mod events;
 pub mod exchange;
 pub mod plan;
 pub mod runtime;
@@ -111,6 +114,9 @@ struct MemberSide {
     /// Keys whose schedule this node replaced by a hold because no decider spoke for
     /// [`runtime::NO_DECIDER_HOLD`]; a plan that comes in takes them back.
     held: HashSet<String>,
+    /// Per key: the moves of the group target this node was told of (a plan that came in with
+    /// a coordinated change of a new generation).
+    retargets: HashMap<String, u64>,
 }
 
 /// See the module documentation. Cheap to share inside the cluster service.
@@ -125,6 +131,8 @@ pub struct Align {
     store: Option<store::Store>,
     /// What the file held when this node started.
     loaded: Mutex<store::Saved>,
+    /// The states of the streams over time (the events, `last_change`).
+    watch: Mutex<events::Watch>,
 }
 
 /// Clears the in-flight mark of a link when the exchange ends, however it ends.
@@ -170,6 +178,16 @@ impl Align {
 
     fn member(&self) -> std::sync::MutexGuard<'_, MemberSide> {
         self.member.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn watch(&self) -> std::sync::MutexGuard<'_, events::Watch> {
+        self.watch.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// How many moves of the group target of `key` this node was told of since it started.
+    #[must_use]
+    pub fn retargets_of(&self, key: &str) -> u64 {
+        self.member().retargets.get(key).copied().unwrap_or(0)
     }
 
     /// Sets the aligned streams of this node (the wiring, on start and reload).
@@ -219,7 +237,12 @@ impl Align {
                         e.seen_ms = seen_ms;
                         e.schedule
                     }
-                    _ => {
+                    old => {
+                        let moved = old.is_some_and(|e| e.wire.generation != p.wire.generation)
+                            && p.wire.next.is_some();
+                        if moved {
+                            *member.retargets.entry(key.clone()).or_default() += 1;
+                        }
                         member.plans.insert(
                             key.clone(),
                             PlanEntry {
@@ -259,6 +282,13 @@ impl Align {
             .collect();
         sets.sort_by(|a, b| a.key.cmp(&b.key));
         sets
+    }
+
+    /// How long ago a plan for `key` came in, if one did.
+    #[must_use]
+    pub fn plan_age(&self, key: &str) -> Option<std::time::Duration> {
+        let at = self.member().plans.get(key)?.at;
+        Some(Instant::now().saturating_duration_since(at))
     }
 
     /// Whether this node runs the decider now.

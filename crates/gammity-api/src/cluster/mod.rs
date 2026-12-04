@@ -817,6 +817,7 @@ impl ClusterService {
                 .iter()
                 .any(|s| s.enabled && s.align.is_some());
             align::runtime::tick(self, enabled).await;
+            self.inner.align.send_events(api);
         }
         self.inner.align.persist(true);
     }

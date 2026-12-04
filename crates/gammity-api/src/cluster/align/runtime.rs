@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use super::clockfit::Estimate;
-use super::decider::{Decider, Request};
+use super::decider::{Decider, Request, RetargetEvent};
 use super::exchange::{ExchangeError, WirePlan, wire_plan};
 use super::plan::{MemberFacts, Plan};
 use super::{Align, LocalStream};
@@ -58,8 +58,10 @@ pub(crate) struct DeciderSide {
     plans: HashMap<String, Vec<Plan>>,
     /// The newest facts of every member, with the moment they came in.
     facts: HashMap<String, (Instant, Vec<MemberFacts>)>,
-    /// Requests that wait for the next step.
-    requests: Vec<(String, Request)>,
+    /// Requests that wait for the next step, with who asked.
+    requests: Vec<(String, Request, String)>,
+    /// Moves of targets the decider made, not yet sent as events.
+    events: Vec<RetargetEvent>,
     /// The table of every key after the last step.
     pub(crate) sets: Vec<WirePlan>,
 }
@@ -76,6 +78,7 @@ impl DeciderSide {
             plans: HashMap::new(),
             facts: HashMap::new(),
             requests: Vec::new(),
+            events: Vec::new(),
             sets: Vec::new(),
         }
     }
@@ -171,8 +174,8 @@ async fn decide(svc: &ClusterService, term: u64) {
         up.contains(node) && now.saturating_duration_since(*at) < FACTS_MAX_AGE
     });
     facts.extend(side.facts.values().flat_map(|(_, f)| f.iter().cloned()));
-    for (key, request) in side.requests.drain(..) {
-        side.decider.request(&key, request);
+    for (key, request, actor) in side.requests.drain(..) {
+        side.decider.request_by(&key, request, &actor);
     }
     let mut plans: HashMap<String, Vec<Plan>> = HashMap::new();
     let mut sets: Vec<WirePlan> = Vec::new();
@@ -184,6 +187,8 @@ async fn decide(svc: &ClusterService, term: u64) {
         plans.entry(node).or_default().push(plan);
     }
     sets.sort_by(|a, b| a.key.cmp(&b.key));
+    let moved = side.decider.take_events();
+    side.events.extend(moved);
     side.plans = plans;
     side.sets = sets;
 }
@@ -198,6 +203,15 @@ impl Align {
         }
     }
 
+    /// The moves of group targets the decider of this node made since the last call (for the
+    /// event `align_retarget`).
+    pub fn take_retarget_events(&self) -> Vec<RetargetEvent> {
+        self.decider()
+            .as_mut()
+            .map(|side| std::mem::take(&mut side.events))
+            .unwrap_or_default()
+    }
+
     /// Queues a request for the decider of this node; `false` when this node runs none.
     pub fn queue_retarget(&self, keys: &[String], request: Request, actor: &str) -> bool {
         let mut guard = self.decider();
@@ -206,7 +220,7 @@ impl Align {
         };
         for key in keys {
             tracing::info!(key = %key, ?request, actor = %actor, "alignment retarget requested");
-            side.requests.push((key.clone(), request));
+            side.requests.push((key.clone(), request, actor.to_owned()));
         }
         true
     }

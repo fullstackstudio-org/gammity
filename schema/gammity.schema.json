@@ -15922,6 +15922,21 @@
           "const": "listener_failed",
           "description": "An HTTP listener problem that gammity worked around: a changed listener could not\nstart (bind or TLS) and the previous one keeps running, a renewed certificate could not\nbe loaded (the previous one stays in use), a config with unusable TLS files was refused,\nor a listener change that was not confirmed in time was rolled back. The stream is\nempty, `input` names the listener, `reason` what happened.",
           "type": "string"
+        },
+        {
+          "const": "align_lost",
+          "description": "A stream with `align` has not held the plan of its group for 10 s (it is behind, ahead,\nwithout a plan or on another timeline); sent once, until it is aligned again. `reason`\nnames the state and why.",
+          "type": "string"
+        },
+        {
+          "const": "align_restored",
+          "description": "A stream that was reported with `align_lost` is aligned (or converging) again.",
+          "type": "string"
+        },
+        {
+          "const": "align_retarget",
+          "description": "The decider moved the group target of an align set, by an operator's request or by the\nautomatic rise. `stream` is the stream of the controller with that align key (empty\nwhen it has none: `input` then names the key), `reason` the old and new target, the\npause or skip that makes in the output, and who asked.",
+          "type": "string"
         }
       ]
     },

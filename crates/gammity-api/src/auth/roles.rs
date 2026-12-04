@@ -186,6 +186,11 @@ const MATRIX: &[(On, &str, Level)] = &[
     // (`POST /config/plan`, `POST /streams/*/plan`, `/multiplexes/*/plan`, `/adapters/*/plan`):
     // a plan needs the role of the write it simulates.
     (On::Post, "/config/reload", Level::Admin),
+    // Cluster alignment: asking the decider to move the group target changes what the
+    // servers send to their viewers, but nothing in the config: an operator's action. Reading
+    // is for every dashboard role (the default for GET).
+    (On::Post, "/streams/*/align/retarget", Level::Operate),
+    (On::Post, "/cluster/align/retarget", Level::Operate),
     // TLS certificates and the listener change that waits for confirmation: admins only
     // (reads included: paths of key files, the confirmation token).
     (On::Get, "/tls", Level::Admin),
@@ -390,6 +395,21 @@ mod tests {
             required(&Method::GET, "/stats/export.csv")
         ));
         assert_eq!(required(&Method::POST, "/config/reload"), Level::Admin);
+        // Cluster alignment: every dashboard role reads, operators ask the decider to move
+        // the target, the stream role does neither.
+        for path in ["/streams/news/align", "/cluster/align"] {
+            assert_eq!(required(&Method::GET, path), Level::Read, "{path}");
+            assert!(permits(Role::Observer, required(&Method::GET, path)));
+            assert!(!permits(Role::Stream, required(&Method::GET, path)));
+        }
+        for path in ["/streams/news/align/retarget", "/cluster/align/retarget"] {
+            let level = required(&Method::POST, path);
+            assert_eq!(level, Level::Operate, "{path}");
+            assert!(permits(Role::Admin, level));
+            assert!(permits(Role::Operator, level));
+            assert!(!permits(Role::Observer, level), "{path}");
+            assert!(!permits(Role::Stream, level), "{path}");
+        }
         // Config mutations (task 3.5).
         assert_eq!(required(&Method::PUT, "/config"), Level::Admin);
         assert_eq!(required(&Method::POST, "/config/validate"), Level::Admin);

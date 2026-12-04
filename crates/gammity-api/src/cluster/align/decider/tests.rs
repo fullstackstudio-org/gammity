@@ -374,6 +374,35 @@ fn a_request_is_coordinated_from_a_picture_sent_later() {
 }
 
 #[test]
+fn a_move_of_the_target_is_an_event_with_the_old_and_new_target_and_who_asked() {
+    let fakes = [
+        Fake::new("n0", 0, 2, 30),
+        Fake::new("n1", 5, 2, 30),
+        Fake::new("n2", 20, 2, 30),
+    ];
+    let mut d = Decider::new();
+    steps(&mut d, 0, 60, &fakes[..2]);
+    steps(&mut d, 60, 100, &fakes);
+    assert!(d.take_events().is_empty(), "no move yet");
+    d.request_by(KEY, Request::Fit, "alice");
+    step(&mut d, 100 * S, &fakes);
+    let events = d.take_events();
+    assert_eq!(events.len(), 1, "{events:?}");
+    let e = &events[0];
+    assert_eq!(e.key, KEY);
+    assert_eq!(e.by, "alice");
+    assert!(close(e.from_us, 7 * S, 1_000), "{e:?}");
+    assert!(close(e.to_us, 22 * S, 1_000), "{e:?}");
+    assert!(d.take_events().is_empty(), "taken once");
+    // A request without a name is the operator's, not the automatic rise.
+    d.request(KEY, Request::Tighten);
+    steps(&mut d, 101, 130, &fakes);
+    for e in d.take_events() {
+        assert_eq!(e.by, "operator");
+    }
+}
+
+#[test]
 fn the_base_follows_a_timeline_jump_and_keeps_every_delay() {
     let mut fakes = vec![Fake::new("n0", 0, 2, 30), Fake::new("n1", 4, 2, 30)];
     let mut d = Decider::new();

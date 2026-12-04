@@ -1203,6 +1203,14 @@
     "AlignMemberView": {
       "description": "One member of a set.",
       "properties": {
+        "clock_uncertain_ms": {
+          "description": "The bound of the error of its clock against the decider's, milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "delay_ms": {
           "description": "Its buffer, milliseconds.",
           "format": "int64",
@@ -1219,8 +1227,24 @@
             "null"
           ]
         },
+        "floor_ms": {
+          "description": "Its smallest buffer, milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "lag_ms": {
           "description": "How much later than the earliest member it receives the content, milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_ms": {
+          "description": "Its largest buffer, milliseconds.",
           "format": "int64",
           "type": [
             "integer",
@@ -1232,7 +1256,7 @@
           "type": "string"
         },
         "present": {
-          "description": "Whether it answered the decider's last exchange.",
+          "description": "Whether it answered the decider's last exchange. A member that did not shows state\n`absent`, with its lag when the decider knows it.",
           "type": "boolean"
         },
         "reason": {
@@ -1254,9 +1278,74 @@
       ],
       "type": "object"
     },
+    "AlignRetargetAction": {
+      "description": "What an operator asks of a set.",
+      "oneOf": [
+        {
+          "const": "tighten",
+          "description": "The smallest target inside the most intervals; it may fall.",
+          "type": "string"
+        },
+        {
+          "const": "fit",
+          "description": "The target inside the most intervals, the current one on a tie.",
+          "type": "string"
+        }
+      ]
+    },
+    "AlignRetargetRequest": {
+      "additionalProperties": false,
+      "description": "The body of `POST /cluster/align/retarget` and `POST /streams/{id}/align/retarget`.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/AlignRetargetAction",
+          "description": "`tighten`: the smallest target inside the most intervals (it may fall); `fit`: the\ntarget inside the most intervals, the current one on a tie."
+        },
+        "ids": {
+          "default": [],
+          "description": "Stream ids of this server whose align sets are meant (or align keys the table of this\nserver knows). Ignored by `POST /streams/{id}/align/retarget`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    "AlignRetargetResult": {
+      "description": "The answer of a retarget request: it is queued at the decider and carried out at its next\nstep (within a second).",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/AlignRetargetAction",
+          "description": "What was asked."
+        },
+        "keys": {
+          "description": "The align keys asked for.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "keys",
+        "action"
+      ],
+      "type": "object"
+    },
     "AlignSetView": {
       "description": "One set of servers that carry the same channel.",
       "properties": {
+        "aligned": {
+          "default": 0,
+          "description": "Members that are present and aligned.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "generation": {
           "description": "The generation of the plan.",
           "format": "uint64",
@@ -1274,8 +1363,31 @@
           },
           "type": "array"
         },
+        "present": {
+          "default": 0,
+          "description": "Members that are present.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "spread_ms": {
+          "description": "How far apart the present members send the same picture, milliseconds (largest error\nagainst the plan minus the smallest).",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "target_ms": {
           "description": "How long after the earliest member the group sends, milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worst_error_ms": {
+          "description": "The largest error against the plan of any present member, milliseconds (absolute).",
           "format": "int64",
           "type": [
             "integer",
@@ -1298,6 +1410,21 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "clock_uncertain_ms": {
+          "description": "The bound of the error of this server's clock against the decider's, milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "decider": {
+          "description": "The node that runs the decider this server follows (this server's own id on the\ndecider).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "delay_ms": {
           "description": "The buffer now, milliseconds.",
@@ -1348,11 +1475,37 @@
           "description": "The align key.",
           "type": "string"
         },
+        "lag_ms": {
+          "description": "How much later than the earliest member of the set this server receives the content,\nmilliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "last_change": {
+          "description": "When the state last changed, Unix milliseconds (absent before this server saw it\nchange).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "max_ms": {
           "description": "The largest buffer of this server, milliseconds.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "plan_age_ms": {
+          "description": "How long ago the last plan came in, milliseconds (0 on the decider).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "reason": {
           "description": "Why it is not aligned: `too_far_behind`, `max_reached`, `byte_cap`, `no_video` or\n`timeline_jump`.",
@@ -1369,6 +1522,12 @@
             "integer",
             "null"
           ]
+        },
+        "retargets": {
+          "description": "Moves of the group target this server was told of since it started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "state": {
           "description": "`aligned`, `converging`, `behind`, `ahead`, `alone`, `no_plan`, `different_source`,\n`unsupported`, `fed_by_member` or `off`.",
@@ -1409,7 +1568,8 @@
         "buffer_bytes",
         "steps_wait",
         "steps_drop",
-        "gaps"
+        "gaps",
+        "retargets"
       ],
       "type": "object"
     },
@@ -3209,6 +3369,13 @@
         "decider": {
           "description": "Whether this server runs the decider.",
           "type": "boolean"
+        },
+        "node": {
+          "description": "This server's node id.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "sets": {
           "description": "The sets (one per align key), from the last plan this server received or, on the\ndecider, as the decider has them.",
@@ -18004,6 +18171,34 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/ClusterAlign",
+          "description": "The aligned streams of this server and their sets (what `GET /cluster/align` answers);\nsent after subscribing to `align`.",
+          "properties": {
+            "type": {
+              "const": "align.snapshot",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ClusterAlign",
+          "description": "The same, once per second while something changed (topic `align`); \"latest wins\".",
+          "properties": {
+            "type": {
+              "const": "align.update",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/AdapterScan",
           "description": "Progress of a scan of an adapter, at once (topic `adapter:<id>`).",
           "properties": {
@@ -19625,6 +19820,194 @@
       ],
       "type": "object"
     },
+    "StreamAlign": {
+      "description": "The `align` block of `GET /streams/{id}/status`: how this stream holds the plan of its\ngroup. Only streams with `align` that run on this server have it.",
+      "properties": {
+        "buffer_bytes": {
+          "description": "Bytes held.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "clock_uncertain_ms": {
+          "description": "The bound of the error of this server's clock against the decider's, milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "decider": {
+          "description": "The node that runs the decider this server follows (this server's own id on the\ndecider).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "delay_ms": {
+          "description": "The buffer now, milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error_ms": {
+          "description": "Against the plan, milliseconds (positive: later).",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "floor_ms": {
+          "description": "The smallest buffer of this server, milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gaps": {
+          "description": "Gaps of missing content.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "generation": {
+          "description": "The generation of the plan it applies.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "key": {
+          "description": "The align key.",
+          "type": "string"
+        },
+        "lag_ms": {
+          "description": "How much later than the earliest member of the set this server receives the content,\nmilliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "last_change": {
+          "description": "When the state last changed, Unix milliseconds (absent before this server saw it\nchange).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_ms": {
+          "description": "The largest buffer of this server, milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "plan_age_ms": {
+          "description": "How long ago the last plan came in, milliseconds (0 on the decider).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Why it is not aligned: `too_far_behind`, `max_reached`, `byte_cap`, `no_video` or\n`timeline_jump`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason_ms": {
+          "description": "The time behind or beyond, milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "retargets": {
+          "description": "Moves of the group target this server was told of since it started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "description": "`aligned`, `converging`, `behind`, `ahead`, `alone`, `no_plan`, `different_source`,\n`unsupported`, `fed_by_member` or `off`.",
+          "type": "string"
+        },
+        "steps_drop": {
+          "description": "Steps that skipped content.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "steps_wait": {
+          "description": "Steps that made the output wait.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "target_delay_ms": {
+          "description": "The buffer the plan asks, milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "state",
+        "floor_ms",
+        "max_ms",
+        "buffer_bytes",
+        "steps_wait",
+        "steps_drop",
+        "gaps",
+        "retargets"
+      ],
+      "type": "object"
+    },
+    "StreamAlignSet": {
+      "description": "`GET /streams/{id}/align`: the set this stream belongs to, with every member as the plan's\nmember table has it.",
+      "properties": {
+        "align": {
+          "$ref": "#/$defs/StreamAlign",
+          "description": "This server's view of the stream (the same as `align` in the stream status)."
+        },
+        "set": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AlignSetView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The set; absent while no plan has come in."
+        },
+        "stream": {
+          "description": "The stream id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stream",
+        "align"
+      ],
+      "type": "object"
+    },
     "StreamCounters": {
       "description": "Datapath counters of a stream.",
       "properties": {
@@ -20453,6 +20836,17 @@
     "StreamStatus": {
       "description": "Everything about one stream (`GET /streams/{id}/status`).",
       "properties": {
+        "align": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamAlign"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the stream holds the plan of its align group, when it has `align` and runs here."
+        },
         "backup": {
           "$ref": "#/$defs/BackupInfo",
           "description": "Failover state."
@@ -22839,6 +23233,12 @@
     "adapter_write": {
       "$ref": "#/$defs/AdapterWrite"
     },
+    "align_retarget_request": {
+      "$ref": "#/$defs/AlignRetargetRequest"
+    },
+    "align_retarget_result": {
+      "$ref": "#/$defs/AlignRetargetResult"
+    },
     "audit_records": {
       "$ref": "#/$defs/AuditRecords"
     },
@@ -23130,6 +23530,9 @@
     "srt_shared": {
       "$ref": "#/$defs/SrtSharedOverview"
     },
+    "stream_align_set": {
+      "$ref": "#/$defs/StreamAlignSet"
+    },
     "stream_dvr": {
       "$ref": "#/$defs/StreamDvrInfo"
     },
@@ -23322,6 +23725,9 @@
     "cluster_live",
     "cluster_jobs",
     "cluster_align",
+    "stream_align_set",
+    "align_retarget_request",
+    "align_retarget_result",
     "cluster_balancer",
     "cluster_moves",
     "cluster_standby",

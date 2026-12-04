@@ -1625,6 +1625,9 @@ pub struct StreamStatus {
     /// renditions. Their ids are accepted read-only by `?part=` and in the path.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub parts: Vec<StreamPartInfo>,
+    /// How the stream holds the plan of its align group, when it has `align` and runs here.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub align: Option<StreamAlign>,
 }
 
 /// Network interface rates.
@@ -2282,6 +2285,13 @@ pub enum ServerMessage {
     /// The cluster, once per second while something changed (topic `cluster`); "latest wins".
     #[serde(rename = "cluster.update")]
     ClusterUpdate(Box<ClusterLive>),
+    /// The aligned streams of this server and their sets (what `GET /cluster/align` answers);
+    /// sent after subscribing to `align`.
+    #[serde(rename = "align.snapshot")]
+    AlignSnapshot(Box<ClusterAlign>),
+    /// The same, once per second while something changed (topic `align`); "latest wins".
+    #[serde(rename = "align.update")]
+    AlignUpdate(Box<ClusterAlign>),
     /// Progress of a scan of an adapter, at once (topic `adapter:<id>`).
     #[serde(rename = "adapter.scan")]
     AdapterScan(Box<AdapterScan>),
@@ -4097,6 +4107,9 @@ struct ApiTypes {
     cluster_live: ClusterLive,
     cluster_jobs: ClusterJobs,
     cluster_align: ClusterAlign,
+    stream_align_set: StreamAlignSet,
+    align_retarget_request: AlignRetargetRequest,
+    align_retarget_result: AlignRetargetResult,
     cluster_balancer: ClusterBalancer,
     cluster_moves: ClusterMoves,
     cluster_standby: StandbyView,

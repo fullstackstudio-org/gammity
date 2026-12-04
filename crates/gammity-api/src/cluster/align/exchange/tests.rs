@@ -403,6 +403,7 @@ fn plan_pages_stay_within_the_body_limit() {
                     floor_us: None,
                     max_us: None,
                     present: true,
+                    clock_bound_us: None,
                 })
                 .collect();
             p
@@ -463,6 +464,7 @@ fn plans_and_facts_convert_between_the_clocks() {
             floor_us: None,
             max_us: None,
             present: true,
+            clock_bound_us: None,
         }],
     };
     let wire = wire_plan(&clock, &plan);
@@ -587,6 +589,7 @@ async fn the_decider_exchanges_with_a_member_over_the_network() {
                     floor_us: None,
                     max_us: None,
                     present: true,
+                    clock_bound_us: None,
                 })
                 .collect(),
         })
