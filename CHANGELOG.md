@@ -29,6 +29,7 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Fixed
 
+- Dashboard: the dialog for a new EPG source no longer clears what you typed when the list of streams updates.
 - A config save from the dashboard or API no longer loses an edit made in place to the config file (for example by an
   editor that writes into the file) in the moment between the check and the rename: the save is refused as a conflict
   and the edited file is kept.
