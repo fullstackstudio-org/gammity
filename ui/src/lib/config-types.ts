@@ -491,7 +491,7 @@ export interface Cluster {
    * `play_url`; `off` answers `404`. A node's own `dvr.fallback` wins over it. While it is
    * left out (and the node has none of its own), an archive with `dvr.encryption` is
    * redirected instead, because the relay is clear. Read per request, so a change applies
-   * live. Before 0.8.1 the default was `redirect`. */
+   * live. Before 0.8.2 the default was `redirect`. */
   dvr_fallback?: DvrFallback | null;
   /** Sets of nodes that share work for some roles. A role in a group must be held by every
    * member. */
