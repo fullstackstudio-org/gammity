@@ -5,13 +5,14 @@
 //
 // GAMMITY_E2E_SHOTS=<dir> also saves screenshots of the page there (for review, not asserted).
 
-import { expect, test, type APIRequestContext } from '@playwright/test';
+import { expect, test, type APIRequestContext } from './test';
+import { PORT } from './worker';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { configInFile, login } from './helpers';
 
 const PASSWORD = 'e2e-password-1';
-const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
+const port = PORT;
 const shots = process.env.GAMMITY_E2E_SHOTS;
 const SOURCE = 'prov';
 const TEMPLATE = 'prov-tpl';
@@ -38,7 +39,8 @@ async function admin(playwright: { request: { newContext: (o: { baseURL: string 
   return { api, csrf, rev };
 }
 
-test.beforeAll(async ({ playwright }) => {
+test.beforeAll(async ({ playwright, gammity }, testInfo) => {
+  await gammity.forFile(testInfo.file);
   hook = createServer((req, res) => {
     req.resume();
     req.on('end', () => {

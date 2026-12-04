@@ -527,7 +527,7 @@ test('Replace file swaps the content under the same name; it is off while the fi
   const id = await put(api, csrf, png, 'swap.png', 'image/png');
   const before = readFileSync(png);
   // A valid PNG with a few extra bytes after the end: another file with the same picture.
-  const other = join(here, '.run', 'swap-other.png');
+  const other = join(RUN_DIR, 'swap-other.png');
   writeFileSync(other, Buffer.concat([before, Buffer.from('gammity-replaced')]));
   await login(page);
   await page.goto(`/#/media/${id}`);

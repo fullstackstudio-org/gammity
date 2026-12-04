@@ -1,6 +1,6 @@
 // Settings, Alerts: the alert rules block. A rule is added through the wizard (from a template),
 // shows as a row with its sentence, is turned off and removed again; the config file follows.
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { configInFile, login } from './helpers';
 
 const rulesInFile = (): { id: string; metric: string; threshold?: number; enabled?: boolean }[] => configInFile().monitoring?.rules ?? [];
