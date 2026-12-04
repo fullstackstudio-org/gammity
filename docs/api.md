@@ -1235,9 +1235,14 @@ originals and variants; `?originals=true` leaves the variants out.
 GET /api/v1/media/{id}
 GET /api/v1/media/{id}/thumbnail
 GET /api/v1/media/{id}/file
+GET /api/v1/media/{id}/play
 ```
 
-One item (an original with its variants as full items in `variant_items`); the stored file itself as a download (`Content-Disposition: attachment`); and a JPEG (320 pixels wide) of the picture or of a frame of the video. Without ffmpeg a small picture is sent
+One item (an original with its variants as full items in `variant_items`; a video also has `video_codec` and
+`audio_codec`, in ffmpeg's names such as `h264`, `mpeg2video`, `aac`, `mp2`, when known); the stored file itself as a
+download (`Content-Disposition: attachment`); the same bytes for the dashboard's player (`Content-Disposition: inline`).
+Both take one `Range: bytes=...` (`206`, `416` beyond the end); a variant that is not made yet has no file (`404`). The thumbnail address of an item ends in `?v=<time>`, which changes when the file is replaced. The thumbnail is
+a JPEG (320 pixels wide) of the picture or of a frame of the video. Without ffmpeg a small picture is sent
 as it is and anything else is `404 thumbnail_unavailable`.
 
 ```endpoint
@@ -1274,6 +1279,15 @@ per place. There is no override (`?force` is ignored). Deleting an original dele
 while the original or any of its variants is in use. The answer is `{ id, variants: [ids removed with it], affected: [] }`.
 
 ```endpoint
+PUT /api/v1/media/{id}/file
+```
+
+Operator. Replaces the stored file of an original with the one file part of a `multipart/form-data` body, keeping its id,
+name and path (see [Replace file](media-library.md#replace-file)). The answer is the item. Errors: `404 media_not_found`,
+`409 media_has_variants` (delete the variants first), `409 media_is_variant`, `422 media_format_mismatch` (another kind or
+stored format), and the errors of an upload (`415 media_type`, `413 media_too_large`, `422 media_invalid`, `422 ffmpeg_missing`).
+
+```endpoint
 POST /api/v1/media/{id}/variants
 ```
 
@@ -1286,8 +1300,8 @@ source again is `200` with the existing variant, or `202` with a failed one star
 `400 recipe_invalid`, `404 media_not_found`, `409 media_not_ready` (the source is a variant that is not ready),
 `422 ffmpeg_missing`, `503 variant_queue_full`, `507 insufficient_storage`.
 
-The actions are recorded in the [audit log](#audit-log) as `media.upload`, `media.rename`, `media.delete` and
-`media.variant`.
+The actions are recorded in the [audit log](#audit-log) as `media.upload`, `media.rename`, `media.delete`,
+`media.variant` and `media.replace`.
 
 ### DRM and monitoring endpoints
 

@@ -44,6 +44,13 @@ pub struct MediaFile {
     pub duration_s: Option<f64>,
     /// When the file was uploaded, in milliseconds since the Unix epoch.
     pub created_ms: i64,
+    /// Of a video: the codec of its video stream in ffmpeg's name (`h264`, `mpeg2video`), when
+    /// known (needs ffmpeg). The dashboard uses it to tell whether a browser can play the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_codec: Option<String>,
+    /// Of a video: the codec of its first audio stream (`aac`, `ac3`, `mp2`); none without audio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_codec: Option<String>,
     /// The format the file was uploaded in, when it was converted (`mp4`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub converted_from: Option<String>,

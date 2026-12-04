@@ -68,6 +68,21 @@ All notable changes to gammity are documented in this file. The format is based 
 - **RIST publish access.** A RIST input takes a `publish` policy (`allow`, `deny`, `backend`; else `auth.publish`) that
   decides which senders may deliver, by address and, with SRP, by user name. The backend protocol is `rist_publish`. See
   [docs/rist.md](docs/rist.md#publish-access) and [docs/auth-backend.md](docs/auth-backend.md).
+- **Play a library video in the dashboard**: the page of a video in the media library has a player (mpegts.js, the player
+  of the live view, loaded when you press play) and the chosen file of a fallback or input control has a **Preview**
+  button. The bytes come from the new `GET /api/v1/media/{id}/play` (the same login or token as every other route, `Content-Disposition:
+  inline`, byte ranges so the player reads ahead without loading the whole file); `GET /media/{id}/file` takes ranges too.
+  A browser that cannot decode the codecs (MPEG-2 video, AC-3 or MP2 audio) is told so by name instead of showing a black
+  picture, and **Make a browser preview** makes an H.264 + AAC variant with the existing variant queue (only the sound is
+  encoded when the video is playable); once it is ready it plays instead of the original. A video now reports its
+  `video_codec` and `audio_codec` (read with ffmpeg at upload, and on the first read of a file stored before). Pictures keep
+  their image preview.
+- **Replace file** on the page of a library file: `PUT /api/v1/media/{id}/file` (operator, audited as `media.replace`) puts a
+  new upload under the same id, name and path, so streams that use the file keep using it. It must be the same kind and
+  format (PNG for PNG, JPEG for JPEG, TS or MP4 for a video) and is refused while the file has variants
+  (`409 media_has_variants`: delete them first, they were made from the old content); a variant cannot be replaced
+  (`409 media_is_variant`). A thumbnail address now carries `?v=` (the modified time of the file), so a replaced
+  picture shows at once.
 
 ### Changed
 

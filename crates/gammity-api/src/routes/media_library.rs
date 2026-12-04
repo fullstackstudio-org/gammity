@@ -122,8 +122,16 @@ async fn to_file(
         height: meta.height,
         duration_s: meta.duration_s,
         created_ms: meta.created_ms,
+        video_codec: meta.video_codec.clone(),
+        audio_codec: meta.audio_codec.clone(),
         converted_from: meta.converted_from.clone(),
-        thumbnail_url: format!("/api/v1/media/{}/thumbnail", meta.id),
+        // The stored file of an id can be replaced: the query makes a replaced file's
+        // thumbnail a new URL, so a browser cache never shows the old one.
+        thumbnail_url: format!(
+            "/api/v1/media/{}/thumbnail{}",
+            meta.id,
+            version_of(&path).await
+        ),
         used_by: lib::uses(config, &path),
         path: path.to_string_lossy().into_owned(),
         parent: meta.parent.clone(),
@@ -139,6 +147,43 @@ async fn to_file(
         variants: children.iter().map(|c| c.id.clone()).collect(),
         used_by_variants,
         variant_items: None,
+    }
+}
+
+/// `?v=<modified time in ms>` of the stored file, empty when it cannot be read.
+async fn version_of(path: &FsPath) -> String {
+    let modified = tokio::fs::metadata(path)
+        .await
+        .and_then(|m| m.modified())
+        .map(unix_ms);
+    modified.map_or_else(|_| String::new(), |ms| format!("?v={ms}"))
+}
+
+/// Reads the codecs of a ready video that was stored before the library kept them, once, and
+/// remembers them. Without ffmpeg nothing changes.
+async fn backfill_codecs(library: &Library, config: &Config, meta: &mut Meta) {
+    if meta.kind != MediaKind::Video
+        || meta.status != MediaStatus::Ready
+        || meta.video_codec.is_some()
+    {
+        return;
+    }
+    let Some(ffmpeg) = ffmpeg_of(config) else {
+        return;
+    };
+    let Ok(info) = tool::info(&ffmpeg, &library.data_path(meta)).await else {
+        return;
+    };
+    if info.video_codec.is_none() {
+        return;
+    }
+    let _one_at_a_time = LIBRARY.lock().await;
+    if let Some(mut current) = library.get(&meta.id).await {
+        current.video_codec = info.video_codec;
+        current.audio_codec = info.audio_codec;
+        if library.save_meta(&current).await.is_ok() {
+            *meta = current;
+        }
     }
 }
 
@@ -178,8 +223,12 @@ pub(crate) async fn list(State(api): State<ApiState>, Query(query): Query<ListQu
 /// One item; an original comes with its variants as full items (`variant_items`).
 async fn detail(api: &ApiState, library: &Library, config: &Config, id: &str) -> Option<MediaFile> {
     library.get(id).await?;
-    let metas = all(api, library).await;
-    let meta = metas.iter().find(|m| m.id == id)?;
+    let mut metas = all(api, library).await;
+    let at = metas.iter().position(|m| m.id == id)?;
+    let mut probed = metas[at].clone();
+    backfill_codecs(library, config, &mut probed).await;
+    metas[at] = probed;
+    let meta = &metas[at];
     let mut file = to_file(api, library, config, meta, &metas).await;
     if meta.parent.is_none() {
         let mut items = Vec::new();
@@ -253,15 +302,70 @@ pub(crate) async fn thumbnail(State(api): State<ApiState>, Path(id): Path<String
     )
 }
 
-/// `GET /media/{id}/file`: the stored file itself, as a download (`Content-Disposition:
-/// attachment`, named after the display name), streamed from disk.
-pub(crate) async fn file(State(api): State<ApiState>, Path(id): Path<String>) -> Response {
-    let (library, _config) = library(&api);
-    let Some(meta) = library.get(&id).await else {
-        return not_found(&id);
+/// One byte range of a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Span {
+    /// No usable `Range` header (none, or several ranges, which are answered with the whole file).
+    Whole,
+    /// `start..=end`, inside the file.
+    Part(u64, u64),
+    /// A range that starts beyond the end of the file (or an empty file): 416.
+    Unsatisfiable,
+}
+
+/// Reads a `Range: bytes=...` header for a file of `length` bytes. Only one range is honoured: a
+/// list of ranges, another unit or a header that does not parse is ignored, as RFC 9110 allows.
+fn span_of(range: Option<&str>, length: u64) -> Span {
+    let Some(spec) = range.and_then(|r| r.trim().strip_prefix("bytes=")) else {
+        return Span::Whole;
     };
-    let Ok(opened) = tokio::fs::File::open(library.data_path(&meta)).await else {
-        return not_found(&id);
+    if spec.contains(',') {
+        return Span::Whole;
+    }
+    let Some((from, to)) = spec.trim().split_once('-') else {
+        return Span::Whole;
+    };
+    let (from, to) = (from.trim(), to.trim());
+    let (start, end) = if from.is_empty() {
+        // `-n`: the last n bytes.
+        let Ok(n) = to.parse::<u64>() else {
+            return Span::Whole;
+        };
+        if n == 0 || length == 0 {
+            return Span::Unsatisfiable;
+        }
+        (length.saturating_sub(n), length - 1)
+    } else {
+        let Ok(start) = from.parse::<u64>() else {
+            return Span::Whole;
+        };
+        let end = if to.is_empty() {
+            u64::MAX
+        } else {
+            match to.parse::<u64>() {
+                Ok(e) if e >= start => e,
+                _ => return Span::Whole,
+            }
+        };
+        if start >= length {
+            return Span::Unsatisfiable;
+        }
+        (start, end.min(length - 1))
+    };
+    Span::Part(start, end)
+}
+
+/// Streams the stored file of `id` from disk, with byte ranges. `inline` plays it in the page
+/// (`/play`); otherwise it is a download named after the display name (`/file`).
+async fn serve(api: &ApiState, id: &str, range: Option<&str>, inline: bool) -> Response {
+    use tokio::io::AsyncSeekExt;
+    let (library, _config) = library(api);
+    let Some(meta) = library.get(id).await else {
+        return not_found(id);
+    };
+    // A variant that is being made (or failed) has no file yet: 404 like any missing file.
+    let Ok(mut opened) = tokio::fs::File::open(library.data_path(&meta)).await else {
+        return not_found(id);
     };
     let length = opened.metadata().await.map_or(0, |m| m.len());
     let content_type = match meta.format.as_str() {
@@ -269,42 +373,114 @@ pub(crate) async fn file(State(api): State<ApiState>, Path(id): Path<String>) ->
         "jpeg" => "image/jpeg",
         _ => "video/mp2t",
     };
-    // The display name is free text: keep ASCII letters, digits and a few signs for the header.
-    let ascii: String = meta
-        .name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let chunks = futures_util::stream::unfold(opened, |mut f| async move {
+    let span = span_of(range, length);
+    if span == Span::Unsatisfiable {
+        let mut r = Response::new(Body::empty());
+        *r.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
+        r.headers_mut().insert(
+            header::CONTENT_RANGE,
+            HeaderValue::from_str(&format!("bytes */{length}"))
+                .unwrap_or_else(|_| HeaderValue::from_static("bytes */0")),
+        );
+        return r;
+    }
+    let (start, end) = match span {
+        Span::Part(s, e) => (s, e),
+        _ => (0, length.saturating_sub(1)),
+    };
+    let count = if length == 0 { 0 } else { end - start + 1 };
+    if start > 0 && opened.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+        return not_found(id);
+    }
+    let chunks = futures_util::stream::unfold((opened, count), |(mut f, left)| async move {
         use tokio::io::AsyncReadExt;
-        let mut buf = vec![0u8; 64 * 1024];
+        if left == 0 {
+            return None;
+        }
+        let want = usize::try_from(left.min(64 * 1024)).unwrap_or(64 * 1024);
+        let mut buf = vec![0u8; want];
         match f.read(&mut buf).await {
             Ok(0) => None,
             Ok(n) => {
                 buf.truncate(n);
-                Some((Ok::<_, std::io::Error>(axum::body::Bytes::from(buf)), f))
+                Some((
+                    Ok::<_, std::io::Error>(axum::body::Bytes::from(buf)),
+                    (f, left - n as u64),
+                ))
             }
-            Err(e) => Some((Err(e), f)),
+            Err(e) => Some((Err(e), (f, 0))),
         }
     });
     let mut r = Response::new(Body::from_stream(chunks));
+    if matches!(span, Span::Part(..)) {
+        *r.status_mut() = StatusCode::PARTIAL_CONTENT;
+    }
     let h = r.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-    h.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
-    if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{ascii}\"")) {
-        h.insert(header::CONTENT_DISPOSITION, v);
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(count));
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if let Span::Part(s, e) = span
+        && let Ok(v) = HeaderValue::from_str(&format!("bytes {s}-{e}/{length}"))
+    {
+        h.insert(header::CONTENT_RANGE, v);
+    }
+    // The stored file of an id can be replaced: never serve a stale copy from a cache.
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+    if inline {
+        h.insert(
+            header::CONTENT_DISPOSITION,
+            HeaderValue::from_static("inline"),
+        );
+    } else {
+        // The display name is free text: keep ASCII letters, digits and a few signs for the header.
+        let ascii: String = meta
+            .name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{ascii}\"")) {
+            h.insert(header::CONTENT_DISPOSITION, v);
+        }
     }
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
     r
+}
+
+fn range_of(headers: &axum::http::HeaderMap) -> Option<&str> {
+    headers.get(header::RANGE).and_then(|v| v.to_str().ok())
+}
+
+/// `GET /media/{id}/file`: the stored file itself, as a download (`Content-Disposition:
+/// attachment`, named after the display name), streamed from disk. Byte ranges are served.
+pub(crate) async fn file(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    serve(&api, &id, range_of(&headers), false).await
+}
+
+/// `GET /media/{id}/play`: the same bytes as `file`, but `Content-Disposition: inline`, for
+/// the dashboard's player (mpegts.js reads it with range requests so it can seek). Needs the
+/// same session or token as every other `/api/v1` route.
+pub(crate) async fn play(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    serve(&api, &id, range_of(&headers), true).await
 }
 
 // ---- upload ----------------------------------------------------------------------------
@@ -477,6 +653,8 @@ async fn finish(
         height: None,
         duration_s: None,
         created_ms: unix_ms(SystemTime::now()),
+        video_codec: None,
+        audio_codec: None,
         converted_from: None,
         parent: None,
         source: None,
@@ -540,6 +718,8 @@ async fn finish(
             return Err(invalid("the file has no video stream"));
         }
         meta.duration_s = probe.duration_s;
+        meta.video_codec = probe.video_codec;
+        meta.audio_codec = probe.audio_codec;
         if let Some((w, h)) = probe.size {
             meta.width = Some(w);
             meta.height = Some(h);
@@ -668,6 +848,147 @@ pub(crate) async fn upload(State(api): State<ApiState>, mut form: Multipart) -> 
         );
     }
     ok(&api, &MediaUploaded { uploaded, rejected })
+}
+
+/// `PUT /media/{id}/file`: replaces the stored file of an original with a new upload
+/// (`multipart/form-data`, one file), keeping its id, display name and path, so every stream
+/// that uses it keeps using it. The new file is checked like an upload and must be the same
+/// kind and stored format (PNG for PNG, JPEG for JPEG, TS or MP4 for TS: the path of a file
+/// ends in its format, and a stream refers to that path). It is refused while the original has
+/// variants (`409 media_has_variants`): they were made from the old content, so delete or
+/// make them again afterwards. A variant itself cannot be replaced (`409 media_is_variant`).
+pub(crate) async fn replace(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+    mut form: Multipart,
+) -> Response {
+    let (library, config) = library(&api);
+    let Some(current) = library.get(&id).await else {
+        return not_found(&id);
+    };
+    let blocked = |r: Refusal| fail(r.status, r.code, &r.message, &[]);
+    if current.parent.is_some() {
+        return blocked(refuse(
+            StatusCode::CONFLICT,
+            "media_is_variant",
+            "a variant cannot be replaced: replace the original, or make the variant again",
+        ));
+    }
+    let has_variants = |all: &[Meta]| all.iter().any(|m| m.parent.as_deref() == Some(id.as_str()));
+    let variants_refusal = || {
+        refuse(
+            StatusCode::CONFLICT,
+            "media_has_variants",
+            "the file has variants made from the old content: delete them first, then replace the file",
+        )
+    };
+    if has_variants(&library.list().await) {
+        return blocked(variants_refusal());
+    }
+    let mut field = loop {
+        match form.next_field().await {
+            Ok(Some(f)) if f.file_name().is_some() => break f,
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return fail(
+                    StatusCode::BAD_REQUEST,
+                    "no_file",
+                    "send the new file as a multipart/form-data part that has a file name",
+                    &[],
+                );
+            }
+            Err(e) => {
+                return fail(
+                    StatusCode::BAD_REQUEST,
+                    "bad_multipart",
+                    &format!("the upload could not be read: {e}"),
+                    &[],
+                );
+            }
+        }
+    };
+    let (temp, format) = match receive(&library, &mut field, max_video_bytes(&config)).await {
+        Ok(v) => v,
+        Err(r) => return blocked(r),
+    };
+    let cleanup = |temp: &FsPath| {
+        let temp = temp.to_path_buf();
+        async move {
+            let _ = tokio::fs::remove_file(&temp).await;
+            let _ = tokio::fs::remove_file(temp.with_extension("converted")).await;
+        }
+    };
+    let (fresh, place, thumb) = match finish(&config, &temp, format, current.name.clone()).await {
+        Ok(v) => v,
+        Err(r) => {
+            cleanup(&temp).await;
+            return blocked(r);
+        }
+    };
+    if fresh.kind != current.kind || fresh.ext != current.ext {
+        cleanup(&temp).await;
+        let _ = tokio::fs::remove_file(&place).await;
+        let ext = |e: &str| match e {
+            "png" => "PNG",
+            "jpg" => "JPEG",
+            _ => "TS or MP4",
+        };
+        return blocked(refuse(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "media_format_mismatch",
+            format!(
+                "the file is stored as {}: send a {} file, or upload this one as a new file",
+                ext(&current.ext),
+                ext(&current.ext)
+            ),
+        ));
+    }
+    let _one_at_a_time = LIBRARY.lock().await;
+    // Re-read under the lock: a variant may have been started, or the file deleted, meanwhile.
+    let Some(mut meta) = library.get(&id).await else {
+        let _ = tokio::fs::remove_file(&place).await;
+        return not_found(&id);
+    };
+    if has_variants(&library.list().await) {
+        let _ = tokio::fs::remove_file(&place).await;
+        return blocked(variants_refusal());
+    }
+    let target = library.data_path(&meta);
+    // The new file takes the place of the old one in one step: a stream that has the old file
+    // open keeps reading it, and the next time it opens the path it gets the new one.
+    if let Err(e) = tokio::fs::rename(&place, &target).await {
+        let _ = tokio::fs::remove_file(&place).await;
+        return blocked(io_refusal(&e));
+    }
+    match &thumb {
+        Some(t) => {
+            let _ = tokio::fs::write(library.thumb_path(&id), t).await;
+        }
+        None => {
+            let _ = tokio::fs::remove_file(library.thumb_path(&id)).await;
+        }
+    }
+    meta.width = fresh.width;
+    meta.height = fresh.height;
+    meta.duration_s = fresh.duration_s;
+    meta.video_codec = fresh.video_codec;
+    meta.audio_codec = fresh.audio_codec;
+    meta.converted_from = fresh.converted_from;
+    if let Err(e) = library.save_meta(&meta).await {
+        return blocked(io_refusal(&e));
+    }
+    if let Some(request) = crate::audit::context::current() {
+        request.set_hint(crate::audit::Hint {
+            action: None,
+            target: Some(id.clone()),
+            detail: Some(serde_json::json!({ "name": meta.name, "kind": meta.kind })),
+        });
+    }
+    drop(_one_at_a_time);
+    match detail(&api, &library, &config, &id).await {
+        Some(file) => ok(&api, &file),
+        None => not_found(&id),
+    }
 }
 
 // ---- rename and delete -----------------------------------------------------------------
@@ -956,6 +1277,8 @@ pub(crate) async fn create_variant(
                     height: None,
                     duration_s: None,
                     created_ms: unix_ms(SystemTime::now()),
+                    video_codec: None,
+                    audio_codec: None,
                     converted_from: None,
                     parent: Some(root.clone()),
                     source: Some(source.id.clone()),

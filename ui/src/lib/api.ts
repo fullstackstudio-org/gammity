@@ -130,6 +130,8 @@ export const api = {
   patch: async <T>(path: string, body?: unknown) => (await request<T>('PATCH', path, body)).data,
   /** A POST of a multipart form (files). */
   form: async <T>(path: string, data: FormData) => (await request<T>('POST', path, undefined, undefined, { data, type: 'multipart/form-data' })).data,
+  /** A PUT of a multipart form (replacing a library file). */
+  formPut: async <T>(path: string, data: FormData) => (await request<T>('PUT', path, undefined, undefined, { data, type: 'multipart/form-data' })).data,
   /** A PUT that is not a config change (no revision): a runtime change such as a burned-in text. */
   put: async <T>(path: string, body?: unknown) => (await request<T>('PUT', path, body)).data,
   /** GET that also returns the revision of the running config. */

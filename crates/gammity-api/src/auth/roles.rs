@@ -94,6 +94,8 @@ const MATRIX: &[(On, &str, Level)] = &[
     (On::Delete, "/media/*", Level::Operate),
     // Making a variant of a library file (ffmpeg in the background) is an operator action too.
     (On::Post, "/media/*/variants", Level::Operate),
+    // Replacing the stored file of a library item keeps its id and name: an operator action.
+    (On::Put, "/media/*/file", Level::Operate),
     // Multiplex actions, like the stream ones. Creating, replacing, patching and deleting a
     // multiplex is admin through the default for mutating methods.
     (On::Post, "/multiplexes/*/restart", Level::Operate),
@@ -296,6 +298,14 @@ mod tests {
         assert_eq!(
             required(&Method::DELETE, "/media/m0123456789ab"),
             Level::Operate
+        );
+        assert_eq!(
+            required(&Method::PUT, "/media/m0123456789ab/file"),
+            Level::Operate
+        );
+        assert_eq!(
+            required(&Method::GET, "/media/m0123456789ab/play"),
+            Level::Read
         );
         assert_eq!(required(&Method::GET, "/link"), Level::Read);
         assert_eq!(
