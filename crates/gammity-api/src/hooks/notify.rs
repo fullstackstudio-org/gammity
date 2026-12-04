@@ -171,7 +171,8 @@ impl Counters {
 
     /// Copies the state of the spool.
     fn mirror(&self, spool: &Spool) {
-        self.last_seq.store(spool.last_seq(), Ordering::Relaxed);
+        // Release: whoever sees this `last_seq` also sees the drops counted before it.
+        self.last_seq.store(spool.last_seq(), Ordering::Release);
         self.pending.store(spool.pending(), Ordering::Relaxed);
         self.spooled_bytes.store(spool.bytes(), Ordering::Relaxed);
         self.oldest_t
@@ -241,7 +242,7 @@ impl Delivery {
             oldest_s: (oldest > 0).then(|| now_ms().saturating_sub(oldest) / 1000),
             delivered: c.delivered.load(Ordering::Relaxed),
             dropped: c.dropped(),
-            last_seq: c.last_seq.load(Ordering::Relaxed),
+            last_seq: c.last_seq.load(Ordering::Acquire),
             degraded: c
                 .degraded
                 .lock()
@@ -659,14 +660,13 @@ impl Task {
                 }
                 _ = tick.tick() => {
                     let bounds = d.params().bounds;
-                    if let Some(drops) = on_spool(spool, d, move |s| {
+                    let counted = Arc::clone(d);
+                    let _ = on_spool(spool, d, move |s| {
                         if let Err(e) = s.sync() {
                             tracing::debug!(target: "gammity_api::hooks", "spool sync failed: {e}");
                         }
-                        s.expire(now_ms(), bounds.max_age_ms)
-                    }).await {
-                        d.counters.add_drops(drops);
-                    }
+                        counted.counters.add_drops(s.expire(now_ms(), bounds.max_age_ms));
+                    }).await;
                     episode.check(d, &self.hooks, rx.is_empty());
                 }
             }
@@ -687,9 +687,15 @@ impl Task {
     async fn append(&self, spool: &Shared, events: Vec<Value>) {
         let d = &self.delivery;
         let bounds = d.params().bounds;
-        if let Some(drops) = on_spool(spool, d, move |s| s.append(events, now_ms(), bounds)).await {
-            d.counters.add_drops(drops);
-        }
+        // The drops are counted under the spool lock, before the spool is mirrored: a snapshot
+        // that shows the new `last_seq` also shows what the append dropped.
+        let counted = Arc::clone(d);
+        let _ = on_spool(spool, d, move |s| {
+            counted
+                .counters
+                .add_drops(s.append(events, now_ms(), bounds));
+        })
+        .await;
         self.new_data.notify_one();
     }
 

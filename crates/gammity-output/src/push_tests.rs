@@ -953,7 +953,9 @@ async fn a_closed_gate_uploads_nothing() {
     cell.set_until(push_gate_now() + 60_000);
     source.set(&["1.ts", "2.ts"], "#EXTM3U 2");
     pusher.sync(&source);
-    wait_calls(&origin, 2).await;
+    // Both segments and the playlist: the playlist goes last, so `before` holds every upload
+    // of the open gate.
+    wait_calls(&origin, 3).await;
     let before = origin.calls().len();
     PUSH_GATE_NOW.fetch_add(120_000, std::sync::atomic::Ordering::SeqCst);
     source.set(&["2.ts", "3.ts"], "#EXTM3U 3");
