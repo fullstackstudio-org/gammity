@@ -47,6 +47,11 @@ pub struct Stream {
     /// the stream id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tvg_id: Option<String>,
+    /// Set on a stream that a provisioning source made (`provisioning.sources`): the source
+    /// and the channel key at the provider. It links the stream to its channel, so the id can
+    /// be renamed. Written by provisioning; remove it to take the stream over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provisioned: Option<super::Provisioned>,
     /// Disabled streams are not started.
     #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
     #[schemars(transform = d::yes::schema)]

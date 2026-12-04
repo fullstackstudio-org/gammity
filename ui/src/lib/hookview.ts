@@ -2,10 +2,10 @@
 // config defines, and what an input says about the address its hook gave it. No imports of runes:
 // the unit tests load this file.
 
-import type { HookEndpointStatus } from './api-types';
+import type { HookEndpointStatus, HookQueue, ResolveInfo } from './api-types';
 
 /** The hook points an endpoint can serve. */
-export type HookPoint = 'input_resolve' | 'config_validate' | 'epg_fetch';
+export type HookPoint = 'input_resolve' | 'config_validate' | 'epg_fetch' | 'output_resolve' | 'session_events';
 
 type Row = Record<string, unknown>;
 
@@ -75,4 +75,40 @@ export const SCRIPTS_OFF = 'Will not run: scripts are off on this server';
 /** The reason an input shows under its address: the hook's own words, without the "hook `id` failed:" lead the log has. */
 export function resolveReason(hook: string, error: string): string {
   return error.replace(new RegExp(`^hook [\`']?${hook.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\`']? (failed|refused)[:,]? ?`, 'i'), '').trim() || error;
+}
+
+/** The hook an output takes its destination from: the config's own binding (`resolve`, or `push.resolve` for HLS and DASH), else the one the server reports. */
+export function outputHookId(item: Row, info: Pick<ResolveInfo, 'hook'> | null | undefined): string {
+  const own = (item.resolve as { hook?: unknown } | null | undefined)?.hook;
+  const push = (item.push as { resolve?: { hook?: unknown } | null } | null | undefined)?.resolve?.hook;
+  const id = typeof own === 'string' && own !== '' ? own : typeof push === 'string' && push !== '' ? push : '';
+  return id || info?.hook || '';
+}
+
+/** What an output row says about its hook: "Address and key from hook x: failed. reason". Never a resolved value. */
+export function outputHookLine(item: Row, info: ResolveInfo | null | undefined): { hook: string; state: string; reason: string; bad: boolean } | null {
+  const hook = outputHookId(item, info);
+  if (!hook) return null;
+  const state = info ? resolveWord(info.state) : '';
+  const reason = info?.state === 'failed' && info.error ? resolveReason(hook, info.error) : '';
+  return { hook, state, reason, bad: info?.state === 'failed' || info?.state === 'stale' };
+}
+
+/** Events a session hook lost, all reasons together. */
+export function droppedTotal(q: Pick<HookQueue, 'dropped'>): number {
+  const d = q.dropped;
+  return d.disk_error + d.expired + d.queue_full + d.refused + d.spool_full;
+}
+
+/** The reasons events were lost, as words, for the ones that are not zero. */
+export function droppedReasons(q: Pick<HookQueue, 'dropped'>): string[] {
+  const d = q.dropped;
+  const words: [number, string][] = [
+    [d.queue_full, 'queue full'],
+    [d.spool_full, 'disk space full'],
+    [d.expired, 'too old'],
+    [d.refused, 'refused by the receiver'],
+    [d.disk_error, 'disk error'],
+  ];
+  return words.filter(([n]) => n > 0).map(([n, w]) => `${n} ${w}`);
 }

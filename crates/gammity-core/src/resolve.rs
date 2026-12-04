@@ -451,34 +451,39 @@ impl ResolveReport {
 
     /// The hook answered with `outcome`.
     pub fn outcome(&self, outcome: &ResolveOutcome) {
-        let state = match outcome {
-            ResolveOutcome::Resolved(t) => ReportState {
-                state: match t.origin {
+        match outcome {
+            ResolveOutcome::Resolved(t) => self.record(
+                match t.origin {
                     TargetOrigin::Fresh => ResolveState::Fresh,
                     TargetOrigin::Cached => ResolveState::Cached,
                     TargetOrigin::Stale => ResolveState::Stale,
                 },
-                at_ms: now_ms(),
-                valid_until: t.valid_until,
-                host: Some(t.host_label()),
-                error: None,
-            },
-            ResolveOutcome::Configured => ReportState {
-                state: ResolveState::Configured,
-                at_ms: now_ms(),
-                valid_until: None,
-                host: None,
-                error: None,
-            },
-            ResolveOutcome::Unavailable { reason } => ReportState {
-                state: ResolveState::Failed,
-                at_ms: now_ms(),
-                valid_until: None,
-                host: None,
-                error: Some(reason.clone()),
-            },
-        };
-        self.set(state);
+                t.valid_until,
+                Some(t.host_label()),
+                None,
+            ),
+            ResolveOutcome::Configured => self.record(ResolveState::Configured, None, None, None),
+            ResolveOutcome::Unavailable { reason } => {
+                self.record(ResolveState::Failed, None, None, Some(reason.clone()));
+            }
+        }
+    }
+
+    /// Sets the state now (shared by the input and the output outcomes).
+    pub(crate) fn record(
+        &self,
+        state: ResolveState,
+        valid_until: Option<Instant>,
+        host: Option<String>,
+        error: Option<String>,
+    ) {
+        self.set(ReportState {
+            state,
+            at_ms: now_ms(),
+            valid_until,
+            host,
+            error,
+        });
     }
 
     /// The current state (`None` before the first request).

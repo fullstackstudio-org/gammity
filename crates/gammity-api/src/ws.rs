@@ -16,6 +16,9 @@
 //!   followed by a full `multiplexes.snapshot`); `multiplex.detail` (topic `multiplex:<id>`)
 //!   is "latest wins" and `multiplex.psi` is sent when the tree revision differs from the one
 //!   the client last received.
+//! - `provisioning.changed` (topic `provisioning`) carries only a revision: it is sent once after
+//!   subscribing and whenever a provisioning source changed its state or its proposal, and a
+//!   burst of changes can arrive as one message. The client fetches `GET /provisioning` again.
 //! - a client whose queue stays full for [`WsLimits::stall_limit`], or whose socket accepts
 //!   nothing for [`WsLimits::write_timeout`], is disconnected. A browser that stopped reading
 //!   therefore costs a bounded amount of memory and never slows the hub or other clients.
@@ -32,8 +35,8 @@ use tokio_util::sync::CancellationToken;
 use crate::ApiState;
 use crate::dto::{
     ClientMessage, ClusterLive, ConfigChanged, ConfigInvalid, Hello, LinkOverview, LogBatch,
-    LogLine, MuxPsi, ServerMessage, StreamDetail, StreamEventInfo, StreamPreview, StreamPsi,
-    UserRole, WsError,
+    LogLine, MuxPsi, ProvisioningChanged, ServerMessage, StreamDetail, StreamEventInfo,
+    StreamPreview, StreamPsi, UserRole, WsError,
 };
 use crate::logs::LogFilter;
 use crate::stats_hub::HubFrame;
@@ -146,6 +149,7 @@ struct Topics {
     cas: bool,
     link: bool,
     cluster: bool,
+    provisioning: bool,
 }
 
 /// State of one connection.
@@ -573,6 +577,13 @@ impl Conn<'_> {
                     self.cluster_last = Some(live.clone());
                     self.send(&ServerMessage::ClusterSnapshot(Box::new(live)));
                 }
+                "provisioning" => {
+                    self.topics.provisioning = true;
+                    let revision = *self.api.provisioning().subscribe().borrow();
+                    self.send(&ServerMessage::ProvisioningChanged(ProvisioningChanged {
+                        revision,
+                    }));
+                }
                 "adapters" => {
                     if let Some(hub) = self.adapter_hub() {
                         self.with_adapters(|a, send| a.subscribe_list(&hub, send));
@@ -643,6 +654,7 @@ impl Conn<'_> {
                     self.topics.cluster = false;
                     self.cluster_last = None;
                 }
+                "provisioning" => self.topics.provisioning = false,
                 "streams" => self.topics.streams = false,
                 "multiplexes" => self.topics.multiplexes = false,
                 "system" => self.topics.system = false,
@@ -819,6 +831,18 @@ async fn next_preview(
 
 /// The next adapter event; `None` when events were missed. Without a hub, or once it is gone,
 /// this never completes.
+/// The next change of the provisioning registry (its revision); `None` once it is gone.
+async fn next_provisioning(rx: &mut Option<tokio::sync::watch::Receiver<u64>>) -> Option<u64> {
+    let Some(receiver) = rx.as_mut() else {
+        return std::future::pending().await;
+    };
+    if receiver.changed().await.is_err() {
+        *rx = None;
+        return None;
+    }
+    Some(*receiver.borrow_and_update())
+}
+
 async fn next_cas_event(
     rx: &mut Option<broadcast::Receiver<Arc<crate::dto::StreamEventInfo>>>,
 ) -> Option<Arc<crate::dto::StreamEventInfo>> {
@@ -938,6 +962,7 @@ where
     let mut cas_events = api.cas().map(crate::CasHub::subscribe);
     let mut scte35_events = Some(api.scte35().subscribe());
     let mut scan_updates = api.adapters().map(crate::AdapterHub::subscribe_scans);
+    let mut provisioning_events = Some(api.provisioning().subscribe());
     let mut adapter_tick = tokio::time::interval(Duration::from_secs(1));
     adapter_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut flush = tokio::time::interval(limits.log_flush);
@@ -1051,6 +1076,15 @@ where
                     conn.send(&ServerMessage::AdapterScan(Box::new(
                         crate::adapters::scan_info(&update),
                     )));
+                }
+            }
+            revision = next_provisioning(&mut provisioning_events) => {
+                if let Some(revision) = revision
+                    && conn.topics.provisioning
+                {
+                    conn.send(&ServerMessage::ProvisioningChanged(ProvisioningChanged {
+                        revision,
+                    }));
                 }
             }
             _ = adapter_tick.tick() => {

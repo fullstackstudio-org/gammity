@@ -74,6 +74,7 @@ fn sample(kind: WebhookEvent) -> Event {
             e.value = Some(700);
             e.reason = Some("Input bit rate: 700 kbit/s is below 1500 kbit/s for 30 s".into());
         }
+        K::HookQueueDropping | K::ProvisioningPending => {}
     }
     e
 }
@@ -195,6 +196,8 @@ fn the_golden_table_covers_every_original_event() {
                 | WebhookEvent::ConfigChanged
                 | WebhookEvent::RuleFiring
                 | WebhookEvent::RuleResolved
+                | WebhookEvent::HookQueueDropping
+                | WebhookEvent::ProvisioningPending
         ) {
             continue;
         }

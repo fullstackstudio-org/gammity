@@ -9,6 +9,7 @@ use super::{
     auth::PlayPolicy,
     cas::OutputScramble,
     defaults::{self as d, is_default, is_false},
+    hooks::OutputResolve,
     input::SrtMode,
     link::LinkOutput,
     push::{HttpPush, HttpPushOutput},
@@ -176,6 +177,21 @@ impl Output {
             Self::Hls(h) => h.push.is_some(),
             Self::Dash(d) => d.push.is_some(),
             _ => false,
+        }
+    }
+
+    /// The hook that gives the output its destination and credentials, if bound: `resolve` of
+    /// an `rtmp` push, `srt` caller or `http_push` output, and `push.resolve` of an `hls` or
+    /// `dash` output.
+    #[must_use]
+    pub fn resolve(&self) -> Option<&OutputResolve> {
+        match self {
+            Self::Rtmp(o) => o.resolve.as_ref(),
+            Self::Srt(o) => o.resolve.as_ref(),
+            Self::HttpPush(o) => o.resolve.as_ref(),
+            Self::Hls(o) => o.push.as_ref().and_then(|p| p.resolve.as_ref()),
+            Self::Dash(o) => o.push.as_ref().and_then(|p| p.resolve.as_ref()),
+            _ => None,
         }
     }
 
@@ -1343,6 +1359,11 @@ pub struct RtmpOutput {
     #[serde(default, skip_serializing_if = "is_default")]
     #[schemars(transform = d::default_schema::<RtmpAdMarkers>)]
     pub ad_markers: RtmpAdMarkers,
+    /// Ask a hook for the destination and the stream key every time the output connects, for
+    /// example a key from a vault. Push mode only. The configured `url` stays required: it
+    /// is the fallback and the host the answer is checked against. See docs/hooks.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolve: Option<OutputResolve>,
 }
 
 impl RtmpOutput {
@@ -1468,6 +1489,11 @@ pub struct SrtOutput {
     /// Subtitle PIDs to add (teletext or DVB subtitles re-encoded from a subtitle track).
     #[serde(default, skip_serializing_if = "TsSubtitles::is_empty")]
     pub subtitles: TsSubtitles,
+    /// Ask a hook for the destination, the stream id and the passphrase every time the
+    /// output connects. Caller mode only. The configured `host` and `port` stay required:
+    /// they are the fallback and what the answer is checked against. See docs/hooks.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolve: Option<OutputResolve>,
 }
 
 /// When preview images are produced.

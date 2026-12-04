@@ -32,6 +32,7 @@ pub(crate) mod packet_captures;
 pub(crate) mod pid_select;
 pub(crate) mod preview;
 pub(crate) mod probe;
+pub(crate) mod provisioning;
 pub(crate) mod rtmp;
 pub(crate) mod scans;
 pub(crate) mod secrets;

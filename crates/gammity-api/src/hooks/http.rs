@@ -8,6 +8,9 @@
 //! | `4xx` with an optional `{ "reason": "..." }` | [`HookAnswer::Refused`] |
 //! | any other status (`3xx`, `5xx`, other `2xx`) | [`HookFailure::Status`] |
 //!
+//! A notify call ([`super::CallOpts::notify`]) differs: any `2xx` acknowledges (the body is
+//! not read), and `408` and `429` are [`HookFailure::Status`] (to be retried).
+//!
 //! The time limit, the slots and the breaker are the caller's ([`super::call`]).
 
 use std::error::Error as _;
@@ -16,7 +19,7 @@ use gammity_config::model::HookEndpoint;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use ring::hmac;
 
-use super::call::{HookAnswer, HookFailure, classify_answer, refusal_reason};
+use super::call::{HookAnswer, HookFailure, Reading, classify_answer, refusal_reason};
 use super::sign;
 
 /// One hook endpoint reached over HTTP.
@@ -77,16 +80,19 @@ impl HttpTransport {
         Ok(Self { url, client, key })
     }
 
-    /// Posts `body` and reads the answer (at most `cap` bytes; `default_cap` is the size up to
-    /// which the body is checked to be a JSON object here).
+    /// Posts `body` and reads the answer as `reading` says.
     pub(crate) async fn send(
         &self,
         point: &str,
         delivery: &str,
         body: Vec<u8>,
-        cap: usize,
-        default_cap: usize,
+        reading: Reading,
     ) -> Result<HookAnswer, HookFailure> {
+        let Reading {
+            cap,
+            default_cap,
+            notify,
+        } = reading;
         let builder = sign::add_hook_headers(
             self.client
                 .post(self.url.clone())
@@ -99,6 +105,9 @@ impl HttpTransport {
         let mut response = builder.body(body).send().await.map_err(transport)?;
         let status = response.status().as_u16();
         match status {
+            // The batch is acknowledged; the body means nothing.
+            200..=299 if notify => Ok(HookAnswer::NoOpinion),
+            408 | 429 if notify => Err(HookFailure::Status(status)),
             200 => {
                 let bytes = read_capped(&mut response, cap).await?;
                 classify_answer(bytes, default_cap)

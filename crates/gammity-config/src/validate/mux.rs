@@ -478,6 +478,16 @@ impl Validator {
                     "is not supported in a multiplex: insert subtitles in the outputs of a stream",
                 );
             }
+            if output.resolve().is_some() {
+                // A multiplex is no stream: there is no output.resolve binding, so the hook
+                // would never be asked and the configured destination used silently.
+                self.error(
+                    &format!("{obase}.resolve"),
+                    "is not supported in a multiplex: its outputs use their configured \
+                     destination; use resolve on the outputs of a stream",
+                );
+                continue;
+            }
             self.output(&obase, &m.id, output);
         }
     }

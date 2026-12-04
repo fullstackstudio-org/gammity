@@ -207,6 +207,24 @@ The stream key never appears in a log line, a status, an error or the API: the t
 `rtmp://host/app`, and what the server answers is cleaned of the stream name. A refusal of the server (for example
 `NetStream.Publish.BadName`) shows as the status `failed` with the server's code.
 
+### The key from your own service
+
+A platform key that is rotated, or that lives in a vault, can be asked for at every connection with an
+[`output.resolve`](hooks-output-resolve.md) hook:
+
+```json
+{ "type": "rtmp", "id": "platform", "url": "rtmp://live.example.net/app", "key": "${env:PLATFORM_KEY}",
+  "resolve": { "hook": "vault", "params": { "channel": "news" } } }
+```
+
+The hook answers with `{ "key": "...", "ttl_s": 3600 }` (and optionally another `url` on a host that the hook's
+`allowed_hosts` lists). `url` and `key` stay required: they are what gammity publishes with when the hook has no
+opinion or fails with `on_error: "configured"`, and `gammity check` still wants a `key` or a stream name in the URL.
+The key from the hook is used for the connection and is never shown in a status, the API or a log, as above. When the
+server refuses the key (`NetStream.Publish.BadName` or a refused `connect`) the next attempt asks the hook again with
+the reason `rejected`, which skips the cache. `resolve` is for `mode: "push"` only: on a listener it is a config error.
+The output's `resolve` status shows whether the key came from the hook, the cache or the config.
+
 ## Playing from gammity
 
 ```json

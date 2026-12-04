@@ -1953,6 +1953,22 @@ impl HlsFactory {
         })
     }
 
+    /// Binds the push of the output to its `push.resolve` hook (`output.resolve`) through
+    /// `gate`; nothing without `push.resolve`.
+    #[must_use]
+    pub fn with_resolve(mut self, gate: &gammity_core::OutputResolveGate) -> Self {
+        if let Some(push) = self.push.as_mut() {
+            push.bind(
+                gate,
+                self.stream.as_str(),
+                self.output.as_str(),
+                gammity_core::OutputResolveKind::Hls,
+                &self.push_stats,
+            );
+        }
+        self
+    }
+
     /// The base path (`{base}/index.m3u8` is the playlist).
     pub fn base(&self) -> &str {
         &self.base

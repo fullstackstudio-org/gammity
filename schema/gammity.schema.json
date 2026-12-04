@@ -7293,6 +7293,320 @@
             "id"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`output.resolve`: gives a push output its destination and credentials at connect\ntime, for example an RTMP stream key from a vault or temporary S3 credentials. Bound\nper output with `outputs[].resolve` (or `outputs[].push.resolve` for HLS and DASH).",
+          "properties": {
+            "allowed_hosts": {
+              "description": "Host names the endpoint may point an output at: names, `*.suffix` patterns or IP\naddresses. Without it, an answer's `url` must have the host of the configured address\n(the key, the credentials, the path and the query may change), so a mistaken or\ncompromised hook cannot send the stream elsewhere. Loopback, link-local, unspecified\nand multicast addresses and `localhost` are refused unless listed here.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "cache_s": {
+              "description": "Seconds an answer is reused when it carries no `ttl_s` of its own. 0 (default) asks\non every connect.",
+              "format": "uint32",
+              "maximum": 86400,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled endpoints are not called: an output bound to one connects to its configured\naddress with its configured credentials.",
+              "type": "boolean"
+            },
+            "exec": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HookExec"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`\nis set in the config file."
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra request headers (for example `Authorization`); the values are secrets. For a URL\nendpoint only.",
+              "type": "object"
+            },
+            "id": {
+              "description": "Unique id; `outputs[].resolve.hook` and `outputs[].push.resolve.hook` refer to it.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "max_concurrency": {
+              "description": "Most calls in flight at the same time; further calls wait. Without a value a URL\nendpoint allows 8 and a script 2 (at most 256, and 16 for a script).",
+              "format": "uint32",
+              "maximum": 256,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "max_stale_s": {
+              "default": 300,
+              "description": "Seconds past its time-to-live an earlier answer may still be used while the endpoint\nfails (never after the destination refused the credentials). Default: 300.",
+              "format": "uint32",
+              "maximum": 86400,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "on_error": {
+              "$ref": "#/$defs/ResolveOnError",
+              "default": "fail",
+              "description": "What happens when the endpoint fails or does not answer and no earlier answer can be\nused. `fail` (default): the output does not connect and its normal reconnect backoff\nis the retry. `configured`: the output connects with its configured address and\ncredentials, as if it had no hook."
+            },
+            "secret": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the\ntimestamp and the body. For a URL endpoint only."
+            },
+            "timeout_ms": {
+              "default": 3000,
+              "description": "Timeout of one call, in milliseconds. Default: 3000.",
+              "format": "uint32",
+              "maximum": 30000,
+              "minimum": 100,
+              "type": "integer"
+            },
+            "type": {
+              "const": "output_resolve",
+              "type": "string"
+            },
+            "url": {
+              "description": "`http://` or `https://` URL that receives the request. Exactly one of `url` and\n`exec`. Redirects are never followed.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`session.start`, `session.update` and `session.end`: receives the viewer sessions of\nevery stream (or of the streams it selects) in ordered batches, at least once, for\nbilling and audience figures.",
+          "properties": {
+            "batch_max": {
+              "default": 200,
+              "description": "Most events in one batch. Default: 200.",
+              "format": "uint32",
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "batch_ms": {
+              "default": 1000,
+              "description": "Longest wait, in milliseconds, for a batch to fill before it is sent. Default: 1000.",
+              "format": "uint32",
+              "maximum": 60000,
+              "minimum": 100,
+              "type": "integer"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled endpoints receive nothing and keep no spool.",
+              "type": "boolean"
+            },
+            "events": {
+              "description": "Which events to deliver: a list of `start`, `update` and `end`. Empty (default):\n`start` and `end`. `update` needs `update_s`.",
+              "items": {
+                "$ref": "#/$defs/SessionHookEvent"
+              },
+              "type": "array"
+            },
+            "exec": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HookExec"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`\nis set in the config file."
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra request headers (for example `Authorization`); the values are secrets. For a URL\nendpoint only.",
+              "type": "object"
+            },
+            "id": {
+              "description": "Unique id; also the name of its spool directory below `settings.data_dir`.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "max_age_s": {
+              "default": 86400,
+              "description": "Seconds an undelivered event is kept; older events are dropped (and counted).\nDefault: 86400.",
+              "format": "uint32",
+              "maximum": 604800,
+              "minimum": 60,
+              "type": "integer"
+            },
+            "secret": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the\ntimestamp and the body. For a URL endpoint only."
+            },
+            "spool_mb": {
+              "default": 64,
+              "description": "Size of the on-disk spool in MiB. When the receiver stays away and the spool is full,\nthe oldest events are dropped (and counted). Default: 64.",
+              "format": "uint32",
+              "maximum": 4096,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "streams": {
+              "description": "Only the sessions of these streams: stream ids or `tag:<tag>`. Empty (default): every\nstream.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "timeout_ms": {
+              "default": 10000,
+              "description": "Timeout of one batch, in milliseconds. Default: 10000.",
+              "format": "uint32",
+              "maximum": 60000,
+              "minimum": 1000,
+              "type": "integer"
+            },
+            "type": {
+              "const": "session_events",
+              "type": "string"
+            },
+            "update_s": {
+              "description": "Seconds between the progress records (`session.update`) of every session still open.\n0 (default) is off, else 60 to 86400.",
+              "format": "uint32",
+              "maximum": 86400,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "url": {
+              "description": "`http://` or `https://` URL that receives the batches. Exactly one of `url` and\n`exec`. Redirects are never followed. Sessions are personal data: use `https://` and\na `secret`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`source.discover`: delivers a provider's channel list to a `provisioning.sources`\nentry, which turns it into streams.",
+          "properties": {
+            "allowed_hosts": {
+              "description": "Host names the channels' inputs may point at: names, `*.suffix` patterns or IP\naddresses. When set, a channel with an input on any other host is refused. Loopback,\nlink-local and unspecified addresses and `localhost` are refused unless listed here.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled endpoints are not called: a source that names one keeps its last answer.",
+              "type": "boolean"
+            },
+            "exec": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HookExec"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`\nis set in the config file."
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra request headers (for example `Authorization`); the values are secrets. For a URL\nendpoint only.",
+              "type": "object"
+            },
+            "id": {
+              "description": "Unique id; `provisioning.sources[].hook` refers to it.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "max_concurrency": {
+              "description": "Most calls in flight at the same time; further calls wait. Without a value a URL\nendpoint allows 8 and a script 2 (at most 256, and 16 for a script).",
+              "format": "uint32",
+              "maximum": 256,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "secret": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the\ntimestamp and the body. For a URL endpoint only."
+            },
+            "timeout_ms": {
+              "default": 30000,
+              "description": "Timeout of one call, in milliseconds. Default: 30000.",
+              "format": "uint32",
+              "maximum": 300000,
+              "minimum": 1000,
+              "type": "integer"
+            },
+            "type": {
+              "const": "source_discover",
+              "type": "string"
+            },
+            "url": {
+              "description": "`http://` or `https://` URL that receives the request. Exactly one of `url` and\n`exec`. Redirects are never followed.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -7450,6 +7764,17 @@
           "format": "uint32",
           "minimum": 1,
           "type": "integer"
+        },
+        "resolve": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OutputResolve"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Ask a hook for the destination and the credentials (`url`, `headers`, `auth`) before\nthe first upload and again when they expire or the server refuses them, for example\ntemporary S3 credentials. The configured `url` stays required: it is the fallback and\nthe host the answer is checked against. See docs/hooks.md."
         },
         "retries": {
           "default": 3,
@@ -12126,6 +12451,17 @@
                 "null"
               ]
             },
+            "resolve": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputResolve"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Ask a hook for the destination, the stream id and the passphrase every time the\noutput connects. Caller mode only. The configured `host` and `port` stay required:\nthey are the fallback and what the answer is checked against. See docs/hooks.md."
+            },
             "scramble": {
               "anyOf": [
                 {
@@ -12379,6 +12715,17 @@
                 "string",
                 "null"
               ]
+            },
+            "resolve": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputResolve"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Ask a hook for the destination and the stream key every time the output connects, for\nexample a key from a vault. Push mode only. The configured `url` stays required: it\nis the fallback and the host the answer is checked against. See docs/hooks.md."
             },
             "stage": {
               "anyOf": [
@@ -12780,6 +13127,17 @@
                 "null"
               ]
             },
+            "resolve": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputResolve"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Ask a hook for the destination and the credentials (`url`, `headers`, `auth`) every\ntime the output connects, for example a short-lived token. The configured `url` stays\nrequired: it is the fallback and the host the answer is checked against. See\ndocs/hooks.md."
+            },
             "stage": {
               "anyOf": [
                 {
@@ -12942,6 +13300,27 @@
       },
       "required": [
         "provider"
+      ],
+      "type": "object"
+    },
+    "OutputResolve": {
+      "additionalProperties": false,
+      "description": "The binding of a push output to an `output_resolve` endpoint: the output's destination and\ncredentials are asked from the hook when it connects. For `rtmp` outputs in push mode,\n`srt` outputs in caller mode and `http_push` outputs, and (as `push.resolve`) for the\nupload of `hls` and `dash` outputs. The configured address stays required: it is the label,\nthe fallback and the host the answer is checked against.",
+      "properties": {
+        "hook": {
+          "description": "Id of an `output_resolve` endpoint in `hooks.endpoints`.",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Values sent to the hook with every call (at most 16 entries of 256 characters), for\nexample the channel at the platform. They are shown in the dashboard and the API: do\nnot put credentials here.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "hook"
       ],
       "type": "object"
     },
@@ -13625,6 +14004,232 @@
       },
       "type": "object"
     },
+    "ProvisionApply": {
+      "description": "How a proposal is applied.",
+      "oneOf": [
+        {
+          "const": "review",
+          "description": "Nothing changes until an operator applies the proposal, all of it or selected\nchannels, in the dashboard or through the API.",
+          "type": "string"
+        },
+        {
+          "const": "auto",
+          "description": "gammity applies the proposal itself after every run, as the actor `hook:<source id>`.\nGuarded: when a run would disable or remove more than `max_missing_pct` of the\nsource's streams, or an item does not validate, nothing is applied and the proposal\nwaits for review.",
+          "type": "string"
+        }
+      ]
+    },
+    "ProvisionField": {
+      "description": "A stream field that a provisioning source may own: the source sets it when the stream is\nmade and keeps it in step afterwards (only when the answer carries it).",
+      "oneOf": [
+        {
+          "const": "name",
+          "description": "`name`.",
+          "type": "string"
+        },
+        {
+          "const": "category",
+          "description": "`category`.",
+          "type": "string"
+        },
+        {
+          "const": "logo",
+          "description": "`logo` (an `http(s)` URL).",
+          "type": "string"
+        },
+        {
+          "const": "tvg_id",
+          "description": "`tvg_id`.",
+          "type": "string"
+        },
+        {
+          "const": "inputs",
+          "description": "`inputs`: the channel's inputs (network caller types only).",
+          "type": "string"
+        },
+        {
+          "const": "description",
+          "description": "`description`.",
+          "type": "string"
+        },
+        {
+          "const": "tags",
+          "description": "`tags`.",
+          "type": "string"
+        },
+        {
+          "const": "service_name",
+          "description": "`processing.service.name` (the service name in the SDT).",
+          "type": "string"
+        },
+        {
+          "const": "provider",
+          "description": "`processing.service.provider` (the provider name in the SDT).",
+          "type": "string"
+        }
+      ]
+    },
+    "ProvisionOnMissing": {
+      "description": "What happens to a stream whose channel is no longer in the provider's list. Only judged\nwhen the answer says it is `complete`.",
+      "oneOf": [
+        {
+          "const": "disable",
+          "description": "The stream is disabled and marked `provisioned.missing`; it is enabled again when the\nchannel returns.",
+          "type": "string"
+        },
+        {
+          "const": "remove",
+          "description": "The stream is removed.",
+          "type": "string"
+        },
+        {
+          "const": "keep",
+          "description": "The stream is left as it is.",
+          "type": "string"
+        }
+      ]
+    },
+    "Provisioned": {
+      "additionalProperties": false,
+      "description": "The marker on a stream that a provisioning source made. It, not the stream id, links the\nstream to its channel at the provider, so an operator may rename the stream.",
+      "properties": {
+        "key": {
+          "description": "The channel's key at the provider (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`).",
+          "type": "string"
+        },
+        "missing": {
+          "default": false,
+          "description": "Set by provisioning when the channel is no longer in the provider's list and the\nstream was disabled for it; cleared again when the channel returns.",
+          "type": "boolean"
+        },
+        "source": {
+          "description": "Id of the provisioning source.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "key"
+      ],
+      "type": "object"
+    },
+    "Provisioning": {
+      "additionalProperties": false,
+      "description": "The `provisioning` section: the sources that create and update streams from a list.",
+      "properties": {
+        "sources": {
+          "description": "The sources. Each one asks its hook for a list and turns it into a proposal; what is\ndone with the proposal depends on its `apply` setting. Applies live: nothing\nrestarts, and only an applied proposal changes streams.",
+          "items": {
+            "$ref": "#/$defs/ProvisioningSource"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ProvisioningSource": {
+      "description": "One provisioning source. The `type` key selects what it does.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "`discover`: a provider's channel list becomes streams, one per channel, each a copy\nof a template stream with the provider's fields on top.",
+          "properties": {
+            "apply": {
+              "$ref": "#/$defs/ProvisionApply",
+              "default": "review",
+              "description": "`review` (default): the operator applies the proposal. `auto`: gammity applies it,\nwithin the limits of `max_missing_pct`."
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled sources are not asked and propose nothing; their streams stay as they are.",
+              "type": "boolean"
+            },
+            "fields": {
+              "description": "The stream fields the provider owns. On a later run only the owned fields that the\nanswer carries are compared and updated. Empty (default): `name`, `category`, `logo`,\n`tvg_id` and `inputs`. Also allowed: `description`, `tags`, `service_name`,\n`provider`.",
+              "items": {
+                "$ref": "#/$defs/ProvisionField"
+              },
+              "type": "array"
+            },
+            "hook": {
+              "description": "Id of a `source_discover` endpoint in `hooks.endpoints`.",
+              "type": "string"
+            },
+            "id": {
+              "description": "Unique id; shown on the streams it made and used as the actor `hook:<id>` of an\nautomatic apply.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "id_prefix": {
+              "description": "Prefix of the ids of the streams made here: the prefix plus the channel key in lower\ncase. Lower case letters, digits, `_` and `-`, at most 16 characters, unique among\nthe sources. Default: the source id plus `-`.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,15}$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "ignore": {
+              "description": "Channel keys to skip: they are never made into streams and never proposed.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "max_channels": {
+              "default": 5000,
+              "description": "Most channels an answer may list; a longer list is refused. Default: 5000.",
+              "format": "uint32",
+              "maximum": 20000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "max_missing_pct": {
+              "default": 20,
+              "description": "With `apply: \"auto\"`: when a run would disable or remove more than this percentage\nof the source's streams, nothing is applied and the proposal waits for review.\nDefault: 20.",
+              "format": "uint32",
+              "maximum": 100,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "on_missing": {
+              "$ref": "#/$defs/ProvisionOnMissing",
+              "default": "disable",
+              "description": "What happens to a stream whose channel is gone from a `complete` answer: `disable`\n(default), `remove` or `keep`."
+            },
+            "params": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Values sent to the hook with every call (at most 16 entries of 256 characters), for\nexample the package to list. They are shown in the dashboard and the API: do not put\ncredentials here.",
+              "type": "object"
+            },
+            "refresh_s": {
+              "default": 3600,
+              "description": "Seconds between two runs. 0 asks only on demand (\"Run now\"), else 60 to 604800.\nDefault: 3600.",
+              "format": "uint32",
+              "maximum": 604800,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "template": {
+              "description": "Id of the template stream: a stream that must be disabled (it is never started) and\nis never changed by provisioning. A new channel becomes a copy of it with the\nprovider's fields on top; everything the provider does not own (outputs, processing,\nDVR, backup policy, access) comes from the template once and belongs to the operator\nafterwards.",
+              "type": "string"
+            },
+            "type": {
+              "const": "discover",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "hook",
+            "template"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Psi": {
       "additionalProperties": false,
       "description": "PSI handling.",
@@ -14088,7 +14693,7 @@
       ]
     },
     "ResolveOnError": {
-      "description": "What an `input_resolve` endpoint does when it fails or does not answer.",
+      "description": "What an `input_resolve` or `output_resolve` endpoint does when it fails or does not answer.",
       "oneOf": [
         {
           "const": "fail",
@@ -14097,7 +14702,7 @@
         },
         {
           "const": "configured",
-          "description": "Open the address configured on the input, as if it had no hook.",
+          "description": "Open the address configured on the input or output, as if it had no hook.",
           "type": "string"
         }
       ]
@@ -14878,6 +15483,26 @@
       ],
       "type": "object"
     },
+    "SessionHookEvent": {
+      "description": "The events a `session_events` endpoint can be sent.",
+      "oneOf": [
+        {
+          "const": "start",
+          "description": "A viewer session started (`session.start`).",
+          "type": "string"
+        },
+        {
+          "const": "update",
+          "description": "A progress record of every session still open, every `update_s` seconds\n(`session.update`), for accounting of sessions that run for days.",
+          "type": "string"
+        },
+        {
+          "const": "end",
+          "description": "A viewer session ended (`session.end`), with its duration and bytes.",
+          "type": "string"
+        }
+      ]
+    },
     "SessionStats": {
       "additionalProperties": false,
       "description": "What gammity records about the viewing sessions of its clients (HTTP-TS, HLS, DASH, SRT).\nThe records feed the statistics page, `GET /api/v1/stats/*` and the CSV export, and the\n`session_start`/`session_end` webhook events, the InfluxDB `gammity_session` measurement\nand the `gammity_sessions_ended_total` Prometheus counters.",
@@ -15629,6 +16254,17 @@
           "$ref": "#/$defs/Processing",
           "default": {},
           "description": "Processing of the transport stream."
+        },
+        "provisioned": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Provisioned"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set on a stream that a provisioning source made (`provisioning.sources`): the source\nand the channel key at the provider. It links the stream to its channel, so the id can\nbe renamed. Written by provisioning; remove it to take the stream over."
         },
         "quality": {
           "$ref": "#/$defs/StreamQuality",
@@ -19199,6 +19835,16 @@
           "const": "rule_resolved",
           "description": "The problem of an alert rule is gone for the rule's `clear_s`.",
           "type": "string"
+        },
+        {
+          "const": "hook_queue_dropping",
+          "description": "A hook endpoint of the notify kind (`session_events`) is dropping events: its on-disk\nspool is full, its events grew too old while the receiver was away, the hand-off\nqueue to the spool is full, or the disk failed. Batches the receiver refused are\ncounted but not reported. Once per episode. The stream is empty, `input` names the\nhook id, `reason` how many were dropped and why.",
+          "type": "string"
+        },
+        {
+          "const": "provisioning_pending",
+          "description": "A provisioning source has a proposal that waits for review: an automatic apply was\nheld back (too many channels gone, or an item that does not validate). The stream is\nempty, `input` names the source, `reason` why.",
+          "type": "string"
         }
       ]
     },
@@ -19316,6 +19962,11 @@
         "$ref": "#/$defs/Multiplex"
       },
       "type": "array"
+    },
+    "provisioning": {
+      "$ref": "#/$defs/Provisioning",
+      "default": {},
+      "description": "Provisioning: sources that create and update streams from an external list, such as a\nprovider's channels. See docs/hooks-source-discover.md."
     },
     "rtmp": {
       "$ref": "#/$defs/RtmpConfig",

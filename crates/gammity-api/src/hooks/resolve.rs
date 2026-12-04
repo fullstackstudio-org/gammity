@@ -1,7 +1,7 @@
 //! `input.resolve`: the [`InputResolver`] the input drivers ask through their
 //! [`ResolveGate`](gammity_core::ResolveGate) (docs/hooks.md, "input.resolve").
 //!
-//! Per binding (hook, stream, input):
+//! Per binding (hook, stream, input), with the shared logic of [`super::binding`]:
 //!
 //! - **Cache**: an answer is used while its `ttl_s` lasts (clamped to 0..=86400), else the
 //!   hook's `cache_s` (0: ask on every connect). `Rejected`, `Expiring` and `Probe` skip it.
@@ -19,13 +19,12 @@
 //!   loopback, link-local, unspecified and multicast literals and `localhost` only when listed.
 //!   A failed check is a hook failure whose message names the rule, never the URL.
 
-use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use gammity_config::model::{Config, HookEndpoint, InputResolveHook, ResolveOnError};
+use gammity_config::model::{Config, HookEndpoint, InputResolveHook};
 use gammity_config::{ConfigStore, redact};
 use gammity_core::resolve::is_special;
 use gammity_core::{
@@ -34,8 +33,8 @@ use gammity_core::{
 };
 use reqwest::Url;
 use serde_json::{Map, Value, json};
-use tokio::sync::watch;
 
+use super::binding::{Ask, BindingTable, BindingTarget, CallAnswer, Outcome, Policy};
 use super::{CallOpts, HookAnswer, HookCaller, HookSet};
 
 /// Longest address in an answer.
@@ -48,8 +47,7 @@ pub const MAX_HEADERS: usize = 16;
 pub const MAX_VALUE_LEN: usize = 4096;
 /// Longest `ttl_s`.
 pub const MAX_TTL_S: u64 = 86_400;
-/// At most one call per binding in this time.
-pub const RATE_LIMIT: Duration = Duration::from_secs(1);
+pub use super::binding::RATE_LIMIT;
 /// Headers an answer may not set.
 const DENIED_HEADERS: &[&str] = &[
     "host",
@@ -63,38 +61,13 @@ const DENIED_HEADERS: &[&str] = &[
 pub struct HookResolver {
     store: ConfigStore,
     hooks: Arc<HookSet>,
-    bindings: Mutex<Bindings>,
+    bindings: BindingTable<ResolvedTarget>,
 }
 
-#[derive(Default)]
-struct Bindings {
-    /// The config the entries were last pruned against.
-    config: Weak<Config>,
-    map: HashMap<String, Arc<Binding>>,
-}
-
-#[derive(Default)]
-struct Binding {
-    state: Mutex<BindingState>,
-}
-
-#[derive(Default)]
-struct BindingState {
-    /// The caller the cache belongs to: a rebuilt caller (changed definition) starts empty.
-    caller: Weak<HookCaller>,
-    /// The last good answer and when it stops being usable as fresh.
-    good: Option<Good>,
-    /// The last call: when, and what it gave.
-    last: Option<(Instant, ResolveOutcome)>,
-    /// A call in flight; other requests wait for its outcome.
-    flight: Option<watch::Receiver<Option<ResolveOutcome>>>,
-}
-
-#[derive(Clone)]
-struct Good {
-    target: Arc<ResolvedTarget>,
-    /// Fresh until (none: not cacheable, `ttl` 0).
-    fresh_until: Instant,
+impl BindingTarget for ResolvedTarget {
+    fn set_origin(&mut self, origin: TargetOrigin) {
+        self.origin = origin;
+    }
 }
 
 impl std::fmt::Debug for HookResolver {
@@ -108,24 +81,10 @@ impl HookResolver {
     #[must_use]
     pub fn new(store: ConfigStore, hooks: Arc<HookSet>) -> Self {
         Self {
+            bindings: BindingTable::new(store.clone(), binding_still_configured),
             store,
             hooks,
-            bindings: Mutex::new(Bindings::default()),
         }
-    }
-
-    /// The binding of `request`, dropping the bindings that left the config.
-    fn binding(&self, config: &Arc<Config>, request: &ResolveRequest) -> Arc<Binding> {
-        let mut bindings = self.bindings.lock().unwrap_or_else(PoisonError::into_inner);
-        let current = Arc::downgrade(config);
-        if !Weak::ptr_eq(&bindings.config, &current) {
-            bindings.config = current;
-            let effective = self.store.effective();
-            bindings
-                .map
-                .retain(|key, _| binding_still_configured(&effective, config, key));
-        }
-        Arc::clone(bindings.map.entry(binding_key(request)).or_default())
     }
 
     async fn resolve_inner(&self, request: ResolveRequest) -> ResolveOutcome {
@@ -144,161 +103,56 @@ impl HookResolver {
         if !def.enabled {
             return ResolveOutcome::Configured;
         }
-        let binding = self.binding(&config, &request);
-        loop {
-            let step = {
-                let mut state = binding.state.lock().unwrap_or_else(PoisonError::into_inner);
-                if !Weak::ptr_eq(&state.caller, &Arc::downgrade(&caller)) {
-                    *state = BindingState {
-                        caller: Arc::downgrade(&caller),
-                        ..BindingState::default()
-                    };
-                }
-                // The address was refused: neither the cache, nor the rate limit, nor a stale
-                // answer may hand it out again.
-                if request.reason == ResolveReason::Rejected {
-                    state.good = None;
-                    state.last = None;
-                }
-                let now = Instant::now();
-                if !request.reason.skips_cache()
-                    && let Some(good) = &state.good
-                    && now < good.fresh_until
-                {
-                    caller.stats().note_cache_hit();
-                    let mut target = (*good.target).clone();
-                    target.origin = TargetOrigin::Cached;
-                    Step::Done(ResolveOutcome::Resolved(Arc::new(target)))
-                } else if let Some(rx) = &state.flight {
-                    Step::Wait(rx.clone())
-                } else if request.reason != ResolveReason::Probe
-                    && let Some((at, outcome)) = &state.last
-                    && now.duration_since(*at) < RATE_LIMIT
-                {
-                    Step::Done(outcome.clone())
-                } else {
-                    let (tx, rx) = watch::channel(None);
-                    state.flight = Some(rx);
-                    Step::Call(tx)
-                }
-            };
-            match step {
-                Step::Done(outcome) => return outcome,
-                Step::Call(tx) => {
-                    // Clears the flight should this future be dropped mid-call.
-                    let mut flight = FlightGuard {
-                        binding: &binding,
-                        armed: true,
-                    };
-                    let outcome = self.call(&caller, &def, &binding, &request).await;
-                    flight.armed = false;
-                    {
-                        let mut state =
-                            binding.state.lock().unwrap_or_else(PoisonError::into_inner);
-                        state.flight = None;
-                        state.last = Some((Instant::now(), outcome.clone()));
-                    }
-                    let _ = tx.send(Some(outcome.clone()));
-                    return outcome;
-                }
-                Step::Wait(mut rx) => {
-                    // The call of another request; when its owner went away, ask ourselves.
-                    if let Ok(outcome) = rx.wait_for(Option::is_some).await
-                        && let Some(outcome) = outcome.clone()
-                    {
-                        return outcome;
-                    }
-                }
-            }
-        }
-    }
-
-    /// One call of the hook, and what it means for this request.
-    async fn call(
-        &self,
-        caller: &HookCaller,
-        def: &InputResolveHook,
-        binding: &Binding,
-        request: &ResolveRequest,
-    ) -> ResolveOutcome {
-        let fields = request_fields(request);
-        let answer = caller.call(&fields, CallOpts::resolve()).await;
-        let failure = match answer {
-            Ok(HookAnswer::Answer(bytes)) => match check_answer(&bytes, def, request) {
-                Ok((target, ttl)) => {
-                    let target = Arc::new(target);
-                    binding
-                        .state
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .good = Some(Good {
-                        target: Arc::clone(&target),
-                        fresh_until: Instant::now() + ttl,
-                    });
-                    return ResolveOutcome::Resolved(target);
-                }
-                Err(rule) => {
-                    tracing::warn!(target: "gammity_api::hooks", hook = %request.hook, stream = %request.stream, input = %request.input, "hook answer refused: {rule}");
-                    format!("hook `{}` gave an unusable answer: {rule}", request.hook)
-                }
-            },
-            Ok(HookAnswer::NoOpinion) => return ResolveOutcome::Configured,
-            Ok(HookAnswer::Refused { status, reason }) => {
-                return ResolveOutcome::Unavailable {
-                    reason: match reason {
-                        Some(r) => format!("hook `{}` refused ({status}): {r}", request.hook),
-                        None => format!("hook `{}` refused ({status})", request.hook),
-                    },
-                };
-            }
-            Err(f) => format!("hook `{}` failed: {f}", request.hook),
+        let ask = Ask {
+            skips_cache: request.reason.skips_cache(),
+            skips_rate_limit: request.reason == ResolveReason::Probe,
+            rejected: request.reason == ResolveReason::Rejected,
         };
-        // A failure: an old answer, else the failure policy.
-        if request.reason != ResolveReason::Rejected {
-            let good = binding
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .good
-                .clone();
-            if let Some(good) = good
-                && Instant::now()
-                    < good.fresh_until + Duration::from_secs(u64::from(def.max_stale_s))
-            {
-                caller.stats().note_stale();
-                let mut target = (*good.target).clone();
-                target.origin = TargetOrigin::Stale;
-                return ResolveOutcome::Resolved(Arc::new(target));
-            }
-        }
-        match def.on_error {
-            ResolveOnError::Fail => ResolveOutcome::Unavailable { reason: failure },
-            ResolveOnError::Configured => ResolveOutcome::Configured,
+        let policy = Policy {
+            max_stale: Duration::from_secs(u64::from(def.max_stale_s)),
+            on_error: def.on_error,
+        };
+        let outcome = self
+            .bindings
+            .decide(&config, &caller, binding_key(&request), ask, policy, || {
+                call(&caller, &def, &request)
+            })
+            .await;
+        match outcome {
+            Outcome::Resolved(target) => ResolveOutcome::Resolved(target),
+            Outcome::Configured => ResolveOutcome::Configured,
+            Outcome::Unavailable { reason } => ResolveOutcome::Unavailable { reason },
         }
     }
 }
 
-enum Step {
-    Done(ResolveOutcome),
-    Wait(watch::Receiver<Option<ResolveOutcome>>),
-    Call(watch::Sender<Option<ResolveOutcome>>),
-}
-
-/// Clears the call in flight of a binding when the calling request goes away.
-struct FlightGuard<'a> {
-    binding: &'a Binding,
-    armed: bool,
-}
-
-impl Drop for FlightGuard<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            self.binding
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .flight = None;
-        }
+/// One call of the hook, and what its answer is worth.
+async fn call(
+    caller: &HookCaller,
+    def: &InputResolveHook,
+    request: &ResolveRequest,
+) -> CallAnswer<ResolvedTarget> {
+    let fields = request_fields(request);
+    match caller.call(&fields, CallOpts::resolve()).await {
+        Ok(HookAnswer::Answer(bytes)) => match check_answer(&bytes, def, request) {
+            Ok((target, ttl)) => CallAnswer::Target { target, ttl },
+            Err(rule) => {
+                tracing::warn!(target: "gammity_api::hooks", hook = %request.hook, stream = %request.stream, input = %request.input, "hook answer refused: {rule}");
+                CallAnswer::Failed {
+                    reason: format!("hook `{}` gave an unusable answer: {rule}", request.hook),
+                }
+            }
+        },
+        Ok(HookAnswer::NoOpinion) => CallAnswer::NoOpinion,
+        Ok(HookAnswer::Refused { status, reason }) => CallAnswer::Refused {
+            reason: match reason {
+                Some(r) => format!("hook `{}` refused ({status}): {r}", request.hook),
+                None => format!("hook `{}` refused ({status})", request.hook),
+            },
+        },
+        Err(f) => CallAnswer::Failed {
+            reason: format!("hook `{}` failed: {f}", request.hook),
+        },
     }
 }
 
@@ -327,18 +181,16 @@ fn binding_key(r: &ResolveRequest) -> String {
     key
 }
 
-/// Whether the binding `key` still names an input with `resolve` in one of the configs.
-fn binding_still_configured(effective: &Config, file: &Config, key: &str) -> bool {
+/// Whether the binding `key` still names an input with `resolve` in `config`.
+fn binding_still_configured(config: &Config, key: &str) -> bool {
     let mut parts = key.split('\0');
     let (Some(hook), Some(stream), Some(input)) = (parts.next(), parts.next(), parts.next()) else {
         return false;
     };
-    [effective, file].iter().any(|c| {
-        c.stream(stream).is_some_and(|s| {
-            s.inputs
-                .iter()
-                .any(|i| i.id() == input && i.resolve().is_some_and(|r| r.hook == hook))
-        })
+    config.stream(stream).is_some_and(|s| {
+        s.inputs
+            .iter()
+            .any(|i| i.id() == input && i.resolve().is_some_and(|r| r.hook == hook))
     })
 }
 
@@ -402,25 +254,7 @@ pub(crate) fn check_answer(
                 return Err(format!("more than {MAX_HEADERS} headers"));
             }
             for (name, v) in map {
-                let lower = name.to_ascii_lowercase();
-                if DENIED_HEADERS.contains(&lower.as_str()) || lower.starts_with("proxy-") {
-                    return Err(format!("the header `{name}` may not be set by a hook"));
-                }
-                if name.is_empty()
-                    || !name
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
-                {
-                    return Err("a header name is not valid".to_owned());
-                }
-                let v = v
-                    .as_str()
-                    .ok_or_else(|| format!("the header `{name}` is not a string"))?;
-                if v.len() > MAX_VALUE_LEN || v.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
-                {
-                    return Err(format!("the value of header `{name}` is not valid"));
-                }
-                headers.push((name.clone(), v.to_owned()));
+                headers.push(check_header(name, v)?);
             }
         }
     }
@@ -500,6 +334,33 @@ pub(crate) fn check_answer(
     ))
 }
 
+/// A header of an answer, checked: not on the deny list (hop-by-hop, `Host`, `Proxy-*`), a
+/// valid name, and a string value of at most [`MAX_VALUE_LEN`] bytes without line breaks.
+///
+/// # Errors
+///
+/// The rule the header breaks (never its value).
+pub(crate) fn check_header(name: &str, value: &Value) -> Result<(String, String), String> {
+    let lower = name.to_ascii_lowercase();
+    if DENIED_HEADERS.contains(&lower.as_str()) || lower.starts_with("proxy-") {
+        return Err(format!("the header `{name}` may not be set by a hook"));
+    }
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+    {
+        return Err("a header name is not valid".to_owned());
+    }
+    let v = value
+        .as_str()
+        .ok_or_else(|| format!("the header `{name}` is not a string"))?;
+    if v.len() > MAX_VALUE_LEN || v.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
+        return Err(format!("the value of header `{name}` is not valid"));
+    }
+    Ok((name.to_owned(), v.to_owned()))
+}
+
 /// A checked URL and whether its host is listed in `allowed_hosts`.
 fn check_url(
     raw: &str,
@@ -526,31 +387,83 @@ fn check_url(
     if kind == ResolveKind::Srt && url.port().is_none() {
         return Err(format!("`{what}` must be srt://host:port"));
     }
-    let listed = patterns.matches(&host);
-    if !patterns.is_empty() && !listed {
+    let listed = host_policy(&host, patterns, what, false)?;
+    Ok((url, listed))
+}
+
+/// The host policy shared by every address a hook names: with `allowed_hosts` the host must
+/// match an entry; loopback, link-local, unspecified and (unless `multicast_ok`) multicast
+/// literals and `localhost` only when listed. Returns whether the host is listed.
+pub(crate) fn host_policy(
+    host: &HostOf,
+    patterns: &HostPatterns,
+    what: &str,
+    multicast_ok: bool,
+) -> Result<bool, String> {
+    let listed = patterns.matches(host);
+    // A multicast group has no owner to list: where the type takes one, it always passes.
+    let free_multicast = multicast_ok && matches!(host, HostOf::Ip(ip) if ip.is_multicast());
+    if !patterns.is_empty() && !listed && !free_multicast {
         return Err(format!("the host of `{what}` is not in allowed_hosts"));
     }
-    let special = match &host {
+    let special = match host {
         HostOf::Name(d) => d == "localhost" || d.ends_with(".localhost"),
-        HostOf::Ip(ip) => is_special(*ip),
+        HostOf::Ip(ip) => is_special(*ip) && !(multicast_ok && ip.is_multicast()),
     };
     if special && !listed {
         return Err(format!(
             "the host of `{what}` is a local, link-local or multicast address that allowed_hosts does not list"
         ));
     }
-    Ok((url, listed))
+    Ok(listed)
+}
+
+/// Checks the address of an input a provisioning answer names (`url` for `http`, `hls`,
+/// `rtsp`, `rtmp`; `srt://host:port` for `srt`) against the scheme of the type, the length
+/// limit and the host policy of `input.resolve`, with the `allowed_hosts` of the endpoint.
+///
+/// # Errors
+///
+/// The rule the address breaks (never the address).
+pub(crate) fn check_input_url(
+    raw: &str,
+    kind: ResolveKind,
+    allowed_hosts: &[String],
+    what: &str,
+) -> Result<(), String> {
+    check_url(raw, kind, &HostPatterns::new(allowed_hosts), what).map(|_| ())
+}
+
+/// Checks the address of a `udp` input against the host policy of `input.resolve`: a
+/// multicast group is fine (even with `allowed_hosts`), loopback, link-local and unspecified addresses only when listed
+/// in `allowed_hosts`.
+///
+/// # Errors
+///
+/// The rule the address breaks (never the address).
+pub(crate) fn check_udp_address(
+    ip: IpAddr,
+    allowed_hosts: &[String],
+    what: &str,
+) -> Result<(), String> {
+    host_policy(
+        &HostOf::Ip(ip),
+        &HostPatterns::new(allowed_hosts),
+        what,
+        true,
+    )
+    .map(|_| ())
 }
 
 /// The entries of `allowed_hosts`.
-struct HostPatterns {
+pub(crate) struct HostPatterns {
     exact: Vec<String>,
     suffixes: Vec<String>,
     ips: Vec<IpAddr>,
 }
 
 impl HostPatterns {
-    fn new(entries: &[String]) -> Self {
+    pub(crate) fn new(entries: &[String]) -> Self {
         let mut p = Self {
             exact: Vec::new(),
             suffixes: Vec::new(),
@@ -570,11 +483,11 @@ impl HostPatterns {
         p
     }
 
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.exact.is_empty() && self.suffixes.is_empty() && self.ips.is_empty()
     }
 
-    fn matches(&self, host: &HostOf) -> bool {
+    pub(crate) fn matches(&self, host: &HostOf) -> bool {
         match host {
             HostOf::Name(d) => {
                 self.exact.contains(d) || self.suffixes.iter().any(|s| d.ends_with(s.as_str()))
@@ -585,13 +498,13 @@ impl HostPatterns {
 }
 
 /// The host of a URL: a name (lower case, without a trailing dot) or an address.
-enum HostOf {
+pub(crate) enum HostOf {
     Name(String),
     Ip(IpAddr),
 }
 
 impl HostOf {
-    fn parse(host: &str) -> Self {
+    pub(crate) fn parse(host: &str) -> Self {
         let bare = host.trim_start_matches('[').trim_end_matches(']');
         match bare.parse::<IpAddr>() {
             Ok(ip) => Self::Ip(ip),

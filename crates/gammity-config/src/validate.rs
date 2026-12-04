@@ -39,6 +39,7 @@ mod ladder;
 mod link;
 mod modulator;
 mod monitoring;
+mod provisioning;
 mod push;
 mod rtmp;
 mod rtsp;
@@ -413,6 +414,7 @@ impl Validator {
         self.link_upstream_index(c);
         self.hooks(c);
         self.streams(c);
+        self.provisioning(c);
         self.stream_references(c);
         self.multiplexes(c);
         self.ui(c);
@@ -1857,6 +1859,7 @@ impl Validator {
     }
 
     fn output(&mut self, base: &str, stream_id: &str, output: &Output) {
+        self.output_resolve(base, output);
         match output {
             Output::Udp(o) => {
                 self.udp_output(base, o);

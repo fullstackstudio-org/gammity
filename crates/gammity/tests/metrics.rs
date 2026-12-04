@@ -87,7 +87,7 @@ fn parse(text: &str) -> HashMap<String, f64> {
                     assert!(
                         [
                             "stream", "input", "output", "protocol", "state", "version", "reason",
-                            "le", "hook", "point", "result"
+                            "le", "hook", "point", "result", "source", "action"
                         ]
                         .contains(&k),
                         "unexpected label {k}"
@@ -361,4 +361,105 @@ async fn hook_calls_show_in_the_metrics() {
     assert!(m.contains_key("gammity_hook_call_duration_seconds_sum{hook=\"provider\"}"));
     assert!(m.contains_key("gammity_hook_cache_total{hook=\"provider\",result=\"hit\"}"));
     assert!(m.contains_key("gammity_hook_cache_total{hook=\"provider\",result=\"stale\"}"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn queue_and_provisioning_families_show_in_the_metrics() {
+    // A session receiver (its queue) and a channel list (its pending proposal).
+    let app = axum::Router::new()
+        .route(
+            "/sessions",
+            axum::routing::post(|| async { axum::Json(serde_json::json!({})) }),
+        )
+        .route(
+            "/discover",
+            axum::routing::post(|| async {
+                axum::Json(serde_json::json!({
+                    "complete": true,
+                    "channels": [
+                        { "key": "a1", "name": "One", "inputs": [
+                            { "type": "http", "id": "main", "url": "http://127.0.0.1:9/a1.ts" }] },
+                        { "key": "b2", "name": "Two", "inputs": [
+                            { "type": "http", "id": "main", "url": "http://127.0.0.1:9/b2.ts" }] }
+                    ]
+                }))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let text = format!(
+        r#"{{ "version": 1,
+            "hooks": {{ "endpoints": [
+              {{ "type": "session_events", "id": "billing", "timeout_ms": 1000,
+                 "url": "http://127.0.0.1:{port}/sessions" }},
+              {{ "type": "source_discover", "id": "channels", "allowed_hosts": ["127.0.0.1"],
+                 "url": "http://127.0.0.1:{port}/discover", "timeout_ms": 1000 }} ] }},
+            "provisioning": {{ "sources": [{{ "type": "discover", "id": "prov",
+                 "hook": "channels", "template": "tpl", "refresh_s": 0 }}] }},
+            "streams": [
+              {{ "id": "tpl", "enabled": false, "inputs": [], "outputs": [] }},
+              {{ "id": "h", "inputs": [{{ "type": "file", "id": "f", "path": "{}" }}],
+                 "outputs": [{{ "type": "http_ts", "id": "http" }}] }}] }}"#,
+        fixture("h264_aac_spts.ts")
+    );
+    let s = Server::start("metrics-queue-prov", &text).await;
+    gammity_api::hooks::start_background(&s.api, s.cancel.child_token());
+    let run = s
+        .call_json(
+            Method::POST,
+            "/api/v1/provisioning/prov/run",
+            None,
+            &serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(run.status, StatusCode::OK, "{}", run.text);
+
+    let r = s.get("/metrics").await;
+    let m = parse(&r.text);
+    // The queue of the notify endpoint, with all five reasons, at zero.
+    assert_eq!(m["gammity_hook_queue_events{hook=\"billing\"}"], 0.0);
+    assert_eq!(m["gammity_hook_queue_bytes{hook=\"billing\"}"], 0.0);
+    for reason in [
+        "queue_full",
+        "spool_full",
+        "expired",
+        "refused",
+        "disk_error",
+    ] {
+        assert_eq!(
+            m[&format!("gammity_hook_dropped_total{{hook=\"billing\",reason=\"{reason}\"}}")],
+            0.0,
+            "{reason}"
+        );
+    }
+    // Only a notify endpoint has a queue.
+    assert!(!m.contains_key("gammity_hook_queue_events{hook=\"channels\"}"));
+    // The existing families carry the new hook points.
+    assert!(m.contains_key(
+        "gammity_hook_calls_total{hook=\"billing\",point=\"session.events\",result=\"ok\"}"
+    ));
+    assert!(
+        m["gammity_hook_calls_total{hook=\"channels\",point=\"source.discover\",result=\"ok\"}"]
+            >= 1.0
+    );
+    // The pending proposal by action and the time of the last good run.
+    assert_eq!(
+        m["gammity_provisioning_pending{source=\"prov\",action=\"add\"}"],
+        2.0
+    );
+    for action in ["update", "enable", "disable", "remove"] {
+        assert_eq!(
+            m[&format!("gammity_provisioning_pending{{source=\"prov\",action=\"{action}\"}}")],
+            0.0,
+            "{action}"
+        );
+    }
+    let at = m["gammity_provisioning_last_success_timestamp_seconds{source=\"prov\"}"];
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    assert!((now - at).abs() < 120.0, "{at} vs {now}");
+    assert!(!r.text.contains("127.0.0.1"), "no address in the metrics");
 }

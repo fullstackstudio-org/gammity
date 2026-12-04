@@ -267,3 +267,31 @@ async fn a_closed_gate_neither_connects_nor_sends() {
     assert_eq!(origin.seen().len(), 1, "no new connection");
     out.stop().await;
 }
+
+#[test]
+fn a_refreshed_answer_that_expired_is_not_used() {
+    use gammity_core::{AddressGuard, OutputResolveOutcome, ResolvedPushTarget, TargetOrigin};
+    let now = Instant::now();
+    let answer = |valid_until: Option<Instant>| {
+        OutputResolveOutcome::Resolved(Arc::new(ResolvedPushTarget {
+            url: Some("https://ingest.example.net/x.ts".into()),
+            key: None,
+            streamid: None,
+            passphrase: None,
+            headers: Vec::new(),
+            auth: None,
+            valid_until,
+            origin: TargetOrigin::Fresh,
+            guard: AddressGuard::any(),
+            same_host: true,
+        }))
+    };
+    let later = now + std::time::Duration::from_secs(60);
+    assert!(still_valid(&answer(Some(later)), now));
+    // Expired during a long connection: the next connect asks the hook again.
+    assert!(!still_valid(&answer(Some(now)), now));
+    assert!(!still_valid(&answer(Some(now)), later));
+    // No lifetime: asked again at every connect.
+    assert!(!still_valid(&answer(None), now));
+    assert!(still_valid(&OutputResolveOutcome::Configured, now));
+}

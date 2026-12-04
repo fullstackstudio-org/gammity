@@ -16,6 +16,13 @@
 //! Authentication is `none`, `basic`, `bearer` or `sigv4` (signed with an unsigned payload
 //! hash, which S3-compatible stores accept over https). Redirects are followed only within the
 //! same host. Header values and credentials never reach a log line.
+//!
+//! With `resolve` (`output.resolve`) the destination, headers and credentials come from a hook
+//! before every connection (`start`, then `reconnect`; `rejected` after the server refused
+//! the credentials with `401`, `403` or an expired S3 token). When the answer has an expiry,
+//! a refresh runs shortly before it beside the connection; its answer is used at the next
+//! reconnect (a working connection is never cut for it). A hook without a destination makes
+//! the attempt fail with its reason, and the normal backoff applies.
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -27,15 +34,17 @@ use bytes::Bytes;
 use gammity_config::model::HttpPushOutput;
 use gammity_core::gate::{SESSION_STOP, SendGate};
 use gammity_core::{
-    Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId, OutputStatus, StreamId,
+    Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId, OutputResolveOutcome,
+    OutputStatus, StreamId,
 };
 use http_body::Frame;
 use reqwest::header::CONTENT_TYPE;
 use tokio::sync::mpsc;
 
 use crate::push::{
-    PushConfig, PushRegistry, PushStats, Uploader, display_target, error_chain, sigv4,
+    PushConfig, PushRegistry, PushStats, Uploader, display_target, error_chain, sigv4, uploader_for,
 };
+use crate::resolve::{Asked, CallerResolving, REJECT_BODY_LIMIT, Refresh, push_rejects};
 use crate::{OutputBuildError, PlayRegistry};
 
 /// Chunks that may wait for the connection (a chunk is a few dozen KiB at most).
@@ -107,6 +116,20 @@ impl HttpPushFactory {
         })
     }
 
+    /// Binds the output to its `resolve` hook (`output.resolve`) through `gate`; nothing
+    /// without `resolve`.
+    #[must_use]
+    pub fn with_resolve(mut self, gate: &gammity_core::OutputResolveGate) -> Self {
+        self.cfg.bind(
+            gate,
+            self.stream.as_str(),
+            self.output.as_str(),
+            gammity_core::OutputResolveKind::HttpPush,
+            &self.stats,
+        );
+        self
+    }
+
     /// Counters shared by every output this factory creates.
     #[must_use]
     pub fn stats(&self) -> Arc<PushStats> {
@@ -131,8 +154,13 @@ struct HttpPushTask {
 enum End {
     /// Cancelled or the stream stopped: the output ends.
     Stop,
-    /// The connection could not be made or was lost; `carried` tells whether it took data.
-    Lost { reason: String, carried: bool },
+    /// The connection could not be made or was lost; `carried` tells whether it took data,
+    /// `rejected` the status with which the server refused the credentials.
+    Lost {
+        reason: String,
+        carried: bool,
+        rejected: Option<u16>,
+    },
     /// The send gate stayed closed for [`SESSION_STOP`]: the upload was ended on purpose.
     Gated,
 }
@@ -146,6 +174,11 @@ impl Output for HttpPushTask {
                 .register(f.stream.as_str(), f.output.as_str(), Arc::clone(&f.stats));
         let target = f.cfg.target();
         let mut delay = f.base_delay;
+        // `output.resolve`: the hook binding and the refresh beside the connection.
+        let mut resolving = f
+            .cfg
+            .binding()
+            .map(|b| (CallerResolving::new(Arc::clone(b)), Refresh::default()));
         loop {
             // Connect only while the send gate is open: a node waiting for its fence never
             // opens a second upload at the destination.
@@ -164,13 +197,22 @@ impl Output for HttpPushTask {
                 }
             }
             ctx.set_status(OutputStatus::Starting);
-            let (reason, carried) = match self.connection(&mut ctx).await {
+            let (reason, carried) = match self.connection(&mut ctx, resolving.as_mut()).await {
                 End::Stop => return Ok(()),
                 End::Gated => {
                     tracing::info!(stream = %f.stream, output = %f.output, "HTTP push to {target} ended: the cluster fence closed its gate");
                     continue;
                 }
-                End::Lost { reason, carried } => (reason, carried),
+                End::Lost {
+                    reason,
+                    carried,
+                    rejected,
+                } => {
+                    if let Some((r, _)) = resolving.as_mut() {
+                        r.ended(carried, rejected);
+                    }
+                    (reason, carried)
+                }
             };
             if carried {
                 delay = f.base_delay;
@@ -196,18 +238,69 @@ impl Output for HttpPushTask {
     }
 }
 
+/// Whether a refreshed `outcome` may still be used at `now`: not a resolved answer whose
+/// lifetime has run out (or that has none: such an answer is asked for at every connect).
+fn still_valid(outcome: &OutputResolveOutcome, now: Instant) -> bool {
+    match outcome {
+        OutputResolveOutcome::Resolved(t) => t.valid_until.is_some_and(|until| until > now),
+        OutputResolveOutcome::Configured | OutputResolveOutcome::Unavailable { .. } => true,
+    }
+}
+
 impl HttpPushTask {
-    /// One connection: the request with the stream as its body, until it ends.
-    async fn connection(&self, ctx: &mut OutputCtx) -> End {
+    /// The client of the next connection: the configured one, or what the hook says.
+    async fn uploader(
+        &self,
+        ctx: &OutputCtx,
+        resolving: Option<&mut (CallerResolving, Refresh)>,
+    ) -> Result<Uploader, End> {
         let f = &self.factory;
         let lost = |reason: String| End::Lost {
             reason,
             carried: false,
+            rejected: None,
         };
-        // Resolved on every attempt, so a changed environment variable is picked up.
-        let uploader = match Uploader::new(&f.cfg) {
+        let Some((r, refresh)) = resolving else {
+            // Resolved on every attempt, so a changed environment variable is picked up.
+            return Uploader::new(&f.cfg).map_err(lost);
+        };
+        // A refresh that answered during the last connection is used now, unless the server
+        // refused the credentials since or the answer expired meanwhile (a long connection):
+        // then the hook is asked again.
+        let fresh = refresh
+            .take()
+            .filter(|_| !r.rejected_pending())
+            .filter(|o| still_valid(o, Instant::now()));
+        let outcome = match fresh {
+            Some(o) => o,
+            None => match r.next(&ctx.cancel, &ctx.gate).await {
+                Asked::Outcome(o) => o,
+                Asked::Gated => return Err(End::Gated),
+                Asked::Cancelled => return Err(End::Stop),
+            },
+        };
+        match uploader_for(&f.cfg, &outcome) {
+            Ok((uploader, until)) => {
+                refresh.plan(&r.binding, &ctx.cancel, &ctx.gate, Instant::now(), until);
+                Ok(uploader)
+            }
+            Err(reason) => {
+                refresh.stop();
+                Err(lost(reason))
+            }
+        }
+    }
+
+    /// One connection: the request with the stream as its body, until it ends.
+    async fn connection(
+        &self,
+        ctx: &mut OutputCtx,
+        resolving: Option<&mut (CallerResolving, Refresh)>,
+    ) -> End {
+        let f = &self.factory;
+        let uploader = match self.uploader(ctx, resolving).await {
             Ok(u) => u,
-            Err(e) => return lost(e),
+            Err(end) => return end,
         };
         let url = uploader.exact_url().clone();
         let verb = uploader.method().clone();
@@ -233,7 +326,13 @@ impl HttpPushTask {
         // Made once: the other branches of the loop must not restart its clock.
         let gated = gate.closed_for(SESSION_STOP);
         tokio::pin!(gated);
-        tracing::info!(stream = %f.stream, output = %f.output, "HTTP push sending to {}", display_target(&url));
+        // A resolved destination is never shown: the configured one stands for it.
+        let shown = if f.cfg.binding().is_some() {
+            f.cfg.target()
+        } else {
+            display_target(&url)
+        };
+        tracing::info!(stream = %f.stream, output = %f.output, "HTTP push sending to {shown}");
         ctx.set_status(OutputStatus::Running);
 
         let timeout = f.cfg.timeout();
@@ -248,6 +347,7 @@ impl HttpPushTask {
                 answer = &mut send => {
                     f.stats.success(pending_bytes);
                     let carried = sent > 0;
+                    let mut rejected = None;
                     let reason = match answer {
                         Ok(resp) if resp.status().is_success() => {
                             format!("the server ended the request (HTTP {})", resp.status())
@@ -256,10 +356,25 @@ impl HttpPushTask {
                             "HTTP {}: a redirect to another host (or too many) is not followed",
                             resp.status()
                         ),
-                        Ok(resp) => format!("HTTP {}", resp.status()),
+                        Ok(mut resp) => {
+                            let status = resp.status();
+                            // The start of a `400` tells an expired S3 token.
+                            let mut head: Vec<u8> = Vec::new();
+                            if status.as_u16() == 400 {
+                                while head.len() < REJECT_BODY_LIMIT {
+                                    match resp.chunk().await {
+                                        Ok(Some(c)) => head.extend_from_slice(&c),
+                                        _ => break,
+                                    }
+                                }
+                            }
+                            rejected = push_rejects(status.as_u16(), &head)
+                                .then_some(status.as_u16());
+                            format!("HTTP {status}")
+                        }
                         Err(e) => error_chain(&e),
                     };
-                    return End::Lost { reason, carried };
+                    return End::Lost { reason, carried, rejected };
                 }
                 () = &mut gated => return End::Gated,
                 _ = tick.tick() => {
@@ -281,6 +396,7 @@ impl HttpPushTask {
                                 return End::Lost {
                                     reason: "the server does not take the data".to_owned(),
                                     carried: sent > 0,
+                                    rejected: None,
                                 };
                             }
                         }

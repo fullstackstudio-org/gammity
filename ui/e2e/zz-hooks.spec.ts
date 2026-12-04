@@ -7,6 +7,7 @@
 
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import { configInFile, login, reviewAndSave } from './helpers';
+import { pick } from './pick';
 
 const PASSWORD = 'e2e-password-1';
 const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
@@ -41,7 +42,10 @@ test.beforeAll(async ({ playwright }) => {
     id: STREAM,
     name: 'Hooked channel',
     inputs: [{ type: 'hls', id: 'main', url: 'http://127.0.0.1:9/live/index.m3u8' }],
-    outputs: [{ type: 'http_ts', id: 'ts' }],
+    outputs: [
+      { type: 'http_ts', id: 'ts' },
+      { type: 'rtmp', id: 'push', url: 'rtmp://127.0.0.1:9/live', key: 'e2e-not-a-real-key' },
+    ],
   };
   const reply = await api.post('/api/v1/streams', { data: stream, headers: { 'X-CSRF-Token': csrf, 'If-Match': await rev() } });
   expect(reply.ok(), await reply.text()).toBe(true);
@@ -176,4 +180,64 @@ test('an EPG source can be fetched through a hook, and the other source fields g
   await expect(page.getByText('XMLTV URL', { exact: true })).toHaveCount(0);
   await page.getByLabel('Type', { exact: true }).selectOption('xmltv');
   await expect(page.getByText('No hook delivers a guide yet')).toHaveCount(0);
+});
+
+/** The drawer of the RTMP push output, with its More options open. */
+async function openOutput(page: Page) {
+  await page.goto(`/#/streams/${STREAM}/outputs`);
+  await page.getByRole('button', { name: 'Edit output push' }).click();
+  const drawer = page.getByRole('dialog').filter({ has: page.getByRole('button', { name: 'Done' }) });
+  await drawer.getByRole('button', { name: /^More options/ }).click();
+  return drawer;
+}
+
+// These three run after the input specs above: the hook they add is the third one.
+test('without an output hook an output only points to Settings, Hooks', async ({ page }) => {
+  await login(page, 'admin');
+  const drawer = await openOutput(page);
+  const pointer = drawer.getByText(/add the hook in/);
+  await expect(pointer).toBeVisible();
+  await expect(pointer.getByRole('link', { name: 'Settings, Hooks' })).toHaveAttribute('href', '#/settings/hooks');
+  await expect(drawer.getByText('Get the address and key from a hook', { exact: true })).toHaveCount(0);
+});
+
+test('a hook for the address or key of a push output is added with its address only', async ({ page }) => {
+  await login(page, 'admin');
+  await page.goto('/#/settings/hooks');
+  await pick(page, page.getByRole('combobox', { name: 'Type of the new hook' }), /^Address or key of a push output/);
+  await page.getByRole('button', { name: 'Add hook' }).click();
+  const card = page.getByRole('region', { name: 'hook 3' });
+  await expect(card.getByLabel('Address to call')).toBeVisible();
+  await expect(card.getByText('Generated, shown this once')).toBeVisible();
+  await card.getByLabel('Address to call').fill('http://127.0.0.1:9/destination');
+  await card.getByText('More options').click();
+  await expect(card.getByLabel('Name')).toHaveValue('destination');
+  await reviewAndSave(page);
+  await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
+  const saved = hooksInFile().find((e) => e.id === 'destination');
+  expect(saved).toMatchObject({ type: 'output_resolve', url: 'http://127.0.0.1:9/destination' });
+  expect(typeof saved?.secret === 'string' && saved.secret.length >= 16 && saved.secret !== '***').toBe(true);
+  await expect(page.getByRole('region', { name: 'Hook status' }).locator('[data-hook="destination"]')).toContainText('No output uses it yet');
+});
+
+test('an RTMP output is bound to the hook and its row says where the address comes from', async ({ page }) => {
+  await login(page, 'admin');
+  const drawer = await openOutput(page);
+  await expect(drawer.getByText(/add the hook in/)).toHaveCount(0);
+  await drawer.getByRole('switch', { name: 'Get the address and key from a hook' }).click();
+  await drawer.getByRole('combobox', { name: 'Get the address and key from' }).click();
+  await page.getByRole('option', { name: /^destination/ }).click();
+  await drawer.getByRole('button', { name: 'Done' }).click();
+  await reviewAndSave(page);
+  await expect
+    .poll(() => {
+      const stream = ((configInFile().streams ?? []) as { id: string; outputs: { id: string; resolve?: unknown }[] }[]).find((x) => x.id === STREAM);
+      return stream?.outputs.find((o) => o.id === 'push')?.resolve;
+    })
+    .toEqual({ hook: 'destination' });
+  await expect(page.locator('[data-hook-line="destination"]')).toContainText('From hook destination');
+  // The hook's status names the output that uses it.
+  await page.goto('/#/settings/hooks');
+  const row = page.getByRole('region', { name: 'Hook status' }).locator('[data-hook="destination"]');
+  await expect(row.getByRole('link', { name: `${STREAM}/push` })).toBeVisible();
 });

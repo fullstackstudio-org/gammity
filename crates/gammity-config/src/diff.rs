@@ -223,6 +223,9 @@ pub enum Section {
     /// `hooks`: the endpoints are applied live (an unchanged one keeps its state); an input
     /// whose `resolve` binding changes is an ordinary input change.
     Hooks,
+    /// `provisioning`: the sources are applied live and restart nothing; only an applied
+    /// proposal changes streams (an ordinary config change).
+    Provisioning,
     /// `adapters`; the per-adapter changes are in [`ConfigDiff::adapters`].
     Adapters,
     /// `softcam`; the changed entries are named in [`SectionDiff::fields`].
@@ -262,6 +265,7 @@ impl Section {
             Self::Epg => "epg",
             Self::Monitoring => "monitoring",
             Self::Hooks => "hooks",
+            Self::Provisioning => "provisioning",
             Self::Adapters => "adapters",
             Self::Softcam => "softcam",
             Self::Cas => "cas",
@@ -714,6 +718,8 @@ fn datapath(s: &Stream) -> Stream {
         logo: None,
         image: None,
         tvg_id: None,
+        // A marker of provisioning: it only labels the stream.
+        provisioned: None,
         // Only whether the stream generates EIT of its own matters to the datapath.
         epg: s
             .epg
@@ -806,6 +812,11 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
         SectionAction::Live,
     );
     whole(Section::Hooks, old.hooks != new.hooks, SectionAction::Live);
+    whole(
+        Section::Provisioning,
+        old.provisioning != new.provisioning,
+        SectionAction::Live,
+    );
     whole(
         Section::Rtmp,
         old.rtmp != new.rtmp,

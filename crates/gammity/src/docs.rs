@@ -137,7 +137,7 @@ pub fn page_of_setting(path: &str) -> Option<&'static str> {
             _ => Some(OPERATIONS),
         },
         "users" | "api_tokens" | "auth" => Some(API_AUTH),
-        "logging" | "monitoring" | "hooks" => Some(OPERATIONS),
+        "logging" | "monitoring" | "hooks" | "provisioning" => Some(OPERATIONS),
         _ => None,
     }
 }

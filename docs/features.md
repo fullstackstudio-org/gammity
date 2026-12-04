@@ -39,3 +39,9 @@ tab, so leave the switch off unless you make separate transcoded streams.
 - The page itself is never disabled: `#/transcoders` opens when you visit it directly, and its tab is listed while
   you are on it.
 - A server older than this setting does not know `ui.features`; the dashboard then treats every feature as off.
+
+## Provisioning tab
+
+The **Provisioning** tab under Streams, where streams that follow a provider's channel list are reviewed (see
+[hooks-source-discover.md](hooks-source-discover.md)), has no switch: it is always shown, and its page explains what a
+source is when there is none yet.

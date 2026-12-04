@@ -84,10 +84,11 @@ pub const SECRET_KEYS: &[&str] = &[
 ];
 
 /// Keys whose object value holds no secret even where its fields share a name with
-/// [`SECRET_KEYS`]: the `key` of a `tls` object is a file path, and the `params` of a hook
+/// [`SECRET_KEYS`]: the `key` of a `tls` object is a file path, the `params` of a hook
 /// binding are free-form values that are shown as they are (a parameter may be called `key`
-/// or `token`).
-const PLAIN_OBJECT_KEYS: &[&str] = &["tls", "params"];
+/// or `token`), and the `key` of a stream's `provisioned` marker is the channel key at the
+/// provider.
+const PLAIN_OBJECT_KEYS: &[&str] = &["tls", "params", "provisioned"];
 
 fn is_plain_object_key(key: &str) -> bool {
     PLAIN_OBJECT_KEYS.contains(&key)

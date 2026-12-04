@@ -9797,11 +9797,54 @@
       ],
       "type": "object"
     },
+    "HookDropped": {
+      "description": "Events a notify endpoint lost, by reason.",
+      "properties": {
+        "disk_error": {
+          "description": "Lost to a failing disk.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expired": {
+          "description": "Older than `max_age_s`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "queue_full": {
+          "description": "The hand-off queue was full: events came in faster than the disk took them.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "refused": {
+          "description": "The receiver refused the batch (a `4xx` other than `408` and `429`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "spool_full": {
+          "description": "The oldest events, dropped to keep the spool within `spool_mb`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "queue_full",
+        "spool_full",
+        "expired",
+        "refused",
+        "disk_error"
+      ],
+      "type": "object"
+    },
     "HookEndpointStatus": {
       "description": "One endpoint of `hooks.endpoints` with what it did since it was built.",
       "properties": {
         "bindings": {
-          "description": "What uses it: the inputs that name it (`<stream>/<input>`) and the EPG sources of\ntype `hook` that name it (`epg:<id>`).",
+          "description": "What uses it: the inputs and outputs that name it (`<stream>/<input>`,\n`<stream>/<output>`), the EPG sources of type `hook` that name it (`epg:<id>`) and the\nprovisioning sources that name it (`provisioning:<id>`).",
           "items": {
             "type": "string"
           },
@@ -9880,6 +9923,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "queue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HookQueue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The queue of an endpoint of the notify class (`session_events`); absent for the others."
+        },
         "refused": {
           "description": "Calls the endpoint refused on purpose (a `4xx`).",
           "format": "uint64",
@@ -9907,7 +9961,7 @@
           "type": "string"
         },
         "type": {
-          "description": "The hook point it serves: `input_resolve`, `config_validate` or `epg_fetch`.",
+          "description": "The hook point it serves: `input_resolve`, `config_validate`, `epg_fetch`,\n`output_resolve`, `session_events` or `source_discover`.",
           "type": "string"
         }
       },
@@ -9970,6 +10024,63 @@
       "required": [
         "at",
         "message"
+      ],
+      "type": "object"
+    },
+    "HookQueue": {
+      "description": "The queue of a notify endpoint: events wait here (in memory and in the spool on disk)\nuntil the receiver acknowledges them.",
+      "properties": {
+        "degraded": {
+          "description": "Why the spool is not on disk or the disk fails (events then wait in memory only, or\nare dropped); absent while it works.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "delivered": {
+          "description": "Events the receiver acknowledged since the endpoint was built.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dropped": {
+          "$ref": "#/$defs/HookDropped",
+          "description": "Events lost, by reason."
+        },
+        "last_seq": {
+          "description": "The `seq` of the last event queued.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "oldest_s": {
+          "description": "Age in seconds of the oldest event not delivered; absent when nothing waits.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "queued": {
+          "description": "Events not delivered yet (hand-off queue and spool).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "spooled_bytes": {
+          "description": "Bytes in the spool on disk.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "queued",
+        "spooled_bytes",
+        "delivered",
+        "dropped",
+        "last_seq"
       ],
       "type": "object"
     },
@@ -15392,6 +15503,17 @@
             "null"
           ]
         },
+        "resolve": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResolveInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the hook of `resolve` made of the destination of this output (`output.resolve`);\nabsent for an output without `resolve` and before its first request. Never the\naddress or a credential."
+        },
         "sessions": {
           "description": "Client sessions on this output.",
           "format": "uint32",
@@ -17052,6 +17174,353 @@
       ],
       "type": "object"
     },
+    "ProvisioningApplyRequest": {
+      "description": "Body of `POST /provisioning/{id}/apply`.",
+      "properties": {
+        "keys": {
+          "description": "The channel keys to apply; all items when absent.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "revision": {
+          "description": "The revision the change is based on (or `If-Match`); the running one when absent. The\nproposal is computed again on the config the change is made on, so a change made\nmeanwhile is never overwritten.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ProvisioningApplyResult": {
+      "description": "`data` of the answer of `POST /provisioning/{id}/apply`.",
+      "properties": {
+        "applied": {
+          "$ref": "#/$defs/ProvisioningCounts",
+          "description": "What was applied."
+        },
+        "skipped": {
+          "description": "Items of the selection that were not applied because they cannot be (with why).",
+          "items": {
+            "$ref": "#/$defs/ProvisioningItem"
+          },
+          "type": "array"
+        },
+        "source": {
+          "description": "Source id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "applied",
+        "skipped"
+      ],
+      "type": "object"
+    },
+    "ProvisioningChanged": {
+      "description": "WebSocket message `provisioning.changed`: some provisioning source changed its state or its\npending proposal. It carries no data: the client fetches `GET /provisioning` (and the\nproposal it shows) again.",
+      "properties": {
+        "revision": {
+          "description": "Counts the changes of this process; only a different value matters.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "revision"
+      ],
+      "type": "object"
+    },
+    "ProvisioningCounts": {
+      "description": "The items of a proposal by action.",
+      "properties": {
+        "add": {
+          "description": "New streams.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "disable": {
+          "description": "Streams disabled (their channel is gone).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enable": {
+          "description": "Streams enabled again (their channel returned).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "problems": {
+          "description": "Items that cannot be applied (counted in their action too).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "remove": {
+          "description": "Streams removed (their channel is gone).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "update": {
+          "description": "Streams whose owned fields change.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "add",
+        "update",
+        "enable",
+        "disable",
+        "remove",
+        "problems"
+      ],
+      "type": "object"
+    },
+    "ProvisioningItem": {
+      "description": "One item of a proposal.",
+      "properties": {
+        "action": {
+          "description": "`add`, `update`, `enable`, `disable` or `remove`.",
+          "type": "string"
+        },
+        "changes": {
+          "description": "The paths that change (`name`, `inputs`, `enabled`, `provisioned.missing`, ...); empty\nfor `add` and `remove`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "key": {
+          "description": "The channel key at the provider.",
+          "type": "string"
+        },
+        "problems": {
+          "description": "Why the item cannot be applied; it is skipped when the proposal is applied.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "stream": {
+          "description": "The stream id (for `add`: the id the new stream gets).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "action",
+        "stream",
+        "changes",
+        "problems"
+      ],
+      "type": "object"
+    },
+    "ProvisioningOverview": {
+      "description": "Answer of `GET /provisioning`.",
+      "properties": {
+        "schedules": {
+          "description": "Whether this node runs the schedule (`refresh_s`): always on a node of its own, only\non the controller in a cluster. \"Run now\" and \"Apply\" work on every node.",
+          "type": "boolean"
+        },
+        "sources": {
+          "description": "The sources of the running config, in file order.",
+          "items": {
+            "$ref": "#/$defs/ProvisioningSourceStatus"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "schedules",
+        "sources"
+      ],
+      "type": "object"
+    },
+    "ProvisioningProposal": {
+      "description": "Answer of `GET /provisioning/{id}`: the pending proposal and what applying it would do.",
+      "properties": {
+        "error": {
+          "description": "Why the whole proposal is refused (an empty answer without `confirm_empty`, a missing\ntemplate); `items` is then empty.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "items": {
+          "description": "The items: the answer's order, then the streams of gone channels in config order.",
+          "items": {
+            "$ref": "#/$defs/ProvisioningItem"
+          },
+          "type": "array"
+        },
+        "plan": {
+          "$ref": "#/$defs/ChangePlan",
+          "description": "The change plan of applying the items (all, or the `keys` of the query) that can be\napplied. The `config.validate` hooks are asked when the change is applied, not here."
+        },
+        "source": {
+          "$ref": "#/$defs/ProvisioningSourceStatus",
+          "description": "The source."
+        }
+      },
+      "required": [
+        "source",
+        "items",
+        "plan"
+      ],
+      "type": "object"
+    },
+    "ProvisioningRun": {
+      "description": "One run of a source.",
+      "properties": {
+        "at": {
+          "description": "When it ended (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "duration_ms": {
+          "description": "How long it took.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "result": {
+          "description": "`ok` (a new list), `unchanged` (the hook kept its last list) or `failed`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "duration_ms",
+        "result"
+      ],
+      "type": "object"
+    },
+    "ProvisioningSourceStatus": {
+      "description": "The state of one provisioning source.",
+      "properties": {
+        "apply": {
+          "description": "`review` or `auto`.",
+          "type": "string"
+        },
+        "channels": {
+          "description": "The channels of the last good answer that passed every check.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enabled": {
+          "description": "Whether the config enables it.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why the last run failed, or why the last good answer cannot be used.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "has_answer": {
+          "description": "Whether there is a last good answer.",
+          "type": "boolean"
+        },
+        "held": {
+          "description": "Why the proposal was not applied automatically (`apply: \"auto\"` only): too many\nstreams would go, an item cannot be applied, a `config.validate` hook refused, ...",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hook": {
+          "description": "The `source_discover` hook it asks.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Source id.",
+          "type": "string"
+        },
+        "last_run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProvisioningRun"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last run."
+        },
+        "last_success": {
+          "description": "When a run last worked (RFC 3339, UTC).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "managed": {
+          "description": "How many streams carry this source's marker.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "next_run": {
+          "description": "When the schedule asks next (RFC 3339, UTC); absent when this node does not run the\nschedule or `refresh_s` is 0.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pending": {
+          "$ref": "#/$defs/ProvisioningCounts",
+          "description": "What the pending proposal would do."
+        },
+        "skipped": {
+          "description": "The channels of the last good answer that failed a check.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skipped_reason": {
+          "description": "Why the first of them failed (never an address).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "`disabled`, `idle` (not asked yet), `running`, `ok` (the last run worked) or `failing`\n(the last run failed; the last good answer is kept).",
+          "type": "string"
+        },
+        "type": {
+          "description": "`discover`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "hook",
+        "enabled",
+        "apply",
+        "state",
+        "has_answer",
+        "channels",
+        "skipped",
+        "managed",
+        "pending"
+      ],
+      "type": "object"
+    },
     "PsiDetail": {
       "description": "The full PSI/SI tree of one analyzer (`GET /streams/{id}/psi`, `stream.psi`).",
       "properties": {
@@ -17770,7 +18239,7 @@
       ]
     },
     "ResolveInfo": {
-      "description": "What the `resolve` of an input made of its address, in the stream state.",
+      "description": "What the `resolve` of an input or an output made of its address, in the stream state.",
       "properties": {
         "at": {
           "description": "When the state was set, Unix milliseconds.",
@@ -17795,7 +18264,7 @@
           ]
         },
         "hook": {
-          "description": "The endpoint the input is bound to.",
+          "description": "The endpoint the input or output is bound to.",
           "type": "string"
         },
         "host": {
@@ -20033,6 +20502,20 @@
           "properties": {
             "type": {
               "const": "cluster.update",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ProvisioningChanged",
+          "description": "A provisioning source changed its state or its pending proposal (topic\n`provisioning`); the client fetches `GET /provisioning` again. Sent once after\nsubscribing and whenever something changed since the last message; \"latest wins\": a\nburst of changes can arrive as one message.",
+          "properties": {
+            "type": {
+              "const": "provisioning.changed",
               "type": "string"
             }
           },
@@ -25630,6 +26113,18 @@
     "probe_response": {
       "$ref": "#/$defs/ProbeResponse"
     },
+    "provisioning_apply_request": {
+      "$ref": "#/$defs/ProvisioningApplyRequest"
+    },
+    "provisioning_apply_result": {
+      "$ref": "#/$defs/ProvisioningApplyResult"
+    },
+    "provisioning_overview": {
+      "$ref": "#/$defs/ProvisioningOverview"
+    },
+    "provisioning_proposal": {
+      "$ref": "#/$defs/ProvisioningProposal"
+    },
     "psi": {
       "$ref": "#/$defs/PsiResponse"
     },
@@ -25885,6 +26380,10 @@
     "exporter_test",
     "hooks_status",
     "hook_test",
+    "provisioning_overview",
+    "provisioning_proposal",
+    "provisioning_apply_request",
+    "provisioning_apply_result",
     "drm_providers",
     "drm_provider_test_request",
     "drm_provider_test",

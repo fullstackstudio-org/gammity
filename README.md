@@ -96,7 +96,7 @@ gammity ships no keys, card data or server addresses, and you are responsible fo
 - [docs/ts-tools.md](docs/ts-tools.md): `gammity ts fix|resync|retime`: repair and retime transport stream files.
 - [docs/cas.md](docs/cas.md): conditional access: BISS, softcam (newcamd) descrambling, BISS output
   scrambling and the DVB Simulcrypt head-end.
-- [docs/hooks.md](docs/hooks.md): hooks: your own HTTP endpoints (or, insecurely, local scripts) that give an input its address, vet config changes or deliver an EPG that is not XMLTV; signed requests, status and metrics. Pages: [input.resolve](docs/hooks-input-resolve.md), [config.validate](docs/hooks-config-validate.md), [epg.fetch](docs/hooks-epg.md), [local scripts](docs/hooks-scripts.md).
+- [docs/hooks.md](docs/hooks.md): hooks: your own HTTP endpoints (or, insecurely, local scripts) that give an input or a push output its address and credentials, vet config changes, deliver an EPG that is not XMLTV, receive every viewer session, or provide a provider's channel list; signed requests, status and metrics. Pages: [input.resolve](docs/hooks-input-resolve.md), [output.resolve](docs/hooks-output-resolve.md), [session.events](docs/hooks-sessions.md), [source.discover and provisioning](docs/hooks-source-discover.md), [config.validate](docs/hooks-config-validate.md), [epg.fetch](docs/hooks-epg.md), [local scripts](docs/hooks-scripts.md).
 - [docs/auth-backend.md](docs/auth-backend.md): access control: the IP allow list (addresses, networks, ranges), static tokens and users, and an HTTP backend that answers with a status.
 - [docs/modulators.md](docs/modulators.md): DVB modulator outputs (experimental).
 - [docs/epg.md](docs/epg.md): the program guide.

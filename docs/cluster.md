@@ -502,7 +502,7 @@ What can be shared (`share`, and `exclude` for parts of what is shared):
 
 | Selector | Shares |
 |---|---|
-| `auth`, `epg`, `monitoring`, `logging`, `ui`, `rtmp`, `descramble`, `hooks` | the whole section |
+| `auth`, `epg`, `monitoring`, `logging`, `ui`, `rtmp`, `descramble`, `hooks`, `provisioning` | the whole section |
 | `users`, `api_tokens`, `streams`, `multiplexes`, `adapters`, `softcam`, `cas`, `transcoders`, `transcode_profiles` | every entry of the list |
 | `<section>.<key>`, for example `epg.sources`, `settings.failover`, `settings.quality`, `link.mirrors` | one key of a section (`settings` and `link` only this way; of `link` only `mirrors`, `srt` and `srt_passphrase`) |
 | `<list>:tag=<tag>` (streams, multiplexes), `<list>:id=<pattern>` (`*` matches any run of characters) | the entries of a list with that tag, or whose id matches |
@@ -533,9 +533,23 @@ choose at once (tags `ams` and `news` on one stream for a node whose two groups 
 `cluster.groups` themselves are written into every node's file by the controller, so every node agrees on who
 shares what.
 
-**Hooks.** `hooks` can be shared like any section; the `${env:NAME}` references in it are resolved on every node. A
-`config_validate` [hook](hooks-config-validate.md) is asked about a change on the node that receives it (on the controller before the change is
-stored on the candidates); the shared config a member receives from its controller is never sent to a validator.
+**Hooks and provisioning.** `hooks` and `provisioning` can be shared like any section; the `${env:NAME}` references in
+them are resolved on every node. A `config_validate` [hook](hooks-config-validate.md) is asked about a change on the node
+that receives it (on the controller before the change is stored on the candidates); the shared config a member receives
+from its controller is never sent to a validator.
+
+- A `session_events` endpoint has a queue and a spool on every node: each node sends the sessions it serves, with its own
+  `host`, and the `seq` numbers are per node. A receiver keeps its position per `host`
+  ([hooks-sessions.md](hooks-sessions.md)).
+- An `output_resolve` hook is asked by the node that runs the output, and only while its send gate is open: the passive
+  node of a [hot-standby pair](#the-hot-standby-pair) does not ask.
+- The schedule of a [provisioning source](hooks-source-discover.md) runs on the controller only (the `schedules` field of
+  `GET /provisioning` says which node does). *Run now* and applying are ordinary API calls and work on any node; applying
+  changes `streams`, so for shared streams the usual rule holds that only the controller accepts the change.
+- **Mixed versions.** A node that does not know the `provisioning` section, the endpoint types `output_resolve`,
+  `session_events` and `source_discover`, or the `resolve` of an output refuses a shared config that holds them
+  (`config_out_of_sync`) and keeps its last good one. Do not share `provisioning` or use the new endpoint types in shared
+  `hooks` until every node runs the new version; upgrade all nodes first.
 
 **Changing shared config.** Only the controller accepts a change of shared parts. Any other node answers
 `409 not_controller` with the controller's `id`, `api_url` (the new optional `cluster.nodes[].api_url`, the base URL

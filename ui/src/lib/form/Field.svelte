@@ -17,6 +17,7 @@
   import FallbackField from './FallbackField.svelte';
   import { refOptions, refSpec } from './refs';
   import { live } from '../live.svelte';
+  import { settingsHref } from '../router.svelte';
   import { api } from '../api';
   import { hooks } from '../hooks.svelte';
   import { rememberMade } from './madesecrets';
@@ -158,6 +159,11 @@
 
   const join = (key: string) => (path === '' ? key : `${path}.${key}`);
 
+  /** The upload of an HLS or DASH output has no hook to ask yet (and none is set): "Settings, Hooks" is where one is made. */
+  const noOutputHooks = $derived(
+    shape.ref === 'HttpPush' && value?.resolve == null && refOptions('output-resolve-hooks', ctx.draftConfig?.() ?? live.configRaw).length === 0,
+  );
+
   // Objects and the variants of unions: which keys, in which order.
   const body = $derived.by(() => {
     let props: Record<string, Node> | undefined;
@@ -188,6 +194,8 @@
     }
     // A hook can give the address of an SRT or RTMP input only when it connects out (caller mode).
     if ((layout === 'Input:srt' || layout === 'Input:rtmp') && value?.mode !== 'caller') hidden.add('resolve');
+    // The upload of an HLS or DASH output: without an `output_resolve` hook the setting gives way to a pointer.
+    if (layout === 'HttpPush' && noOutputHooks) hidden.add('resolve');
     const all = Object.keys(props).filter((k) => !hidden.has(k));
     const first = (PRIMARY[layout] ?? []).filter((k) => all.includes(k));
     const main = PRIMARY[layout] ? first : all;
@@ -663,6 +671,9 @@
         {#if gated}{@render child('enabled')}{/if}
         {#if gateOn}
           {@render group((flat ? [...body.main, ...body.more] : body.main).filter((k) => !gated || k !== 'enabled'), wide)}
+          {#if noOutputHooks}
+            <p class="t-small nohook">To get the address and key of this upload from a hook, add the hook in <a href={settingsHref('hooks')}>Settings, Hooks</a>.</p>
+          {/if}
           {#if body.more.length > 0 && !flat}
             <details class="more" open={moreOpen}>
               <summary>More options</summary>

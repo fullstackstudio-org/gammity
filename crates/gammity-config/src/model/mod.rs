@@ -21,6 +21,7 @@ mod multiplex;
 mod net;
 mod output;
 mod pid;
+mod provisioning;
 mod push;
 mod quality;
 mod rtmp;
@@ -94,7 +95,8 @@ pub use hooks::{
     ConfigValidateHook, DEFAULT_EXEC_CONCURRENCY, DEFAULT_URL_CONCURRENCY, EpgFetchHook,
     HookEndpoint, HookExec, HookScripts, Hooks, InputResolve, InputResolveHook, MAX_EXEC_ARG_LEN,
     MAX_EXEC_ARGS, MAX_EXEC_CONCURRENCY, MAX_EXEC_ENV, MAX_RESOLVE_PARAM_LEN, MAX_RESOLVE_PARAMS,
-    MAX_URL_CONCURRENCY, ResolveOnError, ValidateOnError,
+    MAX_SESSION_BATCH, MAX_URL_CONCURRENCY, OutputResolve, OutputResolveHook, ResolveOnError,
+    SessionEventsHook, SessionHookEvent, SourceDiscoverHook, ValidateOnError,
 };
 pub use input::{
     CAPTURE_RENDITION, CaptureFormat, CaptureInput, DvbInput, FallbackInput, FallbackSource,
@@ -134,6 +136,10 @@ pub use output::{
 pub use pid::{
     CODEC_NAMES, CODECS, ISO_639_1, MAX_PID, PidSelector, SELECTOR_PATTERN, SelectKind,
     StreamSelect, codec_canonical, normalize_lang,
+};
+pub use provisioning::{
+    DiscoverSource, MAX_PROVISION_CHANNELS, MAX_PROVISION_IGNORE, ProvisionApply, ProvisionField,
+    ProvisionOnMissing, Provisioned, Provisioning, ProvisioningSource,
 };
 pub use push::{HttpPush, HttpPushOutput, PushAuth, PushMethod};
 pub use quality::{
@@ -284,6 +290,11 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "defaults::is_default")]
     #[schemars(transform = defaults::default_schema::<Hooks>)]
     pub hooks: Hooks,
+    /// Provisioning: sources that create and update streams from an external list, such as a
+    /// provider's channels. See docs/hooks-source-discover.md.
+    #[serde(default, skip_serializing_if = "defaults::is_default")]
+    #[schemars(transform = defaults::default_schema::<Provisioning>)]
+    pub provisioning: Provisioning,
 }
 
 impl Default for Config {
@@ -316,6 +327,7 @@ impl Default for Config {
             link: Link::default(),
             drm: DrmConfig::default(),
             hooks: Hooks::default(),
+            provisioning: Provisioning::default(),
         }
     }
 }

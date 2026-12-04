@@ -202,6 +202,14 @@ default_value!(hook_timeout_ms: u32 = 3000);
 default_value!(epg_hook_timeout_ms: u32 = 30_000);
 default_value!(hook_max_stale_s: u32 = 300);
 default_value!(hook_scripts_dir: String = "/etc/gammity/hooks.d".to_owned());
+default_value!(session_hook_timeout_ms: u32 = 10_000);
+default_value!(session_hook_batch_max: u32 = 200);
+default_value!(session_hook_batch_ms: u32 = 1000);
+default_value!(session_hook_spool_mb: u32 = 64);
+default_value!(session_hook_max_age_s: u32 = 86_400);
+default_value!(provisioning_refresh_s: u32 = 3600);
+default_value!(provisioning_max_missing_pct: u32 = 20);
+default_value!(provisioning_max_channels: u32 = 5000);
 
 // multiplexes
 default_value!(mux_delay_ms: u32 = 250);

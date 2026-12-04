@@ -9,6 +9,9 @@
 //! | `4xx` refusal | exit status `10`, optional `{ "reason": "..." }` on stdout |
 //! | failure | any other exit status, a signal, the timeout, output over the cap, stdout that is not JSON |
 //!
+//! A notify call ([`super::CallOpts::notify`]): exit status `0` acknowledges the batch whatever
+//! is on stdout.
+//!
 //! Guard rails: a bare file name looked up in the boot directory; before every run the
 //! directory and the file must be owned by root or by the user gammity runs as and not be
 //! writable by group or others, the file a regular executable whose canonical path stays in
@@ -26,7 +29,7 @@ use gammity_config::model::{HookEndpoint, HookExec, HookScripts};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use zeroize::Zeroizing;
 
-use super::call::{HookAnswer, HookFailure, classify_answer, clean_text, refusal_reason};
+use super::call::{HookAnswer, HookFailure, Reading, classify_answer, clean_text, refusal_reason};
 use super::sign::PAYLOAD_VERSION;
 
 /// What a script endpoint is while the switch is off.
@@ -151,10 +154,14 @@ impl ScriptTransport {
         point: &str,
         delivery: &str,
         body: Vec<u8>,
-        cap: usize,
-        default_cap: usize,
+        reading: Reading,
         deadline: tokio::time::Instant,
     ) -> Result<HookAnswer, HookFailure> {
+        let Reading {
+            cap,
+            default_cap,
+            notify,
+        } = reading;
         if tokio::time::Instant::now() >= deadline {
             return Err(HookFailure::Timeout);
         }
@@ -233,6 +240,8 @@ impl ScriptTransport {
             }
         };
         match status.code() {
+            // A notify call: exit status 0 acknowledges, whatever the script wrote.
+            Some(0) if notify => Ok(HookAnswer::NoOpinion),
             Some(0) => classify_answer(stdout, default_cap),
             Some(REFUSAL_EXIT) => Ok(HookAnswer::Refused {
                 status: 403,

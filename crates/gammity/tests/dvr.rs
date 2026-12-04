@@ -201,7 +201,7 @@ async fn a_stream_records_and_the_api_shows_it() {
     assert!(status["dvr"]["bytes"].as_u64().unwrap() > 0);
     assert_eq!(status["dvr"]["dropped_segments"], 0);
     assert_eq!(status["outputs"].as_array().unwrap().len(), 1);
-    let metrics = gammity_api::metrics::render(&s.api);
+    let metrics = gammity_api::metrics::render(&s.api).await;
     for needle in [
         "gammity_dvr_bytes{stream=\"ch1\"}",
         "gammity_dvr_seconds{stream=\"ch1\"}",

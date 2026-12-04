@@ -336,6 +336,13 @@ pub fn router_with_api(
                 .route("/monitoring/test", post(routes::testing::exporter))
                 .route("/hooks", get(routes::hooks::get))
                 .route("/hooks/test", post(routes::testing::hook))
+                .route("/provisioning", get(routes::provisioning::list))
+                .route("/provisioning/{id}", get(routes::provisioning::get))
+                .route("/provisioning/{id}/run", post(routes::provisioning::run))
+                .route(
+                    "/provisioning/{id}/apply",
+                    post(routes::provisioning::apply),
+                )
                 .route("/inputs/probe", post(routes::probe::input))
                 .route("/outputs/test", post(routes::probe::output))
                 .route("/streams/{id}/capture", get(routes::capture::get))
@@ -525,11 +532,11 @@ pub fn router_with_api(
 
 /// `GET /metrics`: the Prometheus exposition.
 async fn metrics_get(State(api): State<ApiState>) -> Response {
-    metrics_response(&api)
+    metrics_response(&api).await
 }
 
-fn metrics_response(api: &ApiState) -> Response {
-    let mut r = Response::new(axum::body::Body::from(crate::metrics::render(api)));
+async fn metrics_response(api: &ApiState) -> Response {
+    let mut r = Response::new(axum::body::Body::from(crate::metrics::render(api).await));
     r.headers_mut().insert(
         header::CONTENT_TYPE,
         header::HeaderValue::from_static(crate::metrics::CONTENT_TYPE),
@@ -1594,7 +1601,7 @@ async fn fallback(State(state): State<AppState>, request: Request) -> Response {
             .map(|c| c.0);
         // Prometheus on a play listener, only when the config makes it public.
         if path == "/metrics" && api.config().config().http.metrics_public {
-            return metrics_response(api);
+            return metrics_response(api).await;
         }
         if matches!(path, "/playlist.m3u8" | "/playlist.m3u") {
             return if api.config().config().http.playlist.enabled {

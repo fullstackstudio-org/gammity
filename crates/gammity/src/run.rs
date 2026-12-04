@@ -172,6 +172,10 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     engine.set_link(api.link().state().clone());
     // Inputs with `resolve` ask the hooks for their address (`input.resolve`).
     engine.resolve_gate().set(api.input_resolver());
+    // Push outputs with `resolve` ask the hooks for their destination (`output.resolve`).
+    engine
+        .output_resolve_gate()
+        .set(api.output_resolver() as Arc<dyn gammity_core::OutputResolver>);
     // Stream access: the built-in policy decides for every output that records sessions
     // (HTTP-TS, SRT listeners); play requests resolve their user with the API's sessions.
     engine
@@ -270,6 +274,8 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         gammity_api::monitoring::MonitoringManager::new(api.clone(), cancel.child_token());
     // The hooks publish `hook_failing` and `hook_recovered` on the alert bus.
     api.hooks().set_alerts(monitoring.bus().clone());
+    // The background work of the hooks: session event deliveries, the provisioning schedule.
+    gammity_api::hooks::start_background(&api, cancel.child_token());
     // The certificates of the TLS listeners: `tls_cert_expiring` before they run out.
     gammity_api::tls_status::spawn_expiry_watch(api.clone(), cancel.child_token());
     // The built-in ACME client: certificates of listeners with `tls.acme`, and their renewals.

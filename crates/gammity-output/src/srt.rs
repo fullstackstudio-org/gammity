@@ -47,11 +47,12 @@ use gammity_core::session::{
 use gammity_core::stats::Counter;
 use gammity_core::{
     FilterState, NewSession, Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId,
-    OutputStatus, Session, SessionGuard, SessionRegistry, StreamId, TsChunk,
+    OutputResolveGate, OutputResolveKind, OutputResolveOutcome, OutputStatus, ResolveReport,
+    Session, SessionGuard, SessionRegistry, StreamId, TsChunk,
 };
 use gammity_srt::{
     Handshake, HandshakeHook, HandshakeInfo, RejectKind, Sent, SrtConnection, SrtEndpoint,
-    SrtError, SrtLinkStats, SrtOptions, SrtRequest, SrtServer,
+    SrtError, SrtLinkStats, SrtOptions, SrtPassphrase, SrtRequest, SrtServer,
 };
 use tokio::task::JoinSet;
 use tokio::time::MissedTickBehavior;
@@ -59,6 +60,7 @@ use tokio::time::MissedTickBehavior;
 use crate::OutputBuildError;
 use crate::http_ts::{LagTracker, SlowPolicy};
 use crate::net;
+use crate::resolve::{Asked, CallerResolving, PushBinding, allowed_addrs};
 use crate::srt_shared::{RouteGuard, RouteSpec, SrtSharedPort};
 use crate::tracks::{self, TrackError, TrackSelection};
 
@@ -190,6 +192,18 @@ pub struct SrtOutputStats {
     pub rtt_us: Counter,
     /// Connected peers (gauge).
     pub peers: Counter,
+    resolve: std::sync::Mutex<Option<Arc<ResolveReport>>>,
+}
+
+impl SrtOutputStats {
+    /// The `output.resolve` state of a caller bound to a hook (`resolve`), for the status.
+    #[must_use]
+    pub fn resolve_report(&self) -> Option<Arc<ResolveReport>> {
+        self.resolve
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
 }
 
 /// Creates SRT outputs from an [`SrtOutput`] of stream `stream_id`.
@@ -207,6 +221,8 @@ pub struct SrtOutputFactory {
     log_stream: Arc<str>,
     /// The shared SRT port of the process (for an output with `shared: true`).
     shared: Option<SrtSharedPort>,
+    /// The hook binding of a caller with `resolve` (see [`Self::with_resolve`]).
+    binding: Option<Arc<PushBinding>>,
 }
 
 impl SrtOutputFactory {
@@ -273,7 +289,40 @@ impl SrtOutputFactory {
             stats: Arc::new(SrtOutputStats::default()),
             log_stream: log_name(stream_id).into(),
             shared: None,
+            binding: None,
         })
+    }
+
+    /// Binds a caller to its `resolve` hook (`output.resolve`) through `gate`: every
+    /// connection attempt asks for the address, stream id and passphrase. Nothing without
+    /// `resolve` (or in listener mode).
+    #[must_use]
+    pub fn with_resolve(mut self, gate: &OutputResolveGate) -> Self {
+        self.binding = match (&self.cfg.resolve, &self.endpoint) {
+            (Some(r), SrtEndpoint::Caller { host, port }) => {
+                let host = if host.contains(':') {
+                    format!("[{host}]")
+                } else {
+                    host.clone()
+                };
+                Some(PushBinding::new(
+                    gate,
+                    self.stream.as_str(),
+                    self.output.as_str(),
+                    r,
+                    OutputResolveKind::Srt,
+                    &format!("srt://{host}:{port}"),
+                ))
+            }
+            _ => None,
+        };
+        *self
+            .stats
+            .resolve
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            self.binding.as_ref().map(|b| b.report());
+        self
     }
 
     /// The same factory with the shared SRT port of the process, which an output with
@@ -384,6 +433,11 @@ impl SrtOutputTask {
         let remote = self.factory.endpoint.remote().unwrap_or_default();
         let mut delay = MIN_BACKOFF;
         let mut repeated = gammity_core::repeat::RepeatedFailure::new();
+        let mut resolving = self
+            .factory
+            .binding
+            .as_ref()
+            .map(|b| CallerResolving::new(Arc::clone(b)));
         loop {
             // Call only while the send gate is open (task 15.7): a node waiting for its
             // cluster fence never holds a second session at a single-caller destination.
@@ -401,15 +455,32 @@ impl SrtOutputTask {
                 }
             }
             ctx.set_status(OutputStatus::Starting);
+            // `output.resolve`: the hook decides where the next attempt goes.
+            let outcome = match resolving.as_mut() {
+                None => None,
+                Some(r) => match r.next(&ctx.cancel, &ctx.gate).await {
+                    Asked::Cancelled => return Ok(()),
+                    // The gate closed meanwhile: wait for it again, nothing was used.
+                    Asked::Gated => continue,
+                    Asked::Outcome(o) => Some(o),
+                },
+            };
             stats.attempts.inc();
             let attempt = tokio::select! {
                 biased;
                 () = ctx.cancel.cancelled() => return Ok(()),
-                r = gammity_srt::connect(&remote, &self.opts) => r,
+                r = self.call(&remote, outcome) => r,
             };
+            let mut carried_data = false;
+            let refused = matches!(&attempt, Err(SrtError::Rejected(_)));
             let reason = match attempt {
                 Ok(conn) => {
-                    tracing::info!(stream = %self.factory.log_stream, output = %ctx.output_id, "SRT output connected to {}", conn.peer());
+                    // A resolved destination is never shown: the configured one stands for it.
+                    if resolving.is_some() {
+                        tracing::info!(stream = %self.factory.log_stream, output = %ctx.output_id, "SRT output connected to {remote}");
+                    } else {
+                        tracing::info!(stream = %self.factory.log_stream, output = %ctx.output_id, "SRT output connected to {}", conn.peer());
+                    }
                     stats.connections.inc();
                     stats.peers.set(1);
                     ctx.set_status(OutputStatus::Running);
@@ -424,6 +495,7 @@ impl SrtOutputTask {
                         }
                         CallerEnd::Lost { reason, carried } => {
                             stats.disconnects.inc();
+                            carried_data = carried;
                             if carried {
                                 delay = MIN_BACKOFF;
                                 repeated.clear();
@@ -439,6 +511,10 @@ impl SrtOutputTask {
                     e.to_string()
                 }
             };
+            if let Some(r) = resolving.as_mut() {
+                // A refused handshake has no status of its own.
+                r.ended(carried_data, refused.then_some(0));
+            }
             if repeated.is_new(&reason) {
                 tracing::warn!(stream = %self.factory.log_stream, output = %ctx.output_id, "SRT output to {remote} lost ({reason}), retrying in {delay:?}");
             } else {
@@ -459,6 +535,63 @@ impl SrtOutputTask {
             }
             delay = (delay * 2).min(MAX_BACKOFF);
         }
+    }
+
+    /// One connection attempt: to the configured address, or where the hook says (only to the
+    /// addresses the answer's guard allows, with its stream id and passphrase; the configured
+    /// ones only for the configured host).
+    async fn call(
+        &self,
+        remote: &str,
+        outcome: Option<OutputResolveOutcome>,
+    ) -> Result<SrtConnection, SrtError> {
+        let t = match outcome {
+            None | Some(OutputResolveOutcome::Configured) => {
+                return gammity_srt::connect(remote, &self.opts).await;
+            }
+            Some(OutputResolveOutcome::Unavailable { reason }) => return Err(SrtError::Io(reason)),
+            Some(OutputResolveOutcome::Resolved(t)) => t,
+        };
+        let invalid = || SrtError::Io("the hook gave an invalid address".to_owned());
+        let (host, port) = match &t.url {
+            Some(url) => {
+                let rest = url.strip_prefix("srt://").ok_or_else(invalid)?;
+                let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+                let (host, port) = authority.rsplit_once(':').ok_or_else(invalid)?;
+                let host = host.trim_start_matches('[').trim_end_matches(']');
+                (host.to_owned(), port.parse::<u16>().map_err(|_| invalid())?)
+            }
+            None => match &self.factory.endpoint {
+                SrtEndpoint::Caller { host, port } => (host.clone(), *port),
+                SrtEndpoint::Listener { .. } => return Err(invalid()),
+            },
+        };
+        let addrs = allowed_addrs(&host, port, t.guard)
+            .await
+            .map_err(SrtError::Io)?;
+        let mut opts = self.opts.clone();
+        if !t.same_host {
+            opts.passphrase = None;
+            opts.streamid = None;
+        }
+        if let Some(sid) = &t.streamid {
+            opts.streamid = Some(sid.clone());
+        }
+        if let Some(p) = &t.passphrase {
+            opts.passphrase = Some(SrtPassphrase::new(p.clone()).map_err(|_| {
+                SrtError::Io("the hook gave a passphrase that is not 10 to 79 bytes long".into())
+            })?);
+        }
+        let mut last = SrtError::Io("address not allowed".to_owned());
+        for addr in addrs {
+            match gammity_srt::connect(&addr.to_string(), &opts).await {
+                Ok(conn) => return Ok(conn),
+                // The peer answered: another address of the same name will not change it.
+                Err(e @ SrtError::Rejected(_)) => return Err(e),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
     }
 
     /// Pushes the stream into one caller connection until it ends.

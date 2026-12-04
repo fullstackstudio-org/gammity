@@ -23,6 +23,8 @@
 //! - [`mux`]: the MPTS multiplexer (pure core, SI, EIT) and its runtime ([`mux::MuxManager`]).
 //! - [`publisher`]: the running multiplexes as publishers next to the streams.
 //! - [`scte35`]: SCTE-35 cue log (analyzer) and manual cue insertion.
+//! - [`push_resolve`]: `output.resolve`, destinations and credentials of push outputs from a
+//!   hook ([`OutputResolver`], [`OutputResolveGate`]).
 //! - [`stable`]: stable mode for unstable network sources (delay buffer, redundant merge).
 #![forbid(unsafe_code)]
 
@@ -45,6 +47,7 @@ pub(crate) mod outputs;
 pub mod probe;
 pub mod psi_snapshot;
 pub mod publisher;
+pub mod push_resolve;
 pub mod registry;
 pub mod repeat;
 pub mod resolve;
@@ -88,6 +91,10 @@ pub use output::{
 pub use probe::{ProbeEnd, probe_source};
 pub use psi_snapshot::PsiSnapshot;
 pub use publisher::{MuxInfo, Publisher, PublisherDirectory};
+pub use push_resolve::{
+    OutputResolveGate, OutputResolveKind, OutputResolveOutcome, OutputResolveReason,
+    OutputResolveRequest, OutputResolver, ResolvedPushAuth, ResolvedPushTarget,
+};
 pub use registry::{RegistryConfig, RegistryError, SourceRegistry, SourceSubscription};
 pub use resolve::{
     AddressGuard, InputResolver, ResolveGate, ResolveKind, ResolveOutcome, ResolveReason,

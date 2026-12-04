@@ -8,7 +8,7 @@
 //! | `POST /link/peers/test` | the key, the grant and the listener of a peer |
 //! | `POST /link/upstreams/test` | `hello` (version, clock) and the catalogue of an upstream |
 //! | `POST /monitoring/test` | a test message through an alert exporter, or a connect |
-//! | `POST /hooks/test` | one call to a hook endpoint (resolve, validate or guide) |
+//! | `POST /hooks/test` | one call to a hook endpoint (any type) |
 //!
 //! All of them are admin routes (they take secrets and reach out to addresses of the body),
 //! share one rate limit and concurrency cap ([`Limits`]) and a time box each, and **never
@@ -751,8 +751,10 @@ pub(crate) async fn exporter(State(api): State<ApiState>, body: Bytes) -> Respon
 
 /// `POST /hooks/test` `{ "id", "endpoint": {..}, "stream", "input" }`: one call with `test:
 /// true` to a hook endpoint (single attempt, no cache, no breaker, nothing counted) and what
-/// it made of it. `stream` and `input` pick the binding of an `input_resolve` endpoint (else
-/// the first bound input, else a sample). A script endpoint runs only while scripts are on in
+/// it made of it. `stream` and `input` pick the binding of an `input_resolve` endpoint, `stream`
+/// and `output` that of an `output_resolve` endpoint (else the first bound input or output,
+/// else a sample). A `session_events` test sends one sample batch straight to the receiver
+/// (nothing is spooled); a `source_discover` test parses the answer and stores nothing. A script endpoint runs only while scripts are on in
 /// this process. The answer never holds an address or a credential.
 pub(crate) async fn hook(State(api): State<ApiState>, body: Bytes) -> Response {
     let (_permit, value) = match begin(&api, &body) {

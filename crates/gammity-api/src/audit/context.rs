@@ -175,6 +175,8 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("DELETE", "/streams/{id}/dvr", "dvr.delete"),
     ("POST", "/softcams/{id}/reconnect", "softcam.reconnect"),
     ("POST", "/epg/sources/{id}/refresh", "epg.refresh"),
+    ("POST", "/provisioning/{id}/run", "provisioning.run"),
+    ("POST", "/provisioning/{id}/apply", "provisioning.apply"),
     ("POST", "/system/update", "system.update"),
     ("POST", "/auth/logout", "auth.logout"),
     ("POST", "/tokens", "token.create"),

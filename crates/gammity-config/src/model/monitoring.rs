@@ -395,6 +395,16 @@ pub enum WebhookEvent {
     RuleFiring,
     /// The problem of an alert rule is gone for the rule's `clear_s`.
     RuleResolved,
+    /// A hook endpoint of the notify kind (`session_events`) is dropping events: its on-disk
+    /// spool is full, its events grew too old while the receiver was away, the hand-off
+    /// queue to the spool is full, or the disk failed. Batches the receiver refused are
+    /// counted but not reported. Once per episode. The stream is empty, `input` names the
+    /// hook id, `reason` how many were dropped and why.
+    HookQueueDropping,
+    /// A provisioning source has a proposal that waits for review: an automatic apply was
+    /// held back (too many channels gone, or an item that does not validate). The stream is
+    /// empty, `input` names the source, `reason` why.
+    ProvisioningPending,
 }
 
 impl WebhookEvent {
@@ -448,6 +458,8 @@ impl WebhookEvent {
             Self::ConfigChanged => "config_changed",
             Self::RuleFiring => "rule_firing",
             Self::RuleResolved => "rule_resolved",
+            Self::HookQueueDropping => "hook_queue_dropping",
+            Self::ProvisioningPending => "provisioning_pending",
         }
     }
 
@@ -469,7 +481,7 @@ impl WebhookEvent {
     }
 
     /// Every event.
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 48] = [
         Self::StreamOnair,
         Self::StreamOffair,
         Self::InputSwitch,
@@ -516,6 +528,8 @@ impl WebhookEvent {
         Self::ConfigChanged,
         Self::RuleFiring,
         Self::RuleResolved,
+        Self::HookQueueDropping,
+        Self::ProvisioningPending,
     ];
 
     /// How serious an event is by itself (rules set their own): what an exporter's
