@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::super::HookSet;
-use super::super::spool::{Bounds, Spool};
+use super::super::spool::{Bounds, Spool, fail_sync};
 use super::super::tests::{Reply, Server};
 use super::{NotifyRegistry, NotifySender, QUEUE_CAPACITY, Timing};
 use crate::monitoring::AlertBus;
@@ -111,6 +111,47 @@ fn seq_is_continuous_and_survives_a_restart() {
         .batch
         .unwrap();
     assert_eq!(seqs(&batch.events), vec![13]);
+}
+
+#[test]
+fn the_epoch_is_stable_with_the_spool_and_new_when_seq_starts_over() {
+    let tmp = TempDir::new("epoch");
+    let dir = tmp.path().join("h");
+    let mut spool = Spool::open(Some(&dir));
+    let epoch = spool.epoch().to_owned();
+    assert_eq!(epoch.len(), 16, "{epoch}");
+    spool.append(events(0..3), 1_000, bounds());
+    spool.ack(3).unwrap();
+    drop(spool);
+    // A restart keeps it (and `seq` goes on).
+    let spool = Spool::open(Some(&dir));
+    assert_eq!(spool.epoch(), epoch);
+    assert_eq!(spool.last_seq(), 3);
+    drop(spool);
+    // A spool made anew counts `seq` from 1 again, in a new epoch.
+    Spool::remove(&dir).unwrap();
+    let spool = Spool::open(Some(&dir));
+    assert_eq!(spool.last_seq(), 0);
+    assert_ne!(spool.epoch(), epoch);
+    // So does every in-memory spool (a restart loses its `seq`).
+    assert_ne!(Spool::memory(None).epoch(), Spool::memory(None).epoch());
+}
+
+#[test]
+fn a_spool_that_cannot_sync_stalls_the_read() {
+    let tmp = TempDir::new("stall");
+    let dir = tmp.path().join("h");
+    let mut spool = Spool::open(Some(&dir));
+    spool.append(events(0..3), 1_000, bounds());
+    fail_sync::set(&dir, true);
+    let read = spool.read(100, usize::MAX, 1_000, bounds().max_age_ms);
+    assert!(read.batch.is_none());
+    assert!(read.stalled);
+    assert!(spool.degraded().unwrap().contains("syncing"));
+    fail_sync::set(&dir, false);
+    let read = spool.read(100, usize::MAX, 1_000, bounds().max_age_ms);
+    assert!(!read.stalled);
+    assert_eq!(seqs(&read.batch.unwrap().events), vec![1, 2, 3]);
 }
 
 #[test]
@@ -456,6 +497,14 @@ async fn events_arrive_in_order_with_continuous_seq_in_bounded_batches() {
     let body = srv.seen()[0].json();
     assert_eq!(body["hook"], "session.events");
     assert!(body["id"].is_string());
+    // Every batch carries the same epoch: `seq` counts within it.
+    let epoch = body["epoch"].as_str().unwrap().to_owned();
+    assert_eq!(epoch.len(), 16, "{epoch}");
+    assert!(
+        srv.seen()
+            .iter()
+            .all(|s| s.json()["epoch"] == epoch.as_str())
+    );
     let snap = s.snapshot();
     assert_eq!(snap.last_seq, 500);
     assert_eq!(snap.queued, 0);
@@ -570,7 +619,7 @@ async fn a_batch_in_flight_at_shutdown_is_sent_again_after_a_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn removing_the_endpoint_removes_its_spool_and_a_change_keeps_it() {
+async fn removing_the_endpoint_removes_its_spool_and_disabling_or_a_change_keeps_it() {
     let url = dead_url();
     let s = Setup::start("remove", json!([endpoint(&url, json!({}))])).await;
     let sender = s.sender();
@@ -580,6 +629,7 @@ async fn removing_the_endpoint_removes_its_spool_and_a_change_keeps_it() {
     let dir = s.spool_dir("billing");
     until(Duration::from_secs(5), || s.snapshot().last_seq == 10).await;
     assert!(!segment_files(&dir).is_empty());
+    let epoch = std::fs::read_to_string(dir.join("epoch")).unwrap();
 
     // A change that keeps it a session_events endpoint keeps delivery, position and counters.
     s.set_endpoints(&json!([endpoint(&url, json!({ "timeout_ms": 2000 }))]));
@@ -588,25 +638,35 @@ async fn removing_the_endpoint_removes_its_spool_and_a_change_keeps_it() {
     assert!(sender.is_active());
     assert_eq!(s.snapshot().last_seq, 10);
 
-    // Disabled: stopped, spool gone.
+    // Disabled: stopped, but the undelivered events and the seq stay on disk.
     s.set_endpoints(&json!([endpoint(&url, json!({ "enabled": false }))]));
     assert!(!s.sender().is_active());
     s.registry.retired("billing").await;
-    assert!(!dir.exists());
+    assert!(dir.exists());
+    assert!(!segment_files(&dir).is_empty());
     assert!(!sender.try_send(json!({ "event": "x" })));
     assert!(s.registry.snapshot("billing").is_none());
 
-    // Back again: a fresh spool, seq from 1.
+    // Enabled again: the same spool, epoch and seq; the ten events still wait.
     s.set_endpoints(&json!([endpoint(&url, json!({}))]));
     let sender = s.sender();
     sender.try_send(json!({ "event": "x" }));
-    until(Duration::from_secs(5), || s.snapshot().last_seq == 1).await;
+    until(Duration::from_secs(5), || s.snapshot().last_seq == 11).await;
+    assert_eq!(s.snapshot().queued, 11);
+    assert_eq!(std::fs::read_to_string(dir.join("epoch")).unwrap(), epoch);
 
     // Gone from the config: stopped, spool gone.
     s.set_endpoints(&json!([]));
     assert!(!s.sender().is_active());
     s.registry.retired("billing").await;
     assert!(!dir.exists());
+
+    // Back again: a fresh spool, seq from 1 in a new epoch.
+    s.set_endpoints(&json!([endpoint(&url, json!({}))]));
+    let sender = s.sender();
+    sender.try_send(json!({ "event": "x" }));
+    until(Duration::from_secs(5), || s.snapshot().last_seq == 1).await;
+    assert_ne!(std::fs::read_to_string(dir.join("epoch")).unwrap(), epoch);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -624,6 +684,14 @@ async fn spools_of_endpoints_that_left_while_stopped_are_swept_at_start() {
     let other = s.tmp.path().join("data").join("hooks").join("notes");
     std::fs::create_dir_all(&other).unwrap();
 
+    // Disabled while stopped: the spool stays.
+    s.set_endpoints(&json!([endpoint(&url, json!({ "enabled": false }))]));
+    s.restart().await;
+    assert!(dir.exists());
+    assert!(!segment_files(&dir).is_empty());
+
+    // Gone while stopped: swept.
+    s.cancel.cancel();
     s.set_endpoints(&json!([]));
     s.restart().await;
     assert!(!dir.exists());
@@ -665,10 +733,13 @@ async fn a_burst_of_100k_events_never_blocks_the_producer() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_full_spool_drops_the_oldest_and_alerts_once() {
-    // The receiver holds the first batch for a while; meanwhile the spool overflows.
-    let srv = Server::start(|n| {
+    // The receiver holds the first batch until the test lets it go; meanwhile the spool
+    // overflows. No step depends on how fast the machine is.
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let held = Arc::clone(&gate);
+    let srv = Server::start(move |n| {
         if n == 0 {
-            Reply::new(200, "").delayed(Duration::from_millis(1500))
+            Reply::new(200, "").held(Arc::clone(&held))
         } else {
             Reply::new(200, "")
         }
@@ -678,7 +749,7 @@ async fn a_full_spool_drops_the_oldest_and_alerts_once() {
         "full",
         json!([endpoint(
             &srv.url(),
-            json!({ "spool_mb": 1, "batch_max": 1 })
+            json!({ "spool_mb": 1, "batch_max": 1, "timeout_ms": 60000 })
         )]),
     )
     .await;
@@ -692,20 +763,22 @@ async fn a_full_spool_drops_the_oldest_and_alerts_once() {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
     }
-    until(Duration::from_secs(5), || {
-        s.snapshot().dropped.spool_full > 0
-    })
-    .await;
+    // Everything is spooled while the first batch is held: 3 MiB of events in a 1 MiB spool.
+    until(Duration::from_secs(60), || s.snapshot().last_seq == 300).await;
     let dropped = s.snapshot().dropped.spool_full;
-    until(Duration::from_secs(20), || {
+    assert!(dropped > 0);
+    assert!(s.snapshot().spooled_bytes <= MIB);
+    gate.add_permits(1);
+    // An event of the held batch that the bound dropped meanwhile counts once (as dropped).
+    until(Duration::from_secs(60), || {
         let snap = s.snapshot();
-        snap.delivered + snap.dropped.spool_full == 300
+        snap.delivered + snap.dropped.spool_full == 300 && snap.queued == 0
     })
     .await;
     let snap = s.snapshot();
-    assert!(snap.dropped.spool_full >= dropped);
+    assert_eq!(snap.dropped.spool_full, dropped);
     assert!(snap.spooled_bytes <= MIB);
-    let alert = tokio::time::timeout(Duration::from_secs(2), alerts.recv())
+    let alert = tokio::time::timeout(Duration::from_secs(30), alerts.recv())
         .await
         .unwrap()
         .unwrap();
@@ -739,4 +812,39 @@ async fn a_data_dir_that_cannot_be_used_degrades_to_memory() {
     until(Duration::from_secs(5), || s.snapshot().delivered == 3).await;
     let degraded = s.snapshot().degraded.unwrap();
     assert!(degraded.contains("memory only"), "{degraded}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spool_that_cannot_sync_is_read_again_with_backoff_not_in_a_loop() {
+    let srv = Server::fixed(Reply::new(200, "")).await;
+    // batch_max 1: a waiting event makes a batch due at once, the case that used to spin.
+    let s = Setup::start(
+        "backoff",
+        json!([endpoint(&srv.url(), json!({ "batch_max": 1 }))]),
+    )
+    .await;
+    let sender = s.sender();
+    sender.try_send(json!({ "event": "x", "n": 0 }));
+    until(Duration::from_secs(10), || s.snapshot().delivered == 1).await;
+    let dir = s.spool_dir("billing");
+    fail_sync::set(&dir, true);
+    for n in 1..4 {
+        sender.try_send(json!({ "event": "x", "n": n }));
+    }
+    until(Duration::from_secs(10), || s.snapshot().last_seq == 4).await;
+    let reads = || {
+        s.registry.state.lock().unwrap().deliveries["billing"]
+            .counters
+            .reads
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let before = reads();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    // With pauses of 20, 40, 80, 160 and 200 ms there are a handful of reads; a loop without
+    // a pause does thousands.
+    let during = reads() - before;
+    fail_sync::set(&dir, false);
+    assert!(during <= 20, "{during} reads in 600 ms");
+    assert_eq!(s.snapshot().delivered, 1);
+    until(Duration::from_secs(10), || s.snapshot().delivered == 4).await;
 }

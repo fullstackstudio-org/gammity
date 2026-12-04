@@ -475,7 +475,12 @@ impl SrtOutputTask {
             let refused = matches!(&attempt, Err(SrtError::Rejected(_)));
             let reason = match attempt {
                 Ok(conn) => {
-                    tracing::info!(stream = %self.factory.log_stream, output = %ctx.output_id, "SRT output connected to {}", conn.peer());
+                    // A resolved destination is never shown: the configured one stands for it.
+                    if resolving.is_some() {
+                        tracing::info!(stream = %self.factory.log_stream, output = %ctx.output_id, "SRT output connected to {remote}");
+                    } else {
+                        tracing::info!(stream = %self.factory.log_stream, output = %ctx.output_id, "SRT output connected to {}", conn.peer());
+                    }
                     stats.connections.inc();
                     stats.peers.set(1);
                     ctx.set_status(OutputStatus::Running);

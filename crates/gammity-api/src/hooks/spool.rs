@@ -8,6 +8,9 @@
 //!   `{"seq":N,"t":<unix ms>,"e":<event>}`.
 //! - `position`: the highest `seq` that is done (acknowledged by the receiver, refused, or
 //!   dropped by a bound), written atomically (temporary file and rename).
+//! - `epoch`: a random id made with the spool. `seq` counts within it: when `seq` starts at 1
+//!   again (the spool was removed and made anew, or an in-memory spool after a restart) the
+//!   epoch is a new one, so a receiver dedupes by (`epoch`, `seq`).
 //!
 //! `seq` is assigned at append and survives restarts: the next one follows the larger of the
 //! last line on disk and `position`. Events are only handed out for sending once they are
@@ -32,6 +35,11 @@ const SEGMENT_MIN: u64 = 64 * 1024;
 /// The acknowledged position.
 const POSITION: &str = "position";
 const POSITION_TMP: &str = "position.tmp";
+/// The epoch of the spool.
+const EPOCH: &str = "epoch";
+const EPOCH_TMP: &str = "epoch.tmp";
+/// Longest epoch accepted from disk.
+const EPOCH_MAX_LEN: usize = 64;
 const SEGMENT_EXT: &str = "jsonl";
 
 /// The bounds of a spool.
@@ -87,6 +95,9 @@ pub struct Read {
     /// `None`: nothing to send (yet).
     pub batch: Option<Batch>,
     pub drops: Drops,
+    /// Events are waiting but cannot be handed out now (syncing them failed): the caller
+    /// should pause before it reads again.
+    pub stalled: bool,
 }
 
 /// One segment.
@@ -152,6 +163,8 @@ pub struct Spool {
     head_t: Option<(u64, u64)>,
     /// `seq` and append time of the last event of the batch last read.
     read_last: Option<(u64, u64)>,
+    /// The id within which `seq` counts.
+    epoch: String,
     degraded: Option<String>,
 }
 
@@ -189,6 +202,7 @@ impl Spool {
             marks: [None; 2],
             head_t: None,
             read_last: None,
+            epoch: new_epoch(),
             degraded,
         }
     }
@@ -217,6 +231,7 @@ impl Spool {
         firsts.sort_unstable();
         let mut spool = Self::memory(None);
         spool.dir = Some(dir.to_path_buf());
+        spool.epoch = open_epoch(dir)?;
         spool.done = done;
         let count = firsts.len();
         for (i, first) in firsts.into_iter().enumerate() {
@@ -242,6 +257,13 @@ impl Spool {
     #[must_use]
     pub fn degraded(&self) -> Option<&str> {
         self.degraded.as_deref()
+    }
+
+    /// The id within which `seq` counts: stable for the life of the spool (on disk: across
+    /// restarts), new whenever `seq` starts over.
+    #[must_use]
+    pub fn epoch(&self) -> &str {
+        &self.epoch
     }
 
     /// Whether the spool is on disk.
@@ -455,6 +477,10 @@ impl Spool {
     pub fn sync(&mut self) -> io::Result<()> {
         if self.synced < self.last {
             if let Some(file) = &self.active {
+                #[cfg(test)]
+                if self.dir.as_deref().is_some_and(fail_sync::is_set) {
+                    return Err(io::Error::other("injected fdatasync failure"));
+                }
                 file.sync_data()?;
             }
             self.synced = self.last;
@@ -476,12 +502,14 @@ impl Spool {
         let mut out = Read {
             drops: self.expire(now_ms, max_age_ms),
             batch: None,
+            stalled: false,
         };
         if self.pending() == 0 {
             return out;
         }
         if let Err(e) = self.sync() {
             self.disk_failed("syncing the spool failed", &e);
+            out.stalled = true;
             return out;
         }
         let cutoff = now_ms.saturating_sub(max_age_ms);
@@ -701,6 +729,49 @@ impl Spool {
     }
 }
 
+/// A new epoch: 64 random bits as hex (the time and the process id when the system has no
+/// randomness, which still differs per start).
+fn new_epoch() -> String {
+    let mut buf = [0u8; 8];
+    if getrandom::fill(&mut buf).is_ok() {
+        return buf.iter().map(|b| format!("{b:02x}")).collect();
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!("{nanos:x}-{:x}", std::process::id())
+}
+
+/// Whether `s` is an epoch this module could have written.
+fn valid_epoch(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= EPOCH_MAX_LEN
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// The epoch of the spool in `dir`; a new one is written (durably) when there is none.
+fn open_epoch(dir: &Path) -> io::Result<String> {
+    match fs::read_to_string(dir.join(EPOCH)) {
+        Ok(s) if valid_epoch(s.trim()) => return Ok(s.trim().to_owned()),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let epoch = new_epoch();
+    let tmp = dir.join(EPOCH_TMP);
+    {
+        let mut file = create_private_file(&tmp)?;
+        file.write_all(format!("{epoch}\n").as_bytes())?;
+        file.sync_all()?;
+    }
+    fs::rename(&tmp, dir.join(EPOCH))?;
+    // The new name must be durable before a `seq` of this epoch leaves (best effort).
+    if let Ok(d) = File::open(dir) {
+        let _ = d.sync_all();
+    }
+    Ok(epoch)
+}
+
 /// The lines of a segment.
 enum Lines<'a> {
     Memory { data: &'a [u8], pos: usize },
@@ -864,4 +935,29 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
     #[cfg(not(unix))]
     builder.create(dir)?;
     Ok(())
+}
+
+/// Spool directories whose `fdatasync` fails (tests).
+#[cfg(test)]
+pub(crate) mod fail_sync {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, PoisonError};
+
+    static DIRS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// Makes syncing the spool in `dir` fail (`on`) or work again.
+    pub(crate) fn set(dir: &Path, on: bool) {
+        let mut dirs = DIRS.lock().unwrap_or_else(PoisonError::into_inner);
+        dirs.retain(|d| d != dir);
+        if on {
+            dirs.push(dir.to_path_buf());
+        }
+    }
+
+    pub(super) fn is_set(dir: &Path) -> bool {
+        DIRS.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|d| d == dir)
+    }
 }

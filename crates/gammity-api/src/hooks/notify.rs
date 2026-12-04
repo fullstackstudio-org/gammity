@@ -7,9 +7,12 @@
 //! [`NotifySender::try_send`], which never waits), a writer that appends the queue to the spool
 //! (assigning `seq`, syncing once a second, applying the bounds) and a sender that sends one
 //! batch at a time (`batch_max` events or `batch_ms`, at most 1 MiB) and advances the position
-//! after a `2xx`. The deliveries follow the config: an endpoint that leaves, is disabled or
-//! changes type stops and its spool is removed; one that stays keeps its delivery, position
-//! and counters (changed limits apply to the next batch).
+//! after a `2xx`. Every batch carries the spool's `epoch` next to its events: `seq` counts
+//! within it, so a receiver dedupes by (`epoch`, `seq`). The deliveries follow the config: an
+//! endpoint that leaves the config or changes type stops and its spool is removed; one that is
+//! disabled stops and keeps its spool (delivery goes on, with the same `seq`, once it is
+//! enabled again); one that stays keeps its delivery, position and counters (changed limits
+//! apply to the next batch).
 //!
 //! Nothing here knows what the events are; the producers (`session.events`, and in round 3
 //! `record.done` and `config.changed`) build them.
@@ -152,6 +155,9 @@ struct Counters {
     /// Unix ms of the oldest event not done; 0: none.
     oldest_t: AtomicU64,
     degraded: Mutex<Option<String>>,
+    /// Reads of the spool by the sender (tests).
+    #[cfg(test)]
+    reads: AtomicU64,
 }
 
 impl Counters {
@@ -363,8 +369,8 @@ impl NotifyRegistry {
         runtime.spawn(async move { registry.follow().await });
     }
 
-    /// Sweeps spools of endpoints that left while gammity was stopped, then keeps the
-    /// deliveries in line with the config.
+    /// Sweeps spools of endpoints that left while gammity was stopped (a disabled endpoint
+    /// keeps its spool), then keeps the deliveries in line with the config.
     async fn follow(self: Arc<Self>) {
         let Some(ctx) = self.ctx.get() else {
             return;
@@ -376,7 +382,7 @@ impl NotifyRegistry {
             .hooks
             .endpoints
             .iter()
-            .filter(|d| d.enabled() && is_notify(d))
+            .filter(|d| is_notify(d))
             .map(|d| d.id().to_owned())
             .collect();
         let _ = tokio::task::spawn_blocking(move || sweep(&base, &keep)).await;
@@ -443,7 +449,14 @@ impl NotifyRegistry {
         }
         let gone = std::mem::replace(&mut state.deliveries, next);
         for (id, delivery) in gone {
-            delivery.retire(true);
+            // A disabled endpoint keeps its spool: undelivered events and `seq` survive until
+            // it is enabled again. Only an endpoint that left the config loses it.
+            let kept = config
+                .hooks
+                .endpoints
+                .iter()
+                .any(|d| d.id() == id && d.kind() == delivery.kind && is_notify(d));
+            delivery.retire(!kept);
             state.retiring.insert(id, delivery.finished.clone());
         }
     }
@@ -496,7 +509,7 @@ impl NotifyRegistry {
     }
 }
 
-/// Removes the spool directories below `base` that belong to no enabled notify endpoint.
+/// Removes the spool directories below `base` that belong to no notify endpoint of the config.
 fn sweep(base: &Path, keep: &[String]) {
     let Ok(entries) = std::fs::read_dir(base) else {
         return;
@@ -683,6 +696,9 @@ impl Task {
     /// Sends batches, one at a time, in `seq` order.
     async fn sender(&self, spool: &Shared) {
         let d = &self.delivery;
+        let Some(epoch) = on_spool(spool, d, |s| s.epoch().to_owned()).await else {
+            return;
+        };
         let mut pause = self.timing.retry_base;
         let mut retry = false;
         let mut refused_logged = false;
@@ -704,13 +720,26 @@ impl Task {
                 return;
             };
             d.counters.add_drops(read.drops);
+            #[cfg(test)]
+            d.counters.reads.fetch_add(1, Ordering::Relaxed);
+            if read.stalled {
+                // Events wait but cannot be handed out (the disk does not sync): pause like
+                // after a failed batch instead of reading again at once.
+                tokio::select! {
+                    () = d.cancel.cancelled() => return,
+                    () = tokio::time::sleep(pause) => {}
+                }
+                pause = (pause * 2).min(self.timing.retry_max);
+                retry = true;
+                continue;
+            }
             let Some(batch) = read.batch else {
                 retry = false;
                 continue;
             };
             let count = batch.events.len() as u64;
             let last = batch.last;
-            let body = json!({ "events": batch.events });
+            let body = json!({ "epoch": epoch, "events": batch.events });
             let caller = self.hooks.get(&self.store.config(), &d.id);
             let result = match caller {
                 Some(caller) => tokio::select! {
@@ -728,16 +757,18 @@ impl Task {
                         refused_logged = true;
                         tracing::warn!(target: "gammity_api::hooks", hook = d.id, status, events = count, "the receiver refused a batch; its events are dropped");
                     }
-                    self.ack(spool, last).await;
-                    d.counters.refused.fetch_add(count, Ordering::Relaxed);
+                    let done = self.ack(spool, last).await;
+                    d.counters.refused.fetch_add(done, Ordering::Relaxed);
                     pause = self.timing.retry_base;
                     retry = false;
                 }
                 Some(Ok(_)) => {
                     refused_logged = false;
-                    // Counted once the position moved, so `queued` and `delivered` agree.
-                    self.ack(spool, last).await;
-                    d.counters.delivered.fetch_add(count, Ordering::Relaxed);
+                    // Counted once the position moved, so `queued` and `delivered` agree. Events
+                    // of the batch that a bound dropped while it was in flight are counted as
+                    // dropped already, not again as delivered.
+                    let done = self.ack(spool, last).await;
+                    d.counters.delivered.fetch_add(done, Ordering::Relaxed);
                     pause = self.timing.retry_base;
                     retry = false;
                 }
@@ -755,14 +786,19 @@ impl Task {
         }
     }
 
-    async fn ack(&self, spool: &Shared, last: u64) {
+    /// Marks everything up to `last` done; returns how many events that moved the position
+    /// by (fewer than the batch when a bound dropped part of it meanwhile).
+    async fn ack(&self, spool: &Shared, last: u64) -> u64 {
         let id = self.delivery.id.clone();
-        let _ = on_spool(spool, &self.delivery, move |s| {
+        on_spool(spool, &self.delivery, move |s| {
+            let before = s.done();
             if let Err(e) = s.ack(last) {
                 tracing::warn!(target: "gammity_api::hooks", hook = id, "writing the hook spool position failed: {e}");
             }
+            s.done().saturating_sub(before)
         })
-        .await;
+        .await
+        .unwrap_or(0)
     }
 
     /// Waits until a batch is due: `batch_max` events are waiting, or the first waiting event
