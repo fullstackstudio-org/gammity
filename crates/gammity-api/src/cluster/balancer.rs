@@ -25,24 +25,36 @@
 //! again lands on the same node as long as the weights do not change much, and the shares of
 //! the nodes follow their weights.
 //!
-//! Everything reads the in-memory cluster view: O(nodes) per request, no I/O. The target comes
-//! only from a configured `play_url`; the rest of the location is the request's own path (which
-//! must be a known play path) and query, so nothing of the request can name another host.
+//! **Hook** (`cluster.balancer.redirect`, [`crate::hooks::redirect`]): with a `play_redirect`
+//! binding the balancer asks the hook after it knows the candidates and its own choice. A
+//! `node` answer must be a candidate; a `url` answer must pass the endpoint's `allowed_hosts`.
+//! Either way the location is that base with the request's own path and query, exactly as for
+//! a node. Anything else (no opinion, a refusal, a failure, a timeout, a rule broken) is the
+//! balancer's own choice; the hook never refuses a viewer. Without the binding nothing of this
+//! runs.
+//!
+//! Without the hook everything reads the in-memory cluster view: O(nodes) per request, no I/O.
+//! The target comes only from a configured `play_url` (or, with the hook, a base URL whose host
+//! the operator allowed); the rest of the location is the request's own path (which must be a
+//! known play path) and query, so nothing of the request can name another host.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use gammity_config::Config;
-use gammity_config::model::{BalancerSettings, ClusterRole, Output};
+use gammity_config::model::{BalancerSettings, ClusterGroup, ClusterRole, HookEndpoint, Output};
 use serde::Serialize;
 
 use super::{ClusterService, dvr_ranges, resolver};
 use crate::ApiState;
 use crate::dto::{
     ClusterBalancer, ClusterBalancerDecision, ClusterBalancerNode, ClusterBalancerSample, NodeState,
+};
+use crate::hooks::redirect::{
+    Outcome, RedirectCandidate, RedirectRequest, Redirector, Steer, Verdict,
 };
 
 /// The path prefix of the balancer.
@@ -414,6 +426,8 @@ pub enum Reason {
     Draining,
     /// No node could be chosen.
     NoCandidate,
+    /// The `play_redirect` hook chose the target (a node, or a base URL it may name).
+    Hook,
 }
 
 impl Reason {
@@ -427,6 +441,7 @@ impl Reason {
             Self::Overloaded => "overloaded",
             Self::Draining => "draining",
             Self::NoCandidate => "no_candidate",
+            Self::Hook => "hook",
         }
     }
 }
@@ -608,6 +623,8 @@ pub struct Stats {
     inner: Mutex<StatsInner>,
     /// The output paths of the effective config last seen, with that config.
     index: Mutex<Option<(Arc<Config>, Arc<Index>)>>,
+    /// The cache and counters of the `play_redirect` hook.
+    redirect: Redirector,
 }
 
 #[derive(Debug, Default)]
@@ -631,6 +648,12 @@ impl Stats {
         let index = Arc::new(Index::build(config));
         *cached = Some((Arc::clone(config), Arc::clone(&index)));
         index
+    }
+
+    /// The `play.redirect` state: its counters by outcome (`hook`, `cached`, `default`).
+    #[must_use]
+    pub fn redirect(&self) -> &Redirector {
+        &self.redirect
     }
 
     fn record(&self, decision: Decision) {
@@ -946,20 +969,13 @@ pub fn route(
     rest: &str,
     query: Option<&str>,
 ) -> (Route, Option<(Option<usize>, Reason)>) {
-    // A POST (a WHEP offer) is redirected with a 307, which keeps the method and the body; a
-    // 302 would turn it into a GET. Nothing else is a POST to play, and this node cannot
-    // serve a POST locally without its body.
-    let post = *method == Method::POST;
-    let status = match *method {
-        Method::GET | Method::HEAD => StatusCode::FOUND,
-        Method::POST if found.family == Family::Whep => StatusCode::TEMPORARY_REDIRECT,
-        _ => {
-            return (
-                Route::Refuse(StatusCode::METHOD_NOT_ALLOWED, "method not allowed"),
-                None,
-            );
-        }
+    let Some(status) = redirect_status(method, found.family) else {
+        return (
+            Route::Refuse(StatusCode::METHOD_NOT_ALLOWED, "method not allowed"),
+            None,
+        );
     };
+    let post = *method == Method::POST;
     let Some(choice) = choose(cands, settings, client, &found.key) else {
         let route = if post {
             Route::Unavailable
@@ -968,28 +984,137 @@ pub fn route(
         };
         return (route, Some((None, Reason::NoCandidate)));
     };
-    let node = &cands[choice.index];
     let decided = Some((Some(choice.index), choice.reason));
+    (
+        to_node(&cands[choice.index], status, post, rest, query),
+        decided,
+    )
+}
+
+/// The status of a redirect for `method`, `None` when the method is not allowed. A POST (a
+/// WHEP offer) is redirected with a 307, which keeps the method and the body; a 302 would turn
+/// it into a GET. Nothing else is a POST to play, and this node cannot serve a POST locally
+/// without its body.
+fn redirect_status(method: &Method, family: Family) -> Option<StatusCode> {
+    match *method {
+        Method::GET | Method::HEAD => Some(StatusCode::FOUND),
+        Method::POST if family == Family::Whep => Some(StatusCode::TEMPORARY_REDIRECT),
+        _ => None,
+    }
+}
+
+/// The route to the chosen `node`: served here when it is this node (and no POST), else a
+/// redirect to its `play_url`.
+fn to_node(
+    node: &Candidate,
+    status: StatusCode,
+    post: bool,
+    rest: &str,
+    query: Option<&str>,
+) -> Route {
     if node.is_self && !post {
-        return (Route::Local { fallback: false }, decided);
+        return Route::Local { fallback: false };
     }
     let target = node
         .play_url
         .as_deref()
         .and_then(|u| location(u, rest, query));
     match target {
-        Some(location) => (Route::Redirect { status, location }, decided),
+        Some(location) => Route::Redirect { status, location },
         // A play_url that cannot be a header value (validation refuses these), or a node
         // that has none: only a config that changed under us.
-        None if post => (Route::Unavailable, decided),
-        None => (Route::Local { fallback: true }, decided),
+        None if post => Route::Unavailable,
+        None => Route::Local { fallback: true },
+    }
+}
+
+/// What the balancer decided on its own for one request: the route and the node with the
+/// reason (see [`route`]).
+pub type Decided = (Route, Option<(Option<usize>, Reason)>);
+
+/// The request to the `play_redirect` hook: the eligible candidates, the balancer's own choice
+/// and what is known of the viewer. Never the path or the query.
+#[must_use]
+pub fn hook_request(
+    cands: &[Candidate],
+    groups: &[ClusterGroup],
+    found: &Extracted,
+    client: Option<IpAddr>,
+    country: Option<String>,
+    user_agent: Option<&str>,
+    default: Option<usize>,
+) -> RedirectRequest {
+    RedirectRequest {
+        stream: found.stream.clone(),
+        key: found.key.clone(),
+        family: found.family.as_str(),
+        ip: client,
+        country,
+        user_agent: user_agent.map(RedirectRequest::user_agent_of),
+        candidates: cands
+            .iter()
+            .filter(|c| c.exclusion().is_none())
+            .map(|c| RedirectCandidate {
+                node: c.id.clone(),
+                group: groups
+                    .iter()
+                    .find(|g| g.nodes.contains(&c.id))
+                    .map(|g| g.id.clone()),
+                zone: c.zone.clone(),
+                load: c.load,
+                play_url: c.play_url.clone(),
+            })
+            .collect(),
+        default: default.map(|i| cands[i].id.clone()),
+    }
+}
+
+/// The route of a hook's verdict, with the decision to record and the outcome to count;
+/// `None` when the verdict cannot be followed (the balancer's own choice stands).
+#[must_use]
+pub fn steered(
+    verdict: &Verdict,
+    cands: &[Candidate],
+    status: StatusCode,
+    post: bool,
+    rest: &str,
+    query: Option<&str>,
+) -> Option<(Route, Option<usize>, Outcome)> {
+    let (steer, outcome) = match verdict {
+        Verdict::Default => return None,
+        Verdict::Hook(s) => (s, Outcome::Hook),
+        Verdict::Cached(s) => (s, Outcome::Cached),
+    };
+    match steer {
+        Steer::Node(id) => {
+            let index = cands
+                .iter()
+                .position(|c| &c.id == id && c.exclusion().is_none())?;
+            match to_node(&cands[index], status, post, rest, query) {
+                route @ (Route::Redirect { .. } | Route::Local { fallback: false }) => {
+                    Some((route, Some(index), outcome))
+                }
+                _ => None,
+            }
+        }
+        Steer::Url(base) => {
+            let location = location(base, rest, query)?;
+            Some((Route::Redirect { status, location }, None, outcome))
+        }
     }
 }
 
 /// Answers a request for `/lb/...`: a redirect to the chosen delivery node, a request to serve
-/// here, or an error. `client` is the viewer's address (behind trusted proxies). No I/O.
-#[must_use]
-pub fn answer(api: &ApiState, method: &Method, uri: &Uri, client: Option<IpAddr>) -> Answer {
+/// here, or an error. `client` is the viewer's address (behind trusted proxies). No I/O unless
+/// `cluster.balancer.redirect` binds a hook: then the hook is asked (bounded by its
+/// `timeout_ms`) before the answer.
+pub async fn answer(
+    api: &ApiState,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    client: Option<IpAddr>,
+) -> Answer {
     if !is_balancer(api) {
         return Answer::Respond(text(StatusCode::NOT_FOUND, "this node is no balancer"));
     }
@@ -1012,7 +1137,7 @@ pub fn answer(api: &ApiState, method: &Method, uri: &Uri, client: Option<IpAddr>
         return Answer::Respond(text(StatusCode::NOT_FOUND, "no such play path"));
     };
     let cands = cluster.balancer_candidates(found.stream.as_deref(), found.window, now);
-    let (route, decided) = route(
+    let decided = route(
         &cands,
         &current.balancer,
         client,
@@ -1021,6 +1146,24 @@ pub fn answer(api: &ApiState, method: &Method, uri: &Uri, client: Option<IpAddr>
         rest,
         uri.query(),
     );
+    let (route, decided) = match &current.balancer.redirect {
+        // Only a request the balancer would answer at all is put to the hook.
+        Some(binding) if !matches!(decided.0, Route::Refuse(..)) => {
+            let ask = Ask {
+                hook: &binding.hook,
+                cands: &cands,
+                groups: &current.groups,
+                found: &found,
+                method,
+                rest,
+                query: uri.query(),
+                headers,
+                client,
+            };
+            ask_hook(api, &config, stats.redirect(), &ask, decided).await
+        }
+        _ => decided,
+    };
     if let Some((node, reason)) = decided {
         stats.record(Decision {
             at_ms: u64::try_from(now).unwrap_or(0),
@@ -1051,6 +1194,66 @@ pub fn answer(api: &ApiState, method: &Method, uri: &Uri, client: Option<IpAddr>
         }
         Route::Refuse(status, message) => Answer::Respond(text(status, message)),
         Route::Unavailable => Answer::Respond(unavailable()),
+    }
+}
+
+/// One request put to the `play_redirect` hook.
+struct Ask<'a> {
+    hook: &'a str,
+    cands: &'a [Candidate],
+    groups: &'a [ClusterGroup],
+    found: &'a Extracted,
+    method: &'a Method,
+    rest: &'a str,
+    query: Option<&'a str>,
+    headers: &'a HeaderMap,
+    client: Option<IpAddr>,
+}
+
+/// Asks the hook `ask.hook` and returns its route, or `own` (the balancer's own decision) when
+/// the hook gives none it may follow. Counts the outcome.
+async fn ask_hook(
+    api: &ApiState,
+    config: &Arc<Config>,
+    redirector: &Redirector,
+    ask: &Ask<'_>,
+    own: Decided,
+) -> Decided {
+    let def = config.hooks.endpoints.iter().find_map(|e| match e {
+        HookEndpoint::PlayRedirect(d) if d.id == ask.hook => Some(d),
+        _ => None,
+    });
+    let (Some(def), Some(caller), Some(status)) = (
+        def,
+        api.hooks().get(config, ask.hook),
+        redirect_status(ask.method, ask.found.family),
+    ) else {
+        redirector.count(Outcome::Default);
+        return own;
+    };
+    let default = own.1.and_then(|(index, _)| index);
+    let request = hook_request(
+        ask.cands,
+        ask.groups,
+        ask.found,
+        ask.client,
+        ask.client.and_then(|ip| api.geoip().lookup(ip)),
+        ask.headers
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok()),
+        default,
+    );
+    let verdict = redirector.decide(&caller, def, &request).await;
+    let post = *ask.method == Method::POST;
+    match steered(&verdict, ask.cands, status, post, ask.rest, ask.query) {
+        Some((route, node, outcome)) => {
+            redirector.count(outcome);
+            (route, Some((node, Reason::Hook)))
+        }
+        None => {
+            redirector.count(Outcome::Default);
+            own
+        }
     }
 }
 
@@ -1667,6 +1870,164 @@ mod tests {
         assert_eq!(
             (cands[c.index].id.as_str(), c.reason),
             ("b", Reason::Overloaded)
+        );
+    }
+
+    // ---- play.redirect ------------------------------------------------------------------
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn steer(verdict: Verdict, cands: &[Candidate]) -> Option<(String, Option<usize>, Outcome)> {
+        steered(
+            &verdict,
+            cands,
+            StatusCode::FOUND,
+            false,
+            "/hls/ch1/index.m3u8",
+            Some("token=ab&x=1"),
+        )
+        .map(|(route, node, outcome)| {
+            let to = match route {
+                Route::Redirect { location, .. } => location.to_str().unwrap().to_owned(),
+                Route::Local { fallback } => format!("local:{fallback}"),
+                other => format!("{other:?}"),
+            };
+            (to, node, outcome)
+        })
+    }
+
+    #[test]
+    fn a_hook_answer_redirects_with_the_request_path_and_query() {
+        let cands = vec![node("a", 0.1), node("b", 0.1)];
+        // A node: its play_url, the path and the query (the viewer token travels on).
+        assert_eq!(
+            steer(Verdict::Hook(Steer::Node("b".into())), &cands),
+            Some((
+                "https://b.example/hls/ch1/index.m3u8?token=ab&x=1".to_owned(),
+                Some(1),
+                Outcome::Hook
+            ))
+        );
+        // A base URL: the same path and query appended.
+        assert_eq!(
+            steer(
+                Verdict::Cached(Steer::Url("https://cdn.example.net/live".into())),
+                &cands
+            ),
+            Some((
+                "https://cdn.example.net/live/hls/ch1/index.m3u8?token=ab&x=1".to_owned(),
+                None,
+                Outcome::Cached
+            ))
+        );
+        // This node: served here.
+        let mut me = node("me", 0.1);
+        me.is_self = true;
+        me.play_url = None;
+        assert_eq!(
+            steer(Verdict::Hook(Steer::Node("me".into())), &[me]),
+            Some(("local:false".to_owned(), Some(0), Outcome::Hook))
+        );
+        // A WHEP POST keeps its 307.
+        match steered(
+            &Verdict::Hook(Steer::Url("https://cdn.example.net".into())),
+            &cands,
+            StatusCode::TEMPORARY_REDIRECT,
+            true,
+            "/ch1/whep",
+            None,
+        ) {
+            Some((Route::Redirect { status, location }, None, Outcome::Hook)) => {
+                assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
+                assert_eq!(location, "https://cdn.example.net/ch1/whep");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_hook_answer_that_cannot_be_followed_leaves_the_balancer_choice() {
+        let mut down = node("down", 0.1);
+        down.state = NodeState::Down;
+        let mut nourl = node("nourl", 0.1);
+        nourl.play_url = None;
+        let cands = vec![node("a", 0.1), down, nourl];
+        assert_eq!(steer(Verdict::Default, &cands), None);
+        // Not a node of the cluster, or one the balancer could never choose.
+        for id in ["elsewhere", "down", "nourl"] {
+            assert_eq!(
+                steer(Verdict::Hook(Steer::Node(id.into())), &cands),
+                None,
+                "{id}"
+            );
+        }
+        // A POST to this node without a play_url cannot be served here.
+        let mut me = node("me", 0.1);
+        me.is_self = true;
+        me.play_url = None;
+        assert!(
+            steered(
+                &Verdict::Hook(Steer::Node("me".into())),
+                &[me],
+                StatusCode::TEMPORARY_REDIRECT,
+                true,
+                "/ch1/whep",
+                None
+            )
+            .is_none()
+        );
+        // A path that could walk out of its place is never appended.
+        assert!(
+            steered(
+                &Verdict::Hook(Steer::Url("https://cdn.example.net".into())),
+                &[],
+                StatusCode::FOUND,
+                false,
+                "/hls/ch1/../x",
+                None
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn the_hook_request_names_the_eligible_candidates_and_the_default_only() {
+        let mut down = node("down", 0.9);
+        down.state = NodeState::Down;
+        let mut b = node("b", 0.4);
+        b.zone = Some("ams".into());
+        let cands = vec![node("a", 0.2), down, b];
+        let groups: Vec<ClusterGroup> = serde_json::from_value(serde_json::json!([
+            { "id": "edges", "nodes": ["b"] }
+        ]))
+        .unwrap();
+        let mut f = found(Family::Hls, "ch1");
+        f.key = "ch1".into();
+        let r = hook_request(
+            &cands,
+            &groups,
+            &f,
+            Some(client(7)),
+            Some("NL".into()),
+            Some("Player/1.0\u{7}"),
+            Some(2),
+        );
+        let fields = crate::hooks::redirect::request_fields(&r);
+        assert_eq!(
+            fields,
+            serde_json::json!({
+                "stream": "ch1",
+                "family": "hls",
+                "ip": "10.0.0.7",
+                "country": "NL",
+                "user_agent": "Player/1.0",
+                "candidates": [
+                    { "node": "a", "group": null, "zone": null, "load": 0.2,
+                      "play_url": "https://a.example" },
+                    { "node": "b", "group": "edges", "zone": "ams", "load": 0.4,
+                      "play_url": "https://b.example" }
+                ],
+                "default": "b"
+            })
         );
     }
 }
