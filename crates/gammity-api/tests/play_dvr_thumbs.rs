@@ -16,11 +16,15 @@ use axum::body::Bytes;
 use gammity_api::auth::PolicyDecider;
 use gammity_api::{PlayState, router_with_play, serve_router};
 use gammity_config::ConfigStore;
-use gammity_core::{SessionRegistry, SourceRegistry, Supervisor, SupervisorConfig, TaskTracker};
+use gammity_core::{
+    OutputCtx, OutputId, SessionRegistry, SourceRegistry, StreamBusTx, StreamId, Supervisor,
+    SupervisorConfig, TaskTracker,
+};
 use gammity_dvr::testing::TempDir;
 use gammity_dvr::{DvrConfig, DvrHandle, DvrManager, PushOutcome, RetentionConfig, SegmentData};
 use gammity_output::{
-    PlayRegistry, PreviewDecoder, PreviewError, PreviewParams, PreviewRegistry, PreviewRuntime,
+    PlayRegistry, PreviewDecoder, PreviewError, PreviewFactory, PreviewImage, PreviewParams,
+    PreviewRegistry, PreviewRelay, PreviewRuntime, RelayAnswer,
 };
 use gammity_segment::mp4check::{check_fragment, check_init};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -134,15 +138,23 @@ const CONFIG: &str = r#"{
   "version": 1,
   "auth": { "backends": [{ "type": "static", "id": "list", "tokens": [
       { "token": "tok-locked", "streams": ["locked"] },
-      { "token": "tok-news", "streams": ["news"] } ] }] },
+      { "token": "tok-news", "streams": ["news"] },
+      { "token": "tok-closed", "streams": ["closed"] } ] }] },
   "streams": [
     { "id": "news", "dvr": { "retention_h": 1, "max_clip_h": 1, "max_event_h": 1 },
-      "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5000 }] },
+      "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5000 }],
+      "outputs": [{ "id": "pv", "type": "preview" }] },
     { "id": "locked", "dvr": { "retention_h": 1,
         "play": { "backend": "list" } },
       "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5001 }] },
     { "id": "plain",
-      "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5005 }] }
+      "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5005 }],
+      "outputs": [{ "id": "pv", "type": "preview" }] },
+    { "id": "closed", "play": { "backend": "list" },
+      "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5006 }],
+      "outputs": [{ "id": "pv", "type": "preview" }] },
+    { "id": "bare",
+      "inputs": [{ "id": "i", "type": "udp", "address": "239.0.0.1", "port": 5007 }] }
   ]
 }"#;
 
@@ -151,6 +163,8 @@ struct Fixture {
     addr: SocketAddr,
     manager: Arc<DvrManager>,
     decoder: Arc<FakeDecoder>,
+    /// Stops the preview outputs.
+    previews: CancellationToken,
     /// Start of segment 0, Unix ms (a whole second).
     t0: i64,
     cancel: CancellationToken,
@@ -159,6 +173,7 @@ struct Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.cancel.cancel();
+        self.previews.cancel();
         self.manager.shutdown();
     }
 }
@@ -185,6 +200,55 @@ fn record(manager: &DvrManager, name: &str, t0: i64, data: &Bytes) {
         t += 6000;
     }
     h.flush().unwrap();
+}
+
+/// The picture of every live preview of the fixture.
+const LIVE_JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xDB, 0, 4, 9, 9, 0xFF, 0xD9];
+
+#[derive(Debug)]
+struct LiveRelay;
+
+#[async_trait]
+impl PreviewRelay for LiveRelay {
+    async fn fetch(&self, _stream: &StreamId) -> RelayAnswer {
+        RelayAnswer::Image {
+            image: Arc::new(PreviewImage::from_jpeg(Bytes::from_static(LIVE_JPEG))),
+            stale: false,
+        }
+    }
+}
+
+/// Runs the preview output `pv` of `stream` until `cancel`: it registers its endpoint as in a
+/// running server, but with `source: "link"` so the picture comes from [`LiveRelay`] (the
+/// configuration declares the same output without it, for the access gate).
+async fn start_preview(registry: &PreviewRegistry, stream: &str, cancel: &CancellationToken) {
+    let cfg: gammity_config::model::PreviewOutput =
+        serde_json::from_str(r#"{ "id": "pv", "source": "link" }"#).unwrap();
+    let factory = PreviewFactory::new(stream, &cfg, registry.clone()).unwrap();
+    let bus = StreamBusTx::new(1 << 12);
+    let (status, _rx) = tokio::sync::watch::channel(gammity_core::OutputStatus::Idle);
+    let ctx = OutputCtx {
+        stream_id: StreamId::new(stream),
+        output_id: OutputId::new("pv"),
+        bus: bus.subscribe(),
+        status,
+        cancel: cancel.clone(),
+        stats: Arc::new(gammity_core::stats::OutputStats::default()),
+        gate: gammity_core::gate::SendGate::open(),
+    };
+    let output = gammity_core::OutputFactory::create(&factory).unwrap();
+    tokio::spawn(async move {
+        let _bus = bus;
+        let _ = output.run(ctx).await;
+    });
+    let path = factory.path().to_owned();
+    for _ in 0..200 {
+        if registry.lookup(&path).is_some() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the preview of {stream} did not register");
 }
 
 async fn fixture(tag: &str, delay: Duration, runtime: Option<PreviewRuntime>) -> Fixture {
@@ -217,8 +281,14 @@ async fn fixture(tag: &str, delay: Duration, runtime: Option<PreviewRuntime>) ->
     sessions
         .access()
         .set(Arc::new(PolicyDecider::new(store.clone())));
-    let play =
-        PlayRegistry::new(sessions.clone()).with_previews(PreviewRegistry::with_runtime(runtime));
+    let previews = PreviewRegistry::with_runtime(runtime);
+    // The live pictures come from a relay, so no decoder is involved.
+    previews.set_relay(Arc::new(LiveRelay));
+    let previews_cancel = CancellationToken::new();
+    for stream in ["news", "plain", "closed"] {
+        start_preview(&previews, stream, &previews_cancel).await;
+    }
+    let play = PlayRegistry::new(sessions.clone()).with_previews(previews);
     let sup = Supervisor::new(
         SourceRegistry::new(TaskTracker::new()),
         SupervisorConfig::default(),
@@ -239,6 +309,7 @@ async fn fixture(tag: &str, delay: Duration, runtime: Option<PreviewRuntime>) ->
         addr,
         manager,
         decoder,
+        previews: previews_cancel,
         t0,
         cancel,
     }
@@ -414,6 +485,180 @@ async fn the_mp4_is_one_valid_keyframe_and_other_times_are_redirected() {
     check_fragment(&target.body).unwrap();
     // Cached, so a second request of the same keyframe is the same bytes.
     assert_eq!(get(f.addr, &location).await.body, target.body);
+}
+
+/// Flussonic's dated name of Unix second `s`: `YYYY/MM/DD/HH/MM/SS` in UTC.
+fn dated(s: i64) -> String {
+    // Days since the epoch to a civil date (Howard Hinnant's algorithm).
+    let z = s.div_euclid(86_400) + 719_468;
+    let rem = s.rem_euclid(86_400);
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}/{month:02}/{day:02}/{:02}/{:02}/{:02}",
+        rem / 3600,
+        rem / 60 % 60,
+        rem % 60
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_dated_jpeg_is_the_same_picture_under_dvr_and_the_alias() {
+    let f = fixture("dated-jpg", Duration::ZERO, None).await;
+    let plain = get(f.addr, &format!("/dvr/news/{}-preview.jpg", f.at(8))).await;
+    assert_eq!(plain.status, 200, "{}", plain.text());
+    let etag = plain.header("etag").unwrap().to_owned();
+    assert_eq!(f.decodes(), 1);
+
+    for path in [
+        format!("/dvr/news/{}-preview.jpg", dated(f.at(8))),
+        format!("/news/{}-preview.jpg", dated(f.at(8))),
+        // Another second of the same segment.
+        format!("/news/{}-preview.jpg", dated(f.at(10))),
+    ] {
+        let r = get(f.addr, &path).await;
+        assert_eq!(r.status, 200, "{path}: {}", r.text());
+        assert_eq!(r.header("content-type"), Some("image/jpeg"));
+        assert_eq!(r.header("etag"), Some(etag.as_str()), "{path}");
+        assert_eq!(r.body, FAKE_JPEG);
+    }
+    assert_eq!(f.decodes(), 1, "one keyframe, one decode");
+
+    // Impossible dates, wrong digit counts and stray parts are no thumbnail file.
+    for bad in [
+        "2026/13/01/00/00/00",
+        "2026/02/30/00/00/00",
+        "2026/11/30/24/00/00",
+        "2026/11/30/12/00/60",
+        "26/11/30/12/00/12",
+        "2026/11/30/12/00/1",
+        "2026/11/30/12/00/12/00",
+        "2026/11/30/12/00/+1",
+    ] {
+        let r = get(f.addr, &format!("/dvr/news/{bad}-preview.jpg")).await;
+        assert_eq!(r.status, 404, "{bad}");
+        let r = get(f.addr, &format!("/news/{bad}-preview.jpg")).await;
+        // Not an archive path: the rest of the router answers, never a picture.
+        assert_ne!(r.header("content-type"), Some("image/jpeg"), "{bad}");
+    }
+    // A time before the recording is not found.
+    let r = get(f.addr, "/news/2026/01/01/00/00/00-preview.jpg").await;
+    assert_eq!(r.status, 404);
+    assert_eq!(f.decodes(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_dated_mp4_redirects_to_the_dated_address_of_its_keyframe() {
+    let f = fixture("dated-mp4", Duration::ZERO, None).await;
+    // Segment 2 starts at 12 s: that second is its name, dated or not.
+    let direct = get(
+        f.addr,
+        &format!("/dvr/news/{}-preview.mp4", dated(f.at(12))),
+    )
+    .await;
+    assert_eq!(direct.status, 200, "{}", direct.text());
+    assert_eq!(direct.header("content-type"), Some("video/mp4"));
+    check_init(&direct.body).unwrap();
+    assert_eq!(check_fragment(&direct.body).unwrap().sizes.len(), 1);
+    let plain = get(f.addr, &format!("/dvr/news/{}-preview.mp4", f.at(12))).await;
+    assert_eq!(plain.body, direct.body);
+
+    // Any other second goes to the keyframe's address in the form the client used.
+    let r = get(
+        f.addr,
+        &format!("/dvr/news/{}-preview.mp4?x=1", dated(f.at(15))),
+    )
+    .await;
+    assert_eq!(r.status, 302);
+    assert_eq!(
+        r.header("location"),
+        Some(format!("/dvr/news/{}-preview.mp4?x=1", dated(f.at(12))).as_str())
+    );
+    let r = get(f.addr, &format!("/news/{}-preview.mp4", dated(f.at(20)))).await;
+    assert_eq!(r.status, 302);
+    assert_eq!(
+        r.header("location"),
+        Some(format!("/news/{}-preview.mp4", dated(f.at(12))).as_str())
+    );
+    // The plain form still redirects to the plain form.
+    let r = get(f.addr, &format!("/news/{}-preview.mp4", f.at(15))).await;
+    assert_eq!(
+        r.header("location"),
+        Some(format!("/news/{}-preview.mp4", f.at(12)).as_str())
+    );
+    // The target is stable.
+    let followed = get(f.addr, &format!("/news/{}-preview.mp4", dated(f.at(12)))).await;
+    assert_eq!(followed.status, 200);
+    assert_eq!(followed.body, direct.body);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_flussonic_live_picture_answers_like_the_preview_route() {
+    let f = fixture("live", Duration::ZERO, None).await;
+    // A stream with a recording and one without both get the live picture.
+    for stream in ["news", "plain"] {
+        let live = get(f.addr, &format!("/{stream}/preview.jpg")).await;
+        assert_eq!(live.status, 200, "{stream}: {}", live.text());
+        assert_eq!(live.header("content-type"), Some("image/jpeg"));
+        assert_eq!(live.body, LIVE_JPEG);
+        let route = get(f.addr, &format!("/preview/{stream}.jpg")).await;
+        assert_eq!(route.status, 200);
+        assert_eq!(route.body, live.body);
+        assert_eq!(route.header("etag"), live.header("etag"));
+        assert_eq!(route.header("cache-control"), live.header("cache-control"));
+        // A conditional request needs no body.
+        let etag = live.header("etag").unwrap();
+        let c = get_with(
+            f.addr,
+            &format!("/{stream}/preview.jpg"),
+            &[("If-None-Match", etag)],
+        )
+        .await;
+        assert_eq!(c.status, 304, "{stream}");
+    }
+    assert_eq!(
+        f.decodes(),
+        0,
+        "the live picture is not an archive thumbnail"
+    );
+
+    // The archive routes are not the live picture.
+    let r = get(f.addr, "/dvr/news/preview.jpg").await;
+    assert_eq!(r.status, 404);
+    // A stream without a preview output and an unknown stream have no picture.
+    let r = get(f.addr, "/bare/preview.jpg").await;
+    assert_eq!(r.status, 404);
+    assert!(r.text().starts_with("preview_disabled"), "{}", r.text());
+    let r = get(f.addr, "/nosuch/preview.jpg").await;
+    assert_ne!(r.header("content-type"), Some("image/jpeg"));
+    assert!(!r.body.starts_with(&[0xFF, 0xD8]));
+    // The picture of a time is still the archive's.
+    let r = get(f.addr, &format!("/news/{}-preview.jpg", f.at(8))).await;
+    assert_eq!(r.body, FAKE_JPEG);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_flussonic_live_picture_goes_through_the_access_gate_of_the_stream() {
+    let f = fixture("live-access", Duration::ZERO, None).await;
+    let denied = get(f.addr, "/closed/preview.jpg").await;
+    assert_eq!(denied.status, 401, "{}", denied.text());
+    assert_eq!(get(f.addr, "/preview/closed.jpg").await.status, 401);
+    let token = "tok-closed";
+    let r = get(f.addr, &format!("/closed/preview.jpg?token={token}")).await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(r.body, LIVE_JPEG);
+    // The token of another stream does not open it, as for the preview route.
+    let other = "tok-news";
+    let r = get(f.addr, &format!("/closed/preview.jpg?token={other}")).await;
+    assert_eq!(r.status, 403);
+    let route = get(f.addr, &format!("/preview/closed.jpg?token={other}")).await;
+    assert_eq!(route.status, 403);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

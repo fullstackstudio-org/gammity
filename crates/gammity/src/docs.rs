@@ -40,6 +40,8 @@ pub const OUTPUTS: &str = "outputs";
 pub const CLI: &str = "cli";
 /// `gammity check`.
 pub const CHECK: &str = "cli#gammity-check";
+/// `gammity config convert-nodes`.
+pub const CONVERT_NODES: &str = "cli#gammity-config-convert-nodes";
 /// `gammity doctor tls`.
 pub const DOCTOR_TLS: &str = "tls#gammity-doctor-tls";
 /// The DNS check of Let's Encrypt.
@@ -52,6 +54,8 @@ pub const CERTBOT: &str = "tls#lets-encrypt-with-certbot";
 pub const OCR: &str = "subtitles#ocr-of-dvb-subtitles";
 /// API tokens, users and roles.
 pub const API_AUTH: &str = "api#authentication";
+/// Signed viewer tokens (`gammity token sign`, `keygen`, `rotate`).
+pub const VIEWER_TOKENS: &str = "viewer-tokens";
 /// Locked-out users.
 pub const USERS: &str = "cli#gammity-user";
 /// Subtitles.
@@ -64,6 +68,10 @@ pub const DVB: &str = "dvb";
 pub const EPG: &str = "epg";
 /// Clusters.
 pub const CLUSTER: &str = "cluster";
+/// Packet captures of a stream.
+pub const PACKET_CAPTURE: &str = "packet-capture";
+/// The transport stream file tools.
+pub const TS_TOOLS: &str = "ts-tools";
 
 /// Every page in the table (for the test).
 pub const ALL: &[&str] = &[
@@ -84,18 +92,22 @@ pub const ALL: &[&str] = &[
     OUTPUTS,
     CLI,
     CHECK,
+    CONVERT_NODES,
     DOCTOR_TLS,
     LE_DNS,
     LE_CHALLENGE,
     CERTBOT,
     OCR,
     API_AUTH,
+    VIEWER_TOKENS,
     USERS,
     SUBTITLES,
     PERF,
     DVB,
     EPG,
     CLUSTER,
+    TS_TOOLS,
+    PACKET_CAPTURE,
 ];
 
 /// The full address of a page.

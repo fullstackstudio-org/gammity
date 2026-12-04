@@ -2,7 +2,7 @@
 // server (not the stream itself), builds a `stream` input with a sensible id, the row shows the
 // source stream by name as a link, and the drawer picks the stream from a select. Nothing is saved
 // (a `stream` input is checked by the server on save): the specs only look at the draft.
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { login, streamsInFile, unsavedBar } from './helpers';
 
 test('Add input offers the other streams of this server and adds a stream input', async ({ page }) => {

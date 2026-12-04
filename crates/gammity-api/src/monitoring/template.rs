@@ -48,6 +48,12 @@ pub struct Fields {
     pub version: String,
     /// Link to the stream in the dashboard, empty without `monitoring.dashboard_url`.
     pub url: String,
+    /// The alert rule of a `rule_firing` or `rule_resolved` event (its id), empty otherwise.
+    pub rule: String,
+    /// How serious the event is: `info`, `warning` or `critical`.
+    pub severity: String,
+    /// The name of the alert rule for people (not a template field; the id when it has none).
+    pub rule_name: String,
     /// The fields an `alert.enrich` hook added, as text, for `{{extra.<key>}}` and the lines
     /// of the text exporters. Empty without enrichment.
     pub extra: BTreeMap<String, String>,
@@ -97,6 +103,9 @@ impl Fields {
                 .flatten()
                 .map(|(k, v)| (k.clone(), extra_text(v)))
                 .collect(),
+            rule: event.rule.clone().unwrap_or_default(),
+            severity: event.severity().as_str().to_owned(),
+            rule_name: event.rule_name.clone().unwrap_or_default(),
         }
     }
 
@@ -117,6 +126,8 @@ impl Fields {
             "host" => &self.host,
             "version" => &self.version,
             "url" => &self.url,
+            "rule" => &self.rule,
+            "severity" => &self.severity,
             _ => "",
         }
     }
@@ -152,6 +163,16 @@ impl Fields {
         text
     }
 
+    /// The name of the rule, or its id when it has no name.
+    #[must_use]
+    pub fn rule_label(&self) -> &str {
+        if self.rule_name.is_empty() {
+            &self.rule
+        } else {
+            &self.rule_name
+        }
+    }
+
     /// The part in words: `source part`, `transcoder` or `rendition sd`. Rendition ids can
     /// never be `source` or `transcode` (reserved), so the three are unambiguous.
     fn part_words(&self) -> String {
@@ -174,6 +195,28 @@ impl Fields {
             line.push_str("gammity test message");
             if !self.reason.is_empty() {
                 line.push_str(": ");
+                line.push_str(&self.reason);
+            }
+            return line;
+        }
+        if !self.rule.is_empty() {
+            // An alert rule: the rule is the news, the stream (when it has one) is where.
+            if self.stream.is_empty() {
+                line.push_str(&format!("{}: {}", self.event, self.rule));
+            } else {
+                line.push_str(&format!(
+                    "{}: {}, rule {}",
+                    self.stream_label(),
+                    self.event,
+                    self.rule
+                ));
+            }
+            line.push_str(&format!(" ({})", self.severity));
+            if !self.input.is_empty() {
+                line.push_str(&format!(", {}", self.input));
+            }
+            if !self.reason.is_empty() {
+                line.push_str(" - ");
                 line.push_str(&self.reason);
             }
             return line;
@@ -310,6 +353,9 @@ mod tests {
             version: "0.2.0".into(),
             url: String::new(),
             extra: BTreeMap::new(),
+            rule: String::new(),
+            severity: "warning".into(),
+            rule_name: String::new(),
         }
     }
 

@@ -3,7 +3,7 @@
 // separate-streams model only where the server offers it), and the conversion between the two
 // models, reviewed before anything is written. Nothing reaches the real config: the converter, the
 // plan and the write are answered by routes of this file.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
 
 const PASSWORD = 'e2e-password-1';
 const SHOTS = process.env.GAMMITY_E2E_SHOTS;

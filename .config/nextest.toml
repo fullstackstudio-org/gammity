@@ -42,7 +42,7 @@ all()
 - binary_id(gammity-input::stable_origin)
 - test(=a_slow_but_working_link_plays_every_segment)
 - test(=cluster::election_sim::failing_disk_schedules)
-- test(=cluster::placement_sim::exclusive_jobs_never_run_twice_in_3000_schedules)
+- test(/^cluster::placement_sim::exclusive_jobs_never_run_twice_in_3000_schedules::/)
 - test(=black_frozen_silent_and_loud_sections_are_found_without_touching_the_stream)
 - test(=the_secret_rotates_without_losing_a_node)
 - test(=a_wrong_key_is_unauthorized_and_the_stream_falls_back_to_a_backup_input)
@@ -70,6 +70,12 @@ all()
 retries = 0
 fail-fast = false
 slow-timeout = { period = "60s", terminate-after = 3 }
+# Most tests wait on wall-clock timers (cluster leases and polls, the 1 s stats tick, segment lengths, files
+# played in real time) and use little CPU: with one test per core (nextest's default) the full tier kept about
+# 2 of the VM's 14 cores busy and took 394 s. At 64 at once the real-time scenarios (transcoding, LL-HLS, DVB
+# failover) began to miss deadlines in the CPU peaks; 32 is the step that stays clean there. Override per run
+# with `-j <n>` or NEXTEST_TEST_THREADS (for example `-j num-cpus` on a small or busy machine).
+test-threads = 32
 
 # The e2e tests start the real `gammity` binary. It is built once up front, in a target directory of its
 # own (see the script for why), instead of inside whichever test happens to run first.
@@ -97,12 +103,41 @@ setup = "build-gammity"
 #   handshake or a wait can run late;
 # - the transcoder scenarios (transcode_matrix, fallback_e2e) and LL-HLS blocking reloads run real ffmpeg
 #   workers and wall-clock deadlines; under the full tier on one machine they miss a frame or a deadline.
-# - the link failover test (link_input, two upstreams) depends on which upstream's descriptor arrives first;
-#   under load the subscriber can start on the second upstream and the test's wait runs out.
-#   shift_covers_a_slow_softcam and the SAT>IP adapter scan are timing-bound and failed once under a loaded VM (2026-12-01).
+# - shift_covers_a_slow_softcam and the SAT>IP adapter scan are timing-bound and failed once under a loaded VM (2026-12-01).
+# - with 32 tests at once on a VM whose host was busy with other builds (2026-12-04), a few more real-time checks
+#   missed once: the UDP read window, a slow RTMP player next to a good one, a transcoded rendition that briefly
+#   fell back while its ffmpeg was starved, a T2-MI PLP that counted a CC error, the e2e DVB failover and SCTE-35
+#   paths, and the link rename follower (at 64 at once).
+# - the small-receive-buffer UDP test sends ~5 MB/s into a 32 KiB socket buffer and wants no loss; on a starved
+#   4-vCPU runner the kernel dropped 2 % once (CI 2026-12-04).
 [[profile.default.overrides]]
-filter = "(package(gammity-e2e) & binary(/^(mpts|spts|seamless|multiplex|transcode_matrix|ll_hls)$/)) | binary_id(gammity::fallback_e2e) | binary_id(gammity::inline_transcode_e2e) | binary_id(gammity-output::srt) | binary_id(gammity::cluster_election) | (binary_id(gammity::link_input) & test(/fails_over_between_two_upstreams/)) | binary_id(gammity::cluster) | binary_id(gammity::cluster_shared) | binary_id(gammity::cluster_placement) | binary_id(gammity::cluster_dvr) | binary_id(gammity::cluster_dvr_catchup) | binary_id(gammity::cluster_stage) | binary_id(gammity::cluster_mux) | (binary_id(gammity-input::srt) & test(/^interop_/)) | binary_id(gammity::link_srt) | binary_id(gammity-cas::ci) | binary_id(gammity-cas::mux_scramble) | binary_id(gammity-cas::ecm_requests) | (binary_id(gammity-cas::softcam) & test(=shift_covers_a_slow_softcam)) | (binary_id(gammity-dvb::satip_adapter) & test(/^a_scan_of_the_current_transponder/)) | binary_id(gammity::transcode_copy_e2e)"
+filter = "(package(gammity-e2e) & binary(/^(mpts|spts|seamless|multiplex|transcode_matrix|ll_hls)$/)) | binary_id(gammity::fallback_e2e) | binary_id(gammity::inline_transcode_e2e) | binary_id(gammity-output::srt) | binary_id(gammity::cluster_election) | binary_id(gammity::cluster) | binary_id(gammity::cluster_shared) | binary_id(gammity::cluster_placement) | binary_id(gammity::cluster_dvr) | binary_id(gammity::cluster_dvr_catchup) | binary_id(gammity::cluster_stage) | binary_id(gammity::cluster_mux) | (binary_id(gammity-input::srt) & test(/^interop_/)) | binary_id(gammity::link_srt) | binary_id(gammity-cas::ci) | binary_id(gammity-cas::mux_scramble) | binary_id(gammity-cas::ecm_requests) | (binary_id(gammity-cas::softcam) & test(=shift_covers_a_slow_softcam)) | (binary_id(gammity-dvb::satip_adapter) & test(/^a_scan_of_the_current_transponder/)) | binary_id(gammity::transcode_copy_e2e) | (binary_id(gammity-input) & test(=udp::tests::every_read_window_holds_and_a_late_cancel_returns_at_once)) | (binary_id(gammity-input::udp) & test(=a_small_receive_buffer_shortens_the_window_without_loss)) | (binary_id(gammity::rtmp_play) & test(=a_player_that_reads_nothing_is_dropped_and_the_others_go_on)) | binary_id(gammity::transcode_stream) | binary_id(gammity-dvb::t2mi) | (package(gammity-e2e) & binary(/^(dvb|scte35)$/)) | binary_id(gammity::link_rename)"
 retries = 2
+
+# The transcode matrix encodes up to about 14 renditions in real time per test; two of its four tests at once
+# keep the machine's encoders fed, more miss frames in the CPU peaks. This is the one group that limits
+# concurrency, and only among these tests: each still takes one slot, so the rest of the suite runs on
+# beside them. (Taking 8 slots per matrix test instead left a quarter of the run at half the slots in use.)
+[test-groups]
+realtime-encode = { max-threads = 2 }
+
+[[profile.default.overrides]]
+filter = "package(gammity-e2e) & binary(=transcode_matrix)"
+test-group = "realtime-encode"
+
+# Two wall-clock benchmarks (the scheduler placing 5000 jobs on 64 nodes, the link deriving 5000 streams on
+# 64 nodes) check a time bound; next to 31 other tests they miss it (CI and the build server, 2026-12-04),
+# alone they take 1 to 8 s. The balancer scenario (14 s) counts host CPU in each edge's load: on a busy 4-vCPU
+# runner both edges read 100 % and are "overloaded", so the free edge it expects does not exist (CI 2026-12-04).
+# They take every slot, so they run on their own.
+[[profile.default.overrides]]
+filter = "test(=cluster::scheduler::tests::scheduling_5000_jobs_over_64_nodes_is_fast) | test(=link::derive::cluster_tests::five_thousand_streams_on_sixty_four_nodes_derive_in_bounded_time) | binary_id(gammity::cluster_balancer)"
+threads-required = "num-test-threads"
+
+# The longest tests start first, so none of them begins near the end of the run and sets its length alone.
+[[profile.default.overrides]]
+filter = "binary_id(gammity::cluster_dvr) | binary_id(gammity::cluster_dvr_catchup) | binary_id(gammity::link_dvr_repair) | binary_id(gammity::link_dvr) | binary_id(gammity::link_dvr_mirror) | binary_id(gammity::link_mirror) | binary_id(gammity::link_filter) | binary_id(gammity::link_epg) | binary_id(gammity::inline_transcode) | binary_id(gammity::quality) | binary_id(gammity::abr_ladder_e2e) | (package(gammity-e2e) & binary(/^(seamless|ll_hls|transcode_matrix|subtitles)$/)) | test(/placement_sim::exclusive_jobs_never_run_twice_in_3000_schedules::/)"
+priority = 50
 
 # ---------------------------------------------------------------------------------------------------------
 # Full tier: everything, including the long e2e scenarios. Meant for before merges and releases.
@@ -129,6 +164,8 @@ fail-fast = false
 # up and drops packets, which the matrix rightly reports. It runs in the full tier on a bigger Linux machine
 # (docs/testing.md) instead of in CI.
 default-filter = "all() - (package(gammity-e2e) & binary(=transcode_matrix)) - binary_id(gammity::fallback_e2e) - binary_id(gammity::inline_transcode_e2e)"
+# A hosted runner has 4 vCPUs: about the same tests per core as the 32 on the 14-core VM.
+test-threads = 10
 failure-output = "immediate-final"
 final-status-level = "slow"
 

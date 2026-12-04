@@ -405,6 +405,7 @@ fn protocol_of(name: Option<&str>) -> Option<AccessProtocol> {
         AccessProtocol::Icecast,
         AccessProtocol::Srt,
         AccessProtocol::SrtPublish,
+        AccessProtocol::RistPublish,
         AccessProtocol::RtmpPublish,
         AccessProtocol::Rtmp,
         AccessProtocol::Epg,
@@ -452,12 +453,13 @@ pub(crate) async fn auth_backend(State(api): State<ApiState>, body: Bytes) -> Re
     request.probe = true;
     let limit = match &backend {
         AuthBackend::Http(h) => u64::from(h.timeout_ms) / 1000 + 4,
-        AuthBackend::Static(_) => 2,
+        AuthBackend::Static(_) | AuthBackend::Signed(_) => 2,
     };
     let started = Instant::now();
     let kind = match &backend {
         AuthBackend::Http(_) => "HTTP",
         AuthBackend::Static(_) => "static",
+        AuthBackend::Signed(_) => "signed",
     };
     let result = boxed(limit, started, async {
         let built = crate::auth::backend::Backend::build(&backend);
@@ -532,6 +534,12 @@ pub(crate) async fn link_peer(State(api): State<ApiState>, body: Bytes) -> Respo
         Ok(s) => s,
         Err(r) => return r,
     };
+    check_peer(&api, &peer)
+}
+
+/// The test of a peer entry (`POST /link/peers/test`, and `POST /nodes/test` for a
+/// downstream).
+pub(crate) fn check_peer(api: &ApiState, peer: &LinkPeer) -> Response {
     let started = Instant::now();
     let config = api.config().effective();
     let mut problems = Vec::new();
@@ -550,7 +558,7 @@ pub(crate) async fn link_peer(State(api): State<ApiState>, body: Bytes) -> Respo
     let visible = config
         .streams
         .iter()
-        .filter(|s| crate::link::grants::visible(&peer, s))
+        .filter(|s| crate::link::grants::visible(peer, s))
         .count();
     let mut t = if problems.is_empty() {
         TestResponse::pass(format!(
@@ -573,14 +581,13 @@ pub(crate) async fn link_peer(State(api): State<ApiState>, body: Bytes) -> Respo
                 .join(", "),
         )
         .with("Link id of this server", api.link().link_id(&config));
-    ok(&api, &t.took(started))
+    ok(api, &t.took(started))
 }
 
 /// `POST /link/upstreams/test` `{ "id", "upstream": {..} }`: signs a `hello` to the other
 /// server, then reads the first page of its catalogue; tells the version, the clock skew and
 /// the number of streams it shows this server.
 pub(crate) async fn link_upstream(State(api): State<ApiState>, body: Bytes) -> Response {
-    use crate::link::client::{HttpUpstreamApi, UpstreamApi};
     let (_permit, value) = match begin(&api, &body) {
         Ok(x) => x,
         Err(r) => return r,
@@ -589,15 +596,22 @@ pub(crate) async fn link_upstream(State(api): State<ApiState>, body: Bytes) -> R
         Ok(s) => s,
         Err(r) => return r,
     };
+    check_upstream(&api, &upstream).await
+}
+
+/// The test of an upstream entry (`POST /link/upstreams/test`, and `POST /nodes/test` for an
+/// upstream).
+pub(crate) async fn check_upstream(api: &ApiState, upstream: &LinkUpstream) -> Response {
+    use crate::link::client::{HttpUpstreamApi, UpstreamApi};
     let started = Instant::now();
     if upstream.url.starts_with("http://") && !upstream.allow_plaintext {
         let t = TestResponse::fail("an http:// address needs `allow_plaintext` to be on")
             .with("Address", upstream.url.clone())
             .took(started);
-        return ok(&api, &t);
+        return ok(api, &t);
     }
     let result = boxed(40, started, async {
-        let client = match HttpUpstreamApi::new(&upstream) {
+        let client = match HttpUpstreamApi::new(upstream) {
             Ok(c) => c,
             Err(message) => {
                 return TestResponse::fail(format!("the upstream cannot be used: {message}"))
@@ -653,7 +667,7 @@ pub(crate) async fn link_upstream(State(api): State<ApiState>, body: Bytes) -> R
         t.took(started)
     })
     .await;
-    ok(&api, &result)
+    ok(api, &result)
 }
 
 // ---- monitoring -------------------------------------------------------------------------

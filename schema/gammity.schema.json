@@ -273,6 +273,45 @@
         }
       ]
     },
+    "AitApplicationDef": {
+      "additionalProperties": false,
+      "description": "One application of the AIT.",
+      "properties": {
+        "application_control_code": {
+          "description": "`application_control_code`: 1 autostart, 2 present, 3 destroy, 4 kill, ...",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "application_id": {
+          "description": "`application_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "descriptors": {
+          "description": "Application descriptors.",
+          "items": {
+            "$ref": "#/$defs/DescriptorDef"
+          },
+          "type": "array"
+        },
+        "organization_id": {
+          "description": "`organisation_id`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "organization_id",
+        "application_id",
+        "application_control_code"
+      ],
+      "type": "object"
+    },
     "AlertEnrich": {
       "additionalProperties": false,
       "description": "The binding of an alert exporter to an `alert_enrich` endpoint (`monitoring.exporters[].enrich`):\nasked in the exporter's own sink worker, so the alert producer never waits.",
@@ -292,12 +331,144 @@
       ],
       "type": "object"
     },
+    "AlertRule": {
+      "additionalProperties": false,
+      "description": "One alert rule.",
+      "properties": {
+        "clear_s": {
+          "default": 15,
+          "description": "The value must be good again this many seconds before the alert is resolved (against\nflapping). Default: 15.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enabled": {
+          "default": true,
+          "description": "Disabled rules are not evaluated.",
+          "type": "boolean"
+        },
+        "exporters": {
+          "description": "Send only through these exporters (ids), whatever their `events` list says. Empty:\nevery alert exporter that wants `rule_firing` and `rule_resolved`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "for_s": {
+          "default": 60,
+          "description": "The problem must hold this many seconds before the alert is raised. Default: 60.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "Unique id; it is the `rule` of the alerts.",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+          "type": "string"
+        },
+        "metric": {
+          "$ref": "#/$defs/RuleMetric",
+          "description": "What to measure."
+        },
+        "name": {
+          "description": "A name for people, used in messages. Default: the id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "notify_resolved": {
+          "default": true,
+          "description": "Also send an alert when the problem is gone. Default: yes.",
+          "type": "boolean"
+        },
+        "op": {
+          "$ref": "#/$defs/RuleOp",
+          "default": "below",
+          "description": "Which side of `threshold` is a problem. Default: `below`. Not used by the yes/no\nmetrics."
+        },
+        "repeat_s": {
+          "default": 0,
+          "description": "Repeat the alert every this many seconds while the problem lasts. Default: 0 (once).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "severity": {
+          "$ref": "#/$defs/AlertSeverity",
+          "default": "warning",
+          "description": "How serious the alert is. Default: `warning`."
+        },
+        "streams": {
+          "description": "Only these streams (or adapters, for the adapter metrics). Empty: all.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tags": {
+          "description": "Only streams with one of these tags. Empty: all.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "threshold": {
+          "description": "The limit, in the unit of the metric. Not used by the yes/no metrics.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "metric"
+      ],
+      "type": "object"
+    },
+    "AlertSeverity": {
+      "description": "How serious an alert is. Ordered: `info` < `warning` < `critical`.",
+      "oneOf": [
+        {
+          "const": "info",
+          "description": "Good news or something to know (an input came back, a stream is on air).",
+          "type": "string"
+        },
+        {
+          "const": "warning",
+          "description": "Something is degraded but the stream still delivers.",
+          "type": "string"
+        },
+        {
+          "const": "critical",
+          "description": "A stream or a node is down, or about to be.",
+          "type": "string"
+        }
+      ]
+    },
     "AllKeyword": {
       "description": "The keyword `all`, used where either a list or everything can be given.",
       "oneOf": [
         {
           "const": "all",
           "description": "Everything.",
+          "type": "string"
+        }
+      ]
+    },
+    "AllOrNone": {
+      "description": "The keyword `all` or `none` of a node's `dvr.record`.",
+      "oneOf": [
+        {
+          "const": "all",
+          "description": "Every channel.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No channel.",
           "type": "string"
         }
       ]
@@ -343,6 +514,47 @@
         "name",
         "token_hash",
         "role"
+      ],
+      "type": "object"
+    },
+    "AppNameDef": {
+      "additionalProperties": false,
+      "description": "One name of an application name descriptor.",
+      "properties": {
+        "application_name": {
+          "description": "`application_name`.",
+          "type": "string"
+        },
+        "language_code": {
+          "description": "`ISO_639_language_code`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "language_code",
+        "application_name"
+      ],
+      "type": "object"
+    },
+    "AppProfileDef": {
+      "additionalProperties": false,
+      "description": "One profile of an application descriptor.",
+      "properties": {
+        "application_profile": {
+          "description": "`application_profile`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "description": "The version as major, minor and micro number, for example `1.1.1`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "application_profile",
+        "version"
       ],
       "type": "object"
     },
@@ -834,6 +1046,67 @@
                 "$ref": "#/$defs/StaticUser"
               },
               "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Signed, expiring viewer tokens: middleware or a CMS signs a token with a key of this\nbackend and gammity checks it offline. See `docs/viewer-tokens.md`.",
+          "properties": {
+            "close_at_expiry": {
+              "description": "End a running session when its token expires. When off, `exp` only limits when a\nsession may start.",
+              "type": "boolean"
+            },
+            "id": {
+              "description": "Unique backend id.",
+              "type": "string"
+            },
+            "keys": {
+              "description": "The keys. New tokens are signed with the last key that can sign and is not retiring;\nevery key that is not retired checks tokens, so tokens signed before a rotation stay\nvalid until the old key's `retire_at`.",
+              "items": {
+                "$ref": "#/$defs/SigningKey"
+              },
+              "type": "array"
+            },
+            "leeway_s": {
+              "default": 30,
+              "description": "Clock skew allowed on `exp` and `nbf`, in seconds.",
+              "format": "uint32",
+              "maximum": 3600,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "limits": {
+              "$ref": "#/$defs/ViewerLimits",
+              "default": {},
+              "description": "The per-viewer concurrent stream limit."
+            },
+            "recheck_s": {
+              "default": 60,
+              "description": "Seconds between re-checks of running sessions: a token that was revoked or whose key\nretired ends them with `access_revoked` (0 = off).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "require_viewer": {
+              "description": "Tokens must carry a viewer id (`sub`).",
+              "type": "boolean"
+            },
+            "revoked": {
+              "description": "Revoked token ids (the `jti` claim): refused, and running sessions end at their next\nre-check.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "signed",
+              "type": "string"
             }
           },
           "required": [
@@ -1660,9 +1933,16 @@
           "type": "integer"
         },
         "dvr_fallback": {
-          "$ref": "#/$defs/DvrFallback",
-          "default": "redirect",
-          "description": "What a node does with a catch-up (DVR) request for a range its own archive lacks when\nanother node's archive holds it: `redirect` (default) answers `302`\nto that node's `play_url`; `proxy` authorises the viewer here and relays the answer of\nthat node over the cluster link (for nodes viewers cannot reach); `off` answers `404`.\nRead per request, so a change applies live."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DvrFallback"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "proxy",
+          "description": "What a node does with a catch-up (DVR) request for a range its own archive lacks when\nanother node's archive holds it: `proxy` (default) authorises the viewer here and\nrelays the answer of that node over the cluster link (it works for nodes viewers\ncannot reach and needs no `play_url`); `redirect` answers `302` to that node's\n`play_url`; `off` answers `404`. A node's own `dvr.fallback` wins over it. While it is\nleft out (and the node has none of its own), an archive with `dvr.encryption` is\nredirected instead, because the relay is clear. Read per request, so a change applies\nlive. Before 0.8.2 the default was `redirect`."
         },
         "groups": {
           "description": "Sets of nodes that share work for some roles. A role in a group must be held by every\nmember.",
@@ -1696,7 +1976,7 @@
           "description": "Deprecated (advanced): a secret already accepted for a rotation by hand. gammity\nrotates the cluster key by itself; this stays valid for clusters that rotate by hand."
         },
         "nodes": {
-          "description": "Every node of the cluster, this one included (at most 64).",
+          "description": "Every node of the cluster, this one included (at most 64). They may also be written\nin `nodes[]` with `\"relation\": \"neighbor\"`.",
           "items": {
             "$ref": "#/$defs/ClusterNode"
           },
@@ -1780,8 +2060,7 @@
       },
       "required": [
         "id",
-        "secret",
-        "nodes"
+        "secret"
       ],
       "type": "object"
     },
@@ -1840,6 +2119,17 @@
           "$ref": "#/$defs/NodeCapacity",
           "description": "Declared limits per resource; what is not declared is probed or unlimited."
         },
+        "dvr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeDvr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The DVR policy of this node: which channels it records, how long it keeps them at\nmost, whether it exchanges archive data with other nodes and what it does with a\ncatch-up request it cannot answer. Controller-managed like `sync`."
+        },
         "fingerprint": {
           "description": "The SHA-256 fingerprint of the certificate the node's cluster listener presents (64\nhex digits, `:` between the bytes allowed). Filled in by joining with a join code:\nthe cluster client accepts that certificate from any node even when the\nsystem does not trust it (a self-signed one); a certificate the system trusts is\naccepted as well, so a renewal by a trusted CA needs no change. Ignored with `tls`.",
           "type": [
@@ -1850,6 +2140,17 @@
         "id": {
           "description": "Node id, unique in the cluster (letters, digits, `-`, `_`, `.`).",
           "type": "string"
+        },
+        "manage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeManage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Dashboard access: also list this node in the server switcher and on All servers\n(`url` defaults to `api_url`)."
         },
         "play_url": {
           "description": "Base URL viewers use to reach the node (redirects of the balancer and of catch-up);\ndefault: none.",
@@ -1864,6 +2165,28 @@
             "$ref": "#/$defs/ClusterRole"
           },
           "type": "array"
+        },
+        "sync": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeSync"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What this node takes of the shared config: less than its cluster and groups share.\nController-managed: the controller writes it into every node's file."
+        },
+        "transcoding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeTranscoding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The transcoding policy of this node: lighter settings of shared transcode profiles\nfor this node (same rendition ids). Controller-managed like `sync`."
         },
         "url": {
           "description": "Base URL of the node's cluster listener, for example `https://10.0.0.11:8443`.",
@@ -1981,6 +2304,13 @@
           "description": "Parts of what `share` names that stay local: a part of a shared section\n(`\"epg.sources\"`) or entries of a shared list (`\"streams:tag=local\"`).",
           "items": {
             "type": "string"
+          },
+          "type": "array"
+        },
+        "own": {
+          "description": "Fields of the shared streams that every node of the cluster (or of the group) keeps\nfor itself: `inputs` (with `backup`), `outputs`, `dvr`, `transcode`, `epg`. A stream\nthat arrives new starts with the controller's value; after that each node changes its\nown. Needs cluster protocol 1.2 on every node.",
+          "items": {
+            "$ref": "#/$defs/StreamPart"
           },
           "type": "array"
         },
@@ -2178,6 +2508,38 @@
         }
       ]
     },
+    "ContentEntryDef": {
+      "additionalProperties": false,
+      "description": "One entry of a content descriptor.",
+      "properties": {
+        "content_nibble_level_1": {
+          "description": "`content_nibble_level_1`.",
+          "format": "uint8",
+          "maximum": 15,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "content_nibble_level_2": {
+          "description": "`content_nibble_level_2`.",
+          "format": "uint8",
+          "maximum": 15,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "user_byte": {
+          "description": "`user_byte`.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "content_nibble_level_1",
+        "content_nibble_level_2"
+      ],
+      "type": "object"
+    },
     "CopyMarker": {
       "description": "The marker value `\"copy\"`.",
       "oneOf": [
@@ -2244,6 +2606,88 @@
         "height"
       ],
       "type": "object"
+    },
+    "CustomTable": {
+      "additionalProperties": false,
+      "description": "One custom table. Give exactly one of `table`, `hex` or `base64`.",
+      "properties": {
+        "base64": {
+          "description": "The table as complete binary sections in base64, one string per section. The CRC is\nrecomputed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "description": "Off: the table is kept in the config but not sent.",
+          "type": "boolean"
+        },
+        "hex": {
+          "description": "The table as complete binary sections in hexadecimal, one string per section. Spaces\nare ignored; the CRC is recomputed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "interval_ms": {
+          "description": "How often the table is repeated, in milliseconds (25..60000). Empty: the usual\ninterval of the table type (PAT and PMT 100, SDT actual 500, TDT and TOT 5000, EIT\nschedule 10000, the rest 2000).",
+          "format": "uint32",
+          "maximum": 60000,
+          "minimum": 25,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/CustomTableMode",
+          "description": "`add` sends the table next to the generated ones; `replace` sends it instead of the\ngenerated table with the same `table_id` (and extension for PMT and EIT)."
+        },
+        "name": {
+          "description": "A name for the dashboard and the logs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pid": {
+          "description": "The PID the table is sent on (0..8190). Empty: the standard PID of the table type\n(PAT 0, CAT 1, NIT 16, SDT and BAT 17, EIT 18, TDT and TOT 20). Required for PMT, AIT,\ngeneric and binary tables.",
+          "format": "uint16",
+          "maximum": 8190,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "table": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TableDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The table as JSON, field by field."
+        }
+      },
+      "type": "object"
+    },
+    "CustomTableMode": {
+      "description": "Whether a custom table is sent next to the generated tables or instead of one.",
+      "oneOf": [
+        {
+          "const": "add",
+          "description": "Send the table next to the generated tables. A table with the same `table_id` and\nextension as a generated one is refused: say `replace` to send yours instead.",
+          "type": "string"
+        },
+        {
+          "const": "replace",
+          "description": "Send this table instead of the generated table with the same `table_id` (and the same\nextension for PMT and EIT).",
+          "type": "string"
+        }
+      ]
     },
     "DashAdMarkers": {
       "description": "How a DASH output carries SCTE-35 ad cues.",
@@ -2728,6 +3172,845 @@
         }
       ]
     },
+    "DescriptorDef": {
+      "description": "A descriptor, by type. `generic` takes any descriptor as its tag and payload.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Any descriptor: `descriptor_tag` and its payload in hexadecimal.",
+          "properties": {
+            "data": {
+              "default": "",
+              "description": "The payload (after `descriptor_length`) in hexadecimal.",
+              "type": "string"
+            },
+            "tag": {
+              "description": "`descriptor_tag`.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "generic",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tag"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Registration descriptor (0x05).",
+          "properties": {
+            "additional_identification_info": {
+              "description": "`additional_identification_info` in hexadecimal.",
+              "type": "string"
+            },
+            "format_identifier": {
+              "description": "`format_identifier`, for example 0x48455643 (`HEVC`).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "registration",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "format_identifier"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "CA descriptor (0x09).",
+          "properties": {
+            "ca_pid": {
+              "description": "`CA_PID`.",
+              "format": "uint16",
+              "maximum": 8191,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ca_system_id": {
+              "description": "`CA_system_ID`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "private_data": {
+              "description": "`private_data_byte`s in hexadecimal.",
+              "type": "string"
+            },
+            "type": {
+              "const": "ca",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "ca_system_id",
+            "ca_pid"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "ISO 639 language descriptor (0x0A).",
+          "properties": {
+            "languages": {
+              "description": "The languages.",
+              "items": {
+                "$ref": "#/$defs/LanguageEntryDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "iso_639_language",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "languages"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Network name descriptor (0x40).",
+          "properties": {
+            "network_name": {
+              "description": "The name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "network_name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "network_name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Service list descriptor (0x41).",
+          "properties": {
+            "services": {
+              "description": "The services.",
+              "items": {
+                "$ref": "#/$defs/ServiceListEntryDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "service_list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "services"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Satellite delivery system descriptor (0x43). Codes as in EN 300 468.",
+          "properties": {
+            "east": {
+              "description": "`west_east_flag`: true for east.",
+              "type": "boolean"
+            },
+            "fec_inner": {
+              "description": "`FEC_inner`: 1 = 1/2, 2 = 2/3, 3 = 3/4, 4 = 5/6, 5 = 7/8, 6 = 8/9, 7 = 3/5,\n8 = 4/5, 9 = 9/10, 15 none.",
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "frequency": {
+              "description": "`frequency` in Hz (sent in 10 kHz steps).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "modulation_system": {
+              "description": "`modulation_system`: 0 DVB-S, 1 DVB-S2.",
+              "format": "uint8",
+              "maximum": 1,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "modulation_type": {
+              "description": "`modulation_type`: 0 auto, 1 QPSK, 2 8PSK, 3 16-QAM.",
+              "format": "uint8",
+              "maximum": 3,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "orbital_position": {
+              "description": "`orbital_position` in degrees, for example `19.2`.",
+              "type": "string"
+            },
+            "polarization": {
+              "description": "`polarization`: 0 horizontal, 1 vertical, 2 left, 3 right.",
+              "format": "uint8",
+              "maximum": 3,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "roll_off": {
+              "description": "`roll_off`: 0 = 0.35, 1 = 0.25, 2 = 0.20 (DVB-S2 only).",
+              "format": "uint8",
+              "maximum": 3,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "symbol_rate": {
+              "description": "`symbol_rate` in symbols per second (sent in 100 symbol/s steps).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "satellite_delivery_system",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "frequency",
+            "orbital_position",
+            "east",
+            "polarization",
+            "modulation_type",
+            "symbol_rate",
+            "fec_inner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Cable delivery system descriptor (0x44). Codes as in EN 300 468.",
+          "properties": {
+            "fec_inner": {
+              "description": "`FEC_inner` (see the satellite descriptor).",
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "fec_outer": {
+              "description": "`FEC_outer`: 0 undefined, 1 none, 2 RS(204/188).",
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "frequency": {
+              "description": "`frequency` in Hz (sent in 100 Hz steps).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "modulation": {
+              "description": "`modulation`: 1 16-QAM, 2 32-QAM, 3 64-QAM, 4 128-QAM, 5 256-QAM.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "symbol_rate": {
+              "description": "`symbol_rate` in symbols per second (sent in 100 symbol/s steps).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "cable_delivery_system",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "frequency",
+            "modulation",
+            "symbol_rate"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Bouquet name descriptor (0x47).",
+          "properties": {
+            "bouquet_name": {
+              "description": "The name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "bouquet_name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "bouquet_name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Service descriptor (0x48).",
+          "properties": {
+            "service_name": {
+              "default": "",
+              "description": "`service_name`.",
+              "type": "string"
+            },
+            "service_provider_name": {
+              "default": "",
+              "description": "`service_provider_name`.",
+              "type": "string"
+            },
+            "service_type": {
+              "description": "`service_type`: 1 TV, 2 radio, 25 HD TV, ...",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "service",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "service_type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Short event descriptor (0x4D).",
+          "properties": {
+            "event_name": {
+              "default": "",
+              "description": "`event_name`.",
+              "type": "string"
+            },
+            "language_code": {
+              "description": "`ISO_639_language_code`.",
+              "type": "string"
+            },
+            "text": {
+              "default": "",
+              "description": "`text`.",
+              "type": "string"
+            },
+            "type": {
+              "const": "short_event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "language_code"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Extended event descriptor (0x4E).",
+          "properties": {
+            "descriptor_number": {
+              "description": "`descriptor_number` (0..15).",
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "items": {
+              "description": "The items.",
+              "items": {
+                "$ref": "#/$defs/ExtendedEventItemDef"
+              },
+              "type": "array"
+            },
+            "language_code": {
+              "description": "`ISO_639_language_code`.",
+              "type": "string"
+            },
+            "last_descriptor_number": {
+              "description": "`last_descriptor_number` (0..15).",
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "text": {
+              "default": "",
+              "description": "`text`.",
+              "type": "string"
+            },
+            "type": {
+              "const": "extended_event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "language_code"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Stream identifier descriptor (0x52).",
+          "properties": {
+            "component_tag": {
+              "description": "`component_tag`.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "stream_identifier",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "component_tag"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Content descriptor (0x54).",
+          "properties": {
+            "contents": {
+              "description": "The genres.",
+              "items": {
+                "$ref": "#/$defs/ContentEntryDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "content",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "contents"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Parental rating descriptor (0x55).",
+          "properties": {
+            "countries": {
+              "description": "The countries.",
+              "items": {
+                "$ref": "#/$defs/ParentalRatingDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "parental_rating",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "countries"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Component descriptor (0x50).",
+          "properties": {
+            "component_tag": {
+              "description": "`component_tag`.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "component_type": {
+              "description": "`component_type`.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "language_code": {
+              "description": "`ISO_639_language_code`.",
+              "type": "string"
+            },
+            "stream_content": {
+              "description": "`stream_content` (0..15).",
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "stream_content_ext": {
+              "default": 15,
+              "description": "`stream_content_ext` (0..15). Default: 15.",
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "text": {
+              "description": "`text`.",
+              "type": "string"
+            },
+            "type": {
+              "const": "component",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "stream_content",
+            "component_type",
+            "language_code"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Local time offset descriptor (0x58).",
+          "properties": {
+            "regions": {
+              "description": "The regions.",
+              "items": {
+                "$ref": "#/$defs/LocalTimeOffsetRegionDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "local_time_offset",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "regions"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Terrestrial delivery system descriptor (0x5A). Codes as in EN 300 468.",
+          "properties": {
+            "bandwidth": {
+              "description": "`bandwidth`: 0 = 8 MHz, 1 = 7 MHz, 2 = 6 MHz, 3 = 5 MHz.",
+              "format": "uint8",
+              "maximum": 7,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "centre_frequency": {
+              "description": "`centre_frequency` in Hz (sent in 10 Hz steps).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "code_rate_hp_stream": {
+              "description": "`code_rate-HP_stream`: 0 = 1/2, 1 = 2/3, 2 = 3/4, 3 = 5/6, 4 = 7/8.",
+              "format": "uint8",
+              "maximum": 7,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "code_rate_lp_stream": {
+              "description": "`code_rate-LP_stream`.",
+              "format": "uint8",
+              "maximum": 7,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "constellation": {
+              "description": "`constellation`: 0 QPSK, 1 16-QAM, 2 64-QAM.",
+              "format": "uint8",
+              "maximum": 3,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "guard_interval": {
+              "description": "`guard_interval`: 0 = 1/32, 1 = 1/16, 2 = 1/8, 3 = 1/4.",
+              "format": "uint8",
+              "maximum": 3,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "hierarchy_information": {
+              "description": "`hierarchy_information` (0..7).",
+              "format": "uint8",
+              "maximum": 7,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "mpe_fec_indicator": {
+              "description": "`MPE-FEC_indicator`: true when MPE-FEC is not used.",
+              "type": "boolean"
+            },
+            "other_frequency_flag": {
+              "description": "`other_frequency_flag`.",
+              "type": "boolean"
+            },
+            "priority": {
+              "description": "`priority`: true for HP.",
+              "type": "boolean"
+            },
+            "time_slicing_indicator": {
+              "description": "`Time_Slicing_indicator`: true when time slicing is not used.",
+              "type": "boolean"
+            },
+            "transmission_mode": {
+              "description": "`transmission_mode`: 0 = 2k, 1 = 8k, 2 = 4k.",
+              "format": "uint8",
+              "maximum": 3,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "terrestrial_delivery_system",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "centre_frequency",
+            "constellation",
+            "code_rate_hp_stream",
+            "guard_interval",
+            "transmission_mode"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Private data specifier descriptor (0x5F).",
+          "properties": {
+            "private_data_specifier": {
+              "description": "`private_data_specifier`, for example 0x28 (EACEM) or 0x29 (NorDig).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "private_data_specifier",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "private_data_specifier"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Data broadcast id descriptor (0x66).",
+          "properties": {
+            "data_broadcast_id": {
+              "description": "`data_broadcast_id`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "selector_bytes": {
+              "description": "`id_selector_byte`s in hexadecimal.",
+              "type": "string"
+            },
+            "type": {
+              "const": "data_broadcast_id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "data_broadcast_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Logical channel number descriptor (0x83, EACEM; send a `private_data_specifier` of\n0x28 before it).",
+          "properties": {
+            "services": {
+              "description": "The services.",
+              "items": {
+                "$ref": "#/$defs/LcnEntryDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "logical_channel_number",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "services"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Application descriptor (AIT, 0x00).",
+          "properties": {
+            "application_priority": {
+              "description": "`application_priority`.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "profiles": {
+              "description": "The profiles.",
+              "items": {
+                "$ref": "#/$defs/AppProfileDef"
+              },
+              "type": "array"
+            },
+            "service_bound": {
+              "description": "`service_bound_flag`.",
+              "type": "boolean"
+            },
+            "transport_protocol_labels": {
+              "description": "`transport_protocol_label`s.",
+              "items": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "application",
+              "type": "string"
+            },
+            "visibility": {
+              "description": "`visibility` (0..3).",
+              "format": "uint8",
+              "maximum": 3,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "profiles",
+            "visibility"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Application name descriptor (AIT, 0x01).",
+          "properties": {
+            "names": {
+              "description": "The names.",
+              "items": {
+                "$ref": "#/$defs/AppNameDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "application_name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "names"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Transport protocol descriptor (AIT, 0x02). With `protocol_id` 3 (HTTP) give `urls`;\nany other protocol takes its `selector_bytes` in hexadecimal.",
+          "properties": {
+            "protocol_id": {
+              "description": "`protocol_id`: 1 object carousel, 3 HTTP.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "selector_bytes": {
+              "description": "`selector_byte`s in hexadecimal (other protocols).",
+              "type": "string"
+            },
+            "transport_protocol_label": {
+              "description": "`transport_protocol_label`.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "transport_protocol",
+              "type": "string"
+            },
+            "urls": {
+              "description": "HTTP URLs (`protocol_id` 3).",
+              "items": {
+                "$ref": "#/$defs/HttpUrlDef"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "protocol_id",
+            "transport_protocol_label"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Simple application location descriptor (AIT, 0x15).",
+          "properties": {
+            "initial_path": {
+              "description": "`initial_path_bytes`.",
+              "type": "string"
+            },
+            "type": {
+              "const": "simple_application_location",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "initial_path"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Diseqc": {
       "additionalProperties": false,
       "description": "DiSEqC switches in front of the LNB.",
@@ -3100,13 +4383,13 @@
       "description": "What a node does with a catch-up request for a range only another node has\n(`cluster.dvr_fallback`).",
       "oneOf": [
         {
-          "const": "redirect",
-          "description": "`302` to the `play_url` of a node that has the range, same path and query, marked\nwith `_r=1` so the other node never redirects again (the default).",
+          "const": "proxy",
+          "description": "Authorise the viewer on this node and relay the answer of a node that has the range\nover the cluster link (the default).",
           "type": "string"
         },
         {
-          "const": "proxy",
-          "description": "Authorise the viewer on this node and relay the answer of a node that has the range\nover the cluster link.",
+          "const": "redirect",
+          "description": "`302` to the `play_url` of a node that has the range, same path and query, marked\nwith `_r=1` so the other node never redirects again.",
           "type": "string"
         },
         {
@@ -3350,6 +4633,51 @@
         "host",
         "port",
         "channel_id"
+      ],
+      "type": "object"
+    },
+    "EitEventDef": {
+      "additionalProperties": false,
+      "description": "One event of the EIT.",
+      "properties": {
+        "descriptors": {
+          "description": "Event descriptors.",
+          "items": {
+            "$ref": "#/$defs/DescriptorDef"
+          },
+          "type": "array"
+        },
+        "duration": {
+          "description": "`duration`, `hh:mm:ss`.",
+          "type": "string"
+        },
+        "event_id": {
+          "description": "`event_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "free_ca_mode": {
+          "description": "`free_CA_mode`.",
+          "type": "boolean"
+        },
+        "running_status": {
+          "description": "`running_status` (0..7, see the SDT).",
+          "format": "uint8",
+          "maximum": 7,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start_time": {
+          "description": "`start_time` in UTC, `YYYY-MM-DD hh:mm:ss`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "start_time",
+        "duration"
       ],
       "type": "object"
     },
@@ -4085,12 +5413,43 @@
               "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
               "type": "string"
             },
+            "max_per_minute": {
+              "description": "At most this many messages per minute; the rest waits in the queue (and is dropped\nwhen the queue is full). Default: no limit.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "min_severity": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AlertSeverity"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.\nOrdinary events have the severity listed in docs/alerts.md; rules have their own."
+            },
             "queue": {
               "default": 1000,
               "description": "Maximum number of events waiting for delivery; the oldest are dropped when the\nreceiver is too slow. Default: 1000.",
               "format": "uint32",
               "minimum": 1,
               "type": "integer"
+            },
+            "quiet_hours": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/QuietHours"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest\nis dropped."
             },
             "retries": {
               "default": 5,
@@ -4183,10 +5542,37 @@
               },
               "type": "array"
             },
+            "group_s": {
+              "default": 0,
+              "description": "Events that follow the first one within this many seconds are combined into one\nmessage. Default: 0 (one message per event; e-mail combines within 10 s).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
             "id": {
               "description": "Unique id.",
               "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
               "type": "string"
+            },
+            "max_per_minute": {
+              "description": "At most this many messages per minute; the rest waits in the queue (and is dropped\nwhen the queue is full). Default: no limit.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "min_severity": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AlertSeverity"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.\nOrdinary events have the severity listed in docs/alerts.md; rules have their own."
             },
             "queue": {
               "default": 1000,
@@ -4195,6 +5581,17 @@
               "minimum": 1,
               "type": "integer"
             },
+            "quiet_hours": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/QuietHours"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest\nis dropped."
+            },
             "retries": {
               "default": 5,
               "description": "How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)\nbefore the event is dropped. Default: 5.",
@@ -4202,8 +5599,13 @@
               "minimum": 0,
               "type": "integer"
             },
+            "style": {
+              "$ref": "#/$defs/SlackStyle",
+              "default": "rich",
+              "description": "How a message without a `template` looks: `rich` (a coloured attachment, the\ndefault) or `plain` (one line of text)."
+            },
             "template": {
-              "description": "Template of the whole request body (a JSON document, for example\n`{\"text\": \"{{stream}}: {{event}}\"}`), with `{{field}}` placeholders. Without it\n`{\"text\": ...}` with a one-line description of the event is posted.",
+              "description": "Template of the whole request body (a JSON document, for example\n`{\"text\": \"{{stream}}: {{event}}\"}`), with `{{field}}` placeholders. Without it a\nmessage in the `style` is posted.",
               "type": [
                 "string",
                 "null"
@@ -4223,6 +5625,125 @@
             "url": {
               "$ref": "#/$defs/Secret",
               "description": "The incoming webhook URL (`https://hooks.slack.com/services/...`); the whole URL is a\nsecret. Mattermost incoming webhooks and Discord's `.../slack` endpoint work as well."
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Alerts as messages in a Microsoft Teams channel (an incoming webhook or Workflows URL).",
+          "properties": {
+            "cooldown_s": {
+              "default": 0,
+              "description": "Minimum number of seconds between two events of the same kind for the same stream.\nDefault: 0 (no limit).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled exporters do not run.",
+              "type": "boolean"
+            },
+            "errors_threshold": {
+              "description": "Send an alert when a stream's continuity errors over the last minute reach this number.\nWithout it that alert is never sent.\n\nThe alert event is `errors_high`.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "events": {
+              "description": "Events to send; same rules as the webhook exporter.",
+              "items": {
+                "$ref": "#/$defs/WebhookEvent"
+              },
+              "type": "array"
+            },
+            "group_s": {
+              "default": 0,
+              "description": "Events that follow the first one within this many seconds are combined into one\nmessage. Default: 0 (one message per event; e-mail combines within 10 s).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "id": {
+              "description": "Unique id.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "max_per_minute": {
+              "description": "At most this many messages per minute; the rest waits in the queue (and is dropped\nwhen the queue is full). Default: no limit.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "min_severity": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AlertSeverity"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.\nOrdinary events have the severity listed in docs/alerts.md; rules have their own."
+            },
+            "queue": {
+              "default": 1000,
+              "description": "Maximum number of events waiting for delivery; the oldest are dropped when Teams is\nunreachable. Default: 1000.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "quiet_hours": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/QuietHours"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest\nis dropped."
+            },
+            "retries": {
+              "default": 5,
+              "description": "How often a failed delivery is retried (with exponential backoff, 1 s up to 60 s)\nbefore the event is dropped. Default: 5.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "template": {
+              "description": "Template of the whole request body (a JSON document), with `{{field}}` placeholders.\nWithout it an Adaptive Card message is posted.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeout_s": {
+              "default": 5,
+              "description": "Timeout of one request, in seconds. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "teams",
+              "type": "string"
+            },
+            "url": {
+              "$ref": "#/$defs/Secret",
+              "description": "The webhook URL of the channel or workflow; the whole URL is a secret."
             }
           },
           "required": [
@@ -4283,10 +5804,37 @@
               },
               "type": "array"
             },
+            "group_s": {
+              "default": 0,
+              "description": "Events that follow the first one within this many seconds are combined into one\nmessage. Default: 0 (one message per event; e-mail combines within 10 s).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
             "id": {
               "description": "Unique id.",
               "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
               "type": "string"
+            },
+            "max_per_minute": {
+              "description": "At most this many messages per minute; the rest waits in the queue (and is dropped\nwhen the queue is full). Default: no limit.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "min_severity": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AlertSeverity"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.\nOrdinary events have the severity listed in docs/alerts.md; rules have their own."
             },
             "queue": {
               "default": 1000,
@@ -4294,6 +5842,17 @@
               "format": "uint32",
               "minimum": 1,
               "type": "integer"
+            },
+            "quiet_hours": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/QuietHours"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest\nis dropped."
             },
             "retries": {
               "default": 5,
@@ -4376,6 +5935,13 @@
               "description": "Sender address, for example `gammity@example.com`.",
               "type": "string"
             },
+            "group_s": {
+              "default": 0,
+              "description": "Events that follow the first one within this many seconds are combined into one\nmessage. Default: 0 (one message per event; e-mail combines within 10 s).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
             "host": {
               "description": "The mail server (submission), for example `smtp.example.com`.",
               "type": "string"
@@ -4384,6 +5950,26 @@
               "description": "Unique id.",
               "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
               "type": "string"
+            },
+            "max_per_minute": {
+              "description": "At most this many messages per minute; the rest waits in the queue (and is dropped\nwhen the queue is full). Default: no limit.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "min_severity": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AlertSeverity"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.\nOrdinary events have the severity listed in docs/alerts.md; rules have their own."
             },
             "password": {
               "anyOf": [
@@ -4412,6 +5998,17 @@
               "format": "uint32",
               "minimum": 1,
               "type": "integer"
+            },
+            "quiet_hours": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/QuietHours"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest\nis dropped."
             },
             "retries": {
               "default": 5,
@@ -4477,6 +6074,257 @@
         },
         {
           "additionalProperties": false,
+          "description": "Alerts as incidents in PagerDuty (Events API v2): firing alerts trigger, resolved\nalerts resolve the same incident.",
+          "properties": {
+            "api_url": {
+              "default": "https://events.pagerduty.com/v2/enqueue",
+              "description": "The Events API endpoint. Default: `https://events.pagerduty.com/v2/enqueue`. Only\nneeded for a regional or test endpoint.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cooldown_s": {
+              "default": 0,
+              "description": "Minimum number of seconds between two events of the same kind for the same stream.\nDefault: 0 (no limit).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled exporters do not run.",
+              "type": "boolean"
+            },
+            "errors_threshold": {
+              "description": "Send an alert when a stream's continuity errors over the last minute reach this number.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "events": {
+              "description": "Events to send; same rules as the webhook exporter. Default here: only the events\nthat need someone (`warning` and `critical`).",
+              "items": {
+                "$ref": "#/$defs/WebhookEvent"
+              },
+              "type": "array"
+            },
+            "id": {
+              "description": "Unique id.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "max_per_minute": {
+              "description": "At most this many messages per minute; the rest waits in the queue (and is dropped\nwhen the queue is full). Default: no limit.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "min_severity": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AlertSeverity"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.\nOrdinary events have the severity listed in docs/alerts.md; rules have their own."
+            },
+            "queue": {
+              "default": 1000,
+              "description": "Maximum number of events waiting for delivery. Default: 1000.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "quiet_hours": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/QuietHours"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest\nis dropped."
+            },
+            "retries": {
+              "default": 5,
+              "description": "How often a failed delivery is retried. Default: 5.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "routing_key": {
+              "$ref": "#/$defs/Secret",
+              "description": "The integration (routing) key of an Events API v2 integration of a PagerDuty service."
+            },
+            "template": {
+              "description": "Template of the incident summary (plain text), with `{{field}}` placeholders. Without\nit a one-line description of the event is used.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeout_s": {
+              "default": 5,
+              "description": "Timeout of one request, in seconds. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "pagerduty",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "routing_key"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Alerts as alerts in Opsgenie: firing alerts create, resolved alerts close the same\nalert.",
+          "properties": {
+            "api_key": {
+              "$ref": "#/$defs/Secret",
+              "description": "The API key of an Opsgenie API integration."
+            },
+            "api_url": {
+              "description": "A different API base URL (a test endpoint). Overrides `region`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cooldown_s": {
+              "default": 0,
+              "description": "Minimum number of seconds between two events of the same kind for the same stream.\nDefault: 0 (no limit).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled exporters do not run.",
+              "type": "boolean"
+            },
+            "errors_threshold": {
+              "description": "Send an alert when a stream's continuity errors over the last minute reach this number.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "events": {
+              "description": "Events to send; same rules as the webhook exporter.",
+              "items": {
+                "$ref": "#/$defs/WebhookEvent"
+              },
+              "type": "array"
+            },
+            "id": {
+              "description": "Unique id.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "max_per_minute": {
+              "description": "At most this many messages per minute; the rest waits in the queue (and is dropped\nwhen the queue is full). Default: no limit.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "min_severity": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AlertSeverity"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Alerts below this severity are not sent (`info`, `warning`, `critical`). Default: all.\nOrdinary events have the severity listed in docs/alerts.md; rules have their own."
+            },
+            "queue": {
+              "default": 1000,
+              "description": "Maximum number of events waiting for delivery. Default: 1000.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "quiet_hours": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/QuietHours"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Quiet hours: during them only alerts of `allow_severity` and above are sent, the rest\nis dropped."
+            },
+            "region": {
+              "$ref": "#/$defs/OpsgenieRegion",
+              "default": "us",
+              "description": "The region of the account. Default: `us`."
+            },
+            "retries": {
+              "default": 5,
+              "description": "How often a failed delivery is retried. Default: 5.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "team": {
+              "description": "The team that gets the alerts (a responder of type `team`, by name).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "template": {
+              "description": "Template of the alert message (plain text, at most 130 characters are used), with\n`{{field}}` placeholders. Without it a one-line description of the event is used.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeout_s": {
+              "default": 5,
+              "description": "Timeout of one request, in seconds. Default: 5.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "opsgenie",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "api_key"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Zabbix sender protocol to a trapper port, pushed every `interval_s`.",
           "properties": {
             "address": {
@@ -4525,6 +6373,25 @@
           "type": "object"
         }
       ]
+    },
+    "ExtendedEventItemDef": {
+      "additionalProperties": false,
+      "description": "`item` of an extended event descriptor.",
+      "properties": {
+        "description": {
+          "description": "`item_description`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "`item`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "description",
+        "name"
+      ],
+      "type": "object"
     },
     "FailOn": {
       "description": "A condition that makes an input count as failed.",
@@ -6860,6 +8727,27 @@
       ],
       "type": "object"
     },
+    "HttpUrlDef": {
+      "additionalProperties": false,
+      "description": "One URL of an HTTP transport protocol descriptor.",
+      "properties": {
+        "base": {
+          "description": "`URL_base`.",
+          "type": "string"
+        },
+        "extensions": {
+          "description": "`URL_extension`s.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "base"
+      ],
+      "type": "object"
+    },
     "HwKind": {
       "description": "Hardware family of the video pipeline.",
       "oneOf": [
@@ -6894,6 +8782,64 @@
           "type": "string"
         }
       ]
+    },
+    "IceServer": {
+      "additionalProperties": false,
+      "description": "A STUN or TURN server for viewers. A TURN server needs credentials: a fixed\n`username` and `password`, or the `secret` it shares with gammity for short-lived\ncredentials (the TURN REST API of coturn's `use-auth-secret` and eturnal).",
+      "properties": {
+        "credential_ttl_s": {
+          "default": 86400,
+          "description": "How long credentials made from `secret` stay valid, in seconds. A TURN session ends\nwhen they expire, so this is also the longest a relayed viewer can watch. Default:\n86400 (one day).",
+          "format": "uint32",
+          "maximum": 604800,
+          "minimum": 60,
+          "type": "integer"
+        },
+        "password": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Fixed TURN password (with `username`). Every viewer sees it."
+        },
+        "secret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The shared secret of the TURN server (`static-auth-secret` in coturn): every viewer\ngets its own credentials that expire after `credential_ttl_s`."
+        },
+        "urls": {
+          "description": "`stun:`, `turn:` or `turns:` URLs of one server, for example\n`turn:turn.example.net:3478?transport=udp` and `turns:turn.example.net:443?transport=tcp`.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array"
+        },
+        "username": {
+          "description": "Fixed TURN user name (with `password`).",
+          "maxLength": 255,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "urls"
+      ],
+      "type": "object"
     },
     "ImageAudioCodec": {
       "description": "Audio codec of the silent track of an image input.",
@@ -7357,6 +9303,17 @@
           "additionalProperties": false,
           "description": "SRT, as caller or listener.",
           "properties": {
+            "bonding": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SrtBonding"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Bond several network paths into one connection (SRT socket groups): `broadcast`\nsends every packet over every path, `backup` uses one path and switches when it\nfails. Needs `paths`; the peer must support bonding. See docs/srt-bonding.md."
+            },
             "connect_timeout_s": {
               "default": 5,
               "description": "Connection timeout in seconds.",
@@ -7398,12 +9355,28 @@
                 "null"
               ]
             },
+            "ip_version": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SrtIpVersion"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "v4",
+              "description": "Listener on an interface name: which addresses of it to listen on (`v4`, `v6` or\n`both`). Default `v4`: only its IPv4 addresses, as before this setting existed. An\nIP address in `host` or `interface` decides by itself."
+            },
             "latency_ms": {
               "default": 120,
               "description": "Receive latency in milliseconds.",
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
+            },
+            "link_local": {
+              "description": "Listener on an interface name with IPv6: also listen on the link-local address\n(`fe80::`, with the interface as scope). Callers must then use the scoped address.",
+              "type": "boolean"
             },
             "mode": {
               "$ref": "#/$defs/SrtMode",
@@ -7427,6 +9400,13 @@
               ],
               "description": "Encryption passphrase (10 to 79 characters)."
             },
+            "paths": {
+              "description": "With `bonding`: the network paths (2 to 8), each with its own `host`, `port` and\noptional `interface` and `weight`. They take the place of `host`, `port` and\n`interface`.",
+              "items": {
+                "$ref": "#/$defs/SrtPath"
+              },
+              "type": "array"
+            },
             "pbkeylen": {
               "description": "Key length in bytes: 16, 24 or 32. Only valid together with `passphrase`.",
               "format": "uint8",
@@ -7448,7 +9428,7 @@
               ]
             },
             "port": {
-              "description": "Remote port (caller) or local port (listener).",
+              "description": "Remote port (caller) or local port (listener). Not set for a bonded input (`paths`).",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 0,
@@ -7540,6 +9520,190 @@
             "url": {
               "description": "Address shorthand with Astra-style options after `#`, for example `udp://eth0@239.1.1.1:1234#src=10.0.0.1` or `srt://host:9000#latency=200`. Fields set explicitly win over the URL. See docs/config-urls.md.",
               "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "mode"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "RIST (simple, main or advanced profile), as caller or listener.",
+          "properties": {
+            "aes": {
+              "$ref": "#/$defs/RistAes",
+              "default": "128",
+              "description": "AES key length with `secret`: `128` (default) or `256`."
+            },
+            "bandwidth_kbps": {
+              "description": "Ceiling of the return traffic (retransmission requests) in kbit/s. Default: librist's.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "buffer_ms": {
+              "default": 1000,
+              "description": "Recovery buffer in milliseconds: how long a lost packet may take to be resent. Use\nabout 4 to 8 times the round-trip time, and the same value on the sender.",
+              "format": "uint32",
+              "maximum": 30000,
+              "minimum": 50,
+              "type": "integer"
+            },
+            "cname": {
+              "description": "Name this side gives in its RTCP reports (CNAME). Default: librist's.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "descramble": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Descramble"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Descramble this input. Descrambling is only lawful for content you hold the rights to\nor have the provider's permission for; see docs/cas.md."
+            },
+            "enabled": {
+              "default": true,
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
+              "type": "boolean"
+            },
+            "host": {
+              "description": "Remote host (caller), or local address or multicast group to bind (listener;\ndefault all IPv4 addresses).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
+              "type": "string"
+            },
+            "interface": {
+              "description": "Network interface (name or IP address).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mode": {
+              "$ref": "#/$defs/RistMode",
+              "description": "`listener` waits for the sender on `port`, `caller` connects to a sender that\nlistens on `host:port`."
+            },
+            "password": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "SRP password of `username`."
+            },
+            "peers": {
+              "description": "Further paths (bonding or redundancy): what arrives on any of them is merged.",
+              "items": {
+                "$ref": "#/$defs/RistPeer"
+              },
+              "type": "array"
+            },
+            "pnr": {
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "port": {
+              "description": "Remote port (caller) or local port (listener). Even for the simple profile.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "priority": {
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "profile": {
+              "$ref": "#/$defs/RistProfile",
+              "default": "main",
+              "description": "RIST profile: `simple`, `main` (default) or `advanced`. Both sides must use the same."
+            },
+            "publish": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlayPolicy"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Access policy for senders publishing to this listener; replaces `auth.publish`. Only\n`allow`, `deny` and `backend` apply: the sender's address and, with SRP, the user it\nauthenticated as reach the backend. Checked once the sender has connected; its data is\ndropped until then and for good when refused."
+            },
+            "secret": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Pre-shared passphrase for AES encryption (main and advanced profile)."
+            },
+            "srp_compat": {
+              "description": "Interoperate with librist older than 0.2.16 when authenticating with SRP (for instance\nthe 0.2.11 `ristsender`/`ristreceiver` and TSDuck of Debian and Ubuntu): those use an\nunpadded SRP wire format and have no option for it. Set it on this side when the other\nend is such a version; leave it off against librist 0.2.16 or newer, gammity included.\nNeeds SRP credentials.",
+              "type": "boolean"
+            },
+            "timeout_s": {
+              "default": 5,
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "rist",
+              "type": "string"
+            },
+            "username": {
+              "description": "SRP user name (main and advanced profile). A caller presents it to the listener it\nconnects to; a listener without `users` accepts this one user. Needs `password`.",
+              "maxLength": 255,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "users": {
+              "description": "SRP accounts a listener accepts (several senders with their own credentials). A sender\nthat does not authenticate with one of them delivers nothing.",
+              "items": {
+                "$ref": "#/$defs/RistUser"
+              },
+              "type": "array"
             }
           },
           "required": [
@@ -7861,6 +10025,76 @@
             },
             "type": {
               "const": "file",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A capture file (pcap or pcapng) replayed on its timestamps: the TS of one UDP or RTP\nflow in it.",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "Use this input. Off: the input is kept in the list but never started or switched to.",
+              "type": "boolean"
+            },
+            "flow": {
+              "description": "The flow to replay, as the destination `address:port` of its datagrams (for example\n`239.1.1.1:5000` or `[ff02::1]:5000`). Empty: the first flow in the file that carries\ntransport stream.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "A short name for this input, unique within the stream. Logs, alerts and the failover\nhistory use it.",
+              "type": "string"
+            },
+            "loop": {
+              "default": true,
+              "description": "Start over at the end of the file.",
+              "type": "boolean"
+            },
+            "path": {
+              "description": "Path of the capture file (pcap or pcapng).",
+              "type": "string"
+            },
+            "pnr": {
+              "description": "The program (service) to take from a source that carries several. Empty: the source\nis taken as it is.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "priority": {
+              "description": "The failover order: 1 is tried first, higher numbers are backups. Empty: the position\nin the list.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "timeout_s": {
+              "default": 5,
+              "description": "How long the input may deliver no data before it counts as failed. Default: 5 s.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "pcap",
               "type": "string"
             }
           },
@@ -8644,6 +10878,27 @@
       ],
       "type": "object"
     },
+    "LanguageEntryDef": {
+      "additionalProperties": false,
+      "description": "`language` entry of an ISO 639 language descriptor.",
+      "properties": {
+        "audio_type": {
+          "description": "`audio_type`.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "code": {
+          "description": "`ISO_639_language_code`, three letters.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "type": "object"
+    },
     "Languages": {
       "additionalProperties": false,
       "description": "Which languages to keep, most preferred first.",
@@ -8663,6 +10918,36 @@
           "type": "array"
         }
       },
+      "type": "object"
+    },
+    "LcnEntryDef": {
+      "additionalProperties": false,
+      "description": "One service of a logical channel number descriptor.",
+      "properties": {
+        "logical_channel_number": {
+          "description": "`logical_channel_number` (0..1023).",
+          "format": "uint16",
+          "maximum": 1023,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "service_id": {
+          "description": "`service_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "visible_service": {
+          "default": true,
+          "description": "`visible_service_flag`. Default: true.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "service_id",
+        "logical_channel_number"
+      ],
       "type": "object"
     },
     "LcnMode": {
@@ -8877,6 +11162,17 @@
         "key": {
           "$ref": "#/$defs/Secret",
           "description": "The key this peer signs with (`${env:NAME}` recommended), at least 32 characters. One\nkey per peer, never shared between peers."
+        },
+        "manage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeManage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Dashboard access: also list this server in the server switcher and on All servers."
         },
         "max_streams": {
           "default": 1000,
@@ -9103,6 +11399,22 @@
           "$ref": "#/$defs/Secret",
           "description": "The key of that peer entry (`${env:NAME}` recommended), at least 32 characters."
         },
+        "manage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeManage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Dashboard access: also list this server in the server switcher and on All servers."
+        },
+        "mirror": {
+          "$ref": "#/$defs/MirrorCeiling",
+          "default": {},
+          "description": "The most any channel takes over from this upstream (name and logos, guide, preview,\narchive), whatever its input or mirror rule asks for. Default: no limit (everything\non, archive `mirror`)."
+        },
         "peer": {
           "description": "The id this server has at the other one: the `id` of its entry in the other server's\n`link.peers`. Sent as `X-Gammity-Node`.",
           "type": "string"
@@ -9155,6 +11467,17 @@
             "integer",
             "null"
           ]
+        },
+        "take": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeTake"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Channels of this upstream that this server takes by itself (one mirror rule\n`_node_<id>`). Absent: none; a `gammity` input names the channels."
         },
         "transport": {
           "$ref": "#/$defs/LinkPull",
@@ -9372,6 +11695,48 @@
           "type": "string"
         }
       ]
+    },
+    "LocalTimeOffsetRegionDef": {
+      "additionalProperties": false,
+      "description": "One region of a local time offset descriptor.",
+      "properties": {
+        "country_code": {
+          "description": "`country_code`, three letters.",
+          "type": "string"
+        },
+        "country_region_id": {
+          "description": "`country_region_id` (0..63).",
+          "format": "uint8",
+          "maximum": 63,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "local_time_offset": {
+          "description": "`local_time_offset` in minutes, signed (east of UTC is positive).",
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768,
+          "type": "integer"
+        },
+        "next_time_offset": {
+          "description": "`next_time_offset` in minutes, signed.",
+          "format": "int16",
+          "maximum": 32767,
+          "minimum": -32768,
+          "type": "integer"
+        },
+        "time_of_change": {
+          "description": "`time_of_change` in UTC, `YYYY-MM-DD hh:mm:ss`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "country_code",
+        "local_time_offset",
+        "time_of_change",
+        "next_time_offset"
+      ],
+      "type": "object"
     },
     "LogFile": {
       "additionalProperties": false,
@@ -9673,6 +12038,33 @@
       },
       "type": "object"
     },
+    "MirrorCeiling": {
+      "additionalProperties": false,
+      "description": "The most the channels of an upstream take over from it (`link.upstreams[].mirror`, the\n`mirror` of an upstream node): a ceiling over the `mirror` of each `gammity` input and\nmirror rule. Unlike an input's `mirror`, every field defaults to the most (the archive to\n`mirror`), so an upstream that sets nothing limits nothing.",
+      "properties": {
+        "dvr": {
+          "$ref": "#/$defs/GammityDvrMirror",
+          "default": "mirror",
+          "description": "The most of the archive: `mirror` (default: a copy may be kept), `proxy` (only\nrelayed) or `off`."
+        },
+        "epg": {
+          "default": true,
+          "description": "The programme guide may be taken over.",
+          "type": "boolean"
+        },
+        "meta": {
+          "default": true,
+          "description": "Name, description, category, tags, guide id and logo may be taken over.",
+          "type": "boolean"
+        },
+        "preview": {
+          "default": true,
+          "description": "The preview picture may be taken over.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "MirrorOnDemand": {
       "anyOf": [
         {
@@ -9774,6 +12166,13 @@
           },
           "type": "array"
         },
+        "rules": {
+          "description": "Alert rules: a measured value that stays on the wrong side of a threshold for a\nwhile raises an alert (`rule_firing`), and a second one when it is back\n(`rule_resolved`). Delivered by the alert exporters.",
+          "items": {
+            "$ref": "#/$defs/AlertRule"
+          },
+          "type": "array"
+        },
         "tls_expiry_days": {
           "default": 14,
           "description": "Send an alert when the certificate of a web listener expires within this many days, and\nonce more when it has expired. 0 turns the alert off. Applies live.\n\nThe alert event is `tls_cert_expiring`.",
@@ -9781,6 +12180,11 @@
           "maximum": 365,
           "minimum": 0,
           "type": "integer"
+        },
+        "tr101290": {
+          "$ref": "#/$defs/Tr101290Alerts",
+          "default": {},
+          "description": "Alerts on the ETSI TR 101 290 indicators of every stream: per priority the number of\nerrors in the last minute (on the outgoing stream or one of its inputs) that raises an\nalert. Applies live."
         }
       },
       "type": "object"
@@ -9811,6 +12215,13 @@
             }
           ],
           "description": "In a cluster: the node that runs the multiplex (`nodes` with exactly one node id; on\nevery other node it is kept but not started). It is not a job of the scheduler and its\noutputs are not fenced: one node can never be a second sender. It does not move when\nthat node fails (use `placement` for that). Exclusive with `placement`."
+        },
+        "custom_tables": {
+          "description": "Your own tables, sent next to the generated ones or instead of one (expert). Each\nis given as JSON, as hexadecimal or as base64 sections; gammity computes the CRC and\nmoves the version on when the content changes.",
+          "items": {
+            "$ref": "#/$defs/CustomTable"
+          },
+          "type": "array"
         },
         "delay_ms": {
           "default": 250,
@@ -10313,6 +12724,386 @@
         }
       ]
     },
+    "Node": {
+      "description": "One other gammity server and what it is to this one. The `relation` key selects the\nvariant; it cannot change in place (remove the entry and add it again).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "This server takes channels from it: the fields of `link.upstreams[]`.",
+          "properties": {
+            "allow_plaintext": {
+              "description": "Allow an `http://` URL. Requests and answers are signed either way, but over plain\nHTTP anyone on the path can read the streams.",
+              "type": "boolean"
+            },
+            "ca": {
+              "description": "A PEM file with the CA certificates that sign the other server's certificate (for a\nprivate CA); only these are trusted for this upstream. Default: the system roots.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "enabled": {
+              "default": true,
+              "description": "A disabled upstream is not contacted.",
+              "type": "boolean"
+            },
+            "fingerprint": {
+              "description": "The SHA-256 fingerprint of the other server's certificate (64 hex digits, `:` between\nthe bytes allowed): only that certificate is accepted, whoever issued it. Set by\npairing with a join code when the other server's certificate is not trusted by the\nsystem (a self-signed one). A renewed certificate has another fingerprint: pair again,\nor remove the pin once the certificate is signed by a trusted CA. Wins over `ca`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "Upstream id, unique among the upstreams (a-z, 0-9, `_`, `-`); `gammity` inputs name\nit in `from`.",
+              "type": "string"
+            },
+            "key": {
+              "$ref": "#/$defs/Secret",
+              "description": "The key of that peer entry (`${env:NAME}` recommended), at least 32 characters."
+            },
+            "manage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeManage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Dashboard access: also list this server in the server switcher and on All servers."
+            },
+            "mirror": {
+              "$ref": "#/$defs/MirrorCeiling",
+              "default": {},
+              "description": "The most any channel takes over from this upstream (name and logos, guide, preview,\narchive), whatever its input or mirror rule asks for. Default: no limit (everything\non, archive `mirror`)."
+            },
+            "peer": {
+              "description": "The id this server has at the other one: the `id` of its entry in the other server's\n`link.peers`. Sent as `X-Gammity-Node`.",
+              "type": "string"
+            },
+            "previous_key": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The key before a rotation: tried once when the current key is refused, so either\nside can be switched first."
+            },
+            "publisher": {
+              "description": "The link id of the other server (its `link.id`): what every request is signed to.\nDefault: the upstream's own `id`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "relation": {
+              "const": "upstream",
+              "type": "string"
+            },
+            "srt_latency_ms": {
+              "description": "SRT latency in milliseconds for pulls from this upstream; the pull uses the largest\nof this, the input's `latency_ms` and what the upstream offers. Default: what the\nupstream offers.",
+              "format": "uint32",
+              "maximum": 10000,
+              "minimum": 20,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "srt_passphrase": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The SRT passphrase of the other server's link (its `link.srt_passphrase`, 10 to 79\ncharacters), for SRT pulls when it has one. Default: this server's own\n`link.srt_passphrase` (the one of the cluster)."
+            },
+            "srt_port": {
+              "description": "The UDP port to call for SRT pulls when the upstream's SRT listener is reached on\nanother port than the one it announces (a port forward). Default: the port in the\nupstream's descriptor.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "take": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeTake"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Channels of this upstream that this server takes by itself (one mirror rule\n`_node_<id>`). Absent: none; a `gammity` input names the channels."
+            },
+            "transport": {
+              "$ref": "#/$defs/LinkPull",
+              "default": "auto",
+              "description": "How the transport stream is pulled from this upstream: `http`, `srt`, or `auto`\n(HTTP-TS). A `gammity` input's own `transport` wins over this one. Default: `auto`."
+            },
+            "url": {
+              "description": "Base URL of the other server's link listener: `https://host:port`, without user info,\npath or query. `http://` needs `allow_plaintext`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "relation",
+            "id",
+            "url",
+            "peer",
+            "key"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "It takes channels from this server, within its grant: the fields of `link.peers[]`.",
+          "properties": {
+            "allow": {
+              "description": "Addresses the peer may connect from (addresses, CIDR networks or ranges, after `http.trusted_proxies`); empty: any.",
+              "items": {
+                "$ref": "#/$defs/IpRule"
+              },
+              "type": "array"
+            },
+            "enabled": {
+              "default": true,
+              "description": "A disabled peer is refused like an unknown one, and its running pulls end.",
+              "type": "boolean"
+            },
+            "filter": {
+              "$ref": "#/$defs/ComponentFilter",
+              "description": "Which components of every stream this peer reads travel to it, by type. Applied on\ntop of the filter of the stream's `link` output (a component passes only when both let\nit through)."
+            },
+            "id": {
+              "description": "Peer id, unique among the peers (a-z, 0-9, `_`, `-`); the peer sends it in\n`X-Gammity-Node`.",
+              "type": "string"
+            },
+            "key": {
+              "$ref": "#/$defs/Secret",
+              "description": "The key this peer signs with (`${env:NAME}` recommended), at least 32 characters. One\nkey per peer, never shared between peers."
+            },
+            "manage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeManage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Dashboard access: also list this server in the server switcher and on All servers."
+            },
+            "max_streams": {
+              "default": 1000,
+              "description": "Concurrent TS pulls of this peer. Default: 1000.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "previous_key": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The key before a rotation: still accepted (answers are signed with the key that\nverified the request), so the peer can be switched later."
+            },
+            "relation": {
+              "const": "downstream",
+              "type": "string"
+            },
+            "share": {
+              "default": [
+                "ts",
+                "meta",
+                "epg",
+                "preview",
+                "dvr"
+              ],
+              "description": "What the peer may read of a granted stream. Default: `ts`, `meta`, `epg`, `preview`,\n`dvr`; `dvr_mirror` (raw archive copy) must be named explicitly.",
+              "items": {
+                "$ref": "#/$defs/LinkShare"
+              },
+              "type": "array"
+            },
+            "streams": {
+              "$ref": "#/$defs/LinkStreams",
+              "default": "linked",
+              "description": "Which streams the peer may see: `\"linked\"` (the streams with an enabled `link`\noutput, default), `\"all\"`, or a selector. A stream outside the grant does not exist\nfor the peer."
+            }
+          },
+          "required": [
+            "relation",
+            "id",
+            "key"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A member of this server's cluster (this server included): the fields of\n`cluster.nodes[]`. Needs a `cluster` section.",
+          "properties": {
+            "api_url": {
+              "description": "Base URL of the node's dashboard and API, for example `https://n1.example:8000`. A\nnode that refuses a change of shared config (`409 not_controller`) names the\ncontroller's `api_url`, so the dashboard can send the operator there.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "capacity": {
+              "$ref": "#/$defs/NodeCapacity",
+              "description": "Declared limits per resource; what is not declared is probed or unlimited."
+            },
+            "dvr": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeDvr"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The DVR policy of this node: which channels it records, how long it keeps them at\nmost, whether it exchanges archive data with other nodes and what it does with a\ncatch-up request it cannot answer. Controller-managed like `sync`."
+            },
+            "fingerprint": {
+              "description": "The SHA-256 fingerprint of the certificate the node's cluster listener presents (64\nhex digits, `:` between the bytes allowed). Filled in by joining with a join code:\nthe cluster client accepts that certificate from any node even when the\nsystem does not trust it (a self-signed one); a certificate the system trusts is\naccepted as well, so a renewal by a trusted CA needs no change. Ignored with `tls`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "Node id, unique in the cluster (letters, digits, `-`, `_`, `.`).",
+              "type": "string"
+            },
+            "manage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeManage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Dashboard access: also list this node in the server switcher and on All servers\n(`url` defaults to `api_url`)."
+            },
+            "play_url": {
+              "description": "Base URL viewers use to reach the node (redirects of the balancer and of catch-up);\ndefault: none.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "relation": {
+              "const": "neighbor",
+              "type": "string"
+            },
+            "roles": {
+              "description": "What the node may do.",
+              "items": {
+                "$ref": "#/$defs/ClusterRole"
+              },
+              "type": "array"
+            },
+            "sync": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeSync"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What this node takes of the shared config: less than its cluster and groups share.\nController-managed: the controller writes it into every node's file."
+            },
+            "transcoding": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeTranscoding"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The transcoding policy of this node: lighter settings of shared transcode profiles\nfor this node (same rendition ids). Controller-managed like `sync`."
+            },
+            "url": {
+              "description": "Base URL of the node's cluster listener, for example `https://10.0.0.11:8443`.",
+              "type": "string"
+            },
+            "zone": {
+              "description": "Location label (a site or a data centre), for placement and the balancer.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "relation",
+            "id",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Only opened from this dashboard (server switcher, All servers); shares nothing.",
+          "properties": {
+            "id": {
+              "description": "Node id, unique among the nodes (a-z, 0-9, `_`, `-`).",
+              "type": "string"
+            },
+            "name": {
+              "description": "Display name in the server switcher and on All servers. Default: the id.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "relation": {
+              "const": "managed",
+              "type": "string"
+            },
+            "token": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "API token of the other server (`gammity token create` there): what the All servers\nsummary uses; dashboard users with the operator or admin role receive it to talk to\nthe other API directly, observers never do. Use a token with the lowest role that is\nenough."
+            },
+            "url": {
+              "description": "Base URL of the other server's API listener, for example\n`https://tv2.example.net:8000`. The other server must list the origin of this\ndashboard in its `http.cors_origins`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "relation",
+            "id",
+            "url"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "NodeCapacity": {
       "additionalProperties": false,
       "description": "Declared capacity of a node. Every field is optional.",
@@ -10364,6 +13155,318 @@
         }
       },
       "type": "object"
+    },
+    "NodeDvr": {
+      "additionalProperties": false,
+      "description": "The DVR policy of one node (`cluster.nodes[].dvr`, the `dvr` of a neighbor node). It is\napplied on top of the streams' own `dvr` sections; stream configs are not rewritten.\nWritten by the controller into every node's file; change it on the controller. Needs\ncluster protocol 1.2 on every node.",
+      "properties": {
+        "fallback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DvrFallback"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What this node does with a catch-up request for a range only another node holds.\nAbsent: `cluster.dvr_fallback`."
+        },
+        "record": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeRecord"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which channels this node records. Absent: every channel with `dvr`. A channel it\ndoes not record keeps its catch-up through `fallback` (from the nodes that record it),\nand the scheduler places no DVR replica of it here."
+        },
+        "retention_h": {
+          "description": "The most hours this node keeps any archive: the lower of this and the stream's\n`dvr.retention_h`.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "storage_sync": {
+          "default": true,
+          "description": "Whether this node exchanges archive data with other nodes (`dvr.sync` with `repair` or\n`mirror`). `false` works both ways: it copies nothing from other nodes and is no\nsource for theirs. Default: `true`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "NodeManage": {
+      "additionalProperties": false,
+      "description": "Dashboard access to a node (`manage`): it is also listed in the server switcher and on\nAll servers. An API token is a different trust class than a link key or the cluster\nsecret; pairing never creates one.",
+      "properties": {
+        "name": {
+          "description": "Display name in the server switcher. Default: the node's id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "token": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "API token of the node (`gammity token create` there); see `ui.servers[].token`."
+        },
+        "url": {
+          "description": "Base URL of the node's API listener. Default for a neighbor: its `api_url`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "NodeProfileOverride": {
+      "additionalProperties": false,
+      "description": "The changes one node makes to one profile (`transcoding.profiles[]` of a node).",
+      "properties": {
+        "hw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HwKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Hardware pipeline on this node, instead of the profile's."
+        },
+        "id": {
+          "description": "Id of the `transcode_profiles[]` entry this changes.",
+          "type": "string"
+        },
+        "on_full": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OnFull"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What happens to renditions that do not fit on a GPU of this node, instead of the\nprofile's."
+        },
+        "rendition_overrides": {
+          "description": "Changes to renditions of the profile on this node, by rendition id, like a transcoder's\n`rendition_overrides`. A node override cannot switch a rendition between copying and\nencoding its video (the streams of the ladder are the same on every node).",
+          "items": {
+            "$ref": "#/$defs/RenditionOverride"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "NodeRecord": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AllOrNone",
+          "description": "`\"all\"` or `\"none\"`."
+        },
+        {
+          "$ref": "#/$defs/LinkSelector",
+          "description": "The channels that match the selector."
+        }
+      ],
+      "description": "Which channels a node records (`dvr.record` of a node): `\"all\"`, `\"none\"` or a selector\nby id, category or tag (a channel that matches any list is recorded)."
+    },
+    "NodeSelection": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NoneKeyword",
+          "description": "None of the shared entries."
+        },
+        {
+          "$ref": "#/$defs/LinkSelector",
+          "description": "The shared entries that match the selector."
+        }
+      ],
+      "description": "Which of the shared entries of a list a node takes: `\"none\"` or a selector by id,\ncategory or tag (an entry that matches any list is taken)."
+    },
+    "NodeSync": {
+      "additionalProperties": false,
+      "description": "What one node takes of what its cluster and groups share (`cluster.nodes[].sync`, the\n`sync` of a neighbor node). A node can only take less: it narrows lists, keeps parts\nlocal and keeps fields of the shared streams for itself. Written by the controller into\nevery node's file, so every node agrees on who takes what; change it on the controller.\nNeeds cluster protocol 1.2 on every node.",
+      "properties": {
+        "local": {
+          "description": "Shared parts the node keeps local: a section (`\"users\"`, `\"transcode_profiles\"`) or\na part of one (`\"epg.sources\"`, `\"settings.failover\"`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "multiplexes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which shared multiplexes the node takes (absent: every one)."
+        },
+        "own": {
+          "description": "Fields of the shared streams the node keeps for itself. Absent: those of the cluster\nor group (`own` there); `[]`: none.",
+          "items": {
+            "$ref": "#/$defs/StreamPart"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "streams": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which shared streams the node takes. Absent: every shared stream. A shared stream\nit does not take is removed from the node when the node's copy equals the shared one\n(fields it keeps for itself aside); a different stream with that id stays."
+        },
+        "transcoders": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which shared transcoders the node takes, by id (absent: every one)."
+        }
+      },
+      "type": "object"
+    },
+    "NodeTake": {
+      "additionalProperties": false,
+      "description": "Channels of an upstream that this server takes by itself (`take`): one mirror rule\n`_node_<id>` in `link.mirrors` that mirrors this upstream, then the `failover` ones.\nAbsent: no channel is taken by itself (a `gammity` input names the channels).",
+      "properties": {
+        "dvr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamDvr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The archive of every taken channel (like `streams[].dvr`): it records locally."
+        },
+        "enabled": {
+          "default": true,
+          "description": "Off: no channel is taken by itself (the rule derives nothing).",
+          "type": "boolean"
+        },
+        "exclude": {
+          "$ref": "#/$defs/LinkSelector",
+          "description": "Channels that match this selector are left out (applied after `streams`)."
+        },
+        "failover": {
+          "description": "Further upstreams (ids of upstream nodes or `link.upstreams`) the channels are pulled\nfrom when this one fails, best first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "filter": {
+          "$ref": "#/$defs/ComponentFilter",
+          "description": "Which components the taken channels accept from the upstream."
+        },
+        "mirror": {
+          "$ref": "#/$defs/GammityMirror",
+          "default": {},
+          "description": "Which facilities of the upstream the taken channels take over (like the `mirror` of a\n`gammity` input)."
+        },
+        "on_demand": {
+          "$ref": "#/$defs/MirrorOnDemand",
+          "default": {},
+          "description": "Whether the taken channels run on demand (like `link.mirrors[].on_demand`)."
+        },
+        "outputs": {
+          "description": "The outputs of every taken channel (like `link.mirrors[].outputs`).",
+          "items": {
+            "$ref": "#/$defs/Output"
+          },
+          "type": "array"
+        },
+        "play": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlayPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The play policy of every taken channel (like `streams[].play`)."
+        },
+        "streams": {
+          "$ref": "#/$defs/NodeTakeStreams",
+          "default": "all",
+          "description": "Which channels: `\"all\"` (default) or a selector by id, category or tag."
+        }
+      },
+      "type": "object"
+    },
+    "NodeTakeStreams": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AllKeyword",
+          "description": "Every channel the upstream offers this server."
+        },
+        {
+          "$ref": "#/$defs/LinkSelector",
+          "description": "The channels that match any list of the selector."
+        }
+      ],
+      "description": "Which channels of an upstream `take` adds by itself: `\"all\"` or a selector."
+    },
+    "NodeTranscoding": {
+      "additionalProperties": false,
+      "description": "The transcoding policy of one cluster node (`cluster.nodes[].transcoding`, the\n`transcoding` of a neighbor node, AD-N13): lighter settings of shared profiles for this\nnode only. Every user of a profile (a transcoder, a stream's `transcode`, a capture input)\nthat runs on the node gets the profile with the node's changes; what the user sets itself\nstill wins (profile, then node, then user). Rendition ids never change per node.\nController-managed like `sync`; needs cluster protocol 1.2 on every node.",
+      "properties": {
+        "profiles": {
+          "description": "The profiles this node runs with other settings, at most one entry per profile.",
+          "items": {
+            "$ref": "#/$defs/NodeProfileOverride"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "NoneKeyword": {
+      "description": "The keyword `none`, used where either a selection or nothing can be given.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Nothing.",
+          "type": "string"
+        }
+      ]
     },
     "Offset": {
       "additionalProperties": false,
@@ -10444,6 +13547,41 @@
         {
           "const": "pass",
           "description": "Pass the scrambled packet on.",
+          "type": "string"
+        }
+      ]
+    },
+    "OnViewerLimit": {
+      "description": "What happens when a viewer opens more streams than its limit allows.",
+      "oneOf": [
+        {
+          "const": "kill_oldest",
+          "description": "The oldest sessions of the viewer end (\"last one wins\"), with the reason\n`replaced_by_newer_session`.",
+          "type": "string"
+        },
+        {
+          "const": "refuse",
+          "description": "The new session is refused (HTTP 429), the running ones go on.",
+          "type": "string"
+        },
+        {
+          "const": "notice",
+          "description": "The oldest sessions switch to `notice_stream` for `notice_s` seconds and then end\n(HTTP-TS; other protocols end them as `kill_oldest` does).",
+          "type": "string"
+        }
+      ]
+    },
+    "OpsgenieRegion": {
+      "description": "Which Opsgenie region hosts the account.",
+      "oneOf": [
+        {
+          "const": "us",
+          "description": "`api.opsgenie.com`.",
+          "type": "string"
+        },
+        {
+          "const": "eu",
+          "description": "`api.eu.opsgenie.com`.",
           "type": "string"
         }
       ]
@@ -11134,6 +14272,17 @@
           "additionalProperties": false,
           "description": "SRT, as caller or listener.",
           "properties": {
+            "bonding": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SrtBonding"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Bond several network paths into one connection (SRT socket groups): `broadcast`\nsends every packet over every path, `backup` uses one path and switches when it\nfails. Needs `paths`; the peer must support bonding. See docs/srt-bonding.md."
+            },
             "connect_timeout_s": {
               "default": 5,
               "description": "Connection timeout in seconds.",
@@ -11177,12 +14326,28 @@
                 "null"
               ]
             },
+            "ip_version": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SrtIpVersion"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "v4",
+              "description": "Listener on an interface name: which addresses of it to listen on (`v4`, `v6` or\n`both`). Default `v4`: only its IPv4 addresses, as before this setting existed. An\nIP address in `host` or `interface` decides by itself."
+            },
             "latency_ms": {
               "default": 120,
               "description": "Latency in milliseconds.",
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
+            },
+            "link_local": {
+              "description": "Listener on an interface name with IPv6: also listen on the link-local address\n(`fe80::`, with the interface as scope). Callers must then use the scoped address.",
+              "type": "boolean"
             },
             "max_clients": {
               "description": "Maximum number of simultaneous callers (listener mode only).",
@@ -11233,6 +14398,13 @@
                 }
               ],
               "description": "Encryption passphrase (10 to 79 characters)."
+            },
+            "paths": {
+              "description": "With `bonding`: the network paths (2 to 8), each with its own `host`, `port` and\noptional `interface` and `weight`. They take the place of `host`, `port` and\n`interface`.",
+              "items": {
+                "$ref": "#/$defs/SrtPath"
+              },
+              "type": "array"
             },
             "pbkeylen": {
               "description": "Key length in bytes: 16, 24 or 32. Only valid together with `passphrase`.",
@@ -11346,6 +14518,179 @@
             "type",
             "id",
             "mode"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "RIST (simple, main or advanced profile), as caller or listener.",
+          "properties": {
+            "aes": {
+              "$ref": "#/$defs/RistAes",
+              "default": "128",
+              "description": "AES key length with `secret`: `128` (default) or `256`."
+            },
+            "bandwidth_kbps": {
+              "description": "Ceiling of payload plus retransmissions per path in kbit/s. Default: librist's\n(100000). Set it above the stream's bitrate with room for retransmissions.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "buffer_ms": {
+              "default": 1000,
+              "description": "Recovery buffer in milliseconds: how long sent packets are kept for retransmission.\nUse the same value as the receiver.",
+              "format": "uint32",
+              "maximum": 30000,
+              "minimum": 50,
+              "type": "integer"
+            },
+            "cname": {
+              "description": "Name this side gives in its RTCP reports (CNAME). Default: librist's.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled outputs are not started.",
+              "type": "boolean"
+            },
+            "filter": {
+              "$ref": "#/$defs/ComponentFilter",
+              "description": "Which components of the stream this output carries, by type (`{ \"drop\": [...] }` or\n`{ \"keep\": [...] }`), applied after the stream's processing. See \"Component filters\" in\ndocs/outputs.md."
+            },
+            "host": {
+              "description": "Remote host or multicast group (caller), or local address to bind (listener).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "Output id, unique within the stream.",
+              "type": "string"
+            },
+            "interface": {
+              "description": "Network interface (name or IP address).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mode": {
+              "$ref": "#/$defs/RistMode",
+              "description": "`caller` sends to a receiver that listens on `host:port`; `listener` waits on `port`\nfor a receiver to connect."
+            },
+            "password": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "SRP password of `username`."
+            },
+            "peers": {
+              "description": "Further paths (bonding or redundancy, see `weight`).",
+              "items": {
+                "$ref": "#/$defs/RistPeer"
+              },
+              "type": "array"
+            },
+            "port": {
+              "description": "Remote port (caller) or local port (listener). Even for the simple profile.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "profile": {
+              "$ref": "#/$defs/RistProfile",
+              "default": "main",
+              "description": "RIST profile: `simple`, `main` (default) or `advanced`. Both sides must use the same."
+            },
+            "rendition": {
+              "description": "Only for a stream with `transcode`: which part of the stream this output carries, a\nrendition id or `source` (the stream before transcoding). Default: the primary (first)\nrendition.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "secret": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Pre-shared passphrase for AES encryption (main and advanced profile)."
+            },
+            "srp_compat": {
+              "description": "Interoperate with librist older than 0.2.16 when authenticating with SRP (for instance\nthe 0.2.11 `ristsender`/`ristreceiver` and TSDuck of Debian and Ubuntu): those use an\nunpadded SRP wire format and have no option for it. Set it on this side when the other\nend is such a version; leave it off against librist 0.2.16 or newer, gammity included.\nNeeds SRP credentials.",
+              "type": "boolean"
+            },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `ingest` for push outputs (`udp`, `modulator`, an `srt` or `rist` caller,\n`rtmp` push, `http_push`, `hls`/`dash` with `push`) and previews, `deliver` for the\nothers. Only for streams with `placement`."
+            },
+            "standby": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStandby"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` sends only on the\nactive node, `always` on both. Default: `active_only` for push outputs (a `rist`\ncaller among them), `always` for the others. Without `cluster.standby` it has no\neffect."
+            },
+            "type": {
+              "const": "rist",
+              "type": "string"
+            },
+            "username": {
+              "description": "SRP user name (main and advanced profile). A caller presents it to the listener it\nconnects to; a listener without `users` accepts this one user. Needs `password`.",
+              "maxLength": 255,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "users": {
+              "description": "SRP accounts a listener accepts (several senders with their own credentials). A sender\nthat does not authenticate with one of them delivers nothing.",
+              "items": {
+                "$ref": "#/$defs/RistUser"
+              },
+              "type": "array"
+            },
+            "weight": {
+              "description": "With `peers`: 0 sends every packet over the main path (redundancy, the default); above\n0 takes part in bonding with this weight.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "mode",
+            "port"
           ],
           "type": "object"
         },
@@ -11659,6 +15004,90 @@
             },
             "type": {
               "const": "rtsp",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "WebRTC playback over WHEP from the WebRTC server of gammity (`webrtc`).",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "Disabled outputs are not started.",
+              "type": "boolean"
+            },
+            "filter": {
+              "$ref": "#/$defs/ComponentFilter",
+              "description": "Which components of the stream this output carries, by type (`{ \"drop\": [...] }` or\n`{ \"keep\": [...] }`), applied after the stream's processing. See \"Component filters\" in\ndocs/outputs.md."
+            },
+            "id": {
+              "description": "Output id, unique within the stream.",
+              "type": "string"
+            },
+            "max_clients": {
+              "description": "Maximum number of simultaneous viewers. Default: unlimited (`webrtc.max_sessions`\nstill applies).",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "URL path of the output; the WHEP endpoint is `{path}/whep`. Default: `/webrtc/{id}`\nwith the stream id.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "play": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlayPolicy"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Access policy for viewers of this output; replaces the stream's `play` and\n`auth.play`. The backend gets the token from `?token=` of the WHEP address."
+            },
+            "rendition": {
+              "description": "Only for a stream with `transcode`: which part of the stream this output carries, a\nrendition id or `source` (the stream before transcoding). Default: the primary (first)\nrendition.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `deliver`. Only for streams with `placement`."
+            },
+            "standby": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStandby"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` serves viewers only\non the active node, `always` on both. Default: `always`. Without `cluster.standby` it\nhas no effect."
+            },
+            "type": {
+              "const": "webrtc",
               "type": "string"
             }
           },
@@ -12122,6 +15551,28 @@
         }
       ]
     },
+    "ParentalRatingDef": {
+      "additionalProperties": false,
+      "description": "One country of a parental rating descriptor.",
+      "properties": {
+        "country_code": {
+          "description": "`country_code`, three letters.",
+          "type": "string"
+        },
+        "rating": {
+          "description": "`rating` (minimum age minus 3 for 0x01..0x0F).",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "country_code",
+        "rating"
+      ],
+      "type": "object"
+    },
     "PassDrop": {
       "description": "Pass or drop a table.",
       "oneOf": [
@@ -12151,6 +15602,31 @@
           "type": "string"
         }
       ]
+    },
+    "PatProgram": {
+      "additionalProperties": false,
+      "description": "One program of the PAT.",
+      "properties": {
+        "program_map_pid": {
+          "description": "`program_map_PID`.",
+          "format": "uint16",
+          "maximum": 8191,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "program_number": {
+          "description": "`program_number` (service id); 0 is the network PID entry, use `network_pid` for it.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "program_number",
+        "program_map_pid"
+      ],
+      "type": "object"
     },
     "PidFilterMode": {
       "description": "How hardware PID filters are used.",
@@ -12396,6 +15872,38 @@
           "type": "string"
         }
       ]
+    },
+    "PmtStreamDef": {
+      "additionalProperties": false,
+      "description": "One elementary stream of the PMT.",
+      "properties": {
+        "descriptors": {
+          "description": "ES info descriptors.",
+          "items": {
+            "$ref": "#/$defs/DescriptorDef"
+          },
+          "type": "array"
+        },
+        "elementary_pid": {
+          "description": "`elementary_PID`.",
+          "format": "uint16",
+          "maximum": 8191,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stream_type": {
+          "description": "`stream_type`.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "stream_type",
+        "elementary_pid"
+      ],
+      "type": "object"
     },
     "Polarization": {
       "description": "Polarization of a satellite signal.",
@@ -12965,6 +16473,13 @@
           "default": "drop",
           "description": "Pass the conditional access table (CAT) of the input on, or remove it. Default: removed."
         },
+        "custom_tables": {
+          "description": "Your own tables, sent next to the generated ones or instead of one (expert). Each\nis given as JSON, as hexadecimal or as base64 sections; gammity computes the CRC and\nmoves the version on when the content changes. Needs `mode: \"regenerate\"`.",
+          "items": {
+            "$ref": "#/$defs/CustomTable"
+          },
+          "type": "array"
+        },
         "eit": {
           "anyOf": [
             {
@@ -13238,6 +16753,40 @@
       },
       "type": "object"
     },
+    "QuietHours": {
+      "additionalProperties": false,
+      "description": "Hours in which an alert exporter stays quiet: only alerts of `allow_severity` and above\nare sent, the others are dropped (and counted as suppressed). The window may cross\nmidnight (`22:00` to `07:00`).",
+      "properties": {
+        "allow_severity": {
+          "$ref": "#/$defs/AlertSeverity",
+          "default": "critical",
+          "description": "Alerts of this severity and above are still sent. Default: `critical`."
+        },
+        "from": {
+          "description": "Start, `HH:MM` on a 24-hour clock.",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "type": "string"
+        },
+        "timezone": {
+          "default": "UTC",
+          "description": "IANA time zone the times are in, for example `Europe/Amsterdam`. Default: `UTC`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "End, `HH:MM`. The same as `from` means the whole day.",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
     "RateControl": {
       "description": "Rate control.",
       "oneOf": [
@@ -13431,6 +16980,125 @@
           "type": "string"
         }
       ]
+    },
+    "RistAes": {
+      "description": "AES key length of RIST PSK encryption.",
+      "oneOf": [
+        {
+          "const": "128",
+          "description": "AES-128.",
+          "type": "string"
+        },
+        {
+          "const": "256",
+          "description": "AES-256.",
+          "type": "string"
+        }
+      ]
+    },
+    "RistMode": {
+      "description": "Who opens the RIST connection.",
+      "oneOf": [
+        {
+          "const": "caller",
+          "description": "Connect to `host:port`.",
+          "type": "string"
+        },
+        {
+          "const": "listener",
+          "description": "Bind `port` (on `host`, if set) and wait for the other side.",
+          "type": "string"
+        }
+      ]
+    },
+    "RistPeer": {
+      "additionalProperties": false,
+      "description": "A further path of a RIST input or output: a second line, another network or another\nsite. An input merges what arrives on all its paths (bonding, redundancy); an output\nsends to all of them (see `weight`).",
+      "properties": {
+        "host": {
+          "description": "Remote host (caller) or local address or multicast group to bind (listener).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "interface": {
+          "description": "Network interface (name or IP address) of this path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RistMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`caller` or `listener`. Default: the mode of the input or output."
+        },
+        "port": {
+          "description": "Remote port (caller) or local port (listener).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "weight": {
+          "description": "Output only: 0 sends every packet over this path (redundancy, the default); above 0\nspreads the packets over the paths with a weight in that ratio (bonding).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "port"
+      ],
+      "type": "object"
+    },
+    "RistProfile": {
+      "description": "RIST profile (VSF TR-06).",
+      "oneOf": [
+        {
+          "const": "simple",
+          "description": "TR-06-1: RTP over UDP with RTCP NACKs on the next port. Even ports; no encryption;\none flow per port.",
+          "type": "string"
+        },
+        {
+          "const": "main",
+          "description": "TR-06-2: a GRE tunnel over one UDP port, PSK encryption, several peers.",
+          "type": "string"
+        },
+        {
+          "const": "advanced",
+          "description": "TR-06-3: the main profile with the advanced framing (32-bit sequence numbers).",
+          "type": "string"
+        }
+      ]
+    },
+    "RistUser": {
+      "additionalProperties": false,
+      "description": "An SRP account of a RIST listener (main and advanced profile): the user name and password\na sender has to present. The password is never stored by librist or gammity itself, only\na salted verifier derived from it when the input or output starts.",
+      "properties": {
+        "password": {
+          "$ref": "#/$defs/Secret",
+          "description": "Password, 1 to 255 bytes."
+        },
+        "username": {
+          "description": "User name, 1 to 255 bytes.",
+          "maxLength": 255,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "username",
+        "password"
+      ],
+      "type": "object"
     },
     "Role": {
       "description": "Role of a user or API token.",
@@ -13730,6 +17398,86 @@
         }
       ]
     },
+    "RuleMetric": {
+      "description": "What a rule measures.",
+      "oneOf": [
+        {
+          "const": "input_bitrate_kbps",
+          "description": "Bit rate of the input on air, kbit/s. Use `below` for an input that starves.",
+          "type": "string"
+        },
+        {
+          "const": "output_bitrate_kbps",
+          "description": "Bit rate of the outgoing transport stream, kbit/s.",
+          "type": "string"
+        },
+        {
+          "const": "cc_errors_per_min",
+          "description": "Continuity errors in the last minute.",
+          "type": "string"
+        },
+        {
+          "const": "viewers",
+          "description": "Number of client sessions (viewers) of the stream.",
+          "type": "string"
+        },
+        {
+          "const": "transcoder_speed",
+          "description": "Speed of the transcoder of a stream that is transcoded itself, relative to real time\n(1.0 is real time). Use `below`.",
+          "type": "string"
+        },
+        {
+          "const": "on_backup_input",
+          "description": "The stream plays from another input than the first one of its list (it is on its\nbackup or fallback). Needs no threshold.",
+          "type": "string"
+        },
+        {
+          "const": "scrambled",
+          "description": "The stream carries scrambled packets that are not descrambled (the picture is not\nviewable). Needs no threshold.",
+          "type": "string"
+        },
+        {
+          "const": "outputs_down",
+          "description": "Outputs of the stream that are configured but not running (a push output that fails\nto connect, for example). Use `above` 0.",
+          "type": "string"
+        },
+        {
+          "const": "disk_free_percent",
+          "description": "Free space of the disk with the data directory, percent. Use `below`. Not\nper stream.",
+          "type": "string"
+        },
+        {
+          "const": "dvr_disk_free_gb",
+          "description": "Free space of the disk with the DVR archives, GB. Use `below`. Not per stream.",
+          "type": "string"
+        },
+        {
+          "const": "adapter_no_lock",
+          "description": "A DVB adapter that is not locked on its transponder. Needs no threshold. The scope is\nthe adapter ids, not streams.",
+          "type": "string"
+        },
+        {
+          "const": "adapter_snr_db",
+          "description": "Signal to noise ratio of a locked DVB adapter, dB (the C/N margin). Use `below`.",
+          "type": "string"
+        }
+      ]
+    },
+    "RuleOp": {
+      "description": "Which side of the threshold raises the alert.",
+      "oneOf": [
+        {
+          "const": "below",
+          "description": "The value is under the threshold.",
+          "type": "string"
+        },
+        {
+          "const": "above",
+          "description": "The value is over the threshold.",
+          "type": "string"
+        }
+      ]
+    },
     "SatModulation": {
       "description": "Modulation of a DVB-S2 transponder.",
       "oneOf": [
@@ -13875,6 +17623,19 @@
       "additionalProperties": false,
       "description": "The scheduler of the controller (`cluster.scheduler`).",
       "properties": {
+        "gpu_upgrade": {
+          "default": true,
+          "description": "Move a transcode ladder that asks for a GPU but runs on the CPU (no GPU node had room\nwhen it was placed, or the GPU node joined late) to a node where the whole ladder fits\non GPUs, once that node has had the room for `gpu_upgrade_after_s`. The move is\nmake-before-break: the old node keeps the ladder until the new one delivers. At most\nonce per ladder in 10 minutes; a ladder moved by hand, an exclusive one and one with\n`placement.gpu_upgrade: false` stay where they are. Default: true.",
+          "type": "boolean"
+        },
+        "gpu_upgrade_after_s": {
+          "default": 120,
+          "description": "How long a GPU node must have room for a ladder that runs on the CPU before the ladder\nmoves there, seconds (5 to 3600). Default: 120.",
+          "format": "uint32",
+          "maximum": 3600,
+          "minimum": 5,
+          "type": "integer"
+        },
         "rebalance": {
           "$ref": "#/$defs/RebalanceMode",
           "description": "When jobs move to even out the load of a group. `manual` (default): only on\n`POST /api/v1/cluster/rebalance`. `auto`: also by itself, at most one job per 30 s and\nonly while a node of a group is above 85% of a resource and another member below 50%.\nExclusive jobs (tuners, push outputs, Simulcrypt) never move for balance."
@@ -14037,6 +17798,49 @@
       ],
       "type": "object"
     },
+    "SdtServiceDef": {
+      "additionalProperties": false,
+      "description": "One service of the SDT.",
+      "properties": {
+        "descriptors": {
+          "description": "Service descriptors.",
+          "items": {
+            "$ref": "#/$defs/DescriptorDef"
+          },
+          "type": "array"
+        },
+        "eit_present_following": {
+          "description": "`EIT_present_following_flag`.",
+          "type": "boolean"
+        },
+        "eit_schedule": {
+          "description": "`EIT_schedule_flag`.",
+          "type": "boolean"
+        },
+        "free_ca_mode": {
+          "description": "`free_CA_mode`: the service is scrambled.",
+          "type": "boolean"
+        },
+        "running_status": {
+          "description": "`running_status`: 0 undefined, 1 not running, 2 starts in a few seconds, 3 pausing,\n4 running, 5 off-air.",
+          "format": "uint8",
+          "maximum": 7,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "service_id": {
+          "description": "`service_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "service_id"
+      ],
+      "type": "object"
+    },
     "Secret": {
       "description": "A secret value. Either a literal or a reference `${env:NAME}` to an environment variable that is resolved when the value is used.",
       "type": "string"
@@ -14105,6 +17909,31 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "ServiceListEntryDef": {
+      "additionalProperties": false,
+      "description": "`service` entry of a service list descriptor.",
+      "properties": {
+        "service_id": {
+          "description": "`service_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "service_type": {
+          "description": "`service_type`.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "service_id",
+        "service_type"
+      ],
       "type": "object"
     },
     "SessionHookEvent": {
@@ -14346,6 +18175,76 @@
       },
       "type": "object"
     },
+    "SigningAlg": {
+      "description": "Signing algorithm of a viewer token key.",
+      "oneOf": [
+        {
+          "const": "hs256",
+          "description": "HMAC-SHA256 with a shared secret (JWT `HS256`): whoever signs also holds the secret.",
+          "type": "string"
+        },
+        {
+          "const": "ed25519",
+          "description": "Ed25519 signatures (JWT `EdDSA`): gammity only needs the public key to check them.",
+          "type": "string"
+        }
+      ]
+    },
+    "SigningKey": {
+      "additionalProperties": false,
+      "description": "A key of a signed backend. Tokens name the key that signed them in their `kid` header.",
+      "properties": {
+        "alg": {
+          "$ref": "#/$defs/SigningAlg",
+          "default": "hs256",
+          "description": "The algorithm of the key."
+        },
+        "created": {
+          "description": "When the key was created, Unix time in seconds (informational).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kid": {
+          "description": "Key id: letters, digits, `.`, `_` and `-`, at most 64 characters; unique in the backend.",
+          "type": "string"
+        },
+        "public_key": {
+          "description": "`ed25519`: the public key, 32 bytes in base64url. Derived from `secret` when absent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retire_at": {
+          "description": "From this Unix time (seconds) the key no longer checks tokens: the end of the overlap\nwindow after a rotation. Absent: the key stays valid.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "secret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`hs256`: the shared secret (at least 32 characters; its UTF-8 bytes are the HMAC key).\n`ed25519`: the private key, its 32-byte seed in base64url. An `ed25519` key without it\nonly checks tokens (set `public_key`); gammity cannot sign with it."
+        }
+      },
+      "required": [
+        "kid"
+      ],
+      "type": "object"
+    },
     "SilenceCheck": {
       "additionalProperties": false,
       "description": "Silence detection.",
@@ -14374,6 +18273,21 @@
         }
       },
       "type": "object"
+    },
+    "SlackStyle": {
+      "description": "How a Slack message looks.",
+      "oneOf": [
+        {
+          "const": "rich",
+          "description": "A coloured attachment with a headline, the reason and the facts (stream, severity,\ninput, value, host, time) and a link to the stream.",
+          "type": "string"
+        },
+        {
+          "const": "plain",
+          "description": "One line of text.",
+          "type": "string"
+        }
+      ]
     },
     "Softcam": {
       "additionalProperties": false,
@@ -14514,6 +18428,41 @@
         }
       ]
     },
+    "SrtBonding": {
+      "description": "How an SRT connection uses several network paths at once (libsrt socket groups, \"SRT\nbonding\"). Both ends must support bonding. See docs/srt-bonding.md.",
+      "oneOf": [
+        {
+          "const": "broadcast",
+          "description": "Every packet goes over every path; the receiver keeps the first copy. A path can fail\nwithout a single lost packet, at the price of the bandwidth times the number of paths.",
+          "type": "string"
+        },
+        {
+          "const": "backup",
+          "description": "Main/backup: one path carries the stream, the others stand by and take over when it\nbecomes unstable. The path with the highest `weight` is the main path.",
+          "type": "string"
+        }
+      ]
+    },
+    "SrtIpVersion": {
+      "description": "Which IP versions a listener binds when it listens on a network interface by name.\nWithout an interface name (a `host`, or an IP address in `interface`) the address decides\nand this setting has no effect.",
+      "oneOf": [
+        {
+          "const": "v4",
+          "description": "Every IPv4 address of the interface (the behaviour before this setting existed).",
+          "type": "string"
+        },
+        {
+          "const": "v6",
+          "description": "Every global IPv6 address of the interface (see `link_local` for `fe80::`).",
+          "type": "string"
+        },
+        {
+          "const": "both",
+          "description": "Both of the above.",
+          "type": "string"
+        }
+      ]
+    },
     "SrtMode": {
       "description": "SRT connection mode.",
       "oneOf": [
@@ -14529,6 +18478,48 @@
         }
       ]
     },
+    "SrtPath": {
+      "additionalProperties": false,
+      "description": "One network path of a bonded SRT input or output.",
+      "properties": {
+        "host": {
+          "description": "Remote host (caller) or local address to bind (listener).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "interface": {
+          "description": "Local network interface (name or IP address) this path leaves from (caller) or\nlistens on (listener).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Remote port (caller) or local port (listener).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "weight": {
+          "default": 0,
+          "description": "`backup` bonding, caller side: the priority of the path; the highest weight is the\nmain path. Default 0 (the order of the list breaks ties).",
+          "format": "uint16",
+          "maximum": 32767,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "port"
+      ],
+      "type": "object"
+    },
     "SrtSharedConfig": {
       "additionalProperties": false,
       "description": "The shared SRT listener. It runs while at least one enabled `srt` output has `shared: true`.",
@@ -14541,11 +18532,27 @@
           ]
         },
         "interface": {
-          "description": "Network interface to listen on: a name (every IPv4 address of it) or one IP address.\nDefault: all IPv4 addresses.",
+          "description": "Network interface to listen on: a name (every address of it, see `ip_version`) or one\nIP address. Default: all IPv4 addresses.",
           "type": [
             "string",
             "null"
           ]
+        },
+        "ip_version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SrtIpVersion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "v4",
+          "description": "With an interface name: which addresses of it to listen on. Default `v4`."
+        },
+        "link_local": {
+          "description": "With an interface name and IPv6: also listen on its link-local address (`fe80::`, with\nthe interface as scope). Callers must then use the scoped address.",
+          "type": "boolean"
         },
         "port": {
           "default": 8891,
@@ -15128,6 +19135,36 @@
         "channel"
       ],
       "type": "object"
+    },
+    "StreamPart": {
+      "description": "A field of a shared stream that a node can keep for itself (`own`).",
+      "oneOf": [
+        {
+          "const": "inputs",
+          "description": "`inputs` and `backup`.",
+          "type": "string"
+        },
+        {
+          "const": "outputs",
+          "description": "`outputs`.",
+          "type": "string"
+        },
+        {
+          "const": "dvr",
+          "description": "`dvr`.",
+          "type": "string"
+        },
+        {
+          "const": "transcode",
+          "description": "`transcode`.",
+          "type": "string"
+        },
+        {
+          "const": "epg",
+          "description": "`epg`.",
+          "type": "string"
+        }
+      ]
     },
     "StreamPlacement": {
       "additionalProperties": false,
@@ -16007,6 +20044,465 @@
       ],
       "type": "object"
     },
+    "TableDef": {
+      "description": "A table, by type. Field names follow the table syntax.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Program association table (table_id 0x00).",
+          "properties": {
+            "network_pid": {
+              "description": "`network_PID` (program 0). Empty: no NIT entry.",
+              "format": "uint16",
+              "maximum": 8191,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "programs": {
+              "description": "The programs.",
+              "items": {
+                "$ref": "#/$defs/PatProgram"
+              },
+              "type": "array"
+            },
+            "transport_stream_id": {
+              "description": "`transport_stream_id`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "pat",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "transport_stream_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Program map table (table_id 0x02).",
+          "properties": {
+            "descriptors": {
+              "description": "Program info descriptors.",
+              "items": {
+                "$ref": "#/$defs/DescriptorDef"
+              },
+              "type": "array"
+            },
+            "pcr_pid": {
+              "default": 8191,
+              "description": "`PCR_PID`. Default: 0x1FFF (no PCR).",
+              "format": "uint16",
+              "maximum": 8191,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "program_number": {
+              "description": "`program_number`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "streams": {
+              "description": "The elementary streams.",
+              "items": {
+                "$ref": "#/$defs/PmtStreamDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "pmt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "program_number"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Conditional access table (table_id 0x01).",
+          "properties": {
+            "descriptors": {
+              "description": "The descriptors (usually CA descriptors with the EMM PIDs).",
+              "items": {
+                "$ref": "#/$defs/DescriptorDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "cat",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Network information table (table_id 0x40 actual, 0x41 other).",
+          "properties": {
+            "actual": {
+              "description": "NIT actual (0x40) or other (0x41). Default: actual.",
+              "type": "boolean"
+            },
+            "descriptors": {
+              "description": "Network descriptors.",
+              "items": {
+                "$ref": "#/$defs/DescriptorDef"
+              },
+              "type": "array"
+            },
+            "network_id": {
+              "description": "`network_id`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "transport_streams": {
+              "description": "The transport streams.",
+              "items": {
+                "$ref": "#/$defs/TransportStreamDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "nit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "network_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Bouquet association table (table_id 0x4A).",
+          "properties": {
+            "bouquet_id": {
+              "description": "`bouquet_id`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "descriptors": {
+              "description": "Bouquet descriptors.",
+              "items": {
+                "$ref": "#/$defs/DescriptorDef"
+              },
+              "type": "array"
+            },
+            "transport_streams": {
+              "description": "The transport streams.",
+              "items": {
+                "$ref": "#/$defs/TransportStreamDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "bat",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "bouquet_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Service description table (table_id 0x42 actual, 0x46 other).",
+          "properties": {
+            "actual": {
+              "description": "SDT actual (0x42) or other (0x46). Default: actual.",
+              "type": "boolean"
+            },
+            "original_network_id": {
+              "description": "`original_network_id`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "services": {
+              "description": "The services.",
+              "items": {
+                "$ref": "#/$defs/SdtServiceDef"
+              },
+              "type": "array"
+            },
+            "transport_stream_id": {
+              "description": "`transport_stream_id`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "sdt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "transport_stream_id",
+            "original_network_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Event information table (table_id 0x4E/0x4F present/following, 0x50.. schedule).",
+          "properties": {
+            "actual": {
+              "description": "EIT actual or other. Default: actual.",
+              "type": "boolean"
+            },
+            "events": {
+              "description": "The events. Present/following: the present event first, then the following one.",
+              "items": {
+                "$ref": "#/$defs/EitEventDef"
+              },
+              "type": "array"
+            },
+            "last_table_id": {
+              "description": "`last_table_id`. Empty: the table's own `table_id`.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "original_network_id": {
+              "description": "`original_network_id`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "schedule": {
+              "description": "Empty: present/following (0x4E, 0x4F); 0..15: the schedule table of that index\n(0x50.. actual, 0x60.. other).",
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "service_id": {
+              "description": "`service_id`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "transport_stream_id": {
+              "description": "`transport_stream_id`.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "eit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "service_id",
+            "transport_stream_id",
+            "original_network_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Time and date table (table_id 0x70).",
+          "properties": {
+            "type": {
+              "const": "tdt",
+              "type": "string"
+            },
+            "utc_time": {
+              "description": "`UTC_time`, `YYYY-MM-DD hh:mm:ss`. Empty: the clock of the server at every repetition.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Time offset table (table_id 0x73).",
+          "properties": {
+            "descriptors": {
+              "description": "The descriptors (usually one `local_time_offset`).",
+              "items": {
+                "$ref": "#/$defs/DescriptorDef"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "tot",
+              "type": "string"
+            },
+            "utc_time": {
+              "description": "`UTC_time`, `YYYY-MM-DD hh:mm:ss`. Empty: the clock of the server at every repetition.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Application information table (table_id 0x74, TS 102 809).",
+          "properties": {
+            "application_type": {
+              "description": "`application_type` (15 bits), 0x10 for HbbTV.",
+              "format": "uint16",
+              "maximum": 32767,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "applications": {
+              "description": "The applications.",
+              "items": {
+                "$ref": "#/$defs/AitApplicationDef"
+              },
+              "type": "array"
+            },
+            "descriptors": {
+              "description": "Common descriptors.",
+              "items": {
+                "$ref": "#/$defs/DescriptorDef"
+              },
+              "type": "array"
+            },
+            "test_application_flag": {
+              "description": "`test_application_flag`.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "ait",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "application_type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Any long section table, with the payload of each section in hexadecimal.",
+          "properties": {
+            "private_indicator": {
+              "default": true,
+              "description": "The bit after `section_syntax_indicator`: false for MPEG tables, true for DVB and\nprivate tables. Default: true.",
+              "type": "boolean"
+            },
+            "sections": {
+              "description": "The payload of each section (between `last_section_number` and the CRC) in\nhexadecimal; one string per section.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "table_id": {
+              "description": "`table_id`.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "table_id_extension": {
+              "default": 65535,
+              "description": "`table_id_extension`. Default: 0xFFFF.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "generic_long",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "table_id",
+            "sections"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Any short section table, with its payload in hexadecimal.",
+          "properties": {
+            "payload": {
+              "default": "",
+              "description": "The payload (after `section_length`) in hexadecimal.",
+              "type": "string"
+            },
+            "private_indicator": {
+              "default": true,
+              "description": "The bit after `section_syntax_indicator`. Default: true.",
+              "type": "boolean"
+            },
+            "table_id": {
+              "description": "`table_id`.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "generic_short",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "table_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "TdtMode": {
       "description": "Handling of the time tables (TDT/TOT).",
       "oneOf": [
@@ -16154,6 +20650,34 @@
           "type": "string"
         }
       ]
+    },
+    "Tr101290Alerts": {
+      "additionalProperties": false,
+      "description": "Thresholds of the TR 101 290 alerts (`monitoring.tr101290`). An alert goes out when the\nerrors of a priority over the last minute reach the threshold, and again only after they\nfell below it. 0 turns the alert of that priority off.",
+      "properties": {
+        "p1_threshold": {
+          "default": 1,
+          "description": "Priority 1 errors per minute (sync, PAT, PMT, continuity, missing PIDs) that raise\n`tr101290_p1`. Default: 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p2_threshold": {
+          "default": 10,
+          "description": "Priority 2 errors per minute (TEI, CRC, PCR, PTS, CAT) that raise `tr101290_p2`.\nDefault: 10.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p3_threshold": {
+          "default": 0,
+          "description": "Priority 3 errors per minute (DVB SI repetition, unreferenced PIDs) that raise\n`tr101290_p3`. Default: 0 (off): many IP streams carry no DVB SI.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
     },
     "TranscodeFallback": {
       "description": "What a stream that is transcoded inline sends while its transcoder is down\n(`streams[].transcode.fallback`).",
@@ -16641,6 +21165,11 @@
             "null"
           ]
         },
+        "gpu_upgrade": {
+          "default": true,
+          "description": "Whether the scheduler may move the ladder to a GPU node once one has room, when it was\nplaced on the CPU (`cluster.scheduler.gpu_upgrade`). `false` keeps it where it is.\nDefault: true.",
+          "type": "boolean"
+        },
         "group": {
           "description": "The group whose nodes may run the transcoder; it must share the role `transcode`.",
           "type": "string"
@@ -16814,6 +21343,38 @@
         "a",
         "b",
         "transport"
+      ],
+      "type": "object"
+    },
+    "TransportStreamDef": {
+      "additionalProperties": false,
+      "description": "One transport stream of a NIT or BAT.",
+      "properties": {
+        "descriptors": {
+          "description": "Transport descriptors.",
+          "items": {
+            "$ref": "#/$defs/DescriptorDef"
+          },
+          "type": "array"
+        },
+        "original_network_id": {
+          "description": "`original_network_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transport_stream_id": {
+          "description": "`transport_stream_id`.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "transport_stream_id",
+        "original_network_id"
       ],
       "type": "object"
     },
@@ -17664,6 +22225,96 @@
       ],
       "description": "The `video` of a rendition override: `\"copy\"` or the video fields that change."
     },
+    "ViewerLimits": {
+      "additionalProperties": false,
+      "description": "The per-viewer concurrent stream limit of a signed backend.",
+      "properties": {
+        "max_streams": {
+          "description": "Most streams one viewer (the token's `sub`) may watch at the same time, over all\nstreams and protocols, for tokens without their own `max_streams` claim. `0`: no limit.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "notice_s": {
+          "default": 300,
+          "description": "How long the notice plays before the session ends, in seconds.",
+          "format": "uint32",
+          "maximum": 86400,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "notice_stream": {
+          "description": "The stream a session over the limit switches to with `on_limit: \"notice\"` (for example\na looping file saying \"You are watching on another device\").",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on_limit": {
+          "$ref": "#/$defs/OnViewerLimit",
+          "default": "kill_oldest",
+          "description": "What happens when a viewer goes over the limit."
+        }
+      },
+      "type": "object"
+    },
+    "WebRtcConfig": {
+      "additionalProperties": false,
+      "description": "The WebRTC server: one UDP port shared by every viewer of every `webrtc` output. It runs\nwhile at least one stream has a `webrtc` output.",
+      "properties": {
+        "ice_servers": {
+          "description": "STUN and TURN servers handed to viewers (WHEP `Link` headers), for viewers whose\nnetwork lets nothing through to `listen` but a relay. gammity does not relay itself:\nrun a TURN server such as coturn or eturnal.",
+          "items": {
+            "$ref": "#/$defs/IceServer"
+          },
+          "type": "array"
+        },
+        "listen": {
+          "default": "0.0.0.0:8189",
+          "description": "UDP address the media leaves from and the viewers' ICE checks arrive at. Default:\n`0.0.0.0:8189`. Open this UDP port in the firewall.",
+          "type": "string"
+        },
+        "max_sessions": {
+          "default": 512,
+          "description": "Most viewers at the same time over all `webrtc` outputs.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_sessions_per_ip": {
+          "default": 16,
+          "description": "Most viewers at the same time from one client address.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "public_ips": {
+          "description": "Addresses announced to viewers as ICE host candidates (with the port of `listen`): the\npublic addresses of this machine, or of the NAT in front of it (1:1 NAT, cloud\ninstances). Default: the address the viewer's own request reached, as the routing\ntable of this machine sees it.",
+          "items": {
+            "format": "ip",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "stun_server": {
+          "description": "A STUN server (`host:port`) gammity asks for the public address of `listen`, offered\nto viewers as a server-reflexive candidate. Only needed behind a NAT whose public\naddress is not known in advance; it must keep the port (a full-cone or port-preserving\nNAT), else forward the port and use `public_ips`.",
+          "maxLength": 255,
+          "minLength": 3,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tcp_listen": {
+          "description": "TCP address for ICE over TCP (RFC 6544): viewers whose network blocks UDP connect here\ninstead (passive TCP candidates, announced with the same addresses as the UDP ones).\nOff when not set. Media over TCP stalls on packet loss, so UDP stays the first choice.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "WebhookEvent": {
       "description": "An event a webhook can be told about.",
       "oneOf": [
@@ -17700,6 +22351,21 @@
         {
           "const": "errors_high",
           "description": "A stream's continuity errors over the last minute reached `errors_threshold`.",
+          "type": "string"
+        },
+        {
+          "const": "tr101290_p1",
+          "description": "The ETSI TR 101 290 priority 1 errors of a stream (outgoing or an input) over the last\nminute reached `monitoring.tr101290.p1_threshold`. `input` names the input when it is\none, `value` is the number, `reason` names the indicators.",
+          "type": "string"
+        },
+        {
+          "const": "tr101290_p2",
+          "description": "Same for priority 2 (`monitoring.tr101290.p2_threshold`).",
+          "type": "string"
+        },
+        {
+          "const": "tr101290_p3",
+          "description": "Same for priority 3 (`monitoring.tr101290.p3_threshold`, off by default).",
           "type": "string"
         },
         {
@@ -17888,8 +22554,18 @@
           "type": "string"
         },
         {
+          "const": "rule_firing",
+          "description": "An alert rule found its problem: a measured value stayed on the wrong side of the\nthreshold for the rule's `for_s`. `reason` says what was measured, `value` is the\nmeasurement (rounded down) when there is one.",
+          "type": "string"
+        },
+        {
+          "const": "rule_resolved",
+          "description": "The problem of an alert rule is gone for the rule's `clear_s`.",
+          "type": "string"
+        },
+        {
           "const": "hook_queue_dropping",
-          "description": "A hook endpoint of the notify kind (`session_events`) is dropping events because its\non-disk spool is full or its events grew too old while the receiver was away. Once\nper episode. The stream is empty, `input` names the hook id, `reason` what was\ndropped.",
+          "description": "A hook endpoint of the notify kind (`session_events`) is dropping events: its on-disk\nspool is full, its events grew too old while the receiver was away, the hand-off\nqueue to the spool is full, or the disk failed. Batches the receiver refused are\ncounted but not reported. Once per episode. The stream is empty, `input` names the\nhook id, `reason` how many were dropped and why.",
           "type": "string"
         },
         {
@@ -18014,6 +22690,13 @@
       },
       "type": "array"
     },
+    "nodes": {
+      "description": "Every other gammity server and what it is to this one (`relation`): `upstream` (this\nserver takes channels from it), `downstream` (it takes channels from this server),\n`neighbor` (a member of this server's cluster, this server included) or `managed` (only\nopened from this dashboard). See docs/nodes.md. The older spelling (`link.upstreams`,\n`link.peers`, `cluster.nodes`, `ui.servers`) stays valid.",
+      "items": {
+        "$ref": "#/$defs/Node"
+      },
+      "type": "array"
+    },
     "provisioning": {
       "$ref": "#/$defs/Provisioning",
       "default": {},
@@ -18084,6 +22767,11 @@
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
+    },
+    "webrtc": {
+      "$ref": "#/$defs/WebRtcConfig",
+      "default": {},
+      "description": "The WebRTC server (WHEP playback, outputs of type `webrtc`): its UDP port and the\naddresses it announces to viewers."
     }
   },
   "required": [

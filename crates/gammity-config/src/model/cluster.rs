@@ -39,6 +39,13 @@ default_value!(balancer_max_load: f64 = 0.85);
 default_value!(standby_dead_after_ms: u32 = 1500);
 default_value!(standby_priority: u32 = 100);
 default_value!(standby_preempt_delay_ms: u32 = 30_000);
+default_value!(yes: bool = true);
+default_value!(gpu_upgrade_after_s: u32 = 120);
+
+/// Shortest `cluster.scheduler.gpu_upgrade_after_s`.
+pub const MIN_GPU_UPGRADE_AFTER_S: u32 = 5;
+/// Longest `cluster.scheduler.gpu_upgrade_after_s`.
+pub const MAX_GPU_UPGRADE_AFTER_S: u32 = 3600;
 
 /// Shortest allowed `cluster.lease_ms`.
 pub const MIN_LEASE_MS: u32 = 1000;
@@ -101,7 +108,13 @@ pub struct Cluster {
     #[schemars(transform = lease_ms::schema)]
     #[schemars(range(min = 1000, max = 60_000))]
     pub lease_ms: u32,
-    /// Every node of the cluster, this one included (at most 64).
+    /// Every node of the cluster, this one included (at most 64). They may also be written
+    /// in `nodes[]` with `"relation": "neighbor"`.
+    #[serde(
+        default,
+        serialize_with = "super::node::serialize_written",
+        skip_serializing_if = "super::node::none_written"
+    )]
     pub nodes: Vec<ClusterNode>,
     /// Sets of nodes that share work for some roles. A role in a group must be held by every
     /// member.
@@ -139,13 +152,16 @@ pub struct Cluster {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transport_rules: Vec<TransportRule>,
     /// What a node does with a catch-up (DVR) request for a range its own archive lacks when
-    /// another node's archive holds it: `redirect` (default) answers `302`
-    /// to that node's `play_url`; `proxy` authorises the viewer here and relays the answer of
-    /// that node over the cluster link (for nodes viewers cannot reach); `off` answers `404`.
-    /// Read per request, so a change applies live.
-    #[serde(default, skip_serializing_if = "super::defaults::is_default")]
+    /// another node's archive holds it: `proxy` (default) authorises the viewer here and
+    /// relays the answer of that node over the cluster link (it works for nodes viewers
+    /// cannot reach and needs no `play_url`); `redirect` answers `302` to that node's
+    /// `play_url`; `off` answers `404`. A node's own `dvr.fallback` wins over it. While it is
+    /// left out (and the node has none of its own), an archive with `dvr.encryption` is
+    /// redirected instead, because the relay is clear. Read per request, so a change applies
+    /// live. Before 0.8.2 the default was `redirect`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = super::defaults::default_schema::<DvrFallback>)]
-    pub dvr_fallback: DvrFallback,
+    pub dvr_fallback: Option<DvrFallback>,
     /// The balancer: how nodes with the `balancer` role answer `/lb/`.
     #[serde(default, skip_serializing_if = "super::defaults::is_default")]
     pub balancer: BalancerSettings,
@@ -327,13 +343,15 @@ impl WitnessTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DvrFallback {
-    /// `302` to the `play_url` of a node that has the range, same path and query, marked
-    /// with `_r=1` so the other node never redirects again (the default).
-    #[default]
-    Redirect,
+    // Declared first on purpose: the dashboard offers the options in schema order, and this is
+    // the default.
     /// Authorise the viewer on this node and relay the answer of a node that has the range
-    /// over the cluster link.
+    /// over the cluster link (the default).
+    #[default]
     Proxy,
+    /// `302` to the `play_url` of a node that has the range, same path and query, marked
+    /// with `_r=1` so the other node never redirects again.
+    Redirect,
     /// `404`: only what this node recorded itself.
     Off,
 }
@@ -436,7 +454,7 @@ pub struct Hop {
 }
 
 /// The scheduler of the controller (`cluster.scheduler`).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SchedulerSettings {
     /// When jobs move to even out the load of a group. `manual` (default): only on
@@ -445,6 +463,34 @@ pub struct SchedulerSettings {
     /// Exclusive jobs (tuners, push outputs, Simulcrypt) never move for balance.
     #[serde(default, skip_serializing_if = "super::defaults::is_default")]
     pub rebalance: RebalanceMode,
+    /// Move a transcode ladder that asks for a GPU but runs on the CPU (no GPU node had room
+    /// when it was placed, or the GPU node joined late) to a node where the whole ladder fits
+    /// on GPUs, once that node has had the room for `gpu_upgrade_after_s`. The move is
+    /// make-before-break: the old node keeps the ladder until the new one delivers. At most
+    /// once per ladder in 10 minutes; a ladder moved by hand, an exclusive one and one with
+    /// `placement.gpu_upgrade: false` stay where they are. Default: true.
+    #[serde(default = "yes::get", skip_serializing_if = "yes::is")]
+    #[schemars(transform = yes::schema)]
+    pub gpu_upgrade: bool,
+    /// How long a GPU node must have room for a ladder that runs on the CPU before the ladder
+    /// moves there, seconds (5 to 3600). Default: 120.
+    #[serde(
+        default = "gpu_upgrade_after_s::get",
+        skip_serializing_if = "gpu_upgrade_after_s::is"
+    )]
+    #[schemars(transform = gpu_upgrade_after_s::schema)]
+    #[schemars(range(min = 5, max = 3600))]
+    pub gpu_upgrade_after_s: u32,
+}
+
+impl Default for SchedulerSettings {
+    fn default() -> Self {
+        Self {
+            rebalance: RebalanceMode::default(),
+            gpu_upgrade: true,
+            gpu_upgrade_after_s: gpu_upgrade_after_s::get(),
+        }
+    }
 }
 
 /// When the scheduler rebalances (`cluster.scheduler.rebalance`).
@@ -537,6 +583,12 @@ pub struct TranscoderPlacement {
     /// Only nodes with this `zone` may run the transcoder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<String>,
+    /// Whether the scheduler may move the ladder to a GPU node once one has room, when it was
+    /// placed on the CPU (`cluster.scheduler.gpu_upgrade`). `false` keeps it where it is.
+    /// Default: true.
+    #[serde(default = "yes::get", skip_serializing_if = "yes::is")]
+    #[schemars(transform = yes::schema)]
+    pub gpu_upgrade: bool,
 }
 
 /// Where a multiplex runs in a cluster (`multiplexes[].placement`):
@@ -587,14 +639,174 @@ pub struct ClusterSync {
     /// (`"epg.sources"`) or entries of a shared list (`"streams:tag=local"`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<String>,
+    /// Fields of the shared streams that every node of the cluster (or of the group) keeps
+    /// for itself: `inputs` (with `backup`), `outputs`, `dvr`, `transcode`, `epg`. A stream
+    /// that arrives new starts with the controller's value; after that each node changes its
+    /// own. Needs cluster protocol 1.2 on every node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own: Vec<StreamPart>,
 }
 
 impl ClusterSync {
     /// Whether it names nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.share.is_empty() && self.exclude.is_empty()
+        self.share.is_empty() && self.exclude.is_empty() && self.own.is_empty()
     }
+}
+
+/// A field of a shared stream that a node can keep for itself (`own`).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamPart {
+    /// `inputs` and `backup`.
+    Inputs,
+    /// `outputs`.
+    Outputs,
+    /// `dvr`.
+    Dvr,
+    /// `transcode`.
+    Transcode,
+    /// `epg`.
+    Epg,
+}
+
+impl StreamPart {
+    /// The name in the config.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Inputs => "inputs",
+            Self::Outputs => "outputs",
+            Self::Dvr => "dvr",
+            Self::Transcode => "transcode",
+            Self::Epg => "epg",
+        }
+    }
+
+    /// The keys of a stream this part stands for.
+    #[must_use]
+    pub fn fields(self) -> &'static [&'static str] {
+        match self {
+            Self::Inputs => &["inputs", "backup"],
+            Self::Outputs => &["outputs"],
+            Self::Dvr => &["dvr"],
+            Self::Transcode => &["transcode"],
+            Self::Epg => &["epg"],
+        }
+    }
+}
+
+/// The keyword `none`, used where either a selection or nothing can be given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NoneKeyword {
+    /// Nothing.
+    None,
+}
+
+/// Which of the shared entries of a list a node takes: `"none"` or a selector by id,
+/// category or tag (an entry that matches any list is taken).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum NodeSelection {
+    /// None of the shared entries.
+    None(NoneKeyword),
+    /// The shared entries that match the selector.
+    Selector(super::LinkSelector),
+}
+
+/// What one node takes of what its cluster and groups share (`cluster.nodes[].sync`, the
+/// `sync` of a neighbor node). A node can only take less: it narrows lists, keeps parts
+/// local and keeps fields of the shared streams for itself. Written by the controller into
+/// every node's file, so every node agrees on who takes what; change it on the controller.
+/// Needs cluster protocol 1.2 on every node.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeSync {
+    /// Which shared streams the node takes. Absent: every shared stream. A shared stream
+    /// it does not take is removed from the node when the node's copy equals the shared one
+    /// (fields it keeps for itself aside); a different stream with that id stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streams: Option<NodeSelection>,
+    /// Which shared multiplexes the node takes (absent: every one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multiplexes: Option<NodeSelection>,
+    /// Which shared transcoders the node takes, by id (absent: every one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcoders: Option<NodeSelection>,
+    /// Shared parts the node keeps local: a section (`"users"`, `"transcode_profiles"`) or
+    /// a part of one (`"epg.sources"`, `"settings.failover"`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local: Vec<String>,
+    /// Fields of the shared streams the node keeps for itself. Absent: those of the cluster
+    /// or group (`own` there); `[]`: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<Vec<StreamPart>>,
+}
+
+/// The keyword `all` or `none` of a node's `dvr.record`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AllOrNone {
+    /// Every channel.
+    All,
+    /// No channel.
+    None,
+}
+
+/// Which channels a node records (`dvr.record` of a node): `"all"`, `"none"` or a selector
+/// by id, category or tag (a channel that matches any list is recorded).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum NodeRecord {
+    /// `"all"` or `"none"`.
+    Keyword(AllOrNone),
+    /// The channels that match the selector.
+    Selector(super::LinkSelector),
+}
+
+impl NodeRecord {
+    /// Whether a stream with these properties is recorded.
+    #[must_use]
+    pub fn matches(&self, id: &str, category: Option<&str>, tags: &[String]) -> bool {
+        match self {
+            Self::Keyword(AllOrNone::All) => true,
+            Self::Keyword(AllOrNone::None) => false,
+            Self::Selector(s) => s.matches(id, category, tags),
+        }
+    }
+}
+
+/// The DVR policy of one node (`cluster.nodes[].dvr`, the `dvr` of a neighbor node). It is
+/// applied on top of the streams' own `dvr` sections; stream configs are not rewritten.
+/// Written by the controller into every node's file; change it on the controller. Needs
+/// cluster protocol 1.2 on every node.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeDvr {
+    /// Which channels this node records. Absent: every channel with `dvr`. A channel it
+    /// does not record keeps its catch-up through `fallback` (from the nodes that record it),
+    /// and the scheduler places no DVR replica of it here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<NodeRecord>,
+    /// The most hours this node keeps any archive: the lower of this and the stream's
+    /// `dvr.retention_h`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub retention_h: Option<u32>,
+    /// Whether this node exchanges archive data with other nodes (`dvr.sync` with `repair` or
+    /// `mirror`). `false` works both ways: it copies nothing from other nodes and is no
+    /// source for theirs. Default: `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = true))]
+    pub storage_sync: Option<bool>,
+    /// What this node does with a catch-up request for a range only another node holds.
+    /// Absent: `cluster.dvr_fallback`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<DvrFallback>,
 }
 
 impl Cluster {
@@ -606,6 +818,16 @@ impl Cluster {
                 .groups
                 .iter()
                 .any(|g| g.sync.as_ref().is_some_and(|s| !s.share.is_empty()))
+    }
+
+    /// Whether node `id` exchanges archive data with other nodes (its `dvr.storage_sync`,
+    /// default `true`; a node that is not listed does).
+    #[must_use]
+    pub fn syncs_storage(&self, id: &str) -> bool {
+        self.node(id)
+            .and_then(|n| n.dvr.as_ref())
+            .and_then(|d| d.storage_sync)
+            .unwrap_or(true)
     }
 
     /// The entry of this node in `nodes`.
@@ -794,6 +1016,27 @@ pub struct ClusterNode {
     /// accepted as well, so a renewal by a trusted CA needs no change. Ignored with `tls`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
+    /// Dashboard access: also list this node in the server switcher and on All servers
+    /// (`url` defaults to `api_url`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manage: Option<super::NodeManage>,
+    /// What this node takes of the shared config: less than its cluster and groups share.
+    /// Controller-managed: the controller writes it into every node's file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync: Option<NodeSync>,
+    /// The DVR policy of this node: which channels it records, how long it keeps them at
+    /// most, whether it exchanges archive data with other nodes and what it does with a
+    /// catch-up request it cannot answer. Controller-managed like `sync`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dvr: Option<NodeDvr>,
+    /// The transcoding policy of this node: lighter settings of shared transcode profiles
+    /// for this node (same rendition ids). Controller-managed like `sync`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcoding: Option<super::NodeTranscoding>,
+    /// Set by `Config::resolve` on an entry made from `nodes[]`; never from a config file.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub node: super::NodeMark,
 }
 
 impl ClusterNode {

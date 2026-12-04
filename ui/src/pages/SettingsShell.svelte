@@ -14,9 +14,11 @@
   import PageHeader from '../lib/components/PageHeader.svelte';
   import Tabs from '../lib/components/Tabs.svelte';
   import CasSystems from './CasSystems.svelte';
+  import AlertRules from '../lib/components/AlertRules.svelte';
   import DrmProviders from '../lib/components/DrmProviders.svelte';
   import TlsBlock from '../lib/components/TlsBlock.svelte';
   import ApiTokens from './ApiTokens.svelte';
+  import ViewerTokens from './ViewerTokens.svelte';
   import SecretRotation from './cluster/SecretRotation.svelte';
   import Softcams from './Softcams.svelte';
   import System from './System.svelte';
@@ -46,7 +48,6 @@
     users: () => import('./Users.svelte'),
     versions: () => import('./ConfigHistory.svelte'),
     audit: () => import('./AuditLog.svelte'),
-    link: () => import('./Link.svelte'),
     profiles: () => import('./ProfilesSettings.svelte'),
   };
 
@@ -92,7 +93,9 @@
     <Embedded>
       {#key section.key}
         {#each section.blocks ?? [] as block (block)}
-          {#if block === 'users'}
+          {#if block === 'alertrules'}
+            <AlertRules />
+          {:else if block === 'users'}
             {#if auth.canAdmin}
               {#await lazy.users() then page}
                 <page.default />
@@ -100,6 +103,8 @@
             {/if}
           {:else if block === 'tokens'}
             {#if auth.canAdmin}<ApiTokens />{/if}
+          {:else if block === 'viewer-tokens'}
+            {#if auth.canAdmin}<ViewerTokens />{/if}
           {:else if block === 'cluster'}
             {#if clustered}<SecretRotation />{/if}
           {:else if block === 'cas-live'}
@@ -114,9 +119,10 @@
           {:else if block === 'host'}
             <System />
           {:else if block === 'link'}
-            {#await lazy.link() then page}
-              <page.default />
-            {/await}
+            <p class="nodes-note" data-nodes-note>
+              Servers that read from this one, servers this one reads from, mirror rules and the nodes of a cluster are on the
+              <a href="#/nodes" onclick={leave}>Nodes</a> page. What is set here is this server's own link: its name, its address and SRT.
+            </p>
           {/if}
         {/each}
 
@@ -154,6 +160,11 @@
 </div>
 
 <style>
+  .nodes-note {
+    margin: 0;
+    color: var(--muted);
+    font-size: var(--t-small);
+  }
   .phead {
     position: sticky;
     top: 0;

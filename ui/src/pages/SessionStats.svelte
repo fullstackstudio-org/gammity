@@ -39,6 +39,9 @@
     client_closed: 'Client left',
     stream_stopped: 'Stream stopped',
     access_revoked: 'Access revoked',
+    replaced_by_newer_session: 'Replaced by a newer session',
+    viewer_limit: 'Viewer over its stream limit',
+    token_bound: 'Token bound to another client',
     timeout: 'Idle timeout',
     shutdown: 'Server shutdown',
     slow_consumer: 'Too slow',
@@ -675,7 +678,7 @@
           <table class="tbl">
             <thead>
               <tr>
-                <th>Ended</th><th>Stream</th><th>Protocol</th><th>Client</th><th>User</th><th>IP address</th><th>Country</th><th>Player</th>
+                <th>Ended</th><th>Stream</th><th>Protocol</th><th>Client</th><th>User</th><th>Viewer</th><th>IP address</th><th>Country</th><th>Player</th>
                 <th class="r">Duration</th><th class="r">Data</th><th>Reason</th>
               </tr>
             </thead>
@@ -687,6 +690,7 @@
                   <td><span class="tag kind">{protocolName(r.protocol)}</span></td>
                   <td>{r.client ?? (r.client_claimed ? '' : '-')}{#if r.client_claimed && r.client_claimed !== r.client}<div class="muted" title="The name the client gave itself; it is not checked">{r.client_claimed} (claimed)</div>{/if}</td>
                   <td>{r.user ?? '-'}</td>
+                  <td class="mono">{r.viewer ?? '-'}</td>
                   <td class="mono">{r.ip ?? '-'}</td>
                   <td title={r.country ? countryName(r.country) : ''}>{r.country ? countryLabel(r.country) : '-'}</td>
                   <td class="ua muted" title={r.user_agent ?? ''}>{r.user_agent ?? r.client_app ?? '-'}</td>
@@ -695,7 +699,7 @@
                   <td>{REASONS[r.end_reason] ?? r.end_reason}</td>
                 </tr>
               {:else}
-                <tr><td colspan="11" class="empty">{loading ? 'Loading…' : 'No sessions in this range.'}</td></tr>
+                <tr><td colspan="12" class="empty">{loading ? 'Loading…' : 'No sessions in this range.'}</td></tr>
               {/each}
             </tbody>
           </table>

@@ -3,14 +3,15 @@
 // change of this page's own listener, keeping a waiting change from the new address, and the
 // Let's Encrypt preparation. Installing on the test server's only listener would move it, so
 // the install answer and the Let's Encrypt plan are stubbed; the checks themselves are real.
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
+import { RUN_DIR } from './worker';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { login } from './helpers';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = (name: string) => join(here, 'fixtures', 'tls', name);
-const shots = join(here, '.run', 'shots');
+const shots = join(RUN_DIR, 'shots');
 const TOKEN = '0123456789abcdef0123456789abcdef';
 
 test('TLS settings: overview, a checked upload, and a refused key of another certificate', async ({ page }) => {

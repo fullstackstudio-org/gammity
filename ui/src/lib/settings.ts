@@ -74,7 +74,7 @@ export interface EmptyList {
 export type LeadKey = 'updates' | 'hardware' | 'geoip' | 'hooks';
 
 /** A live block drawn above the form of a section (state that sits next to the setting it belongs to). */
-export type BlockKey = 'users' | 'tokens' | 'cas-live' | 'host' | 'link' | 'cluster' | 'drm' | 'tls';
+export type BlockKey = 'alertrules' | 'users' | 'tokens' | 'viewer-tokens' | 'cas-live' | 'host' | 'link' | 'cluster' | 'drm' | 'tls';
 
 export interface Section {
   key: SectionKey;
@@ -137,11 +137,26 @@ export const MENU: { title: string; sections: Section[] }[] = [
             intro: 'Without a listener the RTSP server is off. Players open rtsp://host:port/<name> of an RTSP output; add TLS for RTSPS.',
             only: ['listeners'],
           },
+          {
+            path: 'webrtc',
+            title: 'WebRTC server',
+            intro: 'Runs while a stream has a WebRTC (WHEP) output. Open this UDP port in the firewall; behind NAT, enter the public address viewers reach. A TCP port helps viewers on networks that block UDP.',
+            only: ['listen', 'tcp_listen', 'public_ips', 'stun_server'],
+          },
           { path: 'srt', title: 'SRT', intro: 'One port for all SRT outputs; callers pick the stream by stream id.', only: ['port'] },
-          { path: 'srt', title: 'Shared SRT port', only: ['interface', 'default_stream'], advanced: true, parent: 'SRT' },
+          { path: 'srt', title: 'Shared SRT port', only: ['interface', 'ip_version', 'link_local', 'default_stream'], advanced: true, parent: 'SRT' },
           { path: 'http', title: 'Playlist', intro: 'An M3U playlist of the streams that players and middleware can load.', only: ['playlist'] },
           { path: 'http', title: 'Cross-origin and proxies', intro: 'Reverse proxies in front of gammity, and which other websites may call the API or embed the player.', only: ['trusted_proxies', 'cors_origins', 'embed_origins', 'metrics_public'], advanced: true, parent: 'Listeners' },
           { path: 'rtmp', title: 'RTMP publishing', only: ['app', 'max_connections', 'max_connections_per_ip'], advanced: true, parent: 'RTMP server' },
+          { path: 'webrtc', title: 'WebRTC viewers', only: ['max_sessions', 'max_sessions_per_ip'], advanced: true, parent: 'WebRTC server' },
+          {
+            path: 'webrtc',
+            title: 'STUN and TURN for viewers',
+            intro: 'Servers the player uses to reach gammity from behind strict NAT or firewalls. A TURN server with a shared secret (coturn use-auth-secret, eturnal) gets short-lived credentials per viewer.',
+            only: ['ice_servers'],
+            advanced: true,
+            parent: 'WebRTC server',
+          },
           { path: 'rtsp', title: 'RTSP playback', only: ['max_connections', 'max_connections_per_ip', 'session_timeout_s', 'udp_port_min', 'udp_port_max'], advanced: true, parent: 'RTSP server' },
           { path: 'settings', title: 'Network tuning', intro: 'How gammity reads and sends packets on the network. The defaults suit almost every host; change them only when Optimize advises it.', only: ['net', 'udp_flush_ms', 'udp_read_ms', 'http_flush_ms', 'flush_ms'], advanced: true, collapsed: true },
         ],
@@ -219,7 +234,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
         title: 'Access',
         context: 'Who may sign in, watch and publish.',
         kind: 'form',
-        blocks: ['users', 'tokens'],
+        blocks: ['users', 'tokens', 'viewer-tokens'],
         owns: ['users', 'api_tokens'],
         groups: [
           { path: 'auth', title: 'Two-factor sign-in', intro: 'Ask for a code from an authenticator app at sign-in. Everyone may turn it on for their own account; this decides who has to.', only: ['require_2fa'] },
@@ -265,8 +280,8 @@ export const MENU: { title: string; sections: Section[] }[] = [
         title: 'Link & cluster',
         context: 'Share streams with other gammity servers, take streams from them, and run several servers as one cluster.',
         kind: 'form',
-        // Peers, upstreams and mirror rules are managed in the block above the form (state next to each
-        // setting); the form below keeps the link id; peers, upstreams and mirrors are managed in the block above.
+        // Peers, upstreams and mirror rules are managed on the Nodes pages; the block above the form points
+        // there. The form below keeps the link id, the address and SRT.
         blocks: ['link', 'cluster'],
         groups: [
           { path: 'link', title: 'Link', intro: 'The name of this server towards linked servers, the address they reach it at, and how they may pull streams over SRT. Everything fills itself in; type only to change it.', only: ['id', 'advertise', 'srt', 'srt_passphrase'] },
@@ -277,15 +292,23 @@ export const MENU: { title: string; sections: Section[] }[] = [
         key: 'alerts',
         label: 'Alerts',
         title: 'Alerts',
-        context: 'Send metrics to InfluxDB or Zabbix, and alerts to a webhook, Slack, Telegram or e-mail.',
+        context: 'Rules that raise alerts, and where alerts and metrics go: Slack, Teams, Telegram, e-mail, PagerDuty, Opsgenie, a webhook, InfluxDB or Zabbix.',
         kind: 'form',
+        // The rules are drawn by the block above the form (their live state sits next to each rule).
+        blocks: ['alertrules'],
         groups: [
-          { path: 'monitoring', title: 'Exporters', intro: 'Metrics go to InfluxDB or Zabbix, alerts to a webhook, Slack, Telegram or e-mail. Each exporter runs on its own and never slows a stream down.', only: ['exporters'] },
+          { path: 'monitoring', title: 'Exporters', intro: 'Alerts go to Slack, Microsoft Teams, Telegram, e-mail, PagerDuty, Opsgenie or a webhook, metrics to InfluxDB or Zabbix. Each exporter runs on its own and never slows a stream down.', only: ['exporters'] },
           {
             path: 'monitoring',
             title: 'Certificate expiry',
             intro: 'How many days before the HTTPS certificate of a listener expires an alert goes out (once more when it has expired). 0 turns it off.',
             only: ['tls_expiry_days'],
+          },
+          {
+            path: 'monitoring',
+            title: 'TR 101 290 alerts',
+            intro: 'How many TR 101 290 errors of a priority in one minute, on a stream or one of its inputs, send an alert. 0 turns it off; priority 3 is off by default because many IP streams carry no DVB service information.',
+            only: ['tr101290'],
           },
           { path: 'monitoring', title: 'Dashboard link', intro: 'The address of this dashboard, put in alerts so a click opens the stream.', only: ['dashboard_url'], advanced: true, parent: 'Exporters' },
         ],
@@ -294,13 +317,13 @@ export const MENU: { title: string; sections: Section[] }[] = [
         key: 'hooks',
         label: 'Hooks',
         title: 'Hooks',
-        context: 'Your own code that gammity asks for an input address, to check a change or for a programme guide.',
+        context: 'Your own code that gammity asks for an input address or an output key, to check a change or for a programme guide, and that is told about viewer sessions.',
         kind: 'form',
         groups: [
           {
             path: 'hooks',
             title: 'Hook endpoints',
-            intro: 'Your own code, at an address or as a local script, that gammity asks at fixed moments: to get the real address of an input, to check a change before it is saved, or to fetch a programme guide. A hook never slows a stream down.',
+            intro: 'Your own code, at an address or as a local script, that gammity asks at fixed moments: to get the real address of an input or the address and key of a push output, to check a change before it is saved, or to fetch a programme guide; it can also be sent the viewer sessions, for billing or audience figures. A hook never slows a stream down.',
             see: {
               before: 'To be told about events, see',
               links: [
@@ -351,7 +374,7 @@ export const MENU: { title: string; sections: Section[] }[] = [
           { path: 'settings', title: 'Update options', intro: 'The same switches as above, kept here with the rest of the config: updates from the dashboard and pre-releases.', only: ['update'], advanced: true, parent: 'Updates' },
           { path: 'settings', title: 'Transcoding hardware', intro: 'The ffmpeg gammity runs, the GPUs it can encode on, and how many processes and GPU sessions transcoding may use.', only: ['ffmpeg_path', 'transcoding'], lead: 'hardware' },
           { path: 'logging', title: 'Logging', intro: 'How much gammity logs, in which format and where it goes. The level and format apply at once, without a restart.' },
-          { path: 'ui', title: 'Other dashboards', intro: 'Other gammity servers this dashboard can show. They are listed on the All servers page.', only: ['servers'] },
+          { path: 'ui', title: 'Other dashboards', intro: 'Other gammity servers this dashboard can show. They are listed on the Nodes page.', only: ['servers'] },
           { path: 'settings', title: 'Performance', intro: 'Worker threads and buffer sizes. Change them only when Optimize advises it; they apply after a restart.', only: ['threads', 'source_bus_chunks', 'stream_bus_chunks'], advanced: true, collapsed: true },
           { path: 'settings', title: 'ClearKey test licences', intro: 'Hands out content keys of outputs that signal ClearKey, for testing players. Keep it limited to trusted addresses.', only: ['clearkey_licence'], advanced: true },
         ],
@@ -439,10 +462,10 @@ export function keysFor(group: Group, allKeys: string[]): string[] {
 }
 
 /**
- * The cluster settings as a form of their own on the Cluster page (task 15.14): nodes and groups,
+ * The cluster settings as a form of their own on the Settings tab of the Nodes page: nodes and groups,
  * balancer and scheduler, the standby pair, and the rest under Advanced. It is not in the menu:
  * Settings, Link & cluster keeps the same keys, so either place edits them. Mirror rules, peers and
- * upstreams are the Link tab's.
+ * upstreams are on the Nodes pages.
  */
 export const CLUSTER_SECTION: Section = {
   key: 'cluster',
@@ -451,9 +474,10 @@ export const CLUSTER_SECTION: Section = {
   context: 'The nodes and groups of the cluster and how work is placed and balanced.',
   kind: 'form',
   groups: [
-    { path: 'cluster', title: 'Nodes', intro: 'Every node of the cluster, this one included, and which node this is.', only: ['id', 'nodes'] },
+    { path: 'cluster', title: 'This node', intro: 'Which node of the cluster this is. Add, edit and remove nodes on the Nodes page.', only: ['id'] },
     { path: 'cluster', title: 'Groups', intro: 'Sets of nodes that share roles. A role of a group must be held by every member.', only: ['groups'] },
-    { path: 'cluster', title: 'Placement and balancing', intro: 'Which node runs which stream, and how viewers are spread over the nodes.', only: ['scheduler', 'balancer', 'dvr_fallback'] },
+    { path: 'cluster', title: 'Placement and balancing', intro: 'Which node runs which stream, and how viewers are spread over the nodes.', only: ['scheduler', 'balancer'] },
+    { path: 'cluster', title: 'Recordings', intro: 'What a server does when a viewer asks for a recording it does not hold, but another server does. Fetching it through the server is the default.', only: ['dvr_fallback'] },
     { path: 'cluster', title: 'Hot standby', intro: 'Two nodes that run every stream warm. Exclusive with placement and the controller role.', only: ['standby'] },
     {
       path: 'cluster',
@@ -470,13 +494,16 @@ export const CLUSTER_SECTION: Section = {
  * cluster key is rotated automatically, so the secrets of a rotation by hand stay out of sight.
  */
 export const HIDDEN_KEYS: Record<string, string[]> = {
-  cluster: ['previous_secret', 'next_secret'],
+  // The node list is managed on the Nodes pages, not as a raw list here.
+  cluster: ['previous_secret', 'next_secret', 'nodes'],
   // Peers, upstreams and mirror rules are managed in the Link block above the form (drawers), not as raw lists.
   link: ['peers', 'upstreams', 'mirrors'],
+  // Drawn by the alert rules block, not by the form.
+  monitoring: ['rules'],
 };
 
 /** The objects of the config the forms are responsible for; every key of them must be in a group. */
-export const COVERED_OBJECTS = ['settings', 'http', 'auth', 'logging', 'epg', 'monitoring', 'ui', 'rtmp', 'rtsp', 'srt', 'link', 'cluster', 'drm', 'hooks'];
+export const COVERED_OBJECTS = ['settings', 'http', 'auth', 'logging', 'epg', 'monitoring', 'ui', 'rtmp', 'rtsp', 'webrtc', 'srt', 'link', 'cluster', 'drm', 'hooks'];
 
 /** Top-level keys that have a home in a section on their own (a list, or a block with its own page). */
 export const COVERED_TOP_LEVEL = ['users', 'api_tokens', 'cas', 'softcam', 'descramble'];

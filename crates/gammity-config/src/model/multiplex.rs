@@ -91,6 +91,11 @@ pub struct Multiplex {
     /// The services; at least one.
     #[schemars(length(min = 1))]
     pub services: Vec<MuxService>,
+    /// Your own tables, sent next to the generated ones or instead of one (expert). Each
+    /// is given as JSON, as hexadecimal or as base64 sections; gammity computes the CRC and
+    /// moves the version on when the content changes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_tables: Vec<super::CustomTable>,
     /// Outputs: only `udp`, `http_ts` and `srt` (the multiplexer sets the pace, so `cbr_kbps`
     /// is not allowed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

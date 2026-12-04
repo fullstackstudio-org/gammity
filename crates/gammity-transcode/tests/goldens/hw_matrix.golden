@@ -280,6 +280,198 @@ graph: [0:v:0]bwdif_cuda=mode=send_field:parity=tff:deint=all,split=3[s0][s1][s2
 enc: hevc_nvenc -preset:v p4 -profile:v main10 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
 enc: hevc_nvenc -preset:v p4 -profile:v main10 -rc:v vbr -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
 enc: hevc_nvenc -preset:v p4 -profile:v main10 -rc:v vbr -b:v 600k -maxrate:v 800k -bufsize:v 1600k -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-off_scale_8bit_x1
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]scale_cuda=w=640:h=360:format=nv12,setsar=sar=1/1[v0]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-off_scale_8bit_x3
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]split=3[s0][s1][s2];[s0]scale_cuda=w=960:h=540:format=nv12,setsar=sar=1/1[v0];[s1]scale_cuda=w=640:h=360:format=nv12,setsar=sar=1/1[v1];[s2]scale_cuda=w=480:h=270:format=nv12,setsar=sar=1/1[v2]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 600k -maxrate:v 800k -bufsize:v 1600k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-off_scale_10bit_x1
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]scale_cuda=w=640:h=360:format=p010le,setsar=sar=1/1[v0]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-off_scale_10bit_x3
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]split=3[s0][s1][s2];[s0]scale_cuda=w=960:h=540:format=p010le,setsar=sar=1/1[v0];[s1]scale_cuda=w=640:h=360:format=p010le,setsar=sar=1/1[v1];[s2]scale_cuda=w=480:h=270:format=p010le,setsar=sar=1/1[v2]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 600k -maxrate:v 800k -bufsize:v 1600k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-off_fit_8bit_x1
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v0]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-off_fit_8bit_x3
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]split=3[s0][s1][s2];[s0]scale_cuda=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=960:h=540:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v0];[s1]scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v1];[s2]scale_cuda=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=480:h=270:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v2]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 600k -maxrate:v 800k -bufsize:v 1600k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-off_fit_10bit_x1
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,scale_cuda=format=p010le,hwdownload,format=p010le,format=yuv420p10le,pad=w=640:h=360:x=(ow-iw)/2:y=(oh-ih)/2:color=0x102030,format=p010le,hwupload,setsar=sar=1/1[v0]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+hop: pad (r0): no device pad filter for p010le in this ffmpeg: download, pad, upload
+### nvenc_av1_deint-off_fit_10bit_x3
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]split=3[s0][s1][s2];[s0]scale_cuda=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,scale_cuda=format=p010le,hwdownload,format=p010le,format=yuv420p10le,pad=w=960:h=540:x=(ow-iw)/2:y=(oh-ih)/2:color=0x102030,format=p010le,hwupload,setsar=sar=1/1[v0];[s1]scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,scale_cuda=format=p010le,hwdownload,format=p010le,format=yuv420p10le,pad=w=640:h=360:x=(ow-iw)/2:y=(oh-ih)/2:color=0x102030,format=p010le,hwupload,setsar=sar=1/1[v1];[s2]scale_cuda=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,scale_cuda=format=p010le,hwdownload,format=p010le,format=yuv420p10le,pad=w=480:h=270:x=(ow-iw)/2:y=(oh-ih)/2:color=0x102030,format=p010le,hwupload,setsar=sar=1/1[v2]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 600k -maxrate:v 800k -bufsize:v 1600k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+hop: pad (r0): no device pad filter for p010le in this ffmpeg: download, pad, upload
+hop: pad (r1): no device pad filter for p010le in this ffmpeg: download, pad, upload
+hop: pad (r2): no device pad filter for p010le in this ffmpeg: download, pad, upload
+### nvenc_av1_deint-off_crop_8bit_x1
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]scale_cuda=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_cuda=w=640:h=360:format=nv12:passthrough=0,setsar=sar=1/1[v0]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-off_crop_8bit_x3
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]split=3[s0][s1][s2];[s0]scale_cuda=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=960:h=540,scale_cuda=w=960:h=540:format=nv12:passthrough=0,setsar=sar=1/1[v0];[s1]scale_cuda=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_cuda=w=640:h=360:format=nv12:passthrough=0,setsar=sar=1/1[v1];[s2]scale_cuda=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=480:h=270,scale_cuda=w=480:h=270:format=nv12:passthrough=0,setsar=sar=1/1[v2]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 600k -maxrate:v 800k -bufsize:v 1600k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-off_crop_10bit_x1
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]scale_cuda=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_cuda=w=640:h=360:format=p010le:passthrough=0,setsar=sar=1/1[v0]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-off_crop_10bit_x3
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]split=3[s0][s1][s2];[s0]scale_cuda=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=960:h=540,scale_cuda=w=960:h=540:format=p010le:passthrough=0,setsar=sar=1/1[v0];[s1]scale_cuda=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_cuda=w=640:h=360:format=p010le:passthrough=0,setsar=sar=1/1[v1];[s2]scale_cuda=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=480:h=270,scale_cuda=w=480:h=270:format=p010le:passthrough=0,setsar=sar=1/1[v2]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 600k -maxrate:v 800k -bufsize:v 1600k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-frame_scale_8bit_x1
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_frame:parity=tff:deint=all,scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=640:h=360:format=nv12,setsar=sar=1/1[v0]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-frame_scale_8bit_x3
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_frame:parity=tff:deint=all,split=3[s0][s1][s2];[s0]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=960:h=540:format=nv12,setsar=sar=1/1[v0];[s1]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=640:h=360:format=nv12,setsar=sar=1/1[v1];[s2]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=480:h=270:format=nv12,setsar=sar=1/1[v2]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 600k -maxrate:v 800k -bufsize:v 1600k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-frame_scale_10bit_x1
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_frame:parity=tff:deint=all,scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=640:h=360:format=p010le,setsar=sar=1/1[v0]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-frame_scale_10bit_x3
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_frame:parity=tff:deint=all,split=3[s0][s1][s2];[s0]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=960:h=540:format=p010le,setsar=sar=1/1[v0];[s1]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=640:h=360:format=p010le,setsar=sar=1/1[v1];[s2]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=480:h=270:format=p010le,setsar=sar=1/1[v2]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 600k -maxrate:v 800k -bufsize:v 1600k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-frame_fit_8bit_x1
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_frame:parity=tff:deint=all,scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v0]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-frame_fit_8bit_x3
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_frame:parity=tff:deint=all,split=3[s0][s1][s2];[s0]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=960:h=540:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v0];[s1]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v1];[s2]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=480:h=270:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v2]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 600k -maxrate:v 800k -bufsize:v 1600k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-frame_fit_10bit_x1
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_frame:parity=tff:deint=all,scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,scale_cuda=format=p010le,hwdownload,format=p010le,format=yuv420p10le,pad=w=640:h=360:x=(ow-iw)/2:y=(oh-ih)/2:color=0x102030,format=p010le,hwupload,setsar=sar=1/1[v0]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+hop: pad (r0): no device pad filter for p010le in this ffmpeg: download, pad, upload
+### nvenc_av1_deint-frame_fit_10bit_x3
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_frame:parity=tff:deint=all,split=3[s0][s1][s2];[s0]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,scale_cuda=format=p010le,hwdownload,format=p010le,format=yuv420p10le,pad=w=960:h=540:x=(ow-iw)/2:y=(oh-ih)/2:color=0x102030,format=p010le,hwupload,setsar=sar=1/1[v0];[s1]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,scale_cuda=format=p010le,hwdownload,format=p010le,format=yuv420p10le,pad=w=640:h=360:x=(ow-iw)/2:y=(oh-ih)/2:color=0x102030,format=p010le,hwupload,setsar=sar=1/1[v1];[s2]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,scale_cuda=format=p010le,hwdownload,format=p010le,format=yuv420p10le,pad=w=480:h=270:x=(ow-iw)/2:y=(oh-ih)/2:color=0x102030,format=p010le,hwupload,setsar=sar=1/1[v2]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 600k -maxrate:v 800k -bufsize:v 1600k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+hop: pad (r0): no device pad filter for p010le in this ffmpeg: download, pad, upload
+hop: pad (r1): no device pad filter for p010le in this ffmpeg: download, pad, upload
+hop: pad (r2): no device pad filter for p010le in this ffmpeg: download, pad, upload
+### nvenc_av1_deint-frame_crop_8bit_x1
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_frame:parity=tff:deint=all,scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_cuda=w=640:h=360:format=nv12:passthrough=0,setsar=sar=1/1[v0]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-frame_crop_8bit_x3
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_frame:parity=tff:deint=all,split=3[s0][s1][s2];[s0]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=960:h=540,scale_cuda=w=960:h=540:format=nv12:passthrough=0,setsar=sar=1/1[v0];[s1]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_cuda=w=640:h=360:format=nv12:passthrough=0,setsar=sar=1/1[v1];[s2]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=480:h=270,scale_cuda=w=480:h=270:format=nv12:passthrough=0,setsar=sar=1/1[v2]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 600k -maxrate:v 800k -bufsize:v 1600k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-frame_crop_10bit_x1
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_frame:parity=tff:deint=all,scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_cuda=w=640:h=360:format=p010le:passthrough=0,setsar=sar=1/1[v0]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-frame_crop_10bit_x3
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_frame:parity=tff:deint=all,split=3[s0][s1][s2];[s0]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=960:h=540,scale_cuda=w=960:h=540:format=p010le:passthrough=0,setsar=sar=1/1[v0];[s1]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_cuda=w=640:h=360:format=p010le:passthrough=0,setsar=sar=1/1[v1];[s2]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=480:h=270,scale_cuda=w=480:h=270:format=p010le:passthrough=0,setsar=sar=1/1[v2]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 600k -maxrate:v 800k -bufsize:v 1600k -no-scenecut:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-field_scale_8bit_x1
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_field:parity=tff:deint=all,scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=640:h=360:format=nv12,setsar=sar=1/1[v0]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-field_scale_8bit_x3
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_field:parity=tff:deint=all,split=3[s0][s1][s2];[s0]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=960:h=540:format=nv12,setsar=sar=1/1[v0];[s1]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=640:h=360:format=nv12,setsar=sar=1/1[v1];[s2]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=480:h=270:format=nv12,setsar=sar=1/1[v2]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 600k -maxrate:v 800k -bufsize:v 1600k -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-field_scale_10bit_x1
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_field:parity=tff:deint=all,scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=640:h=360:format=p010le,setsar=sar=1/1[v0]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-field_scale_10bit_x3
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_field:parity=tff:deint=all,split=3[s0][s1][s2];[s0]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=960:h=540:format=p010le,setsar=sar=1/1[v0];[s1]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=640:h=360:format=p010le,setsar=sar=1/1[v1];[s2]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=480:h=270:format=p010le,setsar=sar=1/1[v2]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 600k -maxrate:v 800k -bufsize:v 1600k -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-field_fit_8bit_x1
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_field:parity=tff:deint=all,scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v0]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-field_fit_8bit_x3
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_field:parity=tff:deint=all,split=3[s0][s1][s2];[s0]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=960:h=540:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v0];[s1]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v1];[s2]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=480:h=270:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v2]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 600k -maxrate:v 800k -bufsize:v 1600k -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-field_fit_10bit_x1
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_field:parity=tff:deint=all,scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,scale_cuda=format=p010le,hwdownload,format=p010le,format=yuv420p10le,pad=w=640:h=360:x=(ow-iw)/2:y=(oh-ih)/2:color=0x102030,format=p010le,hwupload,setsar=sar=1/1[v0]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+hop: pad (r0): no device pad filter for p010le in this ffmpeg: download, pad, upload
+### nvenc_av1_deint-field_fit_10bit_x3
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_field:parity=tff:deint=all,split=3[s0][s1][s2];[s0]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,scale_cuda=format=p010le,hwdownload,format=p010le,format=yuv420p10le,pad=w=960:h=540:x=(ow-iw)/2:y=(oh-ih)/2:color=0x102030,format=p010le,hwupload,setsar=sar=1/1[v0];[s1]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,scale_cuda=format=p010le,hwdownload,format=p010le,format=yuv420p10le,pad=w=640:h=360:x=(ow-iw)/2:y=(oh-ih)/2:color=0x102030,format=p010le,hwupload,setsar=sar=1/1[v1];[s2]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,scale_cuda=format=p010le,hwdownload,format=p010le,format=yuv420p10le,pad=w=480:h=270:x=(ow-iw)/2:y=(oh-ih)/2:color=0x102030,format=p010le,hwupload,setsar=sar=1/1[v2]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 600k -maxrate:v 800k -bufsize:v 1600k -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+hop: pad (r0): no device pad filter for p010le in this ffmpeg: download, pad, upload
+hop: pad (r1): no device pad filter for p010le in this ffmpeg: download, pad, upload
+hop: pad (r2): no device pad filter for p010le in this ffmpeg: download, pad, upload
+### nvenc_av1_deint-field_crop_8bit_x1
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_field:parity=tff:deint=all,scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_cuda=w=640:h=360:format=nv12:passthrough=0,setsar=sar=1/1[v0]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-field_crop_8bit_x3
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_field:parity=tff:deint=all,split=3[s0][s1][s2];[s0]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=960:h=540,scale_cuda=w=960:h=540:format=nv12:passthrough=0,setsar=sar=1/1[v0];[s1]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_cuda=w=640:h=360:format=nv12:passthrough=0,setsar=sar=1/1[v1];[s2]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_cuda=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=480:h=270,scale_cuda=w=480:h=270:format=nv12:passthrough=0,setsar=sar=1/1[v2]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 600k -maxrate:v 800k -bufsize:v 1600k -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-field_crop_10bit_x1
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_field:parity=tff:deint=all,scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_cuda=w=640:h=360:format=p010le:passthrough=0,setsar=sar=1/1[v0]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+### nvenc_av1_deint-field_crop_10bit_x3
+in: -init_hw_device cuda=hw:0 -filter_hw_device hw -hwaccel cuda -hwaccel_device hw -hwaccel_output_format cuda
+graph: [0:v:0]bwdif_cuda=mode=send_field:parity=tff:deint=all,split=3[s0][s1][s2];[s0]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=960:h=540,scale_cuda=w=960:h=540:format=p010le:passthrough=0,setsar=sar=1/1[v0];[s1]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_cuda=w=640:h=360:format=p010le:passthrough=0,setsar=sar=1/1[v1];[s2]scale_cuda=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_cuda=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=480:h=270,scale_cuda=w=480:h=270:format=p010le:passthrough=0,setsar=sar=1/1[v2]
+enc: av1_nvenc -preset:v p4 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -cbr_padding:v 1 -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
+enc: av1_nvenc -preset:v p4 -rc:v vbr -b:v 600k -maxrate:v 800k -bufsize:v 1600k -no-scenecut:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced-idr:v 1
 ### qsv_h264_deint-off_scale_8bit_x1
 in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v h264_qsv
 graph: [0:v:0]vpp_qsv=w=640:h=360:format=nv12,setsar=sar=1/1[v0]
@@ -550,6 +742,186 @@ graph: [0:v:0]vpp_qsv=deinterlace=2:rate=field,split=3[s0][s1][s2];[s0]vpp_qsv=w
 enc: hevc_qsv -preset:v medium -profile:v main10 -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
 enc: hevc_qsv -preset:v medium -profile:v main10 -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
 enc: hevc_qsv -preset:v medium -profile:v main10 -b:v 600k -maxrate:v 800k -bufsize:v 1600k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-off_scale_8bit_x1
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v h264_qsv
+graph: [0:v:0]vpp_qsv=w=640:h=360:format=nv12,setsar=sar=1/1[v0]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-off_scale_8bit_x3
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v h264_qsv
+graph: [0:v:0]split=3[s0][s1][s2];[s0]vpp_qsv=w=960:h=540:format=nv12,setsar=sar=1/1[v0];[s1]vpp_qsv=w=640:h=360:format=nv12,setsar=sar=1/1[v1];[s2]vpp_qsv=w=480:h=270:format=nv12,setsar=sar=1/1[v2]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 600k -maxrate:v 800k -bufsize:v 1600k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-off_scale_10bit_x1
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v h264_qsv
+graph: [0:v:0]vpp_qsv=w=640:h=360:format=p010le,setsar=sar=1/1[v0]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-off_scale_10bit_x3
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v h264_qsv
+graph: [0:v:0]split=3[s0][s1][s2];[s0]vpp_qsv=w=960:h=540:format=p010le,setsar=sar=1/1[v0];[s1]vpp_qsv=w=640:h=360:format=p010le,setsar=sar=1/1[v1];[s2]vpp_qsv=w=480:h=270:format=p010le,setsar=sar=1/1[v2]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 600k -maxrate:v 800k -bufsize:v 1600k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-off_fit_8bit_x1
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v h264_qsv
+graph: [0:v:0]hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-off_fit_8bit_x3
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v h264_qsv
+graph: [0:v:0]split=3[s0][s1][s2];[s0]hwmap=derive_device=vaapi,scale_vaapi=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=960:h=540:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0];[s1]hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v1];[s2]hwmap=derive_device=vaapi,scale_vaapi=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=480:h=270:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v2]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 600k -maxrate:v 800k -bufsize:v 1600k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-off_fit_10bit_x1
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v h264_qsv
+graph: [0:v:0]hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-off_fit_10bit_x3
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v h264_qsv
+graph: [0:v:0]split=3[s0][s1][s2];[s0]hwmap=derive_device=vaapi,scale_vaapi=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=960:h=540:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0];[s1]hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v1];[s2]hwmap=derive_device=vaapi,scale_vaapi=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=480:h=270:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v2]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 600k -maxrate:v 800k -bufsize:v 1600k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-off_crop_8bit_x1
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v h264_qsv
+graph: [0:v:0]hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=nv12,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-off_crop_8bit_x3
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v h264_qsv
+graph: [0:v:0]split=3[s0][s1][s2];[s0]hwmap=derive_device=vaapi,scale_vaapi=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=960:h=540,scale_vaapi=w=960:h=540:format=nv12,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0];[s1]hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=nv12,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v1];[s2]hwmap=derive_device=vaapi,scale_vaapi=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=480:h=270,scale_vaapi=w=480:h=270:format=nv12,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v2]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 600k -maxrate:v 800k -bufsize:v 1600k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-off_crop_10bit_x1
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v h264_qsv
+graph: [0:v:0]hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=p010le,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-off_crop_10bit_x3
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v h264_qsv
+graph: [0:v:0]split=3[s0][s1][s2];[s0]hwmap=derive_device=vaapi,scale_vaapi=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=960:h=540,scale_vaapi=w=960:h=540:format=p010le,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0];[s1]hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=p010le,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v1];[s2]hwmap=derive_device=vaapi,scale_vaapi=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=480:h=270,scale_vaapi=w=480:h=270:format=p010le,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v2]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 600k -maxrate:v 800k -bufsize:v 1600k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-frame_scale_8bit_x1
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=frame,vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,vpp_qsv=w=640:h=360:format=nv12,setsar=sar=1/1[v0]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-frame_scale_8bit_x3
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=frame,split=3[s0][s1][s2];[s0]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,vpp_qsv=w=960:h=540:format=nv12,setsar=sar=1/1[v0];[s1]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,vpp_qsv=w=640:h=360:format=nv12,setsar=sar=1/1[v1];[s2]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,vpp_qsv=w=480:h=270:format=nv12,setsar=sar=1/1[v2]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 600k -maxrate:v 800k -bufsize:v 1600k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-frame_scale_10bit_x1
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=frame,vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,vpp_qsv=w=640:h=360:format=p010le,setsar=sar=1/1[v0]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-frame_scale_10bit_x3
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=frame,split=3[s0][s1][s2];[s0]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,vpp_qsv=w=960:h=540:format=p010le,setsar=sar=1/1[v0];[s1]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,vpp_qsv=w=640:h=360:format=p010le,setsar=sar=1/1[v1];[s2]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,vpp_qsv=w=480:h=270:format=p010le,setsar=sar=1/1[v2]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 600k -maxrate:v 800k -bufsize:v 1600k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-frame_fit_8bit_x1
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=frame,vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-frame_fit_8bit_x3
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=frame,split=3[s0][s1][s2];[s0]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,hwmap=derive_device=vaapi,scale_vaapi=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=960:h=540:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0];[s1]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v1];[s2]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,hwmap=derive_device=vaapi,scale_vaapi=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=480:h=270:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v2]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 600k -maxrate:v 800k -bufsize:v 1600k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-frame_fit_10bit_x1
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=frame,vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-frame_fit_10bit_x3
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=frame,split=3[s0][s1][s2];[s0]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,hwmap=derive_device=vaapi,scale_vaapi=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=960:h=540:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0];[s1]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v1];[s2]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,hwmap=derive_device=vaapi,scale_vaapi=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=480:h=270:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v2]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 600k -maxrate:v 800k -bufsize:v 1600k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-frame_crop_8bit_x1
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=frame,vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=nv12,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-frame_crop_8bit_x3
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=frame,split=3[s0][s1][s2];[s0]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,hwmap=derive_device=vaapi,scale_vaapi=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=960:h=540,scale_vaapi=w=960:h=540:format=nv12,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0];[s1]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=nv12,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v1];[s2]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,hwmap=derive_device=vaapi,scale_vaapi=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=480:h=270,scale_vaapi=w=480:h=270:format=nv12,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v2]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 600k -maxrate:v 800k -bufsize:v 1600k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-frame_crop_10bit_x1
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=frame,vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=p010le,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-frame_crop_10bit_x3
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=frame,split=3[s0][s1][s2];[s0]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,hwmap=derive_device=vaapi,scale_vaapi=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=960:h=540,scale_vaapi=w=960:h=540:format=p010le,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0];[s1]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=p010le,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v1];[s2]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,hwmap=derive_device=vaapi,scale_vaapi=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=480:h=270,scale_vaapi=w=480:h=270:format=p010le,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v2]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 600k -maxrate:v 800k -bufsize:v 1600k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-field_scale_8bit_x1
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=field,vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,vpp_qsv=w=640:h=360:format=nv12,setsar=sar=1/1[v0]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-field_scale_8bit_x3
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=field,split=3[s0][s1][s2];[s0]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,vpp_qsv=w=960:h=540:format=nv12,setsar=sar=1/1[v0];[s1]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,vpp_qsv=w=640:h=360:format=nv12,setsar=sar=1/1[v1];[s2]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,vpp_qsv=w=480:h=270:format=nv12,setsar=sar=1/1[v2]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 600k -maxrate:v 800k -bufsize:v 1600k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-field_scale_10bit_x1
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=field,vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,vpp_qsv=w=640:h=360:format=p010le,setsar=sar=1/1[v0]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-field_scale_10bit_x3
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=field,split=3[s0][s1][s2];[s0]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,vpp_qsv=w=960:h=540:format=p010le,setsar=sar=1/1[v0];[s1]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,vpp_qsv=w=640:h=360:format=p010le,setsar=sar=1/1[v1];[s2]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,vpp_qsv=w=480:h=270:format=p010le,setsar=sar=1/1[v2]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 600k -maxrate:v 800k -bufsize:v 1600k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-field_fit_8bit_x1
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=field,vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-field_fit_8bit_x3
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=field,split=3[s0][s1][s2];[s0]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,hwmap=derive_device=vaapi,scale_vaapi=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=960:h=540:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0];[s1]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v1];[s2]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,hwmap=derive_device=vaapi,scale_vaapi=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=480:h=270:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v2]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 600k -maxrate:v 800k -bufsize:v 1600k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-field_fit_10bit_x1
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=field,vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-field_fit_10bit_x3
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=field,split=3[s0][s1][s2];[s0]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,hwmap=derive_device=vaapi,scale_vaapi=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=960:h=540:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0];[s1]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v1];[s2]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,hwmap=derive_device=vaapi,scale_vaapi=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=480:h=270:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v2]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 600k -maxrate:v 800k -bufsize:v 1600k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-field_crop_8bit_x1
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=field,vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=nv12,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-field_crop_8bit_x3
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=field,split=3[s0][s1][s2];[s0]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,hwmap=derive_device=vaapi,scale_vaapi=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=960:h=540,scale_vaapi=w=960:h=540:format=nv12,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0];[s1]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=nv12,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v1];[s2]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=nv12,hwmap=derive_device=vaapi,scale_vaapi=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=480:h=270,scale_vaapi=w=480:h=270:format=nv12,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v2]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 600k -maxrate:v 800k -bufsize:v 1600k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-field_crop_10bit_x1
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=field,vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=p010le,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+### qsv_av1_deint-field_crop_10bit_x3
+in: -init_hw_device vaapi=va:/dev/dri/renderD128 -init_hw_device qsv=hw@va -filter_hw_device hw -hwaccel qsv -hwaccel_device hw -hwaccel_output_format qsv -extra_hw_frames 16 -c:v mpeg2_qsv
+graph: [0:v:0]vpp_qsv=deinterlace=2:rate=field,split=3[s0][s1][s2];[s0]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,hwmap=derive_device=vaapi,scale_vaapi=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=960:h=540,scale_vaapi=w=960:h=540:format=p010le,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0];[s1]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=p010le,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v1];[s2]vpp_qsv=w=trunc(iw*sar/2)*2:h=ih:format=p010le,hwmap=derive_device=vaapi,scale_vaapi=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=480:h=270,scale_vaapi=w=480:h=270:format=p010le,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v2]
+enc: av1_qsv -preset:v medium -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+enc: av1_qsv -preset:v medium -b:v 600k -maxrate:v 800k -bufsize:v 1600k -adaptive_i:v 0 -adaptive_b:v 0 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
 ### vaapi_h264_deint-off_scale_8bit_x1
 in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
 graph: [0:v:0]scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1[v0]
@@ -820,6 +1192,186 @@ graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,split=3[s0][s1][s2];[s0]scale_
 enc: hevc_vaapi -profile:v main10 -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
 enc: hevc_vaapi -profile:v main10 -rc_mode:v VBR -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
 enc: hevc_vaapi -profile:v main10 -rc_mode:v VBR -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-off_scale_8bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1[v0]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-off_scale_8bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]split=3[s0][s1][s2];[s0]scale_vaapi=w=960:h=540:format=nv12,setsar=sar=1/1[v0];[s1]scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1[v1];[s2]scale_vaapi=w=480:h=270:format=nv12,setsar=sar=1/1[v2]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-off_scale_10bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1[v0]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-off_scale_10bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]split=3[s0][s1][s2];[s0]scale_vaapi=w=960:h=540:format=p010le,setsar=sar=1/1[v0];[s1]scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1[v1];[s2]scale_vaapi=w=480:h=270:format=p010le,setsar=sar=1/1[v2]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-off_fit_8bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v0]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-off_fit_8bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]split=3[s0][s1][s2];[s0]scale_vaapi=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=960:h=540:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v0];[s1]scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v1];[s2]scale_vaapi=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=480:h=270:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v2]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-off_fit_10bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v0]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-off_fit_10bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]split=3[s0][s1][s2];[s0]scale_vaapi=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=960:h=540:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v0];[s1]scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v1];[s2]scale_vaapi=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=480:h=270:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v2]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-off_crop_8bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1[v0]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-off_crop_8bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]split=3[s0][s1][s2];[s0]scale_vaapi=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=960:h=540,scale_vaapi=w=960:h=540:format=nv12,setsar=sar=1/1[v0];[s1]scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1[v1];[s2]scale_vaapi=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=480:h=270,scale_vaapi=w=480:h=270:format=nv12,setsar=sar=1/1[v2]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-off_crop_10bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1[v0]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-off_crop_10bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]split=3[s0][s1][s2];[s0]scale_vaapi=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=960:h=540,scale_vaapi=w=960:h=540:format=p010le,setsar=sar=1/1[v0];[s1]scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1[v1];[s2]scale_vaapi=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=480:h=270,scale_vaapi=w=480:h=270:format=p010le,setsar=sar=1/1[v2]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-frame_scale_8bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1[v0]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-frame_scale_8bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=960:h=540:format=nv12,setsar=sar=1/1[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=480:h=270:format=nv12,setsar=sar=1/1[v2]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-frame_scale_10bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1[v0]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-frame_scale_10bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=960:h=540:format=p010le,setsar=sar=1/1[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=480:h=270:format=p010le,setsar=sar=1/1[v2]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-frame_fit_8bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v0]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-frame_fit_8bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=960:h=540:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=480:h=270:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v2]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-frame_fit_10bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v0]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-frame_fit_10bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=960:h=540:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=480:h=270:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v2]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-frame_crop_8bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1[v0]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-frame_crop_8bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=960:h=540,scale_vaapi=w=960:h=540:format=nv12,setsar=sar=1/1[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=480:h=270,scale_vaapi=w=480:h=270:format=nv12,setsar=sar=1/1[v2]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-frame_crop_10bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1[v0]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-frame_crop_10bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=960:h=540,scale_vaapi=w=960:h=540:format=p010le,setsar=sar=1/1[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=480:h=270,scale_vaapi=w=480:h=270:format=p010le,setsar=sar=1/1[v2]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-field_scale_8bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1[v0]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-field_scale_8bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=960:h=540:format=nv12,setsar=sar=1/1[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=480:h=270:format=nv12,setsar=sar=1/1[v2]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-field_scale_10bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1[v0]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-field_scale_10bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=960:h=540:format=p010le,setsar=sar=1/1[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=480:h=270:format=p010le,setsar=sar=1/1[v2]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-field_fit_8bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v0]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-field_fit_8bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=960:h=540:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=480:h=270:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v2]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-field_fit_10bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v0]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-field_fit_10bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=960:h=540:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=480:h=270:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1[v2]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-field_crop_8bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1[v0]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-field_crop_8bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=960:h=540,scale_vaapi=w=960:h=540:format=nv12,setsar=sar=1/1[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=480:h=270,scale_vaapi=w=480:h=270:format=nv12,setsar=sar=1/1[v2]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-field_crop_10bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1[v0]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+### vaapi_av1_deint-field_crop_10bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD128 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=960:h=540,scale_vaapi=w=960:h=540:format=p010le,setsar=sar=1/1[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=480:h=270,scale_vaapi=w=480:h=270:format=p010le,setsar=sar=1/1[v2]
+enc: av1_vaapi -rc_mode:v CBR -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_vaapi -rc_mode:v VBR -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
 ### amf_h264_deint-off_scale_8bit_x1
 in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
 graph: [0:v:0]scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v0]
@@ -1195,6 +1747,258 @@ graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,split=3[s0][s1][s2];[s0]scale_
 enc: hevc_amf -profile:v main10 -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
 enc: hevc_amf -profile:v main10 -rc:v vbr_peak -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
 enc: hevc_amf -profile:v main10 -rc:v vbr_peak -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2)) -forced_idr:v 1
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r1): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r2): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-off_scale_8bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v0]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-off_scale_8bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]split=3[s0][s1][s2];[s0]scale_vaapi=w=960:h=540:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v0];[s1]scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v1];[s2]scale_vaapi=w=480:h=270:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v2]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r1): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r2): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-off_scale_10bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v0]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-off_scale_10bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]split=3[s0][s1][s2];[s0]scale_vaapi=w=960:h=540:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v0];[s1]scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v1];[s2]scale_vaapi=w=480:h=270:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v2]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r1): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r2): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-off_fit_8bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=nv12[v0]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-off_fit_8bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]split=3[s0][s1][s2];[s0]scale_vaapi=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=960:h=540:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=nv12[v0];[s1]scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=nv12[v1];[s2]scale_vaapi=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=480:h=270:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=nv12[v2]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r1): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r2): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-off_fit_10bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=p010le[v0]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-off_fit_10bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]split=3[s0][s1][s2];[s0]scale_vaapi=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=960:h=540:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=p010le[v0];[s1]scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=p010le[v1];[s2]scale_vaapi=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=480:h=270:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=p010le[v2]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r1): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r2): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-off_crop_8bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v0]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-off_crop_8bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]split=3[s0][s1][s2];[s0]scale_vaapi=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=960:h=540,scale_vaapi=w=960:h=540:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v0];[s1]scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v1];[s2]scale_vaapi=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=480:h=270,scale_vaapi=w=480:h=270:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v2]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r1): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r2): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-off_crop_10bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v0]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-off_crop_10bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]split=3[s0][s1][s2];[s0]scale_vaapi=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=960:h=540,scale_vaapi=w=960:h=540:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v0];[s1]scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v1];[s2]scale_vaapi=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=480:h=270,scale_vaapi=w=480:h=270:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v2]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r1): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r2): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-frame_scale_8bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v0]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-frame_scale_8bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=960:h=540:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=480:h=270:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v2]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r1): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r2): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-frame_scale_10bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v0]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-frame_scale_10bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=960:h=540:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=480:h=270:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v2]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r1): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r2): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-frame_fit_8bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=nv12[v0]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-frame_fit_8bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=960:h=540:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=nv12[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=nv12[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=480:h=270:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=nv12[v2]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r1): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r2): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-frame_fit_10bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=p010le[v0]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-frame_fit_10bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=960:h=540:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=p010le[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=p010le[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=480:h=270:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=p010le[v2]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r1): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r2): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-frame_crop_8bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v0]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-frame_crop_8bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=960:h=540,scale_vaapi=w=960:h=540:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=480:h=270,scale_vaapi=w=480:h=270:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v2]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r1): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r2): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-frame_crop_10bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v0]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-frame_crop_10bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=frame:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=960:h=540,scale_vaapi=w=960:h=540:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=480:h=270,scale_vaapi=w=480:h=270:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v2]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 51 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r1): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r2): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-field_scale_8bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v0]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-field_scale_8bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=960:h=540:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=480:h=270:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v2]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r1): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r2): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-field_scale_10bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v0]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-field_scale_10bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=960:h=540:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=480:h=270:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v2]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r1): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r2): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-field_fit_8bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=nv12[v0]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-field_fit_8bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=960:h=540:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=nv12[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=nv12[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=480:h=270:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=nv12[v2]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r1): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r2): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-field_fit_10bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=p010le[v0]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-field_fit_10bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=960:h=540:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=p010le[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=p010le[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=480:h=270:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=480:h=270:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x102030,setsar=sar=1/1,hwdownload,format=p010le[v2]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r1): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r2): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-field_crop_8bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v0]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-field_crop_8bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=960:h=540,scale_vaapi=w=960:h=540:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=nv12,scale_vaapi=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=nv12,crop=w=480:h=270,scale_vaapi=w=480:h=270:format=nv12,setsar=sar=1/1,hwdownload,format=nv12[v2]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r1): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+hop: encode (r2): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-field_crop_10bit_x1
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v0]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+### amf_av1_deint-field_crop_10bit_x3
+in: -init_hw_device vaapi=hw:/dev/dri/renderD129 -filter_hw_device hw -hwaccel vaapi -hwaccel_device hw -hwaccel_output_format vaapi -extra_hw_frames 16
+graph: [0:v:0]deinterlace_vaapi=rate=field:auto=0,split=3[s0][s1][s2];[s0]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=960:h=540:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=960:h=540,scale_vaapi=w=960:h=540:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v0];[s1]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=640:h=360:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=640:h=360,scale_vaapi=w=640:h=360:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v1];[s2]scale_vaapi=w=trunc(iw*sar/2)*2:h=ih:format=p010le,scale_vaapi=w=480:h=270:force_original_aspect_ratio=increase:force_divisible_by=2:format=p010le,crop=w=480:h=270,scale_vaapi=w=480:h=270:format=p010le,setsar=sar=1/1,hwdownload,format=p010le[v2]
+enc: av1_amf -rc:v cbr -b:v 2500k -maxrate:v 2500k -bufsize:v 5000k -enforce_hrd:v 1 -filler_data:v 1 -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 1200k -maxrate:v 1600k -bufsize:v 3200k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+enc: av1_amf -rc:v vbr_peak -b:v 600k -maxrate:v 800k -bufsize:v 1600k -g:v 101 -force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
 hop: encode (r0): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
 hop: encode (r1): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
 hop: encode (r2): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters

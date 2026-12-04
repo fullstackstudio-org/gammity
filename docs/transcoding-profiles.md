@@ -63,6 +63,33 @@ The effective settings of a user are the profile with the user's own settings on
 - Settings that belong to the user alone never come from a profile: `id`, `enabled`, `source`, `placement`, and for
   a stream `record` and `fallback`.
 
+## Per node in a cluster
+
+A cluster node can run a profile with lighter settings of its own: `cluster.nodes[].transcoding` (the
+`transcoding` of a neighbor in `nodes[]`). The renditions stay the same on every node, so the streams of a ladder,
+their outputs and an ABR master do not change; only how that node encodes them does. In the dashboard it is the **Transcoding** section of the node page, see [nodes.md](nodes.md#transcoding-per-node).
+
+```json
+{ "id": "edge-3", "relation": "neighbor", "url": "https://192.0.2.33:8443",
+  "transcoding": { "profiles": [
+    { "id": "hd", "hw": "none", "on_full": "cpu",
+      "rendition_overrides": [
+        { "id": "1080p", "video": { "width": 1280, "height": 720, "bitrate_kbps": 3000 } } ] } ] } }
+```
+
+- **Merge order: profile, then node, then user.** On that node the profile has the node's `hw`, `on_full` and
+  `rendition_overrides` (merged like a user's, see above); the user's own settings and overrides then apply on top
+  as usual. A stream that sets `hw` itself keeps it on every node; a user with `renditions` of its own does not take
+  the node's rendition overrides.
+- A node changes a profile at most once. A node override cannot switch a rendition between copying and encoding
+  its video (`"copy"`, or a codec on a rendition the profile copies): the streams of the ladder are made the same
+  way on every node.
+- A node without `transcoding` runs every profile as it is. The capacity of a node stays what it reports (its GPU
+  manager) or declares (`capacity`); there is no substitution of one profile by another.
+- The cluster scheduler computes the demand of a placed ladder per candidate node with that node's settings, so a
+  ladder that does not fit a weak node at the profile's settings can be placed there with its lighter ones. See
+  [cluster.md](cluster.md#transcoding-per-node).
+
 ## Validation
 
 Validation reports problems at the place that causes them:
@@ -73,6 +100,12 @@ Validation reports problems at the place that causes them:
   with the source in the message: "(set by the override of rendition "720p" of profile "hd")".
 - `rendition_overrides` without `profile`, next to own `renditions`, for a rendition the profile does not have
   (the message lists the profile's renditions) or twice for the same rendition are errors at the override.
+- The changes of a cluster node are checked at the node (`cluster.nodes[1].transcoding.profiles[0]...`, or
+  `nodes[2].transcoding...` for an entry of `nodes[]`): a profile that does not exist, the same profile twice, a
+  rendition the profile does not have and a switch between copying and encoding are errors there, and a merged
+  rendition that is no valid video is reported like a user's override. An entry that changes nothing is a warning.
+  The check is at the node that holds the policy, so a policy that names a profile a member does not have makes that
+  member's config invalid: share the profile (or add it there) before you give a node an override of it.
 - A user that names a profile that does not exist is an error at its `profile`. This is also what keeps a profile in
   use from being deleted: a config without it does not validate, and the error names every user.
 
@@ -82,7 +115,8 @@ A dormant section (`streams[].transcode.enabled: false`) is checked as well.
 
 A profile change is applied live like any transcoding change: the transcoder manager compares the effective
 settings of every transcoder, so only the users whose effective settings change restart their worker (a user that
-overrides the changed setting keeps running). The review dialog shows the change and its plan before anything is
+overrides the changed setting keeps running). The same holds for a change of a node's `transcoding`: on that node
+the transcoders whose settings change restart, never a stream or its input. The review dialog shows the change and its plan before anything is
 saved.
 
 ## Dashboard

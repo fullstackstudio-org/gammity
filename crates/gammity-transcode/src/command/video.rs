@@ -40,13 +40,46 @@ pub(super) struct EncodePlan {
     pub notes: Vec<super::BuildNote>,
 }
 
-/// The software encoder of `codec`.
+/// The preferred software encoder of `codec`.
 pub fn encoder_name(codec: VideoCodec) -> &'static str {
     match codec {
         VideoCodec::H264 => "libx264",
         VideoCodec::Hevc => "libx265",
         VideoCodec::Mpeg2 => "mpeg2video",
         VideoCodec::Av1 => "libsvtav1",
+    }
+}
+
+/// The software AV1 encoders gammity can drive, in the order they are preferred.
+pub const AV1_ENCODERS: [&str; 2] = ["libsvtav1", "libaom-av1"];
+
+/// The software encoder of `codec` on this ffmpeg. AV1 takes libsvtav1 and falls back to
+/// libaom-av1 when the build lacks libsvtav1 or its probe test failed; when neither works the
+/// preferred name is returned (and the build reports it as unavailable).
+pub fn software_encoder(caps: &Capabilities, codec: VideoCodec) -> &'static str {
+    if codec != VideoCodec::Av1 {
+        return encoder_name(codec);
+    }
+    let usable = |name: &str| {
+        let failed = caps
+            .tests
+            .iter()
+            .any(|t| t.device == "cpu" && t.encoder == name && !t.ok)
+            && !caps.encoder_works("cpu", name);
+        caps.has_encoder(name) && !failed
+    };
+    AV1_ENCODERS
+        .into_iter()
+        .find(|name| usable(name))
+        .unwrap_or(AV1_ENCODERS[0])
+}
+
+/// The `extra_args` family of a software encoder.
+fn software_family(encoder: &str, codec: VideoCodec) -> gammity_config::extra_args::Family {
+    if encoder == "libaom-av1" {
+        gammity_config::extra_args::Family::Aom
+    } else {
+        gammity_config::extra_args::Family::software_video(codec)
     }
 }
 
@@ -196,6 +229,20 @@ fn svt_preset(id: &str, preset: Option<&str>) -> Result<u32, BuildError> {
     })
 }
 
+/// The libaom `cpu-used` value (0 slowest, 8 fastest in ffmpeg) of a preset, through the
+/// SVT-AV1 scale so that both AV1 encoders read the same setting the same way. The default
+/// (SVT-AV1 10, `veryfast`) is 7: fast enough for live encoding in realtime mode.
+fn aom_cpu_used(id: &str, preset: Option<&str>) -> Result<u32, BuildError> {
+    Ok(match svt_preset(id, preset)? {
+        11.. => 8,
+        9 | 10 => 7,
+        8 => 6,
+        6 | 7 => 5,
+        4 | 5 => 4,
+        n => n,
+    })
+}
+
 /// MPEG-2 profile and level names to the numbers ffmpeg takes.
 fn mpeg2_profile(name: &str) -> Option<&'static str> {
     match name {
@@ -269,7 +316,7 @@ pub(super) fn plan(
     ordinal: usize,
 ) -> Result<EncodePlan, BuildError> {
     let t = ctx.transcoder;
-    let encoder = encoder_name(v.codec);
+    let encoder = software_encoder(ctx.capabilities, v.codec);
     if !ctx.capabilities.has_encoder(encoder) {
         return Err(BuildError::EncoderUnavailable {
             rendition: id.to_owned(),
@@ -327,18 +374,16 @@ pub(super) fn plan(
     })?;
 
     let key = keyframes(t.gop, known_fps);
+    let family = software_family(encoder, v.codec);
     let extra = super::resolve_extra(
         id,
         gammity_config::extra_args::Track::Video,
-        gammity_config::extra_args::Family::software_video(v.codec),
+        family,
         &v.extra_args,
         ":v",
     )?;
-    let options = super::resolve_encoder_options(
-        id,
-        gammity_config::extra_args::Family::software_video(v.codec),
-        &v.encoder_options,
-    )?;
+    let options = super::resolve_encoder_options(id, family, &v.encoder_options)?;
+    let mut notes = Vec::new();
     let mut args = Vec::new();
     args.push("-c:v".to_owned());
     args.push(encoder.to_owned());
@@ -441,6 +486,9 @@ pub(super) fn plan(
                 opt(&mut args, "flags", flags);
             }
         }
+        VideoCodec::Av1 if encoder == "libaom-av1" => {
+            aom(id, v, &rc, t.open_gop, &mut args, &mut notes)?;
+        }
         VideoCodec::Av1 => {
             opt(&mut args, "preset", svt_preset(id, v.preset.as_deref())?);
             // SVT-AV1 takes a peak rate only together with `crf` and has no buffer model
@@ -484,8 +532,8 @@ pub(super) fn plan(
         let name = match v.codec {
             VideoCodec::H264 => Some("x264-params"),
             VideoCodec::Hevc => Some("x265-params"),
-            VideoCodec::Av1 => Some("svtav1-params"),
-            VideoCodec::Mpeg2 => None,
+            VideoCodec::Av1 if encoder == "libsvtav1" => Some("svtav1-params"),
+            VideoCodec::Av1 | VideoCodec::Mpeg2 => None,
         };
         if let Some(name) = name {
             opt(&mut args, name, params.join(":"));
@@ -497,11 +545,60 @@ pub(super) fn plan(
     }
     // Free arguments come after everything gammity set, so they can override it.
     extra.apply(&mut args, ":v");
+    notes.extend(options.notes);
+    notes.extend(extra.notes);
     Ok(EncodePlan {
         ordinal,
         encoder,
         chain,
         args,
-        notes: options.notes.into_iter().chain(extra.notes).collect(),
+        notes,
     })
+}
+
+/// The libaom-av1 options of one rendition: realtime usage (live input), row-based threads,
+/// the preset as `cpu-used`, and the rate control libaom picks from the numbers ffmpeg passes
+/// it (`crf` with `-b:v 0` is constant quality, `crf` with a bitrate is constrained quality,
+/// equal `b`, `minrate` and `maxrate` are CBR, a bitrate alone is VBR).
+fn aom(
+    id: &str,
+    v: &VideoEncode,
+    rc: &Rate,
+    open_gop: bool,
+    args: &mut Vec<String>,
+    notes: &mut Vec<super::BuildNote>,
+) -> Result<(), BuildError> {
+    opt(args, "usage", "realtime");
+    opt(args, "cpu-used", aom_cpu_used(id, v.preset.as_deref())?);
+    opt(args, "row-mt", 1);
+    match rc.mode {
+        RateControl::Crf => {
+            if let Some(crf) = rc.crf {
+                opt(args, "crf", crf);
+            }
+            match rc.max {
+                Some(max) => {
+                    opt(args, "b", format!("{max}k"));
+                    if let Some(buf) = rc.buffer {
+                        opt(args, "bufsize", format!("{buf}k"));
+                    }
+                }
+                None => opt(args, "b", 0),
+            }
+        }
+        RateControl::Cbr | RateControl::Vbr => rate_args(args, rc),
+    }
+    if v.level.is_some() {
+        notes.push(super::BuildNote::Ignored {
+            setting: "level",
+            reason: "libaom-av1 takes no level: it follows from the size, frame rate and bitrate",
+        });
+    }
+    if open_gop {
+        notes.push(super::BuildNote::Ignored {
+            setting: "open_gop",
+            reason: "libaom-av1 in realtime mode writes closed GOPs",
+        });
+    }
+    Ok(())
 }

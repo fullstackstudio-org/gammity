@@ -49,11 +49,14 @@ pub mod icecast;
 pub mod modulator;
 #[allow(unsafe_code)] // Interface lookups (`getifaddrs`, `if_nametoindex`) need libc; see `net`.
 mod net;
+pub mod notice;
+mod notice_splice;
 pub mod pacer;
 pub mod preview;
 pub(crate) mod push;
 pub mod quality;
 pub(crate) mod resolve;
+mod rist;
 mod rtmp;
 mod rtp;
 mod rtsp;
@@ -67,6 +70,7 @@ pub mod sync;
 pub mod testing;
 pub mod tracks;
 mod udp;
+pub mod webrtc;
 
 use std::sync::Arc;
 
@@ -98,6 +102,7 @@ pub use preview::{
     PreviewState, RelayAnswer,
 };
 pub use push::{PushRegistry, PushStats, PushStatus};
+pub use rist::{RistOutputFactory, RistOutputStats};
 pub use rtmp::{RtmpOutputFactory, RtmpOutputStats};
 #[cfg(any(test, feature = "test-util"))]
 pub use rtp::{RtpHeader, parse_rtp};
@@ -112,6 +117,11 @@ pub use sync::{Ladder, Numbered, SegmentSync, SyncCursor};
 /// The TLS acceptor of an RTSPS listener ([`RtspServerListener::tls`]).
 pub use tokio_rustls::TlsAcceptor as RtspTlsAcceptor;
 pub use udp::{UdpOutputFactory, UdpOutputStats, warn_without_kernel_pacing};
+pub use webrtc::{
+    IceLink, IceServerConfig, WebRtcOutputFactory, WebRtcOutputStats, WebRtcPlayInfo,
+    WebRtcRegistry, WebRtcServer, WebRtcServerConfig, WhepAnswer, WhepError, WhepOffer,
+    WhepResource, WhepTarget,
+};
 
 /// Errors when building an output factory from configuration.
 #[derive(Debug, thiserror::Error)]
@@ -200,9 +210,9 @@ pub(crate) fn variant_stream_ok(stream: &str) -> bool {
 
 /// Builds the factory of one output of multiplex `mux_id` (display name `name`) that sends a
 /// CBR transport stream of `bitrate_bps`. Only `udp` (paced pre-shaped: no padding, no PCR
-/// restamping), `http_ts` and `srt` are possible; validation keeps the others out. A
+/// restamping), `http_ts`, `srt` and `rist` are possible; validation keeps the others out. A
 /// multiplex is no stream, so no `output.resolve` binding: its outputs use their configured
-/// destination.
+/// destination (validation refuses `resolve` on them).
 pub fn factory_for_mux(
     mux_id: &str,
     name: Option<&str>,
@@ -216,7 +226,7 @@ pub fn factory_for_mux(
                 .with_pre_shaped(bitrate_bps)
                 .with_session_name(name.map(str::to_owned)),
         )),
-        Output::HttpTs(_) | Output::Srt(_) => factory_with_name(
+        Output::HttpTs(_) | Output::Srt(_) | Output::Rist(_) => factory_with_name(
             mux_id,
             name,
             None,
@@ -230,6 +240,7 @@ pub fn factory_for_mux(
         Output::Preview(_) => Err(OutputBuildError::Unsupported("preview on a multiplex")),
         Output::Rtmp(_) => Err(OutputBuildError::Unsupported("rtmp on a multiplex")),
         Output::Rtsp(_) => Err(OutputBuildError::Unsupported("rtsp on a multiplex")),
+        Output::WebRtc(_) => Err(OutputBuildError::Unsupported("webrtc on a multiplex")),
         Output::Modulator(_) => Err(OutputBuildError::Unsupported("modulator on a multiplex")),
         Output::HttpPush(_) => Err(OutputBuildError::Unsupported("http_push on a multiplex")),
         Output::Link(_) => Err(OutputBuildError::Unsupported("link on a multiplex")),
@@ -322,6 +333,13 @@ fn plain_factory(
             play.rtsp().clone(),
             play.sessions().clone(),
         )?)),
+        Output::WebRtc(o) => Ok(Arc::new(WebRtcOutputFactory::new(
+            stream_id,
+            o,
+            play.webrtc().clone(),
+            play.sessions().clone(),
+        )?)),
+        Output::Rist(o) => Ok(Arc::new(RistOutputFactory::new(stream_id, o)?)),
         Output::Modulator(o) => Ok(Arc::new(ModulatorFactory::new(stream_id, o)?)),
         Output::HttpPush(o) => Ok(Arc::new(
             HttpPushFactory::new(stream_id, o, play)?.with_resolve(resolve),

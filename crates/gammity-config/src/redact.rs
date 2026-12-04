@@ -62,6 +62,9 @@ pub const SECRET_KEYS: &[&str] = &[
     "token_deny",
     "key",
     "bot_token",
+    // PagerDuty's integration key and Opsgenie's API key (`monitoring.exporters[]`).
+    "routing_key",
+    "api_key",
     "secret",
     "previous_secret",
     "next_secret",
@@ -112,10 +115,13 @@ pub fn is_secret_key(key: &str) -> bool {
     SECRET_KEYS.contains(&key)
 }
 
-/// Whether `map` is a Slack exporter: its whole `url` is a secret, not only the user info
-/// and the query of it.
+/// Whether `map` is a Slack or Microsoft Teams exporter: its whole `url` is a secret, not
+/// only the user info and the query of it.
 fn is_slack_exporter(map: &Map<String, Value>) -> bool {
-    map.get("type").and_then(Value::as_str) == Some("slack")
+    matches!(
+        map.get("type").and_then(Value::as_str),
+        Some("slack" | "teams")
+    )
 }
 
 fn is_secret_map_key(key: &str) -> bool {
@@ -581,22 +587,27 @@ fn key_server_origin(map: &Map<String, Value>) -> Option<String> {
 }
 
 /// The stored list entry that corresponds to `item`: the one with the same `id`, or, for an
-/// entry that has no `id`, the same `name`. Only the key that is present counts: an `id` that
+/// entry that has no `id`, the same `name` (or `kid`, the keys of a signed access backend), or,
+/// without either, the same `username` (the SRP accounts of a RIST listener). Only the key
+/// that is present counts: an `id` that
 /// matches nothing never falls through to the `name` (a new entry must not take the secrets of
 /// a stored one by copying its name). Entries with neither key are matched by position, only
 /// when the list kept or grew its length. A renamed entry is matched through an explicit
-/// rename (see [`restore_renamed`]), never by position.
+/// rename (see [`restore_renamed`]), never by position. Entries of `nodes[]` are matched by
+/// `relation` and `id` together: an upstream and a downstream with one id are two entries
+/// with different secrets.
 fn counterpart<'a>(
     item: &Value,
     stored: &'a [Value],
     index: usize,
     same_len: bool,
 ) -> Option<&'a Value> {
-    for key in ["id", "name"] {
+    let relation = item.get("relation");
+    for key in ["id", "name", "kid", "username"] {
         if let Some(wanted) = item.get(key).and_then(Value::as_str) {
-            return stored
-                .iter()
-                .find(|s| s.get(key).and_then(Value::as_str) == Some(wanted));
+            return stored.iter().find(|s| {
+                s.get(key).and_then(Value::as_str) == Some(wanted) && s.get("relation") == relation
+            });
         }
     }
     if same_len { stored.get(index) } else { None }

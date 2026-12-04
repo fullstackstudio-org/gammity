@@ -11,7 +11,9 @@ use bytes::Bytes;
 use gammity_config::model::{
     SubtitleFormat, SubtitleMode, SubtitleTrack, SubtitleTracks, Subtitles,
 };
-use gammity_core::access::{AccessRequest, Decision, supervise};
+use gammity_core::access::{
+    AccessRequest, Decision, NoticeTarget, OnLimit, REASON_REPLACED, supervise,
+};
 use gammity_core::session::{REASON_STREAM_STOPPED, REASON_TIMEOUT};
 use gammity_core::stats::OutputStats;
 use gammity_core::{
@@ -29,6 +31,7 @@ use gammity_segment::{
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
+use crate::notice_splice::NoticePlan;
 use crate::{OutputBuildError, PlayRegistryError};
 
 /// How long a session closed by an administrator stays refused after its last request.
@@ -101,6 +104,13 @@ enum Entry {
         guard: SessionGuard,
         last_seen: Instant,
     },
+    /// Switched to the notice stream of the per-viewer limit (`on_limit: "notice"`): `guard`
+    /// is the session of the notice stream, `plan` how the output splices it in.
+    Noticed {
+        guard: SessionGuard,
+        plan: Arc<NoticePlan>,
+        last_seen: Instant,
+    },
     /// Closed by an administrator; refused until `last_seen + CLOSED_LINGER`.
     Closed { last_seen: Instant },
 }
@@ -114,6 +124,114 @@ pub enum KnownClient {
     Closed,
     /// No session yet.
     Unknown,
+}
+
+/// Decides, when the per-viewer limit picks a session, how the output splices the notice
+/// stream into the session's playlists or manifest; `None` when it cannot (the session then
+/// ends as with `kill_oldest`).
+pub(crate) type NoticePlanner = Arc<dyn Fn(&NoticeTarget) -> Option<NoticePlan> + Send + Sync>;
+
+/// The [`NoticePlanner`] of an output whose sessions can switch to a notice stream.
+#[derive(Clone)]
+struct NoticeSwitch(NoticePlanner);
+
+impl std::fmt::Debug for NoticeSwitch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NoticeSwitch")
+    }
+}
+
+/// Whether the admission comes with a per-viewer limit that switches to a notice stream.
+fn wants_notice(admission: Option<&SegmentAdmission>) -> bool {
+    admission
+        .and_then(|a| a.decision.grant.as_ref())
+        .and_then(|g| g.limit.as_ref())
+        .is_some_and(|l| l.on_limit == OnLimit::Notice && l.notice.is_some())
+}
+
+type ClientMap = Arc<Mutex<HashMap<ClientKey, Entry>>>;
+
+fn lock_map(
+    map: &Mutex<HashMap<ClientKey, Entry>>,
+) -> std::sync::MutexGuard<'_, HashMap<ClientKey, Entry>> {
+    map.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Waits until the per-viewer limit picks `old` for the notice stream (or `old` ends), then
+/// switches its client: [`switch_to_notice`].
+async fn watch_notice(
+    clients: ClientMap,
+    key: ClientKey,
+    old: Arc<Session>,
+    mut requests: watch::Receiver<Option<NoticeTarget>>,
+    planner: NoticePlanner,
+    sessions: SessionRegistry,
+) {
+    let target = loop {
+        if let Some(target) = requests.borrow_and_update().clone() {
+            break target;
+        }
+        tokio::select! {
+            () = old.cancel_token().cancelled() => return,
+            changed = requests.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+        }
+    };
+    switch_to_notice(&clients, key, &old, &target, &planner, &sessions);
+}
+
+/// Switches the client of `old` to the notice stream at once (a request-based client may not
+/// ask for anything within the grace the core gives): the output plans the splice, a session
+/// of the notice stream opens for the same client and takes the place of `old` in the client
+/// map, and `old` ends with `replaced_by_newer_session`. When the output cannot splice the
+/// notice stream in (or it is not on air), `old` just ends, as with `kill_oldest`.
+fn switch_to_notice(
+    clients: &Mutex<HashMap<ClientKey, Entry>>,
+    key: ClientKey,
+    old: &Session,
+    target: &NoticeTarget,
+    planner: &NoticePlanner,
+    sessions: &SessionRegistry,
+) {
+    // Lock order as in `touch`: the client map, then the session registry.
+    let mut map = lock_map(clients);
+    let current = matches!(
+        map.get(&key),
+        Some(Entry::Live { guard, .. }) if guard.session().id() == old.id()
+    );
+    let opened = if current && !old.is_closed() {
+        planner(target).and_then(|plan| {
+            sessions
+                .open_notice(old, target)
+                .map(|(guard, _publisher)| (guard, plan))
+        })
+    } else {
+        None
+    };
+    old.close(REASON_REPLACED);
+    match opened {
+        Some((guard, plan)) => {
+            // Replacing the entry drops the guard of `old` (its session is recorded now).
+            map.insert(
+                key,
+                Entry::Noticed {
+                    guard,
+                    plan: Arc::new(plan),
+                    last_seen: Instant::now(),
+                },
+            );
+        }
+        None => tracing::info!(
+            session = %old.id(),
+            stream = %old.stream(),
+            output = %old.output(),
+            notice = %target.stream,
+            "the notice stream cannot be spliced into this session; it ends"
+        ),
+    }
 }
 
 fn client_key(client: &SegmentClient) -> ClientKey {
@@ -135,7 +253,9 @@ pub struct ClientSessions {
     cancel: CancellationToken,
     stats: Arc<OutputStats>,
     sessions: SessionRegistry,
-    clients: Mutex<HashMap<ClientKey, Entry>>,
+    clients: ClientMap,
+    /// Set when the sessions can switch to the notice stream of the per-viewer limit.
+    notice: Option<NoticeSwitch>,
     /// Requests waiting (LL-HLS blocking requests) per client key. A client with a waiting
     /// request is active: its session does not expire meanwhile.
     waiters: Mutex<HashMap<ClientKey, usize>>,
@@ -182,8 +302,38 @@ impl ClientSessions {
             cancel,
             stats,
             sessions,
-            clients: Mutex::default(),
+            clients: ClientMap::default(),
+            notice: None,
             waiters: Mutex::default(),
+        }
+    }
+
+    /// Lets the sessions switch to the notice stream of the per-viewer limit
+    /// (`on_limit: "notice"`): `planner` tells how the output splices it in.
+    #[must_use]
+    pub(crate) fn with_notice(mut self, planner: NoticePlanner) -> Self {
+        self.notice = Some(NoticeSwitch(planner));
+        self
+    }
+
+    /// The notice session of `client` and how its notice is spliced in, while it plays
+    /// (marks the client as seen).
+    pub(crate) fn noticed(
+        &self,
+        client: &SegmentClient,
+    ) -> Option<(Arc<Session>, Arc<NoticePlan>)> {
+        let key = client_key(client);
+        let mut clients = self.lock();
+        match clients.get_mut(&key) {
+            Some(Entry::Noticed {
+                guard,
+                plan,
+                last_seen,
+            }) if !guard.session().is_closed() => {
+                *last_seen = Instant::now();
+                Some((Arc::clone(guard.session()), Arc::clone(plan)))
+            }
+            _ => None,
         }
     }
 
@@ -220,7 +370,7 @@ impl ClientSessions {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<ClientKey, Entry>> {
-        self.clients.lock().unwrap_or_else(PoisonError::into_inner)
+        lock_map(&self.clients)
     }
 
     /// Number of known clients (live and recently closed).
@@ -247,7 +397,12 @@ impl ClientSessions {
         let admission = client.admission.clone();
         let mut clients = self.lock();
         match clients.get_mut(&key) {
-            Some(Entry::Live { guard, last_seen }) => {
+            Some(
+                Entry::Live { guard, last_seen }
+                | Entry::Noticed {
+                    guard, last_seen, ..
+                },
+            ) => {
                 if guard.session().is_closed() {
                     clients.insert(key, Entry::Closed { last_seen: now });
                     return None;
@@ -279,8 +434,28 @@ impl ClientSessions {
             )
             .ok()?;
         let session = Arc::clone(guard.session());
+        // A session the per-viewer limit may switch to the notice stream says so before it is
+        // admitted (the limit may pick an older session of the viewer at once).
+        let notice = self
+            .notice
+            .as_ref()
+            .filter(|_| wants_notice(admission.as_ref()))
+            .and_then(|n| {
+                let runtime = tokio::runtime::Handle::try_current().ok()?;
+                Some((runtime, n.0.clone(), session.notice_requests()))
+            });
         if let Some(SegmentAdmission { request, decision }) = &admission {
             supervise(self.sessions.access(), request, decision, &session);
+        }
+        if let Some((runtime, planner, requests)) = notice {
+            runtime.spawn(watch_notice(
+                Arc::clone(&self.clients),
+                key.clone(),
+                Arc::clone(&session),
+                requests,
+                planner,
+                self.sessions.clone(),
+            ));
         }
         clients.insert(
             key,
@@ -299,7 +474,12 @@ impl ClientSessions {
         let now = Instant::now();
         let mut clients = self.lock();
         match clients.get_mut(&key) {
-            Some(Entry::Live { guard, last_seen }) => {
+            Some(
+                Entry::Live { guard, last_seen }
+                | Entry::Noticed {
+                    guard, last_seen, ..
+                },
+            ) => {
                 if guard.session().is_closed() {
                     clients.insert(key, Entry::Closed { last_seen: now });
                     return KnownClient::Closed;
@@ -333,7 +513,10 @@ impl ClientSessions {
         // Lock order: clients, then waiters (`begin_wait` and `WaitGuard` take only waiters).
         let waiters = self.lock_waiters();
         clients.retain(|key, entry| match entry {
-            Entry::Live { guard, last_seen } => {
+            Entry::Live { guard, last_seen }
+            | Entry::Noticed {
+                guard, last_seen, ..
+            } => {
                 if guard.session().is_closed() {
                     *entry = Entry::Closed {
                         last_seen: *last_seen,
@@ -366,7 +549,7 @@ impl ClientSessions {
     pub fn close_all(&self) {
         let mut clients = self.lock();
         for entry in clients.values() {
-            if let Entry::Live { guard, .. } = entry {
+            if let Entry::Live { guard, .. } | Entry::Noticed { guard, .. } = entry {
                 guard.session().close(REASON_STREAM_STOPPED);
             }
         }

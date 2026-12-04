@@ -108,8 +108,9 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use bytes::Bytes;
 use gammity_config::model::{HlsContainer, HlsOutput};
+use gammity_core::access::NoticeTarget;
 use gammity_core::{
-    Output, OutputCtx, OutputError, OutputFactory, OutputId, OutputStatus, RecvError,
+    Output, OutputCtx, OutputError, OutputFactory, OutputId, OutputStatus, RecvError, Session,
     SessionProtocol, StreamId,
 };
 use gammity_segment::cmaf::encrypt::Encryptor;
@@ -123,9 +124,11 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::ad_markers::{AdMarkers, SharedTimeline, hls_style};
+use crate::notice_splice::{HlsSplice, NOTICE_DIR, NoticePlan, SpliceAt};
 use crate::push::{
     PushConfig, PushFile, PushSource, PushStats, Pusher, SYNC_INTERVAL, fingerprint,
 };
+use crate::segmented::NoticePlanner;
 use crate::segmented::{
     ClientSessions, CmafPipeline, CmafResume, DemandGate, KnownClient, SegmentAdmission,
     SegmentClient, SubtitleOffer, base_path, first_sequence, parse_sequence, ready_segments,
@@ -327,6 +330,10 @@ pub enum HlsResource {
     ClearKeyLicence,
     /// `v/{stream}/...`: a resource of variant `stream` of an ABR ladder (`variants`).
     Variant(String, Box<HlsResource>),
+    /// `notice/...`: a segment (`{sequence}.ts`) or fMP4 file (`{track}/init.mp4`,
+    /// `{track}/{sequence}.m4s`) of the notice stream, for a session the per-viewer limit
+    /// switched to it (see [`crate::notice_splice`]).
+    Notice(Box<HlsResource>),
 }
 
 impl HlsResource {
@@ -1144,6 +1151,18 @@ impl HlsEndpoint {
                 &kid,
             ));
         }
+        // A session switched to the notice stream of the per-viewer limit.
+        if let Some((session, plan)) = clients.noticed(&client)
+            && let NoticePlan::Hls(splice) = &*plan
+        {
+            return self.serve_noticed(resource, &client, head, clients, &session, splice);
+        }
+        if matches!(resource, HlsResource::Notice(_)) {
+            return match clients.touch_existing(&client) {
+                KnownClient::Closed => HlsReply::SessionClosed,
+                KnownClient::Live(_) | KnownClient::Unknown => HlsReply::NotFound,
+            };
+        }
         let subtitles = matches!(&resource, HlsResource::MediaPlaylist(n) if n.starts_with("sub"));
         let reply = match &self.fmp4 {
             None => self.serve_ts(&resource, &client),
@@ -1458,7 +1477,8 @@ impl HlsEndpoint {
             | HlsResource::Key(_)
             | HlsResource::DrmKey(_)
             | HlsResource::ClearKeyLicence
-            | HlsResource::Variant(..) => HlsReply::NotFound,
+            | HlsResource::Variant(..)
+            | HlsResource::Notice(_) => HlsReply::NotFound,
         }
     }
 
@@ -1525,6 +1545,145 @@ impl HlsEndpoint {
     /// forgets refused clients after [`CLOSED_LINGER`].
     pub fn expire_sessions(&self, now: Instant) {
         self.clients.expire(now);
+    }
+
+    /// Answers a request of a session that the per-viewer limit switched to the notice
+    /// stream (see [`crate::notice_splice`]): its media playlists with the notice spliced in,
+    /// the notice files below `notice/`, and the old files up to the splice point. Bytes
+    /// count for the notice session.
+    fn serve_noticed(
+        &self,
+        resource: HlsResource,
+        client: &HlsClient,
+        head: bool,
+        clients: &ClientSessions,
+        session: &Session,
+        splice: &HlsSplice,
+    ) -> HlsReply {
+        let last = splice.at.last_old;
+        let reply = match resource {
+            r if r.is_playlist() => return self.noticed_playlist(&r, client, splice),
+            HlsResource::Notice(inner) => splice.notice.notice_file(*inner),
+            HlsResource::Segment(n) | HlsResource::Fragment(_, n) | HlsResource::WebVtt(_, n)
+                if n > last =>
+            {
+                HlsReply::NotFound
+            }
+            r @ (HlsResource::Segment(_)
+            | HlsResource::Fragment(..)
+            | HlsResource::WebVtt(..)
+            | HlsResource::Init(_)
+            | HlsResource::InitKey(..)) => match &self.fmp4 {
+                None => self.serve_ts(&r, client),
+                Some(fmp4) => self.serve_fmp4(fmp4, r, client),
+            },
+            _ => HlsReply::NotFound,
+        };
+        if !head {
+            match &reply {
+                HlsReply::Segment { len, .. } => clients.sent(session, *len),
+                HlsReply::Mp4(data) => clients.sent(session, data.len()),
+                HlsReply::WebVtt(text) => clients.sent(session, text.len()),
+                _ => {}
+            }
+        }
+        reply
+    }
+
+    /// A playlist of a switched session: a media playlist with the notice spliced in (a
+    /// subtitle playlist ends at the splice point); the multivariant playlist as it is.
+    fn noticed_playlist(
+        &self,
+        resource: &HlsResource,
+        client: &HlsClient,
+        splice: &HlsSplice,
+    ) -> HlsReply {
+        let old = match &self.fmp4 {
+            None => self.serve_ts_with(resource, client, false),
+            Some(fmp4) => self.serve_fmp4(fmp4, resource.clone(), client),
+        };
+        let HlsReply::Playlist(old) = old else {
+            return old;
+        };
+        if !crate::notice_splice::is_media_playlist(&old) {
+            return HlsReply::Playlist(old);
+        }
+        let subtitles = matches!(resource, HlsResource::MediaPlaylist(n) if n.starts_with("sub"));
+        let notice = if subtitles {
+            None
+        } else {
+            splice.notice.notice_media(resource, client)
+        };
+        crate::notice_splice::compose_hls(&old, notice.as_deref(), &splice.at, subtitles)
+            .map_or(HlsReply::NotFound, HlsReply::Playlist)
+    }
+
+    /// Whether this output can be spliced into the sessions of another as the notice stream:
+    /// running, not a ladder, not low-latency, clear, with remuxable codecs.
+    fn can_be_notice(&self) -> bool {
+        !self.cancel.is_cancelled()
+            && self.variants.is_empty()
+            && self.part_target_90k.is_none()
+            && self.cipher.is_none()
+            && self.drm.is_none()
+            && !self.unsupported()
+    }
+
+    /// This output as the notice stream: the media playlist that goes with `resource` of the
+    /// switched session (TS: the media playlist; fMP4: the track of the same name, else the
+    /// first audio track for another audio track).
+    fn notice_media(&self, resource: &HlsResource, client: &HlsClient) -> Option<String> {
+        if let Some(gate) = &self.gate {
+            gate.touch();
+        }
+        let reply = match (&self.fmp4, resource) {
+            (None, HlsResource::Playlist | HlsResource::TsMedia) => {
+                self.serve_ts_with(&HlsResource::TsMedia, client, false)
+            }
+            (Some(fmp4), HlsResource::MediaPlaylist(name)) => {
+                let has = |n: &str| {
+                    fmp4.store
+                        .latest()
+                        .is_some_and(|s| s.period.track_named(n).is_some())
+                };
+                let name = if !has(name) && name.starts_with("audio") {
+                    "audio0".to_owned()
+                } else {
+                    name.clone()
+                };
+                self.serve_fmp4(fmp4, HlsResource::MediaPlaylist(name), client)
+            }
+            _ => return None,
+        };
+        match reply {
+            HlsReply::Playlist(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// This output as the notice stream: one of its segments or fMP4 files.
+    fn notice_file(&self, resource: HlsResource) -> HlsReply {
+        if let Some(gate) = &self.gate {
+            gate.touch();
+        }
+        match (&self.fmp4, resource) {
+            (None, HlsResource::Segment(n)) => match self.store.get(n) {
+                Some(segment) => HlsReply::Segment {
+                    parts: segment.parts().to_vec(),
+                    len: segment.len(),
+                },
+                None => HlsReply::NotFound,
+            },
+            (Some(fmp4), HlsResource::Init(track)) => fmp4
+                .store
+                .init(&track)
+                .map_or(HlsReply::NotFound, HlsReply::Mp4),
+            (Some(fmp4), HlsResource::Fragment(track, n)) => fmp4
+                .store
+                .fragment(&track, n)
+                .map_or(HlsReply::NotFound, HlsReply::Mp4),
+            _ => HlsReply::NotFound,
+        }
     }
 
     /// Ends every session (the output stops).
@@ -1715,6 +1874,27 @@ impl HlsRegistry {
             && let Some(endpoint) = self.endpoint(base)
         {
             return Some((endpoint, resource));
+        }
+        // A file of the notice stream of a switched session: `{base}/notice/...`.
+        let dir = format!("/{NOTICE_DIR}/");
+        if let Some(at) = path.rfind(&dir)
+            && let Some(endpoint) = self.endpoint(&path[..at])
+        {
+            let rest = &path[at + dir.len()..];
+            let inner = match rest.split_once('/') {
+                None => HlsResource::parse(rest),
+                Some((track, name)) if !name.contains('/') => {
+                    HlsResource::parse_nested(track, name)
+                }
+                Some(_) => None,
+            };
+            if let Some(
+                inner
+                @ (HlsResource::Segment(_) | HlsResource::Init(_) | HlsResource::Fragment(..)),
+            ) = inner
+            {
+                return Some((endpoint, HlsResource::Notice(Box::new(inner))));
+            }
         }
         // A resource of a variant of a ladder: `{base}/v/{stream}/...`.
         let mut from = path.len();
@@ -2278,6 +2458,7 @@ impl Output for HlsTask {
                 unsupported: Arc::new(RwLock::new(None)),
             }
         });
+        let fmp4_store = fmp4.as_ref().map(|m| Arc::clone(&m.store));
         let sub_store = subtitle_store(f.subtitles.as_ref(), f.window);
         let ad_timeline = (f.ad_markers != HlsMarkers::None || f.split_at_cues)
             .then(|| AdMarkers::new(f.window, f.split_at_cues).timeline());
@@ -2311,15 +2492,29 @@ impl Output for HlsTask {
             variants: f.variants.clone(),
             container: f.container,
             ts_info: Arc::default(),
-            clients: ClientSessions::new(
-                f.stream.clone(),
-                f.output.clone(),
-                SessionProtocol::Hls,
-                f.segment_s,
-                cancel.clone(),
-                Arc::clone(&stats),
-                f.registry.sessions().clone(),
-            ),
+            clients: {
+                let clients = ClientSessions::new(
+                    f.stream.clone(),
+                    f.output.clone(),
+                    SessionProtocol::Hls,
+                    f.segment_s,
+                    cancel.clone(),
+                    Arc::clone(&stats),
+                    f.registry.sessions().clone(),
+                );
+                // A ladder or a low-latency output ends its sessions as `kill_oldest` (see
+                // `crate::notice_splice`).
+                if f.variants.is_empty() && f.part.is_none() {
+                    clients.with_notice(notice_planner(
+                        f.registry.hls().clone(),
+                        f.container,
+                        Arc::clone(&store),
+                        fmp4_store,
+                    ))
+                } else {
+                    clients
+                }
+            },
         });
         let _registration = f
             .registry
@@ -2368,10 +2563,14 @@ impl Output for HlsTask {
         sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // The last key failure of an external key server (`encryption.keyserver`).
         let mut key_problem = None;
+        // Created once: a new cancellation future per chunk registers and removes a waiter
+        // under a lock every time.
+        let cancelled = cancel.clone().cancelled_owned();
+        tokio::pin!(cancelled);
         loop {
             tokio::select! {
                 biased;
-                () = cancel.cancelled() => break,
+                () = &mut cancelled => break,
                 _ = push_tick.tick(), if pusher.is_some() => {
                     if let Some(p) = pusher.as_mut() {
                         p.sync(&*endpoint);
@@ -2442,6 +2641,73 @@ impl Output for HlsTask {
         endpoint.close_all();
         Ok(())
     }
+}
+
+/// How an HLS output splices the notice stream into a switched session: at its newest
+/// segment, continuing with the notice stream's HLS output of the same container from that
+/// output's second newest segment (so the player has one segment in hand). `None` (the
+/// session ends) when the notice stream has no such output, it cannot be spliced in
+/// ([`HlsEndpoint::can_be_notice`]) or has no segments, or (fMP4) it lacks a video or audio
+/// track that the old output has.
+fn notice_planner(
+    registry: HlsRegistry,
+    container: HlsContainer,
+    store: Arc<SegmentStore>,
+    cmaf: Option<Arc<CmafStore>>,
+) -> NoticePlanner {
+    Arc::new(move |target: &NoticeTarget| {
+        let Some(notice) = registry
+            .member(target.stream.as_str(), container)
+            .filter(|n| n.can_be_notice())
+        else {
+            tracing::info!(notice = %target.stream, ?container, "the notice stream has no HLS output to splice in");
+            return None;
+        };
+        if let Some(gate) = &notice.gate {
+            gate.touch();
+        }
+        let at = match (&cmaf, &notice.fmp4) {
+            (None, None) => {
+                let old = store.playlist_segments();
+                let new = notice.store.playlist_segments();
+                let last = old.last()?;
+                let first = new.iter().rev().nth(1).or(new.last())?;
+                SpliceAt {
+                    last_old: last.sequence,
+                    old_disc: last.discontinuities,
+                    first_notice: first.sequence,
+                    notice_disc: first.discontinuities,
+                }
+            }
+            (Some(cmaf), Some(fmp4)) => {
+                let old = cmaf.playlist_segments();
+                let new = fmp4.store.playlist_segments();
+                let last = old.last()?;
+                let first = new.iter().rev().nth(1).or(new.last())?;
+                let has =
+                    |p: &gammity_segment::cmaf::Period, name: &str| p.track_named(name).is_some();
+                let audio = last
+                    .period
+                    .tracks
+                    .iter()
+                    .any(|t| t.name.starts_with("audio"));
+                if (has(&last.period, "video") && !has(&first.period, "video"))
+                    || (audio && !has(&first.period, "audio0"))
+                {
+                    tracing::info!(notice = %target.stream, "the notice stream lacks a track of the stream it replaces");
+                    return None;
+                }
+                SpliceAt {
+                    last_old: last.sequence,
+                    old_disc: last.period.ordinal,
+                    first_notice: first.sequence,
+                    notice_disc: first.period.ordinal,
+                }
+            }
+            _ => return None,
+        };
+        Some(NoticePlan::Hls(HlsSplice { notice, at }))
+    })
 }
 
 #[cfg(test)]

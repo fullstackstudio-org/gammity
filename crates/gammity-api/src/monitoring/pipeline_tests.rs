@@ -171,7 +171,7 @@ async fn only_the_selected_events_are_delivered() {
     settle().await;
     assert_eq!(fake.requests().len(), 1);
     assert!(
-        got[0].json()["text"]
+        got[0].json()["attachments"][0]["fallback"]
             .as_str()
             .unwrap()
             .contains("input_down")
@@ -499,7 +499,9 @@ async fn events_in_the_batch_window_are_combined() {
 async fn slack_posts_a_text_message() {
     let fake = FakeHttp::start(Vec::new()).await;
     let rig = Rig::start(
-        &exporter(json!({ "type": "slack", "id": "s", "url": fake.url("/services/T0/B0/xyz") })),
+        &exporter(json!({
+            "type": "slack", "id": "s", "url": fake.url("/services/T0/B0/xyz"), "style": "plain"
+        })),
         |_| {},
     );
     rig.bus.publish(switch("news"));

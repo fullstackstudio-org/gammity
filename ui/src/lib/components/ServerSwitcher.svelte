@@ -12,13 +12,13 @@
 
   const value = $derived(target.name ?? '');
 
-  /** The value of the "All servers" entry of the list. */
+  /** The value of the entry that opens the Nodes list. */
   const ALL = '\u0000all';
 
   async function choose(name: string, select: HTMLSelectElement) {
     if (name === ALL) {
       select.value = value;
-      window.location.hash = '#/servers';
+      window.location.hash = '#/nodes';
       return;
     }
     busy = true;
@@ -68,7 +68,7 @@
     {#each servers.list as s (s.name)}
       <option value={s.name}>{s.name}</option>
     {/each}
-    <option value={ALL}>All servers…</option>
+    <option value={ALL}>Nodes…</option>
   </select>
 </label>
 

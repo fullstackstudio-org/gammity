@@ -199,6 +199,16 @@ impl PsiTracker {
 
     /// Feeds one packet. Packets on other PIDs are ignored cheaply.
     pub fn push(&mut self, packet: &TsPacket<'_>) -> PsiChange {
+        self.push_observed(packet, |_, _| {})
+    }
+
+    /// [`Self::push`], showing every complete section to `observe` (with its PID) before it
+    /// is used: whatever its table id, CRC or version.
+    pub fn push_observed<F: FnMut(u16, &[u8])>(
+        &mut self,
+        packet: &TsPacket<'_>,
+        mut observe: F,
+    ) -> PsiChange {
         let pid = packet.pid();
         if !self.psi_pids.contains(pid) {
             return PsiChange::default();
@@ -213,6 +223,7 @@ impl PsiTracker {
                 ..
             } = self;
             pat_asm.push(packet, |section| {
+                observe(pid, section);
                 pat_changed |= Self::on_pat_section(pat_sections, pat, section);
             });
             if pat_changed {
@@ -227,6 +238,7 @@ impl PsiTracker {
             // Several programs may share one PMT PID; each section names its program.
             let mut changed = false;
             asm.push(packet, |section| {
+                observe(pid, section);
                 let (Some(&hi), Some(&lo)) = (section.get(3), section.get(4)) else {
                     return;
                 };

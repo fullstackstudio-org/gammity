@@ -392,6 +392,11 @@ pub struct JobReport {
     /// when one has the room.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gpu_degraded: bool,
+    /// A transcode job whose ladder asks for a GPU encodes video on the CPU (no GPU had room
+    /// when it started, or none is usable). The scheduler moves it once to a node where it
+    /// fits on GPUs (`cluster.scheduler.gpu_upgrade`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub software: bool,
 }
 
 /// An assignment table: `(term, generation)` orders tables; in
@@ -771,6 +776,14 @@ pub struct ClusterJobView {
     /// What its node reports: `running`, `starting` or `fenced`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported: Option<String>,
+    /// Why it got its node: `placed`, `failover`, `invalid`, `drain`, `rebalance`, `manual`,
+    /// `gpu_degraded` or `gpu_upgrade` (absent: adopted by a new controller).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
+    /// A transcode ladder that asks for a GPU, as its node reports it: `gpu` (all of it on
+    /// GPUs), `partial` (some renditions on the CPU) or `cpu` (all of it on the CPU).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
     /// Why it waits, when pending.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending: Option<ClusterJobPending>,
@@ -833,7 +846,8 @@ pub struct ClusterMove {
     pub from: Option<String>,
     /// The node it goes to.
     pub to: String,
-    /// `placed`, `failover`, `invalid`, `drain`, `rebalance` or `manual`.
+    /// `placed`, `failover`, `invalid`, `drain`, `rebalance`, `manual`, `gpu_degraded` or
+    /// `gpu_upgrade`.
     pub cause: String,
 }
 

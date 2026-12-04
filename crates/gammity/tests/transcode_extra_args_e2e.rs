@@ -263,6 +263,7 @@ fn encoder_of(family: Family) -> &'static str {
         Family::X264 => "libx264",
         Family::X265 => "libx265",
         Family::Svtav1 => "libsvtav1",
+        Family::Aom => "libaom-av1",
         Family::Mpeg2 => "mpeg2video",
         Family::Aac => "aac",
         Family::Opus => "libopus",

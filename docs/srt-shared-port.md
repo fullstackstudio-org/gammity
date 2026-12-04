@@ -31,7 +31,9 @@ The port itself is set once, in **Settings, Network, SRT** (`srt` in the config)
 | Setting | Default | Meaning |
 |---|---|---|
 | `srt.port` | `8891` | The UDP port. 8891 sits next to the link's automatic SRT port 8890, so gammity's SRT ports are together; it is not a port other software commonly takes. |
-| `srt.interface` | all IPv4 addresses | A name (`eth0`) listens on every IPv4 address of that interface, an IP address on that one. |
+| `srt.interface` | all IPv4 addresses | A name (`eth0`) listens on every address of that interface that `srt.ip_version` asks for, an IP address on that one. |
+| `srt.ip_version` | `v4` | With an interface name: `v4`, `v6` (global IPv6 addresses) or `both`. See "IPv6" in [outputs.md](outputs.md#srt-listener-addresses). |
+| `srt.link_local` | `false` | With an interface name and IPv6: also bind its `fe80::` address, scoped to the interface. |
 | `srt.default_stream` | none | The stream for a caller that names none (no stream id, or one with only `tracks`/`alang`). Without it such callers are refused. |
 
 The listener runs while at least one enabled output is on the shared port. Open the UDP port in the firewall.
@@ -62,7 +64,7 @@ Everything of an own port applies per output on the shared port:
 - The **`play` policy** (and the stream's), with access backends, the **component filter**, the track selection of the
   stream id, the **sessions** (counted and shown per output) and the statistics.
 
-Not possible on the shared port: `host`, `interface` and `packetfilter` of the output (the address is the port's; a
+Not possible on the shared port: `host`, `interface`, `ip_version`, `link_local` and `packetfilter` of the output (the address is the port's; a
 packet filter needs a port of its own). Validation says so at the field.
 
 ## Refusals
@@ -82,7 +84,7 @@ Callers retry a refused connect many times a second, so refusals are logged as a
 The shared listener is bound once. Adding, changing or removing a stream or an SRT output never restarts it and never
 touches the callers of other outputs: the table of names is updated while the listener runs. A changed output
 restarts on its own (as any output does), so its own callers reconnect, also for a new passphrase or latency. Only a
-change of `srt.port` or `srt.interface` binds the listener again; the outputs stay registered, and callers that
+change of `srt.port`, `srt.interface`, `srt.ip_version` or `srt.link_local` binds the listener again; the outputs stay registered, and callers that
 are connected stay connected (new callers use the new port).
 
 ## Status

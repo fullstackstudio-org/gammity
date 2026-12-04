@@ -797,31 +797,33 @@ fn sample_session_events() -> Vec<Value> {
         duration_s: 60,
         bytes: 1_048_576,
         end_reason: "client_closed".to_owned(),
+        viewer: None,
         client: None,
         client_claimed: None,
         client_app: None,
         country: None,
     };
-    let mut events = Vec::new();
-    for (seq, (name, session)) in [
+    // `seq` 0 is never assigned to a real event (they count from 1), so a receiver that
+    // dedupes by (`epoch`, `seq`) never skips a real event for a test.
+    [
         ("session.start", serde_json::to_value(&start)),
         ("session.end", serde_json::to_value(&end)),
     ]
     .into_iter()
-    .enumerate()
-    {
-        events.push(json!({
+    .map(|(name, session)| {
+        json!({
             "event": name,
             "session": session.unwrap_or(Value::Null),
-            "seq": seq + 1,
+            "seq": 0,
             "test": true,
-        }));
-    }
-    events
+        })
+    })
+    .collect()
 }
 
 /// `session.events`: one batch with a sample `session.start` and `session.end`, both marked
-/// `test: true`. It goes straight to the receiver: it is not spooled and counts nothing.
+/// `test: true` with `seq` 0, in the epoch `test`. It goes straight to the receiver: it is not
+/// spooled and counts nothing.
 async fn test_session_events(
     mut run: Run,
     caller: &HookCaller,
@@ -829,7 +831,7 @@ async fn test_session_events(
 ) -> HookTestResponse {
     let events = sample_session_events();
     let count = events.len();
-    let body = json!({ "events": events });
+    let body = json!({ "epoch": "test", "events": events });
     let answer = caller.call(&body, CallOpts::notify().as_test()).await;
     run.status = status_of(caller, &answer);
     match answer {

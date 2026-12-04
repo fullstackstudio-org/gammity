@@ -1,7 +1,8 @@
 // The embeddable player (task 16.10): one <video>, a calm control bar, and the choice of how to play.
 //
 // - `?from=` plays the archive from that moment to the live edge, with a seek bar.
-// - `?mode=realtime` plays over WebRTC (WHEP) when the stream offers it, else HLS.
+// - `?mode=realtime` plays over WebRTC (WHEP) when the stream offers it, else HLS. A stream whose only
+//   live output is WebRTC plays realtime without it.
 // - Otherwise the HLS playlist of the stream plays: low-latency HLS when the output has it. Safari on
 //   iPhone plays HLS itself; everywhere else hls.js plays it, loaded the first time something is
 //   played (a lazy chunk).
@@ -11,7 +12,7 @@
 //
 // Nothing here talks to another site: everything is the origin the page came from.
 import './embed.css';
-import { clock, parseConfig, playlistUrl, refusal, type Config } from './params';
+import { clock, iceServers, parseConfig, playlistUrl, refusal, type Config } from './params';
 
 type HlsInstance = import('hls.js').default;
 
@@ -47,6 +48,15 @@ function message(text: string, bad = false): HTMLElement {
   note.textContent = text;
   wrap.append(note);
   return wrap;
+}
+
+/** The WHEP endpoint refused the offer (its HTTP status). */
+class WhepRefused extends Error {
+  status: number;
+  constructor(status: number) {
+    super(`WHEP answered ${status}`);
+    this.status = status;
+  }
 }
 
 class Player {
@@ -188,19 +198,25 @@ class Player {
     this.centre.hidden = true;
     this.host.classList.remove('idle');
     this.note('Loading.');
-    const chosen = playlistUrl(this.config, this.search, Date.now());
-    if ('error' in chosen) return this.fail(chosen.error);
-    this.dvr = chosen.dvr;
     const params = new URLSearchParams(this.search);
-    if (!chosen.dvr && params.get('mode') === 'realtime' && this.config.whep && 'RTCPeerConnection' in window) {
+    // Realtime when asked for, or when WebRTC is the only live output of the stream.
+    const realtime = !params.has('from') && (params.get('mode') === 'realtime' || !this.config.hls);
+    if (realtime && this.config.whep && 'RTCPeerConnection' in window) {
       try {
         await this.playWhep(this.config.whep, mine);
         return;
-      } catch {
+      } catch (e) {
         if (mine !== this.generation) return;
+        if (!this.config.hls) {
+          const code = e instanceof WhepRefused ? e.status : undefined;
+          return this.fail(code ? refusal(code) : 'The realtime stream could not be played.');
+        }
         this.note('Realtime is not available. Playing the normal stream.');
       }
     }
+    const chosen = playlistUrl(this.config, this.search, Date.now());
+    if ('error' in chosen) return this.fail(chosen.error);
+    this.dvr = chosen.dvr;
     await this.playHls(chosen.url, mine);
   }
 
@@ -261,7 +277,13 @@ class Player {
     const query = new URLSearchParams(this.search);
     const token = query.get('token');
     const url = token ? `${endpoint}?token=${encodeURIComponent(token)}` : endpoint;
-    const pc = new RTCPeerConnection();
+    // The STUN and TURN servers come first: the browser gathers its relay candidates before
+    // it makes the offer (gammity answers OPTIONS with them as Link headers).
+    const servers = await fetch(url, { method: 'OPTIONS' })
+      .then((r) => iceServers(r.headers.get('link')))
+      .catch(() => []);
+    if (mine !== this.generation) throw new Error('stopped');
+    const pc = new RTCPeerConnection({ iceServers: servers });
     pc.addTransceiver('video', { direction: 'recvonly' });
     pc.addTransceiver('audio', { direction: 'recvonly' });
     const media = new MediaStream();
@@ -279,7 +301,7 @@ class Player {
         window.setTimeout(resolve, 2000);
       });
       const answer = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/sdp' }, body: pc.localDescription?.sdp ?? '' });
-      if (!answer.ok) throw new Error(`WHEP answered ${answer.status}`);
+      if (!answer.ok) throw new WhepRefused(answer.status);
       if (mine !== this.generation) throw new Error('stopped');
       await pc.setRemoteDescription({ type: 'answer', sdp: await answer.text() });
       const resource = answer.headers.get('location');

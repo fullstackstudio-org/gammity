@@ -6,6 +6,7 @@ mod auth;
 mod cas;
 mod clients;
 mod cluster;
+mod custom_table;
 mod defaults;
 mod drm;
 mod dvr;
@@ -18,11 +19,13 @@ mod link;
 mod monitoring;
 mod multiplex;
 mod net;
+mod node;
 mod output;
 mod pid;
 mod provisioning;
 mod push;
 mod quality;
+mod rist;
 mod rtmp;
 mod rtsp;
 mod settings;
@@ -31,6 +34,7 @@ mod stream;
 mod t2mi;
 mod transcode;
 mod ui;
+mod webrtc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -44,8 +48,9 @@ pub use adapter::{
     UnicablePosition, parse_hex_command,
 };
 pub use auth::{
-    ApiToken, Auth, AuthBackend, AuthFormat, AuthMethod, AuthOnError, HttpAuthBackend, PlayPolicy,
-    PlayRequire, Require2fa, Role, StaticAuthBackend, StaticToken, StaticUser, User, UserTotp,
+    ApiToken, Auth, AuthBackend, AuthFormat, AuthMethod, AuthOnError, HttpAuthBackend,
+    OnViewerLimit, PlayPolicy, PlayRequire, Require2fa, Role, SignedAuthBackend, SigningAlg,
+    SigningKey, StaticAuthBackend, StaticToken, StaticUser, User, UserTotp, ViewerLimits,
 };
 pub use cas::{
     BissChecksum, BissDescramble, BissEDescramble, BissScramble, CaMode, Caid, CamDescramble,
@@ -60,13 +65,21 @@ pub use clients::{
     MAX_PLAYER_PATTERN, MAX_PLAYER_PATTERNS, MatchCombine,
 };
 pub use cluster::{
-    BalancerSettings, BalancerZone, Cluster, ClusterGroup, ClusterNode, ClusterRole,
+    AllOrNone, BalancerSettings, BalancerZone, Cluster, ClusterGroup, ClusterNode, ClusterRole,
     ClusterStandby, ClusterSync, ClusterTls, ClusterTransport, DvrFallback, DvrPlacement, Hop,
-    HopSource, MAX_BALANCER_ZONES, MAX_CLUSTER_NODES, MAX_DVR_REPLICAS, MAX_LEASE_MS,
-    MAX_PLACEMENT_PRIORITY, MAX_STANDBY_DEAD_AFTER_MS, MAX_STANDBY_PREEMPT_DELAY_MS,
-    MAX_STANDBY_WITNESSES, MAX_TRANSPORT_RULES, MIN_CLUSTER_SECRET_LEN, MIN_LEASE_MS,
-    MIN_STANDBY_DEAD_AFTER_MS, MuxPlacement, NodeCapacity, RebalanceMode, SchedulerSettings,
+    HopSource, MAX_BALANCER_ZONES, MAX_CLUSTER_NODES, MAX_DVR_REPLICAS, MAX_GPU_UPGRADE_AFTER_S,
+    MAX_LEASE_MS, MAX_PLACEMENT_PRIORITY, MAX_STANDBY_DEAD_AFTER_MS, MAX_STANDBY_PREEMPT_DELAY_MS,
+    MAX_STANDBY_WITNESSES, MAX_TRANSPORT_RULES, MIN_CLUSTER_SECRET_LEN, MIN_GPU_UPGRADE_AFTER_S,
+    MIN_LEASE_MS, MIN_STANDBY_DEAD_AFTER_MS, MuxPlacement, NodeCapacity, NodeDvr, NodeRecord,
+    NodeSelection, NodeSync, NoneKeyword, RebalanceMode, SchedulerSettings, StreamPart,
     StreamPlacement, TranscoderPlacement, TransportRule, WitnessTarget, ZONE_SELECTOR,
+};
+pub use custom_table::{
+    AitApplicationDef, AitDef, AppNameDef, AppProfileDef, BatDef, CatDef, ContentEntryDef,
+    CustomTable, CustomTableMode, DescriptorDef, EitDef, EitEventDef, ExtendedEventItemDef,
+    GenericLongDef, GenericShortDef, HttpUrlDef, LanguageEntryDef, LcnEntryDef,
+    LocalTimeOffsetRegionDef, NitDef, ParentalRatingDef, PatDef, PatProgram, PmtDef, PmtStreamDef,
+    SdtDef, SdtServiceDef, ServiceListEntryDef, TableDef, TdtDef, TotDef, TransportStreamDef,
 };
 pub use drm::{
     ClearKeyLicence, CpixDrmProvider, CpixPreset, DrmConfig, DrmProvider, DrmScheme, DrmSystem,
@@ -96,8 +109,8 @@ pub use input::{
     CAPTURE_RENDITION, CaptureFormat, CaptureInput, DvbInput, FallbackInput, FallbackSource,
     FileInput, FilePace, GammityDvrMirror, GammityInput, GammityMirror, HlsIndex, HlsInput,
     HlsMaxBandwidth, HlsVariant, HlsVariantName, HttpInput, ImageAudioCodec, ImageInput, Input,
-    RtmpInput, RtmpMode, RtspInput, RtspTracks, RtspTransport, SrtInput, SrtMode, StableMode,
-    StableRefill, StreamInput, TranscodeInput, UdpInput, inline_upstream_id,
+    PcapInput, RtmpInput, RtmpMode, RtspInput, RtspTracks, RtspTransport, SrtInput, SrtMode,
+    StableMode, StableRefill, StreamInput, TranscodeInput, UdpInput, inline_upstream_id,
 };
 pub use link::{
     Link, LinkMirror, LinkOutput, LinkPeer, LinkPull, LinkSelector, LinkShare, LinkSrt,
@@ -106,8 +119,10 @@ pub use link::{
     link_srt_passphrase_matches, srt_output_callable,
 };
 pub use monitoring::{
-    AlertRouting, EmailExporter, EmailTls, Exporter, InfluxApi, InfluxExporter, Monitoring,
-    SlackExporter, TelegramExporter, WebhookEvent, WebhookExporter, ZabbixExporter,
+    AlertRouting, AlertRule, AlertSeverity, EmailExporter, EmailTls, Exporter, InfluxApi,
+    InfluxExporter, Monitoring, OpsgenieExporter, OpsgenieRegion, PagerDutyExporter, QuietHours,
+    RuleMetric, RuleOp, RuleScope, SlackExporter, SlackStyle, TeamsExporter, TelegramExporter,
+    Tr101290Alerts, WebhookEvent, WebhookExporter, ZabbixExporter,
 };
 pub use multiplex::{
     CableDelivery, CableModulation as MuxCableModulation, CodeRate, Constellation, Delivery,
@@ -117,6 +132,10 @@ pub use multiplex::{
     ServiceEit, TerrestrialDelivery, TransmissionMode as MuxTransmissionMode, WestEast,
 };
 pub use net::{Cidr, IpRule, RtpMode};
+pub use node::{
+    Authored, Made, ManagedNode, Marked, MirrorCeiling, Node, NodeManage, NodeMark, NodeTake,
+    NodeTakeStreams, Relation, TAKE_RULE_PREFIX,
+};
 pub use output::{
     DashAdMarkers, DashOutput, HlsAdMarkers, HlsContainer, HlsEncryption, HlsEncryptionMethod,
     HlsKeyServer, HlsLowLatency, HlsOutput, HttpTsOutput, IcecastOutput, ModulatorBackendKind,
@@ -138,6 +157,10 @@ pub use quality::{
     AudioCheck, BlackCheck, EffectiveQuality, FreezeCheck, LoudnessCheck, QualityDefaults,
     SilenceCheck, StreamQuality, VideoCheck, defaults as quality_defaults,
 };
+pub use rist::{
+    RIST_BUFFER_RANGE_MS, RIST_MAX_PEERS, RIST_MAX_SECRET_LEN, RIST_MAX_SRP_LEN, RIST_MAX_USERS,
+    RistAes, RistInput, RistLink, RistMode, RistOutput, RistPath, RistPeer, RistProfile, RistUser,
+};
 pub use rtmp::{RtmpConfig, RtmpListener};
 pub use rtsp::{RtspConfig, RtspListener, RtspOutput};
 pub use settings::{
@@ -146,22 +169,26 @@ pub use settings::{
     PlaylistOutput, ServiceDefaults, SessionStats, Settings, SubtitleSettings, Syslog,
     SyslogFacility, SyslogTarget, Tls, TlsAcme, UpdateSettings,
 };
-pub use srt::{SrtSharedConfig, srt_route_key};
+pub use srt::{
+    MAX_SRT_PATH_WEIGHT, MAX_SRT_PATHS, SrtBonding, SrtIpVersion, SrtPath, SrtSharedConfig,
+    srt_route_key,
+};
 pub use stream::{
     Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,
     PassDrop, PidLayout, PidMapEntry, Processing, Psi, PsiMode, Scte35, ServiceInfo, Stream,
     StreamTot, TdtMode, Timestamps, default_initial_delay_s, default_no_data_after_ms,
     parse_fixed_offset,
 };
+pub use webrtc::{IceServer, WebRtcConfig, WebRtcOutput};
 
 pub use t2mi::{T2MI_PID_MAX, T2MI_PID_MIN, T2mi};
 pub use transcode::{
     AudioCodec, AudioLoudness, AudioProfile, AudioTrack, Burn, BurnBox, BurnKind, ChannelLayout,
     CopyMarker, Crop, DecodeMode, Deinterlace, DeinterlaceRate, Fps, GpuLimit, HwKind, Interlace,
-    Logo, LogoWhen, Offset, OnFull, PassThrough, PixFmt, Position, RateControl, Rendition,
-    RenditionOverride, Resize, StreamTranscode, TranscodeFallback, TranscodeProfile,
-    TranscodeRecord, Transcoder, TranscodingSettings, Video, VideoCodec, VideoEncode,
-    VideoOverride,
+    Logo, LogoWhen, NodeProfileOverride, NodeTranscoding, Offset, OnFull, PassThrough, PixFmt,
+    Position, RateControl, Rendition, RenditionOverride, Resize, StreamTranscode,
+    TranscodeFallback, TranscodeProfile, TranscodeRecord, Transcoder, TranscodingSettings, Video,
+    VideoCodec, VideoEncode, VideoOverride,
 };
 pub use ui::{UiConfig, UiFeatures, UiServer};
 
@@ -235,7 +262,7 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub multiplexes: Vec<Multiplex>,
     /// Dashboard settings.
-    #[serde(default, skip_serializing_if = "defaults::is_default")]
+    #[serde(default, skip_serializing_if = "crate::nodes::ui_unwritten")]
     #[schemars(transform = defaults::default_schema::<UiConfig>)]
     pub ui: UiConfig,
     /// The RTMP server that publishers connect to (inputs of type `rtmp`, mode `listener`).
@@ -246,6 +273,11 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "defaults::is_default")]
     #[schemars(transform = defaults::default_schema::<RtspConfig>)]
     pub rtsp: RtspConfig,
+    /// The WebRTC server (WHEP playback, outputs of type `webrtc`): its UDP port and the
+    /// addresses it announces to viewers.
+    #[serde(default, skip_serializing_if = "defaults::is_default")]
+    #[schemars(transform = defaults::default_schema::<WebRtcConfig>)]
+    pub webrtc: WebRtcConfig,
     /// The shared SRT port: one UDP port for every `srt` output with `shared: true`; callers
     /// pick the stream with their SRT stream id. See docs/srt-shared-port.md.
     #[serde(default, skip_serializing_if = "defaults::is_default")]
@@ -258,13 +290,20 @@ pub struct Config {
     /// Reusable transcoder settings that `transcoders[].profile` points at.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transcode_profiles: Vec<TranscodeProfile>,
+    /// Every other gammity server and what it is to this one (`relation`): `upstream` (this
+    /// server takes channels from it), `downstream` (it takes channels from this server),
+    /// `neighbor` (a member of this server's cluster, this server included) or `managed` (only
+    /// opened from this dashboard). See docs/nodes.md. The older spelling (`link.upstreams`,
+    /// `link.peers`, `cluster.nodes`, `ui.servers`) stays valid.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<Node>,
     /// The cluster this node belongs to. Without it gammity is a single
     /// server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster: Option<Cluster>,
     /// The gammity link: which peers may read which streams of this server over
     /// `/link/v1/`. Without peers nothing is offered.
-    #[serde(default, skip_serializing_if = "defaults::is_default")]
+    #[serde(default, skip_serializing_if = "crate::nodes::link_unwritten")]
     pub link: Link,
     /// DRM: the key providers that HLS (fMP4) and DASH outputs with `drm` take their
     /// keys from. See docs/drm.md.
@@ -281,6 +320,12 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "defaults::is_default")]
     #[schemars(transform = defaults::default_schema::<Provisioning>)]
     pub provisioning: Provisioning,
+    /// `nodes` as [`Config::resolve`] last resolved it: what tells a change made on a runtime
+    /// list apart from one made on `nodes[]`. Not part of the config's value.
+    #[serde(skip)]
+    #[schemars(skip)]
+    #[doc(hidden)]
+    pub resolved: crate::nodes::Baseline,
 }
 
 impl Default for Config {
@@ -305,14 +350,17 @@ impl Default for Config {
             ui: UiConfig::default(),
             rtmp: RtmpConfig::default(),
             rtsp: RtspConfig::default(),
+            webrtc: WebRtcConfig::default(),
             srt: SrtSharedConfig::default(),
             transcoders: Vec::new(),
             transcode_profiles: Vec::new(),
+            nodes: Vec::new(),
             cluster: None,
             link: Link::default(),
             drm: DrmConfig::default(),
             hooks: Hooks::default(),
             provisioning: Provisioning::default(),
+            resolved: crate::nodes::Baseline::default(),
         }
     }
 }

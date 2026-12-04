@@ -1701,3 +1701,137 @@ fn an_inert_stage_leaves_clear_streams_byte_identical() {
     let (with_stage, _) = run_ca(ProcessingSpec::default(), &data, &times);
     assert_eq!(plain.bytes(), with_stage.bytes());
 }
+
+// ---------------------------------------------------------------------------------------
+// Custom tables
+
+use gammity_core::stream::stages::CustomTableSpec;
+use gammity_ts::section::LongSection;
+
+fn long_section(table_id: u8, extension: u16, body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    LongSection {
+        table_id,
+        private_indicator: true,
+        table_id_extension: extension,
+        version: 0,
+        current_next: true,
+        section_number: 0,
+        last_section_number: 0,
+        body,
+    }
+    .write(4093, &mut out)
+    .expect("section");
+    out
+}
+
+fn custom(label: &str, pid: u16, ms: u64, replace: bool, section: Vec<u8>) -> CustomTableSpec {
+    CustomTableSpec {
+        label: label.to_owned(),
+        pid,
+        interval: Duration::from_millis(ms),
+        replace,
+        table_id: section[0],
+        extension: u16::from_be_bytes([section[3], section[4]]),
+        sections: vec![section],
+        live_time: false,
+    }
+}
+
+/// Emission times of the sections on `pid` with `table_id`.
+fn times_of(run: &Run, pid: u16, table_id: u8) -> Vec<(Duration, Vec<u8>)> {
+    sections(run, pid)
+        .into_iter()
+        .filter(|(_, s)| s[0] == table_id)
+        .collect()
+}
+
+fn assert_interval(list: &[(Duration, Vec<u8>)], interval: Duration, what: &str) {
+    assert!(list.len() >= 4, "{what}: only {} sections", list.len());
+    for w in list.windows(2).skip(1) {
+        let d = w[1].0 - w[0].0;
+        let (lo, hi) = (
+            interval - Duration::from_millis(20),
+            interval + Duration::from_millis(20),
+        );
+        assert!(
+            lo <= d && d <= hi,
+            "{what}: interval {d:?} outside {lo:?}..{hi:?}"
+        );
+    }
+}
+
+#[test]
+fn custom_tables_go_out_at_their_interval_and_replace_the_generated_sdt() {
+    // A BAT next to the SDT on PID 0x11, an AIT-like private table on its own PID, an SDT
+    // actual that replaces the generated one, and a table on a PID that is an elementary
+    // stream of the program (held back).
+    let bat = long_section(0x4A, 5, &[0xF0, 0x00, 0xF0, 0x00]);
+    let ait = long_section(0x74, 0x0010, &[0xF0, 0x00, 0xF0, 0x00]);
+    let sdt = Sdt {
+        actual: true,
+        transport_stream_id: 1,
+        original_network_id: 2,
+        version: 0,
+        current_next: true,
+        section_number: 0,
+        last_section_number: 0,
+        services: vec![gammity_ts::SdtService {
+            service_id: 1,
+            eit_schedule: false,
+            eit_present_following: false,
+            running_status: 4,
+            free_ca_mode: false,
+            descriptors: KnownDescriptor::Service(gammity_ts::descriptor::ServiceDescriptor::new(
+                1,
+                "Op",
+                "Custom",
+                gammity_ts::Charset::Iso6937,
+            ))
+            .to_descriptor()
+            .into_iter()
+            .collect(),
+        }],
+    }
+    .to_section()
+    .expect("sdt");
+    let held = long_section(0x80, 1, &[1, 2, 3]);
+    let spec = ProcessingSpec {
+        custom_tables: vec![
+            custom("bat", 0x11, 200, false, bat),
+            custom("ait", 0x1F00, 500, false, ait),
+            custom("sdt", 0x11, 300, true, sdt),
+            custom("on an ES PID", 0x100, 100, false, held),
+        ],
+        ..ProcessingSpec::default()
+    };
+    let run = run_with(spec, named("Generated"));
+    check_clean(&run);
+
+    let bats = times_of(&run, 0x11, 0x4A);
+    assert_interval(&bats, Duration::from_millis(200), "BAT");
+    let aits = times_of(&run, 0x1F00, 0x74);
+    assert_interval(&aits, Duration::from_millis(500), "AIT");
+    for (_, s) in bats.iter().chain(&aits) {
+        let end = s.len() - 4;
+        assert_eq!(
+            gammity_ts::crc32_mpeg2(&s[..end]).to_be_bytes(),
+            s[end..],
+            "CRC"
+        );
+    }
+    let sdts = times_of(&run, 0x11, 0x42);
+    assert_interval(&sdts, Duration::from_millis(300), "custom SDT");
+    for (_, s) in &sdts {
+        let parsed = Sdt::parse(s).expect("SDT");
+        assert_eq!(
+            parsed.services[0].name().as_deref(),
+            Some("Custom"),
+            "the generated SDT is replaced"
+        );
+    }
+    assert!(
+        sections(&run, 0x100).iter().all(|(_, s)| s[0] != 0x80),
+        "a table on an elementary stream PID is held back"
+    );
+}

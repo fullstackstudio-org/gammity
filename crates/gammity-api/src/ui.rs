@@ -25,10 +25,15 @@ img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; con
 object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 /// The CSP of the dashboard for `config`: [`CSP`], plus the origins of `ui.servers` (and their
-/// WebSocket form) in `connect-src` so the server switcher can reach them, and the origins of
-/// the `http(s)://` stream pictures in `img-src`. Nothing else is opened.
+/// WebSocket form) in `connect-src` so the server switcher can reach them, the origins of the
+/// `http(s)://` stream pictures in `img-src`, and the origins of the listeners with the `play`
+/// role on `host` (the host the dashboard was asked for, from the `Host` header) in
+/// `connect-src`, `media-src` and `img-src`. The dashboard's players (archive, live) and
+/// pictures address a play listener on another port exactly that way (`playBase` in the UI);
+/// without it the browser refuses them ("Media load rejected by URL safety check"). Nothing
+/// else is opened.
 #[must_use]
-pub fn csp_for(config: &gammity_config::model::Config) -> String {
+pub fn csp_for(config: &gammity_config::model::Config, host: Option<&str>) -> String {
     fn origin(url: &str) -> Option<String> {
         let (scheme, rest) = url.split_once("://")?;
         if scheme != "http" && scheme != "https" {
@@ -54,6 +59,12 @@ pub fn csp_for(config: &gammity_config::model::Config) -> String {
             }
         }
     }
+    let play = play_origins(config, host);
+    for o in &play {
+        if !connect.contains(o) {
+            connect.push(o.clone());
+        }
+    }
     let mut img: Vec<String> = Vec::new();
     for o in config
         .streams
@@ -74,6 +85,13 @@ pub fn csp_for(config: &gammity_config::model::Config) -> String {
         &format!("connect-src 'self' {}", connect.join(" ")),
         1,
     );
+    if !play.is_empty() {
+        csp = csp.replacen(
+            "media-src 'self' blob:",
+            &format!("media-src 'self' blob: {}", play.join(" ")),
+            1,
+        );
+    }
     if !img.is_empty() {
         csp = csp.replacen(
             "img-src 'self' data: blob:",
@@ -82,6 +100,61 @@ pub fn csp_for(config: &gammity_config::model::Config) -> String {
         );
     }
     csp.replace("  ", " ").replace(" ;", ";")
+}
+
+/// The origins of the `play` listeners as the dashboard on `host` addresses them: the scheme of
+/// the listener (TLS or not), the host name of the request and the listener's port (left out
+/// when it is the scheme's default), as `playBase` in the UI builds them. Empty without a
+/// usable host.
+fn play_origins(config: &gammity_config::model::Config, host: Option<&str>) -> Vec<String> {
+    use gammity_config::model::ListenerRole;
+    let Some(host) = host.map(str::trim).filter(|h| !h.is_empty()) else {
+        return Vec::new();
+    };
+    // The host name and the port: `[v6]:port`, `name:port` or just the name.
+    let (name, own_port) = if host.starts_with('[') {
+        match host.find(']') {
+            Some(end) => (Some(&host[..=end]), host[end + 1..].strip_prefix(':')),
+            None => (None, None),
+        }
+    } else {
+        match host.split_once(':') {
+            Some((n, p)) => (Some(n), Some(p)),
+            None => (Some(host), None),
+        }
+    };
+    let own_port: Option<u16> = own_port.and_then(|p| p.parse().ok());
+    // Only plain host characters: nothing that could end the directive.
+    let Some(name) = name.filter(|n| {
+        !n.is_empty()
+            && n.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
+    }) else {
+        return Vec::new();
+    };
+    let name = name.to_ascii_lowercase();
+    let mut out: Vec<String> = Vec::new();
+    for l in &config.http.listeners {
+        if !l.roles.contains(&ListenerRole::Play) {
+            continue;
+        }
+        let scheme = if l.tls.is_some() { "https" } else { "http" };
+        let port = l.bind.port();
+        // The listener the dashboard came from is 'self' already.
+        if own_port == Some(port) {
+            continue;
+        }
+        let standard = (scheme == "https" && port == 443) || (scheme == "http" && port == 80);
+        let o = if standard {
+            format!("{scheme}://{name}")
+        } else {
+            format!("{scheme}://{name}:{port}")
+        };
+        if !out.contains(&o) && out.len() < 16 {
+            out.push(o);
+        }
+    }
+    out
 }
 
 /// Where the embeddable player's script and styles are served (`ui/dist/embed/`, built from
@@ -268,13 +341,14 @@ mod tests {
     #[test]
     fn csp_opens_only_the_configured_servers_and_picture_hosts() {
         let mut config = gammity_config::model::Config::default();
-        assert_eq!(csp_for(&config), CSP);
+        assert_eq!(csp_for(&config, None), CSP);
         config.ui.servers.push(gammity_config::model::UiServer {
             name: "b".into(),
             url: "https://TV2.example.net:8443/".into(),
             token: None,
+            node: gammity_config::model::NodeMark::default(),
         });
-        let csp = csp_for(&config);
+        let csp = csp_for(&config, None);
         assert!(
             csp.contains(
                 "connect-src 'self' https://tv2.example.net:8443 wss://tv2.example.net:8443;"
@@ -287,7 +361,56 @@ mod tests {
         );
         // Nothing that could break out of the directive.
         config.ui.servers[0].url = "https://x.example; script-src *".into();
-        assert!(!csp_for(&config).contains("script-src *"));
+        assert!(!csp_for(&config, None).contains("script-src *"));
+    }
+
+    #[test]
+    fn csp_opens_the_play_listeners_on_the_host_the_dashboard_came_from() {
+        use gammity_config::model::{Listener, ListenerRole};
+        let listener = |bind: &str, roles: Vec<ListenerRole>| Listener {
+            bind: bind.parse().unwrap(),
+            roles,
+            tls: None,
+        };
+        let mut config = gammity_config::model::Config::default();
+        config.http.listeners = vec![
+            listener("127.0.0.1:8090", vec![ListenerRole::Api, ListenerRole::Ui]),
+            listener("127.0.0.1:8190", vec![ListenerRole::Play]),
+            listener("127.0.0.1:8290", vec![ListenerRole::Cluster]),
+        ];
+        // The archive player loads `http://<host>:8190/dvr/...` (natively: media-src; hls.js:
+        // connect-src), and the timeline pictures come from there too (img-src).
+        let csp = csp_for(&config, Some("TV.example.net:8090"));
+        assert!(
+            csp.contains("media-src 'self' blob: http://tv.example.net:8190;"),
+            "{csp}"
+        );
+        assert!(
+            csp.contains("connect-src 'self' http://tv.example.net:8190;"),
+            "{csp}"
+        );
+        assert!(
+            csp.contains("img-src 'self' data: blob: http://tv.example.net:8190;"),
+            "{csp}"
+        );
+        assert!(!csp.contains(":8290"), "{csp}");
+        assert!(
+            csp_for(&config, Some("[::1]:8090"))
+                .contains("media-src 'self' blob: http://[::1]:8190;")
+        );
+        // One listener that does everything: the dashboard's own origin, nothing more.
+        config.http.listeners = vec![listener(
+            "0.0.0.0:8000",
+            vec![ListenerRole::Api, ListenerRole::Ui, ListenerRole::Play],
+        )];
+        assert_eq!(csp_for(&config, Some("tv.example.net:8000")), CSP);
+        // A host that could end the directive opens nothing.
+        config
+            .http
+            .listeners
+            .push(listener("0.0.0.0:8443", vec![ListenerRole::Play]));
+        assert_eq!(csp_for(&config, Some("x; script-src *:8000")), CSP);
+        assert_eq!(csp_for(&config, None), CSP);
     }
 
     #[test]

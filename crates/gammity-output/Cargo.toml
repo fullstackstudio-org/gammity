@@ -20,11 +20,13 @@ cbc.workspace = true
 gammity-config.workspace = true
 gammity-core.workspace = true
 gammity-dvb.workspace = true
+gammity-rist.workspace = true
 gammity-rtmp.workspace = true
 gammity-rtsp.workspace = true
 gammity-segment.workspace = true
 gammity-srt.workspace = true
 gammity-ts.workspace = true
+data-encoding.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
 http-body.workspace = true
@@ -40,6 +42,12 @@ rustls-platform-verifier.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 socket2.workspace = true
+str0m.workspace = true
+dimpl.workspace = true
+aes-gcm.workspace = true
+ctr.workspace = true
+sha1.workspace = true
+rcgen.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "time", "io-util", "rt", "macros", "sync", "process"] }
 tokio-rustls.workspace = true
@@ -49,7 +57,6 @@ zeroize = { workspace = true, features = ["alloc"] }
 
 [dev-dependencies]
 proptest.workspace = true
-rcgen.workspace = true
 serde_json.workspace = true
 gammity-ocr.workspace = true
 gammity-output = { workspace = true, features = ["test-util"] }

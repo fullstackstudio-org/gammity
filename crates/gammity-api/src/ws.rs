@@ -11,7 +11,8 @@
 //!   that do not fit are counted in `dropped`.
 //! - `stream.detail` (topic `stream:<id>`) is "latest wins" too; `stream.psi` is sent when a
 //!   tree revision differs from the one the client last received, so a dropped tree is sent
-//!   again on the next tick.
+//!   again on the next tick; `stream.tr101290` (the ETSI TR 101 290 report of a side) follows
+//!   the same rule with the report revision.
 //! - `multiplexes.update` follows the same rules as `streams.update` (a dropped update is
 //!   followed by a full `multiplexes.snapshot`); `multiplex.detail` (topic `multiplex:<id>`)
 //!   is "latest wins" and `multiplex.psi` is sent when the tree revision differs from the one
@@ -35,8 +36,8 @@ use tokio_util::sync::CancellationToken;
 use crate::ApiState;
 use crate::dto::{
     ClientMessage, ClusterLive, ConfigChanged, ConfigInvalid, Hello, LinkOverview, LogBatch,
-    LogLine, MuxPsi, ProvisioningChanged, ServerMessage, StreamDetail, StreamEventInfo,
-    StreamPreview, StreamPsi, UserRole, WsError,
+    LogLine, MuxPsi, NodesOverview, ProvisioningChanged, ServerMessage, StreamDetail,
+    StreamEventInfo, StreamPreview, StreamPsi, UserRole, WsError,
 };
 use crate::logs::LogFilter;
 use crate::stats_hub::HubFrame;
@@ -68,6 +69,15 @@ fn link_change(last: &mut Option<LinkOverview>, now: LinkOverview) -> Option<Lin
 
 /// The update the `cluster` topic owes a client; same rule as [`link_change`].
 fn cluster_change(last: &mut Option<ClusterLive>, now: ClusterLive) -> Option<ClusterLive> {
+    if last.as_ref() == Some(&now) {
+        return None;
+    }
+    *last = Some(now.clone());
+    Some(now)
+}
+
+/// The update the `nodes` topic owes a client; same rule as [`link_change`].
+fn nodes_change(last: &mut Option<NodesOverview>, now: NodesOverview) -> Option<NodesOverview> {
     if last.as_ref() == Some(&now) {
         return None;
     }
@@ -128,6 +138,8 @@ struct DetailTopic {
     stream: String,
     /// Tree revision the client last received per side (`None` = outgoing stream).
     sent: Vec<(Option<String>, u64)>,
+    /// TR 101 290 report revision the client last received per side.
+    sent_tr: Vec<(Option<String>, u64)>,
 }
 
 /// One `multiplex:<id>` subscription.
@@ -150,6 +162,7 @@ struct Topics {
     link: bool,
     cluster: bool,
     provisioning: bool,
+    nodes: bool,
 }
 
 /// State of one connection.
@@ -188,6 +201,8 @@ struct Conn<'a> {
     link_last: Option<LinkOverview>,
     /// What the `cluster` topic last sent (`None` before the snapshot).
     cluster_last: Option<ClusterLive>,
+    /// What the `nodes` topic last sent (`None` before the snapshot).
+    nodes_last: Option<NodesOverview>,
 }
 
 impl Conn<'_> {
@@ -410,6 +425,53 @@ impl Conn<'_> {
         }
     }
 
+    /// Sends `stream.tr101290` for every side of subscription `i` whose report revision
+    /// differs from the one the client has; same rules as [`Self::sync_psi`].
+    fn sync_tr101290(&mut self, i: usize) {
+        let Some(topic) = self.details.get_mut(i) else {
+            return;
+        };
+        let stream = topic.stream.clone();
+        let mut sent = std::mem::take(&mut topic.sent_tr);
+        let sides = self.api.hub().analyzer_sides(&stream);
+        for (input, rev) in &mut sent {
+            if *rev != 0 && !sides.iter().any(|(side, _)| side == input) {
+                let message = crate::dto::StreamTr101290 {
+                    stream: stream.clone(),
+                    input: input.clone(),
+                    report: None,
+                };
+                if self.send(&ServerMessage::StreamTr101290(Box::new(message))) {
+                    *rev = 0;
+                }
+            }
+        }
+        for (input, handle) in sides {
+            let rev = handle.tr101290_revision();
+            let known = sent.iter().position(|(side, _)| *side == input);
+            if known.and_then(|k| sent.get(k)).map_or(0, |(_, r)| *r) == rev {
+                continue;
+            }
+            let message = crate::dto::StreamTr101290 {
+                stream: stream.clone(),
+                input: input.clone(),
+                report: handle
+                    .tr101290()
+                    .map(|r| crate::dto::Tr101290Report::of(&r)),
+            };
+            if self.send(&ServerMessage::StreamTr101290(Box::new(message))) {
+                match known.and_then(|k| sent.get_mut(k)) {
+                    Some(entry) => entry.1 = rev,
+                    None => sent.push((input, rev)),
+                }
+            }
+        }
+        sent.retain(|(_, rev)| *rev != 0);
+        if let Some(topic) = self.details.get_mut(i) {
+            topic.sent_tr = sent;
+        }
+    }
+
     fn subscribe_detail(&mut self, stream: &str) {
         if self.api.config().effective().stream(stream).is_none() {
             self.error(
@@ -423,6 +485,7 @@ impl Conn<'_> {
                 // Subscribing again sends everything again.
                 if let Some(d) = self.details.get_mut(i) {
                     d.sent.clear();
+                    d.sent_tr.clear();
                 }
                 i
             }
@@ -437,12 +500,14 @@ impl Conn<'_> {
                 self.details.push(DetailTopic {
                     stream: stream.to_owned(),
                     sent: Vec::new(),
+                    sent_tr: Vec::new(),
                 });
                 self.details.len() - 1
             }
         };
         self.send_detail(i);
         self.sync_psi(i);
+        self.sync_tr101290(i);
     }
 
     /// The adapter hub, or an error to the client when this server runs no adapters.
@@ -528,6 +593,19 @@ impl Conn<'_> {
         }
     }
 
+    /// Sends `nodes.update` when the list of other servers changed since the last message.
+    /// Latest wins, like the link topic; the managed servers are read from the cache the
+    /// servers overview keeps (refreshed in the background).
+    fn nodes_tick(&mut self) {
+        if !self.topics.nodes {
+            return;
+        }
+        let now = crate::routes::nodes::live(self.api);
+        if let Some(update) = nodes_change(&mut self.nodes_last, now) {
+            self.send(&ServerMessage::NodesUpdate(Box::new(update)));
+        }
+    }
+
     fn adapters_tick(&mut self) {
         let Some(hub) = self.api.adapters().cloned() else {
             return;
@@ -583,6 +661,12 @@ impl Conn<'_> {
                     self.send(&ServerMessage::ProvisioningChanged(ProvisioningChanged {
                         revision,
                     }));
+                }
+                "nodes" => {
+                    let overview = crate::routes::nodes::live(self.api);
+                    self.topics.nodes = true;
+                    self.nodes_last = Some(overview.clone());
+                    self.send(&ServerMessage::NodesSnapshot(Box::new(overview)));
                 }
                 "adapters" => {
                     if let Some(hub) = self.adapter_hub() {
@@ -655,6 +739,10 @@ impl Conn<'_> {
                     self.cluster_last = None;
                 }
                 "provisioning" => self.topics.provisioning = false,
+                "nodes" => {
+                    self.topics.nodes = false;
+                    self.nodes_last = None;
+                }
                 "streams" => self.topics.streams = false,
                 "multiplexes" => self.topics.multiplexes = false,
                 "system" => self.topics.system = false,
@@ -727,6 +815,7 @@ impl Conn<'_> {
         while i < self.details.len() {
             if self.send_detail(i) {
                 self.sync_psi(i);
+                self.sync_tr101290(i);
                 i += 1;
             } else {
                 let gone = self.details.remove(i).stream;
@@ -992,6 +1081,7 @@ where
         cas_last: None,
         link_last: None,
         cluster_last: None,
+        nodes_last: None,
     };
     conn.hello();
 
@@ -1092,6 +1182,7 @@ where
                 conn.cas_tick();
                 conn.link_tick();
                 conn.cluster_tick();
+                conn.nodes_tick();
             }
             _ = check.tick() => {}
         }
@@ -1205,6 +1296,47 @@ mod tests {
         let update =
             serde_json::to_value(ServerMessage::ClusterUpdate(Box::new(live))).expect("serialises");
         assert_eq!(update["type"], "cluster.update");
+    }
+
+    fn nodes(legacy_peers: u32) -> NodesOverview {
+        NodesOverview {
+            this: crate::dto::NodesSelf {
+                id: None,
+                cluster: false,
+                link_id: None,
+            },
+            legacy: crate::dto::NodesLegacy {
+                peers: legacy_peers,
+                ..crate::dto::NodesLegacy::default()
+            },
+            nodes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_nodes_topic_sends_only_what_changed_and_the_latest_state() {
+        let mut last = Some(nodes(1));
+        assert_eq!(nodes_change(&mut last, nodes(1)), None);
+        assert_eq!(nodes_change(&mut last, nodes(2)), Some(nodes(2)));
+        assert_eq!(nodes_change(&mut last, nodes(2)), None);
+        // Several changes between ticks collapse into the newest state (last wins).
+        assert_eq!(nodes_change(&mut last, nodes(3)), Some(nodes(3)));
+        assert_eq!(nodes_change(&mut last, nodes(4)), Some(nodes(4)));
+        // After an unsubscribe the first state is always sent.
+        let mut none = None;
+        assert_eq!(nodes_change(&mut none, nodes(0)), Some(nodes(0)));
+    }
+
+    #[test]
+    fn the_nodes_messages_are_named_like_the_other_topics() {
+        let snapshot = serde_json::to_value(ServerMessage::NodesSnapshot(Box::new(nodes(1))))
+            .expect("serialises");
+        assert_eq!(snapshot["type"], "nodes.snapshot");
+        assert_eq!(snapshot["legacy"]["peers"], 1);
+        assert_eq!(snapshot["self"]["cluster"], false);
+        let update = serde_json::to_value(ServerMessage::NodesUpdate(Box::new(nodes(0))))
+            .expect("serialises");
+        assert_eq!(update["type"], "nodes.update");
     }
 
     #[test]

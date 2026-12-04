@@ -5,7 +5,33 @@ use std::time::Instant;
 
 use super::*;
 
+/// Raises the soft limit of open files of the test process to the hard limit, once, as the
+/// packaged service does (`LimitNOFILE`). The tests share one process and run in parallel, and
+/// every libsrt caller has a UDP socket of its own that libsrt closes a while after the caller
+/// is gone: the flood test alone holds a few hundred, which together with the other tests
+/// exceeds the common default of 1024 and makes their sockets fail (EMFILE: "Connection setup
+/// failure", "handshake failed", or a caller that never reaches its listener).
+fn raise_fd_limit() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+        let limit = getrlimit(Resource::Nofile);
+        // An unlimited hard limit (macOS) is not a valid soft limit there: 65536 is plenty.
+        let want = limit.maximum.unwrap_or(65_536).min(65_536);
+        if limit.current.is_some_and(|current| current < want) {
+            let raised = Rlimit {
+                current: Some(want),
+                maximum: limit.maximum,
+            };
+            if let Err(e) = setrlimit(Resource::Nofile, raised) {
+                eprintln!("cannot raise the limit of open files to {want}: {e}");
+            }
+        }
+    });
+}
+
 fn free_port() -> u16 {
+    raise_fd_limit();
     std::net::UdpSocket::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -14,6 +40,7 @@ fn free_port() -> u16 {
 }
 
 fn opts(pass: Option<&str>, keylen: u8) -> SrtOptions {
+    raise_fd_limit();
     SrtOptions {
         passphrase: pass.map(|p| SrtPassphrase::new(p).unwrap()),
         pbkeylen: keylen,
@@ -26,7 +53,11 @@ fn opts(pass: Option<&str>, keylen: u8) -> SrtOptions {
 /// Runs a listener that takes one request; returns the server and what `accept` gave.
 async fn serve_one(port: u16, o: SrtOptions) -> (SrtServer, Result<SrtConnection, SrtError>) {
     let mut server = SrtServer::bind(port, &o, None).await.unwrap();
-    let request = server.next_request().await.unwrap();
+    // Bounded, so a caller that never reaches the listener fails the test instead of hanging it.
+    let request = tokio::time::timeout(Duration::from_secs(10), server.next_request())
+        .await
+        .expect("no caller reached the listener")
+        .unwrap();
     let accepted = request.accept().await;
     (server, accepted)
 }
@@ -502,23 +533,179 @@ async fn fec_filter_connects_and_counts_filter_packets() {
     assert!(tx.to_json()["tx_filter_extra"].as_u64().unwrap() >= 8);
 }
 
+fn ifa(name: &str, ip: &str, index: u32) -> ifaddr::IfAddr {
+    ifaddr::IfAddr {
+        name: name.to_owned(),
+        ip: ip.parse().unwrap(),
+        index,
+    }
+}
+
+fn sample_interfaces() -> Vec<ifaddr::IfAddr> {
+    vec![
+        ifa("eth0", "192.0.2.10", 2),
+        ifa("lo", "127.0.0.1", 1),
+        ifa("eth0", "192.0.2.11", 2),
+        ifa("eth0", "2001:db8::10", 2),
+        ifa("eth0", "fe80::1", 2),
+        ifa("lo", "::1", 1),
+    ]
+}
+
 #[test]
 fn an_interface_resolves_to_all_its_addresses() {
-    let list = vec![
-        ("eth0".to_owned(), Ipv4Addr::new(192, 0, 2, 10)),
-        ("lo".to_owned(), Ipv4Addr::LOCALHOST),
-        ("eth0".to_owned(), Ipv4Addr::new(192, 0, 2, 11)),
-    ];
-    assert_eq!(
-        addresses_of(&list, "eth0").unwrap(),
-        vec![
-            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)),
-            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 11))
-        ]
-    );
-    let e = addresses_of(&list, "eth9").unwrap_err();
+    let list = sample_interfaces();
+    let ips = |v, ll| select_addrs(&list, "eth0", v, ll).unwrap();
+    let v4: Vec<IpAddr> = vec!["192.0.2.10".parse().unwrap(), "192.0.2.11".parse().unwrap()];
+    // The default (v4) is what an interface name always did.
+    assert_eq!(ips(SrtIpVersion::V4, false).ips, v4);
+    assert_eq!(ips(SrtIpVersion::V4, true).ips, v4);
+    // v6: global addresses only, the link-local one on request, with its scope.
+    let v6 = ips(SrtIpVersion::V6, false);
+    assert_eq!(v6.ips, vec!["2001:db8::10".parse::<IpAddr>().unwrap()]);
+    let v6ll = ips(SrtIpVersion::V6, true);
+    assert_eq!(v6ll.ips.len(), 2);
+    assert_eq!(v6ll.scope, 2);
+    let both = ips(SrtIpVersion::Both, true);
+    assert_eq!(both.ips.len(), 4);
+    assert_eq!(&both.ips[..2], &v4[..]);
+    let e = select_addrs(&list, "eth9", SrtIpVersion::V4, false).unwrap_err();
     assert!(e.to_string().contains("not found or has no IPv4 address"));
+    // `both` on an interface without IPv6 is just its IPv4 addresses.
+    let plain = vec![ifa("eth1", "192.0.2.50", 3)];
+    assert_eq!(
+        select_addrs(&plain, "eth1", SrtIpVersion::Both, false)
+            .unwrap()
+            .ips
+            .len(),
+        1
+    );
+    let e = select_addrs(&plain, "eth1", SrtIpVersion::V6, false).unwrap_err();
+    assert!(e.to_string().contains("has no global IPv6 address"));
     assert!(interface_ipv4s("no-such-if0").is_err());
+}
+
+#[test]
+fn link_local_addresses_are_recognised() {
+    assert!(is_link_local_v6(&"fe80::1".parse().unwrap()));
+    assert!(is_link_local_v6(&"febf::1".parse().unwrap()));
+    assert!(!is_link_local_v6(&"fec0::1".parse().unwrap()));
+    assert!(!is_link_local_v6(&"2001:db8::1".parse().unwrap()));
+    assert!(!is_link_local_v6(&"127.0.0.1".parse().unwrap()));
+}
+
+/// A listener on `::1` takes a caller on `::1`, and reports its address as `[::1]:port`.
+/// Skipped where the machine has no IPv6 loopback.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listener_serves_ipv6_loopback() {
+    let v6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
+    if std::net::UdpSocket::bind((v6, 0)).is_err() {
+        eprintln!("no IPv6 loopback, skipped");
+        return;
+    }
+    let o = SrtOptions {
+        local_ip: Some(v6),
+        connect_timeout: Duration::from_secs(2),
+        ..SrtOptions::default()
+    };
+    let mut server = SrtServer::bind(0, &o, None).await.unwrap();
+    let addr = server.local_addr();
+    assert!(addr.is_ipv6(), "{addr}");
+    assert!(addr.to_string().starts_with("[::1]:"), "{addr}");
+    let copts = o.clone();
+    let caller =
+        tokio::spawn(async move { connect(&format!("[::1]:{}", addr.port()), &copts).await });
+    let sender = server.next_request().await.unwrap().accept().await.unwrap();
+    let mut caller = caller.await.unwrap().unwrap();
+    sender.send(&[7; 1316]).unwrap();
+    let got = tokio::time::timeout(Duration::from_secs(3), caller.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.len(), 1316);
+}
+
+/// Two IPv6 listeners (`::1` and a second address is not available everywhere), so this
+/// checks a listener list with an IPv4 and an IPv6 address on one port.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listener_serves_ipv4_and_ipv6_loopback_on_one_port() {
+    if std::net::UdpSocket::bind("[::1]:0").is_err() {
+        eprintln!("no IPv6 loopback, skipped");
+        return;
+    }
+    let ips = vec![
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(Ipv6Addr::LOCALHOST),
+    ];
+    let o = SrtOptions {
+        listen_ips: ips.clone(),
+        connect_timeout: Duration::from_secs(2),
+        ..SrtOptions::default()
+    };
+    let mut server = SrtServer::bind(0, &o, None).await.unwrap();
+    let port = server.local_addr().port();
+    let bound: Vec<IpAddr> = server.local_addrs().iter().map(SocketAddr::ip).collect();
+    assert_eq!(bound, ips);
+    assert!(server.local_addrs().iter().all(|a| a.port() == port));
+    for target in [format!("127.0.0.1:{port}"), format!("[::1]:{port}")] {
+        let t = target.clone();
+        let caller =
+            tokio::spawn(
+                async move { connect(&t, &SrtOptions::default()).await.map(|c| c.peer()) },
+            );
+        let _conn = server.next_request().await.unwrap().accept().await.unwrap();
+        assert!(caller.await.unwrap().is_ok(), "caller to {target}");
+    }
+}
+
+/// A listener bound to the link-local address of a real interface (with its scope id) takes
+/// a caller that connects to the scoped address. Linux only: it needs an interface with an
+/// `fe80::` address (skipped when there is none).
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listener_serves_a_link_local_address_with_its_scope() {
+    let Some(found) = ifaddr::list()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.name != "lo" && is_link_local_v6(&a.ip))
+    else {
+        eprintln!("no interface with a link-local IPv6 address, skipped");
+        return;
+    };
+    let addrs = interface_listen_addrs(&found.name, SrtIpVersion::V6, true).unwrap();
+    assert_eq!(addrs.scope, found.index);
+    assert!(addrs.ips.iter().any(is_link_local_v6));
+    let o = SrtOptions {
+        listen_ips: addrs.ips.clone(),
+        listen_scope: addrs.scope,
+        connect_timeout: Duration::from_secs(2),
+        ..SrtOptions::default()
+    };
+    let mut server = SrtServer::bind(0, &o, None).await.unwrap();
+    let port = server.local_addr().port();
+    let bound = server.local_addrs().to_vec();
+    assert_eq!(bound.len(), addrs.ips.len());
+    let ll = bound
+        .iter()
+        .find(|a| is_link_local_v6(&a.ip()))
+        .expect("a link-local address is bound");
+    // The bound address shows its scope: `[fe80::..%index]:port`.
+    let shown = ll.to_string();
+    assert!(shown.starts_with("[fe80:"), "{shown}");
+    assert!(
+        shown.contains(&format!("%{}]:{port}", found.index)),
+        "{shown}"
+    );
+    let target = shown.clone();
+    let caller = tokio::spawn(async move { connect(&target, &SrtOptions::default()).await });
+    let sender = server.next_request().await.unwrap().accept().await.unwrap();
+    let mut caller = caller.await.unwrap().unwrap();
+    sender.send(&[3; 1316]).unwrap();
+    let got = tokio::time::timeout(Duration::from_secs(3), caller.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.len(), 1316);
 }
 
 /// One listener per address, same port: a caller reaches the server on either of them.
@@ -541,13 +728,19 @@ async fn a_listener_serves_every_address_on_one_port() {
     assert_eq!(bound, ips);
     assert!(server.local_addrs().iter().all(|a| a.port() == port));
     for ip in ips {
-        let caller = tokio::spawn(async move {
-            connect(&format!("{ip}:{port}"), &SrtOptions::default())
-                .await
-                .map(|c| c.peer())
-        });
-        let request = server.next_request().await.unwrap();
+        // The caller keeps its connection until the server has taken it: a caller that hangs
+        // up at once may be gone before the listener accepts it (under load), and the server
+        // then sees a failed handshake instead.
+        let caller =
+            tokio::spawn(
+                async move { connect(&format!("{ip}:{port}"), &SrtOptions::default()).await },
+            );
+        let request = tokio::time::timeout(Duration::from_secs(10), server.next_request())
+            .await
+            .unwrap_or_else(|_| panic!("no caller to {ip} reached the server"))
+            .unwrap();
         let _conn = request.accept().await.unwrap();
-        assert!(caller.await.unwrap().is_ok(), "caller to {ip}");
+        let called = caller.await.unwrap();
+        assert!(called.is_ok(), "caller to {ip}: {called:?}");
     }
 }

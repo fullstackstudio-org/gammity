@@ -12,12 +12,14 @@ const KINDS: Record<string, string> = {
   udp: 'UDP',
   rtp: 'RTP',
   srt: 'SRT',
+  rist: 'RIST',
   http: 'HTTP',
   https: 'HTTP',
   hls: 'HLS',
   rtsp: 'RTSP',
   rtmp: 'RTMP',
   file: 'File',
+  pcap: 'Capture file',
   capture: 'Capture',
   transcode: 'Transcode',
   http_ts: 'HTTP-TS',
@@ -43,6 +45,7 @@ export function inputWords(row: StreamRow): { text: string; title: string } | nu
       detail = [str(input.adapter), typeof input.pnr === 'number' ? `pnr ${input.pnr}` : ''].filter(Boolean).join(', ');
       break;
     case 'file':
+    case 'pcap':
       detail = target.split('/').pop() ?? target;
       break;
     case 'transcode':

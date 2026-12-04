@@ -1,5 +1,6 @@
 // Settings: sections, the schema-driven forms, saving with the review dialog, users and the raw config.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
+import { PORT } from './worker';
 import { readFileSync } from 'node:fs';
 import { SCHEMA, configInFile, confirmSave, login, reviewAndSave, reviewButton, settingsMenu, signedIn, streamsInFile } from './helpers';
 
@@ -117,13 +118,13 @@ test('every settings key has exactly one home in the Settings menu', async () =>
   for (const key of COVERED_TOP_LEVEL) expect(homesOfTopLevel(key), `top-level key ${key}`).toHaveLength(1);
 
   // A whole object belongs to one section (only `settings` and `ui` are shared, key by key, checked above).
-  const wanted = ['http', 'rtmp', 'rtsp', 'srt', 'logging', 'auth', 'users', 'api_tokens', 'drm', 'cas', 'softcam', 'descramble', 'epg', 'monitoring', 'link', 'cluster', 'hooks'];
+  const wanted = ['http', 'rtmp', 'rtsp', 'srt', 'logging', 'auth', 'users', 'api_tokens', 'drm', 'cas', 'softcam', 'descramble', 'epg', 'monitoring', 'link', 'cluster', 'hooks', 'webrtc'];
   for (const key of wanted) {
     const homes = [...SECTIONS, CLUSTER_SECTION].filter((s) => managedKeys(s).includes(key) || (s.owns ?? []).includes(key)).map((s) => s.key);
     expect(homes, `${key} is in sections ${homes.join(', ')}`).toHaveLength(1);
   }
   // Every top-level key of the schema is either one of those, a page of its own, or `settings`.
-  const pagesOfTheirOwn = ['$schema', 'version', 'streams', 'multiplexes', 'adapters', 'transcoders', 'transcode_profiles', 'settings', 'ui'];
+  const pagesOfTheirOwn = ['$schema', 'version', 'streams', 'multiplexes', 'adapters', 'transcoders', 'transcode_profiles', 'provisioning', 'settings', 'ui', 'nodes'];
   for (const key of Object.keys(schema.properties)) {
     expect(wanted.includes(key) || pagesOfTheirOwn.includes(key), `top-level key ${key} has no home`).toBe(true);
   }
@@ -231,12 +232,12 @@ test('settings: change the log level and add an http listener, review the diff a
 
   await page.goto('/#/settings/network');
   await page.getByRole('region', { name: 'Listeners', exact: true }).getByRole('button', { name: 'Add listener' }).click();
-  await page.getByRole('region', { name: 'listener 2' }).getByLabel(/^Bind/).fill('127.0.0.1:18099');
+  await page.getByRole('region', { name: 'listener 2' }).getByLabel(/^Bind/).fill(`127.0.0.1:${PORT + 19}`);
   await reviewAndSave(page);
   await expect(page.getByText(/^Saved \(/).last()).toBeVisible();
   await expect
     .poll(() => (configInFile().http.listeners as { bind: string }[]).map((l) => l.bind))
-    .toEqual([`127.0.0.1:${process.env.GAMMITY_E2E_PORT ?? 18080}`, '127.0.0.1:18099']);
+    .toEqual([`127.0.0.1:${PORT}`, `127.0.0.1:${PORT + 19}`]);
 });
 
 async function setFeature(page: Page, name: string, on: boolean) {

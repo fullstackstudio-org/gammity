@@ -1,7 +1,7 @@
 // The debug tools of the Analysis tab with a mocked server answer: the probe reads as a summary
 // (state, facts, the PIDs per program) with the raw response closed behind a disclosure, and a
 // capture shows its progress and ends in a download row.
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { login } from './helpers';
 
 const pid = (n: number, kind: string, label: string, extra: Record<string, unknown> = {}) => ({

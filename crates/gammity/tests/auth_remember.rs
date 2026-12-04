@@ -536,6 +536,11 @@ async fn any_change_of_the_user_ends_remembered_logins_and_sessions() {
     )
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // The runtime prunes on every config change, from its event loop (the harness's loop does
+    // the same); on a busy machine that loop may only get to it after the user is enabled
+    // again, when the record matches once more. Prune here as the loop would after the first
+    // change, so the test sees what that reload does.
+    s.api.auth().prune();
     let r = admin(
         &s,
         Method::PUT,

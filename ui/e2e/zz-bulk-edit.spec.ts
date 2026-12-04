@@ -3,16 +3,16 @@
 // The bulk editor page of the streams (#/streams/+bulk): "mixed" values, only touched fields are
 // written, the review shows one collapsed diff per stream, and saving is one request.
 
-import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page } from './test';
+import { CONFIG, PORT } from './worker';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..', '..');
-const CONFIG = join(here, '.run', 'config.json');
 const PASSWORD = 'e2e-password-1';
-const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
+const port = PORT;
 
 interface FileStream {
   id: string;
@@ -47,7 +47,8 @@ const input = (descramble?: unknown) => ({
   ...(descramble ? { descramble } : {}),
 });
 
-test.beforeAll(async ({ playwright }) => {
+test.beforeAll(async ({ playwright, gammity }, testInfo) => {
+  await gammity.forFile(testInfo.file);
   const { api, csrf, rev } = await admin(playwright);
   // be-a has no constant bit rate and opts out of descrambling; be-b has a rate of its own.
   const streams = [

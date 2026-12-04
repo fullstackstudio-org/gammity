@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Every table type the TSDuck import knows, with the typed descriptors. Compiled with
+     TSDuck 3.45 into tables.bin: `tstabcomp -o tables.bin tables.xml`. Example values only.
+     The present/following EIT has one event: with two, TSDuck packs both into section 0,
+     where gammity sends the following event in section 1 (EN 300 468, TS 101 211). -->
+<tsduck>
+  <PAT transport_stream_id="0x0001" network_PID="0x0010">
+    <service service_id="1" program_map_PID="0x0100"/>
+    <service service_id="2" program_map_PID="0x0200"/>
+  </PAT>
+  <PMT service_id="1" PCR_PID="0x0101">
+    <CA_descriptor CA_system_id="0x0100" CA_PID="0x1B58"><private_data>0102</private_data></CA_descriptor>
+    <registration_descriptor format_identifier="0x48455643"/>
+    <component stream_type="0x1B" elementary_PID="0x0101"/>
+    <component stream_type="0x03" elementary_PID="0x0102">
+      <ISO_639_language_descriptor><language code="eng" audio_type="0"/><language code="nld" audio_type="3"/></ISO_639_language_descriptor>
+      <stream_identifier_descriptor component_tag="2"/>
+    </component>
+    <component stream_type="0x06" elementary_PID="0x0103">
+      <generic_descriptor tag="0x6A">00</generic_descriptor>
+    </component>
+  </PMT>
+  <CAT>
+    <CA_descriptor CA_system_id="0x0B00" CA_PID="0x1B59"/>
+  </CAT>
+  <NIT network_id="8720">
+    <network_name_descriptor network_name="Example Net"/>
+    <transport_stream transport_stream_id="1001" original_network_id="8720">
+      <service_list_descriptor>
+        <service service_id="101" service_type="0x19"/>
+        <service service_id="102" service_type="0x01"/>
+      </service_list_descriptor>
+      <cable_delivery_system_descriptor frequency="378,000,000" FEC_outer="RS" modulation="256-QAM" symbol_rate="6,900,000" FEC_inner="undefined"/>
+      <private_data_specifier_descriptor private_data_specifier="eacem"/>
+      <eacem_logical_channel_number_descriptor>
+        <service service_id="101" logical_channel_number="1"/>
+        <service service_id="102" logical_channel_number="2" visible_service="false"/>
+      </eacem_logical_channel_number_descriptor>
+    </transport_stream>
+    <transport_stream transport_stream_id="1002" original_network_id="8720">
+      <satellite_delivery_system_descriptor frequency="11,727,000,000" orbital_position="19.2" west_east_flag="east" polarization="vertical" roll_off="0.35" modulation_system="DVB-S2" modulation_type="8PSK" symbol_rate="27,500,000" FEC_inner="3/4"/>
+    </transport_stream>
+    <transport_stream transport_stream_id="1003" original_network_id="8720">
+      <terrestrial_delivery_system_descriptor centre_frequency="474,000,000" bandwidth="8MHz" priority="HP" no_time_slicing="true" no_MPE_FEC="true" constellation="64-QAM" hierarchy_information="0" code_rate_HP_stream="2/3" code_rate_LP_stream="1/2" guard_interval="1/8" transmission_mode="8k" other_frequency="false"/>
+    </transport_stream>
+  </NIT>
+  <BAT bouquet_id="5">
+    <metadata PID="17"/>
+    <bouquet_name_descriptor bouquet_name="Bouquet"/>
+    <transport_stream transport_stream_id="1001" original_network_id="8720">
+      <service_list_descriptor><service service_id="101" service_type="0x19"/></service_list_descriptor>
+    </transport_stream>
+  </BAT>
+  <SDT transport_stream_id="1001" original_network_id="8720">
+    <service service_id="101" EIT_schedule="true" EIT_present_following="true" running_status="running" CA_mode="false">
+      <service_descriptor service_type="0x19" service_provider_name="Example" service_name="News HD"/>
+    </service>
+    <service service_id="102" running_status="not-running" CA_mode="true">
+      <service_descriptor service_type="0x01" service_provider_name="Example" service_name="Sports"/>
+      <data_broadcast_id_descriptor data_broadcast_id="0x0106"><selector_bytes>01</selector_bytes></data_broadcast_id_descriptor>
+    </service>
+  </SDT>
+  <EIT type="pf" service_id="101" transport_stream_id="1001" original_network_id="8720">
+    <event event_id="1" start_time="2026-12-03 20:00:00" duration="01:00:00" running_status="running">
+      <short_event_descriptor language_code="eng"><event_name>News</event_name><text>Today</text></short_event_descriptor>
+      <extended_event_descriptor descriptor_number="0" last_descriptor_number="0" language_code="eng">
+        <item><description>Director</description><name>X</name></item>
+        <text>More about it</text>
+      </extended_event_descriptor>
+      <content_descriptor><content content_nibble_level_1="2" content_nibble_level_2="0" user_byte="0"/></content_descriptor>
+      <parental_rating_descriptor><country country_code="NLD" rating="9"/></parental_rating_descriptor>
+      <component_descriptor stream_content="5" component_type="0x0B" component_tag="1" language_code="nld" text="HD"/>
+    </event>
+  </EIT>
+  <EIT type="1" actual="false" service_id="101" transport_stream_id="1001" original_network_id="8720" last_table_id="0x62">
+    <event event_id="3" start_time="2026-12-04 20:00:00" duration="01:00:00"/>
+  </EIT>
+  <TDT UTC_time="2026-12-03 20:00:00"/>
+  <TOT UTC_time="2026-12-03 20:00:00">
+    <local_time_offset_descriptor>
+      <region country_code="NLD" country_region_id="0" local_time_offset="60" time_of_change="2027-03-28 01:00:00" next_time_offset="120"/>
+      <region country_code="BRA" country_region_id="2" local_time_offset="-180" time_of_change="2027-03-28 01:00:00" next_time_offset="-180"/>
+    </local_time_offset_descriptor>
+  </TOT>
+  <AIT application_type="0x0010" test_application_flag="false">
+    <metadata PID="0x1F00"/>
+    <transport_protocol_descriptor transport_protocol_label="1">
+      <http><url base="http://example.com/app/"><extension value="x"/></url></http>
+    </transport_protocol_descriptor>
+    <application control_code="1">
+      <application_identifier organization_id="0x1234" application_id="5"/>
+      <application_descriptor service_bound="true" visibility="3" application_priority="1">
+        <profile application_profile="0x0000" version="1.1.1"/>
+        <transport_protocol label="1"/>
+      </application_descriptor>
+      <application_name_descriptor><language code="eng" application_name="App"/></application_name_descriptor>
+      <simple_application_location_descriptor initial_path="index.html"/>
+      <transport_protocol_descriptor transport_protocol_label="2">
+        <object_carousel component_tag="5"/>
+      </transport_protocol_descriptor>
+    </application>
+  </AIT>
+  <generic_long_table table_id="0x80" table_id_ext="7">
+    <metadata PID="0x0300"/>
+    <section>010203</section>
+    <section>04</section>
+  </generic_long_table>
+  <generic_short_table table_id="0x72">abcdef</generic_short_table>
+</tsduck>

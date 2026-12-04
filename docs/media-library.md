@@ -79,8 +79,55 @@ server), the **Used by** list (also for its variants), the **Variants** list, **
 editor), a file with ready variants shows a **Version** choice under it: the original (the default) or a variant. The
 path of the chosen version is what the stream keeps.
 
-`GET /api/v1/media/{id}/file` sends the stored file itself as a download. A file cannot be replaced under the same name:
-upload the new file, choose it where the old one was used, then delete the old one.
+`GET /api/v1/media/{id}/file` sends the stored file itself as a download. To change the content of a file under the same
+name, see [Replace file](#replace-file).
+
+## Play a video
+
+The page of a video has a **Preview** with a player, and the chosen file of a fallback or input control has a **Preview**
+button that opens the same player in a dialog. A browser cannot play a raw transport stream in a `<video>`, so the
+dashboard reads the file with mpegts.js (the player of the live view, loaded when you press play; no ffmpeg and no
+conversion on the server). The bytes come from `GET /api/v1/media/{id}/play`: the stored file, `Content-Disposition:
+inline`, `Accept-Ranges: bytes`, a single `Range` answered with `206` (or `416` beyond the end; several ranges are
+answered with the whole file), and the same login or token as every other `/api/v1` route, any dashboard role. The player
+reads a few minutes ahead and goes on with a range request, so a 500 MiB file is never loaded at once. Seeking works
+within what the player has buffered (a transport stream has no index to jump with); the length shown comes from the
+upload.
+
+Whether a browser can show the video depends on its codecs, which gammity reads with ffmpeg at upload (`video_codec` and
+`audio_codec` of the item, also for files stored before: read on the first request of the file). The check is the one of the
+live player: H.264 and HEVC video and AAC, MP3, AC-3 or E-AC-3 audio play where the browser decodes them; MPEG-2 video,
+MPEG-4 part 2 and MP2 or DTS audio never do.
+
+- **The browser decodes it**: press play.
+- **The video cannot be decoded** (MPEG-2, for instance): the page says which codec ("This browser cannot play MPEG-2
+  video.") and offers **Make a browser preview**: a variant of H.264 + AAC at 480p at most, made with the existing
+  [variant queue](#making-one) (one video at a time, progress on the page). When it is ready the player plays it
+  instead of the original ("Playing the browser preview") and the original stays as it is.
+- **Only the sound cannot be decoded** (AC-3 in a browser without it): the video plays without sound, with a note, and the
+  same button makes a preview in which only the sound is encoded (the video is copied, so it takes seconds).
+- **Codecs not known** (no ffmpeg): the player simply tries.
+- A browser preview needs an operator and ffmpeg on the server; without ffmpeg the page says so.
+- A picture keeps its image preview.
+
+## Replace file
+
+**Replace file** on the page of a file (operators) puts a new upload under the same id, name and path:
+`PUT /api/v1/media/{id}/file` with `multipart/form-data` and one file part. Streams that use the file keep using it, and
+they pick up the new content the next time they open the file (the old content stays readable for a stream that has it open, because the new file is moved into place in one step). The
+new file is checked like an upload (content, size limit, ffmpeg checks, an MP4 is converted) and refused when:
+
+- it is not the same kind and stored format: a PNG is replaced by a PNG, a JPEG by a JPEG, a video (TS, or an MP4 that
+  becomes TS) by a video (`422 media_format_mismatch`). The path of a stream's input ends in the format, so a PNG
+  that became a JPEG would break the streams that use it; upload that as a new file and choose it where the old one was used;
+- the file has **variants** (`409 media_has_variants`): they were made from the old content and would no longer match
+  it. Delete them (or keep them and upload a new file instead) and replace afterwards, then make the variants again. The
+  button is off with that reason while the file has variants;
+- it is a variant itself (`409 media_is_variant`): make the variant again from its original instead.
+
+The display name, the creation time and the id stay; the size, resolution, duration and codecs follow the new file, and the
+thumbnail is made again. It is recorded in the audit log as `media.replace`. Replacing is an operator action and cannot
+be undone.
 
 ## Set the fallback of many streams
 
@@ -234,5 +281,5 @@ The upload is streamed to disk and refused as soon as it passes the limit; nothi
 
 Every dashboard role can read the library and the thumbnails. Uploading, renaming and deleting are operator actions.
 Changing the fallback of streams is a config change (administrators). The audit log has `media.upload` (with the ids,
-names and sizes), `media.rename` (from and to), `media.delete` (with the variants removed along) and `media.variant`
-(the source, the original and the recipe). Making a variant is an operator action.
+names and sizes), `media.rename` (from and to), `media.delete` (with the variants removed along), `media.variant`
+(the source, the original and the recipe) and `media.replace` (the id and name). Making a variant is an operator action.

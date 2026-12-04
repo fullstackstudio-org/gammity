@@ -14,7 +14,7 @@
   import TestResult, { type TestOutcome } from './TestResult.svelte';
 
   /** Exporter types that send events: the test sends a message. */
-  const ALERT_TYPES = ['webhook', 'slack', 'telegram', 'email'];
+  const ALERT_TYPES = ['webhook', 'slack', 'teams', 'telegram', 'email', 'pagerduty', 'opsgenie'];
 
   type Obj = Record<string, unknown>;
 

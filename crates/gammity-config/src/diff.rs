@@ -59,7 +59,8 @@
 //!
 //! `rtmp` restarts only the RTMP server ([`SectionAction::RestartRtmpServer`]): connected
 //! publishers reconnect, streams keep running. `rtsp` likewise restarts only the RTSP server
-//! ([`SectionAction::RestartRtspServer`]): its players reconnect.
+//! ([`SectionAction::RestartRtspServer`]): its players reconnect. `webrtc` restarts only the
+//! WebRTC server ([`SectionAction::RestartWebRtcServer`]): its viewers reconnect.
 //!
 //! `transcoders`, `transcode_profiles` and `settings.transcoding` are applied live as far as the
 //! config goes (the process supervision is the transcoder manager's); a changed `transcode` input
@@ -238,6 +239,8 @@ pub enum Section {
     Rtmp,
     /// `rtsp`.
     Rtsp,
+    /// `webrtc`.
+    WebRtc,
     /// `transcoders` and `transcode_profiles`; the changed lists are named in
     /// [`SectionDiff::fields`].
     Transcoders,
@@ -249,6 +252,10 @@ pub enum Section {
     /// `drm`: the key providers (AD-67). The outputs that name a changed or removed
     /// provider restart (their streams are listed with [`StreamChange::ReconcileOutputs`]).
     Drm,
+    /// `nodes`: the changed entries are named in [`SectionDiff::fields`]. Always live: what a
+    /// node change does is applied through the runtime lists it resolves into, and reported
+    /// there too ([`Section::Link`], [`Section::Cluster`]).
+    Nodes,
 }
 
 impl Section {
@@ -271,9 +278,11 @@ impl Section {
             Self::Cas => "cas",
             Self::Rtmp => "rtmp",
             Self::Rtsp => "rtsp",
+            Self::WebRtc => "webrtc",
             Self::Transcoders => "transcoders",
             Self::Cluster => "cluster",
             Self::Link => "link",
+            Self::Nodes => "nodes",
             Self::Drm => "drm",
         }
     }
@@ -306,6 +315,9 @@ pub enum SectionAction {
     /// The RTSP server restarts with the new settings: its players are disconnected and
     /// reconnect; streams do not restart.
     RestartRtspServer,
+    /// The WebRTC server restarts with the new settings: its viewers are disconnected and
+    /// reconnect; streams do not restart.
+    RestartWebRtcServer,
 }
 
 impl SectionAction {
@@ -322,6 +334,7 @@ impl SectionAction {
             Self::ReconnectCas => "reconnect_cas",
             Self::RestartRtmpServer => "restart_rtmp_server",
             Self::RestartRtspServer => "restart_rtsp_server",
+            Self::RestartWebRtcServer => "restart_webrtc_server",
         }
     }
 }
@@ -824,7 +837,20 @@ fn sections(old: &Config, new: &Config) -> Vec<SectionDiff> {
         old.rtsp != new.rtsp,
         SectionAction::RestartRtspServer,
     );
+    whole(
+        Section::WebRtc,
+        old.webrtc != new.webrtc,
+        SectionAction::RestartWebRtcServer,
+    );
     whole(Section::Link, old.link != new.link, SectionAction::Live);
+    let nodes = node_fields(old, new);
+    if !nodes.is_empty() {
+        out.push(SectionDiff {
+            section: Section::Nodes,
+            action: SectionAction::Live,
+            fields: nodes,
+        });
+    }
     let providers = changed_providers(old, new)
         .into_iter()
         .chain(
@@ -984,6 +1010,39 @@ fn cluster_sections(old: &Config, new: &Config, out: &mut Vec<SectionDiff>) {
             });
         }
     }
+}
+
+/// The nodes that were added, removed or changed, as `nodes[<id>]` (removed ones first, then
+/// the new order). An entry is the same node when relation and id match; an id that two
+/// relations share (a mutual pair) is named `nodes[<relation>:<id>]`.
+fn node_fields(old: &Config, new: &Config) -> Vec<String> {
+    use crate::model::Node;
+    let same = |a: &Node, b: &Node| a.relation() == b.relation() && a.id() == b.id();
+    let name = |n: &Node| {
+        let shared = old
+            .nodes
+            .iter()
+            .chain(&new.nodes)
+            .any(|o| o.id() == n.id() && o.relation() != n.relation());
+        if shared {
+            format!("nodes[{}:{}]", n.relation().as_str(), n.id())
+        } else {
+            format!("nodes[{}]", n.id())
+        }
+    };
+    let mut out = Vec::new();
+    for o in &old.nodes {
+        if !new.nodes.iter().any(|n| same(o, n)) {
+            out.push(name(o));
+        }
+    }
+    for n in &new.nodes {
+        if old.nodes.iter().find(|o| same(o, n)) != Some(n) {
+            out.push(name(n));
+        }
+    }
+    out.dedup();
+    out
 }
 
 /// The CA systems that were added, removed or changed, as `cas[<id>]` (removed ones first,
@@ -2026,6 +2085,21 @@ mod tests {
         assert_eq!(d.sections.len(), 1);
         assert_eq!(d.sections[0].section, Section::Rtsp);
         assert_eq!(d.sections[0].fields, vec!["rtsp"]);
+    }
+
+    #[test]
+    fn webrtc_changes_restart_only_the_webrtc_server() {
+        let a = config(&stream("a", OUT_UDP), "");
+        let b = config(
+            &stream("a", OUT_UDP),
+            r#""webrtc": { "listen": "0.0.0.0:18189" },"#,
+        );
+        let d = diff(&a, &b);
+        assert_eq!(d.stream("a"), Some(StreamChange::Unchanged));
+        assert!(d.needs(SectionAction::RestartWebRtcServer));
+        assert!(!d.needs(SectionAction::RestartStreams));
+        assert_eq!(d.sections.len(), 1);
+        assert_eq!(d.sections[0].section, Section::WebRtc);
     }
 
     #[test]

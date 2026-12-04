@@ -115,6 +115,32 @@ fn config(token_hash: &str, link_output: &str, dvr: &str) -> String {
 
 const LINK_OUTPUT: &str = r#"{ "type": "link", "id": "link" }"#;
 
+/// `text` with the peers written as downstream nodes (`nodes[]`) when `nodes` is set.
+fn spelled(text: String, nodes: bool) -> String {
+    if !nodes {
+        return text;
+    }
+    let mut doc: Value = serde_json::from_str(&text).unwrap();
+    let peers = doc["link"]
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("peers")
+        .unwrap();
+    let nodes: Vec<Value> = peers
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            let mut n = serde_json::Map::new();
+            n.insert("relation".to_owned(), "downstream".into());
+            n.extend(p.as_object().unwrap().clone());
+            Value::Object(n)
+        })
+        .collect();
+    doc["nodes"] = Value::Array(nodes);
+    serde_json::to_string_pretty(&doc).unwrap()
+}
+
 fn keys(secret: &str) -> SigningKeys {
     SigningKeys::single(LINK, secret.as_bytes())
 }
@@ -165,17 +191,26 @@ struct Rig {
     base: String,
     seen: Mutex<Vec<Seen>>,
     dvr: String,
+    /// The peers are written in `nodes[]`.
+    nodes: bool,
+    /// The API token of the config (`api_tokens`), for `/api/v1/`.
+    token: String,
 }
 
 impl Rig {
     async fn start(tag: &str) -> Self {
-        let (_token, token_hash) = gammity_api::auth::new_api_token().unwrap();
+        Self::start_as(tag, false).await
+    }
+
+    async fn start_as(tag: &str, nodes: bool) -> Self {
+        let (token, token_hash) = gammity_api::auth::new_api_token().unwrap();
         let dvr = std::env::temp_dir()
             .join(format!("gammity-DVRPATHMARK-{tag}-{}", std::process::id()))
             .display()
             .to_string();
         let _ = std::fs::remove_dir_all(&dvr);
-        let server = Server::start(tag, &config(&token_hash, LINK_OUTPUT, &dvr)).await;
+        let server =
+            Server::start(tag, &spelled(config(&token_hash, LINK_OUTPUT, &dvr), nodes)).await;
         let app = server
             .app
             .clone()
@@ -193,6 +228,8 @@ impl Rig {
             base,
             seen: Mutex::new(Vec::new()),
             dvr,
+            nodes,
+            token,
         };
         rig.wait_for(
             "ch1 on air and recording",
@@ -315,7 +352,7 @@ impl Rig {
         let current: Value =
             serde_json::from_str(&std::fs::read_to_string(&self.server.path).unwrap()).unwrap();
         let token_hash = current["api_tokens"][0]["token_hash"].as_str().unwrap();
-        config(token_hash, link_output, &self.dvr)
+        spelled(config(token_hash, link_output, &self.dvr), self.nodes)
     }
 
     fn rewrite(&self, link_output: &str) {
@@ -339,7 +376,17 @@ fn assert_no(text: &str, markers: &[&str], who: &str, what: &str) {
 
 #[tokio::test]
 async fn no_link_answer_carries_a_secret_an_address_a_path_or_what_is_not_shared() {
-    let rig = Rig::start("link-leak").await;
+    scan_every_answer("link-leak", false).await;
+}
+
+/// The same with the peers written as downstream nodes (`nodes[]`).
+#[tokio::test]
+async fn no_link_answer_leaks_with_the_peers_written_as_nodes() {
+    scan_every_answer("link-leak-nodes", true).await;
+}
+
+async fn scan_every_answer(tag: &str, nodes: bool) {
+    let rig = Rig::start_as(tag, nodes).await;
     let others = |me: &str| -> Vec<&'static str> {
         [EDGE, PARTNER, NARROW, OFF]
             .into_iter()
@@ -446,6 +493,32 @@ async fn no_link_answer_carries_a_secret_an_address_a_path_or_what_is_not_shared
 async fn the_descriptor_follows_the_share_the_facilities_and_the_stream() {
     let rig = Rig::start("link-descriptor").await;
 
+    // With peers the link's SRT listener runs on an automatic port (no `link.srt_port`). The
+    // descriptor offers SRT only once that listener is bound, so wait for it rather than race
+    // the bind.
+    rig.wait_for(
+        "the SRT transport",
+        |d| d["transports"].as_array().is_some_and(|t| t.len() == 2),
+        "ch1",
+    )
+    .await;
+    let bearer = format!("Bearer {}", rig.token);
+    let reply = rig
+        .server
+        .call(
+            Method::GET,
+            "/api/v1/link",
+            "127.0.0.1",
+            &[("authorization", bearer.as_str())],
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let link = reply.json()["data"].clone();
+    assert_eq!(link["srt"]["automatic"], true, "{link}");
+    assert_eq!(link["srt"]["listening"], true, "{link}");
+    let srt_port = link["srt"]["port"].as_u64().unwrap();
+    assert!(srt_port > 0, "{link}");
+
     let edge = rig.json(EDGE, "/link/v1/streams/ch1").await.unwrap();
     assert_eq!(edge["v"], 1);
     assert_eq!(edge["instance"].as_str().unwrap().len(), 32, "{edge}");
@@ -476,11 +549,12 @@ async fn the_descriptor_follows_the_share_the_facilities_and_the_stream() {
     assert_eq!(edge["hints"]["segment_s"], 6, "the archive segment");
     assert_eq!(edge["transports"][0]["type"], "http_ts");
     assert_eq!(edge["transports"][0]["path"], "/link/v1/streams/ch1/ts");
-    assert_eq!(
-        edge["transports"].as_array().unwrap().len(),
-        1,
-        "no SRT listener yet"
-    );
+    // The automatic SRT listener, with the default latency and no passphrase configured.
+    assert_eq!(edge["transports"].as_array().unwrap().len(), 2, "{edge}");
+    assert_eq!(edge["transports"][1]["type"], "srt", "{edge}");
+    assert_eq!(edge["transports"][1]["port"], srt_port, "{edge}");
+    assert_eq!(edge["transports"][1]["latency_ms"], 200, "{edge}");
+    assert!(edge["transports"][1].get("passphrase").is_none(), "{edge}");
     assert!(
         edge.get("epg").is_none() && edge.get("preview").is_none(),
         "none configured"

@@ -6,7 +6,7 @@
 // file); the last ones feed the page a broadcast-like answer (MPEG-2, two AC-3 tracks, DVB
 // subtitles, a transcoded output with renditions) to check the rows, the dropped and added
 // tracks and the narrow layout. GAMMITY_E2E_SHOTS=<dir> also writes screenshots there.
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from './test';
 import { login } from './helpers';
 
 const SHOTS = process.env.GAMMITY_E2E_SHOTS;

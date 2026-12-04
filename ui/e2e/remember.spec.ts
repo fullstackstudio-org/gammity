@@ -1,19 +1,20 @@
 // "Keep me signed in": a login with the checkbox survives a reload after a restart of the server,
 // and the user menu lists the signed-in devices, each of which can be signed out. This spec starts
-// its own `gammity run` (on GAMMITY_E2E_PORT + 1) so it can stop and start it again; the shared
+// its own `gammity run` (on the worker's port + 1) so it can stop and start it again; the shared
 // server of the other specs keeps running.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
+import { PORT, sideDir } from './worker';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PASSWORD, RUN_DIR } from './helpers';
+import { PASSWORD } from './helpers';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..', '..');
 const bin = join(root, 'target', 'debug', 'gammity');
-const dir = join(RUN_DIR, 'remember');
-const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080) + 1;
+const dir = sideDir('remember');
+const port = PORT + 1;
 const base = `http://127.0.0.1:${port}`;
 
 let child: ChildProcess | null = null;

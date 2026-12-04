@@ -28,7 +28,10 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::model::{Cluster, ClusterGroup, ClusterSync, Config};
+use crate::model::{
+    Cluster, ClusterGroup, ClusterSync, Config, NodeDvr, NodeSelection, NodeSync, NodeTranscoding,
+    StreamPart,
+};
 
 /// The scope of the cluster-wide selectors (`cluster.sync`).
 pub const CLUSTER_SCOPE: &str = "*";
@@ -167,6 +170,18 @@ const LOCAL_ONLY: &[(&str, &str)] = &[
     ("settings", "hook_scripts"),
 ];
 
+/// Every section that can be shared, in the order of the table.
+pub fn sections() -> impl Iterator<Item = &'static str> {
+    SECTIONS.iter().map(|(s, _)| *s)
+}
+
+/// Whether `section` is a list of entries (`streams`, `users`, ...): the sections a node can
+/// take a number of entries of.
+#[must_use]
+pub fn is_list(section: &str) -> bool {
+    matches!(kind_of(section), Some((_, Kind::List { .. })))
+}
+
 fn kind_of(section: &str) -> Option<(&'static str, Kind)> {
     SECTIONS.iter().find(|(s, _)| *s == section).copied()
 }
@@ -178,6 +193,8 @@ pub enum EntryMatch {
     Tag(String),
     /// Entries whose id matches this pattern (`*` matches any run of characters).
     Id(String),
+    /// Entries with this `category` (streams; only in a node's selection).
+    Category(String),
 }
 
 impl EntryMatch {
@@ -185,6 +202,7 @@ impl EntryMatch {
         match self {
             Self::Tag(t) => format!("tag={t}"),
             Self::Id(p) => format!("id={p}"),
+            Self::Category(c) => format!("category={c}"),
         }
     }
 
@@ -199,6 +217,9 @@ impl EntryMatch {
                 .get(key)
                 .and_then(Value::as_str)
                 .is_some_and(|id| glob(pattern, id)),
+            Self::Category(category) => {
+                entry.get("category").and_then(Value::as_str) == Some(category.as_str())
+            }
         }
     }
 }
@@ -400,6 +421,10 @@ pub enum Part {
 }
 
 /// One shared part of a node's config, with the scope whose document holds it.
+///
+/// `narrow` and `local_fields` are what the node itself takes less of it (its `sync`, and
+/// the `own` of its cluster or group, AD-N8): they are not part of the [`Piece::key`], so a
+/// narrowed piece reads and writes the same document as everyone else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Piece {
     /// [`CLUSTER_SCOPE`] or a group id.
@@ -408,6 +433,12 @@ pub struct Piece {
     pub section: &'static str,
     /// What of it.
     pub part: Part,
+    /// For entries: which of the entries the piece holds this node takes (those that match
+    /// any; none when empty). `None`: every entry.
+    pub narrow: Option<Vec<EntryMatch>>,
+    /// Fields of each entry (entries) or keys of the object (a whole section) that this node
+    /// keeps for itself.
+    pub local_fields: Vec<String>,
 }
 
 impl Piece {
@@ -448,7 +479,54 @@ impl Piece {
         }
     }
 
-    /// Whether a list entry belongs to this piece.
+    /// How many entries the document of this piece holds and how many of them this node takes
+    /// (its `narrow`). `None` for a piece that is not a list of entries or has no document yet.
+    #[must_use]
+    pub fn entry_counts(&self, docs: &Docs) -> Option<(u32, u32)> {
+        if !matches!(self.part, Part::Entries { .. }) {
+            return None;
+        }
+        let entries = docs.get(&self.scope)?.get(&self.key())?.as_array()?;
+        let held = entries.iter().filter(|e| self.holds(e)).count();
+        let taken = entries.iter().filter(|e| self.takes(e)).count();
+        Some((u32::try_from(held).ok()?, u32::try_from(taken).ok()?))
+    }
+
+    /// Whether the node takes less of the piece than its document holds.
+    #[must_use]
+    pub fn has_policy(&self) -> bool {
+        self.narrow.is_some() || !self.local_fields.is_empty()
+    }
+
+    /// Whether this node takes the entry (its selection), given that the piece holds it.
+    fn accepts(&self, entry: &Value) -> bool {
+        let key = self.entry_key();
+        self.narrow
+            .as_ref()
+            .is_none_or(|n| n.iter().any(|m| m.matches(entry, key)))
+    }
+
+    /// Whether the piece holds an entry and this node takes it.
+    fn takes(&self, entry: &Value) -> bool {
+        self.holds(entry) && self.accepts(entry)
+    }
+
+    /// `value` (an entry or a whole section) without the fields this node keeps for itself.
+    fn masked(&self, value: &Value) -> Value {
+        match value {
+            Value::Object(map) if !self.local_fields.is_empty() => {
+                let mut map = map.clone();
+                for f in &self.local_fields {
+                    map.shift_remove(f);
+                }
+                Value::Object(map)
+            }
+            other => other.clone(),
+        }
+    }
+
+    /// Whether a list entry belongs to this piece (in the document, whatever this node
+    /// takes of it).
     fn holds(&self, entry: &Value) -> bool {
         let key = self.entry_key();
         match &self.part {
@@ -514,6 +592,8 @@ fn spec_pieces(
                 scope: scope.to_owned(),
                 section,
                 part,
+                narrow: None,
+                local_fields: Vec::new(),
             };
             if let Some(clash) = pieces
                 .iter()
@@ -619,9 +699,145 @@ pub fn check_sync(spec: &ClusterSync) -> Vec<String> {
 }
 
 /// The pieces of node `node`: the cluster-wide ones except for the sections one of its groups
-/// names, and the pieces of its groups. An error names a conflict between two of its groups
-/// (or a `sync` that does not parse).
+/// names, and the pieces of its groups, then narrowed by what the node itself takes (its
+/// `sync`, and the `own` of the cluster or group a piece comes from; see [`narrow_pieces`]).
+/// An error names a conflict between two of its groups (or a `sync` that does not parse).
 pub fn node_pieces(cluster: &Cluster, node: &str) -> Result<Vec<Piece>, Vec<String>> {
+    let mut pieces = inherited_pieces(cluster, node)?;
+    narrow_pieces(cluster, node, &mut pieces).map_err(|e| {
+        e.into_iter()
+            .map(|m| format!("node {node}: {m}"))
+            .collect::<Vec<_>>()
+    })?;
+    Ok(pieces)
+}
+
+/// The fields of a stream that `parts` stand for, sorted.
+fn stream_fields(parts: &[StreamPart]) -> Vec<String> {
+    let set: BTreeSet<&str> = parts
+        .iter()
+        .flat_map(|p| p.fields().iter().copied())
+        .collect();
+    set.into_iter().map(str::to_owned).collect()
+}
+
+/// The matches of a node's selection (empty: none).
+fn selection(sel: &NodeSelection) -> Vec<EntryMatch> {
+    match sel {
+        NodeSelection::None(_) => Vec::new(),
+        NodeSelection::Selector(s) => s
+            .ids
+            .iter()
+            .map(|i| EntryMatch::Id(i.clone()))
+            .chain(s.categories.iter().map(|c| EntryMatch::Category(c.clone())))
+            .chain(s.tags.iter().map(|t| EntryMatch::Tag(t.clone())))
+            .collect(),
+    }
+}
+
+/// The `local` selectors of a node's `sync`, parsed: errors for those that are not a section
+/// or a part of one.
+pub fn local_selectors(spec: &NodeSync) -> Result<Vec<Selector>, Vec<String>> {
+    let mut out = Vec::new();
+    let mut errors = Vec::new();
+    for text in &spec.local {
+        match Selector::parse(text) {
+            Ok(selectors) => {
+                for s in selectors {
+                    match s {
+                        Selector::Section(_) | Selector::Part(..) => out.push(s),
+                        Selector::Entries(section, _) | Selector::None(section) => {
+                            errors.push(format!(
+                                "local \"{text}\": keep a section or a part of one local; choose the entries of {section} with \"{section}\" (a selection or \"none\")"
+                            ));
+                        }
+                    }
+                }
+            }
+            Err(e) => errors.push(format!("local: {e}")),
+        }
+    }
+    if errors.is_empty() {
+        Ok(out)
+    } else {
+        Err(errors)
+    }
+}
+
+/// Applies what node `node` itself takes to its inherited `pieces` (AD-N8): `local` drops a
+/// piece (or keeps a key of a whole section local), a selection of `streams`, `multiplexes`
+/// or `transcoders` narrows the list pieces of that section, and `own` (the node's, else the
+/// one of the cluster or group a stream piece comes from) keeps fields of the shared streams.
+/// The pieces keep their scope and key. Without a node `sync` and without `own` nothing
+/// changes.
+pub fn narrow_pieces(
+    cluster: &Cluster,
+    node: &str,
+    pieces: &mut Vec<Piece>,
+) -> Result<(), Vec<String>> {
+    let spec = cluster.node(node).and_then(|n| n.sync.as_ref());
+    let own_of = |scope: &str| -> Vec<String> {
+        if let Some(own) = spec.and_then(|s| s.own.as_ref()) {
+            return stream_fields(own);
+        }
+        let sync = if scope == CLUSTER_SCOPE {
+            cluster.sync.as_ref()
+        } else {
+            cluster
+                .groups
+                .iter()
+                .find(|g| g.id == scope)
+                .and_then(|g| g.sync.as_ref())
+        };
+        sync.map(|s| stream_fields(&s.own)).unwrap_or_default()
+    };
+    for p in pieces.iter_mut() {
+        if p.section == "streams" && matches!(p.part, Part::Entries { .. }) {
+            p.local_fields = own_of(&p.scope);
+        }
+    }
+    let Some(spec) = spec else {
+        return Ok(());
+    };
+    let local = local_selectors(spec)?;
+    for selector in &local {
+        match selector {
+            Selector::Section(section) => pieces.retain(|p| p.section != *section),
+            Selector::Part(section, key) => {
+                pieces.retain(|p| !(p.section == *section && p.part == Part::Key(key.clone())));
+                for p in pieces.iter_mut() {
+                    if p.section == *section
+                        && let Part::Whole { except } = &p.part
+                        && !except.contains(key)
+                        && !p.local_fields.contains(key)
+                    {
+                        p.local_fields.push(key.clone());
+                        p.local_fields.sort();
+                    }
+                }
+            }
+            Selector::Entries(..) | Selector::None(_) => {}
+        }
+    }
+    for (section, sel) in [
+        ("streams", &spec.streams),
+        ("multiplexes", &spec.multiplexes),
+        ("transcoders", &spec.transcoders),
+    ] {
+        let Some(sel) = sel else { continue };
+        let matches = selection(sel);
+        for p in pieces.iter_mut() {
+            if p.section == section && matches!(p.part, Part::Entries { .. }) {
+                p.narrow = Some(matches.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The pieces node `node` inherits from its cluster and groups, before what it takes itself
+/// ([`node_pieces`] without [`narrow_pieces`]).
+pub fn inherited_pieces(cluster: &Cluster, node: &str) -> Result<Vec<Piece>, Vec<String>> {
     let mut errors = Vec::new();
     let cluster_wide = match &cluster.sync {
         Some(spec) => spec_pieces(CLUSTER_SCOPE, spec).unwrap_or_else(|e| {
@@ -701,7 +917,7 @@ pub type Docs = BTreeMap<String, BTreeMap<String, Value>>;
 
 /// The parts of the cluster section that every node takes from the controller: what is
 /// shared and by whom.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Manifest {
     /// `cluster.sync`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -709,6 +925,28 @@ pub struct Manifest {
     /// `cluster.groups`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<ClusterGroup>,
+    /// The policy of every node that has one (`cluster.nodes[].sync`, `.dvr` and
+    /// `.transcoding`, the same keys of a neighbor node), in the order of the controller's node list (AD-N7).
+    /// Only nodes of cluster protocol 1.2 know it; the controller refuses to introduce one
+    /// before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<NodePolicy>,
+}
+
+/// The policy of one node in the [`Manifest`].
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct NodePolicy {
+    /// The node id.
+    pub id: String,
+    /// What the node takes of the shared config.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync: Option<NodeSync>,
+    /// The node's DVR policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dvr: Option<NodeDvr>,
+    /// The node's transcoding policy (its changes to shared profiles).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcoding: Option<NodeTranscoding>,
 }
 
 impl Manifest {
@@ -718,7 +956,59 @@ impl Manifest {
         Self {
             sync: cluster.sync.clone(),
             groups: cluster.groups.clone(),
+            nodes: cluster
+                .nodes
+                .iter()
+                .filter(|n| n.sync.is_some() || n.dvr.is_some() || n.transcoding.is_some())
+                .map(|n| NodePolicy {
+                    id: n.id.clone(),
+                    sync: n.sync.clone(),
+                    dvr: n.dvr.clone(),
+                    transcoding: n.transcoding.clone(),
+                })
+                .collect(),
         }
+    }
+
+    /// The policy of node `id` (`None`: it takes what its cluster and groups share).
+    #[must_use]
+    pub fn node_sync(&self, id: &str) -> Option<NodeSync> {
+        self.nodes
+            .iter()
+            .find(|n| n.id == id)
+            .and_then(|n| n.sync.clone())
+    }
+
+    /// The transcoding policy of node `id` (`None`: it has none).
+    #[must_use]
+    pub fn node_transcoding(&self, id: &str) -> Option<NodeTranscoding> {
+        self.nodes
+            .iter()
+            .find(|n| n.id == id)
+            .and_then(|n| n.transcoding.clone())
+    }
+
+    /// The DVR policy of node `id` (`None`: it has none).
+    #[must_use]
+    pub fn node_dvr(&self, id: &str) -> Option<NodeDvr> {
+        self.nodes
+            .iter()
+            .find(|n| n.id == id)
+            .and_then(|n| n.dvr.clone())
+    }
+
+    /// Writes the manifest into `config`: the `sync` and `groups` of its cluster section and
+    /// the policy of every node into the matching entry, in either spelling (a node the
+    /// manifest names no policy for has none). Nothing without a cluster section.
+    pub fn write_into(&self, config: &mut Config) {
+        let Some(cluster) = config.cluster.as_mut() else {
+            return;
+        };
+        cluster.sync.clone_from(&self.sync);
+        cluster.groups.clone_from(&self.groups);
+        crate::nodes::policy::set_node_syncs(config, |id| self.node_sync(id));
+        crate::nodes::policy::set_node_dvrs(config, |id| self.node_dvr(id));
+        crate::nodes::policy::set_node_transcodings(config, |id| self.node_transcoding(id));
     }
 
     /// Whether anything is shared.
@@ -732,7 +1022,9 @@ impl Manifest {
     }
 }
 
-/// The value of `piece` in the canonical JSON of a config.
+/// The value of `piece` in the canonical JSON of a config, as this node takes it: the
+/// entries it takes (with the fields it keeps for itself), a whole section without the keys
+/// that stay local.
 #[must_use]
 pub fn extract_piece(config: &Value, piece: &Piece) -> Value {
     let section = config.get(piece.section);
@@ -740,7 +1032,7 @@ pub fn extract_piece(config: &Value, piece: &Piece) -> Value {
         Part::Whole { except } => match section {
             Some(Value::Object(map)) => {
                 let mut map = map.clone();
-                for k in except {
+                for k in except.iter().chain(&piece.local_fields) {
                     map.shift_remove(k);
                 }
                 if map.is_empty() {
@@ -761,10 +1053,92 @@ pub fn extract_piece(config: &Value, piece: &Piece) -> Value {
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter(|e| piece.holds(e))
+                .filter(|e| piece.takes(e))
                 .cloned()
                 .collect(),
         ),
+    }
+}
+
+/// The shared value of `piece` in the canonical JSON of a config: [`extract_piece`] without
+/// the fields of the entries this node keeps for itself. A change that leaves it as it was
+/// changes nothing that is shared.
+#[must_use]
+pub fn shared_value(config: &Value, piece: &Piece) -> Value {
+    let value = extract_piece(config, piece);
+    match (&piece.part, value) {
+        (Part::Entries { .. }, Value::Array(items)) if !piece.local_fields.is_empty() => {
+            Value::Array(items.iter().map(|e| piece.masked(e)).collect())
+        }
+        (_, value) => value,
+    }
+}
+
+/// The document of `piece` after the controller (which holds `value`, [`extract_piece`] of
+/// its config) changed it, on top of `previous` (AD-N9): what the controller does not take
+/// or keeps for itself is not its to change and stays as the previous document has it. A
+/// stream new in the document starts with the controller's own fields; a document that did
+/// not exist yet is the controller's value.
+fn merge_kept(previous: Option<&Value>, piece: &Piece, value: Value) -> Value {
+    let Some(previous) = previous else {
+        return value;
+    };
+    match &piece.part {
+        Part::Entries { .. } => {
+            let key = piece.entry_key();
+            let name = |e: &Value| e.get(key).and_then(Value::as_str).map(str::to_owned);
+            let before: Vec<&Value> = previous.as_array().into_iter().flatten().collect();
+            let mut out: Vec<Value> = Vec::new();
+            for mut entry in value.as_array().cloned().unwrap_or_default() {
+                let id = name(&entry);
+                if let (Some(prior), Value::Object(map)) = (
+                    before
+                        .iter()
+                        .find(|p| id.is_some() && name(p) == id && piece.takes(p)),
+                    &mut entry,
+                ) {
+                    for f in &piece.local_fields {
+                        match prior.get(f) {
+                            Some(v) => {
+                                map.insert(f.clone(), v.clone());
+                            }
+                            None => {
+                                map.shift_remove(f);
+                            }
+                        }
+                    }
+                }
+                out.push(entry);
+            }
+            for prior in before {
+                if piece.holds(prior)
+                    && !piece.accepts(prior)
+                    && !out
+                        .iter()
+                        .any(|e| name(e).is_some() && name(e) == name(prior))
+                {
+                    out.push(prior.clone());
+                }
+            }
+            Value::Array(out)
+        }
+        Part::Whole { .. } if !piece.local_fields.is_empty() => {
+            let mut map = match value {
+                Value::Object(map) => map,
+                _ => Map::new(),
+            };
+            for f in &piece.local_fields {
+                if let Some(v) = previous.get(f) {
+                    map.insert(f.clone(), v.clone());
+                }
+            }
+            if map.is_empty() {
+                Value::Null
+            } else {
+                Value::Object(map)
+            }
+        }
+        _ => value,
     }
 }
 
@@ -780,6 +1154,7 @@ pub fn overlay_piece(config: &mut Value, piece: &Piece, value: &Value) -> Result
             let kept: Map<String, Value> = match root.get(section) {
                 Some(Value::Object(local)) => except
                     .iter()
+                    .chain(&piece.local_fields)
                     .filter_map(|k| local.get(k).map(|v| (k.clone(), v.clone())))
                     .collect(),
                 _ => Map::new(),
@@ -788,7 +1163,7 @@ pub fn overlay_piece(config: &mut Value, piece: &Piece, value: &Value) -> Result
                 Value::Null => Value::Object(Map::new()),
                 Value::Object(map) => {
                     let mut map = map.clone();
-                    for k in except {
+                    for k in except.iter().chain(&piece.local_fields) {
                         map.shift_remove(k);
                     }
                     Value::Object(map)
@@ -848,9 +1223,17 @@ pub fn overlay_piece(config: &mut Value, piece: &Piece, value: &Value) -> Result
             // node's one; the others are appended in the order of the document. So applying
             // the documents of a config to that config changes nothing, and a node keeps the
             // order of its list when only the order of the document changes.
+            //
+            // What the node takes less (AD-N8, AD-N10): an entry its selection rejects is not
+            // taken; the node's copy of it is removed only when it is the shared copy (equal
+            // to the document's entry, apart from the fields the node keeps for itself), a
+            // different entry with that id stays local. The fields the node keeps for itself
+            // stay as the node has them; a stream that arrives new starts with the document's.
             let key = piece.entry_key();
             let name = |e: &Value| e.get(key).and_then(Value::as_str).map(str::to_owned);
-            let mut fresh: Vec<Option<&Value>> = entries.iter().map(Some).collect();
+            let (taken_docs, rejected): (Vec<&Value>, Vec<&Value>) =
+                entries.iter().partition(|e| piece.accepts(e));
+            let mut fresh: Vec<Option<&Value>> = taken_docs.into_iter().map(Some).collect();
             let mut list: Vec<Value> = Vec::new();
             let taken = root.get_mut(section).map(Value::take);
             if let Some(Value::Array(items)) = taken {
@@ -860,12 +1243,36 @@ pub fn overlay_piece(config: &mut Value, piece: &Piece, value: &Value) -> Result
                         continue;
                     }
                     let own = name(&item);
+                    if !piece.accepts(&item) {
+                        let shared_copy = rejected.iter().any(|e| {
+                            own.is_some()
+                                && name(e) == own
+                                && piece.masked(e) == piece.masked(&item)
+                        });
+                        if !shared_copy {
+                            list.push(item);
+                        }
+                        continue;
+                    }
                     if let Some(slot) = fresh
                         .iter_mut()
                         .find(|s| s.is_some_and(|e| own.is_some() && name(e) == own))
                         && let Some(entry) = slot.take()
                     {
-                        list.push(entry.clone());
+                        let mut entry = entry.clone();
+                        if let Value::Object(map) = &mut entry {
+                            for f in &piece.local_fields {
+                                match item.get(f) {
+                                    Some(v) => {
+                                        map.insert(f.clone(), v.clone());
+                                    }
+                                    None => {
+                                        map.shift_remove(f);
+                                    }
+                                }
+                            }
+                        }
+                        list.push(entry);
                     }
                 }
             }
@@ -946,12 +1353,13 @@ pub fn overlay(local: &Config, manifest: &Manifest, docs: &Docs) -> Result<Confi
     let Some(cluster) = &local.cluster else {
         return Err(vec!["the node has no cluster section".to_owned()]);
     };
-    let mut cluster = cluster.clone();
-    cluster.sync.clone_from(&manifest.sync);
-    cluster.groups.clone_from(&manifest.groups);
-    let pieces = node_pieces(&cluster, &cluster.id)?;
+    let id = cluster.id.clone();
     let mut base = local.clone();
-    base.cluster = Some(cluster);
+    manifest.write_into(&mut base);
+    let pieces = base
+        .cluster
+        .as_ref()
+        .map_or_else(|| Ok(Vec::new()), |c| node_pieces(c, &id))?;
     let mut json = serde_json::to_value(&base).map_err(|e| vec![e.to_string()])?;
     overlay_json(&mut json, &pieces, docs)?;
     crate::load::parse_value(&json).map_err(|e| vec![e.to_string()])
@@ -959,7 +1367,9 @@ pub fn overlay(local: &Config, manifest: &Manifest, docs: &Docs) -> Result<Confi
 
 /// The documents after a change on the controller: the `previous` documents of the pieces
 /// that still exist, with the pieces of the controller itself (`own`) read out of `config`.
-/// The pieces of the scopes the controller is not subject to keep their documents.
+/// The pieces of the scopes the controller is not subject to keep their documents, and so
+/// do the parts of its pieces it does not take or keeps for itself (AD-N9: the controller
+/// never shrinks a document it only partly takes).
 #[must_use]
 pub fn rebuild(previous: &Docs, config: &Config, own: &[Piece], all: &[Piece]) -> Docs {
     let keys: BTreeSet<(String, String)> = all.iter().map(|p| (p.scope.clone(), p.key())).collect();
@@ -973,9 +1383,17 @@ pub fn rebuild(previous: &Docs, config: &Config, own: &[Piece], all: &[Piece]) -
             }
         }
     }
-    for (scope, pieces) in extract(config, own) {
-        let doc = docs.entry(scope).or_default();
-        doc.extend(pieces);
+    let json = serde_json::to_value(config).unwrap_or(Value::Null);
+    for piece in own {
+        let key = piece.key();
+        let mut value = extract_piece(&json, piece);
+        if piece.has_policy() {
+            let prior = previous.get(&piece.scope).and_then(|d| d.get(&key));
+            value = merge_kept(prior, piece, value);
+        }
+        docs.entry(piece.scope.clone())
+            .or_default()
+            .insert(key, value);
     }
     docs.retain(|_, d| !d.is_empty());
     docs
@@ -995,19 +1413,19 @@ pub fn refresh_untouched(
     let (Some(b), Some(a)) = (&before.cluster, &after.cluster) else {
         return Ok(after.clone());
     };
-    let mut cluster = a.clone();
-    if Manifest::of(a) == Manifest::of(b) {
-        cluster.sync.clone_from(&manifest.sync);
-        cluster.groups.clone_from(&manifest.groups);
-    }
-    let pieces = node_pieces(&cluster, &cluster.id)?;
     let mut next = after.clone();
-    next.cluster = Some(cluster);
+    if Manifest::of(a) == Manifest::of(b) {
+        manifest.write_into(&mut next);
+    }
+    let pieces = next
+        .cluster
+        .as_ref()
+        .map_or_else(|| Ok(Vec::new()), |c| node_pieces(c, &c.id))?;
     let jb = serde_json::to_value(before).map_err(|e| vec![e.to_string()])?;
     let mut json = serde_json::to_value(&next).map_err(|e| vec![e.to_string()])?;
     let untouched: Vec<Piece> = pieces
         .into_iter()
-        .filter(|p| extract_piece(&json, p) == extract_piece(&jb, p))
+        .filter(|p| shared_value(&json, p) == shared_value(&jb, p))
         .collect();
     overlay_json(&mut json, &untouched, docs)?;
     crate::load::parse_value(&json).map_err(|e| vec![e.to_string()])
@@ -1032,7 +1450,7 @@ pub fn touches_shared(before: &Config, after: &Config) -> bool {
     let ja = serde_json::to_value(after).unwrap_or(Value::Null);
     pieces
         .iter()
-        .any(|p| extract_piece(&jb, p) != extract_piece(&ja, p))
+        .any(|p| shared_value(&jb, p) != shared_value(&ja, p))
 }
 
 /// The pieces of the node `config` belongs to (none without a cluster section or when nothing
@@ -1074,7 +1492,7 @@ pub fn touches_shared_document(
     pieces.extend(pieces_of(after));
     pieces
         .iter()
-        .any(|p| extract_piece(before_doc, p) != extract_piece(after_doc, p))
+        .any(|p| shared_value(before_doc, p) != shared_value(after_doc, p))
 }
 
 #[cfg(test)]
@@ -1092,6 +1510,7 @@ mod tests {
         ClusterSync {
             share: share.iter().map(|s| (*s).to_owned()).collect(),
             exclude: exclude.iter().map(|s| (*s).to_owned()).collect(),
+            own: Vec::new(),
         }
     }
 
@@ -1307,6 +1726,7 @@ mod tests {
         let local = Manifest {
             sync: Some(sync(&["auth"], &[])),
             groups: Vec::new(),
+            nodes: Vec::new(),
         };
         let mut other = docs.clone();
         other
@@ -1418,6 +1838,279 @@ mod tests {
         assert!(!touches_shared(&plain, &changed));
     }
 
+    /// `node`'s policy as the manifest carries it.
+    fn with_policy(manifest: &Manifest, node: &str, sync: Value) -> Manifest {
+        let mut m = manifest.clone();
+        m.nodes.retain(|n| n.id != node);
+        m.nodes.push(NodePolicy {
+            id: node.to_owned(),
+            sync: Some(serde_json::from_value(sync).unwrap()),
+            ..NodePolicy::default()
+        });
+        m
+    }
+
+    fn stream_c(id: &str, tags: &[&str], category: Option<&str>, path: &str) -> Value {
+        let mut s = json!({ "id": id, "tags": tags,
+            "inputs": [{ "type": "file", "id": "f", "path": path }] });
+        if let Some(c) = category {
+            s["category"] = json!(c);
+        }
+        s
+    }
+
+    fn ids(c: &Config) -> Vec<&str> {
+        c.streams.iter().map(|s| s.id.as_str()).collect()
+    }
+
+    #[test]
+    fn without_a_node_policy_nothing_changes() {
+        let c = config(
+            "a",
+            json!({ "cluster": { "sync": { "share": ["defaults"] } },
+                    "streams": [stream("s", &["news"])] }),
+        );
+        let cluster = c.cluster.as_ref().unwrap();
+        let pieces = node_pieces(cluster, "a").unwrap();
+        assert_eq!(pieces, inherited_pieces(cluster, "a").unwrap());
+        assert!(pieces.iter().all(|p| !p.has_policy()));
+        // The manifest serialises as before: no `nodes` key, no `own`.
+        let m = serde_json::to_value(Manifest::of(cluster)).unwrap();
+        assert_eq!(m, json!({ "sync": { "share": ["defaults"] } }));
+        // Rebuilding on top of any previous document gives what extracting gives.
+        let mut previous = Docs::new();
+        previous
+            .entry(CLUSTER_SCOPE.to_owned())
+            .or_default()
+            .insert("streams".to_owned(), json!([stream("gone", &[])]));
+        assert_eq!(
+            rebuild(&previous, &c, &pieces, &all_pieces(cluster)),
+            extract(&c, &pieces)
+        );
+    }
+
+    #[test]
+    fn local_drops_pieces_and_keeps_keys_of_a_whole_section() {
+        let c = config(
+            "a",
+            json!({ "cluster": {
+                "sync": { "share": ["users", "epg", "settings.config_history", "streams"] },
+                "nodes": [
+                    { "id": "a", "url": "http://127.0.0.1:1", "roles": ["controller"] },
+                    { "id": "b", "url": "http://127.0.0.1:2",
+                      "sync": { "local": ["users", "epg.id_map", "settings.config_history"],
+                                "transcoders": { "ids": ["t1"] } } }
+                ] } }),
+        );
+        let cluster = c.cluster.as_ref().unwrap();
+        let keys: Vec<String> = node_pieces(cluster, "b")
+            .unwrap()
+            .iter()
+            .map(Piece::key)
+            .collect();
+        assert_eq!(keys, ["epg", "streams"]);
+        let epg = node_pieces(cluster, "b").unwrap();
+        assert_eq!(epg[0].local_fields, ["id_map"]);
+        // A selection of a section that is not shared narrows nothing (validation warns).
+        assert!(epg[1].narrow.is_none());
+        // Entries are chosen by a selection, not by `local`.
+        let mut bad = cluster.clone();
+        bad.nodes[1].sync.as_mut().unwrap().local = vec!["streams:tag=x".to_owned()];
+        let e = node_pieces(&bad, "b").unwrap_err();
+        assert!(e[0].contains("node b: local \"streams:tag=x\""), "{e:?}");
+    }
+
+    #[test]
+    fn a_local_key_of_a_whole_section_keeps_the_nodes_value() {
+        let controller = config(
+            "a",
+            json!({ "cluster": { "sync": { "share": ["epg"] } },
+                    "epg": { "id_map": { "k": "shared" }, "sources": [] } }),
+        );
+        let follower = config("b", json!({ "epg": { "id_map": { "k": "mine" } } }));
+        let manifest = with_policy(
+            &Manifest::of(controller.cluster.as_ref().unwrap()),
+            "b",
+            json!({ "local": ["epg.id_map"] }),
+        );
+        let docs = extract(
+            &controller,
+            &node_pieces(controller.cluster.as_ref().unwrap(), "a").unwrap(),
+        );
+        let out = overlay(&follower, &manifest, &docs).unwrap();
+        assert_eq!(out.epg.id_map["k"], "mine");
+        // The policy reached the follower's own entry.
+        let own = out.cluster.as_ref().unwrap().node("b").unwrap();
+        assert_eq!(own.sync.as_ref().unwrap().local, ["epg.id_map"]);
+        // A change of the local key is not a change of shared config; of the rest it is.
+        let mut local = out.clone();
+        local.epg.id_map.insert("k".to_owned(), "other".to_owned());
+        assert!(!touches_shared(&out, &local));
+        // A controller that keeps the key local does not change it in the document.
+        let ctrl = overlay(
+            &config("a", json!({ "epg": { "id_map": { "k": "controller" } } })),
+            &with_policy(&manifest, "a", json!({ "local": ["epg.id_map"] })),
+            &docs,
+        )
+        .unwrap();
+        let cluster = ctrl.cluster.as_ref().unwrap();
+        let next = rebuild(
+            &docs,
+            &ctrl,
+            &node_pieces(cluster, "a").unwrap(),
+            &all_pieces(cluster),
+        );
+        assert_eq!(next[CLUSTER_SCOPE]["epg"]["id_map"]["k"], "shared");
+    }
+
+    #[test]
+    fn narrowing_removes_only_the_shared_copies() {
+        let controller = config(
+            "a",
+            json!({ "cluster": { "sync": { "share": ["streams:tag=shared"] } },
+                    "streams": [stream_c("hd1", &["shared", "hd"], None, "/1"),
+                                stream_c("sd1", &["shared", "sd"], None, "/2"),
+                                stream_c("sd2", &["shared", "sd"], Some("radio"), "/3")] }),
+        );
+        let manifest = Manifest::of(controller.cluster.as_ref().unwrap());
+        let docs = extract(
+            &controller,
+            &node_pieces(controller.cluster.as_ref().unwrap(), "a").unwrap(),
+        );
+        let follower = overlay(
+            &config(
+                "b",
+                json!({ "streams": [stream_c("mine", &[], None, "/m")] }),
+            ),
+            &manifest,
+            &docs,
+        )
+        .unwrap();
+        assert_eq!(ids(&follower), ["mine", "hd1", "sd1", "sd2"]);
+        // The follower changed its copy of sd2 (a leftover from before the cluster).
+        let mut changed = follower.clone();
+        changed.streams[3].name = Some("kept".to_owned());
+        let narrowed = with_policy(
+            &manifest,
+            "b",
+            json!({ "streams": { "tags": ["hd"], "categories": ["tv"] } }),
+        );
+        let out = overlay(&changed, &narrowed, &docs).unwrap();
+        // sd1 was the shared copy and goes; sd2 differs and stays local; hd1 stays shared.
+        assert_eq!(ids(&out), ["mine", "hd1", "sd2"]);
+        assert_eq!(overlay(&out, &narrowed, &docs).unwrap(), out);
+        // A change of a stream the node does not take is local.
+        let mut local = out.clone();
+        local.streams[2].name = Some("again".to_owned());
+        assert!(!touches_shared(&out, &local));
+        // None at all: every shared copy goes.
+        let none = with_policy(&manifest, "b", json!({ "streams": "none" }));
+        assert_eq!(ids(&overlay(&follower, &none, &docs).unwrap()), ["mine"]);
+        // By category.
+        let radio = with_policy(
+            &manifest,
+            "b",
+            json!({ "streams": { "categories": ["radio"] } }),
+        );
+        assert_eq!(
+            ids(&overlay(&follower, &radio, &docs).unwrap()),
+            ["mine", "sd2"]
+        );
+    }
+
+    #[test]
+    fn own_fields_stay_and_a_new_stream_starts_from_the_document() {
+        let controller = config(
+            "a",
+            json!({ "cluster": { "sync": { "share": ["streams"], "own": ["inputs"] } },
+                    "streams": [stream_c("s1", &[], None, "/ctrl-1")] }),
+        );
+        let cluster = controller.cluster.as_ref().unwrap();
+        let manifest = Manifest::of(cluster);
+        let pieces = node_pieces(cluster, "a").unwrap();
+        assert_eq!(pieces[0].local_fields, ["backup", "inputs"]);
+        let docs = rebuild(&Docs::new(), &controller, &pieces, &all_pieces(cluster));
+        // A stream that arrives new starts with the document's inputs.
+        let follower = overlay(&config("b", json!({})), &manifest, &docs).unwrap();
+        assert_eq!(
+            serde_json::to_value(&follower.streams[0].inputs).unwrap()[0]["path"],
+            "/ctrl-1"
+        );
+        // The follower changes its inputs: a local change.
+        let mut own = follower.clone();
+        own.streams[0].inputs =
+            serde_json::from_value(json!([{ "type": "file", "id": "f", "path": "/b-1" }])).unwrap();
+        assert!(!touches_shared(&follower, &own));
+        let mut named = follower.clone();
+        named.streams[0].name = Some("x".to_owned());
+        assert!(touches_shared(&follower, &named));
+        // The controller renames the stream and changes its own inputs: the follower takes
+        // the name and keeps its inputs; the document keeps the inputs it had.
+        let mut edited = controller.clone();
+        edited.streams[0].name = Some("News".to_owned());
+        edited.streams[0].inputs =
+            serde_json::from_value(json!([{ "type": "file", "id": "f", "path": "/ctrl-2" }]))
+                .unwrap();
+        let next = rebuild(&docs, &edited, &pieces, &all_pieces(cluster));
+        assert_eq!(
+            next[CLUSTER_SCOPE]["streams"][0]["inputs"][0]["path"],
+            "/ctrl-1"
+        );
+        let after = overlay(&own, &manifest, &next).unwrap();
+        assert_eq!(after.streams[0].name.as_deref(), Some("News"));
+        assert_eq!(
+            serde_json::to_value(&after.streams[0].inputs).unwrap()[0]["path"],
+            "/b-1"
+        );
+        // A node that sets `own: []` takes the inputs as well.
+        let full = with_policy(&manifest, "b", json!({ "own": [] }));
+        let taken = overlay(&own, &full, &next).unwrap();
+        assert_eq!(
+            serde_json::to_value(&taken.streams[0].inputs).unwrap()[0]["path"],
+            "/ctrl-1"
+        );
+    }
+
+    #[test]
+    fn a_narrowing_controller_never_shrinks_the_document() {
+        let full = config(
+            "a",
+            json!({ "cluster": { "sync": { "share": ["streams"] } },
+                    "streams": [stream_c("hd1", &["hd"], None, "/1"), stream_c("sd1", &["sd"], None, "/2")] }),
+        );
+        let cluster = full.cluster.as_ref().unwrap();
+        let docs = extract(&full, &node_pieces(cluster, "a").unwrap());
+        // Node b becomes controller; it takes hd only.
+        let manifest = with_policy(
+            &Manifest::of(cluster),
+            "b",
+            json!({ "streams": { "tags": ["hd"] } }),
+        );
+        let b = overlay(&config("b", json!({})), &manifest, &docs).unwrap();
+        assert_eq!(ids(&b), ["hd1"]);
+        let mut changed = b;
+        changed
+            .streams
+            .push(serde_json::from_value(stream_c("hd2", &["hd"], None, "/3")).unwrap());
+        let bc = changed.cluster.as_ref().unwrap();
+        let next = rebuild(
+            &docs,
+            &changed,
+            &node_pieces(bc, "b").unwrap(),
+            &all_pieces(bc),
+        );
+        let doc: Vec<&str> = next[CLUSTER_SCOPE]["streams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(doc, ["hd1", "hd2", "sd1"]);
+        // A node that takes everything gets the full list.
+        let c = overlay(&config("c", json!({})), &manifest, &next).unwrap();
+        assert_eq!(ids(&c), ["hd1", "hd2", "sd1"]);
+    }
+
     /// Selector lists for the property tests.
     const SPECS: &[&[&str]] = &[
         &["streams"],
@@ -1468,8 +2161,234 @@ mod tests {
         )
     }
 
+    /// Streams with ids from one pool (`s0`..`s5`), so the lists of two nodes overlap.
+    fn arb_streams(max: usize) -> impl Strategy<Value = Vec<Value>> {
+        proptest::collection::vec(
+            (
+                0u8..6,
+                proptest::sample::subsequence(vec!["news", "sport", "hd"], 0..=2),
+                proptest::option::of(proptest::sample::select(vec!["tv", "radio"])),
+                0u8..3,
+            ),
+            0..max,
+        )
+        .prop_map(|items| {
+            let mut seen = BTreeSet::new();
+            items
+                .into_iter()
+                .filter(|(i, ..)| seen.insert(*i))
+                .map(|(i, tags, category, path)| {
+                    stream_c(&format!("s{i}"), &tags, category, &format!("/{path}"))
+                })
+                .collect()
+        })
+    }
+
+    /// Share lists for the property tests of node policies.
+    const STREAM_SPECS: &[&[&str]] = &[
+        &["streams"],
+        &["streams:tag=news"],
+        &["streams:id=s1*", "streams:id=s3*"],
+    ];
+
+    /// Node policies for the property tests.
+    fn policies() -> Vec<Value> {
+        vec![
+            json!({ "streams": "none" }),
+            json!({ "streams": { "tags": ["hd"] } }),
+            json!({ "streams": { "categories": ["tv"] } }),
+            json!({ "streams": { "ids": ["s0", "s3"] }, "own": ["inputs"] }),
+            json!({ "streams": { "tags": ["news"], "categories": ["radio"] }, "own": ["outputs"] }),
+            json!({ "own": ["inputs", "outputs"] }),
+            json!({}),
+        ]
+    }
+
+    fn with_streams(node: &str, spec: &[&str], streams: Vec<Value>) -> Config {
+        config(
+            node,
+            json!({ "cluster": { "sync": { "share": spec } }, "streams": streams }),
+        )
+    }
+
+    /// The stream piece of `node` in `config` (the property tests share streams only).
+    fn stream_piece(config: &Config, node: &str) -> Vec<Piece> {
+        node_pieces(config.cluster.as_ref().unwrap(), node).unwrap()
+    }
+
+    fn stream_list(c: &Config) -> Vec<Value> {
+        serde_json::to_value(c).unwrap()["streams"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn doc_entries(docs: &Docs) -> Vec<(String, Value)> {
+        docs.iter()
+            .flat_map(|(scope, d)| {
+                d.iter()
+                    .map(move |(k, v)| (scope.clone(), k.clone(), v.clone()))
+            })
+            .flat_map(|(scope, key, v)| {
+                v.as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(move |e| (format!("{scope}/{key}"), e))
+            })
+            .collect()
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(256))]
+        /// A node's applied config never holds a shared entry its selection rejects, and
+        /// narrowing removes nothing but such copies (AD-N10).
+        #[test]
+        fn narrowing_removes_only_shared_copies(
+            controller in arb_streams(6),
+            local in arb_streams(4),
+            spec in 0..STREAM_SPECS.len(),
+            policy in 0..7usize,
+        ) {
+            let controller = with_streams("a", STREAM_SPECS[spec], controller);
+            let mut local_streams = local;
+            local_streams.push(stream_c("own-b", &[], None, "/b"));
+            let local = with_streams("b", STREAM_SPECS[spec], local_streams);
+            let manifest = Manifest::of(controller.cluster.as_ref().unwrap());
+            let docs = extract(&controller, &stream_piece(&controller, "a"));
+            let Ok(full) = overlay(&local, &manifest, &docs) else { return Ok(()) };
+            let narrowed = with_policy(&manifest, "b", policies()[policy].clone());
+            let out = overlay(&full, &narrowed, &docs).unwrap();
+            prop_assert_eq!(&overlay(&out, &narrowed, &docs).unwrap(), &out);
+            let pieces = stream_piece(&out, "b");
+            let before = stream_list(&full);
+            let after = stream_list(&out);
+            let copy = |x: &Value, e: &Value, p: &Piece| x["id"] == e["id"] && p.masked(x) == p.masked(e);
+            for p in &pieces {
+                for e in docs[&p.scope][&p.key()].as_array().unwrap() {
+                    if p.accepts(e) {
+                        // Every entry it takes is there.
+                        prop_assert!(after.iter().any(|x| x["id"] == e["id"]), "{} missing", e["id"]);
+                    } else {
+                        // No shared copy of an entry it rejects.
+                        prop_assert!(!after.iter().any(|x| copy(x, e, p)), "{} kept", e["id"]);
+                    }
+                }
+            }
+            // What went was a shared copy of a rejected entry.
+            for x in &before {
+                if after.contains(x) || after.iter().any(|y| y["id"] == x["id"]) {
+                    continue;
+                }
+                let shared = pieces.iter().any(|p| {
+                    docs[&p.scope][&p.key()].as_array().unwrap().iter().any(|e| !p.accepts(e) && copy(x, e, p))
+                });
+                prop_assert!(shared, "{} removed but not a shared copy", x["id"]);
+            }
+        }
+
+        /// A controller that takes less never shrinks a document (AD-N9): rebuilding after
+        /// its change keeps what it does not take and the fields it keeps for itself, and a
+        /// node that takes everything gets the full list.
+        #[test]
+        fn a_partly_taking_controller_keeps_the_documents_whole(
+            first in arb_streams(6),
+            local in arb_streams(4),
+            spec in 0..STREAM_SPECS.len(),
+            policy in 0..7usize,
+            op in 0..4u8,
+            tags in proptest::sample::subsequence(vec!["news", "sport", "hd"], 0..=2),
+        ) {
+            let full = with_streams("a", STREAM_SPECS[spec], first);
+            let docs = extract(&full, &stream_piece(&full, "a"));
+            let manifest = with_policy(
+                &Manifest::of(full.cluster.as_ref().unwrap()),
+                "b",
+                policies()[policy].clone(),
+            );
+            let Ok(b) = overlay(&with_streams("b", STREAM_SPECS[spec], local), &manifest, &docs) else {
+                return Ok(());
+            };
+            let pieces = stream_piece(&b, "b");
+            let mut changed = stream_list(&b);
+            let taken = changed.iter().position(|x| pieces.iter().any(|p| p.takes(x)));
+            match (op, taken) {
+                (0, _) => {
+                    if !changed.iter().any(|x| x["id"] == "new") {
+                        changed.push(stream_c("new", &tags, None, "/new"));
+                    }
+                }
+                (1, Some(i)) => changed[i]["name"] = json!("renamed"),
+                (2, Some(i)) => { changed.remove(i); }
+                (3, Some(i)) => changed[i]["inputs"][0]["path"] = json!("/changed"),
+                _ => {}
+            }
+            let mut json = serde_json::to_value(&b).unwrap();
+            json["streams"] = Value::Array(changed);
+            let b2 = crate::load::parse_value(&json).unwrap();
+            let cluster = b2.cluster.as_ref().unwrap();
+            let next = rebuild(&docs, &b2, &pieces, &all_pieces(cluster));
+            let after = doc_entries(&next);
+            let b2_list = stream_list(&b2);
+            for p in &pieces {
+                for e in docs[&p.scope][&p.key()].as_array().unwrap() {
+                    let in_next = |f: &dyn Fn(&Value) -> bool| after.iter().any(|(_, x)| x["id"] == e["id"] && f(x));
+                    if !p.accepts(e) {
+                        // What it does not take stays as it was (unless it took over that id).
+                        let took = b2_list.iter().any(|x| x["id"] == e["id"] && p.takes(x));
+                        prop_assert!(took || in_next(&|x| x == e), "{} changed or lost", e["id"]);
+                    } else {
+                        // Its own fields keep the document's value.
+                        for f in &p.local_fields {
+                            prop_assert!(!in_next(&|x: &Value| x.get(f) != e.get(f)), "{}.{f} changed", e["id"]);
+                        }
+                    }
+                }
+            }
+            // A node that takes everything gets the document's list: all of it.
+            let c = overlay(&with_streams("c", STREAM_SPECS[spec], Vec::new()), &manifest, &next).unwrap();
+            let c_ids: BTreeSet<String> = stream_list(&c).iter().map(|x| x["id"].as_str().unwrap().to_owned()).collect();
+            let doc_ids: BTreeSet<String> = after.iter().map(|(_, x)| x["id"].as_str().unwrap().to_owned()).collect();
+            prop_assert_eq!(c_ids, doc_ids);
+            // The documents of the controller change nothing in its own config.
+            prop_assert_eq!(&overlay(&b2, &manifest, &next).unwrap(), &b2);
+        }
+
+        /// A node that is not the controller may change the fields it keeps for itself and
+        /// the streams it does not take, and nothing else that is shared.
+        #[test]
+        fn a_node_changes_its_own_fields_and_nothing_shared(
+            controller in arb_streams(6),
+            spec in 0..STREAM_SPECS.len(),
+            policy in 0..7usize,
+            field in proptest::sample::select(vec!["inputs", "outputs", "name", "description"]),
+        ) {
+            let controller = with_streams("a", STREAM_SPECS[spec], controller);
+            let docs = extract(&controller, &stream_piece(&controller, "a"));
+            let manifest = with_policy(
+                &Manifest::of(controller.cluster.as_ref().unwrap()),
+                "b",
+                policies()[policy].clone(),
+            );
+            let b = overlay(&with_streams("b", STREAM_SPECS[spec], Vec::new()), &manifest, &docs).unwrap();
+            let pieces = stream_piece(&b, "b");
+            let list = stream_list(&b);
+            for (i, x) in list.iter().enumerate() {
+                let mut changed = list.clone();
+                changed[i][field] = match field {
+                    "inputs" => json!([{ "type": "file", "id": "g", "path": "/other" }]),
+                    "outputs" => json!([{ "type": "http_ts", "id": "p" }]),
+                    _ => json!("changed"),
+                };
+                let mut json = serde_json::to_value(&b).unwrap();
+                json["streams"] = Value::Array(changed);
+                let b2 = crate::load::parse_value(&json).unwrap();
+                let own = pieces.iter().any(|p| p.takes(x) && p.local_fields.iter().any(|f| f == field));
+                let taken = pieces.iter().any(|p| p.takes(x));
+                prop_assert_eq!(touches_shared(&b, &b2), taken && !own, "{} {}", x["id"], field);
+            }
+        }
+
 
         /// extract(overlay(local, docs)) gives back the documents, and overlay keeps every
         /// part of the local config that is not shared.

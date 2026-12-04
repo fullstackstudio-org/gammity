@@ -34,7 +34,8 @@ use bytes::Bytes;
 use gammity_config::model::HttpPushOutput;
 use gammity_core::gate::{SESSION_STOP, SendGate};
 use gammity_core::{
-    Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId, OutputStatus, StreamId,
+    Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId, OutputResolveOutcome,
+    OutputStatus, StreamId,
 };
 use http_body::Frame;
 use reqwest::header::CONTENT_TYPE;
@@ -237,6 +238,15 @@ impl Output for HttpPushTask {
     }
 }
 
+/// Whether a refreshed `outcome` may still be used at `now`: not a resolved answer whose
+/// lifetime has run out (or that has none: such an answer is asked for at every connect).
+fn still_valid(outcome: &OutputResolveOutcome, now: Instant) -> bool {
+    match outcome {
+        OutputResolveOutcome::Resolved(t) => t.valid_until.is_some_and(|until| until > now),
+        OutputResolveOutcome::Configured | OutputResolveOutcome::Unavailable { .. } => true,
+    }
+}
+
 impl HttpPushTask {
     /// The client of the next connection: the configured one, or what the hook says.
     async fn uploader(
@@ -255,8 +265,12 @@ impl HttpPushTask {
             return Uploader::new(&f.cfg).map_err(lost);
         };
         // A refresh that answered during the last connection is used now, unless the server
-        // refused the credentials since.
-        let fresh = refresh.take().filter(|_| !r.rejected_pending());
+        // refused the credentials since or the answer expired meanwhile (a long connection):
+        // then the hook is asked again.
+        let fresh = refresh
+            .take()
+            .filter(|_| !r.rejected_pending())
+            .filter(|o| still_valid(o, Instant::now()));
         let outcome = match fresh {
             Some(o) => o,
             None => match r.next(&ctx.cancel, &ctx.gate).await {

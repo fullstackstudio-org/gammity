@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "tests/e2e"]
 
 [workspace.package]
-version = "0.8.1"
+version = "0.8.2"
 edition = "2024"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/fullstackstudio-org/gammity"
@@ -11,27 +11,30 @@ authors = ["FullStack Studio and gammity contributors"]
 
 [workspace.dependencies]
 # Internal crates: add an entry here when a crate starts depending on another one
-gammity-api = { path = "crates/gammity-api", version = "0.8.1" }
-gammity-cas = { path = "crates/gammity-cas", version = "0.8.1" }
-gammity-config = { path = "crates/gammity-config", version = "0.8.1" }
-gammity-core = { path = "crates/gammity-core", version = "0.8.1" }
-gammity-csa = { path = "crates/gammity-csa", version = "0.8.1" }
-gammity-dvb = { path = "crates/gammity-dvb", version = "0.8.1" }
-gammity-dvr = { path = "crates/gammity-dvr", version = "0.8.1" }
-gammity-epg = { path = "crates/gammity-epg", version = "0.8.1" }
-gammity-ocr = { path = "crates/gammity-ocr", version = "0.8.1" }
-gammity-import = { path = "crates/gammity-import", version = "0.8.1" }
-gammity-input = { path = "crates/gammity-input", version = "0.8.1" }
-gammity-output = { path = "crates/gammity-output", version = "0.8.1" }
-gammity-rtmp = { path = "crates/gammity-rtmp", version = "0.8.1" }
-gammity-rtsp = { path = "crates/gammity-rtsp", version = "0.8.1" }
-gammity-srt = { path = "crates/gammity-srt", version = "0.8.1" }
-gammity-segment = { path = "crates/gammity-segment", version = "0.8.1" }
-gammity-update = { path = "crates/gammity-update", version = "0.8.1" }
-gammity-transcode = { path = "crates/gammity-transcode", version = "0.8.1" }
-gammity-srt-sys = { path = "crates/gammity-srt-sys", version = "0.8.1" }
+gammity-api = { path = "crates/gammity-api", version = "0.8.2" }
+gammity-cas = { path = "crates/gammity-cas", version = "0.8.2" }
+gammity-config = { path = "crates/gammity-config", version = "0.8.2" }
+gammity-core = { path = "crates/gammity-core", version = "0.8.2" }
+gammity-csa = { path = "crates/gammity-csa", version = "0.8.2" }
+gammity-dvb = { path = "crates/gammity-dvb", version = "0.8.2" }
+gammity-dvr = { path = "crates/gammity-dvr", version = "0.8.2" }
+gammity-epg = { path = "crates/gammity-epg", version = "0.8.2" }
+gammity-ocr = { path = "crates/gammity-ocr", version = "0.8.2" }
+gammity-import = { path = "crates/gammity-import", version = "0.8.2" }
+gammity-input = { path = "crates/gammity-input", version = "0.8.2" }
+gammity-output = { path = "crates/gammity-output", version = "0.8.2" }
+gammity-rtmp = { path = "crates/gammity-rtmp", version = "0.8.2" }
+gammity-rtsp = { path = "crates/gammity-rtsp", version = "0.8.2" }
+gammity-srt = { path = "crates/gammity-srt", version = "0.8.2" }
+gammity-segment = { path = "crates/gammity-segment", version = "0.8.2" }
+gammity-update = { path = "crates/gammity-update", version = "0.8.2" }
+gammity-transcode = { path = "crates/gammity-transcode", version = "0.8.2" }
+gammity-srt-sys = { path = "crates/gammity-srt-sys", version = "0.8.2" }
+gammity-mbedtls-sys = { path = "crates/gammity-mbedtls-sys", version = "0.8.2" }
+gammity-rist-sys = { path = "crates/gammity-rist-sys", version = "0.8.2" }
+gammity-rist = { path = "crates/gammity-rist", version = "0.8.2" }
 
-gammity-ts = { path = "crates/gammity-ts", version = "0.8.1" }
+gammity-ts = { path = "crates/gammity-ts", version = "0.8.2" }
 
 # External crates
 aes = "0.9.4"
@@ -89,6 +92,14 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_path_to_error = "0.1.20"
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha2 = "0.11.2"
+# WebRTC (AD-66): sans-I/O. No crypto backend feature: gammity installs its own pure-Rust
+# provider (RustCrypto + the dimpl DTLS stack, certificates through rcgen/ring), because
+# str0m's `rust-crypto` backend switches on dimpl's rcgen feature, which pulls aws-lc-sys.
+str0m = { version = "0.26.0", default-features = false }
+dimpl = { version = "0.9.0", default-features = false, features = ["rust-crypto"] }
+aes-gcm = "0.11.1"
+ctr = "0.10.1"
+sha1 = "0.11.0"
 socket2 = { version = "0.6.5", features = ["all"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "signal", "time", "macros"] }

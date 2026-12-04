@@ -200,6 +200,7 @@ pub fn build(end: &SessionEnd, info: &StreamInfo, record_ip: bool) -> SessionRec
         duration_s: u64::try_from((ended_ms - started_ms) / 1000).unwrap_or(0),
         bytes: s.bytes_sent,
         end_reason: end.reason.to_owned(),
+        viewer: s.viewer.as_deref().map(|v| cut(v, MAX_USER)),
         client: s
             .client
             .as_deref()
@@ -273,6 +274,7 @@ mod tests {
                 client_claimed: None,
                 client_app: None,
                 player: None,
+                viewer: None,
                 started_at: started,
                 age: Duration::from_secs(95),
                 bytes_sent: 1234,

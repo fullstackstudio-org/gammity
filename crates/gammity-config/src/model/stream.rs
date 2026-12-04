@@ -620,6 +620,11 @@ pub struct Psi {
     /// country/offset of an Astra EIT helper.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tot: Option<StreamTot>,
+    /// Your own tables, sent next to the generated ones or instead of one (expert). Each
+    /// is given as JSON, as hexadecimal or as base64 sections; gammity computes the CRC and
+    /// moves the version on when the content changes. Needs `mode: "regenerate"`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub custom_tables: Vec<super::CustomTable>,
 }
 
 // NIT and CAT default to `drop`, the opposite of `PassDrop::default()`.
@@ -639,6 +644,7 @@ impl Default for Psi {
             cat: PassDrop::Drop,
             tdt: TdtMode::default(),
             tot: None,
+            custom_tables: Vec::new(),
         }
     }
 }

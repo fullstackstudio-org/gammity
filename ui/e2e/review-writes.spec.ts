@@ -2,11 +2,12 @@
 // never overwrites silently. These specs cover the paths that used to write without a review or
 // with a fresh revision: a settings conflict, the new stream wizard, the Cluster page, the user
 // switch and the single delete of a stream.
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
+import { PORT } from './worker';
 import { configInFile, confirmSave, login, signedIn, streamsInFile } from './helpers';
 
 const PASSWORD = 'e2e-password-1';
-const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
+const port = PORT;
 const envelope = (data: unknown, revision = 'r2') => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, data, revision }) });
 const failure = (status: number, code: string, message: string, revision = 'r9') => ({
   status,
@@ -136,8 +137,9 @@ test('cluster: saving the shared sections goes through the review, with the revi
     );
   });
   await login(page, 'admin');
-  await page.goto('/#/cluster/shared');
+  await page.goto('/#/nodes/shared');
   const scope = page.getByRole('region', { name: /Whole cluster/ }).or(page.locator('section.panel', { hasText: 'Whole cluster' }));
+  await scope.getByRole('button', { name: /^Single sections/ }).click();
   await scope.getByRole('checkbox').nth(0).check();
 
   // While edits are open the config the edits started from stays: a newer revision does not replace it.
@@ -181,8 +183,10 @@ test('cluster: a node that is not the controller says where shared config is cha
     route.fulfill(envelope({ base_revision: 'x', severity: 'none', summary: 'Refused here.', items: [], validation: { valid: true, problems: [] } })),
   );
   await login(page, 'admin');
-  await page.goto('/#/cluster/shared');
-  await page.locator('section.panel', { hasText: 'Whole cluster' }).getByRole('checkbox').nth(0).check();
+  await page.goto('/#/nodes/shared');
+  const whole = page.locator('section.panel', { hasText: 'Whole cluster' });
+  await whole.getByRole('button', { name: /^Single sections/ }).click();
+  await whole.getByRole('checkbox').nth(0).check();
   await page.getByRole('button', { name: 'Review and save' }).click();
   await confirmSave(page);
   const note = page.getByRole('alert').filter({ hasText: 'Only the controller changes shared config.' });

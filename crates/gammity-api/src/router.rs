@@ -164,6 +164,14 @@ pub fn router_with_api(
                     post(routes::history::restore),
                 )
                 .route("/import/{platform}", post(routes::import::import))
+                .route(
+                    "/custom-tables/preview",
+                    post(routes::custom_tables::preview),
+                )
+                .route(
+                    "/custom-tables/import/tsduck",
+                    post(routes::custom_tables::import_tsduck),
+                )
                 .route("/streams", get(list_streams).post(routes::streams::create))
                 .route(
                     "/streams/{id}",
@@ -225,6 +233,22 @@ pub fn router_with_api(
                     post(routes::multiplexes::disable),
                 )
                 .route(
+                    "/access/signed",
+                    get(routes::access::list).post(routes::access::create),
+                )
+                .route("/access/signed/{id}/keys", post(routes::access::rotate))
+                .route(
+                    "/access/signed/{id}/keys/{kid}",
+                    delete(routes::access::remove_key),
+                )
+                .route(
+                    "/access/signed/{id}/keys/{kid}/secret",
+                    post(routes::access::reveal),
+                )
+                .route("/access/signed/{id}/jwks", get(routes::access::jwks))
+                .route("/access/signed/{id}/sign", post(routes::access::sign))
+                .route("/access/signed/{id}/revoke", post(routes::access::revoke))
+                .route(
                     "/users",
                     get(routes::users::list).post(routes::users::create),
                 )
@@ -242,6 +266,7 @@ pub fn router_with_api(
                 .route("/streams/{id}/quality", get(stream_quality))
                 .route("/streams/{id}/psi", get(stream_psi))
                 .route("/streams/{id}/pids", get(stream_pids))
+                .route("/streams/{id}/tr101290", get(routes::tr101290::get))
                 .route("/streams/{id}/pids/select", get(routes::pid_select::get))
                 .route("/streams/{id}/media", get(stream_media))
                 .route("/streams/{id}/preview.jpg", get(routes::preview::get))
@@ -296,9 +321,21 @@ pub fn router_with_api(
                     "/cluster/standby/switch",
                     post(routes::cluster::standby_switch),
                 )
+                .route("/nodes", get(routes::nodes::list))
+                .route("/nodes/convert", post(routes::nodes::convert_route))
+                .route("/nodes/codes", post(routes::nodes::codes))
+                .route("/nodes/join", post(routes::nodes::join))
+                .route("/nodes/cluster", post(routes::nodes::start_cluster))
+                .route("/nodes/test", post(routes::nodes::test))
+                .route("/nodes/{id}", get(routes::nodes::get))
+                .route("/nodes/{id}/rotate", post(routes::nodes::rotate))
                 .route("/servers", get(routes::servers::list))
                 .route("/servers/overview", get(routes::servers::overview))
                 .route("/streams/{id}/restart", post(restart_stream))
+                .route(
+                    "/streams/{id}/tr101290/reset",
+                    post(routes::tr101290::reset),
+                )
                 .route("/streams/{id}/input", post(select_input))
                 .route(
                     "/streams/{id}/scte35",
@@ -437,7 +474,14 @@ pub fn router_with_api(
                     "/media/{id}/thumbnail",
                     get(routes::media_library::thumbnail),
                 )
-                .route("/media/{id}/file", get(routes::media_library::file))
+                .route(
+                    "/media/{id}/file",
+                    get(routes::media_library::file)
+                        .put(routes::media_library::replace)
+                        // Like an upload: streamed to disk and capped by `settings.media`.
+                        .layer(axum::extract::DefaultBodyLimit::disable()),
+                )
+                .route("/media/{id}/play", get(routes::media_library::play))
                 .route(
                     "/media/{id}/variants",
                     axum::routing::post(routes::media_library::create_variant),
@@ -454,6 +498,19 @@ pub fn router_with_api(
                 .route(
                     "/adapters/{id}/scan/streams",
                     post(routes::adapters::scan_streams),
+                )
+                .route(
+                    "/captures",
+                    get(routes::packet_captures::list).post(routes::packet_captures::start),
+                )
+                .route(
+                    "/captures/{id}",
+                    get(routes::packet_captures::get).delete(routes::packet_captures::delete),
+                )
+                .route("/captures/{id}/stop", post(routes::packet_captures::stop))
+                .route(
+                    "/captures/{id}/download",
+                    get(routes::packet_captures::download),
                 )
                 .route("/scans", get(routes::scans::list))
                 .route(
@@ -1616,6 +1673,37 @@ async fn fallback(State(state): State<AppState>, request: Request) -> Response {
             }
         }
     }
+    // WHEP signalling (AD-66) carries an SDP offer in the body of a `POST`.
+    let whep_path = lb_uri.as_ref().map_or(path, |u| u.path());
+    if let Some(play) = &state.play
+        && play::is_whep_path(&parts.method, whep_path)
+    {
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|c| c.0);
+        let bytes = if parts.method == Method::POST {
+            match axum::body::to_bytes(body, gammity_output::webrtc::MAX_OFFER).await {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    return (StatusCode::PAYLOAD_TOO_LARGE, "the offer is too large\n")
+                        .into_response();
+                }
+            }
+        } else {
+            axum::body::Bytes::new()
+        };
+        let uri = lb_uri.as_ref().unwrap_or(&parts.uri);
+        if let Some(response) =
+            play::serve_whep(play, &parts.method, uri, &parts.headers, peer, &bytes).await
+        {
+            return response;
+        }
+        if lb_fallback {
+            return crate::cluster::balancer::unavailable();
+        }
+        return (StatusCode::NOT_FOUND, "no such WHEP endpoint\n").into_response();
+    }
     if let (Some(play), Some(uri)) = (&state.play, &lb_uri) {
         let peer = parts
             .extensions
@@ -1679,10 +1767,13 @@ async fn fallback(State(state): State<AppState>, request: Request) -> Response {
     if let Some(denied) = host_denied {
         return denied;
     }
-    let csp = state
-        .api
-        .as_ref()
-        .map(|api| ui::csp_for(&api.config().config()));
+    let csp = state.api.as_ref().map(|api| {
+        let host = parts
+            .headers
+            .get(axum::http::header::HOST)
+            .and_then(|v| v.to_str().ok());
+        ui::csp_for(&api.config().config(), host)
+    });
     ui::serve(&parts.method, path, &parts.headers, csp.as_deref())
 }
 

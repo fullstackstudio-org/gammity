@@ -60,7 +60,8 @@ const FAMILY_TRACK = new Map(table.families.map((f) => [f.id, f.track as Track])
 /** The display name of a family. */
 export const familyLabel = (f: Family): string => LABELS.get(f) ?? f;
 
-/** The encoder families a video codec can end up with: the CPU encoder and the GPU families. */
+/** The encoder families a video codec can end up with: the CPU encoders (AV1: libsvtav1, and
+ *  libaom-av1 when the build has no libsvtav1) and the GPU families. */
 export function videoFamilies(codec: string | undefined): Family[] {
   switch (codec ?? 'h264') {
     case 'h264':
@@ -68,7 +69,7 @@ export function videoFamilies(codec: string | undefined): Family[] {
     case 'hevc':
       return ['x265', 'nvenc', 'qsv', 'vaapi', 'amf'];
     case 'av1':
-      return ['svtav1'];
+      return ['svtav1', 'aom', 'nvenc', 'qsv', 'vaapi', 'amf'];
     case 'mpeg2':
       return ['mpeg2'];
     default:

@@ -14,6 +14,8 @@
   import { media } from '../../lib/media.svelte';
   import { describeItem, inputState, typeWord } from '../../lib/streamkeys';
   import FormSection from '../../lib/form/FormSection.svelte';
+  import CaptureDialog from '../../lib/components/CaptureDialog.svelte';
+  import CaptureList from '../../lib/components/CaptureList.svelte';
   import ConfirmButton from '../../lib/components/ConfirmButton.svelte';
   import DescramblePanel from '../../lib/components/DescramblePanel.svelte';
   import Drawer from '../../lib/components/Drawer.svelte';
@@ -34,6 +36,7 @@
   import Switch from '../../lib/components/Switch.svelte';
   import T2miPanel from '../../lib/components/T2miPanel.svelte';
   import StableLine from '../../lib/components/StableLine.svelte';
+  import OwnFieldNote from './OwnFieldNote.svelte';
   import SettingsBoundary from './SettingsBoundary.svelte';
   import type { StreamState } from './state.svelte';
 
@@ -80,6 +83,12 @@
     [list[i], list[j]] = [list[j], list[i]];
     s.draft.inputs = list;
   }
+
+  // ---- capture -------------------------------------------------------------------------------
+
+  let capturing = $state(false);
+  let captureCount = $state(0);
+  const onAir = $derived(detail?.inputs.find((x) => x.active)?.id);
 
   // ---- add -----------------------------------------------------------------------------------
 
@@ -142,11 +151,13 @@
 </script>
 
 <SettingsBoundary {s}>
+  <OwnFieldNote field="inputs" />
   <section aria-label="Inputs">
     <div class="head">
       <h2 class="t-section">Inputs</h2>
       <span class="t-meta">Tried in this order: the first healthy one goes on air, the others wait as backups.</span>
       <span class="sp"></span>
+      {#if auth.canOperate && items.length > 0}<button type="button" class="btn" onclick={() => (capturing = true)}>Capture…</button>{/if}
       {#if s.editable}<button type="button" class="btn primary" onclick={startAdd}><Icon name="plus" size={15} /> Add input</button>{/if}
     </div>
 
@@ -202,6 +213,7 @@
         {/each}
       </ol>
     {/if}
+    <CaptureList stream={st.id} side="input" refresh={captureCount} />
   </section>
 
   <div class="fs-list after">
@@ -288,6 +300,8 @@
       <button type="button" class="btn primary" disabled={st.switching !== null} onclick={confirmSwitch}>Switch to input {asking?.n ?? ''}</button>
     {/snippet}
   </Modal>
+
+  <CaptureDialog bind:open={capturing} stream={st.id} side="input" {items} initial={onAir} onstarted={() => captureCount++} />
 
   <AddInputWizard bind:open={adding} takenIds={items.map((i) => String(i.id))} count={items.length} streamId={st.id} onadd={addInput} />
 </SettingsBoundary>

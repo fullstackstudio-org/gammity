@@ -168,13 +168,13 @@ async fn sessions_carry_the_known_client_and_a_reload_relabels_them() {
         lines
             .next()
             .unwrap()
-            .ends_with(",rendition,client,client_claimed,client_app,country")
+            .ends_with(",rendition,client,client_claimed,client_app,country,viewer")
     );
     assert!(
         lines
             .next()
             .unwrap()
-            .ends_with(",client_closed,,workstation,,,")
+            .ends_with(",client_closed,,workstation,,,,")
     );
 }
 

@@ -213,6 +213,9 @@ pub struct DvrFacts {
     pub load: f64,
     /// Milliseconds of the wanted window its archive holds (0 when its table was not read).
     pub coverage_ms: u64,
+    /// Whether it exchanges archive data with other nodes (its DVR policy's `storage_sync`):
+    /// a node that does not is never a source.
+    pub storage_sync: bool,
 }
 
 /// Coverage differences below this do not decide between two nodes: a copy that is a few
@@ -223,17 +226,19 @@ pub const COVERAGE_STEP_MS: u64 = 60_000;
 /// Ranks the nodes a replication of one stream may copy from: nodes that answer (`up`,
 /// `draining`; `suspect` last) by the share of the window their archive holds (in steps of
 /// [`COVERAGE_STEP_MS`]), then the less loaded, then the order of `from`. Nodes that are
-/// `down`, `unauthorized` or `incompatible` are left out.
+/// `down`, `unauthorized` or `incompatible` are left out, and so are nodes with
+/// `storage_sync: false` in their DVR policy (AD-N11).
 #[must_use]
 pub fn rank_sources(nodes: &[DvrFacts]) -> Vec<String> {
     let mut ranked: Vec<(usize, &DvrFacts)> = nodes
         .iter()
         .enumerate()
         .filter(|(_, n)| {
-            matches!(
-                n.state,
-                NodeState::Up | NodeState::Draining | NodeState::Suspect
-            )
+            n.storage_sync
+                && matches!(
+                    n.state,
+                    NodeState::Up | NodeState::Draining | NodeState::Suspect
+                )
         })
         .collect();
     ranked.sort_by(|(ia, a), (ib, b)| {
@@ -520,7 +525,17 @@ mod tests {
             state,
             load,
             coverage_ms,
+            storage_sync: true,
         }
+    }
+
+    #[test]
+    fn a_node_without_storage_sync_is_never_a_source() {
+        let mut off = facts("off", NodeState::Up, 0.0, 600_000);
+        off.storage_sync = false;
+        let nodes = [off, facts("on", NodeState::Up, 0.9, 60_000)];
+        assert_eq!(rank_sources(&nodes), ["on"]);
+        assert!(rank_sources(&nodes[..1]).is_empty());
     }
 
     #[test]

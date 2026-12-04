@@ -1,6 +1,6 @@
 // Merely viewing a Settings section never marks it as changed: every section is opened and left
 // again through the Settings menu without the "Discard your unsaved changes?" question.
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { login, settingsMenu } from './helpers';
 
 const SECTIONS = ['general', 'network', 'defaults', 'dvb', 'epg', 'access', 'drm', 'link', 'alerts', 'storage', 'system', 'optimize', 'backup'];
@@ -35,7 +35,7 @@ test('the cluster settings page is clean too', async ({ page }) => {
     asked.push(d.message());
     void d.dismiss();
   });
-  await page.goto('/#/cluster/settings');
+  await page.goto('/#/nodes/settings');
   await page.waitForTimeout(800);
   await expect(page.getByText('You have unsaved changes.')).toHaveCount(0);
   expect(asked).toEqual([]);

@@ -28,10 +28,16 @@ pub const SKEW_WARNING: Duration = Duration::from_secs(5);
 ///
 /// - `1.1`: inline stream transcoding (`streams[].transcode`, `outputs[].rendition`, AD-75),
 ///   lowered by every node itself.
-pub const PROTOCOL: &str = "1.1";
+/// - `1.2`: node-level sharing (AD-N15): the policy of each node in the manifest
+///   (`cluster.nodes[].sync`) and the stream fields every node keeps for itself
+///   (`cluster.sync.own`).
+pub const PROTOCOL: &str = "1.2";
 
 /// The protocol minor version (of major 1) from which a node lowers inline transcoding.
 pub const INLINE_TRANSCODING_MINOR: u32 = 1;
+
+/// The protocol minor version (of major 1) from which a node applies node-level sharing.
+pub const NODE_POLICY_MINOR: u32 = 2;
 
 /// The major part of a `major.minor` protocol version.
 #[must_use]
@@ -52,8 +58,21 @@ pub fn protocol_minor(version: &str) -> Option<u32> {
 /// build: nodes that lower differently would disagree on the jobs.
 #[must_use]
 pub fn supports_inline_transcoding(version: &str) -> bool {
+    at_least(version, INLINE_TRANSCODING_MINOR)
+}
+
+/// Whether a node that speaks protocol `version` applies node-level sharing (AD-N15): the
+/// node policies of the manifest and `own`. An older node would ignore them silently (the
+/// manifest) or refuse the whole shared state (`own`).
+#[must_use]
+pub fn supports_node_policy(version: &str) -> bool {
+    at_least(version, NODE_POLICY_MINOR)
+}
+
+/// Whether `version` is at least `1.<minor>`.
+fn at_least(version: &str, minor: u32) -> bool {
     match (protocol_major(version), protocol_minor(version)) {
-        (Some(1), Some(minor)) => minor >= INLINE_TRANSCODING_MINOR,
+        (Some(1), Some(m)) => m >= minor,
         (Some(major), Some(_)) => major > 1,
         _ => false,
     }
@@ -567,6 +586,9 @@ mod tests {
         assert_eq!(protocol_minor("1"), Some(0));
         assert_eq!(protocol_minor("1.x"), None);
         assert!(supports_inline_transcoding(PROTOCOL));
+        assert!(supports_node_policy(PROTOCOL));
+        assert!(!supports_node_policy("1.1"));
+        assert!(supports_node_policy("2.0"));
         assert!(supports_inline_transcoding("1.7"));
         assert!(supports_inline_transcoding("2.0"));
         assert!(!supports_inline_transcoding("1.0"));

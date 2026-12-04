@@ -701,6 +701,13 @@ select:not([multiple]):not([size])::-ms-expand {
   color: var(--ink);
   font-weight: 500;
 }
+/* "from <source>": a stream a provisioning source made (a link in the stream header). */
+.tag.managed {
+  text-decoration: none;
+}
+a.tag.managed:hover {
+  color: var(--ink);
+}
 
 /* Data tables: hairline row rules and no header band; hover is the only tint. */
 .tbl {

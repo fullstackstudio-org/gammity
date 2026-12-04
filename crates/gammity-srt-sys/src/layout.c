@@ -27,6 +27,17 @@ size_t gammity_srt_layout(int what)
     case 16: return (size_t)SRTO_INPUTBW;
     case 17: return (size_t)SRTO_OHEADBW;
     case 18: return (size_t)SRTO_PACKETFILTER;
+    case 19: return sizeof(SRT_SOCKGROUPDATA);
+    case 20: return offsetof(SRT_SOCKGROUPDATA, weight);
+    case 21: return offsetof(SRT_SOCKGROUPDATA, token);
+    case 22: return sizeof(SRT_SOCKGROUPCONFIG);
+    case 23: return offsetof(SRT_SOCKGROUPCONFIG, weight);
+    case 24: return offsetof(SRT_SOCKGROUPCONFIG, config);
+    case 25: return offsetof(SRT_SOCKGROUPCONFIG, token);
+    case 26: return (size_t)SRTO_GROUPCONNECT;
+    case 27: return (size_t)SRTO_GROUPTYPE;
+    case 28: return (size_t)SRT_GTYPE_BACKUP;
+    case 29: return (size_t)SRT_GST_BROKEN;
     default: return 0;
     }
 }

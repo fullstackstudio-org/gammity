@@ -8,9 +8,10 @@ use serde::de::DeserializeOwned;
 
 use crate::{
     model::{
-        Config, DashOutput, DvbInput, DvbcTune, Dvbs2Tune, DvbsTune, Dvbt2Tune, DvbtTune,
-        FileInput, HlsInput, HlsOutput, HttpInput, HttpTsOutput, IcecastOutput, PreviewOutput,
-        RtmpInput, RtmpOutput, RtspInput, SrtInput, SrtOutput, StreamInput, UdpInput, UdpOutput,
+        ClusterNode, Config, DashOutput, DvbInput, DvbcTune, Dvbs2Tune, DvbsTune, Dvbt2Tune,
+        DvbtTune, FileInput, HlsInput, HlsOutput, HttpInput, HttpTsOutput, IcecastOutput, LinkPeer,
+        LinkUpstream, ManagedNode, PcapInput, PreviewOutput, RtmpInput, RtmpOutput, RtspInput,
+        SrtInput, SrtOutput, StreamInput, UdpInput, UdpOutput,
     },
     validate::{Issue, has_errors, validate},
 };
@@ -161,7 +162,7 @@ pub fn parse_value(value: &Value) -> Result<Config, ConfigError> {
 
 fn parse_expanded(value: &Value) -> Result<Config, ConfigError> {
     match serde_path_to_error::deserialize::<_, Config>(value) {
-        Ok(config) => Ok(config),
+        Ok(config) => Ok(config.resolved()),
         Err(err) => {
             let path = err.path().to_string();
             let path = if path == "." { String::new() } else { path };
@@ -192,6 +193,16 @@ fn refine(root: &Value, path: String, message: String) -> (String, String) {
             _ => None,
         });
     }
+    // `nodes[]` is tagged by `relation`.
+    if path.starts_with("nodes[") && is_element_of(&path, "nodes") {
+        return refine_tag(element, "relation", path, message, |tag, value| match tag {
+            "upstream" => variant_error::<LinkUpstream>(value),
+            "downstream" => variant_error::<LinkPeer>(value),
+            "neighbor" => variant_error::<ClusterNode>(value),
+            "managed" => variant_error::<ManagedNode>(value),
+            _ => None,
+        });
+    }
     let kind = if is_element_of(&path, "inputs") {
         Kind::Input
     } else if is_element_of(&path, "outputs") {
@@ -209,9 +220,11 @@ fn refine(root: &Value, path: String, message: String) -> (String, String) {
         (Kind::Input, "http") => variant_error::<HttpInput>(&value),
         (Kind::Input, "hls") => variant_error::<HlsInput>(&value),
         (Kind::Input, "srt") => variant_error::<SrtInput>(&value),
+        (Kind::Input, "rist") => variant_error::<crate::model::RistInput>(&value),
         (Kind::Input, "rtsp") => variant_error::<RtspInput>(&value),
         (Kind::Input, "rtmp") => variant_error::<RtmpInput>(&value),
         (Kind::Input, "file") => variant_error::<FileInput>(&value),
+        (Kind::Input, "pcap") => variant_error::<PcapInput>(&value),
         (Kind::Input, "dvb") => variant_error::<DvbInput>(&value),
         (Kind::Input, "stream") => variant_error::<StreamInput>(&value),
         (Kind::Output, "udp") => variant_error::<UdpOutput>(&value),
@@ -220,6 +233,7 @@ fn refine(root: &Value, path: String, message: String) -> (String, String) {
         (Kind::Output, "dash") => variant_error::<DashOutput>(&value),
         (Kind::Output, "icecast") => variant_error::<IcecastOutput>(&value),
         (Kind::Output, "srt") => variant_error::<SrtOutput>(&value),
+        (Kind::Output, "rist") => variant_error::<crate::model::RistOutput>(&value),
         (Kind::Output, "preview") => variant_error::<PreviewOutput>(&value),
         (Kind::Output, "rtmp") => variant_error::<RtmpOutput>(&value),
         _ => None,

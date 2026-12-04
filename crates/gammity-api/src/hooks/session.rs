@@ -12,7 +12,7 @@
 //! A task keeps the target list in line with the config and, for endpoints with `update_s`,
 //! walks the live sessions on that interval and emits `session.update`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -143,11 +143,16 @@ impl SessionHooks {
         wanted != targets.len() || targets.iter().any(|t| !t.sender.is_active())
     }
 
-    /// The targets that want a progress record now, per the clock of `due`.
-    fn due(&self, due: &mut HashMap<String, Instant>, now: Instant, unit: Duration) -> bool {
+    /// The ids of the targets that want a progress record now, per the clock of `due`.
+    fn due(
+        &self,
+        due: &mut HashMap<String, Instant>,
+        now: Instant,
+        unit: Duration,
+    ) -> HashSet<String> {
         let targets = self.targets.load();
         due.retain(|id, _| targets.iter().any(|t| &t.id == id));
-        let mut any = false;
+        let mut ids = HashSet::new();
         for t in targets.iter() {
             if t.update_s == 0 || !t.wants(SessionHookEvent::Update) {
                 continue;
@@ -156,10 +161,30 @@ impl SessionHooks {
             let next = due.entry(t.id.clone()).or_insert(now + every);
             if now >= *next {
                 *next = now + every;
-                any = true;
+                ids.insert(t.id.clone());
             }
         }
-        any
+        ids
+    }
+
+    /// The due targets (ids in `due`) that get a progress record of a session of `stream` that
+    /// is `age` old: those that want updates, whose interval it has lived and whose filter
+    /// matches.
+    fn progress_targets<'a>(
+        targets: &'a [Target],
+        due: &'a HashSet<String>,
+        cfg: &'a Config,
+        stream: &'a str,
+        age: Duration,
+        unit: Duration,
+    ) -> impl Iterator<Item = &'a Target> + 'a {
+        targets.iter().filter(move |t| {
+            due.contains(&t.id)
+                && t.update_s > 0
+                && t.wants(SessionHookEvent::Update)
+                && age >= unit * t.update_s
+                && t.matches(cfg, stream)
+        })
     }
 }
 
@@ -207,14 +232,15 @@ async fn run(state: ApiState, hooks: Arc<SessionHooks>, cancel: CancellationToke
                 if hooks.stale(&store.config()) {
                     rebuild(&hooks);
                 }
-                if hooks.due(&mut due, Instant::now(), unit) {
+                let ids = hooks.due(&mut due, Instant::now(), unit);
+                if !ids.is_empty() {
                     let stats = state.session_stats().clone();
                     let hooks = Arc::clone(&hooks);
                     let store = store.clone();
                     let registry = state.runtime().session_registry().clone();
                     // A walk over thousands of sessions stays off the async threads.
                     let _ = tokio::task::spawn_blocking(move || {
-                        progress(&stats, &hooks, &store.config(), &registry, unit);
+                        progress(&stats, &hooks, &ids, &store.config(), &registry, unit);
                     })
                     .await;
                 }
@@ -223,10 +249,13 @@ async fn run(state: ApiState, hooks: Arc<SessionHooks>, cancel: CancellationToke
     }
 }
 
-/// Emits `session.update` for every live session older than the interval of an endpoint.
+/// Emits `session.update` to the endpoints that are due (ids in `due`), for every live
+/// session older than the endpoint's interval. An endpoint that is not due gets nothing, also
+/// when its sessions are old enough.
 fn progress(
     stats: &SessionStats,
     hooks: &SessionHooks,
+    due: &HashSet<String>,
     cfg: &Config,
     registry: &gammity_core::SessionRegistry,
     unit: Duration,
@@ -234,7 +263,7 @@ fn progress(
     let targets = hooks.targets.load();
     let shortest = targets
         .iter()
-        .filter(|t| t.update_s > 0 && t.wants(SessionHookEvent::Update))
+        .filter(|t| due.contains(&t.id) && t.update_s > 0 && t.wants(SessionHookEvent::Update))
         .map(|t| unit * t.update_s)
         .min();
     let Some(shortest) = shortest else { return };
@@ -250,14 +279,71 @@ fn progress(
         // A session in progress has no end reason; `ended_at` is the moment of the update.
         session.remove("end_reason");
         let event = json!({ "event": SessionHookEvent::Update.event_name(), "session": session });
-        for t in targets.iter() {
-            if t.update_s > 0
-                && t.wants(SessionHookEvent::Update)
-                && age >= unit * t.update_s
-                && t.matches(cfg, &record.stream)
-            {
-                t.sender.try_send(event.clone());
-            }
+        for t in SessionHooks::progress_targets(&targets, due, cfg, &record.stream, age, unit) {
+            t.sender.try_send(event.clone());
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn hooks_of(cfg: &Config) -> SessionHooks {
+        let hooks = SessionHooks::default();
+        hooks.rebuild(cfg, |_| NotifySender::default());
+        hooks
+    }
+
+    fn config() -> Config {
+        serde_json::from_value(json!({
+            "version": 1,
+            "hooks": { "endpoints": [
+                { "type": "session_events", "id": "minute", "url": "http://127.0.0.1:9/a",
+                  "events": ["start", "update", "end"], "update_s": 60 },
+                { "type": "session_events", "id": "hour", "url": "http://127.0.0.1:9/b",
+                  "events": ["start", "update", "end"], "update_s": 3600 }
+            ] }
+        }))
+        .unwrap()
+    }
+
+    fn ids<'a>(targets: impl Iterator<Item = &'a Target>) -> Vec<&'a str> {
+        let mut v: Vec<&str> = targets.map(|t| t.id.as_str()).collect();
+        v.sort_unstable();
+        v
+    }
+
+    #[test]
+    fn progress_goes_only_to_the_endpoints_that_are_due() {
+        let cfg = config();
+        let hooks = hooks_of(&cfg);
+        let unit = Duration::from_secs(1);
+        let start = Instant::now();
+        let mut clock = HashMap::new();
+        // The first pass only starts the clocks.
+        assert!(hooks.due(&mut clock, start, unit).is_empty());
+
+        // A session two hours old: at 60 s only the 60 s endpoint is due, and only it gets the
+        // record, although the session is older than the 3600 s interval too.
+        let old = Duration::from_secs(7200);
+        let targets = hooks.targets.load();
+        for minute in 1..60u32 {
+            let due = hooks.due(&mut clock, start + unit * (60 * minute), unit);
+            assert_eq!(due, HashSet::from(["minute".to_owned()]), "minute {minute}");
+            let to = SessionHooks::progress_targets(&targets, &due, &cfg, "news", old, unit);
+            assert_eq!(ids(to), vec!["minute"], "minute {minute}");
+        }
+        // At 3600 s both are due.
+        let due = hooks.due(&mut clock, start + unit * 3600, unit);
+        let to = SessionHooks::progress_targets(&targets, &due, &cfg, "news", old, unit);
+        assert_eq!(ids(to), vec!["hour", "minute"]);
+
+        // A due endpoint still skips a session younger than its interval.
+        let due = HashSet::from(["minute".to_owned(), "hour".to_owned()]);
+        let young = Duration::from_secs(120);
+        let to = SessionHooks::progress_targets(&targets, &due, &cfg, "news", young, unit);
+        assert_eq!(ids(to), vec!["minute"]);
     }
 }

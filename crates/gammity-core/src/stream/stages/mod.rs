@@ -26,6 +26,7 @@
 pub mod ca;
 pub mod carousel;
 pub mod cc_fix;
+pub mod custom;
 pub mod eit_feed;
 pub mod filter_remap;
 pub mod layout;
@@ -47,6 +48,7 @@ use crate::time_offset::TotSpec;
 pub use ca::{CaMode, CaPlan, CaSelect, EcmStream, EmmStream, is_scrambled_program};
 pub use carousel::{Carousel, CarouselError, PsiCarousel, PsiVersionStore, TableKey, TablePart};
 pub use cc_fix::CcFix;
+pub use custom::{CustomTableSpec, CustomTables};
 pub use eit_feed::{EitFeed, LiveEit, SiPart, SiTable};
 pub use filter_remap::{FilterRemap, PidAction, PidTable};
 pub use layout::{
@@ -203,6 +205,8 @@ pub struct ProcessingSpec {
     pub scte35: crate::scte35::Scte35Spec,
     /// Output timestamps across input switches.
     pub timestamps: Timestamps,
+    /// The operator's own tables (`processing.psi.custom_tables`, regenerate mode).
+    pub custom_tables: Vec<CustomTableSpec>,
 }
 
 impl ProcessingSpec {
@@ -240,6 +244,7 @@ impl Default for ProcessingSpec {
             ca_select: Vec::new(),
             scte35: crate::scte35::Scte35Spec::default(),
             timestamps: Timestamps::Continuous,
+            custom_tables: Vec::new(),
         }
     }
 }

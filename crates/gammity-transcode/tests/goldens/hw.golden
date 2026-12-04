@@ -252,7 +252,7 @@
 # note m2: OnCpu { reason: "nvenc has no Mpeg2 encoder" }
 # note m2: SubtitlesDropped { pid: None, reason: "the rendition changes the picture size and the kinds of the source subtitle tracks are not known" }
 # note m2: DataAsPrivateStream { pid: None }
-# note av: OnCpu { reason: "AV1 hardware encoders are not enabled yet" }
+# note av: OnCpu { reason: "the probe test of av1_nvenc did not pass on nvidia:0: OpenEncodeSessionEx failed: unsupported device (2): (no details) (AV1 encoding needs an NVIDIA Ada (RTX 40) or newer GPU)" }
 # note av: SubtitlesDropped { pid: None, reason: "the rendition changes the picture size and the kinds of the source subtitle tracks are not known" }
 # note av: DataAsPrivateStream { pid: None }
 # note copy: DataAsPrivateStream { pid: None }
@@ -1491,6 +1491,397 @@
 -sdt_period 0.5
 -metadata service_provider=gammity
 -metadata service_name=tc-m2 unix:/run/gammity/transcode/tc/m2.sock
+### nvenc_av1_ladder
+# hw=nvenc device=nvidia:0 decoder=cuda
+# hop pad (ten): no device pad filter for p010le in this ffmpeg: download, pad, upload
+# note hd: SubtitlesDropped { pid: None, reason: "the rendition changes the picture size and the kinds of the source subtitle tracks are not known" }
+# note hd: DataAsPrivateStream { pid: None }
+# note sd: SubtitlesDropped { pid: None, reason: "the rendition changes the picture size and the kinds of the source subtitle tracks are not known" }
+# note sd: DataAsPrivateStream { pid: None }
+# note ten: DataAsPrivateStream { pid: None }
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device cuda=hw:0
+-filter_hw_device hw
+-hwaccel cuda
+-hwaccel_device hw
+-hwaccel_output_format cuda
+-f mpegts
+-i pipe:0
+-filter_complex [0:v:0]split=3[s0][s1][s2];[s0]scale_cuda=w=1920:h=1080:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=1920:h=1080:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,setsar=sar=1/1[v0];[s1]scale_cuda=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=960:h=540:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,setsar=sar=1/1[v1];[s2]scale_cuda=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,scale_cuda=format=p010le,hwdownload,format=p010le,format=yuv420p10le,pad=w=1280:h=720:x=(ow-iw)/2:y=(oh-ih)/2:color=0x000000,format=p010le,hwupload,setsar=sar=1/1[v2]
+-map [v0]
+-c:v av1_nvenc
+-preset:v p4
+-level:v 4.1
+-rc:v cbr
+-b:v 4500k
+-maxrate:v 4500k
+-bufsize:v 9000k
+-cbr_padding:v 1
+-no-scenecut:v 1
+-g:v 51
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-forced-idr:v 1
+-map 0:a?
+-c:a aac
+-ar:a 48000
+-map 0:d?
+-c:d copy
+-copy_unknown
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=tc-hd unix:/run/gammity/transcode/tc/hd.sock
+-map [v1]
+-c:v av1_nvenc
+-preset:v p4
+-rc:v vbr
+-cq:v 32
+-b:v 0
+-maxrate:v 2000k
+-bufsize:v 4000k
+-no-scenecut:v 1
+-g:v 51
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-forced-idr:v 1
+-map 0:a?
+-c:a aac
+-ar:a 48000
+-map 0:d?
+-c:d copy
+-copy_unknown
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=tc-sd unix:/run/gammity/transcode/tc/sd.sock
+-map [v2]
+-c:v av1_nvenc
+-preset:v p4
+-rc:v vbr
+-b:v 2500k
+-no-scenecut:v 1
+-g:v 51
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-forced-idr:v 1
+-map 0:a?
+-c:a aac
+-ar:a 48000
+-map 0:s?
+-c:s copy
+-map 0:d?
+-c:d copy
+-copy_unknown
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=tc-ten unix:/run/gammity/transcode/tc/ten.sock
+### qsv_av1
+# hw=qsv device=/dev/dri/renderD128 decoder=qsv (h264_qsv)
+# note hd: DataAsPrivateStream { pid: None }
+# note sd: SubtitlesDropped { pid: None, reason: "the rendition changes the picture size and the kinds of the source subtitle tracks are not known" }
+# note sd: DataAsPrivateStream { pid: None }
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device vaapi=va:/dev/dri/renderD128
+-init_hw_device qsv=hw@va
+-filter_hw_device hw
+-hwaccel qsv
+-hwaccel_device hw
+-hwaccel_output_format qsv
+-extra_hw_frames 16
+-c:v h264_qsv
+-f mpegts
+-i pipe:0
+-filter_complex [0:v:0]split=2[s0][s1];[s0]hwmap=derive_device=vaapi,scale_vaapi=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v0];[s1]hwmap=derive_device=vaapi,scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,hwmap=derive_device=qsv,format=qsv,setsar=sar=1/1[v1]
+-map [v0]
+-c:v av1_qsv
+-preset:v medium
+-profile:v main
+-level:v 40
+-b:v 3000k
+-maxrate:v 3000k
+-bufsize:v 6000k
+-adaptive_i:v 0
+-adaptive_b:v 0
+-g:v 51
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-forced_idr:v 1
+-map 0:a?
+-c:a aac
+-ar:a 48000
+-map 0:s?
+-c:s copy
+-map 0:d?
+-c:d copy
+-copy_unknown
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=tc-hd unix:/run/gammity/transcode/tc/hd.sock
+-map [v1]
+-c:v av1_qsv
+-preset:v medium
+-global_quality:v 30
+-adaptive_i:v 0
+-adaptive_b:v 0
+-g:v 51
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-forced_idr:v 1
+-map 0:a?
+-c:a aac
+-ar:a 48000
+-map 0:d?
+-c:d copy
+-copy_unknown
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=tc-sd unix:/run/gammity/transcode/tc/sd.sock
+### vaapi_av1
+# hw=vaapi device=/dev/dri/renderD129 decoder=vaapi
+# note hd: DataAsPrivateStream { pid: None }
+# note sd: SubtitlesDropped { pid: None, reason: "the rendition changes the picture size and the kinds of the source subtitle tracks are not known" }
+# note sd: DataAsPrivateStream { pid: None }
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device vaapi=hw:/dev/dri/renderD129
+-filter_hw_device hw
+-hwaccel vaapi
+-hwaccel_device hw
+-hwaccel_output_format vaapi
+-extra_hw_frames 16
+-f mpegts
+-i pipe:0
+-filter_complex [0:v:0]split=2[s0][s1];[s0]scale_vaapi=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,setsar=sar=1/1[v0];[s1]scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,setsar=sar=1/1[v1]
+-map [v0]
+-c:v av1_vaapi
+-compression_level:v 3
+-level:v 4.1
+-rc_mode:v VBR
+-b:v 3000k
+-maxrate:v 4000k
+-bufsize:v 8000k
+-g:v 51
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-map 0:a?
+-c:a aac
+-ar:a 48000
+-map 0:s?
+-c:s copy
+-map 0:d?
+-c:d copy
+-copy_unknown
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=tc-hd unix:/run/gammity/transcode/tc/hd.sock
+-map [v1]
+-c:v av1_vaapi
+-rc_mode:v CQP
+-global_quality:v 120
+-g:v 51
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-map 0:a?
+-c:a aac
+-ar:a 48000
+-map 0:d?
+-c:d copy
+-copy_unknown
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=tc-sd unix:/run/gammity/transcode/tc/sd.sock
+### amf_av1
+# hw=amf device=/dev/dri/renderD129 decoder=vaapi
+# hop encode (hd): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+# hop encode (sd): the AMF encoder reads frames from system memory on Linux: one hwdownload after the VAAPI filters
+# note hd: DataAsPrivateStream { pid: None }
+# note sd: SubtitlesDropped { pid: None, reason: "the rendition changes the picture size and the kinds of the source subtitle tracks are not known" }
+# note sd: DataAsPrivateStream { pid: None }
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device vaapi=hw:/dev/dri/renderD129
+-filter_hw_device hw
+-hwaccel vaapi
+-hwaccel_device hw
+-hwaccel_output_format vaapi
+-extra_hw_frames 16
+-f mpegts
+-i pipe:0
+-filter_complex [0:v:0]split=2[s0][s1];[s0]scale_vaapi=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_vaapi=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,setsar=sar=1/1,hwdownload,format=nv12[v0];[s1]scale_vaapi=w=640:h=360:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,pad_vaapi=w=640:h=360:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,setsar=sar=1/1,hwdownload,format=p010le[v1]
+-map [v0]
+-c:v av1_amf
+-quality:v quality
+-rc:v cbr
+-b:v 3000k
+-maxrate:v 3000k
+-bufsize:v 6000k
+-enforce_hrd:v 1
+-filler_data:v 1
+-g:v 51
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-map 0:a?
+-c:a aac
+-ar:a 48000
+-map 0:s?
+-c:s copy
+-map 0:d?
+-c:d copy
+-copy_unknown
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=tc-hd unix:/run/gammity/transcode/tc/hd.sock
+-map [v1]
+-c:v av1_amf
+-rc:v cqp
+-qp_i:v 255
+-qp_p:v 255
+-g:v 51
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-map 0:a?
+-c:a aac
+-ar:a 48000
+-map 0:d?
+-c:d copy
+-copy_unknown
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=tc-sd unix:/run/gammity/transcode/tc/sd.sock
+### nvenc_pascal_av1_on_the_cpu_with_libaom
+# hw=nvenc device=nvidia:0 decoder=cuda
+# hop cpu_renditions: one hwdownload feeds the renditions encoded on the CPU: av
+# note hd: DataAsPrivateStream { pid: None }
+# note av: OnCpu { reason: "the probe test of av1_nvenc did not pass on nvidia:0: OpenEncodeSessionEx failed: unsupported device (2): (no details) (AV1 encoding needs an NVIDIA Ada (RTX 40) or newer GPU)" }
+# note av: SubtitlesDropped { pid: None, reason: "the rendition changes the picture size and the kinds of the source subtitle tracks are not known" }
+# note av: DataAsPrivateStream { pid: None }
+-hide_banner
+-nostdin
+-nostats
+-loglevel warning
+-progress pipe:2
+-fflags +genpts+discardcorrupt
+-err_detect ignore_err
+-probesize 5000000
+-analyzeduration 2000000
+-copyts
+-init_hw_device cuda=hw:0
+-filter_hw_device hw
+-hwaccel cuda
+-hwaccel_device hw
+-hwaccel_output_format cuda
+-f mpegts
+-i pipe:0
+-filter_complex [0:v:0]split=2[s1][s2];[s1]scale_cuda=w=1280:h=720:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,pad_cuda=w=1280:h=720:x=trunc((ow-iw)/4)*2:y=trunc((oh-ih)/4)*2:color=0x000000,setsar=sar=1/1[v0];[s2]scale_cuda=format=nv12,hwdownload,format=nv12[d0];[d0]scale=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=w=960:h=540:x=(ow-iw)/2:y=(oh-ih)/2:color=0x000000,setsar=sar=1/1,format=yuv420p[v1]
+-map [v0]
+-c:v h264_nvenc
+-preset:v p4
+-rc:v cbr
+-b:v 4000k
+-maxrate:v 4000k
+-bufsize:v 8000k
+-cbr_padding:v 1
+-no-scenecut:v 1
+-g:v 51
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-forced-idr:v 1
+-map 0:a?
+-c:a aac
+-ar:a 48000
+-map 0:s?
+-c:s copy
+-map 0:d?
+-c:d copy
+-copy_unknown
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=tc-hd unix:/run/gammity/transcode/tc/hd.sock
+-map [v1]
+-c:v libaom-av1
+-usage:v realtime
+-cpu-used:v 6
+-row-mt:v 1
+-crf:v 34
+-b:v 0
+-g:v 51
+-force_key_frames:v expr:if(isnan(prev_forced_t),1,gte(t,(floor(prev_forced_t/2)+1)*2))
+-map 0:a?
+-c:a aac
+-ar:a 48000
+-map 0:d?
+-c:d copy
+-copy_unknown
+-f mpegts
+-mpegts_flags +resend_headers
+-pcr_period 40
+-pat_period 0.1
+-sdt_period 0.5
+-metadata service_provider=gammity
+-metadata service_name=tc-av unix:/run/gammity/transcode/tc/av.sock
 ### auto_prefers_nvenc
 # hw=nvenc device=nvidia:0 decoder=cuda
 # note a: SubtitlesDropped { pid: None, reason: "the rendition changes the picture size and the kinds of the source subtitle tracks are not known" }

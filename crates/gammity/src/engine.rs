@@ -77,6 +77,8 @@ pub struct Engine {
     rtmp: crate::rtmp::RtmpService,
     /// The RTSP playback server; the `rtsp` outputs register their path names on it.
     rtsp: crate::rtsp::RtspService,
+    /// The WebRTC server; the `webrtc` outputs register their WHEP endpoints on it.
+    webrtc: crate::webrtc::WebRtcService,
     /// The DVR manager and its archives (AD-16, AD-18).
     dvr: crate::dvr::DvrService,
     /// The transcoders (AD-35) and the view they have of the streams.
@@ -179,6 +181,7 @@ impl Engine {
         };
         let rtmp = crate::rtmp::RtmpService::new(rtmp_registry, sessions.access().clone());
         let rtsp = crate::rtsp::RtspService::new(play.rtsp().clone(), sessions.access().clone());
+        let webrtc = crate::webrtc::WebRtcService::new(play.webrtc().clone());
         Self {
             supervisor,
             muxes,
@@ -206,6 +209,7 @@ impl Engine {
             mux_ca: HashMap::new(),
             rtmp,
             rtsp,
+            webrtc,
             dvr: crate::dvr::DvrService::new(),
             transcoders,
             transcode_sources,
@@ -562,6 +566,9 @@ impl Engine {
         self.rtmp.apply(&config.rtmp).await;
         // `rtsp` restarts only the RTSP server; the `rtsp` outputs keep their registration.
         self.rtsp.apply(&config.rtsp).await;
+        // `webrtc` restarts only the WebRTC server; it runs while a stream has a `webrtc`
+        // output.
+        self.webrtc.apply(&config).await;
         // The shared SRT port binds again only when its port or interface changes; its outputs
         // register while they run, so other outputs never disturb its callers.
         self.play
@@ -922,6 +929,7 @@ impl Engine {
         self.sessions.close_all(REASON_SHUTDOWN);
         self.rtmp.stop().await;
         self.rtsp.stop().await;
+        self.webrtc.stop().await;
         self.play.srt_shared().stop();
         self.quality.shutdown().await;
         for id in self.muxes.ids() {

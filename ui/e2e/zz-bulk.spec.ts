@@ -3,7 +3,8 @@
 // new source" flow, and the readable validation problems in the review dialog. The streams are
 // added through the API first and removed at the end, so the other tests keep their two streams.
 
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from './test';
+import { PORT } from './worker';
 import { readFileSync } from 'node:fs';
 import { CONFIG, openAdvanced } from './helpers';
 import http from 'node:http';
@@ -13,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..', '..');
 const PASSWORD = 'e2e-password-1';
-const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
+const port = PORT;
 
 interface FileStream {
   id: string;
@@ -42,7 +43,8 @@ async function admin(playwright: { request: { newContext: (o: { baseURL: string 
 
 const IDS = ['bulk-a', 'bulk-b', 'bulk-c'];
 
-test.beforeAll(async ({ playwright }) => {
+test.beforeAll(async ({ playwright, gammity }, testInfo) => {
+  await gammity.forFile(testInfo.file);
   const { api, csrf, rev } = await admin(playwright);
   for (const id of IDS) {
     const reply = await api.post('/api/v1/streams', {

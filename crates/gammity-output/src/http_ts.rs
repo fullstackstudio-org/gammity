@@ -373,11 +373,12 @@ impl<O: FeedObserver> Pump<O> {
             }
         }
         let mut lag = LagTracker::new(self.slow);
-        let cancel = self.observer.cancel_token().clone();
+        let cancelled = self.observer.cancel_token().clone().cancelled_owned();
+        tokio::pin!(cancelled);
         loop {
             tokio::select! {
                 biased;
-                () = cancel.cancelled() => return,
+                () = &mut cancelled => return,
                 () = self.tx.closed() => {
                     self.observer.closed(REASON_CLIENT_CLOSED);
                     return;
@@ -509,6 +510,8 @@ pub struct PlayRegistry {
     rtmp: gammity_core::rtmp_play::RtmpPlayRegistry,
     /// The path names of the `rtsp` outputs, which the RTSP server serves.
     rtsp: crate::rtsp::RtspRegistry,
+    /// The WHEP endpoints of the `webrtc` outputs and the WebRTC server.
+    webrtc: crate::webrtc::WebRtcRegistry,
     /// The shared SRT port, where the `srt` outputs with `shared: true` register.
     srt_shared: crate::srt_shared::SrtSharedPort,
     /// Shared segment numbering of the ABR ladders, by ladder key (AD-36).
@@ -549,6 +552,7 @@ impl PlayRegistry {
             sessions,
             rtmp: gammity_core::rtmp_play::RtmpPlayRegistry::default(),
             rtsp: crate::rtsp::RtspRegistry::default(),
+            webrtc: crate::webrtc::WebRtcRegistry::default(),
             srt_shared: crate::srt_shared::SrtSharedPort::default(),
             syncs: Arc::default(),
         }
@@ -571,6 +575,11 @@ impl PlayRegistry {
     /// The registry of the RTSP server, where the `rtsp` outputs register their path name.
     pub fn rtsp(&self) -> &crate::rtsp::RtspRegistry {
         &self.rtsp
+    }
+
+    /// The WHEP endpoints of the `webrtc` outputs, and the WebRTC server that serves them.
+    pub fn webrtc(&self) -> &crate::webrtc::WebRtcRegistry {
+        &self.webrtc
     }
 
     /// The shared SRT port, where the `srt` outputs with `shared: true` register.
@@ -1085,6 +1094,72 @@ mod tests {
             got.extend(seqs(&next(&mut c).await.unwrap()));
         }
         assert_eq!(got, (0..280).collect::<Vec<_>>());
+    }
+
+    fn endpoint_with_window(window: fn() -> Duration) -> PlayEndpoint {
+        PlayEndpoint {
+            hub: Arc::new(HubSlot::with_window(window)),
+            ..endpoint(1024)
+        }
+    }
+
+    /// The hub's one timer, re-armed per window, holds every window, not only the first.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_window_of_the_hub_holds_its_data() {
+        let reg = PlayRegistry::default();
+        let bus = StreamBusTx::new(1024);
+        let psi = PsiSnapshot::new();
+        let ep = endpoint_with_window(|| Duration::from_millis(150));
+        let mut c = ep
+            .open_client(reg.sessions(), &bus, &psi, ClientRequest::default())
+            .unwrap();
+        for round in 0..4u64 {
+            let sent = std::time::Instant::now();
+            bus.send(mock::chunk(0x100, round * 7, 7));
+            let piece = next(&mut c).await.unwrap();
+            assert_eq!(seqs(&piece), (round * 7..round * 7 + 7).collect::<Vec<_>>());
+            assert!(
+                sent.elapsed() >= Duration::from_millis(140),
+                "window {round} did not hold ({:?})",
+                sent.elapsed()
+            );
+        }
+    }
+
+    /// A stop request ends the hub at once, also while it waits out a window, and also after
+    /// many windows (one cancellation future polled across all of them).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_hub_stops_at_once_inside_a_window() {
+        for windows_before in [0u64, 5] {
+            let reg = PlayRegistry::default();
+            let bus = StreamBusTx::new(1024);
+            let psi = PsiSnapshot::new();
+            let ep = if windows_before == 0 {
+                endpoint_with_window(|| Duration::from_secs(5))
+            } else {
+                endpoint_with_window(|| Duration::from_millis(5))
+            };
+            let mut c = ep
+                .open_client(reg.sessions(), &bus, &psi, ClientRequest::default())
+                .unwrap();
+            for i in 0..windows_before {
+                bus.send(mock::chunk(0x100, i * 7, 7));
+                next(&mut c).await.unwrap();
+            }
+            if windows_before == 0 {
+                // The hub reads this chunk and then waits out its 5 s window.
+                bus.send(mock::chunk(0x100, 0, 7));
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert!(ep.hub.is_running());
+            let t0 = std::time::Instant::now();
+            ep.cancel.cancel();
+            assert!(
+                mock::wait_until(Duration::from_millis(500), || !ep.hub.is_running()).await,
+                "the hub did not stop (after {windows_before} windows)"
+            );
+            assert!(t0.elapsed() < Duration::from_millis(500));
+        }
     }
 
     #[tokio::test]

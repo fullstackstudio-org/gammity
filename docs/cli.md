@@ -18,7 +18,7 @@ Configure
   schema         Print the JSON schema of the configuration file
   import         Convert another restreamer's config (Cesbo Astra) to gammity
   hash-password  Hash a password for use in the configuration file
-  token          Create API tokens
+  token          Create API tokens; sign viewer tokens and manage their keys
   user           Unlock a dashboard user (edits the config file)
   tls            Get and renew Let's Encrypt certificates
   models         Download the text-recognition models for DVB subtitles (optional)
@@ -28,10 +28,14 @@ Operate
   restart        Restart the service and wait until it is healthy
   reload         Re-read the config file without restarting
   cluster        Show the cluster this gammity belongs to
+  capture        Record what a stream receives or sends
 
 Diagnose
   doctor         Check the host: network settings, Let's Encrypt readiness
   version        Print the version, commit and build date
+
+Tools
+  ts             Repair and retime transport stream files
 
 Install and update
   service        Install gammity as a systemd service
@@ -100,6 +104,26 @@ Every finding is listed by its path in the file, grouped by severity, with a lin
 file is not usable the whole report goes to stderr and the exit code is 1. `--verbose` also lists every input as gammity
 understands it after URL options are applied (secrets hidden).
 
+## `gammity config convert-nodes`
+
+Writes the other servers of a config in the `nodes` spelling: the entries of `link.upstreams`, `link.peers`,
+`cluster.nodes` and `ui.servers` become entries of `nodes[]` (relations `upstream`, `downstream`, `neighbor` and
+`managed`), and a mirror rule that is the only one of its upstream becomes the `take` of that upstream. Without
+`--write` it only prints what would change, as a unified diff; with `--write` it writes the file atomically and keeps
+the old one as `<name>.bak`.
+
+```text
+$ gammity config convert-nodes -c /etc/gammity/gammity.json
+$ gammity config convert-nodes -c /etc/gammity/gammity.json --write
+```
+
+Nothing is lost: gammity checks that the converted config resolves to exactly the same peers, upstreams, mirror rules,
+cluster nodes and dashboard servers before it writes, and converting a converted file changes nothing. Secrets are
+moved as written (`${env:NAME}` references stay references) and are hidden in the diff. What stays where it is is
+listed with the reason: a mirror rule that the cluster shares, that applies to other nodes, or that shares its
+upstreams with another rule. Exit code 0 when the config was converted (or had nothing to convert), 1 when it could
+not be.
+
 ## `gammity doctor`
 
 `doctor net` checks the host's network settings against what the datapath wants, `doctor tls` what Let's Encrypt needs.
@@ -140,11 +164,32 @@ SHA-256 and ends with what to do next.
 `gammity token create --name ci --role operator` prints the token once on stderr and the `api_tokens` entry (only the
 hash) as JSON on stdout. The roles are `admin`, `operator`, `observer` and `stream`; `--help` explains each.
 
+[Signed viewer tokens](viewer-tokens.md):
+
+- `gammity token sign -c <config> [--backend <id>] [--viewer <id>] [--stream <id>]... [--ttl <s>] [--ip <addr>]
+  [--max-streams <n>] [--jti <id>]` signs a token with the signing key of a `signed` backend of the config and prints it
+  on stdout (key, token id and expiry on stderr). Without `--backend` the config must have exactly one.
+- `gammity token keygen [--alg hs256|ed25519] [--kid <id>]` prints a new key as a `keys` entry (with its secret) on
+  stdout.
+- `gammity token rotate -c <config> [--backend <id>] [--alg ...] [--overlap <s>]` rotates the keys in the config file:
+  a new key signs, the previous keys keep checking tokens for the overlap (default a day).
+
 ## `gammity user`
 
 For a user who is locked out, on the server itself: `gammity user reset-password <name> -c <config>` gives a new random
 password (printed once, line `New password of '<name>': ...`) that must be changed at the next login, and
 `gammity user reset-2fa <name> -c <config>` turns off two-factor authentication. See [the API](api.md#authentication).
+
+## `gammity capture`
+
+`gammity capture start|list|download|stop|delete` record what an input receives or an output sends, as a pcap or `.ts`
+file, through the API of the running gammity (`-c <config>`, `--url`, `--token` or `GAMMITY_TOKEN`; an operator token).
+See [packet-capture.md](packet-capture.md).
+
+## `gammity ts`
+
+`gammity ts fix`, `resync` and `retime` repair and retime transport stream files: continuity counters and broken packets,
+188, 192 and 204-byte packets, PCR, PTS and DTS. They read one file and write another. See [ts-tools.md](ts-tools.md).
 
 ## `gammity import`
 

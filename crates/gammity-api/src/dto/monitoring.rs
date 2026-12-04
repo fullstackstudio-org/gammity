@@ -9,6 +9,31 @@ use serde::{Deserialize, Serialize};
 pub struct MonitoringStatus {
     /// The exporters of the config, in file order.
     pub exporters: Vec<ExporterStatus>,
+    /// The alert rules of the config, in file order.
+    #[serde(default)]
+    pub rules: Vec<RuleStatus>,
+}
+
+/// One alert rule of `monitoring.rules` and what it has found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RuleStatus {
+    /// Rule id.
+    pub id: String,
+    /// Whether the config enables it.
+    pub enabled: bool,
+    /// The subjects (streams, adapters; empty text for the server) the alert is raised for.
+    pub firing: Vec<RuleFiring>,
+}
+
+/// One raised alert of a rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RuleFiring {
+    /// The stream or adapter, empty for a rule about the server.
+    pub subject: String,
+    /// Since when the alert is raised, Unix milliseconds.
+    pub since_ms: u64,
+    /// What is wrong, in words.
+    pub reason: String,
 }
 
 /// One exporter of `monitoring.exporters`.

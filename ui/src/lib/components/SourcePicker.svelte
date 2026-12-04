@@ -6,11 +6,13 @@
   // SourceStep): `tab` says which form shows. It returns the config of one input, reads nothing it
   // does not show and writes nothing: the caller puts the input in its draft.
   import { onMount, untrack } from 'svelte';
-  import type { AdapterRow, AdapterServicesInfo, CaptureDevices, SourceCatalogue, SourceEntry, VideoDevice } from '../api-types';
+  import type { AdapterRow, AdapterServicesInfo, CaptureDevices, PacketCaptureList, SourceCatalogue, SourceEntry, VideoDevice } from '../api-types';
   import { COMMON_FPS, formatsOf, deviceDetail, loadCaptureDevices, sizeText, sizesOf, suggestedFormat, videoPath, audioChoices } from '../capture';
   import { serviceTypeLabel } from '../adapters';
   import { api, errorText } from '../api';
   import { typeBase, uniqueId } from '../ids';
+  import { flowProblem, pcapInput } from '../pcap';
+  import { bytes, dateTime } from '../format';
   import type { InputConfig } from '../prefill';
   import { features } from '../features.svelte';
   import { live } from '../live.svelte';
@@ -20,7 +22,7 @@
   import StatusMark from './StatusMark.svelte';
   import TestResult, { type TestOutcome } from './TestResult.svelte';
 
-  type Tab = 'dvb' | 'network' | 'file' | 'capture' | 'gammity';
+  type Tab = 'dvb' | 'network' | 'file' | 'pcap' | 'capture' | 'gammity';
   type Obj = Record<string, unknown>;
 
   let {
@@ -123,6 +125,7 @@
   const PROTOCOLS = [
     { value: 'udp', detail: 'UDP or RTP multicast and unicast' },
     { value: 'srt', detail: 'SRT caller or listener' },
+    { value: 'rist', detail: 'RIST caller or listener' },
     { value: 'http', detail: 'HTTP transport stream' },
     { value: 'hls', detail: 'HLS playlist' },
     { value: 'rtsp', detail: 'RTSP' },
@@ -134,6 +137,7 @@
   let port = $state<number | undefined>(undefined);
   let url = $state('');
   let srtMode = $state('caller');
+  let ristMode = $state('caller');
 
   function networkInput(): InputConfig | null {
     switch (proto) {
@@ -143,6 +147,10 @@
         return port === undefined || (srtMode !== 'listener' && address.trim() === '')
           ? null
           : ({ type: 'srt', id: freeId('srt'), mode: srtMode, ...(address.trim() === '' ? {} : { host: address.trim() }), port } as InputConfig);
+      case 'rist':
+        return port === undefined || (ristMode !== 'listener' && address.trim() === '')
+          ? null
+          : ({ type: 'rist', id: freeId('rist'), mode: ristMode, ...(address.trim() === '' ? {} : { host: address.trim() }), port } as InputConfig);
       default:
         return url.trim() === '' ? null : ({ type: proto, id: freeId(proto), url: url.trim() } as InputConfig);
     }
@@ -161,6 +169,33 @@
   $effect(() => {
     if (tab !== 'file') return;
     value = path.trim() === '' ? null : ({ type: 'file', id: freeId('file'), path: path.trim(), loop } as InputConfig);
+  });
+
+  // ---- capture file (pcap) -----------------------------------------------------------------
+
+  let pcapPath = $state('');
+  let pcapFlow = $state('');
+  let pcapLoop = $state(true);
+  $effect(() => {
+    if (tab !== 'pcap') return;
+    value = flowProblem(pcapFlow) ? null : (pcapInput(freeId('pcap'), pcapPath, pcapFlow, pcapLoop) as InputConfig | null);
+  });
+  const flowError = $derived(flowProblem(pcapFlow));
+  // The pcap captures this server made itself (docs/packet-capture.md) can be replayed as they are.
+  let ownCaptures = $state<{ path: string; label: string }[]>([]);
+  $effect(() => {
+    if (tab !== 'pcap') return;
+    let alive = true;
+    api
+      .get<PacketCaptureList>('/captures')
+      .then((list) => {
+        if (!alive) return;
+        ownCaptures = list.captures
+          .filter((c) => c.format === 'pcap' && c.state !== 'failed' && c.size_bytes > 0)
+          .map((c) => ({ path: `${list.dir}/${c.file_name}`, label: `${c.stream} ${c.side} ${c.target}, ${bytes(c.size_bytes)}, ${dateTime(c.started_ms)}` }));
+      })
+      .catch(() => alive && (ownCaptures = []));
+    return () => (alive = false);
   });
 
   // ---- capture device -----------------------------------------------------------------------
@@ -361,6 +396,19 @@
           <label class="f"><span class="t-label">Host{#if srtMode !== 'listener'}<span class="req" aria-hidden="true"> *</span>{/if}</span><input class="field mono" placeholder="srt.example.net" bind:value={address} autocomplete="off" spellcheck="false" /><span class="help">{srtMode === 'caller' ? 'The server to connect to.' : 'Optional: the local address to listen on.'}</span></label>
           <label class="f"><span class="t-label">Port<span class="req" aria-hidden="true"> *</span></span><input class="field num" type="number" min="1" max="65535" placeholder="9000" bind:value={port} /><span class="help">1 to 65535.</span></label>
         </div>
+      {:else if proto === 'rist'}
+        <div class="f">
+          <span class="t-label" id="{uid}-ristmode">Mode</span>
+          <div class="seg" role="group" aria-labelledby="{uid}-ristmode">
+            <button type="button" aria-pressed={ristMode === 'caller'} onclick={() => (ristMode = 'caller')}>Caller</button>
+            <button type="button" aria-pressed={ristMode === 'listener'} onclick={() => (ristMode = 'listener')}>Listener</button>
+          </div>
+          <span class="help">{ristMode === 'caller' ? 'Caller: gammity connects to the sender.' : 'Listener: the sender connects to gammity.'}</span>
+        </div>
+        <div class="pair">
+          <label class="f"><span class="t-label">Host{#if ristMode !== 'listener'}<span class="req" aria-hidden="true"> *</span>{/if}</span><input class="field mono" placeholder="rist.example.net" bind:value={address} autocomplete="off" spellcheck="false" /><span class="help">{ristMode === 'caller' ? 'The server to connect to.' : 'Optional: the local address to listen on.'}</span></label>
+          <label class="f"><span class="t-label">Port<span class="req" aria-hidden="true"> *</span></span><input class="field num" type="number" min="1" max="65535" placeholder="8000" bind:value={port} /><span class="help">1 to 65535.</span></label>
+        </div>
       {:else}
         <label class="f"><span class="t-label">URL<span class="req" aria-hidden="true"> *</span></span><input class="field mono" placeholder={proto === 'hls' ? 'https://example.net/live/index.m3u8' : proto === 'rtsp' ? 'rtsp://camera.example.net/stream1' : proto === 'rtmp' ? 'rtmp://example.net/live/key' : 'https://example.net/live/stream.ts'} bind:value={url} autocomplete="off" spellcheck="false" /><span class="help">The full address of the source, including the path.</span></label>
       {/if}
@@ -376,6 +424,21 @@
     <div class="form">
       <label class="f"><span class="t-label">File path<span class="req" aria-hidden="true"> *</span></span><input class="field mono" placeholder="/var/lib/gammity/media/demo.ts" bind:value={path} autocomplete="off" spellcheck="false" /><span class="help">The full path of a transport stream file on this server. It is played at its own pace.</span></label>
       <Toggle checked={loop} onchange={(v) => (loop = v)} label="Play in a loop" help="On: it starts again when it ends." />
+    </div>
+  {:else if tab === 'pcap'}
+    <div class="form">
+      <label class="f"><span class="t-label">Capture file<span class="req" aria-hidden="true"> *</span></span><input class="field mono" placeholder="/var/lib/gammity/captures/news.pcap" bind:value={pcapPath} autocomplete="off" spellcheck="false" /><span class="help">The full path of a pcap or pcapng file on this server. Its datagrams are replayed at the pace they were captured.</span></label>
+      {#if ownCaptures.length > 0}
+        <label class="f"><span class="t-label">Or a capture of this server</span>
+          <select class="field" value="" onchange={(e) => { if (e.currentTarget.value !== '') pcapPath = e.currentTarget.value; e.currentTarget.value = ''; }}>
+            <option value="">Choose a capture</option>
+            {#each ownCaptures as c (c.path)}<option value={c.path}>{c.label}</option>{/each}
+          </select>
+          <span class="help">The pcap files of Capture... on a stream, kept for a day.</span>
+        </label>
+      {/if}
+      <label class="f"><span class="t-label">Flow</span><input class="field mono" placeholder="239.1.1.1:5000" bind:value={pcapFlow} autocomplete="off" spellcheck="false" /><span class="help" class:err={flowError}>{flowError ?? 'The destination address and port of the datagrams to play. Empty: the first flow in the file that carries a transport stream.'}</span></label>
+      <Toggle checked={pcapLoop} onchange={(v) => (pcapLoop = v)} label="Play in a loop" help="On: it starts again when it ends." />
     </div>
   {:else if tab === 'capture'}
     {#if capError}

@@ -1,7 +1,8 @@
 //! The scheduler and transcode ladders (task 15.8) with fake node reports: GPU sessions are
 //! respected across nodes, capabilities are constraints, the CPU is a last resort, what a
-//! running ladder holds replaces the estimate, a degraded GPU moves a ladder once, and a ladder
-//! that moved does not move back within the hold.
+//! running ladder holds replaces the estimate, a degraded GPU moves a ladder once, a ladder
+//! that moved does not move back within the hold, and a ladder that runs on the CPU moves once
+//! to a GPU node that has had room for it (rule 5c).
 
 #![allow(clippy::unwrap_used)]
 
@@ -59,6 +60,7 @@ fn run(jobs: &[Job], nodes: &[NodeFacts], previous: &Table, now_ms: u64) -> Outp
         settings: &settings(),
         requests: &Requests::default(),
         last_auto_ms: None,
+        upgrades: &crate::cluster::scheduler::GpuUpgrades::default(),
     })
 }
 
@@ -273,6 +275,7 @@ fn what_a_running_ladder_holds_replaces_the_estimate() {
             gpu: vec![("nvidia:0".to_owned(), 1, 300)],
             cpu_cores: Some(2.5),
             gpu_degraded: false,
+            software: false,
         },
     );
     nodes[0].transcode.as_mut().unwrap().gpus[0].sessions = 1;
@@ -290,6 +293,7 @@ fn degraded_usage(job: &str) -> BTreeMap<String, JobUsage> {
             gpu: Vec::new(),
             cpu_cores: Some(6.0),
             gpu_degraded: true,
+            software: true,
         },
     )])
 }
@@ -407,33 +411,280 @@ fn ladders_are_not_rebalanced_for_balance() {
             rebalance: true,
         },
         last_auto_ms: None,
+        upgrades: &crate::cluster::scheduler::GpuUpgrades::default(),
     });
     assert!(out.moves.is_empty(), "{:?}", out.moves);
 }
 
-#[test]
-fn a_ladder_kept_in_software_stays_when_a_gpu_node_joins_later() {
-    // The GPU node is not up yet when the ladder is placed (a cold start where it joins a
-    // second late): the CPU node gets it, the last resort but the only candidate.
-    let jobs = [tc(
-        "l",
-        &["gpu", "cpu"],
-        ladder(2, HwKind::Auto, OnFull::Cpu),
-    )];
-    let mut nodes = [gpu_node("gpu", 1, 16), cpu_node("cpu", 64.0)];
+fn software_usage(jobs: &[&str]) -> BTreeMap<String, JobUsage> {
+    jobs.iter()
+        .map(|id| {
+            (
+                (*id).to_owned(),
+                JobUsage {
+                    gpu: Vec::new(),
+                    cpu_cores: Some(6.0),
+                    gpu_degraded: false,
+                    software: true,
+                },
+            )
+        })
+        .collect()
+}
+
+/// One round with rule 5c's memory and settings.
+fn round(
+    jobs: &[Job],
+    nodes: &[NodeFacts],
+    previous: &Table,
+    now_ms: u64,
+    upgrades: &GpuUpgrades,
+    settings: &Settings,
+) -> Output {
+    schedule(Input {
+        jobs,
+        nodes,
+        previous,
+        term: previous.term.max(1),
+        now_ms,
+        term_age_ms: 10_000_000,
+        settings,
+        requests: &Requests::default(),
+        last_auto_ms: None,
+        upgrades,
+    })
+}
+
+/// A cold start: the GPU node is down when the ladders are placed, so the CPU node gets them
+/// (the last resort, but the only candidate). Then the GPU node comes up and the CPU node
+/// reports the ladders running in software.
+fn cold_start(ids: &[&str], gpu_sessions: u32) -> (Vec<Job>, [NodeFacts; 2], Table) {
+    let jobs: Vec<Job> = ids
+        .iter()
+        .map(|id| tc(id, &["gpu", "cpu"], ladder(2, HwKind::Auto, OnFull::Cpu)))
+        .collect();
+    let mut nodes = [gpu_node("gpu", 1, gpu_sessions), cpu_node("cpu", 64.0)];
     nodes[0].health = Health::Down;
     nodes[0].seen_ms_ago = None;
     let placed = run(&jobs, &nodes, &Table::default(), 0);
-    assert_eq!(node_of(&placed, "transcode:l"), Some("cpu"));
-    // The GPU node comes up with room for the whole ladder. A kept ladder is not moved for a
-    // better fit (by design, docs/cluster.md "Transcode ladders"): only a degraded GPU, a
-    // failover, a drain or a manual move takes it off the CPU node.
+    for id in ids {
+        assert_eq!(node_of(&placed, &format!("transcode:{id}")), Some("cpu"));
+    }
     nodes[0].health = Health::Up;
     nodes[0].seen_ms_ago = Some(0);
-    report(&mut nodes, &placed.table, &BTreeMap::new());
-    let out = run(&jobs, &nodes, &placed.table, 20 * MINUTE);
-    assert_eq!(node_of(&out, "transcode:l"), Some("cpu"));
+    let job_ids: Vec<String> = ids.iter().map(|id| format!("transcode:{id}")).collect();
+    let refs: Vec<&str> = job_ids.iter().map(String::as_str).collect();
+    report(&mut nodes, &placed.table, &software_usage(&refs));
+    (jobs, nodes, placed.table)
+}
+
+#[test]
+fn a_ladder_in_software_moves_once_to_a_gpu_node_that_has_had_room() {
+    let (jobs, nodes, table) = cold_start(&["l"], 16);
+    let s = settings();
+    let t0 = 20 * MINUTE;
+    // The GPU node has room: the clock of the hysteresis starts, nothing moves yet.
+    let first = round(&jobs, &nodes, &table, t0, &GpuUpgrades::default(), &s);
+    assert!(first.moves.is_empty(), "{:?}", first.moves);
+    assert_eq!(first.upgrades.room_since.get("transcode:l"), Some(&t0));
+    // Still within `gpu_upgrade_after_ms`: no move, the start is kept.
+    let early = round(&jobs, &nodes, &table, t0 + MINUTE, &first.upgrades, &s);
+    assert!(early.moves.is_empty());
+    assert_eq!(early.upgrades.room_since.get("transcode:l"), Some(&t0));
+    // After it: make-before-break to the GPU node, the CPU node keeps it until then.
+    let now = t0 + GPU_UPGRADE_AFTER_MS;
+    let moved = round(&jobs, &nodes, &table, now, &early.upgrades, &s);
+    assert_eq!(
+        moved.moves,
+        vec![Move {
+            job: "transcode:l".to_owned(),
+            from: Some("cpu".to_owned()),
+            to: "gpu".to_owned(),
+            cause: MoveCause::GpuUpgrade,
+        }]
+    );
+    let e = &moved.table.entries["transcode:l"];
+    assert_eq!(e.node, "gpu");
+    assert_eq!(e.handover_from.as_deref(), Some("cpu"));
+    assert_eq!(e.cause, Some(MoveCause::GpuUpgrade));
+    assert_eq!(moved.upgrades.last_ms.get("transcode:l"), Some(&now));
+    assert!(moved.upgrades.room_since.is_empty());
+
+    // The new node delivers on its GPU: the handover ends, nothing moves again.
+    let mut after = nodes;
+    report(&mut after, &moved.table, &BTreeMap::new());
+    for n in &mut after {
+        n.jobs.retain(|_, r| !r.handover);
+    }
+    let done = round(
+        &jobs,
+        &after,
+        &moved.table,
+        now + 5_000,
+        &moved.upgrades,
+        &s,
+    );
+    assert_eq!(done.table.entries["transcode:l"].handover_from, None);
+    assert!(done.moves.is_empty());
+}
+
+#[test]
+fn a_ladder_moves_to_a_gpu_at_most_once_per_hold() {
+    // The ladder moved to `gpu` but ended up in software there too (the GPU was taken by
+    // something the controller does not place); a second GPU node has room. Within the hold
+    // of the first move it stays; after it, it may move again.
+    let jobs = [tc(
+        "l",
+        &["gpu", "gpu2", "cpu"],
+        ladder(2, HwKind::Auto, OnFull::Cpu),
+    )];
+    let mut nodes = [
+        gpu_node("gpu", 1, 16),
+        gpu_node("gpu2", 1, 16),
+        cpu_node("cpu", 64.0),
+    ];
+    let t0 = 30 * MINUTE;
+    let mut table = run(&jobs, &nodes, &Table::default(), 0).table;
+    let at = node_of_table(&table, "transcode:l");
+    let other = if at == "gpu" { "gpu2" } else { "gpu" };
+    // It runs in software where it is, and its GPU is full.
+    let busy = nodes.iter_mut().find(|n| n.id == at).unwrap();
+    busy.transcode.as_mut().unwrap().gpus[0].sessions = 16;
+    report(&mut nodes, &table, &software_usage(&["transcode:l"]));
+    table.entries.get_mut("transcode:l").unwrap().cause = Some(MoveCause::GpuUpgrade);
+    let s = settings();
+    let upgrades = GpuUpgrades {
+        room_since: BTreeMap::from([("transcode:l".to_owned(), 0)]),
+        last_ms: BTreeMap::from([("transcode:l".to_owned(), t0)]),
+    };
+    let held = round(&jobs, &nodes, &table, t0 + 9 * MINUTE, &upgrades, &s);
+    assert!(held.moves.is_empty(), "{:?}", held.moves);
+    assert!(held.upgrades.last_ms.contains_key("transcode:l"));
+    // After the hold the memory of the move is gone and the hysteresis starts again.
+    let later = t0 + GPU_UPGRADE_HOLD_MS;
+    let next = round(&jobs, &nodes, &table, later, &held.upgrades, &s);
+    assert!(next.moves.is_empty());
+    assert!(next.upgrades.last_ms.is_empty());
+    let moved = round(
+        &jobs,
+        &nodes,
+        &table,
+        later + GPU_UPGRADE_AFTER_MS,
+        &next.upgrades,
+        &s,
+    );
+    assert_eq!(moved.moves.len(), 1, "{:?}", moved.moves);
+    assert_eq!(moved.moves[0].to, other);
+    assert_eq!(moved.moves[0].cause, MoveCause::GpuUpgrade);
+}
+
+fn node_of_table(table: &Table, job: &str) -> String {
+    table.entries[job].node.clone()
+}
+
+#[test]
+fn the_room_must_last_for_the_whole_wait() {
+    let (jobs, mut nodes, table) = cold_start(&["l"], 16);
+    let s = settings();
+    let t0 = 20 * MINUTE;
+    let first = round(&jobs, &nodes, &table, t0, &GpuUpgrades::default(), &s);
+    assert!(first.upgrades.room_since.contains_key("transcode:l"));
+    // The GPU fills up for a round: the wait starts over.
+    nodes[0].transcode.as_mut().unwrap().gpus[0].sessions = 16;
+    let full = round(&jobs, &nodes, &table, t0 + MINUTE, &first.upgrades, &s);
+    assert!(full.upgrades.room_since.is_empty());
+    nodes[0].transcode.as_mut().unwrap().gpus[0].sessions = 0;
+    let back = round(&jobs, &nodes, &table, t0 + 2 * MINUTE, &full.upgrades, &s);
+    assert_eq!(
+        back.upgrades.room_since.get("transcode:l"),
+        Some(&(t0 + 2 * MINUTE))
+    );
+    // `gpu_upgrade_after_ms` after the first sighting is not enough: it counts from the
+    // second.
+    let early = round(
+        &jobs,
+        &nodes,
+        &table,
+        t0 + GPU_UPGRADE_AFTER_MS + MINUTE,
+        &back.upgrades,
+        &s,
+    );
+    assert!(early.moves.is_empty());
+    let moved = round(
+        &jobs,
+        &nodes,
+        &table,
+        t0 + 2 * MINUTE + GPU_UPGRADE_AFTER_MS,
+        &early.upgrades,
+        &s,
+    );
+    assert_eq!(moved.moves.len(), 1);
+}
+
+#[test]
+fn only_a_node_that_fits_the_whole_ladder_on_gpus_is_an_upgrade() {
+    // The GPU node has room for the decode and one rendition of two: a partial fit is not
+    // worth a move.
+    let (jobs, nodes, table) = cold_start(&["l"], 2);
+    let s = settings();
+    let first = round(&jobs, &nodes, &table, 0, &GpuUpgrades::default(), &s);
+    assert!(first.upgrades.room_since.is_empty());
+    let out = round(&jobs, &nodes, &table, 30 * MINUTE, &first.upgrades, &s);
     assert!(out.moves.is_empty(), "{:?}", out.moves);
+}
+
+#[test]
+fn a_ladder_put_there_by_hand_opted_out_or_with_the_rule_off_stays() {
+    let s = settings();
+    let wait = |jobs: &[Job], nodes: &[NodeFacts], table: &Table, s: &Settings| {
+        let first = round(jobs, nodes, table, 0, &GpuUpgrades::default(), s);
+        round(jobs, nodes, table, 30 * MINUTE, &first.upgrades, s)
+    };
+    // Moved to the CPU node by hand: the operator's choice stays.
+    let (jobs, nodes, mut table) = cold_start(&["l"], 16);
+    table.entries.get_mut("transcode:l").unwrap().cause = Some(MoveCause::Manual);
+    assert!(wait(&jobs, &nodes, &table, &s).moves.is_empty());
+    // `placement.gpu_upgrade: false`.
+    let (mut jobs, nodes, table) = cold_start(&["l"], 16);
+    jobs[0].transcode.as_mut().unwrap().gpu_upgrade = false;
+    assert!(wait(&jobs, &nodes, &table, &s).moves.is_empty());
+    // `cluster.scheduler.gpu_upgrade: false`.
+    let (jobs, nodes, table) = cold_start(&["l"], 16);
+    let off = settings().with_gpu_upgrade(false, 120);
+    let out = wait(&jobs, &nodes, &table, &off);
+    assert!(out.moves.is_empty());
+    assert!(out.upgrades.room_since.is_empty());
+    // An exclusive ladder (a rendition with a push output) would be break-before-make: it
+    // stays.
+    let (mut jobs, nodes, table) = cold_start(&["l"], 16);
+    jobs[0].exclusive = vec!["push output mc (udp)".to_owned()];
+    assert!(wait(&jobs, &nodes, &table, &s).moves.is_empty());
+    // A node that does not report the ladder in software (an older version, or a worker that
+    // has not started) gives no reason to move it.
+    let (jobs, mut nodes, table) = cold_start(&["l"], 16);
+    report(&mut nodes, &table, &BTreeMap::new());
+    assert!(wait(&jobs, &nodes, &table, &s).moves.is_empty());
+    // And the rule is on by default: the same cold start moves.
+    let (jobs, nodes, table) = cold_start(&["l"], 16);
+    assert_eq!(wait(&jobs, &nodes, &table, &s).moves.len(), 1);
+}
+
+#[test]
+fn one_ladder_reaches_a_gpu_node_per_round() {
+    let (jobs, nodes, table) = cold_start(&["a", "b"], 16);
+    let s = settings();
+    let first = round(&jobs, &nodes, &table, 0, &GpuUpgrades::default(), &s);
+    assert_eq!(first.upgrades.room_since.len(), 2);
+    let now = GPU_UPGRADE_AFTER_MS;
+    let one = round(&jobs, &nodes, &table, now, &first.upgrades, &s);
+    assert_eq!(one.moves.len(), 1, "{:?}", one.moves);
+    assert_eq!(one.moves[0].job, "transcode:a");
+    // The other keeps its wait and goes in a later round (its wait is over already).
+    assert!(one.upgrades.room_since.contains_key("transcode:b"));
+    let two = round(&jobs, &nodes, &one.table, now + 1000, &one.upgrades, &s);
+    assert_eq!(two.moves.len(), 1, "{:?}", two.moves);
+    assert_eq!(two.moves[0].job, "transcode:b");
+    assert_eq!(two.table.entries["transcode:b"].node, "gpu");
 }
 
 #[test]
@@ -534,4 +785,87 @@ fn the_ingest_preference_never_costs_a_gpu_tier_or_clearly_more_load() {
     let jobs = inline_pair(&["b"], &["a", "b"], ladder2());
     let out = run(&jobs, &nodes, &Table::default(), 0);
     assert_eq!(node_of(&out, "transcode:tv~transcode"), Some("a"));
+}
+
+/// A cluster of `a` and the weak node `b` with the ladder `web-ladder` (profile `hd`: 1080p and
+/// 720p on NVENC, `on_full: fail`) placed in the group of `b` alone. `policy` is the
+/// `transcoding` of `b` (`null`: none).
+fn node_policy_config(policy: &str) -> gammity_config::model::Config {
+    let text = format!(
+        r#"{{ "version": 1,
+          "transcode_profiles": [ {{ "id": "hd", "hw": "nvenc", "on_full": "fail",
+            "renditions": [
+              {{ "id": "hd", "video": {{ "codec": "h264", "width": 1920, "height": 1080, "bitrate_kbps": 6000 }} }},
+              {{ "id": "sd", "video": {{ "codec": "h264", "width": 1280, "height": 720, "bitrate_kbps": 3000 }} }} ] }} ],
+          "streams": [ {{ "id": "web", "inputs": [ {{ "id": "i", "type": "udp", "address": "239.255.0.1" }} ] }} ],
+          "transcoders": [ {{ "id": "web-ladder", "source": "web", "profile": "hd",
+                              "placement": {{ "group": "weak" }} }} ],
+          "cluster": {{ "id": "a", "secret": "0123456789abcdef0123456789abcdef", "allow_plaintext": true,
+            "nodes": [ {{ "id": "a", "url": "http://127.0.0.1:1", "roles": ["transcode"] }},
+                       {{ "id": "b", "url": "http://127.0.0.1:2", "roles": ["transcode"],
+                          "transcoding": {policy} }} ],
+            "groups": [ {{ "id": "weak", "nodes": ["b"], "roles": ["transcode"] }} ] }} }}"#
+    );
+    serde_json::from_str(&text).unwrap()
+}
+
+#[test]
+fn a_ladder_too_heavy_for_the_weak_node_fits_with_its_override() {
+    // One GPU with room for sessions but 450 MiB of video memory: the decode (155 MiB), 1080p
+    // (199 MiB) and 720p (159 MiB) of the profile need 513 MiB.
+    let mut weak = gpu_node("b", 1, 8);
+    weak.transcode.as_mut().unwrap().gpus[0].memory_max_mb = Some(450);
+    let nodes = [weak];
+
+    let plain = crate::cluster::jobs::extract(&node_policy_config("null"));
+    let job = plain
+        .iter()
+        .find(|j| j.id == "transcode:web-ladder")
+        .unwrap();
+    assert!(
+        job.transcode_by_node.is_empty(),
+        "no policy, no per-node demand"
+    );
+    let out = run(&plain, &nodes, &Table::default(), 0);
+    let pending = &out.table.pending["transcode:web-ladder"];
+    assert_eq!(pending.code, PendingCode::NoCapacity);
+    assert!(pending.message.contains("on_full"), "{}", pending.message);
+
+    // The weak node runs the same renditions at 540p and 360p: 155 + 145 + 135 MiB fit.
+    let lighter = crate::cluster::jobs::extract(&node_policy_config(
+        r#"{ "profiles": [ { "id": "hd", "rendition_overrides": [
+              { "id": "hd", "video": { "width": 960, "height": 540, "bitrate_kbps": 2500 } },
+              { "id": "sd", "video": { "width": 640, "height": 360, "bitrate_kbps": 1200 } } ] } ] }"#,
+    ));
+    let job = lighter
+        .iter()
+        .find(|j| j.id == "transcode:web-ladder")
+        .unwrap();
+    // The profile's demand stays for every other node; the weak node has its own, with the
+    // same rendition ids.
+    assert_eq!(job.transcode.as_ref().unwrap().renditions[0].memory_mb, 199);
+    let on_b = job.transcode_on("b").unwrap();
+    let ids: Vec<&str> = on_b.renditions.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["hd", "sd"]);
+    assert_eq!(
+        on_b.renditions
+            .iter()
+            .map(|r| r.memory_mb)
+            .collect::<Vec<_>>(),
+        [145, 135]
+    );
+    assert_eq!(job.transcode_on("a"), job.transcode.as_ref());
+    let out = run(&lighter, &nodes, &Table::default(), 0);
+    assert!(out.table.pending.is_empty(), "{:?}", out.table.pending);
+    assert_eq!(node_of(&out, "transcode:web-ladder"), Some("b"));
+
+    // A node override of `hw` works the same way: in software on a node without a GPU.
+    let cpu_only = [cpu_node("b", 16.0)];
+    let out = run(&plain, &cpu_only, &Table::default(), 0);
+    assert!(out.table.pending.contains_key("transcode:web-ladder"));
+    let software = crate::cluster::jobs::extract(&node_policy_config(
+        r#"{ "profiles": [ { "id": "hd", "hw": "none" } ] }"#,
+    ));
+    let out = run(&software, &cpu_only, &Table::default(), 0);
+    assert_eq!(node_of(&out, "transcode:web-ladder"), Some("b"));
 }

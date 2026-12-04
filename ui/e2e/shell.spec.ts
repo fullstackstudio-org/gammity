@@ -1,5 +1,5 @@
 // The shell: the rail, the status pill, navigation and old addresses, the server switcher, roles.
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { login, settingsMenu } from './helpers';
 
 test('navigation: the rail holds the sections, the tabs the pages, Overview is the start page', async ({ page }) => {
@@ -7,7 +7,7 @@ test('navigation: the rail holds the sections, the tabs the pages, Overview is t
   // Overview answers "what is broken", so it is where the dashboard opens.
   await expect(page).toHaveURL(/#\/overview$|\/$/);
   const rail = page.getByRole('navigation', { name: 'Main menu' });
-  for (const name of ['Overview', 'Streams', 'DVB', 'Sessions', 'EPG', 'Logs', 'Settings']) {
+  for (const name of ['Overview', 'Streams', 'DVB', 'Sessions', 'EPG', 'Logs', 'Nodes', 'Settings']) {
     await expect(rail.getByRole('link', { name, exact: true }).first()).toBeAttached();
   }
   // Mosaic is a feature that is off by default (ui.features.mosaic): no rail item, but the page
@@ -17,7 +17,8 @@ test('navigation: the rail holds the sections, the tabs the pages, Overview is t
     await expect(rail.getByRole('link', { name, exact: true })).toHaveCount(0);
   }
   await expect(rail.getByRole('link', { name: 'Overview', exact: true })).toHaveAttribute('aria-current', 'page');
-  // Cluster only shows on a server that is in a cluster or has link peers.
+  // Nodes is always listed; Cluster and Servers are no items of their own any more.
+  await expect(rail.getByRole('link', { name: 'Nodes', exact: true })).toBeVisible();
   await expect(rail.getByRole('link', { name: 'Cluster', exact: true })).toHaveCount(0);
 
   // Every other page is a tab of its section.
@@ -227,12 +228,13 @@ test('server switcher: show another server over CORS and list all servers', asyn
   await expect(page.getByRole('row').filter({ hasText: 'Second channel' })).toBeVisible();
   await expect(page.getByRole('status').filter({ hasText: 'Live' }).first()).toBeVisible();
 
-  await switcher.selectOption({ label: 'All servers…' });
-  await expect(page.getByRole('heading', { name: 'All servers' })).toBeVisible();
-  const mirror = page.getByRole('row').filter({ hasText: 'mirror' });
+  // The Nodes list has the server (a managed node) and says it is the one shown.
+  await switcher.selectOption({ label: 'Nodes…' });
+  await expect(page.getByRole('heading', { name: 'Nodes', level: 1 })).toBeVisible();
+  const mirror = page.locator('li.nrow[data-node="mirror"]');
   await expect(mirror).toContainText('Reachable');
-  await expect(mirror).toContainText('Shown');
-  await page.getByRole('row').filter({ hasText: 'This server' }).getByRole('button', { name: 'Show' }).click();
+  await expect(mirror).toContainText('Shown now');
+  await switcher.selectOption('');
   await expect(switcher).toHaveValue('');
 });
 
@@ -244,9 +246,9 @@ for (const role of ['operator', 'observer']) {
     expect(servers[0].has_token).toBe(true);
     expect(servers[0].token).toBeUndefined();
     const switcher = page.getByLabel('Server');
-    await switcher.selectOption({ label: 'All servers…' });
-    await expect(page.getByRole('heading', { name: 'All servers' })).toBeVisible();
-    await expect(page.getByRole('row').filter({ hasText: 'mirror' })).toContainText('Reachable');
+    await switcher.selectOption({ label: 'Nodes…' });
+    await expect(page.getByRole('heading', { name: 'Nodes', level: 1 })).toBeVisible();
+    await expect(page.locator('li.nrow[data-node="mirror"]')).toContainText('Reachable');
     // Choosing the server asks for a token instead of showing it.
     await switcher.selectOption('mirror');
     await expect(page.getByLabel('API token', { exact: true })).toBeVisible();

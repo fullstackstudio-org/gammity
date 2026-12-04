@@ -1,7 +1,8 @@
-//! Builds libsrt and the part of mbedTLS it needs from the vendored sources, statically.
+//! Builds libsrt from the vendored sources, statically.
 //!
-//! - mbedTLS (crypto only, configured by `config/mbedtls/mbedtls_config.h`) is compiled with
-//!   the `cc` crate into `libgammity_mbedcrypto.a`; its own build system is not needed.
+//! - mbedTLS (crypto only) comes from `gammity-mbedtls-sys`, which compiles it into
+//!   `libgammity_mbedcrypto.a` and exports its include directories and library path
+//!   (`DEP_MBEDCRYPTO_*`).
 //! - libsrt is configured and built with CMake (`srt_static` target only: no apps, no shared
 //!   library, no install step), with `USE_ENCLIB=mbedtls` pointing at that library.
 //! - A small C file (`src/layout.c`) is compiled against the same headers so that a test can
@@ -21,28 +22,9 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The mbedTLS sources libsrt's haicrypt needs (AES, CTR-DRBG, entropy, HMAC, PBKDF2).
-const MBEDTLS_SOURCES: &[&str] = &[
-    "aes",
-    "aesce",
-    "aesni",
-    "constant_time",
-    "ctr_drbg",
-    "entropy",
-    "entropy_poll",
-    "md",
-    "pkcs5",
-    "platform",
-    "platform_util",
-    "sha1",
-    "sha256",
-    "sha512",
-];
-
 fn main() {
     let manifest = PathBuf::from(env("CARGO_MANIFEST_DIR"));
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=config");
     println!("cargo:rerun-if-changed=src/layout.c");
     println!("cargo:rerun-if-changed=vendor");
     for var in ["CXX", "CC", "TARGET_CXX", "TARGET_CC", "CMAKE"] {
@@ -63,18 +45,14 @@ fn main() {
         return;
     }
 
-    let out = PathBuf::from(env("OUT_DIR"));
     let toolchain = Toolchain::detect();
-    let mbedtls = build_mbedtls(&manifest, &out, &toolchain);
+    let mbedtls = Mbedtls::from_dependency();
     let srt_build = build_srt(&manifest, &mbedtls, &toolchain);
 
+    // libgammity_mbedcrypto.a itself is linked by gammity-mbedtls-sys (after libsrt.a, as
+    // the crate order puts it).
     println!("cargo:rustc-link-search=native={}", srt_build.display());
     println!("cargo:rustc-link-lib=static=srt");
-    println!(
-        "cargo:rustc-link-search=native={}",
-        mbedtls.lib_dir.display()
-    );
-    println!("cargo:rustc-link-lib=static=gammity_mbedcrypto");
     link_cxx_runtime(&target_os, &toolchain);
 
     let include = [manifest.join("vendor/srt/srtcore"), srt_build];
@@ -164,30 +142,21 @@ fn find_in_path(program: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// The mbedTLS build of `gammity-mbedtls-sys`, as its build script exported it.
 struct Mbedtls {
     lib_dir: PathBuf,
     lib: PathBuf,
     include: Vec<PathBuf>,
 }
 
-fn build_mbedtls(manifest: &Path, out: &Path, tc: &Toolchain) -> Mbedtls {
-    let root = manifest.join("vendor/mbedtls");
-    // Our configuration shadows include/mbedtls/mbedtls_config.h, so it must come first.
-    let include = vec![manifest.join("config"), root.join("include")];
-    let mut b = tc.cc_build(false);
-    b.includes(&include)
-        .include(root.join("library"))
-        .opt_level(2)
-        .warnings(false)
-        .pic(true);
-    for name in MBEDTLS_SOURCES {
-        b.file(root.join("library").join(format!("{name}.c")));
-    }
-    b.compile("gammity_mbedcrypto");
-    Mbedtls {
-        lib_dir: out.to_path_buf(),
-        lib: out.join("libgammity_mbedcrypto.a"),
-        include,
+impl Mbedtls {
+    fn from_dependency() -> Self {
+        let include = env("DEP_MBEDCRYPTO_INCLUDE");
+        Self {
+            lib_dir: PathBuf::from(env("DEP_MBEDCRYPTO_LIB_DIR")),
+            lib: PathBuf::from(env("DEP_MBEDCRYPTO_LIB")),
+            include: env::split_paths(&include).collect(),
+        }
     }
 }
 
@@ -219,7 +188,8 @@ fn build_srt(manifest: &Path, mbedtls: &Mbedtls, tc: &Toolchain) -> PathBuf {
         .define("SSL_LIBRARIES", &mbedtls.lib)
         .define("ENABLE_LOGGING", "ON")
         .define("ENABLE_HEAVY_LOGGING", "OFF")
-        .define("ENABLE_BONDING", "OFF")
+        // Socket groups (bonding): broadcast and main/backup over several paths.
+        .define("ENABLE_BONDING", "ON")
         .define("ENABLE_UNITTESTS", "OFF")
         .define("ENABLE_TESTING", "OFF")
         .define("ENABLE_EXAMPLES", "OFF")

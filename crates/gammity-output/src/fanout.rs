@@ -250,10 +250,16 @@ impl Hub {
         let mut piece = PieceBuilder::default();
         let mut limit = Duration::MAX;
         let mut last_drain = Instant::now();
+        // One cancellation future and one timer for the whole loop instead of new ones per
+        // window (each registers and removes an entry under a lock).
+        let cancelled = self.cancel.clone().cancelled_owned();
+        tokio::pin!(cancelled);
+        let wait = tokio::time::sleep_until(tokio::time::Instant::now());
+        tokio::pin!(wait);
         'run: loop {
             let first = tokio::select! {
                 biased;
-                () = self.cancel.cancelled() => break 'run,
+                () = &mut cancelled => break 'run,
                 r = self.rx.recv() => r,
             };
             let mut read = 0usize;
@@ -272,10 +278,11 @@ impl Hub {
             // Leave the rest of the window in the bus ring: no wake-up per chunk.
             let window = (self.window)().min(limit);
             if !window.is_zero() {
+                wait.as_mut().reset(tokio::time::Instant::now() + window);
                 tokio::select! {
                     biased;
-                    () = self.cancel.cancelled() => break 'run,
-                    () = tokio::time::sleep(window) => {}
+                    () = &mut cancelled => break 'run,
+                    () = &mut wait => {}
                 }
             }
             let mut closed = false;
@@ -492,11 +499,12 @@ impl<O: FeedObserver> ClientPump<O> {
                 break;
             }
         }
-        let cancel = self.observer.cancel_token().clone();
+        let cancelled = self.observer.cancel_token().clone().cancelled_owned();
+        tokio::pin!(cancelled);
         loop {
             tokio::select! {
                 biased;
-                () = cancel.cancelled() => return,
+                () = &mut cancelled => return,
                 () = self.tx.closed() => {
                     self.observer.closed(REASON_CLIENT_CLOSED);
                     return;

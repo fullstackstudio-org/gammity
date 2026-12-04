@@ -72,8 +72,8 @@ pub(crate) async fn import(
         // The running config as the dashboard sees it: secrets as `***`.
         let mut redacted = mutate::to_json(&current);
         convert::redact_config(&mut redacted);
-        let base: Config = match serde_json::from_value(redacted) {
-            Ok(c) => c,
+        let base: Config = match serde_json::from_value::<Config>(redacted) {
+            Ok(c) => c.resolved(),
             Err(e) => {
                 return fail(
                     StatusCode::INTERNAL_SERVER_ERROR,

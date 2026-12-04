@@ -8,7 +8,7 @@
 type Obj = Record<string, unknown>;
 
 /** The input types the global default descrambling applies to (`takes_global_descramble` in gammity-config). */
-export const GLOBAL_TYPES = ['udp', 'http', 'hls', 'srt', 'rtsp', 'file', 'dvb'];
+export const GLOBAL_TYPES = ['udp', 'http', 'hls', 'srt', 'rist', 'rtsp', 'file', 'dvb'];
 
 const obj = (v: unknown): Obj | undefined => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : undefined);
 

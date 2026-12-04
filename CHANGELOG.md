@@ -7,26 +7,318 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-04
+
+A large release: one Nodes page for the whole cluster with a wizard and join codes, hooks round 2 (push output
+addresses, session events, channel provisioning), viewer tokens, RIST, native SRT bonding, WebRTC (WHEP), AV1,
+alert rules with Teams, PagerDuty and Opsgenie, TR 101 290, packet captures and pcap input, custom PSI/SI tables,
+and DVR preview stills at Flussonic-compatible addresses.
+
+### Upgrade notes
+
+- **Update every member of a cluster before you use per-node sharing or policies** (a node's `sync`, `own`, `dvr` and
+  `transcoding`; they need cluster protocol 1.2). The controller refuses to introduce or change them while a member may
+  be older, but it does not keep a node from joining: **a 0.8.0 node that joins after `own` is set shows as out of
+  sync** until it is updated.
+- **A node policy that names a transcoding profile a member lacks makes that member's config invalid**, the same as a
+  shared stream that names a missing profile: that member shows as out of sync until the profile is shared or added
+  there. Share the profile first.
+- **The DVR fallback default is now `proxy`** instead of `redirect`: a node answers catch-up of a recording it does
+  not hold by fetching it through the cluster link, no `play_url` needed. A cluster that leaves `dvr_fallback` out
+  changes behaviour; set `cluster.dvr_fallback: "redirect"` to keep the old behaviour (see Changed).
+- **The Cluster, Link and All servers pages are gone**: everything they held is on **Nodes**, and their old addresses
+  open it. Configs written the old way keep working unchanged.
+
 ### Added
 
-- **Hooks: your own code at fixed points, without forking**, with a page per hook ([docs/hooks.md](docs/hooks.md)). A hook is an HTTP endpoint that gammity calls with a signed, versioned JSON request (`X-Gammity-Hook`, `X-Gammity-Hook-Version`, `X-Gammity-Delivery` and, with a `secret`, `X-Gammity-Signature`: HMAC-SHA256 over `<t>.<body>`), with a time-out, a limit on parallel calls and a circuit breaker per endpoint. Never on the packet path. Endpoints live in `hooks.endpoints` and apply live. Three new hook points:
+- **Dashboard: the output and session hooks.** Settings, Hooks offers "Address or key of a push output" and "Session events (billing, audience)", each asking only for the address (name and signing secret are made for you). A push output (RTMP push, SRT caller, HTTP push, HLS and DASH push) can take its address and key from such a hook under More options; its row shows "From hook" with the state and reason, and a session hook shows the events waiting, the age of the oldest, delivered and dropped.
+- **Hooks: your own code at fixed points, without forking**, with a page per hook ([docs/hooks.md](docs/hooks.md)). A hook is an HTTP endpoint that gammity calls with a signed, versioned JSON request (`X-Gammity-Hook`, `X-Gammity-Hook-Version`, `X-Gammity-Delivery` and, with a `secret`, `X-Gammity-Signature`: HMAC-SHA256 over `<t>.<body>`), with a time-out, a limit on parallel calls and a circuit breaker per endpoint. Never on the packet path. Endpoints live in `hooks.endpoints` and apply live. Hooks come in three classes: decision (asked at a decision point, with a fallback), data (a list fetched on a schedule) and notify (events that are queued and retried). Six hook points:
   - **`input.resolve`** ([docs](docs/hooks-input-resolve.md)): `inputs[].resolve` on `http`, `hls` and `rtsp` inputs and on `rtmp` and `srt` inputs in caller mode asks the hook for the address and credentials (a signed CDN URL, an SRT passphrase from a vault) on every connect and when the address was refused, and an HLS input refreshes it before it expires. Answers are cached by `ttl_s` or `cache_s`, an old answer is used while the hook fails (`max_stale_s`), then `on_error` (`fail` or the configured address) decides. The answer is checked (scheme per type, `allowed_hosts`, no loopback or link-local addresses unless listed, DNS answers included); `GET /streams/{id}/status` shows `resolve` per input.
   - **`config.validate`** ([docs](docs/hooks-config-validate.md)): validators are asked about every change through the API or the dashboard (and dry runs) after the built-in checks, and may refuse it with problems that show up in the usual `422`; `on_error` is `allow` or `deny`. The config file, startup, reload and shared cluster config never ask validators.
   - **`epg.fetch`** ([docs](docs/hooks-epg.md)): an EPG source of type `hook` takes a guide that is not XMLTV from a hook, as documented JSON (the gammity EPG JSON, version 1), on its `refresh_s`; a failure keeps the data in use.
+  - **`output.resolve`** ([docs](docs/hooks-output-resolve.md)): the `resolve` of a push output (an `rtmp` push, an `srt` caller, an `http_push`, and `push.resolve` of an `hls` or `dash` output) asks the hook for its destination and credentials on every connect: an RTMP key from a vault, an SRT passphrase, temporary S3 credentials (`auth` of type `sigv4` with a session token), an upload token. A refused credential asks again at once (`rejected`), and HLS, DASH and `http_push` refresh before the credentials expire (`expiring`) without cutting the stream. The configured address and credentials stay required as the fallback. Stricter than `input.resolve`: an answer may not move the output to another host unless `allowed_hosts` lists it, and a host that only matches a `*.suffix` pattern may not resolve to a loopback, link-local or multicast address. `resolve` on a multiplex output is refused, and an answer that drops TLS on the configured host (`https` to `http`, `rtmps` to `rtmp`) counts as another host. `GET /streams/{id}/status` shows `resolve` per output.
+  - **`session.events`** ([docs](docs/hooks-sessions.md)): every viewer session, as `session.start`, optionally `session.update` (every `update_s`, for sessions that run for long) and `session.end`, delivered to a `session_events` endpoint in batches. Events are spooled on disk (`spool_mb`, `max_age_s`), survive a restart and are sent again until any `2xx` acknowledges them, at least once and in `seq` order (every batch has an `epoch`, the id of its spool: receivers de-duplicate by `epoch` and `seq`); a `4xx` other than `408` and `429` drops the batch. For billing and audience systems; works with `settings.sessions.enabled` off and follows `record_ip`. The alert event `hook_queue_dropping` reports drops.
+  - **`source.discover`** ([docs](docs/hooks-source-discover.md)): a provisioning source (`provisioning.sources`, type `discover`) asks a `source_discover` endpoint for a provider's channel list and proposes which streams to add, update, enable, disable or remove; each stream is a copy of a disabled template stream with the provider's name, category, logo, guide id and inputs on top, tied to its channel by a `provisioned` marker. The proposal waits for review (`apply: "review"`) or is applied by gammity itself (`apply: "auto"`), with a guard (`max_missing_pct`, items that do not validate, an empty answer without `confirm_empty`) that holds it for review instead. `on_missing` is `disable`, `remove` or `keep`, `ignore` leaves channels alone, a channel that fails a check is skipped without touching its stream, a channel with a `${...}` reference or options after `#` is skipped, the host names of provisioned inputs are resolved once when the answer is checked (a name that points at a loopback, link-local, unspecified or multicast address, or does not resolve, is skipped unless `allowed_hosts` lists it), an automatic apply that left items stays stopped until the proposal changes or someone applies it, and the last good answer is kept on disk.
+- **Flussonic's picture addresses**: the archive answers stills at Flussonic's dated form `/{stream}/YYYY/MM/DD/HH/MM/SS-preview.jpg` and `.mp4` (UTC, strict digits, impossible dates refused), below `/dvr/{stream}/` as well; the redirect of the MP4 keeps the form the client used. `/{stream}/preview.jpg` is the live picture of the stream, answered exactly like `/preview/{id}.jpg` through the same access gate, also for a stream without a recording (with `settings.dvr.flussonic_urls`). See [docs/dvr.md](docs/dvr.md#thumbnails).
+- **Dashboard: a picture on the archive timeline.** Hovering the timeline (or moving its cursor with the keyboard) over a recorded moment shows a small picture of it. It waits until the pointer rests, drops requests the pointer has left, and draws nothing when the archive cannot make the picture. *Catch-up addresses* also lists the MP4, the dated and the live picture addresses (`dvr/urls` gets `thumbnail_dated` and `live_preview`).
+- **Nodes: one way to add another gammity server**, with its own docs page ([docs/nodes.md](docs/nodes.md)). A node is
+  a server and what it is to this one: `upstream` (this server pulls from it), `downstream` (it pulls from this
+  server), `neighbor` (a member of this server's cluster) or `managed` (only opened from this dashboard). In the config
+  it is one list, `nodes[]`, with a `relation` per entry; the entries are the same fields as `link.upstreams`,
+  `link.peers`, `cluster.nodes` and `ui.servers`, resolved into those lists when the config loads, so the link, the
+  election, the scheduler, the balancer, maintenance and join codes work as before. An upstream can carry `take` (the
+  channels it takes by itself, with failover upstreams: one mirror rule `_node_<id>`, so ids that start with an
+  underscore are reserved for mirror rules) and a `mirror` ceiling; any upstream, downstream or neighbor can carry
+  `manage { url, token, name }` to be opened from this dashboard too. The dashboard has one rail item, **Nodes**: a list
+  with relation, state in words, address and live facts, a four-step **Add node** wizard (what is it, connect with a
+  code or address, what is shared, check), and a page per node with Connection, Dashboard access, Sharing, Recording,
+  Transcoding and what flows now. New API: `GET /api/v1/nodes`, `GET /api/v1/nodes/{id}`, `POST /api/v1/nodes/codes`,
+  `join`, `cluster`, `test`, `rotate` and `convert`, and the WebSocket topic `nodes`; every older route keeps its shape.
+- **The older spelling stays and converts in one reviewed step**: `link.peers`, `link.upstreams`, `link.mirrors`,
+  `cluster.nodes` and `ui.servers` are accepted as before and nothing is rewritten on load. The Nodes page offers
+  **Convert** while entries are written that way (a diff, one config version, Undo), and
+  `gammity config convert-nodes [-c CONFIG] [--write]` does the same from the command line (the diff first; `--write`
+  keeps a `.bak`). Before it writes, gammity checks that the converted config resolves to the same peers, upstreams,
+  mirror rules, cluster nodes and dashboard servers. After conversion the file has a `nodes` key and does not load in an
+  older gammity: restore the version before the conversion to go back.
+- **What a node takes of the cluster, per component**: the cluster-wide `sync`, a group's `sync` and now the `sync` of
+  a node (a neighbor) decide, in that order, what a server takes: its channels and multiplexes (all, a selection by id,
+  category or tag, or none), its transcoders, parts it keeps local (`local`), and fields of the shared channels it keeps
+  for itself (`own`: `inputs`, `outputs`, `dvr`, `transcode`, `epg`, also as a default in `cluster.sync` and
+  `groups[].sync`). A node can only take less than is shared. A channel a node no longer takes is removed from that node
+  when its copy is the shared one (the fields the node keeps for itself aside); its own inputs go with it, and one config
+  version (or Undo) brings both back. Only the controller changes it. The node page lists every component with its value,
+  where it comes from and **Overridden, Reset**; a new neighbor starts with guide sources and transcoding profiles
+  shared and with channels and recording at **None, choose**. Needs cluster protocol 1.2 on every member. See
+  [docs/nodes.md](docs/nodes.md#sharing-and-inheritance).
+- **Provisioning in the API and the dashboard**: `GET /provisioning`, `GET /provisioning/{id}` (the proposal and its change plan), `POST /provisioning/{id}/run` and `POST /provisioning/{id}/apply` (all or selected channels; one config change with the new origin `provision` in the config versions and the audit log), and the WebSocket topic `provisioning`. In a cluster `provisioning` is a shareable section and its schedule runs on the controller.
 - **Local hook scripts, insecure and off by default** ([docs](docs/hooks-scripts.md)): with `settings.hook_scripts.enabled` in the config file an endpoint can name an executable (`exec`) from a fixed directory instead of a URL. The request is the same JSON on stdin, the answer is stdout and the exit status (`10` is a refusal). No shell, a cleared environment, a time-out that kills the process group, and optionally `uid` and `gid` when gammity runs as root. Needs a restart to switch and can only be set in the file.
 - **`GET /hooks` and `POST /hooks/test`**: the state, counters, bindings and last error of every endpoint and a one-call test of a candidate definition, plus the metric families `gammity_hook_calls_total`, `gammity_hook_call_duration_seconds`, `gammity_hook_cache_total`, `gammity_hook_breaker_open` and `gammity_hook_in_flight`.
-- **Status and tests for the new hook types**: `GET /hooks` shows the queue of a `session_events` endpoint (`queued`, `spooled_bytes`, `oldest_s`, `delivered`, `dropped` by reason, `last_seq`) and lists outputs (`<stream>/<output>`) and provisioning sources (`provisioning:<id>`) as bindings; `POST /hooks/test` tests `output_resolve` (host, fields set and lifetime, never a value), `session_events` (one marked sample batch, not spooled) and `source_discover` (the answer is parsed and summarised, nothing is stored); an output with `resolve` shows `resolve` in the stream status and over the WebSocket; the WebSocket topic `provisioning` announces changed sources; new metrics `gammity_hook_queue_events`, `gammity_hook_queue_bytes`, `gammity_hook_dropped_total`, `gammity_provisioning_pending` and `gammity_provisioning_last_success_timestamp_seconds`.
-- **Alert events `hook_failing` and `hook_recovered`** (on by default, once per episode) and **`config_changed`** (opt-in; the new revision, the origin and the actor, no config content; edits of the file itself are not announced).
-- **Signing for the webhook exporter and the HTTP access backend**: an optional `secret` adds `X-Gammity-Signature` to every request; both now also send `X-Gammity-Hook`, `X-Gammity-Hook-Version` and a delivery id that stays the same on every retry. See [hooks.md](hooks.md#signing-requests) for verification code in PHP and Python.
+- **Packet captures of a stream**: record what one input receives or one output sends, for 1 to 600 seconds (default 30)
+  and up to 1 GiB, as a **pcap** file (the real UDP or RTP datagrams with their times for a UDP input or output; the TS as
+  gammity sees it in synthetic UDP/IP for SRT, HTTP, HLS, DVB and the rest, readable by Wireshark and TSDuck) or as a plain
+  `.ts` file. A bounded, non-blocking tap: when the disk cannot keep up the capture drops data (counted), never the stream.
+  Files live in `<data_dir>/captures`; per server three captures at a time and 4 GiB in all, finished ones are removed after
+  24 hours. API `POST /captures`, `GET /captures`, `GET /captures/{id}`, `GET /captures/{id}/download`, `POST
+  /captures/{id}/stop`, `DELETE /captures/{id}` (operators; start, stop, delete and download are audited); command
+  `gammity capture start|list|download|stop|delete`; **Capture...** on the Inputs and Outputs tabs with a list of captures
+  and their download. See [docs/packet-capture.md](docs/packet-capture.md).
+- **TS file tools**: `gammity ts fix IN OUT` repairs continuity counters and drops broken and duplicate packets,
+  `gammity ts resync IN OUT` cuts a file into 188-byte packets again (also from 192-byte `.m2ts` and 204-byte input, and
+  past damaged stretches) and `gammity ts retime IN OUT --offset T|--start T` shifts PCR, PTS and DTS. They never change
+  the input file. See [docs/ts-tools.md](docs/ts-tools.md).
+- **pcap input**: a `pcap` input replays a pcap or pcapng recording as a live source: the TS of one UDP or RTP flow (the
+  first flow that carries TS, or `flow: "239.1.1.1:5000"`), RTP stripped, paced on the capture timestamps, optionally
+  looping with continuous counters. A small pure-Rust parser (`gammity_ts::pcap`) reads Ethernet, VLAN, Linux cooked,
+  raw IP and loopback frames with IPv4 or IPv6. In the dashboard: Add input, "Capture file (pcap)". See
+  [docs/pcap.md](docs/pcap.md).
+- **Alert rules and more alert integrations**: `monitoring.rules[]` raises an alert when a measured value stays on the wrong
+  side of a limit for `for_s` seconds (`rule_firing`) and another when it has been good again for `clear_s`
+  (`rule_resolved`), with a severity, a scope of streams, tags or adapters, optional exporters of its own, reminders
+  (`repeat_s`) and a rule engine that is tested without a clock. Metrics: input and output bit rate, continuity errors per
+  minute, viewers, transcoder speed, outputs not running, stream on a backup input, scrambled output, free disk space of
+  the data directory and of the DVR archives, DVB adapter without lock and its signal margin. New exporters: **Microsoft
+  Teams** (Adaptive Card), **PagerDuty** (Events API v2, trigger and resolve per problem) and **Opsgenie** (alert API,
+  create and close by alias); Slack posts a coloured attachment with the facts and a link (`style: "plain"` keeps the old
+  line). Every alert exporter takes `min_severity`, `quiet_hours` (a window in an IANA time zone in which only critical
+  alerts go out), `max_per_minute` (shaping, nothing is dropped) and, for chat and e-mail, `group_s` (one message for a
+  burst). The templates have `{{rule}}` and `{{severity}}`; `GET /monitoring` lists the rules with what fires now. In the
+  dashboard, Settings, Alerts starts with the rules (a wizard with templates). See [docs/alert-rules.md](docs/alert-rules.md)
+  and [docs/alerts.md](docs/alerts.md).
+- **AV1 encoding** (`"codec": "av1"`) on the CPU and on GPUs: libsvtav1, with libaom-av1 as the fallback when the
+  build has no working libsvtav1; `av1_nvenc` (Ada and newer), `av1_qsv`, `av1_vaapi` and `av1_amf`, placed by the GPU
+  manager like H.264 and HEVC. A GPU without AV1 encoding (a GTX 1080, an RTX 30) encodes the AV1 renditions on the CPU
+  in the same transcoder, with a note that says which hardware AV1 needs. Rate control (crf, capped crf, vbr, cbr),
+  presets, levels, 10 bit and the keyframe grid are mapped per encoder. AV1 renditions are rewritten into the AOM
+  AV1-in-MPEG-TS format (ffmpeg 8 writes plain private data) and reach TS outputs, HLS (fMP4, and TS with a warning),
+  DASH with `av01` codecs strings and ABR ladders, and enhanced RTMP. Validation refuses AV1 with `drm` and on RTSP
+  outputs and warns for HLS TS segments, RTMP push and previews. The dashboard offers AV1 where the node can encode it,
+  with a line on browser support; a ladder made with AV1 gets fMP4 HLS outputs. See [docs/av1.md](docs/av1.md).
+  The GPU command lines are built from the ffmpeg 8.0 option tables and have not run on an AV1-capable GPU.
+- **Custom PSI/SI tables**: streams (`processing.psi.custom_tables[]`) and multiplexes (`custom_tables[]`) send tables of
+  your own next to the generated ones, or instead of one with `mode: "replace"`: PAT, PMT, CAT, NIT, BAT, SDT, EIT, TDT,
+  TOT, AIT and any long or short section, as JSON that follows the table syntax (typed descriptors plus `generic` tag and
+  hex), or as binary sections in hex or base64. gammity computes the CRCs, moves the version on when a table changes,
+  checks PIDs, section sizes and clashes with the generated tables, and fills a TDT/TOT without a time with the clock.
+  TSDuck XML table files import as they are (`POST /api/v1/custom-tables/import/tsduck`); the encoder matches sections
+  compiled by TSDuck byte for byte. The dashboard has a Custom tables editor with a live decoded preview under *Program
+  tables* on a stream's Processing tab and on a multiplex's Delivery tab. See [docs/custom-tables.md](docs/custom-tables.md).
+- **Compatibility page** ([docs/compatibility.md](docs/compatibility.md), data in `docs/compatibility.json`): ffmpeg versions, operating systems, kernel features, GPUs, DVB hardware, protocol peers, dashboard browsers and import formats, each with how it was verified (test, machine, date) or "not tested". `scripts/ffmpeg-compat.sh` runs the ffmpeg-dependent tests against the distribution ffmpeg of other Ubuntu and Debian releases in chroots, and `GAMMITY_E2E_BROWSER=firefox|webkit` runs the dashboard e2e in another engine.
+- WebRTC (WHEP) output: H.265 (RFC 7798) and AV1 video pass through to browsers that offer the codec; a browser
+  without it gets `422` and the embeddable player falls back to HLS. Every IRAP picture or key frame carries its
+  parameter sets or sequence header.
+- WebRTC: ICE over TCP (RFC 6544, passive candidates, RFC 4571 framing) on `webrtc.tcp_listen`, for viewers on
+  networks that block UDP.
+- WebRTC: `webrtc.ice_servers` hands STUN and TURN servers to the viewers as WHEP `Link` headers (RFC 9725), with
+  fixed credentials or short-lived TURN REST credentials from a shared secret (coturn `use-auth-secret`,
+  eturnal). An `OPTIONS` request on the WHEP endpoint returns them to admitted viewers; the embeddable player uses
+  them. See [docs/webrtc.md](docs/webrtc.md).
+- MPEG-TS: an `EsCodec::Opus` for the ES muxer, with the Opus registration and extension descriptors and control
+  headers.
+- **Status and tests for the new hook types**: `GET /hooks` shows the queue of a `session_events` endpoint (`queued`, `spooled_bytes`, `oldest_s`, `delivered`, `dropped` by reason, `last_seq`) and lists outputs (`<stream>/<output>`) and provisioning sources (`provisioning:<id>`) as bindings; `POST /hooks/test` tests `output_resolve` (host, fields set and lifetime, never a value), `session_events` (one sample batch marked `test: true`, with `seq` 0 and `epoch` `test` so a receiver that dedupes never skips a real event for it; not spooled) and `source_discover` (the answer is parsed and summarised, nothing is stored); an output with `resolve` shows `resolve` in the stream status and over the WebSocket; the WebSocket topic `provisioning` announces changed sources; new metrics `gammity_hook_queue_events`, `gammity_hook_queue_bytes`, `gammity_hook_dropped_total`, `gammity_provisioning_pending` and `gammity_provisioning_last_success_timestamp_seconds`.
+- **Alert events `hook_failing` and `hook_recovered`** (on by default, once per episode), **`hook_queue_dropping`** (on by default, once per episode: a `session_events` endpoint drops events because its spool is full, they grew too old, the hand-off queue is full or the disk failed), **`provisioning_pending`** (on by default: an automatic apply was held back for review) and **`config_changed`** (opt-in; the new revision, the origin and the actor, no config content; edits of the file itself are not announced).
+- **Signing for the webhook exporter and the HTTP access backend**: an optional `secret` adds `X-Gammity-Signature` to every request; both now also send `X-Gammity-Hook`, `X-Gammity-Hook-Version` and a delivery id that stays the same on every retry. See [docs/hooks.md](docs/hooks.md#signing-requests) for verification code in PHP and Python.
+- **Dashboard: a Provisioning page under Streams** to connect a channel list, see what would change and apply it. Adding a source asks the hook address (the `source_discover` endpoint is created in the same save), the template stream (a disabled stream, or one made from an existing stream on the spot) and review or automatic; the rest is under More options. Each source shows a calm status line (last run, next run, error) and its proposal as New, Changed, Gone and Cannot apply, with checkboxes, Apply (the change plan first), Ignore and Run now, and refreshes by itself over the `provisioning` WebSocket topic. Streams a source made carry a small "from <source>" badge in the Streams list and in the stream header.
+- **Signed, expiring viewer tokens**: a new access backend `type: "signed"`. Middleware or a CMS signs a short JWT
+  (`HS256` with a shared secret, or `EdDSA`/Ed25519) without calling gammity; gammity checks it offline on every play
+  protocol (HTTP-TS, HLS and DASH including segments, Icecast, RTMP, RTSP, SRT via the stream id's `s` field, the embed
+  page, XMLTV). Claims: `exp`, `nbf`, `sub` (the viewer id), `jti` (revocation through `revoked`), `streams` (ids, `*`
+  or prefixes like `sport-*`), `ip` (address, network or range), `max_streams` and `bind`. The key comes from the token's `kid`
+  and fixes the algorithm. `exp` limits when a session may start (HLS/DASH clients continue their session);
+  `close_at_expiry` ends sessions at `exp`. Keys are generated in the background (dashboard: Settings, Access, Viewer
+  tokens, **Create signing key**, one click), rotated with an overlap window so issued tokens keep working, and
+  exported (secret or Ed25519 private key with PEM; public keys as JWKS). New API under `/api/v1/access/signed`
+  (list, create, rotate, remove key, show secret, JWKS, sign, revoke) and CLI `gammity token sign`, `gammity token
+  keygen` and `gammity token rotate`. See [docs/viewer-tokens.md](docs/viewer-tokens.md), with PHP and Python signing
+  examples.
+- **Per-viewer concurrent stream limit**: a token with a viewer (`sub`) and `max_streams` (or the backend's
+  `limits.max_streams`) counts the viewer's live sessions over all streams and protocols of the server. Over the
+  limit, `limits.on_limit` decides: `kill_oldest` (default, "last one wins": the oldest sessions end with the new end
+  reason `replaced_by_newer_session`; an HLS/DASH client gets `403` on its next request), `refuse` (`429` for the new
+  one; a race ends the newest with `viewer_limit`) or `notice`. Decided under one lock, so concurrent plays converge.
+  The viewer is shown in the sessions list, the session records, the CSV export (new last column `viewer`) and the
+  `session_end` webhook; `gammity_viewer_sessions_ended_total{reason}` counts the ended viewer sessions without a
+  viewer label.
+- **`on_limit: "notice"` on every play protocol**: the oldest session goes on with `notice_stream` for `notice_s`
+  seconds instead of being cut off. HTTP-TS and SRT callers get it on the same connection with continuous continuity
+  counters, table versions and timestamps; RTMP players get the notice's metadata and sequence headers at its first
+  keyframe, with timestamps continuing; RTSP players stay in the same RTP session (same SSRCs, sequence numbers and
+  timestamps continue; audio tracks whose codec does not match the SDP stay silent). HLS clients keep their URLs:
+  their media playlists continue with the notice stream's segments after `#EXT-X-DISCONTINUITY`; DASH manifests go on
+  with a new period. Where a notice cannot be spliced (notice stream off air, codecs RTMP or the session's SDP cannot
+  carry, ABR ladders and low-latency HLS, a notice stream without a matching HLS/DASH output) the session ends as
+  with `kill_oldest`; see [docs/viewer-tokens.md](docs/viewer-tokens.md#the-notice-per-protocol).
+- **Tokens bound to one session**: the claim `bind: "session"` (dashboard: *Bind to one session*, CLI `gammity token
+  sign --bind-session`, API `bind_session`) gives a token to the first session that plays it. That session's client
+  (its address; for HLS and DASH also its User-Agent) keeps the token until it expires: other clients get `403 token
+  bound to another session`, and a new session of the same client (a reconnect) replaces the old one. A race ends the
+  other client's session with the new end reason `token_bound`.
+- **RIST inputs and outputs** (`type: "rist"`, librist 0.2.20 built into the binary): caller or listener, the simple,
+  main (default) and advanced profile, PSK encryption (`secret`, AES-128 or AES-256), a recovery buffer (`buffer_ms`),
+  a bandwidth ceiling and further paths in `peers` for bonding (by `weight`) or redundancy (the receiver merges the
+  paths). RIST outputs also work in multiplexes. The input and output status show the link (`transport`: peers, RTT,
+  bitrate, packets missing, recovered and lost, retransmissions, quality) and `/metrics` has `gammity_input_link_*` and
+  `gammity_output_link_*`. Dashboard: a **RIST** card when adding an input or output, the key settings on the form, the
+  rest under *More options*. Tested against ristsender/ristreceiver and TSDuck.
+  See [docs/rist.md](docs/rist.md). Build: librist is vendored and compiled with the `cc` crate (an amendment of AD-4,
+  [docs/decisions/rist.md](docs/decisions/rist.md)); the vendored mbedTLS moved into a crate of its own,
+  `gammity-mbedtls-sys`, shared by libsrt and librist.
+- **RIST authentication.** RIST inputs and outputs (main and advanced profile) can authenticate with SRP: a caller sets
+  `username` and `password`, a listener `users` (or one `username`/`password`). Passwords are redacted like `secret`.
+  `srp_compat` interoperates with librist before 0.2.16 (the 0.2.11 tools of Debian and Ubuntu). See
+  [docs/rist.md](docs/rist.md#authentication-srp).
+- **RIST publish access.** A RIST input takes a `publish` policy (`allow`, `deny`, `backend`; else `auth.publish`) that
+  decides which senders may deliver, by address and, with SRP, by user name. The backend protocol is `rist_publish`. See
+  [docs/rist.md](docs/rist.md#publish-access) and [docs/auth-backend.md](docs/auth-backend.md).
+- **Play a library video in the dashboard**: the page of a video in the media library has a player (mpegts.js, the player
+  of the live view, loaded when you press play) and the chosen file of a fallback or input control has a **Preview**
+  button. The bytes come from the new `GET /api/v1/media/{id}/play` (the same login or token as every other route, `Content-Disposition:
+  inline`, byte ranges so the player reads ahead without loading the whole file); `GET /media/{id}/file` takes ranges too.
+  A browser that cannot decode the codecs (MPEG-2 video, AC-3 or MP2 audio) is told so by name instead of showing a black
+  picture, and **Make a browser preview** makes an H.264 + AAC variant with the existing variant queue (only the sound is
+  encoded when the video is playable); once it is ready it plays instead of the original. A video now reports its
+  `video_codec` and `audio_codec` (read with ffmpeg at upload, and on the first read of a file stored before). Pictures keep
+  their image preview.
+- **Replace file** on the page of a library file: `PUT /api/v1/media/{id}/file` (operator, audited as `media.replace`) puts a
+  new upload under the same id, name and path, so streams that use the file keep using it. It must be the same kind and
+  format (PNG for PNG, JPEG for JPEG, TS or MP4 for a video) and is refused while the file has variants
+  (`409 media_has_variants`: delete them first, they were made from the old content); a variant cannot be replaced
+  (`409 media_is_variant`). A thumbnail address now carries `?v=` (the modified time of the file), so a replaced
+  picture shows at once.
+- **Cluster: a ladder on the CPU moves to a GPU once one has room**: a transcode ladder the scheduler had to place on
+  the CPU (a GPU node that joined late after a cold start, or full GPUs) moves once, make-before-break, to a node where
+  the whole ladder fits on GPUs after that node has had the room for `cluster.scheduler.gpu_upgrade_after_s` (default
+  120 s). At most once per ladder in 10 minutes; ladders moved by hand, exclusive ones and those with
+  `placement.gpu_upgrade: false` stay; `cluster.scheduler.gpu_upgrade: false` switches it off. The jobs view shows where
+  a GPU ladder encodes and "Moved to GPU on n2", the event says the same (cause `gpu_upgrade`). Job reports carry
+  `software`. See [docs/gpu-upgrade.md](docs/gpu-upgrade.md).
+- **ETSI TR 101 290 report** per input and outgoing stream: the priority 1, 2 and 3 indicators with their official names
+  and timing rules (`TS_sync_loss`, `PAT_error_2`, `Continuity_count_error`, `PMT_error_2`, `PID_error`,
+  `Transport_error`, `CRC_error`, `PCR_repetition_error`, `PCR_discontinuity_indicator_error`, `PCR_accuracy_error`,
+  `PTS_error`, `CAT_error`, the NIT, SDT, EIT, RST and TDT errors, `SI_repetition_error`, `Unreferenced_PID`), each
+  with a count, first and last error, the errors of the last minute, 15 minutes and hour and its current state. Measured
+  by the analyzer that already runs on every input and stream, at a few comparisons per packet. Optional DVB SI only
+  counts once its table was seen, PCR accuracy only on a constant bit rate TS, and the T-STD buffer indicators are not
+  measured. New API: `GET /streams/{id}/tr101290` (also as CSV or JSON file) and `POST /streams/{id}/tr101290/reset`,
+  the WebSocket message `stream.tr101290`, the Prometheus families `gammity_stream_tr101290_*` and
+  `gammity_input_tr101290_*` (a counter only for indicators that counted errors), and the alert events
+  `tr101290_p1`, `tr101290_p2` and `tr101290_p3` with thresholds per priority in `monitoring.tr101290` (P1 from 1 error a
+  minute, P2 from 10, P3 off). The stream's Analysis tab shows a TR 101 290 section with a table per priority, Export
+  CSV or JSON and Reset counters. Exporters that send all events now also send `tr101290_p1` and `tr101290_p2`. See
+  [docs/tr101290.md](docs/tr101290.md).
+- **SRT listeners on IPv6.** An `srt` input or output (and the shared SRT port, `srt`) that listens on an interface
+  name can now also bind the IPv6 addresses of that interface: `ip_version` (`v4` default, `v6`, `both`) and
+  `link_local` (also the `fe80::` address, with the interface as its scope). The default is unchanged, so existing
+  listeners keep binding IPv4 only. The status shows the bound addresses, IPv6 ones as `[addr]:port`. Bonded paths follow
+  the same settings. See [docs/outputs.md](docs/outputs.md#srt-listener-addresses).
+- **SRT bonding**: an `srt` input or output can run one connection over 2 to 8 network paths (libsrt socket groups),
+  as caller or listener: `"bonding": "broadcast"` sends every packet over every path (a path can fail without a lost
+  packet, at twice the bandwidth), `"backup"` keeps standby paths that take over when the main path fails. Each path in
+  `paths` has its `host`, `port`, optional `interface` and (backup) `weight`; passphrase, latency and stream id apply to
+  every path. A caller connects lost paths again by itself. The stream page, the API (`inputs[].bonding`,
+  `outputs[].bonding`) and Prometheus (`gammity_input_srt_path_*`, `gammity_output_srt_path_*`) show every path with
+  its state, round-trip time, rate, loss and retransmissions; the dashboard's SRT form has a *Bonding* section under
+  More options. Not on the shared SRT port. libsrt is now built with bonding (`ENABLE_BONDING`). See
+  [docs/srt-bonding.md](docs/srt-bonding.md).
+- **DVR policy per node**: `cluster.nodes[].dvr` (the `dvr` of a neighbor node) with `record` (`"all"`, `"none"` or a
+  selection by id, category or tag), `retention_h` (a ceiling over the streams' own retention), `storage_sync` (`false`:
+  no archive data is copied to or from the node) and `fallback` (its own catch-up fallback). Every node applies its
+  own policy to its effective config without rewriting the streams (only the recorder restarts); the scheduler never
+  places a DVR replica on a node whose policy does not record the stream and says why in the pending reason; a node
+  without storage sync gets no repair sync and is never a replication source. Distributed by the controller like a
+  node's `sync`; needs cluster protocol 1.2 on every node. Validation warns about streams no node records, replicas
+  that outnumber the recording members, and fallbacks that cannot work. See
+  [docs/cluster.md](docs/cluster.md#dvr-policy-per-node).
+
+- **Transcoding per node**: `cluster.nodes[].transcoding` (the `transcoding` of a neighbor node) runs shared
+  transcode profiles with lighter settings on that node: `profiles[] { id, hw, on_full, rendition_overrides }`, the
+  same rendition ids, merged profile, then node, then user with the existing profile merge. The scheduler computes the
+  demand of a ladder per candidate node, so a ladder too heavy for a weak node at the profile's settings is placed
+  there with its override. Each node applies its own policy (only the transcoders whose settings change restart);
+  the effective-settings routes show what the answering node runs. Overrides of a profile or rendition that does not
+  exist, the same profile twice and a switch between copying and encoding are validation errors at the node.
+  Distributed by the controller like a node's `sync`; needs cluster protocol 1.2 on every node. The node page of a
+  neighbor gets a Transcoding section with its GPUs, the ladders it runs and its lighter profiles. See
+  [docs/cluster.md](docs/cluster.md#transcoding-per-node).
+
+- **Recording on this server, in the dashboard**: the node page of a neighbor has a Recording section for its DVR
+  policy in plain words: which channels it records (all, a selection or none, with a live count), how many days it
+  keeps them (typed in days, stored as `retention_h`), whether it exchanges recordings with the other servers, and
+  what it does when a recording is not here, with what the node holds now (channels, oldest recording, archive
+  space). The review of a save names the channels that stop or start recording. The Add node wizard has a Recording
+  row for a new neighbor, which starts at none. The cluster-wide fallback is on the Settings tab of Nodes, Proxy
+  first.
+- **Uptime on the Nodes list**: a neighbor and a managed server show how long they have been up (`uptime_s` on the
+  rows of `GET /nodes` and the `nodes` topic).
 
 ### Changed
 
-- **Config files with `hooks`, `resolve` or `secret` do not load in an older gammity** (unknown keys are refused, as for any new key); remove them before you downgrade. Request and body formats of the webhook exporter and the access backend are unchanged apart from the added headers.
+- **Config files with `hooks`, `resolve`, `provisioning`, `provisioned` or `secret` do not load in an older gammity** (unknown keys are refused, as for any new key); remove them before you downgrade. Request and body formats of the webhook exporter and the access backend are unchanged apart from the added headers.
+- **In a cluster, upgrade every node before you share `provisioning` or the endpoint types `output_resolve`, `session_events` and `source_discover`**: a node that does not know them refuses the shared config (`cluster_config_out_of_sync`) and keeps its last good one.
+- **The Cluster, Link and All servers pages of the dashboard are replaced by Nodes.** `#/cluster`, `#/cluster/link`,
+  `#/cluster/nodes` and `#/servers` open the Nodes list and `#/cluster/<tab>` the same tab under `#/nodes/<tab>`; the
+  Link & cluster block of Settings keeps the link id, the advertised address, SRT and the cluster form and links to
+  Nodes for the servers. No API route, config key, CLI command, metric or event was renamed or removed.
+- **Catch-up of a recording on another node is now fetched through the node the viewer asked (`proxy`) instead of
+  redirecting.** Set `cluster.dvr_fallback: "redirect"` to keep the old behaviour. While the setting is left out, an
+  archive with `dvr.encryption` is still redirected (the relay is clear). `GET /api/v1/config/changed-defaults`
+  (System, Defaults) lists the setting for a cluster config that leaves it out.
 
 ### Security
 
 - Hook answers are untrusted: `input.resolve` refuses answers that point at loopback, link-local, unspecified or multicast addresses (also through DNS) unless the host is in `allowed_hosts`, sends the headers and credentials of an input only to its own host or to `allowed_hosts`, and the API, the logs and the status never show a resolved address. Requests to hooks carry the config and addresses in redacted form only, so a hook cannot read what the API hides.
+- Provisioning answers are untrusted too: a channel whose answer contains a `${...}` reference anywhere (secret fields such as `headers`, `password`, `passphrase` and `key` included) or an address with options after `#` is skipped, so a channel list can not make gammity send its own environment to a provider's host; the host names of provisioned inputs are resolved when the answer is checked (short timeout) and a name that points at a loopback, link-local, unspecified or multicast address, or does not resolve, skips its channel unless `allowed_hosts` lists it; skip reasons never quote the refused value.
+- `output.resolve` keeps the configured credentials on the configured transport: an answer for the configured host that drops TLS (`https` to `http`, `rtmps` to `rtmp`) is refused unless `allowed_hosts` lists the host, and then gets no configured credentials. `resolve` on a multiplex output is a validation error (a multiplex has no binding, so the hook would never be asked).
 - `settings.hook_scripts` cannot be changed through the dashboard, the API, an import, a restore or the cluster: a stolen token can not switch on code execution.
+- A `source.discover` answer can only choose which streams exist, how they are called and where they read from: outputs, access policy and processing come from the template, input addresses follow the host policy of `input.resolve` with the endpoint's `allowed_hosts`, an answer is capped at 8 MiB and `max_channels`, and an automatic apply is held back when it would switch off more than `max_missing_pct` of a source's streams.
+- A `session.events` spool is private to gammity's user (mode `0600`); sessions follow `settings.sessions.record_ip` and are sent only to the endpoint you configured.
+
+### Fixed
+
+- Dashboard: the archive (catch-up) player plays again when streams are delivered on a listener of their own
+  (`play` role on another port than the dashboard). The dashboard's Content Security Policy now allows the `play`
+  listeners on the host the dashboard was opened on, so the browser no longer refuses the playlist ("The player could
+  not read this playlist."); timeline pictures from that listener load as well.
+- Dashboard: the dialog for a new EPG source no longer clears what you typed when the list of streams updates.
+- A config save from the dashboard or API no longer loses an edit made in place to the config file (for example by an
+  editor that writes into the file) in the moment between the check and the rename: the save is refused as a conflict
+  and the edited file is kept.
+- SRT: a caller with a wrong passphrase is reported as such again on a listener that also refuses many other callers
+  (the reason no longer drops out of a shared list of reasons).
+
+### Performance
+
+- **HLS and DASH outputs: the caption search of the subtitle pass is about 2.5 times faster.** With `subtitles: "auto"`
+  (the default) every output scans each video frame for CEA-608 captions; the start code search now looks at eight
+  bytes at a time. The subtitle pass drops from about 26 to 11 ns per TS packet (-58 %), about 3 % of the CPU of an
+  HLS relay. Same captions as before. Measurements of this round (relay with HLS, idle streams, dashboard, DVR) and
+  what was measured but not changed: [docs/perf.md](docs/perf.md#profiling-round-2026-12-03-relay-with-hls-idle-streams-dashboard-dvr).
+- **Fewer lock round trips in the datapath loops.** The UDP input, the stream task, the HTTP-TS fan-out, the HLS and
+  DASH outputs and stream inputs keep one cancellation future per loop instead of creating one per chunk, and the UDP
+  read window and the HTTP-TS window re-arm one timer instead of creating one per window. Behaviour is unchanged.
+  The gain is small: in a 100-stream HTTP-TS + HLS relay the registration atomics on aarch64 halve (4.6 to 2.3 % of
+  the samples) and the waiter and timer removal mostly disappear on x86, but whole-process CPU moves within the
+  run-to-run spread (x86 mean -0.9 %). See [docs/perf.md](docs/perf.md#cancellation-futures-and-window-timers-2026-12-04).
 
 ## [0.8.1] - 2026-12-04
 
@@ -61,6 +353,24 @@ transcoding profiles, media variants, cluster maintenance, viewer countries and 
 
 ### Added
 
+- **WebRTC playback (WHEP)**: a new output type `webrtc` plays a stream in browsers with sub-second latency over
+  standard WHEP signalling: `POST {path}/whep` (default `/webrtc/{stream}/whep`, or the short `/whep/{stream}`) with
+  an SDP offer answers `201` with the SDP answer, a session URL to `DELETE` and an `ETag`; `OPTIONS` answers the CORS
+  preflight; `PATCH` (trickle ICE) is `405`. Media flow over one shared UDP port (`webrtc.listen`, default
+  `0.0.0.0:8189`, open it in the firewall) with ICE-lite, DTLS-SRTP and RTP: H.264 is sent as it is (RFC 6184, the
+  stream's own profile is offered first), Opus audio as it is; no transcoding. A stream without Opus audio plays
+  without sound (note `audio_unavailable`; add an Opus track with inline transcoding), video other than H.264 gives
+  `unsupported_codec` with a pointer to an H.264 rendition, B-frames are noted. Viewers start at a keyframe (the
+  cached one when it is at most 500 ms old, else the next), keyframe requests (PLI/FIR) pause that viewer's video
+  until the next IDR picture, NACKs are answered from the send buffer. Access goes through the gate with protocol
+  `webrtc` (tokens, policies, backends, `max_duration`, re-checks), each viewer is a session (bytes, frames, user
+  agent, close by admin), `max_clients` per output and `webrtc.max_sessions` / `max_sessions_per_ip` over the server.
+  Host candidates come from `webrtc.public_ips` or the route to the viewer; `webrtc.stun_server` adds a
+  server-reflexive candidate behind NAT. The embeddable player plays it with `?mode=realtime` (and by default when
+  WebRTC is the stream's only live output); the dashboard offers the output as *WebRTC (WHEP)*, lists the WHEP and
+  realtime player addresses and has a *WebRTC server* settings group; the balancer redirects `/lb/whep/{stream}`
+  too. The WebRTC stack is pure Rust (str0m with the dimpl DTLS stack and RustCrypto; certificates through rcgen on
+  ring): no OpenSSL, no aws-lc. See [docs/webrtc.md](docs/webrtc.md).
 - **Saved DVB scans on the server**: every scan that ends with services is written to `<data_dir>/scans/<adapter>-<UTC time>.json`
   (atomically, readable by the server's user only) with its metadata (adapter, device, delivery system, frequency range,
   times, transponder and service counts) and the whole result; the newest 50 are kept. New API: `GET /scans` (newest first,

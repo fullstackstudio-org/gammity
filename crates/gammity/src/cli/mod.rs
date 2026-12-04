@@ -2,8 +2,10 @@
 
 use gammity_config::{ConfigError, Issue};
 
+pub mod capture;
 pub mod check;
 pub mod cluster;
+pub mod convert_nodes;
 pub mod ctl;
 pub mod doctor;
 pub mod hash_password;
@@ -13,8 +15,10 @@ pub mod models;
 pub mod ops;
 pub mod schema;
 pub mod service;
+pub mod textdiff;
 pub mod tls;
 pub mod token;
+pub mod ts;
 pub mod update;
 pub mod update_helper;
 pub mod user;

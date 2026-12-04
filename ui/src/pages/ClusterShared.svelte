@@ -11,6 +11,9 @@
   import ReviewDialog from '../lib/components/ReviewDialog.svelte';
   import { live } from '../lib/live.svelte';
   import { shortRevision } from '../lib/format';
+  import MoreOptions from '../lib/form/MoreOptions.svelte';
+  import { DEFAULT_SECTIONS, scopeChoiceOf, scopeChoices, scopeEditable, withScopeChoice, type Component, type ScopeChoice } from '../lib/sharing';
+  import '../pages/nodes/nodepage.css';
   import { stableJson } from '../lib/streamedit';
   import { toasts } from '../lib/toast.svelte';
 
@@ -44,6 +47,7 @@
   interface NodeParts {
     id: string;
     parts: Part[];
+    components?: Component[];
     problems?: string[];
   }
   interface SharedView {
@@ -57,6 +61,8 @@
   interface Sync {
     share?: string[];
     exclude?: string[];
+    /** Fields of the shared streams every node keeps for itself. */
+    own?: string[];
   }
   interface Group {
     id: string;
@@ -79,13 +85,15 @@
   let failure = $state<string | null>(null);
   /** Edited share lists per scope (`*` or a group id); absent: unchanged. */
   let edits = $state<Record<string, string[]>>({});
+  /** Edited `own` lists per scope; absent: unchanged. */
+  let ownEdits = $state<Record<string, string[]>>({});
   let busy = $state(false);
   let reviewing = $state(false);
   let conflict = $state<{ revision: string | null } | null>(null);
   /** The controller a node names when it refuses a change of shared config. */
   let notController = $state<ControllerRef | null>(null);
   const editable = $derived(live.canEditConfig);
-  const editing = $derived(Object.keys(edits).length > 0);
+  const editing = $derived(Object.keys(edits).length > 0 || Object.keys(ownEdits).length > 0);
 
   async function refresh() {
     try {
@@ -112,18 +120,30 @@
     const c = config?.cluster;
     if (!c) return [];
     return [
-      { id: '*', label: 'Whole cluster', nodes: [] as string[], share: c.sync?.share ?? [] },
-      ...(c.groups ?? []).map((g) => ({ id: g.id, label: `Group ${g.id}`, nodes: g.nodes, share: g.sync?.share ?? [] })),
+      { id: '*', label: 'Whole cluster', nodes: [] as string[], share: c.sync?.share ?? [], own: c.sync?.own ?? [] },
+      ...(c.groups ?? []).map((g) => ({ id: g.id, label: `Group ${g.id}`, nodes: g.nodes, share: g.sync?.share ?? [], own: g.sync?.own ?? [] })),
     ];
   });
 
   function shareOf(scope: string, base: string[]): string[] {
     return edits[scope] ?? base;
   }
+  const ownOf = (scope: string, base: string[]): string[] => ownEdits[scope] ?? base;
+
+  /** The components, as the API describes them (one table in Rust): the rows of every scope. */
+  const table = $derived<Component[]>((view?.nodes.find((n) => (n.components ?? []).length > 0)?.components ?? []).filter(scopeEditable));
+
+  function choose(scope: { id: string; share: string[]; own: string[] }, c: Component, choice: ScopeChoice) {
+    const next = withScopeChoice(c, shareOf(scope.id, scope.share), ownOf(scope.id, scope.own), choice);
+    edits = { ...edits, [scope.id]: next.share };
+    ownEdits = { ...ownEdits, [scope.id]: next.own };
+    conflict = null;
+    notController = null;
+  }
 
   /** `shared` when the list shares the whole section, `part` when only parts of it, `none` for `:none`. */
   function stateOf(list: string[], section: string): 'shared' | 'part' | 'none' | 'local' {
-    if (list.includes(section) || (list.includes('defaults') && section !== 'adapters')) return 'shared';
+    if (list.includes(section) || (list.includes('defaults') && DEFAULT_SECTIONS.includes(section) && !list.includes(`${section}:none`))) return 'shared';
     if (list.includes(`${section}:none`)) return 'none';
     if (list.some((s) => s.startsWith(`${section}.`) || s.startsWith(`${section}:`))) return 'part';
     return 'local';
@@ -132,6 +152,8 @@
   function toggle(scope: string, base: string[], section: string, shared: boolean) {
     let list = [...shareOf(scope, base)].filter((s) => s !== section && s !== `${section}:none`);
     if (shared) list = [...list.filter((s) => !s.startsWith(`${section}.`) && !s.startsWith(`${section}:`)), section];
+    // A section "defaults" stands for is switched off by naming it as off.
+    else if (list.includes('defaults') && DEFAULT_SECTIONS.includes(section)) list.push(`${section}:none`);
     edits = { ...edits, [scope]: list };
     conflict = null;
     notController = null;
@@ -142,16 +164,16 @@
     if (!config?.cluster) return null;
     const next: ConfigShape = JSON.parse(JSON.stringify(config));
     const c = next.cluster!;
-    for (const [scope, share] of Object.entries(edits)) {
-      if (scope === '*') {
-        c.sync = share.length ? { ...(c.sync ?? {}), share } : null;
-        if (!c.sync) delete c.sync;
-      } else {
-        const g = (c.groups ?? []).find((x) => x.id === scope);
-        if (!g) continue;
-        g.sync = share.length ? { ...(g.sync ?? {}), share } : null;
-        if (!g.sync) delete g.sync;
-      }
+    for (const scope of new Set([...Object.keys(edits), ...Object.keys(ownEdits)])) {
+      const holder = scope === '*' ? c : (c.groups ?? []).find((x) => x.id === scope);
+      if (!holder) continue;
+      const sync: Sync = { ...(holder.sync ?? {}) };
+      if (scope in edits) sync.share = edits[scope];
+      if (scope in ownEdits) sync.own = ownEdits[scope];
+      if (!sync.share?.length) delete sync.share;
+      if (!sync.own?.length) delete sync.own;
+      if (Object.keys(sync).length > 0) holder.sync = sync;
+      else delete holder.sync;
     }
     return next;
   }
@@ -168,6 +190,7 @@
       await api.change('PUT', '/config', revision, next);
       toasts.show('ok', 'Shared configuration saved.');
       edits = {};
+      ownEdits = {};
       conflict = null;
       notController = null;
       reviewing = false;
@@ -202,6 +225,7 @@
 
   function discard() {
     edits = {};
+    ownEdits = {};
     conflict = null;
     notController = null;
     void refresh();
@@ -257,21 +281,43 @@
 
   {#each scopes as scope (scope.id)}
     {@const list = shareOf(scope.id, scope.share)}
-    <section class="panel">
+    {@const own = ownOf(scope.id, scope.own)}
+    <section class="panel" data-scope={scope.id}>
       <h2>{scope.label}{#if scope.nodes.length}<span class="muted"> ({scope.nodes.join(', ')})</span>{/if}</h2>
-      <div class="grid">
-        {#each SECTIONS as section}
-          {@const st = stateOf(list, section)}
-          <label class="item">
-            <input type="checkbox" checked={st === 'shared'} disabled={!editable || busy} onchange={(e) => toggle(scope.id, scope.share, section, e.currentTarget.checked)} />
-            <span>{section}</span>
-            <span class="tag">{st === 'shared' ? 'shared' : st === 'part' ? 'in part' : st === 'none' ? 'local (forced)' : 'local'}</span>
-          </label>
+      {#if scope.id === '*'}
+        <p class="muted intro">What every node takes from the cluster. A node can take less on its own page, never more.</p>
+      {/if}
+      <div class="np-fields">
+        {#each table as c (c.id)}
+          {@const cur = scopeChoiceOf(c, list, own)}
+          <div class="np-row" role="group" aria-labelledby="sc-{scope.id}-{c.id}" data-component={c.id} data-choice={cur}>
+            <div class="ld-field">
+              <span class="ld-label" id="sc-{scope.id}-{c.id}">{c.label}</span>
+              <p class="ld-hint">{cur === 'part' ? 'Part of it is shared. Single sections are under More options.' : (scopeChoices(c).find((x) => x.key === cur)?.hint ?? '')}</p>
+            </div>
+            <div class="seg" role="group" aria-label="{c.label} for {scope.label.toLowerCase()}">
+              {#each scopeChoices(c) as ch (ch.key)}
+                <button type="button" aria-pressed={cur === ch.key} disabled={!editable || busy} title={ch.hint} onclick={() => choose(scope, c, ch.key)}>{ch.label}</button>
+              {/each}
+            </div>
+          </div>
         {/each}
       </div>
-      {#if list.some((s) => s.includes('.') || s.includes(':'))}
-        <p class="muted">Parts: {list.filter((s) => s.includes('.') || s.includes(':')).join(', ')}</p>
-      {/if}
+      <MoreOptions label="Single sections" storageKey="cluster-shared-sections">
+        <div class="grid">
+          {#each SECTIONS as section}
+            {@const st = stateOf(list, section)}
+            <label class="item">
+              <input type="checkbox" checked={st === 'shared'} disabled={!editable || busy} onchange={(e) => toggle(scope.id, scope.share, section, e.currentTarget.checked)} />
+              <span>{section}</span>
+              <span class="tag">{st === 'shared' ? 'shared' : st === 'part' ? 'in part' : st === 'none' ? 'local (forced)' : 'local'}</span>
+            </label>
+          {/each}
+        </div>
+        {#if list.some((s) => s.includes('.') || s.includes(':'))}
+          <p class="muted">Parts: {list.filter((s) => s.includes('.') || s.includes(':')).join(', ')}</p>
+        {/if}
+      </MoreOptions>
     </section>
   {/each}
 
@@ -372,6 +418,9 @@
   h2 {
     font-size: 15px;
     margin: 0 0 8px;
+  }
+  .intro {
+    margin: 0 0 12px;
   }
   .grid {
     display: grid;

@@ -9,6 +9,8 @@
   import { muxHref, newStreamHref, streamHref } from '../../lib/router.svelte';
   import { depthWords, firstVideo, qualityClass } from '../../lib/mediainfo';
   import { setStreamEnabled, switchReason } from '../../lib/streamactions';
+  import { badgeTitle, badgeWords } from '../../lib/provisionview';
+  import { managedBy } from '../../lib/streamrow';
   import { Scte35State, clockSpan, runningBreak } from '../../lib/scte35.svelte';
   import CaBadge from '../../lib/components/CaBadge.svelte';
   import ConfirmButton from '../../lib/components/ConfirmButton.svelte';
@@ -21,6 +23,8 @@
 
   let { st, ondelete }: { st: StreamState; ondelete: () => void } = $props();
   const row = $derived(st.row);
+  /** The provisioning source that made this stream: the badge in the id line. */
+  const managed = $derived(managedBy(live.streamConfig[st.id]));
 
   const tints = { onair: 'var(--onair-tint)', error: 'var(--alarm-tint)', starting: 'var(--wait-tint)', idle: 'var(--wait-tint)', no_input: 'var(--off-tint)', off: 'var(--off-tint)' } as const;
   /** The state in the words of the operator; "Off air" is what the old "Error" meant for a stream. */
@@ -92,6 +96,7 @@
   <div class="idline">
     <span class="mono">{row.id}</span>
     {#each row.tags as t (t)}<span class="tag">{t}</span>{/each}
+    {#if managed}<a class="tag managed" href="#/provisioning" title={badgeTitle(managed)}>{badgeWords(managed)}</a>{/if}
     <CaBadge ca={row.ca} />
     <QualityBadge quality={row.quality} />
   </div>

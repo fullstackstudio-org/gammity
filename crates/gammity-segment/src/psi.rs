@@ -268,10 +268,14 @@ impl PsiTracker {
 }
 
 fn program_info(pmt: &Pmt) -> ProgramInfo {
-    let video = pmt.streams.iter().find(|s| s.kind() == StreamKind::Video);
+    // AV1 (private PES with the AV01 registration) is video too.
+    let video = pmt
+        .streams
+        .iter()
+        .find(|s| s.kind() == StreamKind::Video || s.is_av1());
     ProgramInfo {
         program_number: pmt.program_number,
-        video: video.and_then(|s| VideoCodec::from_codec(s.codec()).map(|c| (s.pid, c))),
+        video: video.and_then(|s| VideoCodec::from_stream(s).map(|c| (s.pid, c))),
         video_pid: video.map(|s| s.pid),
         audio_pid: pmt
             .streams

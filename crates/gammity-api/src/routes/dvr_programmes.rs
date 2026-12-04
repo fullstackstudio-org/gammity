@@ -26,7 +26,8 @@ fn bad(message: &str) -> Response {
 
 /// The recorded ranges of `id`: the local archive and, for a stream that relays its catch-up
 /// from link upstreams (`dvr.sync.mode: "proxy"`), the ranges of the upstreams, and in a
-/// cluster those of the other nodes (`cluster.dvr_fallback`). The programmes join merges them.
+/// cluster those of the other nodes that this node's fallback can serve
+/// (`nodes::policy::dvr_fallback`). The programmes join merges them.
 pub(crate) async fn recorded_ranges(
     api: &ApiState,
     id: &str,

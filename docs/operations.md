@@ -72,6 +72,7 @@ the old URLs lose it. The plan shows it as one `rename` item (`local`, or `wide`
 | `cas[]` (an entry added, removed or changed) | `reconnect_cas`: the ECMG channel and EMMG listener are set up again; the scrambled services extend their crypto period and do not restart | `wide` with users, else `local` |
 | `rtmp` | `restart_rtmp_server`: the RTMP server restarts with the new settings; connected publishers are disconnected and reconnect, the streams keep running | `wide` with RTMP inputs, else `local` |
 | `rtsp` | `restart_rtsp_server`: the RTSP server restarts with the new settings; its players are disconnected and reconnect, the streams keep running | `wide` with RTSP outputs, else `local` |
+| `webrtc` | `restart_webrtc_server`: the WebRTC server restarts with the new settings; its viewers are disconnected and reconnect, the streams keep running | `wide` with WebRTC outputs, else `local` |
 | `settings.flush_ms` | `restart_streams`: every running stream restarts | `global` |
 | `http` | `rebind_listeners`: changed listeners are rebound, their viewers and dashboard users reconnect | `global` |
 | `streams[].dvr` (added, removed or changed) | `reconcile_outputs`: only the recorder of the stream (the output `dvr`) starts, stops or restarts; the stream and its viewers are not affected, and a restart starts a new archive file | `local` |
@@ -525,6 +526,8 @@ Labels are bounded by the config: `stream`, `input`, `output`, `mux`, `service` 
 | `gammity_stream_idle` | gauge | `stream` | 1 when an on-demand stream is stopped |
 | `gammity_stream_input_bitrate_bps`, `gammity_stream_output_bitrate_bps` | gauge | `stream` | bitrate of the active input / of the outgoing stream |
 | `gammity_stream_cc_errors_total`, `_pes_errors_total`, `_pcr_errors_total` | counter | `stream` | errors in the outgoing stream |
+| `gammity_stream_tr101290_errors_total` | counter | `stream`, `priority`, `indicator` | [TR 101 290](tr101290.md) errors per indicator in the outgoing stream (only indicators that counted an error) |
+| `gammity_stream_tr101290_error` | gauge | `stream`, `priority` | 1 when a TR 101 290 indicator of that priority is in error |
 | `gammity_stream_scrambled` | gauge | `stream` | 1 when scrambled packets are seen |
 | `gammity_stream_sessions` | gauge | `stream`, `protocol` | sessions per delivery protocol |
 | `gammity_stream_active_input_priority` | gauge | `stream` | priority of the input on air (1 = highest) |
@@ -534,6 +537,8 @@ Labels are bounded by the config: `stream`, `input`, `output`, `mux`, `service` 
 | `gammity_stream_restarts_total` | counter | `stream` | restarts of the stream task after a failure |
 | `gammity_input_up`, `gammity_input_bitrate_bps` | gauge | `stream`, `input` | data arrives / bitrate |
 | `gammity_input_cc_errors_total`, `_pes_errors_total`, `_pcr_errors_total` | counter | `stream`, `input` | errors on the input |
+| `gammity_input_tr101290_errors_total` | counter | `stream`, `input`, `priority`, `indicator` | TR 101 290 errors per indicator on the input (only indicators that counted an error) |
+| `gammity_input_tr101290_error` | gauge | `stream`, `input`, `priority` | 1 when a TR 101 290 indicator of that priority is in error on the input |
 | `gammity_input_health` | gauge | `stream`, `input`, `state` | one series per state (`stopped`, `starting`, `healthy`, `unhealthy`), 1 for the current one |
 | `gammity_input_stable_buffer_seconds` | gauge | `stream`, `input` | media held by the delay buffer of a stable input (its current delay; see [inputs.md](inputs.md#unstable-internet-sources)) |
 | `gammity_input_stable_delay_seconds` | gauge | `stream`, `input` | target delay of a stable input |
@@ -549,8 +554,15 @@ Labels are bounded by the config: `stream`, `input`, `output`, `mux`, `service` 
 | `gammity_input_fetch_refetches_total` | counter | `stream`, `input` | playlists fetched again out of turn (stuck playlist, expired token) |
 | `gammity_input_mirror_up` | gauge | `stream`, `input`, `host` | 1 while a URL (the main URL or a mirror) is usable; only for inputs with `mirrors` |
 | `gammity_input_mirror_score` | gauge | `stream`, `input`, `host` | health score (0 to 100) of a URL; only for inputs with `mirrors` |
+| `gammity_input_srt_path_state`, `gammity_output_srt_path_state` | gauge | `stream`, `input`/`output`, `path`, `state` | bonded SRT only ([srt-bonding.md](srt-bonding.md)): one series per state of each path (`active`, `standby`, `connecting`, `broken`, `down`), 1 for the current one; `path` is 1, 2, ... in config order |
+| `gammity_input_srt_path_rtt_seconds`, `_rate_bps` (and `gammity_output_...`) | gauge | `stream`, `input`/`output`, `path` | round-trip time and current rate of a path |
+| `gammity_input_srt_path_packets_total`, `_lost_packets_total`, `_retransmitted_packets_total`, `_dropped_packets_total`, `_bytes_total` (and `gammity_output_...`) | counter | `stream`, `input`/`output`, `path` | counters of a path's current link (they start again when the link reconnects) |
 | `gammity_output_status` | gauge | `stream`, `output`, `state` | one series per state, 1 for the current one |
 | `gammity_output_bytes_total`, `gammity_output_dropped_chunks_total`, `gammity_output_failures_total` | counter | `stream`, `output` | delivered bytes, chunks dropped for a slow receiver, restarts |
+| `gammity_input_link_peers`, `gammity_input_link_rtt_seconds`, `gammity_input_link_bitrate_bps` | gauge | `stream`, `input` | RIST input: connected peers, round-trip time, bitrate on the wire ([rist.md](rist.md)) |
+| `gammity_input_link_packets_total`, `gammity_input_link_missing_total`, `gammity_input_link_recovered_total`, `gammity_input_link_lost_total`, `gammity_input_link_retransmit_requests_total` | counter | `stream`, `input` | RIST input: packets received, detected missing, recovered, lost for good, retransmissions requested |
+| `gammity_output_link_peers`, `gammity_output_link_rtt_seconds`, `gammity_output_link_bitrate_bps` | gauge | `stream`, `output` | RIST output: connected peers, round-trip time, bitrate sent |
+| `gammity_output_link_packets_total`, `gammity_output_link_retransmitted_total` | counter | `stream`, `output` | RIST output: packets sent, packets resent |
 | `gammity_mux_onair` | gauge | `mux` | 1 when at least one service is on air |
 | `gammity_mux_target_bitrate_bps`, `gammity_mux_output_bitrate_bps`, `gammity_mux_payload_bitrate_bps` | gauge | `mux` | configured constant bitrate, measured bitrate, service packets |
 | `gammity_mux_null_fill_percent` | gauge | `mux` | share of the slots that carried null packets |
@@ -561,11 +573,16 @@ Labels are bounded by the config: `stream`, `input`, `output`, `mux`, `service` 
 | `gammity_mux_service_late_packets_total`, `_overflow_dropped_total`, `_clock_resync_total`, `_input_lagged_total` | counter | `mux`, `service` | packets that missed their due time, dropped packets, re-anchors of the clock, packets lost on the stream bus |
 | `gammity_mux_output_status` | gauge | `mux`, `output`, `state` | one series per state, 1 for the current one |
 | `gammity_mux_output_bytes_total`, `_output_dropped_chunks_total`, `_output_failures_total` | counter | `mux`, `output` | as for the outputs of a stream |
-| `gammity_hook_calls_total` | counter | `hook`, `point`, `result` | calls to hook endpoints per hook point and result (`ok`, `refused`, `error`, `timeout`, `breaker_open`); see [hooks.md](hooks.md#metrics) |
+| `gammity_hook_calls_total` | counter | `hook`, `point`, `result` | calls to hook endpoints per hook point (`input.resolve`, `output.resolve`, `config.validate`, `epg.fetch`, `source.discover`, `session.events`) and result (`ok`, `refused`, `error`, `timeout`, `breaker_open`); see [hooks.md](hooks.md#metrics) |
 | `gammity_hook_call_duration_seconds` | histogram | `hook` | how long the calls that were sent took |
-| `gammity_hook_cache_total` | counter | `hook`, `result` | `input.resolve` answers served without a call: `hit` or `stale` |
+| `gammity_hook_cache_total` | counter | `hook`, `result` | `input.resolve` and `output.resolve` answers served without a call: `hit` or `stale` |
 | `gammity_hook_breaker_open` | gauge | `hook` | 1 while the circuit breaker of a hook endpoint is open |
 | `gammity_hook_in_flight` | gauge | `hook` | calls to a hook endpoint running now |
+| `gammity_hook_queue_events` | gauge | `hook` | events waiting in the queue of a `session_events` endpoint ([hooks-sessions.md](hooks-sessions.md#metrics)) |
+| `gammity_hook_queue_bytes` | gauge | `hook` | the size of that queue's spool on disk |
+| `gammity_hook_dropped_total` | counter | `hook`, `reason` | events dropped by the queue of a `session_events` endpoint: `queue_full`, `spool_full`, `expired`, `refused`, `disk_error` |
+| `gammity_provisioning_pending` | gauge | `source`, `action` | items of the pending proposal of a [provisioning source](hooks-source-discover.md#metrics): `add`, `update`, `enable`, `disable`, `remove` |
+| `gammity_provisioning_last_success_timestamp_seconds` | gauge | `source` | the Unix time of the last successful run of a provisioning source |
 | `process_cpu_seconds_total`, `process_resident_memory_bytes`, `process_threads`, `process_open_fds` | | | the process (Linux only) |
 
 The error counters of a stream come from the *outgoing* stream, so an input switch does not make them jump back;
@@ -703,7 +720,7 @@ site. The script is a few KiB; hls.js (a separate file) is only loaded when a br
 | `token` | Passed on to every media request, like for any other play address. |
 | `tracks`, `alang` | Track selection ([track-selection.md](track-selection.md)); passed on to every media request. |
 | `from` | Plays the archive from that moment to the live edge (needs a `dvr` section). Unix seconds, `-300` (five minutes ago) or an ISO time (`2026-12-01T10:00:00Z`). The seek bar covers the archive and a "Go live" button comes back to the edge. |
-| `mode=realtime` | Plays over WebRTC (WHEP) when the stream offers it, else HLS. |
+| `mode=realtime` | Plays over WebRTC (WHEP) when the stream has a `webrtc` output, else HLS. A stream whose only live output is `webrtc` plays realtime without it. See [webrtc.md](webrtc.md). |
 | `autoplay=1`, `muted=1` | Start at once (always muted: browsers allow nothing else) and start muted. Without `autoplay` a play button starts the stream, so a page that nobody watches opens no session and starts no on-demand stream. |
 
 Keyboard: space or `k` plays and pauses, the arrow keys seek 10 seconds, `m` mutes, `f` goes full screen.
@@ -901,14 +918,19 @@ kept per browser.
 
 ## Several servers in one dashboard
 
-`ui.servers` lists other gammity instances. The dashboard then shows a server switcher in the page header and a Servers item in the rail; choosing a
-server makes every page show that server, talking to its API directly with an API token. "All servers…" in the
-switcher opens a page with every server's streams online, errors, sessions, version and uptime.
+A server that is a **managed** node (or a node with dashboard access, see [nodes.md](nodes.md#dashboard-access)) is
+opened from this dashboard. The dashboard then shows a server switcher in the page header; choosing a server makes
+every page show that server, talking to its API directly with an API token. The Nodes list shows each of them with its
+streams online, errors, sessions, version and uptime. Add one with **Nodes, Add node, Managed** (an address and a token).
 
 ```json
-"ui": { "servers": [
-  { "name": "Studio 2", "url": "https://studio2.example.net:8000", "token": "${env:STUDIO2_TOKEN}" } ] }
+"nodes": [
+  { "id": "studio-2", "relation": "managed", "name": "Studio 2",
+    "url": "https://studio2.example.net:8000", "token": "${env:STUDIO2_TOKEN}" } ]
 ```
+
+`ui.servers` (`{ "name", "url", "token" }`) is the older spelling of the same and still works. Any upstream, downstream
+or neighbor gets the same by a `manage` object (`url`, `token`, `name`) on its entry.
 
 On the remote server (Studio 2):
 
@@ -925,7 +947,7 @@ On the remote server (Studio 2):
   browser keeps it in memory; operators and observers never see it (a token works for whoever holds it, with its
   role on the remote server). An operator or observer (or anyone, for a server without a token in the config) can
   paste a token of their own, which stays in that browser tab and goes only to that server.
-- The "All servers" page needs no token in the browser: the local server asks each remote server itself.
+- The summary on the Nodes list needs no token in the browser: the local server asks each remote server itself.
 - Login, users and the server list always stay on the local server. On a remote server the dashboard allows what
   the token's role allows there.
 - The dashboard's Content-Security-Policy admits exactly the configured server origins (and their `ws(s)://`
@@ -934,8 +956,10 @@ On the remote server (Studio 2):
 ## Monitoring export
 
 `monitoring.exporters[]` pushes numbers and events to other systems. Metrics go to InfluxDB and Zabbix; events
-(alerts) go to a webhook, Slack, Telegram or e-mail, described in [alerts.md](alerts.md) with their message templates,
-cooldown, test action and status. Each exporter is independent; they read
+(alerts) go to a webhook, Slack, Microsoft Teams, Telegram, e-mail, PagerDuty or Opsgenie, described in
+[alerts.md](alerts.md) with their message templates, severity, quiet hours, cooldown, test action and status;
+[alert-rules.md](alert-rules.md) raises alerts of its own when a number (bit rate, free disk, viewers) stays on the
+wrong side of a limit. Each exporter is independent; they read
 the same counters as `/metrics` and never touch the datapath. Queues are bounded, network calls have timeouts,
 and an unreachable server is logged once when it starts failing and once when it recovers. An exporter whose
 definition did not change keeps running across reloads. Secrets (`token`, `password`, header values) can be
@@ -1003,6 +1027,8 @@ One JSON object per event is posted (`Content-Type: application/json`). The requ
 | `tls_cert_expiring` | the TLS certificate of an HTTP listener expires within `monitoring.tls_expiry_days` days (default 14), once per certificate, and once more when it expired: a renewal did not happen in time (see [tls.md](tls.md#renewal-and-the-expiry-alert)); the stream is empty | `input` (the listener), `reason` (the names, the end date and what to do) |
 | `listener_failed` | an HTTP listener problem gammity worked around: a changed listener did not start (bind or TLS) and the previous one keeps running, a renewed certificate did not load (the previous one stays in use), a reload with unusable TLS files was refused, or a change of the dashboard's own listener was not confirmed in time and rolled back (see [tls.md](tls.md#lock-out-protection)); the stream is empty | `input` (the listener), `reason` |
 | `hook_failing`, `hook_recovered` | a hook endpoint stopped working (its circuit breaker opened; once per episode) and answers again; the stream is empty (see [hooks.md](hooks.md#time-parallelism-and-failure)) | `input` (the hook id), `reason` |
+| `hook_queue_dropping` | a [`session.events`](hooks-sessions.md) endpoint is dropping events (spool full, older than `max_age_s`, hand-off queue full, disk failure; once per episode); the stream is empty | `input` (the hook id), `reason` |
+| `provisioning_pending` | a [provisioning](hooks-source-discover.md#automatic-apply-and-its-guard) source holds a proposal for review because an automatic apply was held back; once per proposal; the stream is empty | `input` (the source id), `reason` |
 | `config_changed` | the config was changed through the API or the dashboard (only when listed in `events`; no config content; see [alerts.md](alerts.md#events)) | `input` (the new short revision), `reason` (the origin and the actor) |
 
 `events` selects what is sent (default: all, except the per-viewer and per-publisher events and `config_changed` above). `cooldown_s`
@@ -1085,7 +1111,7 @@ failed logins. It answers "who disabled that stream last night".
 - Actions are dotted: `config.put`, `stream.create`, `stream.update`, `stream.delete`, `stream.rename`,
   `stream.enable`, `stream.disable`, `stream.restart`, `stream.input`, `multiplex.*`, `adapter.*`, `user.create`,
   `user.update`, `user.delete`, `user.password`, `session.close`, `auth.login`, `auth.login_failed`, `auth.logout`, `auth.remember_created`, `auth.remember_used`, `auth.remember_revoked` (with `detail.reason`), `auth.remember_reuse` (result `failed`),
-  `config.refused_by_hook` (a [`config.validate` hook](hooks-config-validate.md) refused a change; `detail.hooks` lists the hook ids and how many problems each gave, not the problems), `config.reload` (the config file changed on disk, or `POST /config/reload` loaded a change; the record names
+  `config.refused_by_hook` (a [`config.validate` hook](hooks-config-validate.md) refused a change; `detail.hooks` lists the hook ids and how many problems each gave, not the problems), `provisioning.run` (a run of a [provisioning source](hooks-source-discover.md) was asked for), `provisioning.apply` (a proposal was applied; by gammity itself the actor is `system` with the name `hook:<source id>`), `provisioning.held` (an automatic apply was held back for review, with the reason) and `config.reload` (the config file changed on disk, or `POST /config/reload` loaded a change; the record names
   who asked for it, or `file`) and `config.restore` (an earlier [config version](#config-versions-and-rollback)
   was restored; `target` and `detail.source_revision` name it). A bulk action is one record that names every id (`detail.bulk`).
   Every mutating route is recorded; dry runs (`.../plan`) and validation change nothing and are not.
@@ -1128,7 +1154,7 @@ as it is (it only ever holds the one version before the last write).
 - Where: `<data_dir>/config-history/` (`data_dir` is `settings.data_dir`, default `data` next to the config file).
   One file per version, `<unix_ms>-<revision>.json` (the exact bytes of the config file; `<revision>` is the short
   revision, 16 characters), and `index.jsonl` with one line per version: `time`, `revision`, `source` (`start`,
-  `api`, `file`, `restore`, `cluster`), `actor`, `shared` (cluster only) and a `summary` (how many streams, multiplexes, adapters and sections the
+  `api`, `file`, `restore`, `cluster`, `provision` (a [provisioning](hooks-source-discover.md) proposal was applied)), `actor`, `shared` (cluster only) and a `summary` (how many streams, multiplexes, adapters and sections the
   change touched). A missing or damaged index is rebuilt from the files the next time the history is read (versions
   without an index line show as source `unknown`).
 - Retention: `keep` (default 50) is the number of versions that stay; the oldest are deleted as new ones come in.

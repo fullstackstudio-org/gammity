@@ -3,7 +3,8 @@
 // change with a wide impact or a removal asks first. serve.mjs turns review on for the other specs;
 // this one turns it off and back on. Named zz- so it runs after the other bulk specs.
 
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from './test';
+import { PORT } from './worker';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configInFile, login, streamsInFile } from './helpers';
@@ -11,7 +12,7 @@ import { configInFile, login, streamsInFile } from './helpers';
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..', '..');
 const PASSWORD = 'e2e-password-1';
-const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
+const port = PORT;
 const IDS = ['ds-a', 'ds-b'];
 
 async function admin(playwright: { request: { newContext: (o: { baseURL: string }) => Promise<APIRequestContext> } }) {
@@ -32,7 +33,8 @@ async function setConfig(api: APIRequestContext, csrf: string, review: boolean, 
   expect(put.ok(), await put.text()).toBe(true);
 }
 
-test.beforeAll(async ({ playwright }) => {
+test.beforeAll(async ({ playwright, gammity }, testInfo) => {
+  await gammity.forFile(testInfo.file);
   const { api, csrf, rev } = await admin(playwright);
   for (const id of IDS) {
     const data = {

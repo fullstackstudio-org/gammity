@@ -2,7 +2,7 @@
 // inputs and outputs, old tab addresses, renaming and the unsaved-changes bar. Creating a stream is
 // the wizard (new-stream.spec.ts); here one is made through it only to have something to edit.
 // The tests run in this order on one server: the later ones use the streams the earlier ones made.
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { readFileSync } from 'node:fs';
 import { placementOf, STREAM_PLACEMENT } from '../src/lib/streamedit';
 import { INPUT_KEYS, OUTPUT_KEYS, splitKeys } from '../src/lib/streamkeys';

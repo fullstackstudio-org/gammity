@@ -1,13 +1,13 @@
 <script lang="ts">
   // A large preview of a library item: the stored picture itself, or the thumbnail of a video (a
-  // transport stream does not play in a browser). Fetched with the credentials of the selected
-  // server, like the thumbnails.
+  // transport stream does not play in a <video>; MediaPlayer plays it and uses this as its poster).
+  // Fetched with the credentials of the selected server, like the thumbnails.
   import { fetchBinary } from '../api';
   import type { MediaItem } from '../media';
   import { fileUrl } from '../media';
   import Icon from './Icon.svelte';
 
-  let { file }: { file: Pick<MediaItem, 'id' | 'kind' | 'name' | 'thumbnail_url'> } = $props();
+  let { file, badge = true }: { file: Pick<MediaItem, 'id' | 'kind' | 'name' | 'thumbnail_url'>; badge?: boolean } = $props();
 
   let src = $state<string | null>(null);
 
@@ -38,7 +38,7 @@
   {:else}
     <span class="ph" aria-hidden="true"><Icon name={file.kind === 'video' ? 'film' : 'grid'} size={32} /></span>
   {/if}
-  {#if file.kind === 'video'}<span class="play" aria-hidden="true"><Icon name="play" size={22} /></span>{/if}
+  {#if file.kind === 'video' && badge}<span class="play" aria-hidden="true"><Icon name="play" size={22} /></span>{/if}
 </div>
 
 <style>

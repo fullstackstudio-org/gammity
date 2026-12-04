@@ -3,7 +3,7 @@
 //! field names, so the validator can check a template; rendering is in `gammity-api`.
 
 /// The fields a template can use, in the order the documentation lists them.
-pub const FIELDS: [&str; 12] = [
+pub const FIELDS: [&str; 14] = [
     "event",
     "stream",
     "stream_name",
@@ -16,6 +16,8 @@ pub const FIELDS: [&str; 12] = [
     "host",
     "version",
     "url",
+    "rule",
+    "severity",
 ];
 
 /// The prefix of the fields an `alert_enrich` hook adds: `{{extra.customer}}`. The key follows

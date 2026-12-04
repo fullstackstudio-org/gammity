@@ -8,6 +8,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+mod access;
 mod cas;
 mod cluster;
 mod drm;
@@ -20,13 +21,17 @@ mod media;
 mod media_library;
 mod monitoring;
 mod mux;
+mod nodes;
+mod packet_capture;
 mod provisioning;
 mod rtmp;
 mod scte35;
 mod srt;
 mod stats;
 mod testing;
+mod tr101290;
 mod transcode;
+pub use access::*;
 pub use cas::*;
 pub use cluster::*;
 pub use drm::*;
@@ -39,12 +44,15 @@ pub use media::*;
 pub use media_library::*;
 pub use monitoring::*;
 pub use mux::*;
+pub use nodes::*;
+pub use packet_capture::*;
 pub use provisioning::*;
 pub use rtmp::*;
 pub use scte35::*;
 pub use srt::*;
 pub use stats::*;
 pub use testing::*;
+pub use tr101290::*;
 pub use transcode::*;
 
 pub use crate::audit::record::{AuditActor, AuditChange, AuditRecord, AuditRecords, AuditStatus};
@@ -970,6 +978,83 @@ pub struct InputInfo {
     /// address of the interface with `interface`); absent when it does not listen.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub listening: Vec<String>,
+    /// Link figures of a transport with retransmission (a `rist` input); absent for others.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub transport: Option<TransportInfo>,
+    /// The paths of a bonded SRT input (`bonding`); absent for every other input.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub bonding: Option<BondingInfo>,
+}
+
+/// Link figures of a transport with retransmission (RIST): how the link below the transport
+/// stream is doing. Counters run since the input or output was created; the others describe
+/// the link right now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TransportInfo {
+    /// The protocol: `rist`.
+    pub protocol: String,
+    /// Peers connected right now.
+    pub peers: u64,
+    /// Round-trip time in microseconds (0 = unknown or no peer).
+    pub rtt_us: u64,
+    /// Bitrate on the wire in bit/s, retransmissions included.
+    pub bitrate_bps: u64,
+    /// Data packets received (input) or sent (output).
+    pub packets: u64,
+    /// Input: packets detected missing (each later recovered or lost).
+    pub missing: u64,
+    /// Input: missing packets recovered by a retransmission.
+    pub recovered: u64,
+    /// Input: packets lost for good (not recovered within the buffer).
+    pub lost: u64,
+    /// Output: packets retransmitted. Input: retransmissions requested.
+    pub retransmitted: u64,
+    /// Input: average time packets spent in the recovery buffer, milliseconds.
+    pub buffer_ms: u64,
+    /// Link quality of the last second in hundredths of a percent (10000 = nothing missing
+    /// or resent).
+    pub quality_hundredths: u64,
+}
+
+/// The paths of a bonded SRT input or output (docs/srt-bonding.md).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BondingInfo {
+    /// `broadcast` or `backup`.
+    pub mode: String,
+    /// Every configured path, in config order.
+    pub paths: Vec<BondingPathInfo>,
+}
+
+/// One path of a bonded SRT connection. The counters are those of the path's current link,
+/// since it connected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BondingPathInfo {
+    /// The path as configured (`host:port`; `*:port` for a listener on all addresses).
+    pub address: String,
+    /// The local network interface of the path.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub interface: Option<String>,
+    /// `active` (carries the stream), `standby` (up, waiting: backup bonding), `connecting`,
+    /// `broken` (the link just broke) or `down` (no link).
+    pub state: String,
+    /// The peer of the link.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub peer: Option<String>,
+    /// Round-trip time in microseconds.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub rtt_us: Option<u64>,
+    /// Current rate in kbit/s (received for an input, sent for an output).
+    pub rate_kbps: u64,
+    /// Data packets (received or sent), retransmissions included.
+    pub packets: u64,
+    /// Packets lost (input: detected; output: reported by the peer).
+    pub lost: u64,
+    /// Packets retransmitted.
+    pub retransmitted: u64,
+    /// Packets dropped as too late.
+    pub dropped: u64,
+    /// Bytes (received or sent).
+    pub bytes: u64,
 }
 
 /// The state and figures of a `capture` input: the device, what it negotiated and how
@@ -1443,10 +1528,18 @@ pub struct OutputInfo {
     /// nothing). Absent for every other output.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub gate_open: Option<bool>,
-    /// The local addresses an SRT listener output is bound to right now (`ip:port`); absent
-    /// when it does not listen (outputs on the shared SRT port: see `GET /srt`).
+    /// The local addresses an SRT or RIST listener output is bound to right now
+    /// (`ip:port`); absent when it does not listen (outputs on the shared SRT port: see
+    /// `GET /srt`).
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub listening: Vec<String>,
+    /// Link figures of a transport with retransmission (a `rist` output); absent for others.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub transport: Option<TransportInfo>,
+    /// The paths of a bonded SRT output (`bonding`; a listener shows its first caller);
+    /// absent for every other output.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub bonding: Option<BondingInfo>,
 }
 
 /// The state of an HTTP push, in the stream detail.
@@ -1585,6 +1678,10 @@ pub struct SessionInfo {
     /// Authenticated user, if known.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub user: Option<String>,
+    /// The viewer id of the signed token that admitted the session (`sub`): the per-viewer
+    /// stream limit counts sessions by it.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub viewer: Option<String>,
     /// Query parameters of the request, with credentials redacted.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub query: Vec<SessionParam>,
@@ -2248,6 +2345,9 @@ pub enum ServerMessage {
     /// The PSI/SI tree of one side of a stream changed (topic `stream:<id>`).
     #[serde(rename = "stream.psi")]
     StreamPsi(Box<StreamPsi>),
+    /// The ETSI TR 101 290 report of one side of a stream changed (topic `stream:<id>`).
+    #[serde(rename = "stream.tr101290")]
+    StreamTr101290(Box<StreamTr101290>),
     /// All multiplexes; sent after subscribing to `multiplexes` and after a resync.
     #[serde(rename = "multiplexes.snapshot")]
     MuxesSnapshot(MuxesSnapshot),
@@ -2300,6 +2400,13 @@ pub enum ServerMessage {
     /// burst of changes can arrive as one message.
     #[serde(rename = "provisioning.changed")]
     ProvisioningChanged(ProvisioningChanged),
+    /// The other servers (what `GET /nodes` answers); sent after subscribing to `nodes`.
+    #[serde(rename = "nodes.snapshot")]
+    NodesSnapshot(Box<NodesOverview>),
+    /// The other servers, once per second while something changed (topic `nodes`); "latest
+    /// wins": a dropped message is replaced by the next one.
+    #[serde(rename = "nodes.update")]
+    NodesUpdate(Box<NodesOverview>),
     /// Progress of a scan of an adapter, at once (topic `adapter:<id>`).
     #[serde(rename = "adapter.scan")]
     AdapterScan(Box<AdapterScan>),
@@ -3222,8 +3329,8 @@ pub struct PlanItem {
     /// `update_live`, `restart`, `added` or `removed`; for services `added`, `removed`,
     /// `replaced` or `updated_si`; for adapters `added`, `removed`, `live`, `retune` or
     /// `restart`; for sections `live`, `rebind_listeners`, `restart_streams`,
-    /// `process_restart_required`, `reconnect_cam`, `reconnect_cas`, `restart_rtmp_server`
-    /// or `restart_rtsp_server`.
+    /// `process_restart_required`, `reconnect_cam`, `reconnect_cas`, `restart_rtmp_server`,
+    /// `restart_rtsp_server` or `restart_webrtc_server`.
     pub action: String,
     /// How far this item reaches.
     pub severity: PlanSeverity,
@@ -3277,6 +3384,44 @@ pub struct PlanCluster {
     /// The controller this node knows, when there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controller: Option<String>,
+}
+
+/// Result of `POST /custom-tables/preview`: the table as gammity sends it (version 0; the
+/// carousel moves it on when the content changes).
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct CustomTablePreview {
+    /// `table_id` of the sections.
+    pub table_id: u8,
+    /// Readable name of the table (`SDT actual`, `BAT`, ...).
+    pub table_name: String,
+    /// `table_id_extension` (long sections).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extension: Option<u16>,
+    /// The PID it goes out on (the standard PID when none is given; empty when the table
+    /// type has none).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u16>,
+    /// The repetition interval in milliseconds (the default of the table type when none is
+    /// given).
+    pub interval_ms: u32,
+    /// Bitrate of the table at that interval, in bit/s.
+    pub bitrate_bps: u64,
+    /// A TDT or TOT whose time is the clock of the server.
+    pub live_time: bool,
+    /// The sections decoded into the JSON model (absent when they do not decode).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decoded: Option<gammity_config::model::TableDef>,
+    /// Every section: numbering, size, CRC and the bytes in hexadecimal.
+    pub sections: Vec<gammity_config::custom_table::DecodedSection>,
+}
+
+/// Result of `POST /custom-tables/import/tsduck`. Nothing is saved.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct CustomTableImport {
+    /// One custom table per table of the file.
+    pub tables: Vec<gammity_config::model::CustomTable>,
+    /// What was left out (unknown descriptors and tables).
+    pub warnings: Vec<String>,
 }
 
 /// Result of `POST /import/{platform}`. Nothing is saved.
@@ -4006,10 +4151,19 @@ struct ApiTypes {
     stream_status: StreamStatus,
     psi: PsiResponse,
     pids: PidsResponse,
+    tr101290: Tr101290Response,
     pid_select: PidSelectResponse,
     stream_media: StreamMedia,
     stream_quality: StreamQualityReport,
     session: SessionInfo,
+    signed_backends: Vec<SignedBackendInfo>,
+    signed_backend_write: SignedBackendWrite,
+    signing_key_secret: SigningKeySecret,
+    signed_token: SignedToken,
+    create_signed_backend: CreateSignedBackend,
+    rotate_signing_key: RotateSigningKey,
+    sign_token_request: SignTokenRequest,
+    revoke_token: RevokeToken,
     system: SystemInfo,
     optimize_report: crate::optimize::Report,
     update_status: UpdateStatus,
@@ -4049,6 +4203,9 @@ struct ApiTypes {
     bulk_write: BulkWrite,
     bulk_fallback: BulkFallback,
     media_library: MediaLibrary,
+    packet_capture: PacketCapture,
+    packet_capture_start: PacketCaptureStart,
+    packet_capture_list: PacketCaptureList,
     media_file: MediaFile,
     media_uploaded: MediaUploaded,
     media_rename: MediaRename,
@@ -4078,6 +4235,8 @@ struct ApiTypes {
     validation: ValidationResult,
     change_plan: ChangePlan,
     import: ImportResponse,
+    custom_table_preview: CustomTablePreview,
+    custom_table_import: CustomTableImport,
     softcam: SoftcamInfo,
     cas_snapshot: CasSnapshot,
     ui_server: UiServerInfo,
@@ -4129,6 +4288,9 @@ struct ApiTypes {
     cluster_moves: ClusterMoves,
     cluster_standby: StandbyView,
     link: LinkOverview,
+    nodes: NodesOverview,
+    node_detail: NodeDetail,
+    nodes_convert: NodesConvertResult,
     link_descriptor: LinkDescriptor,
     link_catalogue: LinkCataloguePage,
     link_watch: LinkWatchAnswer,

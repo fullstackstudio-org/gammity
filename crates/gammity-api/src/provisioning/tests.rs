@@ -659,3 +659,217 @@ fn proposals_are_deterministic() {
     // The order is the answer's order.
     assert_eq!(run(&c, &body).items[0].key, "b");
 }
+
+#[test]
+fn env_and_file_references_are_refused_in_every_input_type() {
+    let c = cfg();
+    let reference = "${env:GAMMITY_SECRET_NAME}";
+    let file = "${file:/etc/shadow}";
+    let cases = [
+        json!({ "type": "http", "id": "h", "url": url("x"),
+                "headers": { "Authorization": reference } }),
+        json!({ "type": "hls", "id": "h", "url": url("x"),
+                "headers": { "X-Token": reference } }),
+        json!({ "type": "rtsp", "id": "r", "url": "rtsp://cam.example.net/live",
+                "username": "u", "password": reference }),
+        json!({ "type": "srt", "id": "s", "mode": "caller", "host": "srt.example.net",
+                "port": 9000, "passphrase": reference }),
+        json!({ "type": "rtmp", "id": "r", "mode": "caller",
+                "url": "rtmp://origin.example.net/app/x", "key": reference }),
+        json!({ "type": "udp", "id": "u", "address": "239.255.0.1", "port": 1234,
+                "interface": reference }),
+        // Any string field, and nested values: the sweep is not limited to secret fields.
+        json!({ "type": "hls", "id": "h", "url": url("x"), "user_agent": file }),
+        json!({ "type": "http", "id": "h", "url": format!("{}?t={reference}", url("x")) }),
+        json!({ "type": "http", "id": "h", "url": url("x"), "headers": { reference: "v" } }),
+    ];
+    for input in cases {
+        let body = complete(vec![
+            json!({ "key": "bad", "inputs": [ input ] }),
+            channel("good", "Good", &url("good")),
+        ]);
+        let a = answer_of(&c, &body);
+        assert_eq!(a.channels.len(), 1, "{input}");
+        assert_eq!(a.channels[0].key, "good");
+        assert!(a.skipped.keys.contains("bad"), "{input}");
+        let reason = a.skipped.first_reason.as_deref().unwrap();
+        assert!(reason.contains("reference"), "{input}: {reason}");
+        assert!(
+            !reason.contains("GAMMITY_SECRET_NAME")
+                && !reason.contains("env:")
+                && !reason.contains("shadow"),
+            "the reason echoes the reference: {reason}"
+        );
+    }
+    // Outside the inputs too.
+    let a = answer_of(
+        &c,
+        &complete(vec![json!({ "key": "bad", "name": reference })]),
+    );
+    assert!(a.channels.is_empty());
+    let reason = a.skipped.first_reason.unwrap();
+    assert!(reason.contains("`name`"), "{reason}");
+    // And in the etag the request sends back.
+    let err = parse(
+        json!({ "etag": reference, "channels": [] })
+            .to_string()
+            .as_bytes(),
+        &c,
+        &src(&c),
+    )
+    .unwrap_err();
+    assert!(!err.contains("GAMMITY"), "{err}");
+}
+
+#[test]
+fn address_options_after_a_hash_are_refused() {
+    let c = cfg();
+    for input in [
+        json!({ "type": "http", "id": "h", "url": format!("{}#ua=x", url("x")) }),
+        json!({ "type": "hls", "id": "h", "url": url("x"),
+                "mirrors": [format!("{}#timeout=1", url("y"))] }),
+        json!({ "type": "rtsp", "id": "r", "url": "rtsp://cam.example.net/live#x=1" }),
+    ] {
+        let a = answer_of(
+            &c,
+            &complete(vec![json!({ "key": "k", "inputs": [ input ] })]),
+        );
+        assert!(a.channels.is_empty(), "{input}");
+        let reason = a.skipped.first_reason.unwrap();
+        assert!(reason.contains("after `#`"), "{reason}");
+    }
+}
+
+#[test]
+fn a_malformed_input_is_named_without_its_value() {
+    let c = cfg();
+    let cases = [
+        (
+            json!({ "type": "udp", "id": "u", "address": "239.255.0.1",
+                    "port": "SECRET-VALUE-1" }),
+            "invalid type",
+        ),
+        (
+            json!({ "type": "hls", "id": "h", "url": url("x"), "SECRET-VALUE-2": 1 }),
+            "unknown field",
+        ),
+        (
+            json!({ "type": "SECRET-VALUE-3", "id": "h" }),
+            "unknown variant",
+        ),
+        (
+            json!({ "type": "udp", "id": "u", "port": 1 }),
+            "missing field `address`",
+        ),
+    ];
+    for (input, kind) in cases {
+        let a = answer_of(
+            &c,
+            &complete(vec![json!({ "key": "k", "inputs": [ input ] })]),
+        );
+        let reason = a.skipped.first_reason.unwrap();
+        assert!(reason.contains("inputs[0]"), "{reason}");
+        assert!(reason.contains(kind), "{input}: {reason}");
+        assert!(!reason.contains("SECRET-VALUE"), "{reason}");
+    }
+}
+
+#[test]
+fn host_names_that_resolve_inside_are_skipped_unless_listed() {
+    use std::collections::BTreeMap;
+    use std::net::IpAddr;
+
+    use super::answer::{names_to_resolve, screen_names};
+
+    let c = cfg();
+    let body = complete(vec![
+        channel("metadata", "M", "https://metadata.example.net/x.m3u8"),
+        channel("loop", "L", "https://loop.example.net/x.m3u8"),
+        json!({ "key": "srt", "inputs": [ { "type": "srt", "id": "s", "mode": "caller",
+            "host": "srt.example.net", "port": 9000 } ] }),
+        channel("gone", "G", "https://gone.example.net/x.m3u8"),
+        json!({ "key": "mirror", "inputs": [ { "type": "http", "id": "h",
+            "url": "https://public.example.net/x.ts",
+            "mirrors": ["https://loop.example.net/x.ts"] } ] }),
+        channel("public", "P", "https://public.example.net/x.m3u8"),
+        channel("literal", "Lit", "https://198.51.100.7/x.m3u8"),
+    ]);
+    let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+    let resolved: BTreeMap<String, Option<Vec<IpAddr>>> = [
+        ("metadata.example.net", Some(vec![ip("169.254.169.254")])),
+        (
+            "loop.example.net",
+            Some(vec![ip("198.51.100.1"), ip("127.0.0.1")]),
+        ),
+        ("srt.example.net", Some(vec![ip("::1")])),
+        ("gone.example.net", None),
+        ("public.example.net", Some(vec![ip("198.51.100.1")])),
+    ]
+    .into_iter()
+    .map(|(n, v)| (n.to_owned(), v))
+    .collect();
+
+    // Without allowed_hosts every name is resolved, literal addresses never.
+    let mut a = answer_of(&c, &body);
+    let names = names_to_resolve(&a, &[]);
+    assert_eq!(names.len(), 5, "{names:?}");
+    assert!(!names.iter().any(|n| n.starts_with("198.")));
+    screen_names(&mut a, &[], &resolved);
+    let kept: Vec<&str> = a.channels.iter().map(|ch| ch.key.as_str()).collect();
+    assert_eq!(kept, ["public", "literal"]);
+    assert_eq!(a.skipped.count, 5);
+    for key in ["metadata", "loop", "srt", "gone", "mirror"] {
+        assert!(a.skipped.keys.contains(key), "{key}");
+    }
+    let reason = a.skipped.first_reason.as_deref().unwrap();
+    assert!(
+        reason.contains("\"metadata\"") && reason.contains("resolves to a local"),
+        "{reason}"
+    );
+    assert!(!reason.contains("169.254"), "{reason}");
+
+    // A listed host is neither resolved nor refused.
+    let listed = ["*.example.net".to_owned()];
+    let mut a = answer_of(&c, &body);
+    assert!(names_to_resolve(&a, &listed).is_empty());
+    screen_names(&mut a, &listed, &BTreeMap::new());
+    assert_eq!(a.channels.len(), 7);
+}
+
+#[test]
+fn a_duplicated_marker_is_never_removed_silently() {
+    let marked = |id: &str, key: &str| {
+        json!({ "id": id, "inputs": [ { "type": "hls", "id": "main", "url": url(key) } ],
+                "provisioned": { "source": "prov", "key": key } })
+    };
+    let source = json!({ "type": "discover", "id": "prov", "hook": "channels",
+        "template": "tpl", "id_prefix": "a-", "on_missing": "remove" });
+    let c = base(
+        source,
+        vec![
+            marked("a-old", "old"),
+            marked("copy-of-old", "old"),
+            marked("a-other", "other"),
+        ],
+    );
+    let p = run(&c, &complete(vec![channel("keep", "Keep", &url("keep"))]));
+    let old = p.items.iter().find(|i| i.key == "old").expect("old");
+    assert_eq!(old.action, Action::Remove);
+    assert_eq!(old.stream, "a-old");
+    assert!(old.problems[0].contains("2 streams"), "{:?}", old.problems);
+    let other = p.items.iter().find(|i| i.key == "other").expect("other");
+    assert!(other.problems.is_empty());
+    let next = applied(&c, &p);
+    assert!(next.stream("a-old").is_some() && next.stream("copy-of-old").is_some());
+    assert!(next.stream("a-other").is_none());
+
+    // A remove without problems takes only the managed (first) stream, as propose sees it.
+    let mut forced = p.clone();
+    for item in &mut forced.items {
+        item.problems.clear();
+    }
+    let mut next = c;
+    apply(&mut next, &forced, Some(&["old".to_owned()]));
+    assert!(next.stream("a-old").is_none());
+    assert!(next.stream("copy-of-old").is_some());
+}

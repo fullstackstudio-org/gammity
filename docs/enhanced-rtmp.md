@@ -40,10 +40,11 @@ delimiter first, as ffmpeg and OBS send it), the sequence header gives the `av1C
 `onMetaData` carries the size and `videocodecid` 1635135537 (`av01`). A stream whose PMT shows AV1 without the `AV01`
 registration descriptor is not recognised as AV1.
 
-Within gammity an AV1 stream is a private-data PID (as AV1 from a transcoder is): outputs that pass the transport
-stream on (HTTP-TS, UDP, SRT) and the RTMP outputs carry it, but features that look into the video (HLS/DASH
-packaging, previews, quality checks) do not know AV1. Many players and analysers (ffmpeg up to 9.0 included) do not
-read AV1 in MPEG-TS yet; over RTMP they do.
+Within gammity an AV1 stream is a private-data PID with the `AV01` registration. Outputs that pass the transport
+stream on (HTTP-TS, UDP, SRT) and the RTMP outputs carry it; HLS (fMP4 and TS) and DASH package it, cut at its key
+frames ([AV1 encoding](av1.md#outputs)). Previews and quality checks do not know AV1. AV1 from a transcoder is
+rewritten into this format first (ffmpeg 8 writes plain private data). Many players and analysers (ffmpeg up to 9.0
+included) do not read AV1 in MPEG-TS yet; over RTMP and in fMP4 they do.
 
 ## Why VP9 is not supported
 

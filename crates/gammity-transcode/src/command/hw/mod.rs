@@ -104,8 +104,10 @@ impl HwFamily {
         }
     }
 
-    /// The hardware encoder of `codec`, if the family has one this build enables. MPEG-2 runs
-    /// on the CPU (AD-59); AV1 hardware encoders wait for task 13.10.
+    /// The hardware encoder of `codec`, if the family has one. MPEG-2 runs on the CPU
+    /// (AD-59). AV1 (task 13.10) has an encoder in every family; whether a device can run it
+    /// (NVENC AV1 needs an Ada or newer GPU, QSV Arc or a newer iGPU, AMF RDNA3) is the
+    /// probe's encoder test on that device.
     #[must_use]
     pub fn encoder(self, codec: VideoCodec) -> Option<&'static str> {
         let name = match (codec, self) {
@@ -117,7 +119,11 @@ impl HwFamily {
             (VideoCodec::Hevc, Self::Qsv) => "hevc_qsv",
             (VideoCodec::Hevc, Self::Vaapi) => "hevc_vaapi",
             (VideoCodec::Hevc, Self::Amf) => "hevc_amf",
-            (VideoCodec::Mpeg2 | VideoCodec::Av1, _) => return None,
+            (VideoCodec::Av1, Self::Nvidia) => "av1_nvenc",
+            (VideoCodec::Av1, Self::Qsv) => "av1_qsv",
+            (VideoCodec::Av1, Self::Vaapi) => "av1_vaapi",
+            (VideoCodec::Av1, Self::Amf) => "av1_amf",
+            (VideoCodec::Mpeg2, _) => return None,
         };
         debug_assert!(name.ends_with(self.suffix()));
         Some(name)
@@ -1127,6 +1133,9 @@ fn device_plan(
             encoder,
         });
     }
+    if v.codec == VideoCodec::Av1 && caps.av1_ts.status == crate::probe::Av1TsStatus::Unsupported {
+        return Err(BuildError::Av1NotCarried);
+    }
     if t.open_gop {
         return Err(video::unsupported(
             id,
@@ -1245,7 +1254,8 @@ impl Encode<'_> {
         }
     }
 
-    /// The profile, `main10` for 10-bit HEVC when none is set.
+    /// The profile, `main10` for 10-bit HEVC when none is set (AV1 `main` covers 8 and 10
+    /// bits).
     pub(super) fn profile(&self) -> Option<&str> {
         match (self.v.profile.as_deref(), self.v.codec, self.ten_bit) {
             (Some(p), _, _) => Some(p),
@@ -1264,6 +1274,18 @@ impl Encode<'_> {
             return Err(self.unsupported("rate control \"crf\" with max_bitrate_kbps"));
         }
         Ok(())
+    }
+
+    /// Whether this rendition is AV1.
+    pub(super) fn av1(&self) -> bool {
+        self.v.codec == VideoCodec::Av1
+    }
+
+    /// The `crf` (0 to 63, the scale of the software AV1 encoders) as an AV1 `qindex` (0 to
+    /// 255), which the VAAPI and AMF AV1 encoders take as their constant quantiser: the
+    /// quantizer-to-qindex table of libaom and SVT-AV1 (four steps per value, 63 is 255).
+    pub(super) fn av1_qindex(crf: u32) -> u32 {
+        if crf >= 63 { 255 } else { crf * 4 }
     }
 }
 

@@ -22,6 +22,8 @@
   import { muxHref, muxTabs, newMuxHref, router, streamHref, type MuxTab } from '../lib/router.svelte';
   import type { Node } from '../lib/schema';
   import ConfirmButton from '../lib/components/ConfirmButton.svelte';
+  import CustomTables from '../lib/components/CustomTables.svelte';
+  import { entryProblems } from '../lib/customtables';
   import DeleteReview from '../lib/components/DeleteReview.svelte';
   import EditBar from '../lib/components/EditBar.svelte';
   import EditNotices from '../lib/components/EditNotices.svelte';
@@ -264,8 +266,10 @@
   /** Settings the pages draw in their own places; the rest of the schema follows on the Overview. */
   const CLAIMED = [
     'id', 'name', 'description', 'tags', 'enabled', 'tsid', 'onid', 'provider', 'bitrate_kbps', 'delay_ms', 'pids',
-    'services', 'network_id', 'network_name', 'charset', 'nit', 'eit', 'time', 'si', 'outputs', 'play',
+    'services', 'network_id', 'network_name', 'charset', 'nit', 'eit', 'time', 'si', 'outputs', 'play', 'custom_tables',
   ];
+  const customCount = $derived(((s.draft?.custom_tables ?? []) as unknown[]).length);
+  const customProblems = $derived(entryProblems(s.ctx?.issues ?? [], 'custom_tables', customCount));
   const moreKeys = $derived(Object.keys(s.props).filter((k) => !CLAIMED.includes(k)));
   /** Some of those settings have a value, or a problem: the group opens by itself. */
   const moreSet = $derived(moreKeys.some((k) => s.draft?.[k] !== undefined && s.draft?.[k] !== null && s.draft?.[k] !== ''));
@@ -696,6 +700,28 @@
         <SettingsPanel title="Table repetition" intro="How often each table is sent again. The defaults follow the DVB guidelines.">
           <Field node={s.props.si} bind:value={s.draft.si} path="si" bare />
         </SettingsPanel>
+        {#if s.props.custom_tables}
+          {#snippet customMore()}
+            <div data-setting="custom_tables">
+              <CustomTables
+                bind:value={s.draft.custom_tables}
+                editable={!plain}
+                problems={customProblems.entries}
+                listProblems={customProblems.list}
+              />
+            </div>
+          {/snippet}
+          <FormSection
+            title="Custom tables"
+            intro="Tables of your own (a BAT, an AIT, a NIT of your own), sent next to the generated tables or instead of one."
+            more={customMore}
+            moreChanged={customCount}
+            moreProblems={s.ctx?.under('custom_tables') ?? 0}
+            moreKey="mux-custom-tables"
+          >
+            <p class="t-small">{customCount === 0 ? 'None: only the generated tables are sent.' : `${customCount} ${customCount === 1 ? 'table' : 'tables'} of your own.`}</p>
+          </FormSection>
+        {/if}
         </div>
       {/snippet}
       {@render settingsOnly(deliveryBody)}
@@ -705,8 +731,8 @@
       {/snippet}
       {#snippet outputsBody()}
         <div class="fs-list">
-        <SettingsPanel title="Outputs" intro="The multiplexer sets the pace, so outputs send what it produces. UDP, HTTP-TS and SRT are available.">
-          <Field node={s.props.outputs} bind:value={s.draft.outputs} path="outputs" label="Outputs" headless offer={['udp', 'http_ts', 'srt']} entry={creating ? undefined : outputEntry} />
+        <SettingsPanel title="Outputs" intro="The multiplexer sets the pace, so outputs send what it produces. UDP, HTTP-TS, SRT and RIST are available.">
+          <Field node={s.props.outputs} bind:value={s.draft.outputs} path="outputs" label="Outputs" headless offer={['udp', 'http_ts', 'srt', 'rist']} entry={creating ? undefined : outputEntry} />
         </SettingsPanel>
         </div>
       {/snippet}

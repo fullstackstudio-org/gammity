@@ -4,7 +4,7 @@
 
 import { SECTIONS, sectionOf, type Section, type SectionKey } from './settings.ts';
 
-export type RailKey = 'overview' | 'streams' | 'dvb' | 'sessions' | 'epg' | 'mosaic' | 'logs' | 'cluster' | 'servers' | 'settings';
+export type RailKey = 'overview' | 'streams' | 'dvb' | 'sessions' | 'epg' | 'mosaic' | 'logs' | 'nodes' | 'settings';
 
 export interface RailItem {
   key: RailKey;
@@ -13,10 +13,6 @@ export interface RailItem {
   href: string;
   /** Router paths that belong to the section (the item is lit on them). */
   paths: string[];
-  /** Only listed when `ui.servers` has entries. */
-  servers?: boolean;
-  /** Only listed when the config has a cluster or link peers. */
-  cluster?: boolean;
   /** Sits at the bottom of the rail, above Help and the user. */
   bottom?: boolean;
   /** Listed only while this `ui.features` switch is on (see `featureOn`). */
@@ -25,18 +21,18 @@ export interface RailItem {
 
 export const RAIL: RailItem[] = [
   { key: 'overview', label: 'Overview', icon: 'overview', href: '#/overview', paths: ['/overview'] },
-  { key: 'streams', label: 'Streams', icon: 'streams', href: '#/streams', paths: ['/streams', '/multiplexes', '/transcoders', '/media'] },
+  { key: 'streams', label: 'Streams', icon: 'streams', href: '#/streams', paths: ['/streams', '/multiplexes', '/transcoders', '/media', '/provisioning'] },
   { key: 'dvb', label: 'DVB', icon: 'adapter', href: '#/adapters', paths: ['/adapters'] },
   { key: 'sessions', label: 'Sessions', icon: 'sessions', href: '#/sessions', paths: ['/sessions'] },
   { key: 'epg', label: 'EPG', icon: 'epg', href: '#/epg', paths: ['/epg'] },
   { key: 'mosaic', label: 'Mosaic', icon: 'grid', href: '#/mosaic', paths: ['/mosaic'], feature: 'mosaic' },
   { key: 'logs', label: 'Logs', icon: 'logs', href: '#/logs', paths: ['/logs'] },
-  { key: 'cluster', label: 'Cluster', icon: 'cluster', href: '#/cluster', paths: ['/cluster'], cluster: true },
-  { key: 'servers', label: 'Servers', icon: 'system', href: '#/servers', paths: ['/servers'], servers: true },
+  // Always listed.
+  { key: 'nodes', label: 'Nodes', icon: 'cluster', href: '#/nodes', paths: ['/nodes'] },
   { key: 'settings', label: 'Settings', icon: 'gear', href: '#/settings', paths: ['/settings'], bottom: true },
 ];
 
-/** Whether the config has a cluster or link peers: then the Cluster section and the Cluster tab of a stream are listed. */
+/** Whether the config has a cluster or link peers: then the Cluster tab of a stream is listed and the Nodes page has the cluster tabs. */
 export function clusterPresent(config: unknown): boolean {
   const cfg = config as { cluster?: unknown; link?: { peers?: unknown[]; upstreams?: unknown[]; mirrors?: unknown[] } } | null | undefined;
   return !!cfg && (!!cfg.cluster || (cfg.link?.peers?.length ?? 0) + (cfg.link?.upstreams?.length ?? 0) + (cfg.link?.mirrors?.length ?? 0) > 0);
@@ -104,6 +100,7 @@ export function streamsTabs(path: string, showTranscoders = false, showMultiplex
     tabs.push({ key: 'transcoders', label: 'Transcoded streams', href: '#/transcoders', active: path === '/transcoders' });
   }
   tabs.push({ key: 'media', label: 'Media', href: '#/media', active: path === '/media' });
+  tabs.push({ key: 'provisioning', label: 'Provisioning', href: '#/provisioning', active: path === '/provisioning' });
   return tabs;
 }
 
@@ -182,11 +179,51 @@ const MOVED: Record<string, string> = {
   '/settings/audit': '/settings/backup/audit',
   '/settings/json': '/settings/backup/json',
   '/settings/editor': '/settings/backup/json',
+  // The cluster views moved under Nodes (2026-12-04).
+  '/cluster/topology': '/nodes/topology',
+  '/cluster/jobs': '/nodes/jobs',
+  '/cluster/dvr': '/nodes/dvr',
+  '/cluster/balancer': '/nodes/balancer',
+  '/cluster/shared': '/nodes/shared',
+  '/cluster/settings': '/nodes/settings',
+  // The Cluster, Link and All servers screens are gone: Nodes is the one place for every node.
+  '/cluster': '/nodes',
+  '/cluster/nodes': '/nodes',
+  '/cluster/link': '/nodes',
+  '/servers': '/nodes',
 };
+
+/** The tabs of the Nodes page that are the cluster views (`#/nodes/<tab>`); the list itself is `#/nodes`. */
+export const NODES_CLUSTER_TABS = ['topology', 'jobs', 'dvr', 'balancer', 'shared', 'settings'] as const;
+export type NodesTab = (typeof NODES_CLUSTER_TABS)[number];
+
+export interface NodesTabItem {
+  key: 'nodes' | NodesTab;
+  label: string;
+  href: string;
+  active: boolean;
+}
+
+const NODES_TAB_LABEL: Record<NodesTab, string> = {
+  topology: 'Topology',
+  jobs: 'Jobs',
+  dvr: 'Archives',
+  balancer: 'Balancer',
+  shared: 'Shared configuration',
+  settings: 'Settings',
+};
+
+/** The tabs of the Nodes page: the list, and with a cluster the cluster views. */
+export function nodesTabs(tab: NodesTab | null, clustered: boolean): NodesTabItem[] {
+  const tabs: NodesTabItem[] = [{ key: 'nodes', label: 'Nodes', href: '#/nodes', active: tab === null }];
+  if (clustered) for (const t of NODES_CLUSTER_TABS) tabs.push({ key: t, label: NODES_TAB_LABEL[t], href: `#/nodes/${t}`, active: tab === t });
+  return tabs;
+}
 
 export function redirectLegacy(path: string): string | null {
   const trimmed = path.length > 1 ? path.replace(/\/+$/, '') : path;
-  return MOVED[trimmed] ?? null;
+  // Any other `/cluster/<tab>` (an old bookmark, a tab that never existed) lands on the list of nodes.
+  return MOVED[trimmed] ?? (trimmed.startsWith('/cluster/') ? '/nodes' : null);
 }
 
 /** Splits `/settings/<section>/<sub>` into a known section and the sub-view the address names (null: none, the page picks). */

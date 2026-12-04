@@ -178,11 +178,10 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
         .set(api.output_resolver() as Arc<dyn gammity_core::OutputResolver>);
     // Stream access: the built-in policy decides for every output that records sessions
     // (HTTP-TS, SRT listeners); play requests resolve their user with the API's sessions.
-    engine
-        .play()
-        .sessions()
-        .access()
-        .set(Arc::new(gammity_api::PolicyDecider::new(store.clone())));
+    let play_sessions = engine.play().sessions().clone();
+    play_sessions.access().set(Arc::new(
+        gammity_api::PolicyDecider::new(store.clone()).with_sessions(&play_sessions),
+    ));
     // The EPG sources load and refresh on their own; the API serves their store. Sources of
     // type `eit` tap the inputs of running streams (or the transponder of a DVB adapter)
     // through the engine's source registry.
@@ -280,6 +279,8 @@ async fn serve(store: ConfigStore, log: LogControl, logs: gammity_api::LogBuffer
     gammity_api::tls_status::spawn_expiry_watch(api.clone(), cancel.child_token());
     // The built-in ACME client: certificates of listeners with `tls.acme`, and their renewals.
     api.letsencrypt().spawn(api.clone(), cancel.child_token());
+    // Packet captures older than a day are removed.
+    gammity_api::packet_capture::spawn_janitor(api.clone(), cancel.child_token());
 
     // Subscribe before the first apply so no change can slip in between.
     let mut events = store.subscribe();

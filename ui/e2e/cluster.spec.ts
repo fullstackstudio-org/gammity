@@ -4,40 +4,44 @@
 // What is checked is what the dashboard does with them: the nodes table and its warnings, drain and
 // standby switch only after a confirmation, the topology drawing the flows and filtering them, a
 // move shown before it is made, and the placement form changing only what the person changed.
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { confirmSave, login, reviewButton } from './helpers';
 import { jobs, mockCluster, overview, standbyView } from './cluster-mock';
 
 test('nodes: state, roles, load per resource, GPUs, clock and config sync, controller and term', async ({ page }) => {
   await mockCluster(page);
   await login(page, 'admin');
-  await page.goto('/#/cluster');
-  // A cluster opens on its nodes.
-  await expect(page.getByRole('navigation', { name: 'Cluster sections' }).getByRole('link', { name: 'Nodes' })).toHaveAttribute('aria-current', 'page');
-  const table = page.getByRole('table', { name: 'Cluster nodes' });
-  await expect(table.locator('tbody tr')).toHaveCount(4);
-  const n1 = table.locator('tr[data-node="n1"]');
-  await expect(n1).toContainText('this node');
-  await expect(n1).toContainText('Controller · term 7');
+  await page.goto('/#/nodes');
+  // A cluster opens on the list, with the cluster views as tabs.
+  await expect(page.getByRole('navigation', { name: 'Nodes sections' }).getByRole('link', { name: 'Nodes' })).toHaveAttribute('aria-current', 'page');
+  const list = page.getByRole('list', { name: 'Nodes' });
+  await expect(list.locator('li.nrow')).toHaveCount(4);
+  const n1 = list.locator('li[data-node="n1"]');
+  await expect(n1).toContainText('This server');
   await expect(n1.getByRole('meter', { name: 'CPU of n1' })).toHaveAttribute('aria-valuenow', '35');
   await expect(n1.getByRole('meter', { name: 'Sessions of n1' })).toHaveAttribute('aria-valuenow', '15');
-  const n3 = table.locator('tr[data-node="n3"]');
-  await expect(n3).toContainText('RTX 2080: 3 of 8 sessions');
-  await expect(n3).toContainText('7.4 s');
-  await expect(n3).toContainText('Out of sync');
-  const n4 = table.locator('tr[data-node="n4"]');
+  await expect(list.locator('li[data-node="n3"]')).toContainText('Out of sync');
+  await expect(list.locator('li[data-node="n3"]')).toContainText('transcode');
+  const n4 = list.locator('li[data-node="n4"]');
   await expect(n4.getByRole('meter', { name: 'Sessions of n4' })).toHaveAttribute('aria-valuenow', '95');
-  // The warnings are listed above the table.
-  const warnings = page.getByRole('list', { name: 'Warnings' });
-  await expect(warnings).toContainText('n3: clock differs by 7.4 s');
-  await expect(warnings).toContainText('n3: refused the newest shared configuration');
+  // The warnings are listed above the list.
+  await expect(page.getByRole('list', { name: 'Warnings' })).toContainText('n3: Out of sync');
+
+  // The page of a node: its GPUs, clock and config sync, and the controller and its term on the controller itself.
+  await list.locator('li[data-node="n3"]').getByRole('link', { name: 'n3', exact: true }).click();
+  const n3 = page.getByTestId('node-page');
+  await expect(n3).toContainText('RTX 2080');
+  await expect(n3.getByRole('table', { name: 'GPUs of the node' })).toContainText('3');
+  await expect(n3).toContainText('7.4 s');
+  await expect(n3).toContainText('too far apart');
+  await expect(n3).toContainText('Out of sync');
 });
 
 test('maintenance asks first and then starts; ending it is one click; an observer can only look', async ({ page, browser }) => {
   const mock = await mockCluster(page);
   await login(page, 'admin');
-  await page.goto('/#/cluster/nodes');
-  const row = page.locator('tr[data-node="n2"]');
+  await page.goto('/#/nodes');
+  const row = page.locator('li[data-node="n2"]');
   await row.getByRole('button', { name: 'Maintenance', exact: true }).click();
   await expect(row.getByText('Put n2 in maintenance?')).toBeVisible();
   expect(mock.posts).toHaveLength(0);
@@ -47,7 +51,7 @@ test('maintenance asks first and then starts; ending it is one click; an observe
   await row.locator('[data-confirm-action]').click();
   await expect.poll(() => mock.posts.map((p) => p.path)).toEqual(['/api/v1/cluster/nodes/n2/drain']);
   // A node in maintenance is offered End maintenance.
-  const draining = page.locator('tr[data-node="n4"]');
+  const draining = page.locator('li[data-node="n4"]');
   await draining.getByRole('button', { name: 'End maintenance' }).click();
   await expect.poll(() => mock.posts.map((p) => p.path)).toEqual(['/api/v1/cluster/nodes/n2/drain', '/api/v1/cluster/nodes/n4/undrain']);
 
@@ -55,8 +59,8 @@ test('maintenance asks first and then starts; ending it is one click; an observe
   const view = await observer.newPage();
   await mockCluster(view);
   await login(view, 'observer');
-  await view.goto('/#/cluster/nodes');
-  await expect(view.locator('tr[data-node="n2"]')).toBeVisible();
+  await view.goto('/#/nodes');
+  await expect(view.locator('li[data-node="n2"]')).toBeVisible();
   await expect(view.getByRole('button', { name: /Maintenance/ })).toHaveCount(0);
   await observer.close();
 });
@@ -64,7 +68,7 @@ test('maintenance asks first and then starts; ending it is one click; an observe
 test('standby: both nodes, the peer, the witnesses, and a switch only after a confirmation', async ({ page }) => {
   const mock = await mockCluster(page);
   await login(page, 'admin');
-  await page.goto('/#/cluster/nodes');
+  await page.goto('/#/nodes');
   const panel = page.getByRole('region', { name: 'Standby pair' });
   await expect(panel).toContainText('Active');
   await expect(panel).toContainText('Passive');
@@ -82,7 +86,7 @@ test('standby: force is offered only when the peer is down, with its warning and
   const down = standbyView({ role: 'passive', peer: { id: 'n2', up: false, error: 'connection refused' } });
   const mock = await mockCluster(page, { overview: overview({ standby: down }) });
   await login(page, 'admin');
-  await page.goto('/#/cluster/nodes');
+  await page.goto('/#/nodes');
   const panel = page.getByRole('region', { name: 'Standby pair' });
   await expect(panel).toContainText('Not answering');
   await expect(panel).toContainText('only when you know the other node is not on air');
@@ -98,7 +102,7 @@ test('standby: force is offered only when the peer is down, with its warning and
 test('topology: groups as columns in stage order, flows with a bitrate, filters and click-through', async ({ page }) => {
   await mockCluster(page);
   await login(page, 'admin');
-  await page.goto('/#/cluster/topology');
+  await page.goto('/#/nodes/topology');
   const svg = page.getByRole('group', { name: 'Groups as columns, streams as flows' });
   await expect(svg).toBeVisible();
   const columns = await svg.locator('g[data-group]').evaluateAll((els) => els.map((e) => e.getAttribute('data-group')));
@@ -143,7 +147,7 @@ test('jobs: pending ones with their reason, a move is previewed before it is mad
   pending.jobs.push({ id: 'transcode:other', kind: 'transcode', subject: 'other', group: 'tc', node: null, state: 'pending', pending: { code: 'no_capacity', message: 'no node of tc has room' }, priority: 0 });
   const mock = await mockCluster(page, { jobs: pending });
   await login(page, 'admin');
-  await page.goto('/#/cluster/jobs');
+  await page.goto('/#/nodes/jobs');
   const table = page.getByRole('table', { name: 'Jobs', exact: true });
   // Pending jobs come first with the reason they wait.
   await expect(table.locator('tbody tr').first()).toContainText('transcode:other');
@@ -170,12 +174,12 @@ test('jobs: pending ones with their reason, a move is previewed before it is mad
 test('archives and balancer: the lag of a copy, the weights and the last decisions', async ({ page }) => {
   await mockCluster(page);
   await login(page, 'admin');
-  await page.goto('/#/cluster/dvr');
+  await page.goto('/#/nodes/dvr');
   const copy = page.getByRole('table', { name: 'Archives of news' }).locator('tr[data-node="n2"]');
   await expect(copy).toContainText('Copies');
   await expect(copy).toContainText('13 min');
   await expect(copy).toContainText('50.0 MB');
-  await page.goto('/#/cluster/balancer');
+  await page.goto('/#/nodes/balancer');
   await expect(page.getByRole('table', { name: 'Balancer nodes' }).locator('tr[data-node="n5"]')).toContainText('Available');
   await expect(page.getByRole('table', { name: 'Balancer decisions' })).toContainText('news');
 });
@@ -213,12 +217,14 @@ test('placement form: pick the groups, the review shows only what changed, and t
   expect(mock.streamPuts[0].body.placement).toEqual({ ingest: 'in', deliver: ['edge'], dvr: { group: 'in', replicas: 2 } });
 });
 
-test('without a cluster the stream settings keep the plain placement field and the cluster page offers the nodes (to join) and the link only', async ({ page }) => {
+test('without a cluster the stream settings keep the plain placement field and the Nodes page has no cluster views', async ({ page }) => {
   await login(page, 'admin');
   await page.goto('/#/streams/demo/settings');
   await expect(page.locator('[data-placement-form]')).toHaveCount(0);
   await expect(page.locator('[data-setting="placement"]')).toBeAttached();
   await expect(page.getByRole('navigation', { name: 'Stream sections' }).getByRole('link', { name: 'Cluster' })).toHaveCount(0);
   await page.goto('/#/cluster');
-  await expect(page.getByRole('navigation', { name: 'Cluster sections' }).getByRole('link')).toHaveText(['Nodes', 'Link']);
+  await expect(page).toHaveURL(/#\/nodes$/);
+  await expect(page.getByRole('heading', { name: 'Nodes', exact: true }).first()).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Topology' })).toHaveCount(0);
 });

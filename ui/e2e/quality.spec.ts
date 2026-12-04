@@ -1,7 +1,7 @@
 // Quality monitoring settings: one switch, a row per check (title, help, and its numbers under
 // them while it is on), the rest under More options. On a stream an empty value follows the server default; typing writes
 // the override and only that is saved.
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { configInFile, login, openAdvanced, reviewAndSave, settingsMenu, streamsInFile } from './helpers';
 
 const stored = () => (streamsInFile().find((s) => s.id === 'demo') as unknown as { quality?: Record<string, unknown> }).quality;

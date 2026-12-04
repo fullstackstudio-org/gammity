@@ -1,0 +1,216 @@
+//! Builds librist from `vendor/librist` with the `cc` crate, statically (no meson).
+//!
+//! - Crypto: the PSK encryption (AES-CTR, PBKDF2-HMAC-SHA256) and the random numbers use the
+//!   mbedTLS of `gammity-mbedtls-sys` (`HAVE_MBEDTLS`), whose include directories this build
+//!   takes from `DEP_MBEDCRYPTO_INCLUDE`. The same mbedTLS (with its bignum and GCM code) is
+//!   what librist's SRP/EAP authentication runs on (`HAVE_SRP_SUPPORT 1`).
+//! - LZ4 and cJSON are the copies bundled with librist (`contrib/`), compiled in.
+//! - TUN devices (librist's IP tunnelling) are replaced by `src/tun_stub.c`: gammity does not
+//!   use them, and the platform files need kernel headers musl toolchains may lack.
+//! - The headers meson would generate (`config.h`, `vcs_version.h`, `librist/version.h`,
+//!   `librist/librist_config.h`) are written to `OUT_DIR`.
+//! - A small C file (`src/layout.c`) is compiled against the same headers so that a test can
+//!   compare the C structure layout with the hand-written Rust definitions.
+//!
+//! The build never downloads anything. For musl targets a musl cross C compiler on `PATH`
+//! (`<arch>-linux-musl-gcc` or `<arch>-unknown-linux-musl-gcc`) is preferred, as in
+//! `gammity-srt-sys`; otherwise the `cc` defaults apply (`CC_<target>` wins).
+
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// librist release of `vendor/librist` (see `vendor/README.md`).
+const VERSION: &str = "v0.2.20";
+const API_MAJOR: u32 = 4;
+const API_MINOR: u32 = 13;
+const API_PATCH: u32 = 0;
+
+/// The library sources, as `meson.build` lists them for this configuration.
+const SOURCES: &[&str] = &[
+    "src/crypto/crypto.c",
+    "src/crypto/psk.c",
+    "src/crypto/random.c",
+    "src/proto/gre.c",
+    "src/proto/rtp.c",
+    "src/crypto/srp.c",
+    "src/crypto/srp_constants.c",
+    "src/crypto/eap_v4_crypto.c",
+    "src/proto/rist_time.c",
+    "src/flow.c",
+    "src/rist_pacer.c",
+    "src/logging.c",
+    "src/network.c",
+    "src/adv.c",
+    "src/adv_ctrl.c",
+    "src/rist.c",
+    "src/rist-common.c",
+    "src/rist_ref.c",
+    "src/rist-thread.c",
+    "src/mpegts.c",
+    "src/peer.c",
+    "src/udp.c",
+    "src/transport.c",
+    "src/stats.c",
+    "src/udpsocket.c",
+    "src/libevsocket.c",
+    "src/tun_cidr.c",
+    "contrib/stdio-shim.c",
+    "contrib/time-shim.c",
+    "contrib/pthread-shim.c",
+    "contrib/lz4/lz4.c",
+    "contrib/contrib_cJSON/cjson/cJSON.c",
+];
+
+fn main() {
+    let manifest = PathBuf::from(env("CARGO_MANIFEST_DIR"));
+    let out = PathBuf::from(env("OUT_DIR"));
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/layout.c");
+    println!("cargo:rerun-if-changed=src/tun_stub.c");
+    println!("cargo:rerun-if-changed=src/eap_wrap.c");
+    println!("cargo:rerun-if-changed=vendor");
+    println!("cargo:rerun-if-env-changed=CC");
+    println!("cargo:rerun-if-env-changed=TARGET_CC");
+
+    let target_os = env("CARGO_CFG_TARGET_OS");
+    let root = manifest.join("vendor/librist");
+    let generated = out.join("generated");
+    write_generated(&generated);
+    let mbedtls = env("DEP_MBEDCRYPTO_INCLUDE");
+    let mut include: Vec<PathBuf> = vec![
+        generated.clone(),
+        generated.join("include"),
+        generated.join("include/librist"),
+        root.clone(),
+        root.join("src"),
+        root.join("include"),
+        root.join("include/librist"),
+        root.join("contrib"),
+        root.join("contrib/lz4"),
+        root.join("contrib/contrib_cJSON"),
+    ];
+    include.extend(env::split_paths(&mbedtls));
+
+    let mut b = c_build();
+    b.includes(&include)
+        .std("c99")
+        .opt_level(2)
+        .warnings(false)
+        .pic(true)
+        .define("CJSON_HIDE_SYMBOLS", None)
+        .define("_FILE_OFFSET_BITS", "64")
+        .flag_if_supported("-fvisibility=hidden");
+    match target_os.as_str() {
+        "linux" | "android" => b.define("_GNU_SOURCE", None),
+        "macos" | "ios" => b.define("_DARWIN_C_SOURCE", None),
+        other => panic!("gammity-rist-sys: unsupported target OS {other}"),
+    };
+    for src in SOURCES {
+        b.file(root.join(src));
+    }
+    // TUN devices (IP tunnelling) are not used: a stub instead of tun_linux.c/tun_darwin.c.
+    b.file("src/tun_stub.c");
+    // librist's EAP/SRP (proto/eap.c, included unmodified) plus an accessor for the user name
+    // of an authenticated peer.
+    b.file("src/eap_wrap.c");
+    b.compile("gammity_rist");
+
+    c_build()
+        .includes(&include)
+        .file("src/layout.c")
+        .warnings(false)
+        .compile("gammity_rist_layout");
+}
+
+fn env(name: &str) -> String {
+    env::var(name).unwrap_or_else(|_| panic!("cargo did not set {name}"))
+}
+
+/// Writes the headers meson generates for this configuration.
+fn write_generated(dir: &Path) {
+    let lib = dir.join("include/librist");
+    fs::create_dir_all(&lib).expect("create OUT_DIR/generated");
+    write(
+        &dir.join("config.h"),
+        "/* Generated by gammity-rist-sys/build.rs (what meson.build would configure). */\n\
+         #define ALLOW_INSECURE_IV_FALLBACK 0\n\
+         #define HAVE_CLOCK_GETTIME 1\n\
+         #define HAVE_PTHREADS 1\n\
+         #define HAVE_SOCK_UN_H 1\n\
+         #define HAVE_LIBMICROHTTPD 0\n\
+         #define HAVE_PROMETHEUS_SUPPORT 0\n\
+         #define HAVE_MBEDTLS 1\n\
+         #define HAVE_NETTLE 0\n\
+         #define MBEDTLS_HAS_MPI_RANDOM 1\n",
+    );
+    write(
+        &dir.join("include/vcs_version.h"),
+        &format!("#define LIBRIST_VERSION \"{VERSION}\"\n"),
+    );
+    write(
+        &lib.join("librist_config.h"),
+        "#ifndef LIBRIST_CONFIG_H\n#define LIBRIST_CONFIG_H\n\
+         /* SRP/EAP on the bignum and GCM code of gammity-mbedtls-sys. */\n\
+         #define HAVE_SRP_SUPPORT 1\n#endif\n",
+    );
+    let template = fs::read_to_string(
+        PathBuf::from(env("CARGO_MANIFEST_DIR"))
+            .join("vendor/librist/include/librist/version.h.in"),
+    )
+    .expect("read version.h.in");
+    let version = template
+        .replace("@LIBRIST_API_VERSION_MAJOR@", &API_MAJOR.to_string())
+        .replace("@LIBRIST_API_VERSION_MINOR@", &API_MINOR.to_string())
+        .replace("@LIBRIST_API_VERSION_PATCH@", &API_PATCH.to_string())
+        .replace(
+            "@LIBRIST_API_VERSION@",
+            &format!("0x{}", API_MAJOR * 10000 + API_MINOR * 100 + API_PATCH),
+        );
+    write(&lib.join("version.h"), &version);
+}
+
+fn write(path: &Path, text: &str) {
+    // Unchanged files keep their timestamp, so the C sources are not rebuilt needlessly.
+    if fs::read_to_string(path).ok().as_deref() != Some(text) {
+        fs::write(path, text).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+    }
+}
+
+/// A `cc` build with the musl cross C compiler when there is one (see the module docs).
+fn c_build() -> cc::Build {
+    let mut b = cc::Build::new();
+    if let Some(cc) = musl_cc() {
+        b.compiler(cc);
+    }
+    b
+}
+
+fn musl_cc() -> Option<PathBuf> {
+    let target = env("TARGET");
+    if !target.contains("-linux-musl") {
+        return None;
+    }
+    let overridden = [
+        format!("CC_{target}"),
+        format!("CC_{}", target.replace('-', "_")),
+        "TARGET_CC".to_owned(),
+    ]
+    .iter()
+    .any(|v| env::var_os(v).is_some());
+    if overridden {
+        return None;
+    }
+    let arch = target.split('-').next().unwrap_or("x86_64");
+    let path = env::var_os("PATH")?;
+    [
+        format!("{arch}-linux-musl-gcc"),
+        format!("{arch}-unknown-linux-musl-gcc"),
+    ]
+    .iter()
+    .find_map(|name| {
+        env::split_paths(&path)
+            .map(|dir| dir.join(name))
+            .find(|p| p.is_file())
+    })
+}

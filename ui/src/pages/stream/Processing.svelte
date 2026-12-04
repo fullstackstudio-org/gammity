@@ -11,6 +11,8 @@
   import Field from '../../lib/form/Field.svelte';
   import FormSection from '../../lib/form/FormSection.svelte';
   import ScramblePanel from '../../lib/components/ScramblePanel.svelte';
+  import CustomTables from '../../lib/components/CustomTables.svelte';
+  import { entryProblems } from '../../lib/customtables';
   import { audioLanguages, liveAnalyzer, pidSuggestions, subtitleLanguages } from '../../lib/pidlangs';
   import SettingsBoundary from './SettingsBoundary.svelte';
   import type { Node } from '../../lib/schema';
@@ -68,6 +70,9 @@
 
   const PSI_MORE = ['nit', 'eit', 'cat', 'tdt', 'tot', 'pat_interval_ms', 'pmt_interval_ms', 'sdt_interval_ms'];
   const psiMore = $derived(PSI_MORE.filter((k) => psi[k]));
+  const CUSTOM = 'processing.psi.custom_tables';
+  const customCount = $derived(((p?.psi?.custom_tables ?? []) as unknown[]).length);
+  const customProblems = $derived(entryProblems(s.ctx?.issues ?? [], CUSTOM, customCount));
 
   const summary = $derived(processingLines(st.cfg).join(' · '));
   const transcoded = $derived(
@@ -158,8 +163,8 @@
       <FormSection
         title="Program tables"
         intro="The tables (PSI) that tell a receiver what is in the stream: programs, channel names, guide and time."
-        moreChanged={setCount(p.psi, psi, psiMore)}
-        moreProblems={psiMore.reduce((n, k) => n + problems(`processing.psi.${k}`), 0)}
+        moreChanged={setCount(p.psi, psi, psiMore) + (customCount > 0 ? 1 : 0)}
+        moreProblems={psiMore.reduce((n, k) => n + problems(`processing.psi.${k}`), 0) + problems(CUSTOM)}
         moreKey="proc-psi"
       >
         <div class="fs-grid" data-setting="processing.psi">
@@ -171,6 +176,21 @@
               <div class:fs-wide={key === 'tot'}><Field node={psi[key]} bind:value={s.draft.processing.psi[key]} path="processing.psi.{key}" /></div>
             {/each}
           </div>
+          {#if psi.custom_tables}
+            <div class="custom" data-setting={CUSTOM}>
+              <h4 class="t-label">Custom tables</h4>
+              {#if !regenerate && customCount === 0}
+                <p class="help">Needs the program tables rebuilt (above).</p>
+              {:else}
+                <CustomTables
+                  bind:value={s.draft.processing.psi.custom_tables}
+                  editable={s.editable}
+                  problems={customProblems.entries}
+                  listProblems={customProblems.list}
+                />
+              {/if}
+            </div>
+          {/if}
         {/snippet}
       </FormSection>
 
@@ -247,6 +267,12 @@
   }
   .warn {
     color: var(--warn);
+  }
+  .custom {
+    margin-top: var(--s-5);
+  }
+  .custom h4 {
+    margin: 0 0 var(--s-2);
   }
   .scramble {
     display: flex;

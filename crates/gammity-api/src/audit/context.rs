@@ -139,6 +139,7 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("PATCH", "/media/{id}", "media.rename"),
     ("DELETE", "/media/{id}", "media.delete"),
     ("POST", "/media/{id}/variants", "media.variant"),
+    ("PUT", "/media/{id}/file", "media.replace"),
     ("POST", "/multiplexes", "multiplex.create"),
     ("PUT", "/multiplexes/{id}", "multiplex.update"),
     ("PATCH", "/multiplexes/{id}", "multiplex.update"),
@@ -158,6 +159,10 @@ const ACTIONS: &[(&str, &str, &str)] = &[
         "adapter.scan_streams",
     ),
     ("DELETE", "/scans/{id}", "scan.delete"),
+    ("POST", "/captures", "capture.start"),
+    ("POST", "/captures/{id}/stop", "capture.stop"),
+    ("DELETE", "/captures/{id}", "capture.delete"),
+    ("GET", "/captures/{id}/download", "capture.download"),
     ("POST", "/users", "user.create"),
     ("PUT", "/users/{name}", "user.update"),
     ("DELETE", "/users/{name}", "user.delete"),
@@ -182,6 +187,11 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("POST", "/cluster/join", "cluster.join"),
     ("POST", "/link/join", "link.join"),
     ("POST", "/cluster/secret/rotate", "cluster.secret_rotate"),
+    ("POST", "/nodes/convert", "nodes.converted"),
+    ("POST", "/nodes/codes", "pairing.code_create"),
+    ("POST", "/nodes/join", "nodes.join"),
+    ("POST", "/nodes/cluster", "cluster.start"),
+    ("POST", "/nodes/{id}/rotate", "nodes.rotate"),
     ("POST", "/link/peers/{id}/rotate", "link.peer_rotate"),
     (
         "POST",
@@ -208,6 +218,10 @@ fn is_exempt(template: &str) -> bool {
 /// Whether a request is a mutation the audit log covers.
 #[must_use]
 pub fn is_audited(method: &Method, template: &str) -> bool {
+    // A download of stream content is recorded like a change.
+    if *method == Method::GET && template == "/captures/{id}/download" {
+        return true;
+    }
     !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) && !is_exempt(template)
 }
 

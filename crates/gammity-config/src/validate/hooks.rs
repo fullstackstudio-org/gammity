@@ -537,6 +537,12 @@ impl Validator {
                 "only applies to an input in caller mode: a listener has no address to resolve",
             );
         }
+        if matches!(input, Input::Srt(i) if i.bonding.is_some()) {
+            self.error(
+                &path,
+                "is not possible on a bonded SRT input: bonding connects over its configured `paths`",
+            );
+        }
         self.hook_reference(
             &format!("{path}.hook"),
             &resolve.hook,
@@ -564,6 +570,12 @@ impl Validator {
             self.error(
                 &path,
                 "only applies to an output that pushes: a listener has no destination to resolve",
+            );
+        }
+        if matches!(output, Output::Srt(o) if o.bonding.is_some()) {
+            self.error(
+                &path,
+                "is not possible on a bonded SRT output: bonding connects over its configured `paths`",
             );
         }
         self.hook_reference(

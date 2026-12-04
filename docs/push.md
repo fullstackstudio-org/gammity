@@ -151,6 +151,26 @@ with the reason; `bytes`, `failed`, `last_success_ms` and `last_error` appear un
 outputs that push, a stream with `on_demand` cannot have an `http_push` output (nor an `hls` or `dash` output with
 `push`).
 
+## Address and credentials from your own service
+
+Credentials that expire, such as the temporary keys of an STS-style service or an upload token, do not belong in the
+config. An `hls` or `dash` output takes them from an [`output.resolve`](hooks-output-resolve.md) hook with
+`push.resolve`, an `http_push` output with `resolve`:
+
+```json
+{ "type": "hls", "id": "cdn",
+  "push": { "url": "https://bucket.storage.example.net/news/",
+            "resolve": { "hook": "sts", "params": { "bucket": "news" } } } }
+```
+
+The hook answers with an `auth` object of the same shapes as in [Authentication](#authentication) (`sigv4` with its
+`session_token` included), optional `headers`, optionally another `url` on a host you allowed, and how long the answer
+is valid. gammity signs every upload with it and asks again shortly before it expires (reason `expiring`), swapping
+the new credentials in between two uploads, or at the next reconnect of an `http_push`. When the destination refuses
+the credentials (`401`, `403`, or `400` with `ExpiredToken`) it asks at once (reason `rejected`). A `url` is still
+required on the output: it is the destination when the hook has no opinion. The state of the hook is in `resolve` next
+to `push` in the status above.
+
 ## Testing a destination
 
 Any server that accepts `PUT` works: nginx with `dav_methods PUT DELETE;`, a MinIO bucket, a WebDAV share. Point

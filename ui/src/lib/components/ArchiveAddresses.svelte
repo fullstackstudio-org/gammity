@@ -54,7 +54,14 @@
           { label: 'Timeshift (TS)', note: `${duration(urls.delay_s)} behind live, plain HTTP-TS for VLC or ffplay`, url: base + urls.urls.timeshift_ts },
           { label: 'Clip download', note: `${duration(urls.duration_s)} from ${dateTime(urls.from * 1000)}, one .ts file`, url: base + urls.urls.clip, download: true },
           { label: 'Picture', note: 'JPEG of the keyframe at the start', url: base + urls.urls.thumbnail },
+          { label: 'Picture (MP4)', note: 'the same keyframe as a one-frame MP4, made without ffmpeg', url: base + urls.urls.thumbnail_mp4 },
+          ...(urls.flussonic
+            ? [{ label: 'Picture (Flussonic form)', note: 'the same JPEG at the dated address, UTC', url: base + urls.flussonic.thumbnail_dated }]
+            : []),
           { label: 'Thumbnail track', note: 'WebVTT for the scrub bar of a player', url: base + urls.urls.thumbnails },
+          ...(urls.live_preview
+            ? [{ label: 'Live picture', note: 'Flussonic address of the live picture of the stream', url: base + urls.live_preview }]
+            : []),
         ]
       : [],
   );
