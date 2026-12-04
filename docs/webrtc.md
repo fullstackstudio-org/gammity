@@ -144,6 +144,45 @@ Link: <turn:turn.example.net:3478?transport=udp>; rel="ice-server"; username="17
 The `OPTIONS` answer goes through the access gate like an offer: a viewer the policy refuses gets a plain CORS
 answer without servers, so TURN credentials are only handed to viewers that may play.
 
+#### Testing with coturn
+
+The Playwright spec `ui/e2e/webrtc-turn.spec.ts` proves playback through a real TURN server. It is opt-in and skipped
+unless the environment names a server. It starts a gammity of its own whose `webrtc.ice_servers` is that server, loads
+the embeddable player in Chromium with `iceTransportPolicy: "relay"` forced (no host, STUN or TCP path can carry the
+media) and checks that video frames are decoded and that the selected ICE candidate pair is a `relay` candidate.
+
+```sh
+# On a Linux machine with a public or LAN address (coturn refuses loopback peers, so gammity must be reached on a
+# real address). Ports and credentials are your own; nothing here belongs in a repository.
+sudo apt install coturn && sudo systemctl disable --now coturn
+cat > turn.conf <<EOF
+listening-port=34780
+listening-ip=<this machine's address>
+relay-ip=<this machine's address>
+min-port=49300
+max-port=49399
+fingerprint
+lt-cred-mech
+user=<user>:<password>
+realm=gammity.test
+no-tls
+no-dtls
+no-cli
+EOF
+turnserver -c turn.conf &
+
+cd ui && npm ci && npx playwright install chromium
+GAMMITY_E2E_TURN_URL='turn:<this machine's address>:34780?transport=udp' \
+GAMMITY_E2E_TURN_USER=<user> GAMMITY_E2E_TURN_PASS=<password> \
+  npx playwright test e2e/webrtc-turn.spec.ts
+```
+
+Use `GAMMITY_E2E_TURN_SECRET` instead of user and password to test the TURN REST API credentials (`secret`; start
+coturn with `use-auth-secret` and `static-auth-secret=<secret>` instead of `lt-cred-mech` and `user=`).
+`GAMMITY_E2E_TURN_HOST` overrides the address of the machine as the TURN server sees it (default: its first
+non-loopback IPv4 address). The relay ports (`min-port` to `max-port`) must be open between the TURN server and gammity
+when they are on different machines.
+
 Why no embedded relay: a TURN server is a service of its own (allocations, permissions, relayed port ranges,
 bandwidth accounting) and an open relay is easily abused. coturn and eturnal do it well, and a relay belongs
 where the viewers' traffic may leave the network, often not on the headend. gammity itself already has a
