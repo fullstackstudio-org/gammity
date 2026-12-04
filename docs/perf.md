@@ -606,7 +606,8 @@ many streams, and DVR. Measured 2026-12-03.
 Where it ran, and how much to trust it:
 
 - **The office build server was not usable** (load 130 to 250 from other builds, then no answer on ssh), so there
-  are no x86 numbers in this round.
+  are no x86 numbers in this round (the follow-up on
+  [cancellation futures and window timers](#cancellation-futures-and-window-timers-2026-12-04) has them).
 - **Apple M5 Max (macOS)**, shared with other builds (load average 10 to 48): process CPU from `ps`, call stacks
   with `sample`. macOS has no `recvmmsg`, so its UDP input reads one datagram per system call and the input looks
   far more expensive than on Linux; and under memory pressure macOS compresses idle memory, which inflates the cost
@@ -702,14 +703,8 @@ samples, more than the cutter, the analyzer and the HTTP-TS fan-out together.
   `MIMALLOC_PURGE_DELAY=-1` the faults drop to 9 per second, but RSS grows by about 100 MB and the process CPU did
   not move outside the noise (25.7 % against 24.5 to 26.1 %), so the setting was left alone. Worth a repeat on a
   quiet x86 host, where the zeroing is a larger share.
-- **Cancellation futures per loop turn** (`tokio::sync::Notify`: 3.3 % in atomics plus about 1.5 % in
-  `poll_notified`/`drop_notified`). The UDP input, the stream task and the fan-out create a new
-  `cancel.cancelled()` future in every `select!`, which registers and unregisters a waiter under a mutex. Creating
-  it once per loop would save part of that (the waiter is still checked under the lock on every poll); estimated
-  below 2 %, not done.
-- **Timers of the UDP read window**: a new `sleep_until` per window (registration plus removal in tokio's timer
-  wheel, both under its lock); on the M5 a few percent of the busy samples, part of it lock waiting. Not done for
-  the same reason.
+- **Cancellation futures per loop turn** and **timers of the UDP read window**: changed afterwards, see
+  [Cancellation futures and window timers](#cancellation-futures-and-window-timers-2026-12-04).
 - **Bus ring size per stream** (about 110 KiB idle): the capacity is the lag a slow reader survives (1024 chunks are
   1.35 s at 8 Mbit/s, 0.13 s at 80 Mbit/s) and the HTTP-TS fan-out sizes its window from it, so shrinking it changes
   behaviour. 200 idle streams cost 22 MB.
@@ -725,3 +720,69 @@ analyzer (about 2.8 %), the cutter (1.8 %), the stream stages (below 1 % each). 
 the kernel is now the HLS subtitle pass per packet at about 11 ns, of which about 5 ns is reading the packet
 headers of a finished segment again (they are cold by then); feeding the extractor as the chunks arrive would cut
 that, but it changes when subtitle updates are applied relative to segment boundaries and was not done.
+
+## Cancellation futures and window timers (2026-12-04)
+
+Follow-up of the two items the [profiling round](#profiling-round-2026-12-03-relay-with-hls-idle-streams-dashboard-dvr)
+measured and left alone.
+
+### The change in the loops
+
+- **One cancellation future per loop.** The UDP input, the stream task, the HTTP-TS hub and its client pumps, the
+  direct HTTP-TS pump, the HLS and DASH output loops and the stream input (`stream://`) created a new
+  `cancel.cancelled()` future in every `select!`: one waiter registered in the token's `Notify` on the first poll and
+  removed again on drop, both under its lock, per chunk or per window. Each loop now pins one future before it starts
+  and polls that one (`&mut cancelled`). It stays registered while the loop runs, so a stop request wakes the loop
+  exactly as before.
+- **One timer per window loop.** The UDP read window (`settings.udp_read_ms`) and the HTTP-TS hub window
+  (`settings.http_flush_ms`) created a `sleep_until`/`sleep` per window, which registered a timer entry and removed it
+  again on drop under the timer wheel's lock. Each loop now keeps one pinned `Sleep` and re-arms it with `reset()`
+  before every window; a timer that has fired is put back in the wheel once (one lock) instead of created and
+  removed (two).
+
+Behaviour is the same: the windows still last as long, and cancellation still ends a loop at once, also inside a
+window. New tests check that every window holds its data, not only the first (`every_read_window_holds_and_a_late_cancel_returns_at_once`
+in `gammity-input`, `every_window_of_the_hub_holds_its_data` in `gammity-output`; both fail when the timer is not
+re-armed), and that a stop request after many windows still ends the UDP input and the hub at once.
+
+### Before and after
+
+Same driver and scenario as the profiling round: 100 UDP streams of 4.9 Mbit/s on loopback (`tsbench feed`), outputs
+`http_ts` and `hls` (`segment_s` 4, `window` 5), one HTTP-TS client per stream and the HLS poller; 20 s warm-up, 30 s
+window, the two release builds (with line tables, not stripped) alternating base/opt, opt/base per round.
+
+**Process CPU (% of one core), six runs per build:**
+
+| Machine | before | after |
+|---|---:|---:|
+| x86: HP Z840, Xeon E5-2620 v4 (8C/16T, 2.1 GHz), Ubuntu 26.04, bare metal | 100.4 to 102.4 (mean 101.6) | 98.7 to 103.3 (mean 100.7) |
+| Lima VM (aarch64, M5 Max), the four runs at load below 3 | 26.6, 27.4 | 26.0, 26.7 |
+
+On x86 the mean is 0.9 % lower, inside the spread of the runs; on the VM the difference is not measurable (the other
+eight runs hit load from other work on the Mac, 30 to 61 %, and are not used). No whole-process gain is claimed.
+The x86 host also ran a gammity development backend (debug build, about 90 % of one core) during every run; the load
+before each run was below 5.
+
+**Where the samples went** (`perf record`, one run per build, share of all samples of the process, self time):
+
+| | x86 before | x86 after | Lima before | Lima after |
+|---|---:|---:|---:|---:|
+| `Notified::drop_notified` (waiter removed) | 0.66 % | 0.26 % | 0.58 % | 0.53 % |
+| `Notified::poll_notified` | 2.15 % | 2.11 % | 0.66 % | 0.95 % |
+| `CancellationToken::is_cancelled` | 1.25 % | 1.52 % | 0.14 % | 0.20 % |
+| `WaitForCancellationFuture(Owned)::poll` | 0.41 % | 0.48 % | 0.30 % | 0.31 % |
+| `TimerEntry::drop` | 0.08 % | 0.01 % | 0.14 % | 0.00 % |
+| `Sleep::poll` + `Sleep::reset` + `reregister` | 1.16 % | 1.19 % | 0.38 % | 0.78 % |
+| aarch64 outlined atomics `cas8_acq_rel` (all callers) | | | 4.61 % | 2.30 % |
+
+On aarch64 the atomics of the registration and removal (the outlined compare-and-swap, of which about 1.3 % was
+called from `poll_notified` under the cancellation futures) halved; the `Notify` functions themselves moved little.
+On x86, where the atomics are inlined, the removal (`drop_notified`) fell by 0.4 points and the timer removal
+disappeared. What is left is what every poll of a cancellation future costs anyway: `is_cancelled` takes the token's
+tree mutex and `poll_notified` takes the `Notify` waiter lock to compare wakers, on every turn of every loop. Together
+about 3.6 % of the x86 samples (1 % on the VM); removing that needs a cheaper cancellation check on the hot paths (an
+atomic flag tested per turn, with the waiter only on the wake path), which was not done in this round.
+
+The profiles are single runs: shares of a few tenths of a percent move between runs of the same build (the timer
+row on the VM went up, not down), so only the larger moves above are read as effects.
+
