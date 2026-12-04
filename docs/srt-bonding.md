@@ -109,16 +109,30 @@ the stream itself still runs.
 
 ## Trying it with other software
 
-`srt-live-transmit` as a bonded listener (only when its libsrt is built with bonding, which the Debian and Ubuntu
-packages are not), receiving from a gammity caller:
+`srt-test-live` from the upstream libsrt sources is the tool for both roles. Build libsrt with
+`-DENABLE_BONDING=ON -DENABLE_TESTING=ON` (the Debian and Ubuntu packages have no bonding). Tested against libsrt 1.5.4
+and 1.5.7, in every mode and both directions.
+
+`srt-live-transmit` does not work as a bonded (group) listener: it crashes, in both 1.5.4 and 1.5.7. Use `srt-test-live`
+to receive from a gammity caller:
 
 ```
-srt-live-transmit "srt://:9000?groupconnect=1" udp://127.0.0.1:5000
+srt-test-live "srt://:9000?groupconnect=1&latency=500" udp://127.0.0.1:6000
 ```
 
-The callers' paths then both go to port 9000 (over two different routes or source addresses). `srt-live-transmit`
-itself cannot be a bonded caller; `srt-test-live` from the libsrt sources can
-(`srt://*?type=broadcast&nodes=host1:9000,host2:9000`).
+The callers' paths then both go to port 9000 (over two different routes or source addresses). If both paths go to one
+host over one route, bind the listener per address or put the paths on separate interfaces.
+
+As a bonded caller, `srt-test-live` (documentation addresses):
+
+```
+srt-test-live udp://127.0.0.1:5000 -g "srt://*?type=broadcast&latency=500" "192.0.2.10:9000?adapter=192.0.2.1" "198.51.100.10:9000?adapter=198.51.100.1"
+```
+
+For backup, use `type=backup` and add `&weight=N` to every member; the highest weight is the main path. The long form
+is `srt:////group?type=broadcast&nodes=192.0.2.10:9000,198.51.100.10:9000&latency=500`. As a group caller
+`srt-test-live` works with libsrt 1.5.4; libsrt 1.5.7 refuses it ("option is socket- or link-specific").
+`srt-live-transmit` cannot be a bonded caller.
 
 A plain `srt-live-transmit` caller (any build) can send to one path of a bonded gammity listener; it runs over that path
 only.
