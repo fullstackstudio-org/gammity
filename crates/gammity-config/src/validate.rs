@@ -27,6 +27,7 @@ mod av1;
 mod cas;
 mod clients;
 mod cluster;
+mod custom_tables;
 mod drm;
 mod dvr;
 mod fallback;
@@ -1291,6 +1292,7 @@ impl Validator {
         }
 
         self.processing(base, &s.processing);
+        self.stream_custom_tables(base, s);
         self.stream_quality(base, &s.quality);
         if s.scramble.is_some() && s.quality.resolve(&c.settings.quality).is_some() {
             self.warn(

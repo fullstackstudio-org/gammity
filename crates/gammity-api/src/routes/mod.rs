@@ -10,6 +10,7 @@ pub(crate) mod capture_devices;
 pub(crate) mod cas;
 pub(crate) mod cluster;
 pub(crate) mod config;
+pub(crate) mod custom_tables;
 pub(crate) mod drm;
 pub(crate) mod dvr;
 pub(crate) mod dvr_programmes;

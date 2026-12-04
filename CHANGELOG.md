@@ -59,6 +59,14 @@ All notable changes to gammity are documented in this file. The format is based 
   outputs and warns for HLS TS segments, RTMP push and previews. The dashboard offers AV1 where the node can encode it,
   with a line on browser support; a ladder made with AV1 gets fMP4 HLS outputs. See [docs/av1.md](docs/av1.md).
   The GPU command lines are built from the ffmpeg 8.0 option tables and have not run on an AV1-capable GPU.
+- **Custom PSI/SI tables**: streams (`processing.psi.custom_tables[]`) and multiplexes (`custom_tables[]`) send tables of
+  your own next to the generated ones, or instead of one with `mode: "replace"`: PAT, PMT, CAT, NIT, BAT, SDT, EIT, TDT,
+  TOT, AIT and any long or short section, as JSON that follows the table syntax (typed descriptors plus `generic` tag and
+  hex), or as binary sections in hex or base64. gammity computes the CRCs, moves the version on when a table changes,
+  checks PIDs, section sizes and clashes with the generated tables, and fills a TDT/TOT without a time with the clock.
+  TSDuck XML table files import as they are (`POST /api/v1/custom-tables/import/tsduck`); the encoder matches sections
+  compiled by TSDuck byte for byte. The dashboard has a Custom tables editor with a live decoded preview under *Program
+  tables* on a stream's Processing tab and on a multiplex's Delivery tab. See [docs/custom-tables.md](docs/custom-tables.md).
 ### Added
 
 - WebRTC (WHEP) output: H.265 (RFC 7798) and AV1 video pass through to browsers that offer the codec; a browser

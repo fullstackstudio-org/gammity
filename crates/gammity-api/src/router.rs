@@ -164,6 +164,14 @@ pub fn router_with_api(
                     post(routes::history::restore),
                 )
                 .route("/import/{platform}", post(routes::import::import))
+                .route(
+                    "/custom-tables/preview",
+                    post(routes::custom_tables::preview),
+                )
+                .route(
+                    "/custom-tables/import/tsduck",
+                    post(routes::custom_tables::import_tsduck),
+                )
                 .route("/streams", get(list_streams).post(routes::streams::create))
                 .route(
                     "/streams/{id}",

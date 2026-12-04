@@ -293,6 +293,25 @@ export const ROLE_HELP: Record<string, string> = {
 export const KEY_LABELS: Record<string, string> = {
   // Capture file (pcap) input
   flow: 'Flow to play',
+  // Custom PSI/SI tables (the names follow the table syntax)
+  base64: 'Sections in base64', hex: 'Sections in hexadecimal', program_map_pid: 'PMT PID', program_number: 'Program number',
+  transport_stream_id: 'Transport stream ID', original_network_id: 'Original network ID', additional_identification_info: 'Additional information',
+  format_identifier: 'Format identifier', fec_outer: 'Outer FEC', bouquet_name: 'Bouquet name', descriptor_number: 'Descriptor number',
+  last_descriptor_number: 'Last descriptor number', component_tag: 'Component tag', content_nibble_level_1: 'Genre',
+  content_nibble_level_2: 'Sub-genre', user_byte: 'User byte', rating: 'Rating', component_type: 'Component type',
+  stream_content_ext: 'Stream content extension', local_time_offset: 'Local time offset', time_of_change: 'Time of change',
+  centre_frequency: 'Centre frequency', code_rate_hp_stream: 'Code rate (high priority)', code_rate_lp_stream: 'Code rate (low priority)',
+  hierarchy_information: 'Hierarchy', mpe_fec_indicator: 'No MPE-FEC', other_frequency_flag: 'Other frequencies',
+  time_slicing_indicator: 'No time slicing', private_data_specifier: 'Private data specifier', data_broadcast_id: 'Data broadcast ID',
+  selector_bytes: 'Selector bytes', application_priority: 'Application priority', application_profile: 'Application profile',
+  service_bound: 'Bound to the service', transport_protocol_labels: 'Transport protocol labels', visibility: 'Visibility',
+  application_name: 'Application name', transport_protocol_label: 'Transport protocol label', base: 'URL base',
+  extensions: 'URL extensions', pcr_pid: 'PCR PID', elementary_pid: 'Elementary PID', actual: 'This transport stream',
+  bouquet_id: 'Bouquet ID', eit_present_following: 'Now and next in the EIT', eit_schedule: 'Schedule in the EIT',
+  free_ca_mode: 'Scrambled', running_status: 'Running status', last_table_id: 'Last table ID', utc_time: 'UTC time',
+  application_type: 'Application type', application_control_code: 'Control code', application_id: 'Application ID',
+  organization_id: 'Organisation ID', test_application_flag: 'Test application', private_indicator: 'Private indicator',
+  sections: 'Sections', table_id: 'Table ID', table_id_extension: 'Table ID extension', payload: 'Payload',
   // Adapters, descrambling and CAS
   max_services: 'Most channels to descramble',
   ts_node: 'Transport stream device',
@@ -599,6 +618,17 @@ export const ENUM_WORDS: Record<string, string> = {
   digital_devices: 'Digital Devices', tbs: 'TBS', hides: 'HiDes', network: 'Network', self: 'This server', keep_last: 'Keep sending the last input',
   active: 'Automatic, with return', passive: 'Automatic, in turn', active_only: 'Only while active', on_demand: 'On demand',
   caller: 'Caller', listener: 'Listener', push: 'Push', gold: 'Gold', half: 'Half', full: 'Full',
+  // Custom PSI/SI tables: modes, table types and descriptor types
+  add: 'Next to the generated tables', replace: 'Instead of the generated table',
+  pat: 'PAT', pmt: 'PMT', cat: 'CAT', nit: 'NIT', bat: 'BAT', sdt: 'SDT', tdt: 'TDT', tot: 'TOT', ait: 'AIT',
+  generic_long: 'Long section table', generic_short: 'Short section table', generic: 'Any descriptor (tag and data)',
+  registration: 'Registration', ca: 'Conditional access', iso_639_language: 'Language', network_name: 'Network name',
+  service_list: 'Service list', satellite_delivery_system: 'Satellite delivery', cable_delivery_system: 'Cable delivery',
+  terrestrial_delivery_system: 'Terrestrial delivery', bouquet_name: 'Bouquet name', service: 'Service', short_event: 'Event name and text',
+  extended_event: 'Extended event text', stream_identifier: 'Component tag', content: 'Genre', parental_rating: 'Parental rating',
+  component: 'Component', local_time_offset: 'Local time offset', private_data_specifier: 'Private data specifier',
+  data_broadcast_id: 'Data broadcast', logical_channel_number: 'Channel numbers (LCN)', application: 'Application',
+  application_name: 'Application name', transport_protocol: 'Transport protocol', simple_application_location: 'Application location',
 };
 /** The word of an enum option: the setting's own, else the general one; undefined when there is none. */
 export const enumWord = (path: string, value: string): string | undefined => ENUM_LABELS[plainPath(path)]?.[value] ?? ENUM_WORDS[value];

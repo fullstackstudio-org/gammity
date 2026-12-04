@@ -96,6 +96,18 @@ export interface AdapterCi {
 /** The backend that provides the adapter. */
 export type AdapterType = "linux" | "ci" | "satip";
 
+/** One application of the AIT. */
+export interface AitApplicationDef {
+  /** `application_control_code`: 1 autostart, 2 present, 3 destroy, 4 kill, ... */
+  application_control_code: number;
+  /** `application_id`. */
+  application_id: number;
+  /** Application descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `organisation_id`. */
+  organization_id: number;
+}
+
 /** The keyword `all`, used where either a list or everything can be given. */
 export type AllKeyword = "all";
 
@@ -110,6 +122,22 @@ export interface ApiToken {
   role: Role;
   /** SHA-256 of the token, as 64 hexadecimal characters. */
   token_hash: string;
+}
+
+/** One name of an application name descriptor. */
+export interface AppNameDef {
+  /** `application_name`. */
+  application_name: string;
+  /** `ISO_639_language_code`. */
+  language_code: string;
+}
+
+/** One profile of an application descriptor. */
+export interface AppProfileDef {
+  /** `application_profile`. */
+  application_profile: number;
+  /** The version as major, minor and micro number, for example `1.1.1`. */
+  version: string;
 }
 
 /** How the audio is checked. */
@@ -679,6 +707,16 @@ export interface ConfigHistorySettings {
 /** Terrestrial constellation. */
 export type Constellation = "qpsk" | "16qam" | "64qam";
 
+/** One entry of a content descriptor. */
+export interface ContentEntryDef {
+  /** `content_nibble_level_1`. */
+  content_nibble_level_1: number;
+  /** `content_nibble_level_2`. */
+  content_nibble_level_2: number;
+  /** `user_byte`. */
+  user_byte?: number;
+}
+
 /** The marker value `"copy"`. */
 export type CopyMarker = "copy";
 
@@ -696,6 +734,36 @@ export interface Crop {
   /** Top edge of the kept area. */
   y: number;
 }
+
+/** One custom table. Give exactly one of `table`, `hex` or `base64`. */
+export interface CustomTable {
+  /** The table as complete binary sections in base64, one string per section. The CRC is
+   * recomputed. */
+  base64?: string[];
+  /** Off: the table is kept in the config but not sent. */
+  enabled?: boolean;
+  /** The table as complete binary sections in hexadecimal, one string per section. Spaces
+   * are ignored; the CRC is recomputed. */
+  hex?: string[];
+  /** How often the table is repeated, in milliseconds (25..60000). Empty: the usual
+   * interval of the table type (PAT and PMT 100, SDT actual 500, TDT and TOT 5000, EIT
+   * schedule 10000, the rest 2000). */
+  interval_ms?: number | null;
+  /** `add` sends the table next to the generated ones; `replace` sends it instead of the
+   * generated table with the same `table_id` (and extension for PMT and EIT). */
+  mode?: CustomTableMode;
+  /** A name for the dashboard and the logs. */
+  name?: string | null;
+  /** The PID the table is sent on (0..8190). Empty: the standard PID of the table type
+   * (PAT 0, CAT 1, NIT 16, SDT and BAT 17, EIT 18, TDT and TOT 20). Required for PMT, AIT,
+   * generic and binary tables. */
+  pid?: number | null;
+  /** The table as JSON, field by field. */
+  table?: TableDef | null;
+}
+
+/** Whether a custom table is sent next to the generated tables or instead of one. */
+export type CustomTableMode = "add" | "replace";
 
 /** How a DASH output carries SCTE-35 ad cues. */
 export type DashAdMarkers = "none" | "event_stream";
@@ -822,6 +890,206 @@ export type Descramble = {
   type: "ci";
 } | {
   type: "none";
+};
+
+/** A descriptor, by type. `generic` takes any descriptor as its tag and payload. */
+export type DescriptorDef = {
+  /** The payload (after `descriptor_length`) in hexadecimal. */
+  data?: string;
+  /** `descriptor_tag`. */
+  tag: number;
+  type: "generic";
+} | {
+  /** `additional_identification_info` in hexadecimal. */
+  additional_identification_info?: string;
+  /** `format_identifier`, for example 0x48455643 (`HEVC`). */
+  format_identifier: number;
+  type: "registration";
+} | {
+  /** `CA_PID`. */
+  ca_pid: number;
+  /** `CA_system_ID`. */
+  ca_system_id: number;
+  /** `private_data_byte`s in hexadecimal. */
+  private_data?: string;
+  type: "ca";
+} | {
+  /** The languages. */
+  languages: LanguageEntryDef[];
+  type: "iso_639_language";
+} | {
+  /** The name. */
+  network_name: string;
+  type: "network_name";
+} | {
+  /** The services. */
+  services: ServiceListEntryDef[];
+  type: "service_list";
+} | {
+  /** `west_east_flag`: true for east. */
+  east: boolean;
+  /** `FEC_inner`: 1 = 1/2, 2 = 2/3, 3 = 3/4, 4 = 5/6, 5 = 7/8, 6 = 8/9, 7 = 3/5,
+   * 8 = 4/5, 9 = 9/10, 15 none. */
+  fec_inner: number;
+  /** `frequency` in Hz (sent in 10 kHz steps). */
+  frequency: number;
+  /** `modulation_system`: 0 DVB-S, 1 DVB-S2. */
+  modulation_system?: number;
+  /** `modulation_type`: 0 auto, 1 QPSK, 2 8PSK, 3 16-QAM. */
+  modulation_type: number;
+  /** `orbital_position` in degrees, for example `19.2`. */
+  orbital_position: string;
+  /** `polarization`: 0 horizontal, 1 vertical, 2 left, 3 right. */
+  polarization: number;
+  /** `roll_off`: 0 = 0.35, 1 = 0.25, 2 = 0.20 (DVB-S2 only). */
+  roll_off?: number;
+  /** `symbol_rate` in symbols per second (sent in 100 symbol/s steps). */
+  symbol_rate: number;
+  type: "satellite_delivery_system";
+} | {
+  /** `FEC_inner` (see the satellite descriptor). */
+  fec_inner?: number;
+  /** `FEC_outer`: 0 undefined, 1 none, 2 RS(204/188). */
+  fec_outer?: number;
+  /** `frequency` in Hz (sent in 100 Hz steps). */
+  frequency: number;
+  /** `modulation`: 1 16-QAM, 2 32-QAM, 3 64-QAM, 4 128-QAM, 5 256-QAM. */
+  modulation: number;
+  /** `symbol_rate` in symbols per second (sent in 100 symbol/s steps). */
+  symbol_rate: number;
+  type: "cable_delivery_system";
+} | {
+  /** The name. */
+  bouquet_name: string;
+  type: "bouquet_name";
+} | {
+  /** `service_name`. */
+  service_name?: string;
+  /** `service_provider_name`. */
+  service_provider_name?: string;
+  /** `service_type`: 1 TV, 2 radio, 25 HD TV, ... */
+  service_type: number;
+  type: "service";
+} | {
+  /** `event_name`. */
+  event_name?: string;
+  /** `ISO_639_language_code`. */
+  language_code: string;
+  /** `text`. */
+  text?: string;
+  type: "short_event";
+} | {
+  /** `descriptor_number` (0..15). */
+  descriptor_number?: number;
+  /** The items. */
+  items?: ExtendedEventItemDef[];
+  /** `ISO_639_language_code`. */
+  language_code: string;
+  /** `last_descriptor_number` (0..15). */
+  last_descriptor_number?: number;
+  /** `text`. */
+  text?: string;
+  type: "extended_event";
+} | {
+  /** `component_tag`. */
+  component_tag: number;
+  type: "stream_identifier";
+} | {
+  /** The genres. */
+  contents: ContentEntryDef[];
+  type: "content";
+} | {
+  /** The countries. */
+  countries: ParentalRatingDef[];
+  type: "parental_rating";
+} | {
+  /** `component_tag`. */
+  component_tag?: number;
+  /** `component_type`. */
+  component_type: number;
+  /** `ISO_639_language_code`. */
+  language_code: string;
+  /** `stream_content` (0..15). */
+  stream_content: number;
+  /** `stream_content_ext` (0..15). Default: 15. */
+  stream_content_ext?: number;
+  /** `text`. */
+  text?: string;
+  type: "component";
+} | {
+  /** The regions. */
+  regions: LocalTimeOffsetRegionDef[];
+  type: "local_time_offset";
+} | {
+  /** `bandwidth`: 0 = 8 MHz, 1 = 7 MHz, 2 = 6 MHz, 3 = 5 MHz. */
+  bandwidth?: number;
+  /** `centre_frequency` in Hz (sent in 10 Hz steps). */
+  centre_frequency: number;
+  /** `code_rate-HP_stream`: 0 = 1/2, 1 = 2/3, 2 = 3/4, 3 = 5/6, 4 = 7/8. */
+  code_rate_hp_stream: number;
+  /** `code_rate-LP_stream`. */
+  code_rate_lp_stream?: number;
+  /** `constellation`: 0 QPSK, 1 16-QAM, 2 64-QAM. */
+  constellation: number;
+  /** `guard_interval`: 0 = 1/32, 1 = 1/16, 2 = 1/8, 3 = 1/4. */
+  guard_interval: number;
+  /** `hierarchy_information` (0..7). */
+  hierarchy_information?: number;
+  /** `MPE-FEC_indicator`: true when MPE-FEC is not used. */
+  mpe_fec_indicator?: boolean;
+  /** `other_frequency_flag`. */
+  other_frequency_flag?: boolean;
+  /** `priority`: true for HP. */
+  priority?: boolean;
+  /** `Time_Slicing_indicator`: true when time slicing is not used. */
+  time_slicing_indicator?: boolean;
+  /** `transmission_mode`: 0 = 2k, 1 = 8k, 2 = 4k. */
+  transmission_mode: number;
+  type: "terrestrial_delivery_system";
+} | {
+  /** `private_data_specifier`, for example 0x28 (EACEM) or 0x29 (NorDig). */
+  private_data_specifier: number;
+  type: "private_data_specifier";
+} | {
+  /** `data_broadcast_id`. */
+  data_broadcast_id: number;
+  /** `id_selector_byte`s in hexadecimal. */
+  selector_bytes?: string;
+  type: "data_broadcast_id";
+} | {
+  /** The services. */
+  services: LcnEntryDef[];
+  type: "logical_channel_number";
+} | {
+  /** `application_priority`. */
+  application_priority?: number;
+  /** The profiles. */
+  profiles: AppProfileDef[];
+  /** `service_bound_flag`. */
+  service_bound?: boolean;
+  /** `transport_protocol_label`s. */
+  transport_protocol_labels?: number[];
+  type: "application";
+  /** `visibility` (0..3). */
+  visibility: number;
+} | {
+  /** The names. */
+  names: AppNameDef[];
+  type: "application_name";
+} | {
+  /** `protocol_id`: 1 object carousel, 3 HTTP. */
+  protocol_id: number;
+  /** `selector_byte`s in hexadecimal (other protocols). */
+  selector_bytes?: string;
+  /** `transport_protocol_label`. */
+  transport_protocol_label: number;
+  type: "transport_protocol";
+  /** HTTP URLs (`protocol_id` 3). */
+  urls?: HttpUrlDef[];
+} | {
+  /** `initial_path_bytes`. */
+  initial_path: string;
+  type: "simple_application_location";
 };
 
 /** DiSEqC switches in front of the LNB. */
@@ -1050,6 +1318,22 @@ export interface Ecmg {
   protocol_version?: number;
   /** Timeout of connecting and of every answer, in seconds. Default: 5. */
   timeout_s?: number;
+}
+
+/** One event of the EIT. */
+export interface EitEventDef {
+  /** Event descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `duration`, `hh:mm:ss`. */
+  duration: string;
+  /** `event_id`. */
+  event_id: number;
+  /** `free_CA_mode`. */
+  free_ca_mode?: boolean;
+  /** `running_status` (0..7, see the SDT). */
+  running_status?: number;
+  /** `start_time` in UTC, `YYYY-MM-DD hh:mm:ss`. */
+  start_time: string;
 }
 
 /** How the connection to the mail server is secured. */
@@ -1401,6 +1685,14 @@ export type Exporter = {
   timeout_s?: number;
   type: "zabbix";
 };
+
+/** `item` of an extended event descriptor. */
+export interface ExtendedEventItemDef {
+  /** `item_description`. */
+  description: string;
+  /** `item`. */
+  name: string;
+}
 
 /** A condition that makes an input count as failed. */
 export type FailOn = "no_data" | "no_psi" | "scrambled" | "cc_errors" | "low_bitrate";
@@ -1843,6 +2135,14 @@ export interface HttpPush {
    * `{url}/index.m3u8`. Must be `http://` or `https://`; a query is kept on every
    * request. Redirects are followed only within the same host. */
   url: string;
+}
+
+/** One URL of an HTTP transport protocol descriptor. */
+export interface HttpUrlDef {
+  /** `URL_base`. */
+  base: string;
+  /** `URL_extension`s. */
+  extensions?: string[];
 }
 
 /** Hardware family of the video pipeline. */
@@ -2445,6 +2745,14 @@ export interface KnownPlayer {
   user_agent?: string[];
 }
 
+/** `language` entry of an ISO 639 language descriptor. */
+export interface LanguageEntryDef {
+  /** `audio_type`. */
+  audio_type?: number;
+  /** `ISO_639_language_code`, three letters. */
+  code: string;
+}
+
 /** Which languages to keep, most preferred first. */
 export interface Languages {
   /** Audio languages to keep as three-letter codes (`eng`, `nld`), most preferred first; the
@@ -2457,6 +2765,16 @@ export interface Languages {
    * 
    * DVB subtitles, ISO 639-2, lowercase. */
   subtitle?: string[];
+}
+
+/** One service of a logical channel number descriptor. */
+export interface LcnEntryDef {
+  /** `logical_channel_number` (0..1023). */
+  logical_channel_number: number;
+  /** `service_id`. */
+  service_id: number;
+  /** `visible_service_flag`. Default: true. */
+  visible_service?: boolean;
 }
 
 /** Flavour of the logical channel numbers in the NIT. */
@@ -2735,6 +3053,20 @@ export type LnbType = "universal" | "c_band" | "single";
 /** LNB supply voltage. */
 export type LnbVoltage = "auto" | "13" | "18" | "off";
 
+/** One region of a local time offset descriptor. */
+export interface LocalTimeOffsetRegionDef {
+  /** `country_code`, three letters. */
+  country_code: string;
+  /** `country_region_id` (0..63). */
+  country_region_id?: number;
+  /** `local_time_offset` in minutes, signed (east of UTC is positive). */
+  local_time_offset: number;
+  /** `next_time_offset` in minutes, signed. */
+  next_time_offset: number;
+  /** `time_of_change` in UTC, `YYYY-MM-DD hh:mm:ss`. */
+  time_of_change: string;
+}
+
 /** A rotating log file. */
 export interface LogFile {
   /** Number of rotated files to keep with `rotate: size` (ignored with `daily`). */
@@ -2859,6 +3191,10 @@ export interface Multiplex {
    * outputs are not fenced: one node can never be a second sender. It does not move when
    * that node fails (use `placement` for that). Exclusive with `placement`. */
   cluster?: StreamCluster | null;
+  /** Your own tables, sent next to the generated ones or instead of one (expert). Each
+   * is given as JSON, as hexadecimal or as base64 sections; gammity computes the CRC and
+   * moves the version on when the content changes. */
+  custom_tables?: CustomTable[];
   /** How long packets wait in the multiplexer to smooth input jitter, in milliseconds. */
   delay_ms?: number;
   /** Free-form description. */
@@ -3742,11 +4078,27 @@ export type OutputStage = "ingest" | "deliver";
 /** `outputs[].standby`: whether an output sends on both nodes of a hot-standby pair. */
 export type OutputStandby = "active_only" | "always";
 
+/** One country of a parental rating descriptor. */
+export interface ParentalRatingDef {
+  /** `country_code`, three letters. */
+  country_code: string;
+  /** `rating` (minimum age minus 3 for 0x01..0x0F). */
+  rating: number;
+}
+
 /** Pass or drop a table. */
 export type PassDrop = "pass" | "drop";
 
 /** Copy or drop a kind of ancillary track. */
 export type PassThrough = "copy" | "drop";
+
+/** One program of the PAT. */
+export interface PatProgram {
+  /** `program_map_PID`. */
+  program_map_pid: number;
+  /** `program_number` (service id); 0 is the network PID entry, use `network_pid` for it. */
+  program_number: number;
+}
 
 /** How hardware PID filters are used. */
 export type PidFilterMode = "auto" | "on" | "off";
@@ -3817,6 +4169,16 @@ export interface Pls {
 
 /** How a PLS code is expressed. */
 export type PlsMode = "root" | "gold";
+
+/** One elementary stream of the PMT. */
+export interface PmtStreamDef {
+  /** ES info descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `elementary_PID`. */
+  elementary_pid: number;
+  /** `stream_type`. */
+  stream_type: number;
+}
 
 /** Polarization of a satellite signal. */
 export type Polarization = "h" | "v" | "l" | "r";
@@ -3899,6 +4261,10 @@ export interface ProviderTls {
 export interface Psi {
   /** Pass the conditional access table (CAT) of the input on, or remove it. Default: removed. */
   cat?: PassDrop;
+  /** Your own tables, sent next to the generated ones or instead of one (expert). Each
+   * is given as JSON, as hexadecimal or as base64 sections; gammity computes the CRC and
+   * moves the version on when the content changes. Needs `mode: "regenerate"`. */
+  custom_tables?: CustomTable[];
   /** Pass the programme guide (EIT) of the input on, or remove it. Default: passed on. A
    * stream with its own EPG source sends that guide instead.
    * 
@@ -4194,6 +4560,23 @@ export interface Scte35 {
   pid?: number;
 }
 
+/** One service of the SDT. */
+export interface SdtServiceDef {
+  /** Service descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `EIT_present_following_flag`. */
+  eit_present_following?: boolean;
+  /** `EIT_schedule_flag`. */
+  eit_schedule?: boolean;
+  /** `free_CA_mode`: the service is scrambled. */
+  free_ca_mode?: boolean;
+  /** `running_status`: 0 undefined, 1 not running, 2 starts in a few seconds, 3 pausing,
+   * 4 running, 5 off-air. */
+  running_status?: number;
+  /** `service_id`. */
+  service_id: number;
+}
+
 /** A secret value. Either a literal or a reference `${env:NAME}` to an environment variable that is resolved when the value is used. */
 export type Secret = string;
 
@@ -4220,6 +4603,14 @@ export interface ServiceInfo {
   /** The DVB service type: 1 for TV, 2 for radio, 25 for HD TV. Empty: the type from the
    * input is kept. */
   type?: number | null;
+}
+
+/** `service` entry of a service list descriptor. */
+export interface ServiceListEntryDef {
+  /** `service_id`. */
+  service_id: number;
+  /** `service_type`. */
+  service_type: number;
 }
 
 /** What gammity records about the viewing sessions of its clients (HTTP-TS, HLS, DASH, SRT).
@@ -4901,6 +5292,116 @@ export interface T2mi {
   plp?: number;
 }
 
+/** A table, by type. Field names follow the table syntax. */
+export type TableDef = {
+  /** `network_PID` (program 0). Empty: no NIT entry. */
+  network_pid?: number | null;
+  /** The programs. */
+  programs?: PatProgram[];
+  /** `transport_stream_id`. */
+  transport_stream_id: number;
+  type: "pat";
+} | {
+  /** Program info descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `PCR_PID`. Default: 0x1FFF (no PCR). */
+  pcr_pid?: number;
+  /** `program_number`. */
+  program_number: number;
+  /** The elementary streams. */
+  streams?: PmtStreamDef[];
+  type: "pmt";
+} | {
+  /** The descriptors (usually CA descriptors with the EMM PIDs). */
+  descriptors?: DescriptorDef[];
+  type: "cat";
+} | {
+  /** NIT actual (0x40) or other (0x41). Default: actual. */
+  actual?: boolean;
+  /** Network descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `network_id`. */
+  network_id: number;
+  /** The transport streams. */
+  transport_streams?: TransportStreamDef[];
+  type: "nit";
+} | {
+  /** `bouquet_id`. */
+  bouquet_id: number;
+  /** Bouquet descriptors. */
+  descriptors?: DescriptorDef[];
+  /** The transport streams. */
+  transport_streams?: TransportStreamDef[];
+  type: "bat";
+} | {
+  /** SDT actual (0x42) or other (0x46). Default: actual. */
+  actual?: boolean;
+  /** `original_network_id`. */
+  original_network_id: number;
+  /** The services. */
+  services?: SdtServiceDef[];
+  /** `transport_stream_id`. */
+  transport_stream_id: number;
+  type: "sdt";
+} | {
+  /** EIT actual or other. Default: actual. */
+  actual?: boolean;
+  /** The events. Present/following: the present event first, then the following one. */
+  events?: EitEventDef[];
+  /** `last_table_id`. Empty: the table's own `table_id`. */
+  last_table_id?: number | null;
+  /** `original_network_id`. */
+  original_network_id: number;
+  /** Empty: present/following (0x4E, 0x4F); 0..15: the schedule table of that index
+   * (0x50.. actual, 0x60.. other). */
+  schedule?: number | null;
+  /** `service_id`. */
+  service_id: number;
+  /** `transport_stream_id`. */
+  transport_stream_id: number;
+  type: "eit";
+} | {
+  type: "tdt";
+  /** `UTC_time`, `YYYY-MM-DD hh:mm:ss`. Empty: the clock of the server at every repetition. */
+  utc_time?: string | null;
+} | {
+  /** The descriptors (usually one `local_time_offset`). */
+  descriptors?: DescriptorDef[];
+  type: "tot";
+  /** `UTC_time`, `YYYY-MM-DD hh:mm:ss`. Empty: the clock of the server at every repetition. */
+  utc_time?: string | null;
+} | {
+  /** `application_type` (15 bits), 0x10 for HbbTV. */
+  application_type: number;
+  /** The applications. */
+  applications?: AitApplicationDef[];
+  /** Common descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `test_application_flag`. */
+  test_application_flag?: boolean;
+  type: "ait";
+} | {
+  /** The bit after `section_syntax_indicator`: false for MPEG tables, true for DVB and
+   * private tables. Default: true. */
+  private_indicator?: boolean;
+  /** The payload of each section (between `last_section_number` and the CRC) in
+   * hexadecimal; one string per section. */
+  sections: string[];
+  /** `table_id`. */
+  table_id: number;
+  /** `table_id_extension`. Default: 0xFFFF. */
+  table_id_extension?: number;
+  type: "generic_long";
+} | {
+  /** The payload (after `section_length`) in hexadecimal. */
+  payload?: string;
+  /** The bit after `section_syntax_indicator`. Default: true. */
+  private_indicator?: boolean;
+  /** `table_id`. */
+  table_id: number;
+  type: "generic_short";
+};
+
 /** Handling of the time tables (TDT/TOT). */
 export type TdtMode = "pass" | "drop" | "generate";
 
@@ -5119,6 +5620,16 @@ export interface TransportRule {
   latency_ms?: number | null;
   /** The transport of the covered hops. */
   transport: ClusterTransport;
+}
+
+/** One transport stream of a NIT or BAT. */
+export interface TransportStreamDef {
+  /** Transport descriptors. */
+  descriptors?: DescriptorDef[];
+  /** `original_network_id`. */
+  original_network_id: number;
+  /** `transport_stream_id`. */
+  transport_stream_id: number;
 }
 
 /** The `subtitles` setting of TS outputs (UDP, HTTP-TS, SRT). */
