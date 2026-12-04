@@ -44,6 +44,7 @@ mod rtsp;
 mod simulcrypt;
 mod transcode;
 mod ui;
+mod webrtc;
 pub use ui::is_embed_origin;
 
 /// Longest list of ids a "does not exist" problem still spells out.
@@ -423,6 +424,7 @@ impl Validator {
         self.scrambles(c);
         self.rtmp(c);
         self.rtsp(c);
+        self.webrtc(c);
         self.transcoding(c);
         self.capture_inputs(c);
         self.ladders(c);
@@ -1865,6 +1867,7 @@ impl Validator {
             Output::Modulator(o) => self.modulator_output(base, o),
             Output::Rtmp(o) => self.rtmp_output(base, o),
             Output::Rtsp(o) => self.rtsp_output(base, o),
+            Output::WebRtc(o) => self.webrtc_output(base, o),
             Output::HttpPush(o) => self.http_push_output(base, o),
             Output::Link(o) => self.link_output(base, o),
             Output::HttpTs(o) => {

@@ -170,6 +170,7 @@ pub fn extract(path: &str, flussonic: bool, now_ms: i64, custom: &Index) -> Opti
         ["play", id] => return plain(Family::HttpTs, stem(id)),
         ["radio", id] => return plain(Family::Radio, stem(id)),
         ["embed", id] => return plain(Family::Embed, id),
+        ["whep", id] => return plain(Family::Whep, id),
         ["dvr", ..] => return dvr(path, false, now_ms),
         ["live", _user, _pass, token, ..] => return xtream(Family::XtreamLive, token),
         ["timeshift", _user, _pass, _minutes, _time, token] => {
@@ -1082,6 +1083,7 @@ mod tests {
         assert_eq!(ex("/ch1/embed.html"), s(Family::Embed, "ch1"));
         assert_eq!(ex("/webrtc/ch1/whep"), s(Family::Whep, "ch1"));
         assert_eq!(ex("/ch1/whep"), s(Family::Whep, "ch1"));
+        assert_eq!(ex("/whep/ch1"), s(Family::Whep, "ch1"));
         // Xtream with a stream name: that stream; with a number: no stream to look up.
         assert_eq!(ex("/live/user/pw/ch1.m3u8"), s(Family::XtreamLive, "ch1"));
         assert_eq!(

@@ -11,7 +11,7 @@ export type PlayGroup = 'web' | 'srt' | 'rtmp' | 'rtsp' | 'push';
 
 export interface PlayUrl {
   group: PlayGroup;
-  /** Protocol badge: `Player` (the embeddable page), `HLS`, `DASH`, `HTTP-TS`, `Radio`, `JPEG`, `SRT`, `RTMP`, `RTMPS`, `RTSP`, `RTSPS`, `UDP`, `RTP`. */
+  /** Protocol badge: `Player` (the embeddable page), `Realtime` (that page over WebRTC), `WHEP`, `HLS`, `DASH`, `HTTP-TS`, `Radio`, `JPEG`, `SRT`, `RTMP`, `RTMPS`, `RTSP`, `RTSPS`, `UDP`, `RTP`. */
   protocol: string;
   /** The output (`id` of the stream's `outputs[]`) the address belongs to. */
   output: string;
@@ -55,6 +55,7 @@ const DEFAULT_PATH: Record<string, string> = {
   dash: '/dash/{id}',
   icecast: '/radio/{id}',
   preview: '/preview/{id}.jpg',
+  webrtc: '/webrtc/{id}',
 };
 
 /**
@@ -96,6 +97,13 @@ export function playUrls(stream: CfgStream, config: unknown, here: { protocol: s
         break;
       case 'preview':
         out.push({ group: 'web', protocol: 'JPEG', output: o.id, url: `${base}${path()}`, enabled });
+        break;
+      case 'webrtc':
+        // WHEP: a browser or OBS posts its SDP offer here; the player page plays it with mode=realtime.
+        out.push({ group: 'web', protocol: 'WHEP', output: o.id, url: `${base}${path().replace(/\/$/, '')}/whep`, enabled });
+        if (!out.some((u) => u.protocol === 'Realtime')) {
+          out.push({ group: 'web', protocol: 'Realtime', output: o.id, url: `${base}/embed/${stream.id}?mode=realtime`, enabled });
+        }
         break;
       case 'srt': {
         const port = num('port');

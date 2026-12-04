@@ -59,6 +59,9 @@ pub enum AccessProtocol {
     /// on as `user` and `password` query parameters), which fill [`AccessRequest::query`]
     /// and [`AccessRequest::token`].
     Rtsp,
+    /// A browser playing a `webrtc` output over WHEP (`POST {path}/whep?token=..`). Its
+    /// credentials come from the query of the WHEP address, like HTTP clients.
+    WebRtc,
     /// A client fetching an XMLTV export (`/epg/{id}.xml`). The request's stream is the
     /// fixed name `epg` (so a play token signed for `epg` opens every export) and its output
     /// is the export id.
@@ -67,7 +70,7 @@ pub enum AccessProtocol {
 
 impl AccessProtocol {
     /// Stable lowercase name (`http_ts`, `hls`, `dash`, `icecast`, `srt`, `srt_publish`,
-    /// `rtmp_publish`, `rtmp`, `rtsp`, `epg`).
+    /// `rtmp_publish`, `rtmp`, `rtsp`, `webrtc`, `epg`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -80,6 +83,7 @@ impl AccessProtocol {
             Self::RtmpPublish => "rtmp_publish",
             Self::Rtmp => "rtmp",
             Self::Rtsp => "rtsp",
+            Self::WebRtc => "webrtc",
             Self::Epg => "epg",
         }
     }
@@ -89,7 +93,7 @@ impl AccessProtocol {
     pub fn is_http(self) -> bool {
         matches!(
             self,
-            Self::HttpTs | Self::Hls | Self::Dash | Self::Icecast | Self::Epg
+            Self::HttpTs | Self::Hls | Self::Dash | Self::Icecast | Self::WebRtc | Self::Epg
         )
     }
 
@@ -473,6 +477,7 @@ impl AccessGate {
                     | AccessProtocol::Srt
                     | AccessProtocol::Rtmp
                     | AccessProtocol::Rtsp
+                    | AccessProtocol::WebRtc
             )
             && let Some(hook) = (**self.demand.load()).clone()
         {

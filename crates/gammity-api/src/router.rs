@@ -1614,6 +1614,37 @@ async fn fallback(State(state): State<AppState>, request: Request) -> Response {
             }
         }
     }
+    // WHEP signalling (AD-66) carries an SDP offer in the body of a `POST`.
+    let whep_path = lb_uri.as_ref().map_or(path, |u| u.path());
+    if let Some(play) = &state.play
+        && play::is_whep_path(&parts.method, whep_path)
+    {
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|c| c.0);
+        let bytes = if parts.method == Method::POST {
+            match axum::body::to_bytes(body, gammity_output::webrtc::MAX_OFFER).await {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    return (StatusCode::PAYLOAD_TOO_LARGE, "the offer is too large\n")
+                        .into_response();
+                }
+            }
+        } else {
+            axum::body::Bytes::new()
+        };
+        let uri = lb_uri.as_ref().unwrap_or(&parts.uri);
+        if let Some(response) =
+            play::serve_whep(play, &parts.method, uri, &parts.headers, peer, &bytes).await
+        {
+            return response;
+        }
+        if lb_fallback {
+            return crate::cluster::balancer::unavailable();
+        }
+        return (StatusCode::NOT_FOUND, "no such WHEP endpoint\n").into_response();
+    }
     if let (Some(play), Some(uri)) = (&state.play, &lb_uri) {
         let peer = parts
             .extensions

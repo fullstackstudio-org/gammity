@@ -115,6 +115,8 @@ pub enum SessionProtocol {
     Icecast,
     /// RTSP or RTSPS client of an `rtsp` output.
     Rtsp,
+    /// WebRTC viewer of a `webrtc` output (WHEP).
+    WebRtc,
 }
 
 impl SessionProtocol {
@@ -129,6 +131,7 @@ impl SessionProtocol {
             Self::Rtmp => "rtmp",
             Self::Icecast => "icecast",
             Self::Rtsp => "rtsp",
+            Self::WebRtc => "webrtc",
         }
     }
 }

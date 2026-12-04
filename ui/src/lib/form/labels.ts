@@ -64,6 +64,13 @@ export const FIELD_LABELS: Record<string, string> = {
   'cluster.transport_rules.latency_ms': 'SRT latency',
   'cluster.lease_ms': 'Controller lease',
   'cluster.secret': 'Shared cluster secret',
+  'webrtc.tcp_listen': 'TCP listen address (ICE over TCP)',
+  'webrtc.ice_servers': 'STUN and TURN servers for viewers',
+  'webrtc.ice_servers.urls': 'Server URLs',
+  'webrtc.ice_servers.username': 'TURN user name',
+  'webrtc.ice_servers.password': 'TURN password',
+  'webrtc.ice_servers.secret': 'TURN shared secret (short-lived credentials)',
+  'webrtc.ice_servers.credential_ttl_s': 'Short-lived credentials valid for',
   'cluster.transport': 'How nodes pull streams from each other',
   'cluster.scheduler.rebalance': 'Rebalance jobs',
   'cluster.standby': 'Hot-standby pair',
@@ -424,6 +431,9 @@ export const KEY_LABELS: Record<string, string> = {
   args: 'Arguments',
   gid: 'Group ID',
   uid: 'User ID',
+  max_sessions_per_ip: 'Most viewers per address',
+  public_ips: 'Public addresses',
+  stun_server: 'STUN server',
   // Settings
   ffmpeg_path: 'Path to ffmpeg',
   manual_ad_breaks: 'Insert ad breaks by hand',
@@ -514,7 +524,7 @@ export const ENUM_WORDS: Record<string, string> = {
   regenerate: 'Rebuild for this stream', passthrough: 'Pass through', continuous: 'Continuous',
   // Input and output types
   udp: 'UDP', tcp: 'TCP', tls: 'TLS', starttls: 'STARTTLS', http: 'HTTP', http_ts: 'HTTP-TS', hls: 'HLS', dash: 'DASH', srt: 'SRT',
-  rtsp: 'RTSP', rtmp: 'RTMP', file: 'File', pcap: 'Capture file (pcap)', dvb: 'DVB', capture: 'Capture device', image: 'Still picture', gammity: 'Gammity link',
+  rtsp: 'RTSP', webrtc: 'WebRTC (WHEP)', rtmp: 'RTMP', file: 'File', pcap: 'Capture file (pcap)', dvb: 'DVB', capture: 'Capture device', image: 'Still picture', gammity: 'Gammity link',
   satip: 'SAT>IP', linux: 'Linux DVB', icecast: 'Internet radio (Icecast)', modulator: 'DVB modulator', http_push: 'HTTP push (TS)',
   preview: 'Preview', meta: 'Metadata', epg: 'Programme guide', link: 'Link', static: 'Static',
   // Tuning

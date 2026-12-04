@@ -1438,6 +1438,38 @@ impl Ctx<'_> {
                 };
                 item.affected_streams = users;
             }
+            (Section::WebRtc, SectionAction::RestartWebRtcServer) => {
+                // Streams with a WebRTC output lose their viewers until they reconnect.
+                let mut users = Vec::new();
+                for config in [self.after, self.before] {
+                    for st in config.streams.iter().filter(|st| st.enabled) {
+                        if st.outputs.iter().any(|o| {
+                            matches!(o, gammity_config::model::Output::WebRtc(_)) && o.enabled()
+                        }) {
+                            users.push(st.id.clone());
+                        }
+                    }
+                }
+                let users = sorted(users);
+                item.interrupts = !users.is_empty();
+                item.severity = if users.is_empty() {
+                    PlanSeverity::Local
+                } else {
+                    PlanSeverity::Wide
+                };
+                item.description = if users.is_empty() {
+                    "The WebRTC server restarts with the new settings; no stream has a WebRTC \
+                     output."
+                        .to_owned()
+                } else {
+                    format!(
+                        "The WebRTC server restarts with the new settings: the viewers of {} are \
+                         disconnected and must reconnect (the streams keep running).",
+                        list(&users)
+                    )
+                };
+                item.affected_streams = users;
+            }
             (Section::Settings, SectionAction::Live)
                 if s.fields.iter().any(|f| f == "settings.failover.fallback") =>
             {

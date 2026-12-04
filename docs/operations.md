@@ -72,6 +72,7 @@ the old URLs lose it. The plan shows it as one `rename` item (`local`, or `wide`
 | `cas[]` (an entry added, removed or changed) | `reconnect_cas`: the ECMG channel and EMMG listener are set up again; the scrambled services extend their crypto period and do not restart | `wide` with users, else `local` |
 | `rtmp` | `restart_rtmp_server`: the RTMP server restarts with the new settings; connected publishers are disconnected and reconnect, the streams keep running | `wide` with RTMP inputs, else `local` |
 | `rtsp` | `restart_rtsp_server`: the RTSP server restarts with the new settings; its players are disconnected and reconnect, the streams keep running | `wide` with RTSP outputs, else `local` |
+| `webrtc` | `restart_webrtc_server`: the WebRTC server restarts with the new settings; its viewers are disconnected and reconnect, the streams keep running | `wide` with WebRTC outputs, else `local` |
 | `settings.flush_ms` | `restart_streams`: every running stream restarts | `global` |
 | `http` | `rebind_listeners`: changed listeners are rebound, their viewers and dashboard users reconnect | `global` |
 | `streams[].dvr` (added, removed or changed) | `reconcile_outputs`: only the recorder of the stream (the output `dvr`) starts, stops or restarts; the stream and its viewers are not affected, and a restart starts a new archive file | `local` |
@@ -703,7 +704,7 @@ site. The script is a few KiB; hls.js (a separate file) is only loaded when a br
 | `token` | Passed on to every media request, like for any other play address. |
 | `tracks`, `alang` | Track selection ([track-selection.md](track-selection.md)); passed on to every media request. |
 | `from` | Plays the archive from that moment to the live edge (needs a `dvr` section). Unix seconds, `-300` (five minutes ago) or an ISO time (`2026-12-01T10:00:00Z`). The seek bar covers the archive and a "Go live" button comes back to the edge. |
-| `mode=realtime` | Plays over WebRTC (WHEP) when the stream offers it, else HLS. |
+| `mode=realtime` | Plays over WebRTC (WHEP) when the stream has a `webrtc` output, else HLS. A stream whose only live output is `webrtc` plays realtime without it. See [webrtc.md](webrtc.md). |
 | `autoplay=1`, `muted=1` | Start at once (always muted: browsers allow nothing else) and start muted. Without `autoplay` a play button starts the stream, so a page that nobody watches opens no session and starts no on-demand stream. |
 
 Keyboard: space or `k` plays and pauses, the arrow keys seek 10 seconds, `m` mutes, `f` goes full screen.

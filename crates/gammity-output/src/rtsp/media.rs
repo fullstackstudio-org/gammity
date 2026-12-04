@@ -8,6 +8,10 @@
 //!   in front. Access unit delimiters, end-of-sequence NAL units and filler are left out; the
 //!   parameter sets are collected (they go into the SDP) and a keyframe that does not carry
 //!   them gets the latest ones in front, so a player that joins at it can decode.
+//! - **AV1** (WebRTC only; AOM "Carriage of AV1 in MPEG-2 TS"): the OBUs of the temporal unit
+//!   in the low-overhead format (section 5 of the AV1 specification, each OBU with its size
+//!   field), without temporal delimiters. A key frame that does not carry the sequence header
+//!   gets the latest one in front, like the parameter sets above.
 //! - **Audio**: AAC frames without their ADTS header, Opus packets without the control
 //!   header of "Opus in MPEG-TS". Frame times follow the first PES time stamp plus the
 //!   samples since (a PES may hold several frames).
@@ -18,8 +22,9 @@
 //! - **Description**: [`MediaReader::desc`] says what the SDP needs: the codec and
 //!   parameter sets of the video, the sampling rate, channels and AudioSpecificConfig of
 //!   each audio track. Track ids are fixed: 0 is the video, `1 + n` the n-th audio track.
-//! - **Unsupported codecs**: video other than H.264/H.265, or a program without video and
-//!   without AAC or Opus, make [`MediaReader::readiness`] say [`Readiness::Unsupported`].
+//! - **Unsupported codecs**: video the carrier cannot send (RTSP: H.264 and H.265; WebRTC:
+//!   H.264, H.265 and AV1), or a program without video and without AAC or Opus, make
+//!   [`MediaReader::readiness`] say [`Readiness::Unsupported`].
 //!
 //! Nothing here does I/O or panics on broken input; damaged PES packets are dropped.
 
@@ -30,6 +35,7 @@ use gammity_segment::cmaf::hevc::{self, HevcParams};
 use gammity_segment::cmaf::nal::split_annex_b;
 use gammity_segment::demux::{Pes, PesDemux};
 use gammity_segment::psi::PsiTracker;
+use gammity_ts::av1::{self, SequenceHeader};
 use gammity_ts::packet::TS_PACKET_SIZE;
 use gammity_ts::{Codec, Pmt, StreamKind};
 
@@ -42,11 +48,24 @@ const MAX_AUDIO_PES: usize = 1 << 20;
 /// Most audio tracks offered.
 pub(crate) const MAX_AUDIO_TRACKS: usize = 8;
 
-/// The video codecs RTSP play sends.
+/// The video codecs RTSP and WebRTC play send.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VideoCodec {
     H264,
     H265,
+    /// WebRTC only.
+    Av1,
+}
+
+impl VideoCodec {
+    /// The name of the codec in messages.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::H264 => "H.264",
+            Self::H265 => "H.265 (HEVC)",
+            Self::Av1 => "AV1",
+        }
+    }
 }
 
 /// The audio codecs RTSP play sends.
@@ -62,6 +81,7 @@ pub(crate) struct VideoDesc {
     pub(crate) codec: VideoCodec,
     /// H.265 only.
     pub(crate) vps: Vec<Vec<u8>>,
+    /// AV1: the sequence header OBU (with its size field).
     pub(crate) sps: Vec<Vec<u8>>,
     pub(crate) pps: Vec<Vec<u8>>,
 }
@@ -145,6 +165,8 @@ struct VideoState {
     codec: VideoCodec,
     avc: AvcParams,
     hevc: HevcParams,
+    /// AV1: the latest sequence header OBU and its fields.
+    av1: Option<(Vec<u8>, SequenceHeader)>,
 }
 
 #[derive(Debug)]
@@ -155,9 +177,20 @@ struct AudioState {
     anchor: Option<(u64, u64)>,
 }
 
+/// Who the frames are for: the codecs it can carry and its name in messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Carrier {
+    /// RTSP play: H.264 and H.265 video, AAC and Opus audio.
+    Rtsp,
+    /// WebRTC (WHEP): H.264, H.265 and AV1 video, Opus audio (AAC tracks are still
+    /// described, so the output can say why there is no sound).
+    WebRtc,
+}
+
 /// Turns TS into frames; see the module docs.
 #[derive(Debug)]
 pub(crate) struct MediaReader {
+    carrier: Carrier,
     psi: PsiTracker,
     demux: PesDemux,
     pmt: Option<Pmt>,
@@ -185,7 +218,13 @@ impl Default for MediaReader {
 
 impl MediaReader {
     pub(crate) fn new() -> Self {
+        Self::for_carrier(Carrier::Rtsp)
+    }
+
+    /// A reader for `carrier`.
+    pub(crate) fn for_carrier(carrier: Carrier) -> Self {
         Self {
+            carrier,
             psi: PsiTracker::new(),
             demux: PesDemux::new(),
             pmt: None,
@@ -210,6 +249,19 @@ impl MediaReader {
     /// The current description.
     pub(crate) fn desc(&self) -> &MediaDesc {
         &self.desc
+    }
+
+    /// The codec of the video track the reader follows, known from the PMT (before its
+    /// parameters are).
+    pub(crate) fn video_codec(&self) -> Option<VideoCodec> {
+        self.video.as_ref().map(|v| v.codec)
+    }
+
+    /// Whether the program has an audio stream of any codec.
+    pub(crate) fn has_any_audio(&self) -> bool {
+        self.pmt
+            .as_ref()
+            .is_some_and(|p| p.streams.iter().any(|s| s.kind() == StreamKind::Audio))
     }
 
     /// Whether the description changed since the last call.
@@ -268,13 +320,30 @@ impl MediaReader {
         };
         let mut problem = None;
         let mut video = None;
-        if let Some(v) = pmt.streams.iter().find(|s| s.kind() == StreamKind::Video) {
-            match v.codec() {
-                Codec::H264 => video = Some((v.pid, VideoCodec::H264)),
-                Codec::Hevc => video = Some((v.pid, VideoCodec::H265)),
-                other => {
+        if let Some(v) = pmt
+            .streams
+            .iter()
+            .find(|s| s.kind() == StreamKind::Video || s.is_av1())
+        {
+            match (v.codec(), self.carrier) {
+                (Codec::H264, _) => video = Some((v.pid, VideoCodec::H264)),
+                (Codec::Hevc, _) => video = Some((v.pid, VideoCodec::H265)),
+                (_, Carrier::WebRtc) if v.is_av1() => video = Some((v.pid, VideoCodec::Av1)),
+                (_, Carrier::Rtsp) if v.is_av1() => {
+                    problem = Some(
+                        "AV1 video cannot be sent over RTSP (H.264 and H.265 only)".to_owned(),
+                    );
+                }
+                (other, Carrier::Rtsp) => {
                     problem = Some(format!(
                         "{other:?} video cannot be sent over RTSP (H.264 and H.265 only)"
+                    ));
+                }
+                (other, Carrier::WebRtc) => {
+                    problem = Some(format!(
+                        "{other:?} video cannot be sent over WebRTC, which plays H.264, H.265 \
+                         and AV1 only (gammity does not transcode for it): add an H.264 \
+                         rendition with inline transcoding and bind this output to it"
                     ));
                 }
             }
@@ -297,9 +366,20 @@ impl MediaReader {
         for (slot, track) in audio.iter_mut().zip(supported) {
             *slot = Some(track);
         }
+        let opus = audio.iter().flatten().any(|a| a.1 == AudioCodec::Opus);
         if problem.is_none() && video.is_none() && audio[0].is_none() {
+            problem = Some(match self.carrier {
+                Carrier::Rtsp => "the program has no video or audio that RTSP can carry \
+                                  (H.264, H.265, AAC, Opus)"
+                    .to_owned(),
+                Carrier::WebRtc => "the program has no video or audio that WebRTC can carry \
+                                    (H.264, H.265, AV1, Opus)"
+                    .to_owned(),
+            });
+        } else if problem.is_none() && video.is_none() && !opus && self.carrier == Carrier::WebRtc {
             problem = Some(
-                "the program has no video or audio that RTSP can carry (H.264, H.265, AAC, Opus)"
+                "the program has no video WebRTC can carry and its audio is not Opus, the \
+                 only audio WebRTC plays: add an Opus audio track with inline transcoding"
                     .to_owned(),
             );
         }
@@ -324,6 +404,7 @@ impl MediaReader {
             codec,
             avc: AvcParams::default(),
             hevc: HevcParams::default(),
+            av1: None,
         });
         self.audio = audio
             .iter()
@@ -382,6 +463,19 @@ impl MediaReader {
             return;
         };
         let pts_raw = pes.pts.unwrap_or(dts_raw);
+        if v.codec == VideoCodec::Av1 {
+            let Some((body, key)) = av1_unit(&pes.data, &mut v.av1) else {
+                return;
+            };
+            let desc = v.av1.as_ref().map(|(obu, _)| VideoDesc {
+                codec: VideoCodec::Av1,
+                vps: Vec::new(),
+                sps: vec![obu.clone()],
+                pps: Vec::new(),
+            });
+            self.video_frame(body, key, desc, dts_raw, pts_raw, out);
+            return;
+        }
         let mut body = Vec::with_capacity(pes.data.len() + 64);
         let mut key = false;
         let mut has_params = false;
@@ -415,6 +509,7 @@ impl MediaReader {
                         push_nal(&mut body, nal);
                     }
                 },
+                VideoCodec::Av1 => {}
             }
         }
         if body.is_empty() {
@@ -434,25 +529,45 @@ impl MediaReader {
                 sps: c.sps,
                 pps: c.pps,
             }),
+            VideoCodec::Av1 => None,
         };
-        if key && let Some(d) = &desc {
-            if self.desc.video.as_ref() != Some(d) {
-                let mut next = self.desc.clone();
-                next.video = Some(d.clone());
-                self.set_desc(next);
+        if key
+            && !has_params
+            && let Some(d) = &desc
+        {
+            // A keyframe without its parameter sets: put the latest ones in front.
+            let mut with = Vec::with_capacity(body.len() + 256);
+            for nal in d.vps.iter().chain(&d.sps).chain(&d.pps) {
+                push_nal(&mut with, nal);
             }
-            if !has_params {
-                // A keyframe without its parameter sets: put the latest ones in front.
-                let mut with = Vec::with_capacity(body.len() + 256);
-                for nal in d.vps.iter().chain(&d.sps).chain(&d.pps) {
-                    push_nal(&mut with, nal);
-                }
-                with.extend_from_slice(&body);
-                body = with;
-            }
+            with.extend_from_slice(&body);
+            body = with;
+        }
+        self.video_frame(body, key, desc, dts_raw, pts_raw, out);
+    }
+
+    /// Hands out one video access unit: updates the description at a keyframe and starts the
+    /// timeline at the first keyframe whose parameters are known.
+    fn video_frame(
+        &mut self,
+        body: Vec<u8>,
+        key: bool,
+        desc: Option<VideoDesc>,
+        dts_raw: u64,
+        pts_raw: u64,
+        out: &mut Vec<Frame>,
+    ) {
+        let known = desc.is_some();
+        if key
+            && let Some(d) = desc
+            && self.desc.video.as_ref() != Some(&d)
+        {
+            let mut next = self.desc.clone();
+            next.video = Some(d);
+            self.set_desc(next);
         }
         if !self.started {
-            if !(key && desc.is_some()) {
+            if !(key && known) {
                 return;
             }
             self.clock.start(dts_raw);
@@ -561,6 +676,53 @@ impl MediaReader {
     }
 }
 
+/// One AV1 temporal unit of a PES (the start-code format of the AOM specification, or
+/// section 5 OBUs as some muxers write them) as section 5 OBUs with size fields, without
+/// temporal delimiters, and whether it is a key frame. Updates the stored sequence header;
+/// a key frame without one gets the stored one in front. `None` for a damaged or empty unit.
+fn av1_unit(
+    payload: &[u8],
+    stored: &mut Option<(Vec<u8>, SequenceHeader)>,
+) -> Option<(Vec<u8>, bool)> {
+    let mut body = Vec::with_capacity(payload.len() + 32);
+    if av1::is_start_code_format(payload) {
+        if !av1::from_start_code(payload, &mut body) {
+            return None;
+        }
+    } else {
+        for obu in av1::parse_obus(payload)?
+            .iter()
+            .filter(|o| o.obu_type != av1::OBU_TEMPORAL_DELIMITER)
+        {
+            av1::write_obu(obu.header, obu.payload, &mut body);
+        }
+    }
+    let obus = av1::parse_obus(&body)?;
+    if obus.is_empty() {
+        return None;
+    }
+    let found = av1::find_sequence_header(&obus);
+    let has_header = found.is_some();
+    if let Some(found) = found {
+        *stored = Some(found);
+    }
+    let reduced = stored
+        .as_ref()
+        .is_some_and(|(_, seq)| seq.reduced_still_picture_header);
+    let key = av1::is_key_frame(&obus, reduced);
+    drop(obus);
+    if key
+        && !has_header
+        && let Some((header, _)) = stored
+    {
+        let mut with = Vec::with_capacity(header.len() + body.len());
+        with.extend_from_slice(header);
+        with.extend_from_slice(&body);
+        body = with;
+    }
+    Some((body, key))
+}
+
 /// Appends a NAL unit with its 4-byte length.
 fn push_nal(body: &mut Vec<u8>, nal: &[u8]) {
     body.extend_from_slice(&u32::try_from(nal.len()).unwrap_or(u32::MAX).to_be_bytes());
@@ -644,5 +806,46 @@ mod tests {
         }
         r.push(&data, &mut out);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn av1_key_frames_get_the_sequence_header_in_front() {
+        // The sequence header ffmpeg's libsvtav1 writes for 160x90 (section 5, with size).
+        const SEQ: [u8; 13] = [
+            0x0a, 0x0b, 0x02, 0x00, 0x00, 0x05, 0x1d, 0xa7, 0xec, 0x80, 0x5f, 0x00, 0x08,
+        ];
+        let frame = |first: u8| {
+            let mut tu = Vec::new();
+            av1::write_obu(&[av1::OBU_TEMPORAL_DELIMITER << 3], &[], &mut tu);
+            av1::write_obu(&[av1::OBU_FRAME << 3], &[first, 0, 0, 1, 0], &mut tu);
+            tu
+        };
+        let mut stored = None;
+        // A key frame before any sequence header: no header to put in front.
+        let (body, key) = av1_unit(&frame(0x10), &mut stored).unwrap();
+        assert!(key);
+        assert_eq!(av1::parse_obus(&body).unwrap()[0].obu_type, av1::OBU_FRAME);
+        // A key frame with its header, in the start-code format of the AOM mapping: the
+        // temporal delimiter is gone, the header is stored.
+        let mut tu = SEQ.to_vec();
+        tu.extend_from_slice(&frame(0x10));
+        let obus = av1::parse_obus(&tu).unwrap();
+        let mut ts = Vec::new();
+        av1::to_start_code(&obus, &mut ts);
+        let (body, key) = av1_unit(&ts, &mut stored).unwrap();
+        assert!(key && stored.is_some());
+        let types: Vec<u8> = av1::parse_obus(&body)
+            .unwrap()
+            .iter()
+            .map(|o| o.obu_type)
+            .collect();
+        assert_eq!(types, [av1::OBU_SEQUENCE_HEADER, av1::OBU_FRAME]);
+        // A later key frame without it gets the stored one; an inter frame does not.
+        let (body, _) = av1_unit(&frame(0x10), &mut stored).unwrap();
+        assert!(body.starts_with(&SEQ));
+        let (body, key) = av1_unit(&frame(0x30), &mut stored).unwrap();
+        assert!(!key && !body.starts_with(&SEQ));
+        // Garbage is refused.
+        assert!(av1_unit(&[0xFF, 0xFF, 0xFF], &mut stored).is_none());
     }
 }

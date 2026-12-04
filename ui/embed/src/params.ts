@@ -102,6 +102,8 @@ export function refusal(code: number | undefined): string {
       return 'This stream, or this part of its archive, is not available.';
     case 400:
       return 'The server did not accept the request. Check the tracks and from values in the address.';
+    case 422:
+      return 'This browser cannot play the video of this stream in realtime. Try Safari for H.265, or Chrome, Edge or Firefox for AV1.';
     case 429:
       return 'Too many viewers right now. Try again in a moment.';
     case 503:
@@ -109,4 +111,30 @@ export function refusal(code: number | undefined): string {
     default:
       return 'The stream could not be played.';
   }
+}
+
+/**
+ * The ICE servers of the `Link` headers a WHEP endpoint sends (RFC 9725 section 4.6):
+ * `<turn:host?transport=udp>; rel="ice-server"; username="u"; credential="p"`. Several headers
+ * reach the page joined by commas. Links of other relations are left out.
+ */
+export function iceServers(header: string | null): RTCIceServer[] {
+  const out: RTCIceServer[] = [];
+  if (!header) return out;
+  const link = /<([^>]*)>((?:\s*;\s*[A-Za-z-]+\s*=\s*(?:"(?:[^"\\]|\\.)*"|[^;,\s]*))*)/g;
+  const param = /;\s*([A-Za-z-]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;,\s]*))/g;
+  for (const m of header.matchAll(link)) {
+    const url = m[1].trim();
+    if (!/^(stun|stuns|turn|turns):/.test(url)) continue;
+    const params: Record<string, string> = {};
+    for (const p of m[2].matchAll(param)) {
+      params[p[1].toLowerCase()] = p[2] !== undefined ? p[2].replace(/\\(.)/g, '$1') : p[3];
+    }
+    if (params.rel !== 'ice-server') continue;
+    const server: RTCIceServer = { urls: url };
+    if (params.username !== undefined) server.username = params.username;
+    if (params.credential !== undefined) server.credential = params.credential;
+    out.push(server);
+  }
+  return out;
 }

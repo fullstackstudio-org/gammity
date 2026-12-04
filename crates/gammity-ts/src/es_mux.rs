@@ -1,4 +1,5 @@
-//! A small MPEG-TS muxer for elementary streams (one program): H.264, H.265, AV1 and AAC.
+//! A small MPEG-TS muxer for elementary streams (one program): H.264, H.265, AV1, AAC and
+//! Opus.
 //!
 //! Inputs that receive elementary streams instead of a transport stream (RTSP cameras send
 //! H.264/H.265 and AAC over RTP) use [`EsMuxer`] to turn access units into an SPTS that the
@@ -63,6 +64,13 @@ pub enum EsCodec {
         /// The AV1 video descriptor payload (4 bytes).
         descriptor: [u8; 4],
     },
+    /// Opus as the "Opus in MPEG-TS" mapping defines it (stream type 0x06 with the
+    /// `Opus` registration descriptor and the Opus audio descriptor, `stream_id` 0xBD). The
+    /// frames are access units with their control headers ([`opus_access_unit`]).
+    Opus {
+        /// `channel_config_code` of the Opus audio descriptor: the channel count for 1 or 2.
+        channel_config_code: u8,
+    },
 }
 
 impl EsCodec {
@@ -73,7 +81,7 @@ impl EsCodec {
             Self::H264 => 0x1B,
             Self::H265 => 0x24,
             Self::Aac(_) => 0x0F,
-            Self::Av1 { .. } => 0x06,
+            Self::Av1 { .. } | Self::Opus { .. } => 0x06,
         }
     }
 
@@ -95,6 +103,18 @@ impl EsCodec {
                 Descriptor {
                     tag: crate::av1::VIDEO_DESCRIPTOR_TAG,
                     data: descriptor.to_vec(),
+                },
+            ],
+            Self::Opus {
+                channel_config_code,
+            } => vec![
+                Descriptor {
+                    tag: crate::descriptor::tag::REGISTRATION,
+                    data: b"Opus".to_vec(),
+                },
+                Descriptor {
+                    tag: crate::descriptor::tag::EXTENSION,
+                    data: vec![crate::descriptor::EXT_TAG_OPUS_AUDIO, *channel_config_code],
                 },
             ],
             _ => Vec::new(),
@@ -203,8 +223,9 @@ impl EsMuxer {
         let mut audio_ids = 0xC0u8;
         let mut tracks: Vec<Track> = Vec::with_capacity(codecs.len());
         for (i, codec) in codecs.iter().enumerate() {
-            let stream_id = if matches!(codec, EsCodec::Av1 { .. }) {
-                crate::av1::STREAM_ID
+            let stream_id = if matches!(codec, EsCodec::Av1 { .. } | EsCodec::Opus { .. }) {
+                // private_stream_1
+                0xBD
             } else if codec.is_video() {
                 video_ids = video_ids.wrapping_add(1);
                 video_ids - 1
@@ -629,6 +650,25 @@ pub fn adts(config: &AacConfig, frame: &[u8], out: &mut Vec<u8>) -> bool {
         0xFC, // buffer fullness 0x7FF (VBR), one raw data block
     ]);
     out.extend_from_slice(frame);
+    true
+}
+
+/// Appends one Opus packet as an "Opus in MPEG-TS" access unit: the control header (the
+/// 11-bit prefix `0x3FF`, no trim or extension fields, the packet size as a run of `0xFF`
+/// bytes and a final byte below 255), then the packet. Returns `false` (and writes nothing)
+/// for an empty packet.
+pub fn opus_access_unit(packet: &[u8], out: &mut Vec<u8>) -> bool {
+    if packet.is_empty() {
+        return false;
+    }
+    out.extend_from_slice(&[0x7F, 0xE0]);
+    let mut size = packet.len();
+    while size >= 255 {
+        out.push(0xFF);
+        size -= 255;
+    }
+    out.push(size as u8);
+    out.extend_from_slice(packet);
     true
 }
 
@@ -1192,5 +1232,44 @@ mod tests {
                 .iter()
                 .any(|p| p.pid() == 0x100 && p.pcr().is_some())
         );
+    }
+
+    #[test]
+    fn opus_tracks_carry_the_opus_descriptors_and_control_headers() {
+        let mut au = Vec::new();
+        assert!(!opus_access_unit(&[], &mut au));
+        assert!(opus_access_unit(&[0xFC; 300], &mut au));
+        // Prefix, 300 = 255 + 45.
+        assert_eq!(&au[..4], &[0x7F, 0xE0, 0xFF, 45]);
+        assert_eq!(au.len(), 4 + 300);
+        let mut mux = EsMuxer::new(&[EsCodec::Opus {
+            channel_config_code: 2,
+        }])
+        .unwrap();
+        let mut out = Vec::new();
+        assert!(mux.write(
+            &EsFrame {
+                track: 0,
+                pts: 90_000,
+                dts: 90_000,
+                keyframe: true,
+                data: &au,
+            },
+            0,
+            &mut out,
+        ));
+        let mut pmt = None;
+        let mut asm = SectionAssembler::new();
+        for p in packets(&out) {
+            if p.pid() == PMT_PID {
+                asm.push(&p, |s| pmt = Some(Pmt::parse(s).unwrap()));
+            }
+        }
+        let pmt = pmt.unwrap();
+        assert_eq!(pmt.streams[0].stream_type, 0x06);
+        assert_eq!(pmt.streams[0].codec(), crate::Codec::Opus);
+        let pes = pes_of(&out, 0x100);
+        assert_eq!(pes.len(), 1);
+        assert_eq!(pes[0].2, au);
     }
 }

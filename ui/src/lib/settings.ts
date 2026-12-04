@@ -137,11 +137,26 @@ export const MENU: { title: string; sections: Section[] }[] = [
             intro: 'Without a listener the RTSP server is off. Players open rtsp://host:port/<name> of an RTSP output; add TLS for RTSPS.',
             only: ['listeners'],
           },
+          {
+            path: 'webrtc',
+            title: 'WebRTC server',
+            intro: 'Runs while a stream has a WebRTC (WHEP) output. Open this UDP port in the firewall; behind NAT, enter the public address viewers reach. A TCP port helps viewers on networks that block UDP.',
+            only: ['listen', 'tcp_listen', 'public_ips', 'stun_server'],
+          },
           { path: 'srt', title: 'SRT', intro: 'One port for all SRT outputs; callers pick the stream by stream id.', only: ['port'] },
           { path: 'srt', title: 'Shared SRT port', only: ['interface', 'default_stream'], advanced: true, parent: 'SRT' },
           { path: 'http', title: 'Playlist', intro: 'An M3U playlist of the streams that players and middleware can load.', only: ['playlist'] },
           { path: 'http', title: 'Cross-origin and proxies', intro: 'Reverse proxies in front of gammity, and which other websites may call the API or embed the player.', only: ['trusted_proxies', 'cors_origins', 'embed_origins', 'metrics_public'], advanced: true, parent: 'Listeners' },
           { path: 'rtmp', title: 'RTMP publishing', only: ['app', 'max_connections', 'max_connections_per_ip'], advanced: true, parent: 'RTMP server' },
+          { path: 'webrtc', title: 'WebRTC viewers', only: ['max_sessions', 'max_sessions_per_ip'], advanced: true, parent: 'WebRTC server' },
+          {
+            path: 'webrtc',
+            title: 'STUN and TURN for viewers',
+            intro: 'Servers the player uses to reach gammity from behind strict NAT or firewalls. A TURN server with a shared secret (coturn use-auth-secret, eturnal) gets short-lived credentials per viewer.',
+            only: ['ice_servers'],
+            advanced: true,
+            parent: 'WebRTC server',
+          },
           { path: 'rtsp', title: 'RTSP playback', only: ['max_connections', 'max_connections_per_ip', 'session_timeout_s', 'udp_port_min', 'udp_port_max'], advanced: true, parent: 'RTSP server' },
           { path: 'settings', title: 'Network tuning', intro: 'How gammity reads and sends packets on the network. The defaults suit almost every host; change them only when Optimize advises it.', only: ['net', 'udp_flush_ms', 'udp_read_ms', 'http_flush_ms', 'flush_ms'], advanced: true, collapsed: true },
         ],
@@ -480,7 +495,7 @@ export const HIDDEN_KEYS: Record<string, string[]> = {
 };
 
 /** The objects of the config the forms are responsible for; every key of them must be in a group. */
-export const COVERED_OBJECTS = ['settings', 'http', 'auth', 'logging', 'epg', 'monitoring', 'ui', 'rtmp', 'rtsp', 'srt', 'link', 'cluster', 'drm', 'hooks'];
+export const COVERED_OBJECTS = ['settings', 'http', 'auth', 'logging', 'epg', 'monitoring', 'ui', 'rtmp', 'rtsp', 'webrtc', 'srt', 'link', 'cluster', 'drm', 'hooks'];
 
 /** Top-level keys that have a home in a section on their own (a list, or a block with its own page). */
 export const COVERED_TOP_LEVEL = ['users', 'api_tokens', 'cas', 'softcam', 'descramble'];

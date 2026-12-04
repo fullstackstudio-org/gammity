@@ -8,8 +8,8 @@
 //!
 //! The page is a template (`ui/embed/`, built into `ui/dist/embed/`) that gets the playback
 //! facts of the stream filled in as one `data-config` attribute: the playlist of the stream's
-//! HLS output, the address of the archive if the stream records one and the WHEP address if one
-//! is on offer. The script reads the rest from the page's own query string and passes `token`,
+//! HLS output, the address of the archive if the stream records one and the WHEP address of its
+//! `webrtc` output if it has one (a stream with only a `webrtc` output plays realtime). The script reads the rest from the page's own query string and passes `token`,
 //! `tracks` and `alang` on to every media request, so what the viewer is allowed to see is
 //! decided where it always is: by the access gate of the play router.
 //!
@@ -128,24 +128,33 @@ async fn page(
         // A selection filters TS packets; an encrypted output cannot be filtered.
         .filter(|e| !(tracks && e.cipher().is_some()));
     let has_archive = state.dvr.as_ref().is_some_and(|d| d.has_archive(stream));
-    let Some((stream_id, output)) = endpoint
+    // The WHEP endpoint of a `webrtc` output (AD-66), for `mode=realtime`.
+    let whep = state.registry.webrtc().endpoint_of(stream);
+    let realtime = whep
+        .as_deref()
+        .and_then(|w| state.registry.webrtc().lookup(w))
+        .map(|(t, _)| (t.stream, t.output, AccessProtocol::WebRtc));
+    let Some((stream_id, output, protocol)) = endpoint
         .as_ref()
-        .map(|e| (e.stream().clone(), e.output().clone()))
-        .or_else(|| has_archive.then(|| (StreamId::new(stream), OutputId::new(DVR_OUTPUT))))
+        .map(|e| (e.stream().clone(), e.output().clone(), AccessProtocol::Hls))
+        .or_else(|| {
+            has_archive.then(|| {
+                (
+                    StreamId::new(stream),
+                    OutputId::new(DVR_OUTPUT),
+                    AccessProtocol::Hls,
+                )
+            })
+        })
+        // A stream that only plays over WebRTC: the page plays realtime.
+        .or_else(|| realtime.filter(|_| !tracks))
     else {
         return no_player(tracks);
     };
 
     // The same question the media requests will ask.
     if let Err(response) = admit_probe(
-        state,
-        uri,
-        headers,
-        peer,
-        &stream_id,
-        &output,
-        AccessProtocol::Hls,
-        true,
+        state, uri, headers, peer, &stream_id, &output, protocol, true,
     )
     .await
     {
@@ -161,8 +170,7 @@ async fn page(
             .as_ref()
             .is_some_and(|e| e.low_latency_status().is_some()),
         dvr: has_archive.then(|| format!("/dvr/{stream}")),
-        // The WHEP endpoint of the stream (task 16.1) is offered here once it exists.
-        whep: None,
+        whep,
     };
     let Some(template) = ui::embed_template() else {
         return text(
@@ -182,7 +190,7 @@ fn no_player(tracks: bool) -> Response {
         if tracks {
             "no such stream, or it has no HLS output with TS segments for a track selection\n"
         } else {
-            "no such stream, or it has no output a browser can play (HLS)\n"
+            "no such stream, or it has no output a browser can play (HLS or WebRTC)\n"
         },
     )
 }

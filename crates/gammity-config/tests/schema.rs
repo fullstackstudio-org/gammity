@@ -99,6 +99,7 @@ fn schema_is_strict_and_complete() {
             "preview",
             "rtmp",
             "rtsp",
+            "webrtc",
             "modulator",
             "http_push",
             "link"

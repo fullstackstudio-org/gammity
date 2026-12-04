@@ -177,6 +177,7 @@ pub fn effective_policy<'a>(config: &'a Config, stream: &str, output: &str) -> &
         Output::Srt(r) if r.id == output => r.play.as_ref(),
         Output::Rtmp(r) if r.id == output => r.play.as_ref(),
         Output::Rtsp(r) if r.id == output => r.play.as_ref(),
+        Output::WebRtc(r) if r.id == output => r.play.as_ref(),
         _ => None,
     });
     from_output.or(s.play.as_ref()).unwrap_or(&config.auth.play)

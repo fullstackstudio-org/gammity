@@ -9,6 +9,7 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Added
 
+<<<<<<< HEAD
 - **Hooks: your own code at fixed points, without forking**, with a page per hook ([docs/hooks.md](docs/hooks.md)). A hook is an HTTP endpoint that gammity calls with a signed, versioned JSON request (`X-Gammity-Hook`, `X-Gammity-Hook-Version`, `X-Gammity-Delivery` and, with a `secret`, `X-Gammity-Signature`: HMAC-SHA256 over `<t>.<body>`), with a time-out, a limit on parallel calls and a circuit breaker per endpoint. Never on the packet path. Endpoints live in `hooks.endpoints` and apply live. Three new hook points:
   - **`input.resolve`** ([docs](docs/hooks-input-resolve.md)): `inputs[].resolve` on `http`, `hls` and `rtsp` inputs and on `rtmp` and `srt` inputs in caller mode asks the hook for the address and credentials (a signed CDN URL, an SRT passphrase from a vault) on every connect and when the address was refused, and an HLS input refreshes it before it expires. Answers are cached by `ttl_s` or `cache_s`, an old answer is used while the hook fails (`max_stale_s`), then `on_error` (`fail` or the configured address) decides. The answer is checked (scheme per type, `allowed_hosts`, no loopback or link-local addresses unless listed, DNS answers included); `GET /streams/{id}/status` shows `resolve` per input.
   - **`config.validate`** ([docs](docs/hooks-config-validate.md)): validators are asked about every change through the API or the dashboard (and dry runs) after the built-in checks, and may refuse it with problems that show up in the usual `422`; `on_error` is `allow` or `deny`. The config file, startup, reload and shared cluster config never ask validators.
@@ -58,6 +59,19 @@ All notable changes to gammity are documented in this file. The format is based 
   outputs and warns for HLS TS segments, RTMP push and previews. The dashboard offers AV1 where the node can encode it,
   with a line on browser support; a ladder made with AV1 gets fMP4 HLS outputs. See [docs/av1.md](docs/av1.md).
   The GPU command lines are built from the ffmpeg 8.0 option tables and have not run on an AV1-capable GPU.
+### Added
+
+- WebRTC (WHEP) output: H.265 (RFC 7798) and AV1 video pass through to browsers that offer the codec; a browser
+  without it gets `422` and the embeddable player falls back to HLS. Every IRAP picture or key frame carries its
+  parameter sets or sequence header.
+- WebRTC: ICE over TCP (RFC 6544, passive candidates, RFC 4571 framing) on `webrtc.tcp_listen`, for viewers on
+  networks that block UDP.
+- WebRTC: `webrtc.ice_servers` hands STUN and TURN servers to the viewers as WHEP `Link` headers (RFC 9725), with
+  fixed credentials or short-lived TURN REST credentials from a shared secret (coturn `use-auth-secret`,
+  eturnal). An `OPTIONS` request on the WHEP endpoint returns them to admitted viewers; the embeddable player uses
+  them. See [docs/webrtc.md](docs/webrtc.md).
+- MPEG-TS: an `EsCodec::Opus` for the ES muxer, with the Opus registration and extension descriptors and control
+  headers.
 
 ### Changed
 
@@ -102,6 +116,19 @@ A fix release: servers on 0.7.0 can update with `gammity update` again.
   now prints the single line `gammity X.Y.Z` when its output is not a terminal (`--verbose` adds the build details),
   the updater reads only the first line, and the release workflow checks the line. A 0.7.0 server updates straight
   to this release; to install 0.8.0 itself on 0.7.0, use the install script or replace the binary by hand.
+=======
+- WebRTC (WHEP) output: H.265 (RFC 7798) and AV1 video pass through to browsers that offer the codec; a browser
+  without it gets `422` and the embeddable player falls back to HLS. Every IRAP picture or key frame carries its
+  parameter sets or sequence header.
+- WebRTC: ICE over TCP (RFC 6544, passive candidates, RFC 4571 framing) on `webrtc.tcp_listen`, for viewers on
+  networks that block UDP.
+- WebRTC: `webrtc.ice_servers` hands STUN and TURN servers to the viewers as WHEP `Link` headers (RFC 9725), with
+  fixed credentials or short-lived TURN REST credentials from a shared secret (coturn `use-auth-secret`,
+  eturnal). An `OPTIONS` request on the WHEP endpoint returns them to admitted viewers; the embeddable player uses
+  them. See [docs/webrtc.md](docs/webrtc.md).
+- MPEG-TS: an `EsCodec::Opus` for the ES muxer, with the Opus registration and extension descriptors and control
+  headers.
+>>>>>>> whep-0.8.3
 
 ## [0.8.0] - 2026-12-03
 
@@ -124,6 +151,24 @@ transcoding profiles, media variants, cluster maintenance, viewer countries and 
 
 ### Added
 
+- **WebRTC playback (WHEP)**: a new output type `webrtc` plays a stream in browsers with sub-second latency over
+  standard WHEP signalling: `POST {path}/whep` (default `/webrtc/{stream}/whep`, or the short `/whep/{stream}`) with
+  an SDP offer answers `201` with the SDP answer, a session URL to `DELETE` and an `ETag`; `OPTIONS` answers the CORS
+  preflight; `PATCH` (trickle ICE) is `405`. Media flow over one shared UDP port (`webrtc.listen`, default
+  `0.0.0.0:8189`, open it in the firewall) with ICE-lite, DTLS-SRTP and RTP: H.264 is sent as it is (RFC 6184, the
+  stream's own profile is offered first), Opus audio as it is; no transcoding. A stream without Opus audio plays
+  without sound (note `audio_unavailable`; add an Opus track with inline transcoding), video other than H.264 gives
+  `unsupported_codec` with a pointer to an H.264 rendition, B-frames are noted. Viewers start at a keyframe (the
+  cached one when it is at most 500 ms old, else the next), keyframe requests (PLI/FIR) pause that viewer's video
+  until the next IDR picture, NACKs are answered from the send buffer. Access goes through the gate with protocol
+  `webrtc` (tokens, policies, backends, `max_duration`, re-checks), each viewer is a session (bytes, frames, user
+  agent, close by admin), `max_clients` per output and `webrtc.max_sessions` / `max_sessions_per_ip` over the server.
+  Host candidates come from `webrtc.public_ips` or the route to the viewer; `webrtc.stun_server` adds a
+  server-reflexive candidate behind NAT. The embeddable player plays it with `?mode=realtime` (and by default when
+  WebRTC is the stream's only live output); the dashboard offers the output as *WebRTC (WHEP)*, lists the WHEP and
+  realtime player addresses and has a *WebRTC server* settings group; the balancer redirects `/lb/whep/{stream}`
+  too. The WebRTC stack is pure Rust (str0m with the dimpl DTLS stack and RustCrypto; certificates through rcgen on
+  ring): no OpenSSL, no aws-lc. See [docs/webrtc.md](docs/webrtc.md).
 - **Saved DVB scans on the server**: every scan that ends with services is written to `<data_dir>/scans/<adapter>-<UTC time>.json`
   (atomically, readable by the server's user only) with its metadata (adapter, device, delivery system, frequency range,
   times, transponder and service counts) and the whole result; the newest 50 are kept. New API: `GET /scans` (newest first,

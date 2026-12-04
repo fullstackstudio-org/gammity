@@ -5776,6 +5776,64 @@
         }
       ]
     },
+    "IceServer": {
+      "additionalProperties": false,
+      "description": "A STUN or TURN server for viewers. A TURN server needs credentials: a fixed\n`username` and `password`, or the `secret` it shares with gammity for short-lived\ncredentials (the TURN REST API of coturn's `use-auth-secret` and eturnal).",
+      "properties": {
+        "credential_ttl_s": {
+          "default": 86400,
+          "description": "How long credentials made from `secret` stay valid, in seconds. A TURN session ends\nwhen they expire, so this is also the longest a relayed viewer can watch. Default:\n86400 (one day).",
+          "format": "uint32",
+          "maximum": 604800,
+          "minimum": 60,
+          "type": "integer"
+        },
+        "password": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Fixed TURN password (with `username`). Every viewer sees it."
+        },
+        "secret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The shared secret of the TURN server (`static-auth-secret` in coturn): every viewer\ngets its own credentials that expire after `credential_ttl_s`."
+        },
+        "urls": {
+          "description": "`stun:`, `turn:` or `turns:` URLs of one server, for example\n`turn:turn.example.net:3478?transport=udp` and `turns:turn.example.net:443?transport=tcp`.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array"
+        },
+        "username": {
+          "description": "Fixed TURN user name (with `password`).",
+          "maxLength": 255,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "urls"
+      ],
+      "type": "object"
+    },
     "ImageAudioCodec": {
       "description": "Audio codec of the silent track of an image input.",
       "oneOf": [
@@ -10559,6 +10617,90 @@
             },
             "type": {
               "const": "rtsp",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "WebRTC playback over WHEP from the WebRTC server of gammity (`webrtc`).",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "Disabled outputs are not started.",
+              "type": "boolean"
+            },
+            "filter": {
+              "$ref": "#/$defs/ComponentFilter",
+              "description": "Which components of the stream this output carries, by type (`{ \"drop\": [...] }` or\n`{ \"keep\": [...] }`), applied after the stream's processing. See \"Component filters\" in\ndocs/outputs.md."
+            },
+            "id": {
+              "description": "Output id, unique within the stream.",
+              "type": "string"
+            },
+            "max_clients": {
+              "description": "Maximum number of simultaneous viewers. Default: unlimited (`webrtc.max_sessions`\nstill applies).",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "URL path of the output; the WHEP endpoint is `{path}/whep`. Default: `/webrtc/{id}`\nwith the stream id.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "play": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlayPolicy"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Access policy for viewers of this output; replaces the stream's `play` and\n`auth.play`. The backend gets the token from `?token=` of the WHEP address."
+            },
+            "rendition": {
+              "description": "Only for a stream with `transcode`: which part of the stream this output carries, a\nrendition id or `source` (the stream before transcoding). Default: the primary (first)\nrendition.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "stage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The stage of a placed stream this output runs with: `ingest` (on the node\nthat ingests the stream) or `deliver` (on every node of the stream's deliver groups).\nDefault: `deliver`. Only for streams with `placement`."
+            },
+            "standby": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputStandby"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "In a hot-standby pair (`cluster.standby`): `active_only` serves viewers only\non the active node, `always` on both. Default: `always`. Without `cluster.standby` it\nhas no effect."
+            },
+            "type": {
+              "const": "webrtc",
               "type": "string"
             }
           },
@@ -16117,6 +16259,63 @@
       ],
       "description": "The `video` of a rendition override: `\"copy\"` or the video fields that change."
     },
+    "WebRtcConfig": {
+      "additionalProperties": false,
+      "description": "The WebRTC server: one UDP port shared by every viewer of every `webrtc` output. It runs\nwhile at least one stream has a `webrtc` output.",
+      "properties": {
+        "ice_servers": {
+          "description": "STUN and TURN servers handed to viewers (WHEP `Link` headers), for viewers whose\nnetwork lets nothing through to `listen` but a relay. gammity does not relay itself:\nrun a TURN server such as coturn or eturnal.",
+          "items": {
+            "$ref": "#/$defs/IceServer"
+          },
+          "type": "array"
+        },
+        "listen": {
+          "default": "0.0.0.0:8189",
+          "description": "UDP address the media leaves from and the viewers' ICE checks arrive at. Default:\n`0.0.0.0:8189`. Open this UDP port in the firewall.",
+          "type": "string"
+        },
+        "max_sessions": {
+          "default": 512,
+          "description": "Most viewers at the same time over all `webrtc` outputs.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_sessions_per_ip": {
+          "default": 16,
+          "description": "Most viewers at the same time from one client address.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "public_ips": {
+          "description": "Addresses announced to viewers as ICE host candidates (with the port of `listen`): the\npublic addresses of this machine, or of the NAT in front of it (1:1 NAT, cloud\ninstances). Default: the address the viewer's own request reached, as the routing\ntable of this machine sees it.",
+          "items": {
+            "format": "ip",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "stun_server": {
+          "description": "A STUN server (`host:port`) gammity asks for the public address of `listen`, offered\nto viewers as a server-reflexive candidate. Only needed behind a NAT whose public\naddress is not known in advance; it must keep the port (a full-cone or port-preserving\nNAT), else forward the port and use `public_ips`.",
+          "maxLength": 255,
+          "minLength": 3,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tcp_listen": {
+          "description": "TCP address for ICE over TCP (RFC 6544): viewers whose network blocks UDP connect here\ninstead (passive TCP candidates, announced with the same addresses as the UDP ones).\nOff when not set. Media over TCP stalls on packet loss, so UDP stays the first choice.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "WebhookEvent": {
       "description": "An event a webhook can be told about.",
       "oneOf": [
@@ -16522,6 +16721,11 @@
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
+    },
+    "webrtc": {
+      "$ref": "#/$defs/WebRtcConfig",
+      "default": {},
+      "description": "The WebRTC server (WHEP playback, outputs of type `webrtc`): its UDP port and the\naddresses it announces to viewers."
     }
   },
   "required": [

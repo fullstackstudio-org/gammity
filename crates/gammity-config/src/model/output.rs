@@ -13,6 +13,7 @@ use super::{
     link::LinkOutput,
     push::{HttpPush, HttpPushOutput},
     rtsp::RtspOutput,
+    webrtc::WebRtcOutput,
 };
 use crate::secret::Secret;
 
@@ -39,6 +40,9 @@ pub enum Output {
     Rtmp(RtmpOutput),
     /// RTSP playback from the RTSP server of gammity (`rtsp.listeners`).
     Rtsp(RtspOutput),
+    /// WebRTC playback over WHEP from the WebRTC server of gammity (`webrtc`).
+    #[serde(rename = "webrtc")]
+    WebRtc(WebRtcOutput),
     /// A DVB modulator card (experimental, see `docs/modulators.md`).
     Modulator(ModulatorOutput),
     /// MPEG-TS pushed over one long HTTP request to a server (`POST` or `PUT`).
@@ -62,6 +66,7 @@ impl Output {
             Self::Preview(o) => &o.id,
             Self::Rtmp(o) => &o.id,
             Self::Rtsp(o) => &o.id,
+            Self::WebRtc(o) => &o.id,
             Self::Modulator(o) => &o.id,
             Self::HttpPush(o) => &o.id,
             Self::Link(o) => &o.id,
@@ -81,6 +86,7 @@ impl Output {
             Self::Preview(o) => &o.filter,
             Self::Rtmp(o) => &o.filter,
             Self::Rtsp(o) => &o.filter,
+            Self::WebRtc(o) => &o.filter,
             Self::Modulator(o) => &o.filter,
             Self::HttpPush(o) => &o.filter,
             Self::Link(o) => &o.filter,
@@ -106,6 +112,7 @@ impl Output {
             Self::Preview(_) => "preview",
             Self::Rtmp(_) => "rtmp",
             Self::Rtsp(_) => "rtsp",
+            Self::WebRtc(_) => "webrtc",
             Self::Modulator(_) => "modulator",
             Self::HttpPush(_) => "http_push",
             Self::Link(_) => "link",
@@ -125,6 +132,7 @@ impl Output {
             Self::Preview(o) => o.enabled,
             Self::Rtmp(o) => o.enabled,
             Self::Rtsp(o) => o.enabled,
+            Self::WebRtc(o) => o.enabled,
             Self::Modulator(o) => o.enabled,
             Self::HttpPush(o) => o.enabled,
             Self::Link(o) => o.enabled,
@@ -141,6 +149,7 @@ impl Output {
             Self::Dash(o) => (&o.path, "/dash/{id}"),
             Self::Icecast(o) => (&o.path, "/radio/{id}"),
             Self::Preview(o) => (&o.path, "/preview/{id}.jpg"),
+            Self::WebRtc(o) => (&o.path, "/webrtc/{id}"),
             Self::Udp(_)
             | Self::Srt(_)
             | Self::Rtmp(_)
@@ -183,6 +192,7 @@ impl Output {
             Self::Preview(o) => o.stage,
             Self::Rtmp(o) => o.stage,
             Self::Rtsp(o) => o.stage,
+            Self::WebRtc(o) => o.stage,
             Self::Modulator(o) => o.stage,
             Self::HttpPush(o) => o.stage,
             Self::Link(o) => o.stage,
@@ -211,6 +221,7 @@ impl Output {
             Self::Preview(o) => &o.rendition,
             Self::Rtmp(o) => &o.rendition,
             Self::Rtsp(o) => &o.rendition,
+            Self::WebRtc(o) => &o.rendition,
             Self::Modulator(o) => &o.rendition,
             Self::HttpPush(o) => &o.rendition,
             Self::Link(o) => &o.rendition,
@@ -228,6 +239,7 @@ impl Output {
             Self::Preview(o) => &mut o.rendition,
             Self::Rtmp(o) => &mut o.rendition,
             Self::Rtsp(o) => &mut o.rendition,
+            Self::WebRtc(o) => &mut o.rendition,
             Self::Modulator(o) => &mut o.rendition,
             Self::HttpPush(o) => &mut o.rendition,
             Self::Link(o) => &mut o.rendition,
@@ -285,6 +297,7 @@ impl Output {
             Self::Preview(o) => o.standby,
             Self::Rtmp(o) => o.standby,
             Self::Rtsp(o) => o.standby,
+            Self::WebRtc(o) => o.standby,
             Self::Modulator(o) => o.standby,
             Self::HttpPush(o) => o.standby,
             Self::Link(_) => None,

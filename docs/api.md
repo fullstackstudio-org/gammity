@@ -1975,6 +1975,9 @@ GET /playlist.m3u
 GET /embed/{stream}
 GET /{stream}/embed.html
 GET /embed-assets/{file}
+POST /webrtc/{stream}/whep
+POST /whep/{stream}
+DELETE /webrtc/{stream}/whep/{token}
 GET /{stream}/media_info.json
 GET /{stream}/recording_status.json
 ```
@@ -1986,11 +1989,16 @@ requester may play, on listeners with the `play` role when `http.playlist.enable
 [operations.md](operations.md).
 
 `GET /embed/{stream}` and `GET /{stream}/embed.html` are the embeddable player page of a stream with an HLS output
-(or an archive, for `?from=`), `GET /embed-assets/{file}` its script and styles; on listeners with the `play` role,
+(or an archive, for `?from=`, or a `webrtc` output, for `?mode=realtime`), `GET /embed-assets/{file}` its script and styles; on listeners with the `play` role,
 under the access rules of a play request. `?tracks=` and `?alang=` on the HTTP-TS, HLS and DVR segment routes
 deliver only the chosen streams (`400` for a malformed value); the session of a viewer lists them under `query`.
 The framing origins are `http.embed_origins`. See
 [operations.md](operations.md#embeddable-player-and-track-selection) and [track-selection.md](track-selection.md).
+
+`POST {path}/whep` (default path `/webrtc/{stream}`, short form `/whep/{stream}`) is the WHEP endpoint of a `webrtc`
+output: an SDP offer (`Content-Type: application/sdp`) is answered `201` with the SDP answer, `Location` (the session
+URL, `DELETE` ends it) and `ETag`; `OPTIONS` is the CORS preflight, `PATCH` is `405` (no trickle ICE). On listeners
+with the `play` role, under the access rules of a play request (protocol `webrtc`). See [webrtc.md](webrtc.md).
 
 `GET /{stream}/media_info.json` and `GET /{stream}/recording_status.json` answer in Flussonic's shape for middleware
 made for Flussonic (with `settings.dvr.flussonic_urls`, on listeners with the `play` role); see
@@ -2969,7 +2977,7 @@ DELETE /api/v1/sessions/{id}
 ```
 
 A session is one connected client: a viewer of an HTTP-TS output now, HLS, DASH and SRT callers later. Each
-`SessionInfo` has the stream and output, the `protocol` (`http_ts`, `hls`, `dash`, `srt`, `icecast`, `rtmp`, `rtsp`), the client `ip`
+`SessionInfo` has the stream and output, the `protocol` (`http_ts`, `hls`, `dash`, `srt`, `icecast`, `rtmp`, `rtsp`, `webrtc`), the client `ip`
 (`remote` adds the port when it is known), the `user_agent` (HTTP) or `peer_info` (SRT stream id and peer version),
 the `user` (from the access decision), the `client` (the [known client](known-clients.md) the address belongs to, `settings.known_clients`; follows the config live), `client_claimed` (the name the client gives itself: the `u` of an SRT stream id or a `client` query parameter; never checked, no part in access) `client_app` (the `a` of an SRT stream id), the `country` of the address ([geoip.md](geoip.md); absent when unknown), the request `query` parameters, `started_at_ms`, `age_s`, `bytes_sent` and
 `bitrate_bps` (the bytes of the last second, computed by the `StatsHub`). For a stream that is

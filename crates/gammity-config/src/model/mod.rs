@@ -30,6 +30,7 @@ mod stream;
 mod t2mi;
 mod transcode;
 mod ui;
+mod webrtc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -146,6 +147,7 @@ pub use stream::{
     StreamTot, TdtMode, Timestamps, default_initial_delay_s, default_no_data_after_ms,
     parse_fixed_offset,
 };
+pub use webrtc::{IceServer, WebRtcConfig, WebRtcOutput};
 
 pub use t2mi::{T2MI_PID_MAX, T2MI_PID_MIN, T2mi};
 pub use transcode::{
@@ -239,6 +241,11 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "defaults::is_default")]
     #[schemars(transform = defaults::default_schema::<RtspConfig>)]
     pub rtsp: RtspConfig,
+    /// The WebRTC server (WHEP playback, outputs of type `webrtc`): its UDP port and the
+    /// addresses it announces to viewers.
+    #[serde(default, skip_serializing_if = "defaults::is_default")]
+    #[schemars(transform = defaults::default_schema::<WebRtcConfig>)]
+    pub webrtc: WebRtcConfig,
     /// The shared SRT port: one UDP port for every `srt` output with `shared: true`; callers
     /// pick the stream with their SRT stream id. See docs/srt-shared-port.md.
     #[serde(default, skip_serializing_if = "defaults::is_default")]
@@ -293,6 +300,7 @@ impl Default for Config {
             ui: UiConfig::default(),
             rtmp: RtmpConfig::default(),
             rtsp: RtspConfig::default(),
+            webrtc: WebRtcConfig::default(),
             srt: SrtSharedConfig::default(),
             transcoders: Vec::new(),
             transcode_profiles: Vec::new(),
