@@ -94,6 +94,11 @@ usable for a channel that must not stutter:
 }
 ```
 
+On a stream that is [aligned across servers](alignment.md) the stable buffer keeps its place in front of the failover, and
+its delay counts as the server's smallest delay: the alignment adds only what it still needs, so no second is held twice.
+An unwritten `delay_s` then follows `align.min_s` (at least 10 s), see
+[Stable mode and failover](alignment.md#stable-mode-and-failover).
+
 ### Stable mode settings
 
 `stable` on an `hls`, `http`, `srt` or `udp` input:

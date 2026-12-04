@@ -48,7 +48,7 @@ and narrow it down with `-E`, as in the examples above.
 
 Tests that take more than about ten seconds are excluded from the quick tier by the `default-filter` of
 `[profile.default]` in `.config/nextest.toml`: the long e2e binaries (`seamless`, `ll_hls`, `dvb`, `cas`, `epg`,
-`subtitles`, `subtitles_ocr`, `multiplex`, `external_peers`, `scte35`, `preview`, `failover` of `gammity-e2e`), the
+`subtitles`, `subtitles_ocr`, `multiplex`, `external_peers`, `scte35`, `preview`, `failover`, `align` of `gammity-e2e`; the last runs a ten-minute measurement of [cluster alignment](alignment.md#measured)), the
 cluster election suite (lease timers), SRT interop with ffmpeg, SimulCrypt/BISS loops, the quality analyzer scan
 and a few other single tests. The file has one line per entry. A new test that takes longer than ten seconds
 under load belongs in that list (or should be made faster); the full tier always runs it.

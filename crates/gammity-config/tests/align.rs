@@ -497,3 +497,24 @@ fn retarget_values_parse() {
         Some(AlignRetarget::Manual)
     );
 }
+
+#[test]
+fn the_documented_example_loads_and_aligns_two_channels() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/align.json");
+    let loaded = gammity_config::load_file(path).unwrap();
+    assert!(
+        loaded.warnings.iter().all(|w| !w.is_error()),
+        "{:?}",
+        loaded.warnings
+    );
+    let config = &loaded.config;
+    assert_eq!(config.streams.len(), 2);
+    let sport = config.streams[1].align.as_ref().unwrap();
+    assert_eq!(sport.with, ["dvb-2", "cdn-1"]);
+    let news = effective_align(&config.streams[0], &config.settings).unwrap();
+    assert_eq!((news.min_s, news.max_s), (3, 45));
+    // The servers are written as `nodes[]` and still end up in the cluster.
+    assert_eq!(config.cluster.as_ref().unwrap().nodes.len(), 3);
+    let text = config.to_canonical_json();
+    assert_eq!(config, &load_str(&text).unwrap().config);
+}

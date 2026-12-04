@@ -1708,7 +1708,7 @@ Any dashboard role. The balancer of this node (see [cluster.md](cluster.md#the-b
 #### Cluster alignment
 
 Streams with `align` send the same channel at the same moment on every server of a set (see
-[cluster.md](cluster.md)). Everything below is read from memory (what the streams last reported and the last plan of
+[alignment.md](alignment.md)). Everything below is read from memory (what the streams last reported and the last plan of
 every align key); no request waits for another server. Answers only gain fields.
 
 `GET /api/v1/streams/{id}/status` has an `align` block for a stream with `align` that runs here: `key`, `state`

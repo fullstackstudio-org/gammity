@@ -18,7 +18,7 @@ experimental = ["setup-scripts"]
 [profile.default]
 default-filter = """
 all()
-- (package(gammity-e2e) & binary(/^(seamless|ll_hls|dvb|cas|epg|subtitles|subtitles_ocr|multiplex|external_peers|scte35|preview|failover|transcode_matrix|component_filter)$/))
+- (package(gammity-e2e) & binary(/^(seamless|ll_hls|dvb|cas|epg|subtitles|subtitles_ocr|multiplex|external_peers|scte35|preview|failover|transcode_matrix|component_filter|align)$/))
 - binary_id(gammity::cluster_election)
 - binary_id(gammity::cluster_shared)
 - binary_id(gammity::cluster_placement)
@@ -115,6 +115,11 @@ fail-fast = false
 # The longest tests are the one-minute LL-HLS reloads (~70 s under load) and the 20 seamless switches
 # (~90 s under load); a test that takes ten minutes is hung.
 slow-timeout = { period = "120s", terminate-after = 5 }
+
+# The alignment measurement runs a ten-minute window (about twelve minutes in all).
+[[profile.full.overrides]]
+filter = "package(gammity-e2e) & binary(=align)"
+slow-timeout = { period = "300s", terminate-after = 4 }
 
 [profile.full.junit]
 path = "junit.xml"

@@ -516,6 +516,10 @@ fn slug(name: &str) -> String {
 #[test]
 fn a_config_without_nodes_resolves_to_exactly_what_it_parsed_to() {
     for (name, doc) in known_configs().into_iter().chain(generated_configs()) {
+        // An example written in the `nodes` spelling is not a config without `nodes`.
+        if doc.get("nodes").is_some() {
+            continue;
+        }
         let loaded =
             load_value(&doc).unwrap_or_else(|e| panic!("{name}: a known config must load: {e}"));
         let c = loaded.config;
@@ -540,6 +544,10 @@ fn the_nodes_spelling_resolves_to_the_same_config() {
     let mut converted_any = 0;
     let mut relations: std::collections::BTreeMap<String, usize> = Default::default();
     for (name, doc) in known_configs().into_iter().chain(generated_configs()) {
+        // Already written in the `nodes` spelling (the examples that follow the docs).
+        if doc.get("nodes").is_some() {
+            continue;
+        }
         let before =
             load_value(&doc).unwrap_or_else(|e| panic!("{name}: a known config must load: {e}"));
         let converted = to_nodes(&doc);

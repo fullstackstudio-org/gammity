@@ -110,7 +110,7 @@ page first; one that must set up two-factor authentication (`auth.require_2fa`) 
 | EPG | What is on now and the health of the sources, see [epg.md](epg.md). |
 | Mosaic | Only when switched on under Settings > Features. The multiviewer wall, see [operations.md](operations.md#mosaic). |
 | Logs | The live server log: search, a level control, stream and module filters, follow live, pause, copy and download. |
-| Cluster | Only when the config has a `cluster`, link peers, upstreams or mirror rules. Tabs: Nodes, Topology, Jobs, Archives, Balancer, Link, Shared configuration and Settings; without a `cluster` in the config only Nodes and Link. See [link.md](link.md#the-link-in-the-dashboard) and [cluster.md](cluster.md). |
+| Cluster | Only when the config has a `cluster`, link peers, upstreams or mirror rules. Tabs: Nodes, Topology, Jobs, Archives, Balancer, Alignment, Link, Shared configuration and Settings; without a `cluster` in the config only Nodes and Link. See [link.md](link.md#the-link-in-the-dashboard), [cluster.md](cluster.md) and [alignment.md](alignment.md). |
 | Servers | Only when `ui.servers` lists other servers (the page is called All servers); the server switcher is in the page header. |
 | Settings | A vertical list of sections, see [Settings](#settings). |
 
@@ -396,6 +396,29 @@ word log). **Sessions** lists the viewers of the stream.
 
 The DVR archive (state, how far it reaches, recorded ranges, size, limits) and **Delete before...** for administrators
 sit with the recording settings, see [dvr.md](dvr.md).
+
+## Alignment
+
+[Cluster alignment](alignment.md) makes the servers of a cluster send the same channel at the same moment. It is turned on
+and watched in three places.
+
+- **The stream page, tab Cluster**, has the form section **Align across servers**: one switch, **Align with** (all
+  servers that run this channel, or a pick of servers and groups), **Shortest delay** and **Longest delay** with the
+  plain explanation of who gets which, and the advanced values under More options. After saving, a live line shows the
+  state, the delay, the distance to the group's target and the reason in words, and a table lists every server of the
+  set (server, delay, lag, state). **Tighten** asks first and says how much content the group skips. A stable input
+  shows its delay as following the shortest delay.
+- **The streams list** has the bulk recipe **Align across servers** (group Cluster) to turn it on for a selection,
+  change the values of streams that align, or turn it off.
+- **Nodes, Alignment** (`#/nodes/align`) lists every aligned channel of the cluster: how many servers are aligned ("3 of
+  3"), the group's target, the spread between the servers and the worst error. A row opens the servers of the channel;
+  **Not aligned** filters the channels that need a look; a selection can be tightened in one go. **Clocks** shows how
+  well each server's clock is known against the decider's, with a mark above 100 ms, and a note names servers that run
+  a version without alignment.
+
+![The Alignment tab under Nodes](images/dashboard/cluster-alignment.png)
+
+The defaults every aligned stream starts from are under Settings, Link & cluster, **Alignment defaults** (More options).
 
 ## DVB
 
