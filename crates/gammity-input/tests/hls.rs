@@ -983,3 +983,148 @@ async fn a_slow_but_working_link_plays_every_segment() {
         "no retry of a download in progress"
     );
 }
+
+/// A bound HLS input (`resolve`) sending what the hook answered.
+fn bound_hls(
+    answer_url: String,
+    mirrors: Vec<String>,
+    configured: String,
+) -> Arc<dyn gammity_core::SourceFactory> {
+    let resolver = common::Scripted::new(move |_| {
+        gammity_core::ResolveOutcome::Resolved(Arc::new(gammity_core::ResolvedTarget {
+            url: answer_url.clone(),
+            mirrors: mirrors.clone(),
+            headers: vec![("X-Answer".into(), "answer-value".into())],
+            credentials: gammity_core::ResolvedCredentials::default(),
+            valid_until: None,
+            origin: gammity_core::TargetOrigin::Fresh,
+            use_configured_credentials: true,
+            credential_hosts: vec!["127.0.0.1".into()],
+            guard: gammity_core::AddressGuard::any(),
+        }))
+    });
+    let input: gammity_config::model::Input = serde_json::from_value(serde_json::json!({
+        "type": "hls", "id": "h", "url": configured,
+        "headers": { "X-Test": "secret-value" },
+        "resolve": { "hook": "provider" }
+    }))
+    .unwrap();
+    common::bound(&input, resolver)
+}
+
+/// The headers of a bound input: a playlist fetched with credentials passes them on to the
+/// hosts it refers to (segments on a CDN host), like an input without `resolve` does; a
+/// mirror on another host that the hook named itself never gets the configured headers.
+#[tokio::test(flavor = "multi_thread")]
+async fn playlist_hosts_inherit_the_headers_but_a_foreign_hook_mirror_does_not() {
+    let pieces = Arc::new(pieces());
+    let segments = {
+        let pieces = Arc::clone(&pieces);
+        start_server(move |r| match r.path.as_str() {
+            "/seg0.ts" => Response::ok(pieces[0].clone()),
+            "/seg1.ts" => Response::ok(pieces[1].clone()),
+            "/index.m3u8" => Response::ok(playlist(
+                1,
+                0,
+                &[&extinf(0.2, "seg0.ts"), &extinf(0.2, "seg1.ts")],
+                true,
+            )),
+            _ => Response::status(404),
+        })
+        .await
+    };
+    // Host B (`localhost`) holds the segments the playlist on host A (`127.0.0.1`) names.
+    let b = |path: &str| format!("http://localhost:{}{path}", segments.port);
+    let origin = {
+        let entries = [extinf(0.2, &b("/seg0.ts")), extinf(0.2, &b("/seg1.ts"))];
+        start_server(move |r| match r.path.as_str() {
+            "/index.m3u8" => Response::ok(playlist(
+                1,
+                0,
+                &[entries[0].as_str(), entries[1].as_str()],
+                true,
+            )),
+            _ => Response::status(404),
+        })
+        .await
+    };
+    let len = pieces[0].len() + pieces[1].len();
+    let heads = |server: &TestServer| -> Vec<String> {
+        server
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.head.to_ascii_lowercase())
+            .collect()
+    };
+
+    // Without `resolve`: the configured headers go everywhere (unchanged).
+    let mut input = hls_input(origin.url("/index.m3u8"), serde_json::json!({}));
+    input
+        .headers
+        .insert("X-Test".into(), Secret::new("secret-value"));
+    let reg = registry();
+    let mut sub = subscribe(&reg, HlsFactory::new(&input).unwrap());
+    let (got, _, _) = collect(&mut sub, len, Duration::from_secs(10)).await;
+    assert_eq!(got.len(), len);
+    drop(sub);
+    let seen = heads(&segments);
+    assert!(!seen.is_empty());
+    assert!(
+        seen.iter().all(|h| h.contains("x-test: secret-value")),
+        "{seen:?}"
+    );
+    segments.log.lock().unwrap().clear();
+    origin.log.lock().unwrap().clear();
+
+    // Bound: the hook names host A; its playlist sends the input to host B, which inherits
+    // the configured and the answer's headers.
+    let factory = bound_hls(
+        origin.url("/index.m3u8"),
+        Vec::new(),
+        origin.url("/configured.m3u8"),
+    );
+    let reg = registry();
+    let mut sub = common::subscribe_arc(&reg, &factory);
+    let (got, _, _) = collect(&mut sub, len, Duration::from_secs(10)).await;
+    assert_eq!(got.len(), len);
+    drop(sub);
+    for (what, seen) in [("A", heads(&origin)), ("B", heads(&segments))] {
+        assert!(!seen.is_empty(), "{what} was not asked");
+        for h in &seen {
+            assert!(h.contains("x-test: secret-value"), "{what}: {h}");
+            assert!(h.contains("x-answer: answer-value"), "{what}: {h}");
+        }
+    }
+    segments.log.lock().unwrap().clear();
+    origin.log.lock().unwrap().clear();
+
+    // Bound: the hook names host A (refusing) and a mirror on host C (`localhost`): C and
+    // the segments its playlist names get the answer's headers, never the configured ones.
+    let factory = bound_hls(
+        origin.url("/missing.m3u8"),
+        vec![b("/index.m3u8")],
+        origin.url("/configured.m3u8"),
+    );
+    let reg = registry();
+    let mut sub = common::subscribe_arc(&reg, &factory);
+    let (got, _, _) = collect(&mut sub, len, Duration::from_secs(10)).await;
+    assert_eq!(got.len(), len);
+    drop(sub);
+    let seen = heads(&segments);
+    assert!(seen.iter().any(|h| h.contains("/seg0.ts")), "{seen:?}");
+    for h in &seen {
+        assert!(
+            !h.contains("x-test"),
+            "configured header sent to a hook mirror: {h}"
+        );
+        assert!(h.contains("x-answer: answer-value"), "{h}");
+    }
+    assert!(
+        heads(&origin)
+            .iter()
+            .all(|h| h.contains("x-test: secret-value")),
+        "the configured host keeps its headers"
+    );
+}

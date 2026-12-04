@@ -508,7 +508,7 @@ What can be shared (`share`, and `exclude` for parts of what is shared):
 
 | Selector | Shares |
 |---|---|
-| `auth`, `epg`, `monitoring`, `logging`, `ui`, `rtmp`, `descramble` | the whole section |
+| `auth`, `epg`, `monitoring`, `logging`, `ui`, `rtmp`, `descramble`, `hooks` | the whole section |
 | `users`, `api_tokens`, `streams`, `multiplexes`, `adapters`, `softcam`, `cas`, `transcoders`, `transcode_profiles` | every entry of the list |
 | `<section>.<key>`, for example `epg.sources`, `settings.failover`, `settings.quality`, `link.mirrors` | one key of a section (`settings` and `link` only this way; of `link` only `mirrors`, `srt` and `srt_passphrase`) |
 | `<list>:tag=<tag>` (streams, multiplexes), `<list>:id=<pattern>` (`*` matches any run of characters) | the entries of a list with that tag, or whose id matches |
@@ -517,7 +517,9 @@ What can be shared (`share`, and `exclude` for parts of what is shared):
 
 Never shared: `version`, `http`, `cluster` (except its `sync` and `groups`, see below), `settings.data_dir`,
 `link.peers`, `link.upstreams` and `link.srt_port` (a node's trust relations with servers outside the cluster are its
-own), and `settings.config_writable`. A list entry that a node holds locally and that a shared selector chooses (a
+own), `settings.config_writable` and `settings.hook_scripts` (the switch for [local hook scripts](hooks-scripts.md): never
+shared, because it decides whether a node runs code of its own; a script endpoint in a shared `hooks` section does nothing on
+a node that has not turned scripts on in its own file). A list entry that a node holds locally and that a shared selector chooses (a
 local stream tagged `news` above) is replaced by the shared one with the same id in its place, or removed when the
 document has none; shared entries the node does not have yet are appended. A local entry that no selector chooses
 stays.
@@ -536,6 +538,10 @@ part (both `epg`, or both `streams:tag=x`) are a validation error, and so is a s
 choose at once (tags `ams` and `news` on one stream for a node whose two groups share each). `cluster.sync` and
 `cluster.groups` themselves are written into every node's file by the controller, so every node agrees on who
 shares what.
+
+**Hooks.** `hooks` can be shared like any section; the `${env:NAME}` references in it are resolved on every node. A
+`config_validate` [hook](hooks-config-validate.md) is asked about a change on the node that receives it (on the controller before the change is
+stored on the candidates); the shared config a member receives from its controller is never sent to a validator.
 
 **Changing shared config.** Only the controller accepts a change of shared parts. Any other node answers
 `409 not_controller` with the controller's `id`, `api_url` (the new optional `cluster.nodes[].api_url`, the base URL

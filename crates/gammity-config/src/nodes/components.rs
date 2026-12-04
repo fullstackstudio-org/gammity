@@ -87,6 +87,12 @@ pub const COMPONENTS: &[Component] = &[
         field: None,
     },
     Component {
+        id: "hooks",
+        label: "Hooks",
+        sections: &["hooks"],
+        field: None,
+    },
+    Component {
         id: "link",
         label: "Link rules",
         sections: &["link"],

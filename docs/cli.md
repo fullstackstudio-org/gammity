@@ -71,7 +71,9 @@ gammity 0.7.0
   target  x86_64-unknown-linux-musl
 ```
 
-The first line is always `gammity <version>`. The commit has `-dirty` when the binary was built from a tree with
+The first line is always `gammity <version>`. When the output is not a terminal (a pipe or a file) only that line
+is printed, so scripts and older updaters can compare it whole; `gammity version --verbose` adds the build lines there
+too. The commit has `-dirty` when the binary was built from a tree with
 changes, and is `unknown` for a build without a git checkout (set `GAMMITY_COMMIT` and `SOURCE_DATE_EPOCH` for those).
 
 ## `gammity check`

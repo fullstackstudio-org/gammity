@@ -13,6 +13,7 @@ mod cluster;
 mod drm;
 mod dvr;
 mod geoip;
+mod hooks;
 mod link;
 mod link_wire;
 mod media;
@@ -31,6 +32,7 @@ pub use cluster::*;
 pub use drm::*;
 pub use dvr::*;
 pub use geoip::*;
+pub use hooks::*;
 pub use link::*;
 pub use link_wire::*;
 pub use media::*;
@@ -958,6 +960,9 @@ pub struct InputInfo {
     /// Fetch figures of an HLS or HTTP input (segments, retries, mirrors).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub fetch: Option<FetchInfo>,
+    /// What the hook of `resolve` made of the address of this input (`input.resolve`).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub resolve: Option<ResolveInfo>,
     /// The device state of a `capture` input.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub capture: Option<CaptureInfo>,
@@ -2392,6 +2397,8 @@ pub enum EpgSourceKind {
     Xmltv,
     /// EIT read from the signal of a stream.
     Eit,
+    /// A guide delivered by a hook endpoint (`hooks.endpoints` of type `epg_fetch`).
+    Hook,
 }
 
 /// How the last refresh of an EPG source went.
@@ -2445,6 +2452,9 @@ pub struct EpgSourceStatus {
     pub loads: u64,
     /// Notes about the data currently served.
     pub warnings: Vec<String>,
+    /// The hook endpoint a `hook` source takes its guide from.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub hook: Option<String>,
     /// Collection state of an `eit` source.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub eit: Option<EpgEitStatus>,
@@ -4090,6 +4100,8 @@ struct ApiTypes {
     dvr_programmes: DvrProgrammes,
     monitoring_status: MonitoringStatus,
     exporter_test: ExporterTestResult,
+    hooks_status: HooksStatus,
+    hook_test: HookTestResponse,
     drm_providers: DrmProviders,
     drm_provider_test_request: DrmProviderTestRequest,
     drm_provider_test: DrmProviderTestResult,

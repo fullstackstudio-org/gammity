@@ -120,6 +120,7 @@ gammity does for HTTP; there is no URL signing.
 | `deny_cache_s` | `5` | Seconds a refusal is remembered. `0` asks on every connection. |
 | `on_error` | `deny` | What a client gets when the backend fails: `deny` (fail closed) or `allow` (fail open). |
 | `headers` | `{}` | Extra request headers; the values are secrets (`${env:NAME}` works) and never logged. |
+| `secret` | none | Signs every request with `X-Gammity-Signature`, so your script can tell that gammity sent it. A secret like the header values; see [Signed requests](#signed-requests). |
 | `recheck_s` | `0` | Re-check running sessions this often; `0` is off. See [Re-checks](#re-checks). |
 | `max_concurrency` | `32` | Most requests to this backend in flight at once (1 to 1024); further clients wait for a slot. |
 
@@ -145,6 +146,15 @@ present (empty when unknown), so a script can read them without `isset` checks.
 
 So your script gets the user agent, the stream, the token, the address and every other GET parameter of the client, and
 nothing more. It knows nothing about countries or packages; keep that in your own database if you need it.
+
+### Signed requests
+
+Every request of an `http` backend is the hook point `play.authorize` (a publisher: `publish.authorize`) of
+[hooks.md](hooks.md) and carries the headers `X-Gammity-Hook`, `X-Gammity-Hook-Version` (`1`) and `X-Gammity-Delivery` (a new
+random id per request). The fields above are unchanged. With a `secret` it also carries `X-Gammity-Signature`:
+`t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<signed text>">`, where the signed text is the body of a `POST` or the query
+string of a `GET` exactly as sent (without the `?`). [hooks.md](hooks.md#signing-requests) has the verification code in
+PHP and Python; refuse a `t` that is more than five minutes off. Without a `secret` there is no signature.
 
 ### The answer
 
@@ -385,6 +395,7 @@ ffplay 'rtmp://gammity.example/live/news?user=ann&password=PASSWORD'
   are logged without it); see [Blocked clients are logged](#blocked-clients-are-logged).
 - Use `https://` for a backend on another host: the fields include the client's credentials.
 - Redirects are not followed, so the fields cannot be forwarded to another host.
+- Set a `secret` and verify `X-Gammity-Signature` when the backend is reachable by anything but gammity: otherwise anyone who finds the URL can ask it, or send it forged questions.
 - `on_error: "allow"` admits everybody while the backend is down; use it only for streams that may be public.
 - A `static` token or password is compared in constant time.
 

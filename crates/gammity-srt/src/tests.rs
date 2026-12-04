@@ -5,7 +5,33 @@ use std::time::Instant;
 
 use super::*;
 
+/// Raises the soft limit of open files of the test process to the hard limit, once, as the
+/// packaged service does (`LimitNOFILE`). The tests share one process and run in parallel, and
+/// every libsrt caller has a UDP socket of its own that libsrt closes a while after the caller
+/// is gone: the flood test alone holds a few hundred, which together with the other tests
+/// exceeds the common default of 1024 and makes their sockets fail (EMFILE: "Connection setup
+/// failure", "handshake failed", or a caller that never reaches its listener).
+fn raise_fd_limit() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+        let limit = getrlimit(Resource::Nofile);
+        // An unlimited hard limit (macOS) is not a valid soft limit there: 65536 is plenty.
+        let want = limit.maximum.unwrap_or(65_536).min(65_536);
+        if limit.current.is_some_and(|current| current < want) {
+            let raised = Rlimit {
+                current: Some(want),
+                maximum: limit.maximum,
+            };
+            if let Err(e) = setrlimit(Resource::Nofile, raised) {
+                eprintln!("cannot raise the limit of open files to {want}: {e}");
+            }
+        }
+    });
+}
+
 fn free_port() -> u16 {
+    raise_fd_limit();
     std::net::UdpSocket::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -14,6 +40,7 @@ fn free_port() -> u16 {
 }
 
 fn opts(pass: Option<&str>, keylen: u8) -> SrtOptions {
+    raise_fd_limit();
     SrtOptions {
         passphrase: pass.map(|p| SrtPassphrase::new(p).unwrap()),
         pbkeylen: keylen,
@@ -26,7 +53,11 @@ fn opts(pass: Option<&str>, keylen: u8) -> SrtOptions {
 /// Runs a listener that takes one request; returns the server and what `accept` gave.
 async fn serve_one(port: u16, o: SrtOptions) -> (SrtServer, Result<SrtConnection, SrtError>) {
     let mut server = SrtServer::bind(port, &o, None).await.unwrap();
-    let request = server.next_request().await.unwrap();
+    // Bounded, so a caller that never reaches the listener fails the test instead of hanging it.
+    let request = tokio::time::timeout(Duration::from_secs(10), server.next_request())
+        .await
+        .expect("no caller reached the listener")
+        .unwrap();
     let accepted = request.accept().await;
     (server, accepted)
 }
@@ -541,13 +572,19 @@ async fn a_listener_serves_every_address_on_one_port() {
     assert_eq!(bound, ips);
     assert!(server.local_addrs().iter().all(|a| a.port() == port));
     for ip in ips {
-        let caller = tokio::spawn(async move {
-            connect(&format!("{ip}:{port}"), &SrtOptions::default())
-                .await
-                .map(|c| c.peer())
-        });
-        let request = server.next_request().await.unwrap();
+        // The caller keeps its connection until the server has taken it: a caller that hangs
+        // up at once may be gone before the listener accepts it (under load), and the server
+        // then sees a failed handshake instead.
+        let caller =
+            tokio::spawn(
+                async move { connect(&format!("{ip}:{port}"), &SrtOptions::default()).await },
+            );
+        let request = tokio::time::timeout(Duration::from_secs(10), server.next_request())
+            .await
+            .unwrap_or_else(|_| panic!("no caller to {ip} reached the server"))
+            .unwrap();
         let _conn = request.accept().await.unwrap();
-        assert!(caller.await.unwrap().is_ok(), "caller to {ip}");
+        let called = caller.await.unwrap();
+        assert!(called.is_ok(), "caller to {ip}: {called:?}");
     }
 }

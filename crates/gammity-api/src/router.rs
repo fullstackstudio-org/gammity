@@ -334,6 +334,8 @@ pub fn router_with_api(
                 .route("/link/peers/test", post(routes::testing::link_peer))
                 .route("/link/upstreams/test", post(routes::testing::link_upstream))
                 .route("/monitoring/test", post(routes::testing::exporter))
+                .route("/hooks", get(routes::hooks::get))
+                .route("/hooks/test", post(routes::testing::hook))
                 .route("/inputs/probe", post(routes::probe::input))
                 .route("/outputs/test", post(routes::probe::output))
                 .route("/streams/{id}/capture", get(routes::capture::get))

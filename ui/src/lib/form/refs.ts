@@ -61,6 +61,9 @@ export function refSpec(path: string, list: boolean, kind: string = 'string'): R
   if (last === 'backend' && ids) return { list: 'auth-backends', noun: 'access backend', clearable: true };
   if (last === 'multiplex' && ids) return { list: 'mux-ids', noun: 'multiplex' };
   if (last === 'adapter' && ids) return { list: 'dvb-adapters', noun: 'adapter' };
+  // The hook that gives an input its address, and the hook that delivers the guide of an EPG source.
+  if (last === 'hook' && p.endsWith('inputs.resolve.hook') && ids) return { list: 'resolve-hooks', noun: 'hook', clearable: false };
+  if (last === 'hook' && p === 'epg.sources.hook' && ids) return { list: 'epg-hooks', noun: 'hook' };
   if (last === 'stream' && ids) return { list: 'stream-ids', noun: 'stream' };
   if (last === 'source' && p === 'transcoders.source' && ids) return { list: 'stream-ids', noun: 'source stream' };
   if (last === 'profile' && p === 'transcoders.profile' && ids) return { list: 'transcode-profile-ids', noun: 'profile', clearable: true };
@@ -81,6 +84,18 @@ export function epgSourceDetail(s: Row): string {
   return from ? `${kind} · ${from}` : kind;
 }
 
+/** The endpoints of one hook point, with how they are reached as the secondary text. */
+function hookChoices(c: Record<string, unknown>, point: string): Choice[] {
+  return byIdOf((c.hooks as Row | undefined)?.endpoints, (r) => (r.exec ? 'local script' : 'address') + (r.enabled === false ? ', disabled' : ''), point);
+}
+
+function byIdOf(list: unknown, detail: (r: Row) => string | undefined, point: string): Choice[] {
+  return rows(list)
+    .filter((r) => r.type === point)
+    .map((r) => ({ value: text(r.id) ?? '', detail: detail(r) }))
+    .filter((o) => o.value !== '');
+}
+
 /** The ids (with a secondary text) a named list holds in `cfg`, the config as the dashboard shows it. */
 export function refOptions(name: string, cfg: unknown): Choice[] {
   const c = (cfg ?? {}) as Record<string, unknown>;
@@ -91,6 +106,10 @@ export function refOptions(name: string, cfg: unknown): Choice[] {
   switch (name) {
     case 'epg-sources':
       return byId((c.epg as Row | undefined)?.sources, epgSourceDetail);
+    case 'resolve-hooks':
+      return hookChoices(c, 'input_resolve');
+    case 'epg-hooks':
+      return hookChoices(c, 'epg_fetch');
     case 'stream-ids':
       return byId(c.streams, (r) => text(r.name));
     case 'transcode-profile-ids':

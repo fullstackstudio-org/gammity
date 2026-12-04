@@ -8,6 +8,7 @@
 //! | `POST /link/peers/test` | the key, the grant and the listener of a peer |
 //! | `POST /link/upstreams/test` | `hello` (version, clock) and the catalogue of an upstream |
 //! | `POST /monitoring/test` | a test message through an alert exporter, or a connect |
+//! | `POST /hooks/test` | one call to a hook endpoint (resolve, validate or guide) |
 //!
 //! All of them are admin routes (they take secrets and reach out to addresses of the body),
 //! share one rate limit and concurrency cap ([`Limits`]) and a time box each, and **never
@@ -33,8 +34,8 @@ use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use gammity_config::model::{
-    AuthBackend, EpgSource, EpgSourceType, Exporter, LinkPeer, LinkUpstream, MIN_LINK_KEY_LEN,
-    Softcam,
+    AuthBackend, EpgSource, EpgSourceType, Exporter, HookEndpoint, LinkPeer, LinkUpstream,
+    MIN_LINK_KEY_LEN, Softcam,
 };
 use gammity_config::redact;
 use gammity_core::access::{AccessProtocol, AccessRequest};
@@ -758,6 +759,27 @@ pub(crate) async fn exporter(State(api): State<ApiState>, body: Bytes) -> Respon
     })
     .await;
     ok(&api, &result)
+}
+
+/// `POST /hooks/test` `{ "id", "endpoint": {..}, "stream", "input" }`: one call with `test:
+/// true` to a hook endpoint (single attempt, no cache, no breaker, nothing counted) and what
+/// it made of it. `stream` and `input` pick the binding of an `input_resolve` endpoint (else
+/// the first bound input, else a sample). A script endpoint runs only while scripts are on in
+/// this process. The answer never holds an address or a credential.
+pub(crate) async fn hook(State(api): State<ApiState>, body: Bytes) -> Response {
+    let (_permit, value) = match begin(&api, &body) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let endpoint: HookEndpoint = match candidate(&api, &value, "endpoint", &["hooks", "endpoints"])
+    {
+        Ok(e) => e,
+        Err(r) => return r,
+    };
+    match crate::routes::hooks::test_endpoint(&api, endpoint, &value).await {
+        Ok(result) => ok(&api, &result),
+        Err(r) => r,
+    }
 }
 
 #[cfg(test)]

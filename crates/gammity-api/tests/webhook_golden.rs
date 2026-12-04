@@ -67,6 +67,7 @@ fn sample(kind: WebhookEvent) -> Event {
             e.reason = Some("softcam oscam-b took over: oscam-a gave no answer".into());
         }
         K::DvrSyncLag | K::TlsCertExpiring | K::ListenerFailed => {}
+        K::HookFailing | K::HookRecovered | K::ConfigChanged => {}
     }
     e
 }
@@ -183,6 +184,9 @@ fn the_golden_table_covers_every_original_event() {
                 | WebhookEvent::DvrSyncLag
                 | WebhookEvent::TlsCertExpiring
                 | WebhookEvent::ListenerFailed
+                | WebhookEvent::HookFailing
+                | WebhookEvent::HookRecovered
+                | WebhookEvent::ConfigChanged
         ) {
             continue;
         }

@@ -193,6 +193,8 @@ struct Rig {
     dvr: String,
     /// The peers are written in `nodes[]`.
     nodes: bool,
+    /// The API token of the config (`api_tokens`), for `/api/v1/`.
+    token: String,
 }
 
 impl Rig {
@@ -201,7 +203,7 @@ impl Rig {
     }
 
     async fn start_as(tag: &str, nodes: bool) -> Self {
-        let (_token, token_hash) = gammity_api::auth::new_api_token().unwrap();
+        let (token, token_hash) = gammity_api::auth::new_api_token().unwrap();
         let dvr = std::env::temp_dir()
             .join(format!("gammity-DVRPATHMARK-{tag}-{}", std::process::id()))
             .display()
@@ -227,6 +229,7 @@ impl Rig {
             seen: Mutex::new(Vec::new()),
             dvr,
             nodes,
+            token,
         };
         rig.wait_for(
             "ch1 on air and recording",
@@ -490,6 +493,32 @@ async fn scan_every_answer(tag: &str, nodes: bool) {
 async fn the_descriptor_follows_the_share_the_facilities_and_the_stream() {
     let rig = Rig::start("link-descriptor").await;
 
+    // With peers the link's SRT listener runs on an automatic port (no `link.srt_port`). The
+    // descriptor offers SRT only once that listener is bound, so wait for it rather than race
+    // the bind.
+    rig.wait_for(
+        "the SRT transport",
+        |d| d["transports"].as_array().is_some_and(|t| t.len() == 2),
+        "ch1",
+    )
+    .await;
+    let bearer = format!("Bearer {}", rig.token);
+    let reply = rig
+        .server
+        .call(
+            Method::GET,
+            "/api/v1/link",
+            "127.0.0.1",
+            &[("authorization", bearer.as_str())],
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let link = reply.json()["data"].clone();
+    assert_eq!(link["srt"]["automatic"], true, "{link}");
+    assert_eq!(link["srt"]["listening"], true, "{link}");
+    let srt_port = link["srt"]["port"].as_u64().unwrap();
+    assert!(srt_port > 0, "{link}");
+
     let edge = rig.json(EDGE, "/link/v1/streams/ch1").await.unwrap();
     assert_eq!(edge["v"], 1);
     assert_eq!(edge["instance"].as_str().unwrap().len(), 32, "{edge}");
@@ -520,11 +549,12 @@ async fn the_descriptor_follows_the_share_the_facilities_and_the_stream() {
     assert_eq!(edge["hints"]["segment_s"], 6, "the archive segment");
     assert_eq!(edge["transports"][0]["type"], "http_ts");
     assert_eq!(edge["transports"][0]["path"], "/link/v1/streams/ch1/ts");
-    assert_eq!(
-        edge["transports"].as_array().unwrap().len(),
-        1,
-        "no SRT listener yet"
-    );
+    // The automatic SRT listener, with the default latency and no passphrase configured.
+    assert_eq!(edge["transports"].as_array().unwrap().len(), 2, "{edge}");
+    assert_eq!(edge["transports"][1]["type"], "srt", "{edge}");
+    assert_eq!(edge["transports"][1]["port"], srt_port, "{edge}");
+    assert_eq!(edge["transports"][1]["latency_ms"], 200, "{edge}");
+    assert!(edge["transports"][1].get("passphrase").is_none(), "{edge}");
     assert!(
         edge.get("epg").is_none() && edge.get("preview").is_none(),
         "none configured"

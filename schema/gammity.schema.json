@@ -749,6 +749,17 @@
               "minimum": 0,
               "type": "integer"
             },
+            "secret": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the\ntimestamp and the request, so the receiver can check that gammity sent it. Optional;\nsee docs/hooks.md."
+            },
             "timeout_ms": {
               "default": 2000,
               "description": "How long to wait for an answer, in milliseconds.",
@@ -3596,6 +3607,18 @@
             ]
           }
         },
+        "hook": {
+          "description": "`hook` only: id of an `epg_fetch` endpoint in `hooks.endpoints` that delivers the guide\nevery `refresh_s` seconds, as gammity EPG JSON. See docs/hooks.md.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-applies-when": {
+            "type": [
+              "hook"
+            ]
+          }
+        },
         "id": {
           "description": "Unique id, referenced by `streams[].epg.source` and `epg.exports[].sources`.",
           "type": "string"
@@ -3626,6 +3649,18 @@
             "null"
           ]
         },
+        "params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "`hook` only: values sent to the hook with every call (at most 16 entries of 256\ncharacters), for example a region. They are shown in the dashboard and the API: do not\nput credentials here.",
+          "type": "object",
+          "x-applies-when": {
+            "type": [
+              "hook"
+            ]
+          }
+        },
         "path": {
           "description": "Local XMLTV file. Mutually exclusive with `url`. XMLTV only.",
           "type": [
@@ -3640,13 +3675,14 @@
         },
         "refresh_s": {
           "default": 21600,
-          "description": "Refresh interval in seconds. XMLTV only.",
+          "description": "Refresh interval in seconds. XMLTV and hook sources.",
           "format": "uint32",
           "minimum": 60,
           "type": "integer",
           "x-applies-when": {
             "type": [
-              "xmltv"
+              "xmltv",
+              "hook"
             ]
           }
         },
@@ -3766,6 +3802,11 @@
         {
           "const": "eit",
           "description": "EPG read from the EIT tables of a stream's input.",
+          "type": "string"
+        },
+        {
+          "const": "hook",
+          "description": "An EPG that is not XMLTV, delivered by a hook endpoint (`hooks.endpoints` of type\n`epg_fetch`) as gammity EPG JSON. See docs/hooks.md.",
           "type": "string"
         }
       ]
@@ -3933,7 +3974,7 @@
               ]
             },
             "events": {
-              "description": "Events to send. Default: all of them, except `session_start`, `session_end`,\n`rtmp_publish_start`, `rtmp_publish_end`, `dvr_disk_full` and `dvr_recording`, which are\nonly sent when listed here (they are one event per viewer, publisher or archive).",
+              "description": "Events to send. Default: all of them, except `session_start`, `session_end`,\n`rtmp_publish_start`, `rtmp_publish_end`, `dvr_disk_full`, `dvr_recording` and\n`config_changed`, which are only sent when listed here (they are one event per viewer,\npublisher, archive or config change).",
               "items": {
                 "$ref": "#/$defs/WebhookEvent"
               },
@@ -3964,6 +4005,17 @@
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
+            },
+            "secret": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the\ntimestamp and the request, so the receiver can check that gammity sent it. Optional;\nsee docs/hooks.md."
             },
             "template": {
               "description": "Template of the request body, with `{{field}}` placeholders (`event`, `stream`,\n`stream_name`, `part`, `input`, `from`, `reason`, `value`, `time`, `host`, `version`, `url`).\nWithout it the standard JSON object is posted. In a JSON `content_type` the values are\nescaped as JSON string contents.",
@@ -5264,6 +5316,358 @@
         }
       ]
     },
+    "HookEndpoint": {
+      "description": "One hook endpoint. The `type` key selects the hook point it serves.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "`input.resolve`: gives an input its address (and credentials) at connect time, for\nexample a signed CDN URL that expires. Bound per input with `inputs[].resolve`.",
+          "properties": {
+            "allowed_hosts": {
+              "description": "Host names the endpoint may point an input at: names, `*.suffix` patterns or IP\naddresses. When set, an answer for any other host is refused. Loopback, link-local,\nunspecified and multicast addresses and `localhost` are refused unless listed here.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "cache_s": {
+              "description": "Seconds an answer is reused when it carries no `ttl_s` of its own. 0 (default) asks\non every connect.",
+              "format": "uint32",
+              "maximum": 86400,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "enabled": {
+              "default": true,
+              "description": "Disabled endpoints are not called: an input bound to one opens its configured address.",
+              "type": "boolean"
+            },
+            "exec": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HookExec"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`\nis set in the config file."
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra request headers (for example `Authorization`); the values are secrets. For a URL\nendpoint only.",
+              "type": "object"
+            },
+            "id": {
+              "description": "Unique id; `inputs[].resolve.hook` refers to it.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "max_concurrency": {
+              "description": "Most calls in flight at the same time; further calls wait. Without a value a URL\nendpoint allows 8 and a script 2 (at most 256, and 16 for a script).",
+              "format": "uint32",
+              "maximum": 256,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "max_stale_s": {
+              "default": 300,
+              "description": "Seconds past its time-to-live an earlier answer may still be used while the endpoint\nfails. Default: 300.",
+              "format": "uint32",
+              "maximum": 86400,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "on_error": {
+              "$ref": "#/$defs/ResolveOnError",
+              "default": "fail",
+              "description": "What happens when the endpoint fails or does not answer and no earlier answer can be\nused. Default: `fail`."
+            },
+            "secret": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the\ntimestamp and the body. For a URL endpoint only."
+            },
+            "timeout_ms": {
+              "default": 3000,
+              "description": "Timeout of one call, in milliseconds. Default: 3000.",
+              "format": "uint32",
+              "maximum": 30000,
+              "minimum": 100,
+              "type": "integer"
+            },
+            "type": {
+              "const": "input_resolve",
+              "type": "string"
+            },
+            "url": {
+              "description": "`http://` or `https://` URL that receives the request. Exactly one of `url` and\n`exec`. Redirects are never followed.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`config.validate`: is asked about every config change made through the API or the\ndashboard, after the built-in checks, and may refuse it.",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "Disabled endpoints are not asked.",
+              "type": "boolean"
+            },
+            "exec": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HookExec"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`\nis set in the config file."
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra request headers (for example `Authorization`); the values are secrets. For a URL\nendpoint only.",
+              "type": "object"
+            },
+            "id": {
+              "description": "Unique id; shown in front of the problems it reports.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "max_concurrency": {
+              "description": "Most calls in flight at the same time; further calls wait. Without a value a URL\nendpoint allows 8 and a script 2 (at most 256, and 16 for a script).",
+              "format": "uint32",
+              "maximum": 256,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "on_error": {
+              "$ref": "#/$defs/ValidateOnError",
+              "default": "allow",
+              "description": "What happens when the endpoint fails or does not answer. `allow` (default) lets the\nchange through; `deny` refuses it, which also means that no change can be saved\nthrough the dashboard or the API while the endpoint is unreachable."
+            },
+            "secret": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the\ntimestamp and the body. For a URL endpoint only."
+            },
+            "timeout_ms": {
+              "default": 3000,
+              "description": "Timeout of one call, in milliseconds. Default: 3000.",
+              "format": "uint32",
+              "maximum": 10000,
+              "minimum": 100,
+              "type": "integer"
+            },
+            "type": {
+              "const": "config_validate",
+              "type": "string"
+            },
+            "url": {
+              "description": "`http://` or `https://` URL that receives the request. Exactly one of `url` and\n`exec`. Redirects are never followed.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`epg.fetch`: delivers an EPG that is not XMLTV, in the gammity EPG JSON, to an\n`epg.sources` entry of type `hook`.",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "Disabled endpoints are not called: a source that names one stays empty.",
+              "type": "boolean"
+            },
+            "exec": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HookExec"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`\nis set in the config file."
+            },
+            "headers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Secret"
+              },
+              "description": "Extra request headers (for example `Authorization`); the values are secrets. For a URL\nendpoint only.",
+              "type": "object"
+            },
+            "id": {
+              "description": "Unique id; `epg.sources[].hook` refers to it.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "max_concurrency": {
+              "description": "Most calls in flight at the same time; further calls wait. Without a value a URL\nendpoint allows 8 and a script 2 (at most 256, and 16 for a script).",
+              "format": "uint32",
+              "maximum": 256,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "secret": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the\ntimestamp and the body. For a URL endpoint only."
+            },
+            "timeout_ms": {
+              "default": 30000,
+              "description": "Timeout of one call, in milliseconds. Default: 30000.",
+              "format": "uint32",
+              "maximum": 300000,
+              "minimum": 1000,
+              "type": "integer"
+            },
+            "type": {
+              "const": "epg_fetch",
+              "type": "string"
+            },
+            "url": {
+              "description": "`http://` or `https://` URL that receives the request. Exactly one of `url` and\n`exec`. Redirects are never followed.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HookExec": {
+      "additionalProperties": false,
+      "description": "A local script that serves a hook instead of a URL. **Insecure**: the script runs with the\nrights of the user gammity runs as, and only when `settings.hook_scripts.enabled` is on,\nwhich can be set in the config file only (not through the dashboard or the API). The\nrequest JSON arrives on stdin and the answer is read from stdout; see docs/hooks.md.",
+      "properties": {
+        "args": {
+          "description": "Arguments, as a list: they are passed as they are, with no shell. Request data never\nreaches the command line.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "env": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Secret"
+          },
+          "description": "Environment variables of the script, added to a clean environment. The values are\nsecrets. `PATH`, `LD_*` and `GAMMITY_HOOK*` cannot be set.",
+          "type": "object"
+        },
+        "file": {
+          "description": "File name of the script in `settings.hook_scripts.dir`, without a path, for example\n`resolve.py`. The file must be an executable regular file owned by root or by the user\ngammity runs as, and not writable by group or others.",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file"
+      ],
+      "type": "object"
+    },
+    "HookScripts": {
+      "additionalProperties": false,
+      "description": "`settings.hook_scripts`: whether hook endpoints may run local scripts. **Insecure by\nnature**: a script runs with the rights of the user gammity runs as. The switch is read\nfrom the config file once, at start: it cannot be changed through the dashboard, the API,\nan import, a restore or the cluster, and a change in the file needs a restart.",
+      "properties": {
+        "dir": {
+          "default": "/etc/gammity/hooks.d",
+          "description": "The directory the scripts are looked up in; `exec.file` is a name in it. Keep it owned\nby root and not writable by others. Default: `/etc/gammity/hooks.d`.",
+          "type": "string"
+        },
+        "enabled": {
+          "default": false,
+          "description": "Allow hook endpoints with an `exec` script to run. Off by default: without it a script\nendpoint never runs. Only read from the config file at start.",
+          "type": "boolean"
+        },
+        "gid": {
+          "description": "When gammity runs as root: the group id the scripts run as instead.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "uid": {
+          "description": "When gammity runs as root: the user id the scripts run as instead.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Hooks": {
+      "additionalProperties": false,
+      "description": "The `hooks` section: external endpoints gammity calls at fixed points. See docs/hooks.md.",
+      "properties": {
+        "endpoints": {
+          "description": "The hook endpoints. Each one is called with a signed JSON request at the point its\n`type` names. A hook never runs per packet, and a slow or dead hook never stalls a\nstream. Applies live: the next call uses the new definition, nothing restarts.",
+          "items": {
+            "$ref": "#/$defs/HookEndpoint"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "HttpConfig": {
       "additionalProperties": false,
       "description": "HTTP server configuration.",
@@ -5646,6 +6050,17 @@
               "minimum": 0,
               "type": "integer"
             },
+            "resolve": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/InputResolve"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Ask a hook for the address (and credentials) of this input every time it connects,\nfor example a signed CDN URL that expires. The configured address stays the fallback\n(`on_error: \"configured\"`) and what the dashboard shows. See docs/hooks.md."
+            },
             "stable": {
               "anyOf": [
                 {
@@ -5779,6 +6194,17 @@
                 "integer",
                 "null"
               ]
+            },
+            "resolve": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/InputResolve"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Ask a hook for the address (and credentials) of this input every time it connects,\nfor example a signed CDN URL that expires. The configured address stays the fallback\n(`on_error: \"configured\"`) and what the dashboard shows. See docs/hooks.md."
             },
             "segment_timeout_s": {
               "default": 10,
@@ -5957,6 +6383,17 @@
               ],
               "description": "Access policy for senders publishing to this listener; replaces `auth.publish`. Only\n`allow`, `deny` and `backend` apply."
             },
+            "resolve": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/InputResolve"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`caller` mode only: ask a hook for the address (host, port) and the stream id and\npassphrase of this input every time it connects. The configured address stays the\nfallback (`on_error: \"configured\"`) and what the dashboard shows. See docs/hooks.md."
+            },
             "stable": {
               "anyOf": [
                 {
@@ -6090,6 +6527,17 @@
               "minimum": 0,
               "type": "integer"
             },
+            "resolve": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/InputResolve"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Ask a hook for the address (and credentials) of this input every time it connects,\nfor example a signed CDN URL that expires. The configured address stays the fallback\n(`on_error: \"configured\"`) and what the dashboard shows. See docs/hooks.md."
+            },
             "timeout_s": {
               "default": 10,
               "description": "Seconds without data before the input counts as failed, and the RTSP response\ntimeout. Default: 10.",
@@ -6201,6 +6649,17 @@
                 }
               ],
               "description": "Access policy for publishers of this input; replaces `auth.publish`. Only `allow`,\n`deny` and `backend` apply; `token`, `user` and `password` of the stream key's query\nreach the backend."
+            },
+            "resolve": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/InputResolve"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`caller` mode only: ask a hook for the address and the stream name and key of this\ninput every time it connects. The configured address stays the fallback\n(`on_error: \"configured\"`) and what the dashboard shows. See docs/hooks.md."
             },
             "timeout_s": {
               "default": 5,
@@ -6941,6 +7400,27 @@
           "type": "object"
         }
       ]
+    },
+    "InputResolve": {
+      "additionalProperties": false,
+      "description": "The binding of an input to an `input_resolve` endpoint: the input's address and credentials\nare asked from the hook when it connects. For `http`, `hls` and `rtsp` inputs and for `rtmp`\nand `srt` inputs in caller mode.",
+      "properties": {
+        "hook": {
+          "description": "Id of an `input_resolve` endpoint in `hooks.endpoints`.",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Values sent to the hook with every call (at most 16 entries of 256 characters), for\nexample the channel name at the provider. They are shown in the dashboard and the API:\ndo not put credentials here.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "hook"
+      ],
+      "type": "object"
     },
     "Interlace": {
       "description": "Interlaced output.",
@@ -12045,6 +12525,21 @@
         }
       ]
     },
+    "ResolveOnError": {
+      "description": "What an `input_resolve` endpoint does when it fails or does not answer.",
+      "oneOf": [
+        {
+          "const": "fail",
+          "description": "The connect attempt fails and the normal backoff and failover take over. A younger\nearlier answer is still used first (see `max_stale_s`).",
+          "type": "string"
+        },
+        {
+          "const": "configured",
+          "description": "Open the address configured on the input, as if it had no hook.",
+          "type": "string"
+        }
+      ]
+    },
     "Role": {
       "description": "Role of a user or API token.",
       "oneOf": [
@@ -12765,6 +13260,11 @@
           "$ref": "#/$defs/GeoIpSettings",
           "default": {},
           "description": "GeoIP: the country of a client address, for the session statistics only (viewers per\ncountry). It never takes part in access decisions. A free country database is\ndownloaded in the background and renewed monthly. Applies live. See `docs/geoip.md`."
+        },
+        "hook_scripts": {
+          "$ref": "#/$defs/HookScripts",
+          "default": {},
+          "description": "Whether hook endpoints may run local scripts (`hooks.endpoints[].exec`). **Insecure**:\na script runs with the rights of the user gammity runs as. Off by default. This setting\nis read from the config file once, at start: it cannot be changed through the\ndashboard, the API, an import, a restore or the cluster, and a change in the file needs\na restart. See docs/hooks.md."
         },
         "http_flush_ms": {
           "default": 20,
@@ -15909,6 +16409,21 @@
       ],
       "type": "object"
     },
+    "ValidateOnError": {
+      "description": "What a `config_validate` endpoint does when it fails or does not answer.",
+      "oneOf": [
+        {
+          "const": "allow",
+          "description": "The change is allowed, so a dead policy service never locks the dashboard.",
+          "type": "string"
+        },
+        {
+          "const": "deny",
+          "description": "The change is refused while the endpoint cannot be asked. The config file can still\nbe edited.",
+          "type": "string"
+        }
+      ]
+    },
     "Video": {
       "anyOf": [
         {
@@ -16416,6 +16931,21 @@
           "const": "listener_failed",
           "description": "An HTTP listener problem that gammity worked around: a changed listener could not\nstart (bind or TLS) and the previous one keeps running, a renewed certificate could not\nbe loaded (the previous one stays in use), a config with unusable TLS files was refused,\nor a listener change that was not confirmed in time was rolled back. The stream is\nempty, `input` names the listener, `reason` what happened.",
           "type": "string"
+        },
+        {
+          "const": "hook_failing",
+          "description": "A hook endpoint (`hooks.endpoints`) stopped working: its circuit breaker opened after\nrepeated failures. Once per episode. The stream is empty, `input` names the hook id,\n`reason` what failed.",
+          "type": "string"
+        },
+        {
+          "const": "hook_recovered",
+          "description": "A hook endpoint that was failing answered again. Once per episode. The stream is\nempty, `input` names the hook id.",
+          "type": "string"
+        },
+        {
+          "const": "config_changed",
+          "description": "The config was changed through the API or the dashboard. Only sent when listed in\n`events`. The stream is empty, `input` is the new short revision and `reason` the\norigin and the actor; the event carries no config content.",
+          "type": "string"
         }
       ]
     },
@@ -16502,6 +17032,11 @@
       "$ref": "#/$defs/EpgConfig",
       "default": {},
       "description": "EPG sources and defaults."
+    },
+    "hooks": {
+      "$ref": "#/$defs/Hooks",
+      "default": {},
+      "description": "Hooks: external HTTP endpoints (or, when scripts are switched on in the config file,\nlocal scripts) that gammity asks for an input's address, for a verdict on a config\nchange, or for a guide. See docs/hooks.md."
     },
     "http": {
       "$ref": "#/$defs/HttpConfig",

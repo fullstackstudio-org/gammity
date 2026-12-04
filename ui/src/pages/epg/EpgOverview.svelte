@@ -137,6 +137,7 @@
             <option value="">All types</option>
             <option value="eit">From the broadcast (EIT)</option>
             <option value="xmltv">From XMLTV</option>
+            <option value="hook">From a hook</option>
           </select>
         </label>
         <label class="inl"><input type="checkbox" bind:checked={problems} /> Only sources with an error</label>
@@ -174,7 +175,7 @@
                 </td>
                 <td data-label="Guide source">
                   <div class="from">
-                    <span class="tag kind" title={r.kind === 'eit' ? 'Read from the broadcast (EIT)' : 'Read from an XMLTV document'}>{r.kind === 'eit' ? 'EIT' : 'XMLTV'}</span>
+                    <span class="tag kind" title={r.kind === 'eit' ? 'Read from the broadcast (EIT)' : r.kind === 'hook' ? 'Fetched through a hook' : 'Read from an XMLTV document'}>{r.kind === 'eit' ? 'EIT' : r.kind === 'hook' ? 'Hook' : 'XMLTV'}</span>
                     <span class="sentence">
                       {#if r.stream}
                         From the broadcast of stream

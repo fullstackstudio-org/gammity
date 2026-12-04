@@ -14,7 +14,8 @@
 //! - the key material of `descramble` and `scramble` objects (`key`, `esw`, `id`; these names
 //!   are only secret inside such an object: `id` is the name of every list entry and `key` is
 //!   a file path in `settings...tls`),
-//! - every value of a `headers` or `query` object,
+//! - every value of a `headers` or `query` object, and of the `env` object of an `exec` object
+//!   (the environment of a hook script),
 //! - the user info and the query parameter values of a `url`
 //!   (`http://***@host/path?token=***`; parameter names stay visible).
 //!
@@ -80,8 +81,10 @@ pub const SECRET_KEYS: &[&str] = &[
 ];
 
 /// Keys whose object value holds no secret even where its fields share a name with
-/// [`SECRET_KEYS`]: the `key` of a `tls` object is a file path.
-const PLAIN_OBJECT_KEYS: &[&str] = &["tls"];
+/// [`SECRET_KEYS`]: the `key` of a `tls` object is a file path, and the `params` of a hook
+/// binding are free-form values that are shown as they are (a parameter may be called `key`
+/// or `token`).
+const PLAIN_OBJECT_KEYS: &[&str] = &["tls", "params"];
 
 fn is_plain_object_key(key: &str) -> bool {
     PLAIN_OBJECT_KEYS.contains(&key)
@@ -89,6 +92,10 @@ fn is_plain_object_key(key: &str) -> bool {
 
 /// Keys whose object value maps names to secrets: every value of the object is a secret.
 const SECRET_MAP_KEYS: &[&str] = &["headers", "query"];
+
+/// The key of the object that holds the script of a hook endpoint; every value of its `env`
+/// object is a secret.
+const EXEC_KEY: &str = "exec";
 
 /// Keys of the objects under a `descramble` or `scramble` key that hold key material.
 const CAS_SECRET_KEYS: &[&str] = &["key", "esw", "id"];
@@ -157,6 +164,10 @@ pub fn redact(value: &mut Value) {
                 } else if is_secret_map_key(key) && v.is_object() {
                     if let Value::Object(entries) = v {
                         entries.values_mut().for_each(redact_string);
+                    }
+                } else if key == EXEC_KEY && v.is_object() {
+                    if let Some(Value::Object(env)) = v.get_mut("env") {
+                        env.values_mut().for_each(redact_string);
                     }
                 } else if key == "mirrors" && v.is_array() {
                     // The mirror URLs of an HLS or HTTP input; other `mirrors` hold objects.
@@ -521,6 +532,14 @@ fn restore_at(incoming: &mut Value, current: Option<&Value>, path: &str, out: &m
                             restore_secret(value, stored.and_then(|s| s.get(name)), &at, out);
                         }
                     }
+                } else if key == EXEC_KEY && v.is_object() {
+                    if let Some(Value::Object(env)) = v.get_mut("env") {
+                        let stored = stored.and_then(|s| s.get("env")).and_then(Value::as_object);
+                        for (name, value) in env.iter_mut() {
+                            let at = join(&join(&here, "env"), name);
+                            restore_secret(value, stored.and_then(|s| s.get(name)), &at, out);
+                        }
+                    }
                 } else if key == "url" && v.is_string() {
                     restore_url(v, stored, &here, out);
                 } else {
@@ -672,6 +691,14 @@ fn collect_object(map: &Map<String, Value>, path: &str, found: &mut Vec<String>)
                 for (name, value) in entries {
                     if value.as_str() == Some(REDACTED) {
                         found.push(join(&here, name));
+                    }
+                }
+            }
+        } else if key == EXEC_KEY && v.is_object() {
+            if let Some(Value::Object(env)) = v.get("env") {
+                for (name, value) in env {
+                    if value.as_str() == Some(REDACTED) {
+                        found.push(join(&join(&here, "env"), name));
                     }
                 }
             }

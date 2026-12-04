@@ -539,6 +539,9 @@ fn applying_shared_config_keeps_what_each_node_wrote_down() {
         all.iter()
             .all(|&i| stream_in_file(c, i, "news1")["description"] == "evening")
     });
+    // The file is written before a node swaps its running config and records the shared
+    // revision as applied: wait for that too, so the revisions read below are current.
+    wait_for(&c, "in sync again", PROPAGATE, |c| in_sync(c, ctrl));
     assert_eq!(stream_in_file(&c, ctrl, "news1")["enabled"], true);
     for &i in &all {
         assert_eq!(stream_in_file(&c, i, "mine")["enabled"], true, "node {i}");
@@ -553,15 +556,26 @@ fn applying_shared_config_keeps_what_each_node_wrote_down() {
     // A follower refuses to pin a default in a shared part, although the parsed config would
     // not change; a pin in its local part is fine.
     let patch = |id: &str, body: Value| {
-        let rev = revision(&c, f);
-        send(
-            c.nodes[f].api(),
-            "PATCH",
-            &format!("/api/v1/streams/{id}"),
-            Some(&body),
-            &[("If-Match", rev.as_str())],
-        )
-        .unwrap()
+        // A `revision_conflict` means the running revision moved between reading it and the
+        // PATCH (the node applied something in between); it changed nothing, so it is asked
+        // again on the new revision. Any other answer is what the test checks.
+        for _ in 0..10 {
+            let rev = revision(&c, f);
+            let r = send(
+                c.nodes[f].api(),
+                "PATCH",
+                &format!("/api/v1/streams/{id}"),
+                Some(&body),
+                &[("If-Match", rev.as_str())],
+            )
+            .unwrap();
+            if r.status != 409 || r.json()["error"]["code"] != "revision_conflict" {
+                return r;
+            }
+            eprintln!("revision_conflict on node {f}, asking again: {}", r.body);
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        panic!("node {f} kept answering revision_conflict");
     };
     let r = patch("news1", json!({ "enabled": true }));
     assert_eq!(r.status, 409, "{}", r.body);
@@ -703,28 +717,35 @@ fn a_change_committed_but_not_written_on_the_controller_is_reported_and_applied_
     });
 }
 
-/// Makes node `want` the controller by stopping the others in turn (a majority stays up).
-fn make_controller(c: &mut TestCluster, want: usize) -> bool {
-    for _ in 0..8 {
-        let all: Vec<usize> = (0..c.nodes.len()).collect();
-        let ctrl = c.wait_for_value("a controller", Duration::from_secs(20), |c| agreed(c, &all));
-        if ctrl == want {
-            return true;
-        }
-        c.stop(ctrl);
-        let rest: Vec<usize> = all.iter().copied().filter(|&i| i != ctrl).collect();
-        c.wait_until("a new controller", Duration::from_secs(20), |c| {
-            agreed(c, &rest).is_some()
-        });
-        c.restart(ctrl);
+/// Makes node `want` the controller. The other nodes may send nothing (the fault hook drops
+/// their outgoing cluster traffic), so they can neither renew a lease nor ask for votes, while
+/// they still answer `want`: once the leases they gave run out, `want` wins their votes. Then
+/// the traffic flows again and every node follows `want`. (Stopping the controller and hoping
+/// the wanted node wins the next round is a coin toss per round, and under load each round
+/// takes long.)
+fn make_controller(c: &TestCluster, want: usize) {
+    let n = c.nodes.len();
+    for i in (0..n).filter(|&i| i != want) {
+        let others: String = (0..n)
+            .filter(|&t| t != i)
+            .map(|t| format!("n{t}\n"))
+            .collect();
+        std::fs::write(&c.nodes[i].faults, others).unwrap();
     }
-    false
+    c.wait_until("the wanted node controller", Duration::from_secs(60), |c| {
+        controller(c, want)["self"] == true
+    });
+    c.heal();
+    let all: Vec<usize> = (0..n).collect();
+    c.wait_until("every node following it", Duration::from_secs(30), |c| {
+        agreed(c, &all) == Some(want)
+    });
 }
 
 #[test]
 fn a_controller_that_refuses_its_adopted_state_takes_a_fixing_change() {
     let source = json!({ "epg": { "sources": [{ "id": "guide", "type": "xmltv", "path": "/nonexistent/guide.xml" }] } });
-    let mut c = TestCluster::start(
+    let c = TestCluster::start(
         "shared-baserefused",
         3,
         &options(
@@ -767,10 +788,7 @@ fn a_controller_that_refuses_its_adopted_state_takes_a_fixing_change() {
         shared(c, odd)["out_of_sync"] == true
     });
     // The odd node becomes controller: it adopts a state it refuses.
-    assert!(
-        make_controller(&mut c, odd),
-        "the odd node never became controller"
-    );
+    make_controller(&c, odd);
     wait_for(
         &c,
         "the odd controller refusing its state",
@@ -865,7 +883,7 @@ fn patch_stream(c: &TestCluster, i: usize, id: &str, body: &Value) -> support::c
 #[test]
 fn node_policies_hold_through_controller_changes() {
     let own_inputs = |path: &str| json!([{ "type": "file", "id": "f", "path": path }]);
-    let mut c = TestCluster::start(
+    let c = TestCluster::start(
         "shared-policy",
         3,
         &Options {
@@ -880,7 +898,7 @@ fn node_policies_hold_through_controller_changes() {
         },
     );
     let all = [0, 1, 2];
-    assert!(make_controller(&mut c, 0), "n0 never became controller");
+    make_controller(&c, 0);
     wait_for(&c, "in sync", PROPAGATE, |c| in_sync(c, 0));
 
     for (id, tag) in [("hd1", "hd"), ("sd1", "sd")] {
@@ -922,7 +940,7 @@ fn node_policies_hold_through_controller_changes() {
 
     // The narrowed node becomes controller and adds a stream: the streams it does not take
     // stay shared, and n2 keeps its inputs.
-    assert!(make_controller(&mut c, 1), "n1 never became controller");
+    make_controller(&c, 1);
     wait_for(&c, "in sync under n1", PROPAGATE, |c| in_sync(c, 1));
     let r = loop {
         let r = create_stream(&c, 1, &stream("hd2", json!({ "tags": ["hd"] })));
@@ -950,7 +968,7 @@ fn node_policies_hold_through_controller_changes() {
 
     // n2 (own inputs) becomes controller and renames hd1: the name reaches everyone, its
     // inputs reach no one.
-    assert!(make_controller(&mut c, 2), "n2 never became controller");
+    make_controller(&c, 2);
     wait_for(&c, "in sync under n2", PROPAGATE, |c| in_sync(c, 2));
     let r = loop {
         let r = patch_stream(&c, 2, "hd1", &json!({ "description": "evening" }));

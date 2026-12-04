@@ -123,6 +123,8 @@ pub struct RtspFactory {
     url: Url,
     key: SourceKey,
     stats: Arc<RtspStats>,
+    /// The hook the address comes from (`resolve`).
+    resolve: Option<Arc<crate::resolve::Binding>>,
 }
 
 impl RtspFactory {
@@ -153,7 +155,26 @@ impl RtspFactory {
             url,
             input: input.clone(),
             stats: Arc::new(RtspStats::default()),
+            resolve: None,
         })
+    }
+
+    /// Binds the factory to the `resolve` hook of its input: every connection attempt asks
+    /// `binding` for the address and credentials first.
+    pub(crate) fn bind(mut self, binding: Arc<crate::resolve::Binding>) -> Self {
+        if let Some(r) = &self.input.resolve {
+            self.key = SourceKey::new(format!(
+                "{}{}",
+                self.key.as_str(),
+                crate::resolve::key_suffix(r)
+            ));
+            if self.url.scheme() != "rtsps" {
+                // A hook may answer with rtsps://.
+                crate::http_ts::install_crypto_provider();
+            }
+            self.resolve = Some(binding);
+        }
+        self
     }
 
     /// Counters shared by every source this factory creates.
@@ -205,11 +226,20 @@ impl SourceFactory for RtspFactory {
                 )),
                 timeout,
                 tls_verify: self.input.tls_verify,
+                guard: None,
             }),
             base_delay: Duration::from_secs(u64::from(self.input.reconnect_delay_s))
                 .max(MIN_BACKOFF),
             stats: Arc::clone(&self.stats),
+            resolve: self
+                .resolve
+                .as_ref()
+                .map(|b| crate::resolve::CallerResolving::new(Arc::clone(b))),
         }))
+    }
+
+    fn resolve_report(&self) -> Option<Arc<gammity_core::ResolveReport>> {
+        self.resolve.as_ref().map(|b| b.report())
     }
 }
 
@@ -248,7 +278,7 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Settings {
     url: Url,
     credentials: Option<Credentials>,
@@ -258,12 +288,67 @@ struct Settings {
     connect_timeout: Duration,
     timeout: Duration,
     tls_verify: bool,
+    /// The addresses a resolved target may connect to (`None`: the configured address).
+    guard: Option<gammity_core::AddressGuard>,
 }
 
 struct RtspSource {
     settings: Arc<Settings>,
     base_delay: Duration,
     stats: Arc<RtspStats>,
+    resolve: Option<crate::resolve::CallerResolving>,
+}
+
+/// The settings of the next session of a bound input: the configured ones with the address
+/// and credentials of the hook's answer. `Err` is why there is no address.
+fn resolved_settings(
+    base: &Arc<Settings>,
+    outcome: gammity_core::ResolveOutcome,
+) -> Result<Arc<Settings>, String> {
+    use gammity_core::ResolveOutcome;
+    match outcome {
+        ResolveOutcome::Configured => Ok(Arc::clone(base)),
+        ResolveOutcome::Unavailable { reason } => Err(reason),
+        ResolveOutcome::Resolved(t) => {
+            let mut url =
+                Url::parse(&t.url).map_err(|_| "the hook gave an invalid address".to_owned())?;
+            url.set_fragment(None);
+            if url.scheme() == "rtsps" && base.transport == RtspTransport::Udp {
+                return Err("the hook gave an rtsps:// address; it needs transport \"tcp\"".into());
+            }
+            let from_url = {
+                let user = percent_decode(url.username());
+                (!user.is_empty()).then(|| Credentials {
+                    user,
+                    password: url.password().map(percent_decode).unwrap_or_default(),
+                })
+            };
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
+            let credentials = match (&t.credentials.username, from_url) {
+                (Some(user), _) => Some(Credentials {
+                    user: user.clone(),
+                    password: t.credentials.password.clone().unwrap_or_default(),
+                }),
+                (None, Some(c)) => Some(c),
+                (None, None) if t.use_configured_credentials => base.credentials.clone(),
+                (None, None) => None,
+            };
+            let mut settings = (**base).clone();
+            settings.url = url;
+            settings.credentials = credentials;
+            settings.guard = Some(t.guard);
+            Ok(Arc::new(settings))
+        }
+    }
+}
+
+/// The status that refused the address in the error text of a session (`401`, `403`, `404`).
+fn refused_status(reason: &str) -> Option<u16> {
+    if reason.contains("(401)") {
+        return Some(401);
+    }
+    crate::resolve::status_in(reason, &[401, 403, 404])
 }
 
 /// How one session ended.
@@ -286,13 +371,26 @@ fn lost(reason: impl Into<String>) -> Ended {
 
 #[async_trait]
 impl Source for RtspSource {
-    async fn run(self: Box<Self>, ctx: SourceCtx) -> Result<(), SourceError> {
+    async fn run(mut self: Box<Self>, ctx: SourceCtx) -> Result<(), SourceError> {
         let mut delay = self.base_delay;
         let mut retry_log = RetryLog::new();
         loop {
             ctx.set_status(SourceStatus::Connecting);
             self.stats.attempts.inc();
-            match session(&self.settings, &self.stats, &ctx).await {
+            let ended = match &mut self.resolve {
+                None => session(&self.settings, &self.stats, &ctx).await,
+                Some(r) => match r.next(&ctx.cancel).await {
+                    None => Ended::Cancelled,
+                    Some(outcome) => match resolved_settings(&self.settings, outcome) {
+                        Ok(settings) => session(&settings, &self.stats, &ctx).await,
+                        Err(reason) => lost(reason),
+                    },
+                },
+            };
+            if let (Some(r), Ended::Lost { reason, got_data }) = (&mut self.resolve, &ended) {
+                r.ended(*got_data, refused_status(reason));
+            }
+            match ended {
                 Ended::Cancelled => return Ok(()),
                 Ended::Lost { reason, got_data } => {
                     self.stats.disconnects.inc();
@@ -354,13 +452,22 @@ impl Conn {
             .to_owned();
         let tls = url.scheme() == "rtsps";
         let port = url.port().unwrap_or(if tls { 322 } else { 554 });
-        let tcp = tokio::time::timeout(
-            settings.connect_timeout,
-            TcpStream::connect((host.as_str(), port)),
-        )
-        .await
-        .map_err(|_| format!("connect timed out after {:?}", settings.connect_timeout))?
-        .map_err(|e| format!("connect failed: {e}"))?;
+        let connect = async {
+            match settings.guard {
+                // A resolved target: only the addresses its guard allows.
+                Some(guard) => {
+                    let addrs = crate::resolve::allowed_addrs(&host, port, guard)
+                        .await
+                        .map_err(std::io::Error::other)?;
+                    TcpStream::connect(&addrs[..]).await
+                }
+                None => TcpStream::connect((host.as_str(), port)).await,
+            }
+        };
+        let tcp = tokio::time::timeout(settings.connect_timeout, connect)
+            .await
+            .map_err(|_| format!("connect timed out after {:?}", settings.connect_timeout))?
+            .map_err(|e| format!("connect failed: {e}"))?;
         let _ = tcp.set_nodelay(true);
         let peer = tcp.peer_addr().map_err(|e| e.to_string())?;
         let io: Pin<Box<dyn Stream>> = if tls {

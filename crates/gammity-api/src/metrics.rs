@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::fmt::{Display, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use gammity_config::model::HookEndpoint;
 use gammity_core::StreamEventKind;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -408,6 +409,7 @@ pub fn render(api: &ApiState) -> String {
         }
     }
     render_link(api, &mut out);
+    render_hooks(api, &mut out);
     if let Some(transcoders) = api.hub().transcoders() {
         render_transcoders(
             &transcoders.list(),
@@ -981,6 +983,80 @@ fn render_sessions(counters: &crate::session_stats::Counters, dropped: u64, out:
     );
     lost.add(&[], dropped);
     for family in [&ended, &watch, &lost] {
+        family.render(out);
+    }
+}
+
+/// Hook families. Labels: `hook` (an id of `hooks.endpoints`), `point` (`input.resolve`,
+/// `config.validate`, `epg.fetch`) and `result`; all bounded by the config. Counts start when
+/// the endpoint is built and begin again when its definition changes. No URL, header value or
+/// answer is ever a value or a label.
+fn render_hooks(api: &ApiState, out: &mut String) {
+    use crate::hooks::stats::DURATION_BUCKETS_S;
+    let hooks = api.hooks().snapshot(&api.config().config());
+    let config = api.config().config();
+    let mut calls = counter(
+        "gammity_hook_calls_total",
+        "Calls to hook endpoints by hook point and result (ok, refused, error, timeout, breaker_open).",
+    );
+    let mut duration = histogram(
+        "gammity_hook_call_duration_seconds",
+        "How long calls to a hook endpoint took, calls that were not sent excluded.",
+    );
+    let mut cache = counter(
+        "gammity_hook_cache_total",
+        "Resolve answers served without a call: from the cache (hit) or an old answer because the hook failed (stale).",
+    );
+    let mut breaker = gauge(
+        "gammity_hook_breaker_open",
+        "1 while the breaker of a hook endpoint is open (calls wait before the next try).",
+    );
+    let mut in_flight = gauge(
+        "gammity_hook_in_flight",
+        "Calls to a hook endpoint running now.",
+    );
+    for h in &hooks {
+        let point = config
+            .hooks
+            .endpoints
+            .iter()
+            .find(|e| e.id() == h.id)
+            .map_or("", HookEndpoint::hook_point);
+        let s = &h.stats;
+        for (result, n) in [
+            ("ok", s.ok),
+            ("refused", s.refused),
+            ("error", s.errors),
+            ("timeout", s.timeouts),
+            ("breaker_open", s.breaker_open),
+        ] {
+            calls.add(&[("hook", &h.id), ("point", point), ("result", result)], n);
+        }
+        let hook = [("hook", h.id.as_str())];
+        let mut cumulative = 0u64;
+        for (i, bound) in DURATION_BUCKETS_S.iter().enumerate() {
+            cumulative += s.duration_buckets[i];
+            let le = bound.to_string();
+            duration.add_suffixed(
+                "_bucket",
+                &[("hook", h.id.as_str()), ("le", le.as_str())],
+                cumulative,
+            );
+        }
+        duration.add_suffixed(
+            "_bucket",
+            &[("hook", h.id.as_str()), ("le", "+Inf")],
+            s.duration_count,
+        );
+        #[allow(clippy::cast_precision_loss)]
+        duration.add_suffixed("_sum", &hook, s.duration_sum_ms as f64 / 1000.0);
+        duration.add_suffixed("_count", &hook, s.duration_count);
+        cache.add(&[("hook", &h.id), ("result", "hit")], s.cache_hits);
+        cache.add(&[("hook", &h.id), ("result", "stale")], s.stale_served);
+        breaker.add(&hook, flag(h.state == crate::hooks::HookState::Open));
+        in_flight.add(&hook, s.in_flight);
+    }
+    for family in [&calls, &duration, &cache, &breaker, &in_flight] {
         family.render(out);
     }
 }

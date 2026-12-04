@@ -137,7 +137,13 @@ jobs:
             ldd "$bin" >&2 || true
             exit 1
           fi
-          ${{ matrix.qemu }} "$bin" version
+          # Piped, `version` must print exactly `gammity X.Y.Z`: the updater of 0.7.0 and older
+          # compares the whole output, so anything more makes `gammity update` refuse the release.
+          reported="$(${{ matrix.qemu }} "$bin" version)"
+          if [ "$reported" != "gammity ${GITHUB_REF_NAME#v}" ]; then
+            echo "::error::'$bin version' printed '$reported', expected 'gammity ${GITHUB_REF_NAME#v}' on one line" >&2
+            exit 1
+          fi
       - name: Check that the binary does not trust the test key
         run: |
           # The `test-release-key` feature (end-to-end tests only) embeds this public key.

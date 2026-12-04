@@ -156,7 +156,14 @@ pub(crate) async fn input(State(api): State<ApiState>, body: Bytes) -> Response 
         }
         _ => {}
     }
-    let factory = match gammity_input::factory_for(&input) {
+    // An input with `resolve` asks its hook (reason `probe`, past the cache).
+    let stream = value
+        .get("stream")
+        .and_then(Value::as_str)
+        .unwrap_or("probe")
+        .to_owned();
+    let gate = gammity_core::ResolveGate::new(api.input_resolver());
+    let factory = match gammity_input::probe_factory(&stream, &input, &gate) {
         Ok(f) => f,
         Err(gammity_input::InputError::Unsupported(kind)) => {
             return not_testable(&format!(
