@@ -4,7 +4,7 @@
 // `#/streams/+new` (and the same for multiplexes and adapters) is the page in "create" mode,
 // whose tab is `?tab=`. The old `/edit` addresses redirect to the page.
 
-import { parseSettingsPath, redirectLegacy, settingsHref } from './nav';
+import { NODES_CLUSTER_TABS, parseSettingsPath, redirectLegacy, settingsHref, type NodesTab } from './nav';
 export { epgSourceHref, newEpgSourceHref, epgSourceOf } from './nav';
 import type { SectionKey } from './settings';
 
@@ -17,8 +17,6 @@ export interface Route {
   icon: string;
   /** Only administrators see the page in the menu. */
   admin?: boolean;
-  /** Not in the menu: reached from the server switcher (when `ui.servers` lists servers). */
-  servers?: boolean;
   /** Not in the header: a page that belongs to the Settings area. */
   hidden?: boolean;
 }
@@ -34,9 +32,10 @@ export const routes: Route[] = [
   { path: '/epg', label: 'EPG', icon: 'epg' },
   { path: '/mosaic', label: 'Mosaic', icon: 'grid' },
   { path: '/logs', label: 'Logs', icon: 'logs' },
-  { path: '/cluster', label: 'Cluster', icon: 'cluster' },
+  { path: '/nodes', label: 'Nodes', icon: 'cluster' },
+  { path: '/cluster', label: 'Cluster', icon: 'cluster', hidden: true },
   { path: '/settings', label: 'Settings', icon: 'gear', hidden: true },
-  { path: '/servers', label: 'All servers', icon: 'system', servers: true },
+  { path: '/servers', label: 'All servers', icon: 'system', hidden: true },
 ];
 
 export { settingsHref };
@@ -165,6 +164,10 @@ interface Location {
   settingsSub: string | null;
   /** The tab of the Cluster page the address names (null: the page picks). */
   clusterTab: string | null;
+  /** The cluster tab of the Nodes page the address names (`#/nodes/<tab>`); null on the list. */
+  nodesTab: NodesTab | null;
+  /** `#/nodes/<id>`: the node whose page the address names (the page itself comes with the node page); null otherwise. */
+  nodeId: string | null;
   sessionsTab: SessionsTab;
   settingsSection: SectionKey;
   transcodersView: TranscodersView;
@@ -217,6 +220,8 @@ function current(): Location {
     savedScan: null,
     settingsSub: null,
     clusterTab: null,
+    nodesTab: null,
+    nodeId: null,
     sessionsTab: 'live',
     settingsSection: 'general',
     transcodersView: 'live',
@@ -233,6 +238,12 @@ function current(): Location {
   }
   if (path.startsWith(MEDIA_PREFIX) && path.length > MEDIA_PREFIX.length) {
     return { ...base, path: '/media', mediaId: decodeURIComponent(path.slice(MEDIA_PREFIX.length).split('/')[0]) };
+  }
+  if (path === '/nodes' || path.startsWith('/nodes/')) {
+    const second = path.split('/')[2] ?? '';
+    // A cluster tab wins over a node of the same id; the node page has `#/nodes/<id>`.
+    if ((NODES_CLUSTER_TABS as readonly string[]).includes(second)) return { ...base, path: '/nodes', nodesTab: second as NodesTab };
+    return { ...base, path: '/nodes', nodeId: second !== '' ? decodeURIComponent(second) : null };
   }
   if (path === '/cluster' || path.startsWith('/cluster/')) {
     const tab = path.split('/')[2] ?? null;
@@ -308,6 +319,8 @@ class RouterState {
   savedScan = $state<string | null>(null);
   settingsSub = $state<string | null>(null);
   clusterTab = $state<string | null>(null);
+  nodesTab = $state<NodesTab | null>(null);
+  nodeId = $state<string | null>(null);
   sessionsTab = $state<SessionsTab>('live');
   settingsSection = $state<SectionKey>('general');
   transcodersView = $state<TranscodersView>('live');
@@ -349,6 +362,8 @@ class RouterState {
     this.savedScan = here.savedScan;
     this.settingsSub = here.settingsSub;
     this.clusterTab = here.clusterTab;
+    this.nodesTab = here.nodesTab;
+    this.nodeId = here.nodeId;
     this.sessionsTab = here.sessionsTab;
     this.settingsSection = here.settingsSection;
     this.transcodersView = here.transcodersView;
