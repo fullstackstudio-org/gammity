@@ -630,3 +630,163 @@ fn pairing_against_peers_in_the_older_spelling_works() {
     assert_eq!(ca["link"]["peers"].as_array().unwrap().len(), 2);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The cluster section as gammity 0.8.0 reads it: the JSON schema of that release, cut down to
+/// `cluster`. Every object in it refuses unknown fields, as the 0.8.0 structs do.
+const CLUSTER_0_8_0: &str = include_str!("fixtures/cluster-0.8.0.schema.json");
+
+/// The fields of `value` that the schema `schema` does not know, as paths. A field is known
+/// when any object form of the schema (through `$ref`, `anyOf`, `oneOf`, `allOf`) names it, or
+/// when that form allows other fields.
+fn unknown_fields(defs: &Value, schema: &Value, value: &Value, path: &str, out: &mut Vec<String>) {
+    let forms = forms_of(defs, schema);
+    match value {
+        Value::Object(map) => {
+            for (key, v) in map {
+                let mut known = false;
+                for form in &forms {
+                    if let Some(s) = form["properties"].get(key) {
+                        known = true;
+                        unknown_fields(defs, s, v, &format!("{path}.{key}"), out);
+                    } else if form["type"] == "object"
+                        && form.get("properties").is_some()
+                        && form["additionalProperties"] != false
+                    {
+                        known = true;
+                    }
+                }
+                if !known && forms.iter().any(|f| f.get("properties").is_some()) {
+                    out.push(format!("{path}.{key}"));
+                }
+            }
+        }
+        Value::Array(items) => {
+            for form in &forms {
+                if let Some(s) = form.get("items") {
+                    for (i, v) in items.iter().enumerate() {
+                        unknown_fields(defs, s, v, &format!("{path}[{i}]"), out);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `schema` with every `$ref` followed and every `anyOf`/`oneOf`/`allOf` spread out.
+fn forms_of(defs: &Value, schema: &Value) -> Vec<Value> {
+    if let Some(r) = schema["$ref"].as_str() {
+        let name = r.rsplit('/').next().unwrap();
+        return forms_of(defs, &defs[name]);
+    }
+    let mut out = vec![schema.clone()];
+    for k in ["anyOf", "oneOf", "allOf"] {
+        for s in schema[k].as_array().into_iter().flatten() {
+            out.extend(forms_of(defs, s));
+        }
+    }
+    out
+}
+
+/// A node on 0.8.0 sends no `protocol` with its join request and parses the cluster section of
+/// the answer strictly. Joining a cluster that keeps fields for every node (`cluster.sync.own`)
+/// and holds a member with a policy, both of cluster protocol 1.2, it gets a section without
+/// them; a joiner on 1.2 still gets both.
+#[test]
+fn a_joiner_on_0_8_0_joins_a_cluster_with_fields_it_does_not_know() {
+    let root = root("old-joiner");
+    let cpa = free_port();
+    let listeners =
+        json!({ "listeners": [{ "bind": format!("127.0.0.1:{cpa}"), "roles": ["cluster"] }] });
+    let mut a = Proc::start(&root, "a", json!({ "http": listeners }));
+    let (status, body) = a.post(
+        "/api/v1/nodes/cluster",
+        &json!({ "id": "a", "url": format!("http://127.0.0.1:{cpa}"), "allow_plaintext": true }),
+    );
+    assert_eq!(status, 200, "{body}");
+    let mut config = a.config();
+    config["cluster"]["sync"]["own"] = json!(["outputs"]);
+    std::fs::write(
+        a.dir.join("gammity.json"),
+        serde_json::to_string_pretty(&config).unwrap(),
+    )
+    .unwrap();
+    a.restart();
+    wait(
+        "a is the controller of its cluster",
+        Duration::from_secs(30),
+        || a.get("/api/v1/cluster/controller")["data"]["id"] == "a",
+    );
+    wait(
+        "a has taken over the shared config",
+        Duration::from_secs(30),
+        || !a.get("/api/v1/cluster/shared")["data"]["state"].is_null(),
+    );
+    let addr = SocketAddr::from(([127, 0, 0, 1], cpa));
+    let join = |id: &str, policy: Value, protocol: Option<&str>| -> Value {
+        let (status, body) = a.post(
+            "/api/v1/nodes/codes",
+            &json!({ "relation": "neighbor", "id": id, "allow_insecure": true, "policy": policy }),
+        );
+        assert_eq!(status, 200, "{body}");
+        let code =
+            gammity_api::pairing::code::JoinCode::decode(body["data"]["code"].as_str().unwrap())
+                .unwrap();
+        let mut request = json!({
+            "code": code.id_hex(),
+            "token": gammity_api::secrets::base64url(&code.token),
+            "node_id": id,
+            "url": format!("http://127.0.0.1:{}", free_port()),
+            "version": if protocol.is_some() { env!("CARGO_PKG_VERSION") } else { "0.8.0" },
+        });
+        if let Some(p) = protocol {
+            request["protocol"] = json!(p);
+        }
+        let r = send(addr, "POST", "/pair/v1/cluster", Some(&request), &[]).unwrap();
+        assert_eq!(r.status, 200, "{id}: {}", r.body);
+        r.json()
+    };
+    let schema: Value = serde_json::from_str(CLUSTER_0_8_0).unwrap();
+    let defs = &schema["$defs"];
+
+    // A member with a policy first (a joiner on 1.2), then the node on 0.8.0.
+    let new = join(
+        "new",
+        json!({ "roles": ["deliver"], "sync": { "local": ["transcode_profiles"] } }),
+        Some("1.2"),
+    );
+    assert_eq!(new["cluster"]["sync"]["own"], json!(["outputs"]), "{new}");
+    let mut unknown = Vec::new();
+    unknown_fields(defs, &schema, &new["cluster"], "cluster", &mut unknown);
+    assert!(
+        unknown.contains(&"cluster.sync.own".to_owned()),
+        "the check sees fields of 1.2: {unknown:?}"
+    );
+    let listed = nodes_of(&a.config(), "neighbor");
+    let listed = listed
+        .iter()
+        .find(|n| n["id"] == "new")
+        .expect("new is listed");
+    assert_eq!(
+        listed["sync"]["local"],
+        json!(["transcode_profiles"]),
+        "{listed}"
+    );
+
+    let old = join("old", json!({ "roles": ["deliver"] }), None);
+    let mut unknown = Vec::new();
+    unknown_fields(defs, &schema, &old["cluster"], "cluster", &mut unknown);
+    assert!(unknown.is_empty(), "0.8.0 refuses {unknown:?} in {old}");
+    assert_eq!(old["cluster"]["id"], "old");
+    let members: Vec<&str> = old["cluster"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    assert!(
+        members.contains(&"new") && members.contains(&"old"),
+        "{old}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

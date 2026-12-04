@@ -448,9 +448,10 @@ pub(crate) struct JoinAnswer {
 /// without `manage`: dashboard access is this server's own, and pairing never hands out an
 /// API token (AD-N5).
 ///
-/// The policy of the members (`sync`) is left out for a joiner that does not read it
-/// (`policy` false: a node on cluster protocol before 1.2); it gets it from the controller's
-/// manifest as every member does.
+/// The policy of the members (`sync`) and the fields every node keeps for itself
+/// (`sync.own` of the cluster and its groups) are left out for a joiner that does not read
+/// them (`policy` false: a node on cluster protocol before 1.2, which refuses unknown fields);
+/// a node on 1.2 gets the members' policy from the controller's manifest as every member does.
 fn section_for(
     cluster: &Cluster,
     id: &str,
@@ -466,6 +467,14 @@ fn section_for(
         n.node = gammity_config::model::NodeMark::default();
         if !policy {
             n.sync = None;
+        }
+    }
+    if !policy {
+        // Fields a node before cluster protocol 1.2 does not know: its strict parse of the
+        // section would refuse them, and it could not act on them anyway.
+        let syncs = std::iter::once(&mut c.sync).chain(c.groups.iter_mut().map(|g| &mut g.sync));
+        for sync in syncs.flatten() {
+            sync.own.clear();
         }
     }
     let literal = |path: &str, s: &Secret| -> Result<Secret, String> {
@@ -1280,11 +1289,17 @@ mod tests {
             });
         })
         .unwrap();
-        let cluster = config.cluster.as_ref().unwrap();
-        let with = section_for(cluster, "d", None, true).unwrap();
-        let without = section_for(cluster, "d", None, false).unwrap();
-        assert!(with.to_string().contains("\"sync\""), "{with}");
-        assert!(!without.to_string().contains("\"sync\""), "{without}");
+        let mut cluster = config.cluster.clone().unwrap();
+        cluster.sync.get_or_insert_default().own = vec![gammity_config::model::StreamPart::Outputs];
+        let with = section_for(&cluster, "d", None, true).unwrap();
+        let without = section_for(&cluster, "d", None, false).unwrap();
+        assert!(with["nodes"].to_string().contains("\"sync\""), "{with}");
+        assert_eq!(with["sync"]["own"], json!(["outputs"]));
+        assert!(
+            !without["nodes"].to_string().contains("\"sync\""),
+            "{without}"
+        );
+        assert!(without["sync"].get("own").is_none(), "{without}");
         // A member add without the spelling hint (a node of the previous release) parses, and
         // the hint is only sent when set.
         let old: MemberAdd = serde_json::from_value(json!({

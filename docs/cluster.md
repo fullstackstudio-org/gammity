@@ -205,6 +205,8 @@ These routes write the members in `cluster.nodes`; the same join through `POST /
 `POST /api/v1/nodes/join` writes every member as a `neighbor` entry of `nodes`, on the new node, on A and on every member A
 tells, and `POST /api/v1/nodes/cluster` starts a cluster with this server as its first node
 ([api.md](api.md#nodes-endpoints)).
+A node on 0.8.0 can still join: it gets the cluster section without the fields it does not know (the members'
+`sync` policy and `own` of the cluster and its groups).
 
 - The pairing route `POST /pair/v1/cluster` is served on listeners with the `cluster` role without a signature; the
   code is its only credential. Wrong codes count towards a lockout: 5 per address (the real client, after
