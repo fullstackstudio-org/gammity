@@ -137,7 +137,9 @@ fn the_example_files_parse_validate_and_round_trip() {
         .collect();
     assert_eq!(bound, ["platform", "contribution", "origin", "hls"]);
     let provisioning = example("provisioning.json");
-    let ProvisioningSource::Discover(source) = &provisioning.provisioning.sources[0];
+    let ProvisioningSource::Discover(source) = &provisioning.provisioning.sources[0] else {
+        panic!("a discover source")
+    };
     assert_eq!(source.hook, "channels");
     assert_eq!(
         provisioning.streams[1].provisioned.as_ref().unwrap().key,
@@ -651,7 +653,9 @@ fn a_minimal_source_is_valid_and_has_its_defaults() {
     assert_valid(&c);
     assert!(errors(&c).is_empty());
     let config = parsed(&c);
-    let ProvisioningSource::Discover(s) = &config.provisioning.sources[0];
+    let ProvisioningSource::Discover(s) = &config.provisioning.sources[0] else {
+        panic!("a discover source")
+    };
     assert!(s.enabled);
     assert_eq!(
         (s.refresh_s, s.max_missing_pct, s.max_channels),
@@ -791,7 +795,9 @@ fn fields_and_ignore_are_checked() {
     });
     assert_valid(&c);
     let config = parsed(&c);
-    let ProvisioningSource::Discover(s) = &config.provisioning.sources[0];
+    let ProvisioningSource::Discover(s) = &config.provisioning.sources[0] else {
+        panic!("a discover source")
+    };
     assert_eq!(s.fields().len(), 5);
     assert_eq!(s.fields()[3], ProvisionField::ServiceName);
     assert_eq!(ProvisionField::TvgId.as_str(), "tvg_id");

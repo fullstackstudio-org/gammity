@@ -69,6 +69,27 @@ pub enum HookEndpoint {
     /// `source.discover`: delivers a provider's channel list to a `provisioning.sources`
     /// entry, which turns it into streams.
     SourceDiscover(SourceDiscoverHook),
+    /// `input.select`: advises the failover controller which input of a stream to prefer or
+    /// avoid. Bound per stream with `streams[].backup.select`.
+    InputSelect(InputSelectHook),
+    /// `play.redirect`: tells a balancer node where to send a viewer (HTTP only). Bound with
+    /// `cluster.balancer.redirect`.
+    PlayRedirect(PlayRedirectHook),
+    /// `stream.metadata`: delivers names, descriptions, logos and the like of existing streams
+    /// to a `provisioning.sources` entry of type `metadata`.
+    StreamMetadata(StreamMetadataHook),
+    /// `scte35.decide`: asked once per ad break whether to pass it, switch to a slate or
+    /// switch to another input. Bound per stream with `streams[].processing.scte35.decide`.
+    Scte35Decide(Scte35DecideHook),
+    /// `alert.enrich`: adds fields to an alert, and may suppress it, before an alert exporter
+    /// sends it. Bound per exporter with `monitoring.exporters[].enrich`.
+    AlertEnrich(AlertEnrichHook),
+    /// `record.done`: receives one event per finished recording unit in ordered batches, at
+    /// least once, for archiving and post-processing.
+    RecordDone(RecordDoneHook),
+    /// `config.changed`: receives every config change, whatever its origin, in ordered
+    /// batches, at least once, for example to commit each version to git.
+    ConfigChanged(ConfigChangedHook),
 }
 
 /// Runs `$body` with `$e` bound to the struct inside whichever variant `$endpoint` is. Every
@@ -82,6 +103,13 @@ macro_rules! on_endpoint {
             HookEndpoint::OutputResolve($e) => $body,
             HookEndpoint::SessionEvents($e) => $body,
             HookEndpoint::SourceDiscover($e) => $body,
+            HookEndpoint::InputSelect($e) => $body,
+            HookEndpoint::PlayRedirect($e) => $body,
+            HookEndpoint::StreamMetadata($e) => $body,
+            HookEndpoint::Scte35Decide($e) => $body,
+            HookEndpoint::AlertEnrich($e) => $body,
+            HookEndpoint::RecordDone($e) => $body,
+            HookEndpoint::ConfigChanged($e) => $body,
         }
     };
 }
@@ -103,6 +131,13 @@ impl HookEndpoint {
             Self::OutputResolve(_) => "output_resolve",
             Self::SessionEvents(_) => "session_events",
             Self::SourceDiscover(_) => "source_discover",
+            Self::InputSelect(_) => "input_select",
+            Self::PlayRedirect(_) => "play_redirect",
+            Self::StreamMetadata(_) => "stream_metadata",
+            Self::Scte35Decide(_) => "scte35_decide",
+            Self::AlertEnrich(_) => "alert_enrich",
+            Self::RecordDone(_) => "record_done",
+            Self::ConfigChanged(_) => "config_changed",
         }
     }
 
@@ -116,6 +151,13 @@ impl HookEndpoint {
             Self::OutputResolve(_) => "output.resolve",
             Self::SessionEvents(_) => "session.events",
             Self::SourceDiscover(_) => "source.discover",
+            Self::InputSelect(_) => "input.select",
+            Self::PlayRedirect(_) => "play.redirect",
+            Self::StreamMetadata(_) => "stream.metadata",
+            Self::Scte35Decide(_) => "scte35.decide",
+            Self::AlertEnrich(_) => "alert.enrich",
+            Self::RecordDone(_) => "record.done",
+            Self::ConfigChanged(_) => "config.changed",
         }
     }
 
@@ -162,10 +204,10 @@ impl HookEndpoint {
     }
 
     /// The most calls in flight at once: `max_concurrency`, else 8 for a URL and 2 for a
-    /// script. A `session_events` endpoint delivers one batch at a time, in order: always 1.
+    /// script. A notify endpoint delivers one batch at a time, in order: always 1.
     #[must_use]
     pub fn max_concurrency(&self) -> u32 {
-        if matches!(self, Self::SessionEvents(_)) {
+        if self.is_notify() {
             return 1;
         }
         let set = match self {
@@ -174,7 +216,12 @@ impl HookEndpoint {
             Self::EpgFetch(e) => e.max_concurrency,
             Self::OutputResolve(e) => e.max_concurrency,
             Self::SourceDiscover(e) => e.max_concurrency,
-            Self::SessionEvents(_) => None,
+            Self::InputSelect(e) => e.max_concurrency,
+            Self::PlayRedirect(e) => e.max_concurrency,
+            Self::StreamMetadata(e) => e.max_concurrency,
+            Self::Scte35Decide(e) => e.max_concurrency,
+            Self::AlertEnrich(e) => e.max_concurrency,
+            Self::SessionEvents(_) | Self::RecordDone(_) | Self::ConfigChanged(_) => None,
         };
         set.unwrap_or(if self.is_script() {
             DEFAULT_EXEC_CONCURRENCY
@@ -183,8 +230,8 @@ impl HookEndpoint {
         })
     }
 
-    /// The `max_concurrency` key as written (a `session_events` endpoint never accepts one;
-    /// validation rejects it).
+    /// The `max_concurrency` key as written (a notify endpoint never accepts one; validation
+    /// rejects it).
     #[must_use]
     pub fn max_concurrency_setting(&self) -> Option<u32> {
         match self {
@@ -194,18 +241,45 @@ impl HookEndpoint {
             Self::OutputResolve(e) => e.max_concurrency,
             Self::SessionEvents(e) => e.max_concurrency,
             Self::SourceDiscover(e) => e.max_concurrency,
+            Self::InputSelect(e) => e.max_concurrency,
+            Self::PlayRedirect(e) => e.max_concurrency,
+            Self::StreamMetadata(e) => e.max_concurrency,
+            Self::Scte35Decide(e) => e.max_concurrency,
+            Self::AlertEnrich(e) => e.max_concurrency,
+            Self::RecordDone(e) => e.max_concurrency,
+            Self::ConfigChanged(e) => e.max_concurrency,
         }
     }
 
+    /// Whether the endpoint is of the notify class: events delivered in ordered batches from
+    /// an on-disk spool (`session_events`, `record_done`, `config_changed`). Such an endpoint
+    /// delivers one batch at a time and accepts no `max_concurrency`.
+    #[must_use]
+    pub fn is_notify(&self) -> bool {
+        matches!(
+            self,
+            Self::SessionEvents(_) | Self::RecordDone(_) | Self::ConfigChanged(_)
+        )
+    }
+
     /// The `allowed_hosts` of an endpoint that has them (`input_resolve`, `output_resolve`,
-    /// `source_discover`).
+    /// `source_discover`, `play_redirect`).
     #[must_use]
     pub fn allowed_hosts(&self) -> &[String] {
         match self {
             Self::InputResolve(e) => &e.allowed_hosts,
             Self::OutputResolve(e) => &e.allowed_hosts,
             Self::SourceDiscover(e) => &e.allowed_hosts,
-            Self::ConfigValidate(_) | Self::EpgFetch(_) | Self::SessionEvents(_) => &[],
+            Self::PlayRedirect(e) => &e.allowed_hosts,
+            Self::ConfigValidate(_)
+            | Self::EpgFetch(_)
+            | Self::SessionEvents(_)
+            | Self::InputSelect(_)
+            | Self::StreamMetadata(_)
+            | Self::Scte35Decide(_)
+            | Self::AlertEnrich(_)
+            | Self::RecordDone(_)
+            | Self::ConfigChanged(_) => &[],
         }
     }
 }
@@ -746,4 +820,590 @@ pub struct OutputResolve {
     /// not put credentials here.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, String>,
+}
+
+/// An `input.select` endpoint: advises the failover controller which input of a stream to
+/// prefer or avoid. It never switches anything itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InputSelectHook {
+    /// Unique id; `streams[].backup.select.hook` refers to it.
+    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9_-]{0,63}$"))]
+    pub id: String,
+    /// Disabled endpoints are not asked: a stream bound to one fails over by its own rules.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// `http://` or `https://` URL that receives the request. Exactly one of `url` and
+    /// `exec`. Redirects are never followed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`
+    /// is set in the config file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec: Option<HookExec>,
+    /// Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+    /// timestamp and the body. For a URL endpoint only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<Secret>,
+    /// Extra request headers (for example `Authorization`); the values are secrets. For a URL
+    /// endpoint only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, Secret>,
+    /// Timeout of one call, in milliseconds. Default: 3000.
+    #[serde(
+        default = "d::hook_timeout_ms::get",
+        skip_serializing_if = "d::hook_timeout_ms::is"
+    )]
+    #[schemars(transform = d::hook_timeout_ms::schema)]
+    #[schemars(range(min = 100, max = 30000))]
+    pub timeout_ms: u32,
+    /// Most calls in flight at the same time; further calls wait. Without a value a URL
+    /// endpoint allows 8 and a script 2 (at most 256, and 16 for a script).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 256))]
+    pub max_concurrency: Option<u32>,
+}
+
+/// A `play.redirect` endpoint: tells a balancer node where to send a viewer. HTTP only: there is
+/// no script variant. It can never refuse a viewer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlayRedirectHook {
+    /// Unique id; `cluster.balancer.redirect.hook` refers to it.
+    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9_-]{0,63}$"))]
+    pub id: String,
+    /// Disabled endpoints are not asked: the balancer uses its own choice.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// `http://` or `https://` URL that receives the request (required). Redirects are never
+    /// followed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Not accepted: `play.redirect` is HTTP only. Parsed only so that validation can say so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub exec: Option<HookExec>,
+    /// Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+    /// timestamp and the body. For a URL endpoint only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<Secret>,
+    /// Extra request headers (for example `Authorization`); the values are secrets. For a URL
+    /// endpoint only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, Secret>,
+    /// Timeout of one call, in milliseconds. A balancer must answer fast, so the default is
+    /// short. Default: 500.
+    #[serde(
+        default = "d::hook_redirect_timeout_ms::get",
+        skip_serializing_if = "d::hook_redirect_timeout_ms::is"
+    )]
+    #[schemars(transform = d::hook_redirect_timeout_ms::schema)]
+    #[schemars(range(min = 50, max = 5000))]
+    pub timeout_ms: u32,
+    /// Most calls in flight at the same time; further calls wait. Without a value a URL
+    /// endpoint allows 8 and a script 2 (at most 256, and 16 for a script).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 256))]
+    pub max_concurrency: Option<u32>,
+    /// Seconds an answer is reused when it carries no `ttl_s` of its own. 0 (default) asks
+    /// for every request.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(range(max = 3600))]
+    pub cache_s: u32,
+    /// What an answer is cached under, a list of `stream`, `country`, `family` and `ip`.
+    /// Empty (default): `stream` and `country`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cache_key: Vec<RedirectCacheKey>,
+    /// Host names an answer's `url` may point at: names, `*.suffix` patterns or IP addresses.
+    /// Required before a `url` answer is accepted; without it only `node` answers work.
+    /// Loopback, link-local, unspecified and multicast addresses and `localhost` are refused
+    /// unless listed here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_hosts: Vec<String>,
+}
+
+/// A `stream.metadata` endpoint: delivers the descriptive fields (name, description, logo, ...) of
+/// the streams a `provisioning.sources` entry of type `metadata` covers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StreamMetadataHook {
+    /// Unique id; `provisioning.sources[].hook` of a `metadata` source refers to it.
+    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9_-]{0,63}$"))]
+    pub id: String,
+    /// Disabled endpoints are not called: a source that names one keeps its last answer.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// `http://` or `https://` URL that receives the request. Exactly one of `url` and
+    /// `exec`. Redirects are never followed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`
+    /// is set in the config file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec: Option<HookExec>,
+    /// Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+    /// timestamp and the body. For a URL endpoint only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<Secret>,
+    /// Extra request headers (for example `Authorization`); the values are secrets. For a URL
+    /// endpoint only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, Secret>,
+    /// Timeout of one call, in milliseconds. Default: 30000.
+    #[serde(
+        default = "d::epg_hook_timeout_ms::get",
+        skip_serializing_if = "d::epg_hook_timeout_ms::is"
+    )]
+    #[schemars(transform = d::epg_hook_timeout_ms::schema)]
+    #[schemars(range(min = 1000, max = 300000))]
+    pub timeout_ms: u32,
+    /// Most calls in flight at the same time; further calls wait. Without a value a URL
+    /// endpoint allows 8 and a script 2 (at most 256, and 16 for a script).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 256))]
+    pub max_concurrency: Option<u32>,
+}
+
+/// A `scte35.decide` endpoint: asked once per ad break what the stream does (pass, slate or
+/// replace by another input of the stream).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Scte35DecideHook {
+    /// Unique id; `streams[].processing.scte35.decide.hook` refers to it.
+    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9_-]{0,63}$"))]
+    pub id: String,
+    /// Disabled endpoints are not asked: every break passes.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// `http://` or `https://` URL that receives the request. Exactly one of `url` and
+    /// `exec`. Redirects are never followed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`
+    /// is set in the config file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec: Option<HookExec>,
+    /// Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+    /// timestamp and the body. For a URL endpoint only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<Secret>,
+    /// Extra request headers (for example `Authorization`); the values are secrets. For a URL
+    /// endpoint only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, Secret>,
+    /// Timeout of one call, in milliseconds. The answer is only useful before the splice
+    /// point, so the default is short. Default: 1000.
+    #[serde(
+        default = "d::hook_quick_timeout_ms::get",
+        skip_serializing_if = "d::hook_quick_timeout_ms::is"
+    )]
+    #[schemars(transform = d::hook_quick_timeout_ms::schema)]
+    #[schemars(range(min = 100, max = 5000))]
+    pub timeout_ms: u32,
+    /// Most calls in flight at the same time; further calls wait. Without a value a URL
+    /// endpoint allows 8 and a script 2 (at most 256, and 16 for a script).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 256))]
+    pub max_concurrency: Option<u32>,
+}
+
+/// An `alert.enrich` endpoint: adds fields to an alert before an exporter sends it, and may
+/// suppress it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AlertEnrichHook {
+    /// Unique id; `monitoring.exporters[].enrich.hook` refers to it.
+    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9_-]{0,63}$"))]
+    pub id: String,
+    /// Disabled endpoints are not asked: alerts go out unchanged.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// `http://` or `https://` URL that receives the request. Exactly one of `url` and
+    /// `exec`. Redirects are never followed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`
+    /// is set in the config file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec: Option<HookExec>,
+    /// Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+    /// timestamp and the body. For a URL endpoint only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<Secret>,
+    /// Extra request headers (for example `Authorization`); the values are secrets. For a URL
+    /// endpoint only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, Secret>,
+    /// Timeout of one call, in milliseconds. Default: 1000.
+    #[serde(
+        default = "d::hook_quick_timeout_ms::get",
+        skip_serializing_if = "d::hook_quick_timeout_ms::is"
+    )]
+    #[schemars(transform = d::hook_quick_timeout_ms::schema)]
+    #[schemars(range(min = 100, max = 10000))]
+    pub timeout_ms: u32,
+    /// Most calls in flight at the same time; further calls wait. Without a value a URL
+    /// endpoint allows 8 and a script 2 (at most 256, and 16 for a script).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 256))]
+    pub max_concurrency: Option<u32>,
+    /// Seconds an answer is reused for the same event kind, stream and input. 0 (default)
+    /// asks for every alert.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(range(max = 3600))]
+    pub cache_s: u32,
+}
+
+/// A `record.done` endpoint: receives one event per finished, immutable recording unit, in
+/// ordered, at-least-once batches that are kept on disk until the receiver acknowledges them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordDoneHook {
+    /// Unique id; also the name of its spool directory below `settings.data_dir`.
+    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9_-]{0,63}$"))]
+    pub id: String,
+    /// Disabled endpoints receive nothing and keep no spool.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// `http://` or `https://` URL that receives the batches. Exactly one of `url` and
+    /// `exec`. Redirects are never followed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`
+    /// is set in the config file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec: Option<HookExec>,
+    /// Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+    /// timestamp and the body. For a URL endpoint only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<Secret>,
+    /// Extra request headers (for example `Authorization`); the values are secrets. For a URL
+    /// endpoint only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, Secret>,
+    /// Timeout of one batch, in milliseconds. Default: 10000.
+    #[serde(
+        default = "d::session_hook_timeout_ms::get",
+        skip_serializing_if = "d::session_hook_timeout_ms::is"
+    )]
+    #[schemars(transform = d::session_hook_timeout_ms::schema)]
+    #[schemars(range(min = 1000, max = 60000))]
+    pub timeout_ms: u32,
+    /// Not accepted: batches are delivered one at a time, in order. Parsed only so that
+    /// validation can say so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub max_concurrency: Option<u32>,
+    /// Which units to deliver: `extent` (a sealed 10-minute extent of the archive) and
+    /// `programme` (a finished per-programme file). Empty (default): `programme` when this
+    /// build has per-programme files, else `extent`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub units: Vec<RecordUnit>,
+    /// Only the recordings of these streams: stream ids or `tag:<tag>`. Empty (default):
+    /// every stream.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub streams: Vec<String>,
+    /// Most events in one batch. Default: 200.
+    #[serde(
+        default = "d::session_hook_batch_max::get",
+        skip_serializing_if = "d::session_hook_batch_max::is"
+    )]
+    #[schemars(transform = d::session_hook_batch_max::schema)]
+    #[schemars(range(min = 1, max = 1000))]
+    pub batch_max: u32,
+    /// Longest wait, in milliseconds, for a batch to fill before it is sent. Default: 1000.
+    #[serde(
+        default = "d::session_hook_batch_ms::get",
+        skip_serializing_if = "d::session_hook_batch_ms::is"
+    )]
+    #[schemars(transform = d::session_hook_batch_ms::schema)]
+    #[schemars(range(min = 100, max = 60000))]
+    pub batch_ms: u32,
+    /// Size of the on-disk spool in MiB. When the receiver stays away and the spool is full,
+    /// the oldest events are dropped (and counted). Default: 64.
+    #[serde(
+        default = "d::session_hook_spool_mb::get",
+        skip_serializing_if = "d::session_hook_spool_mb::is"
+    )]
+    #[schemars(transform = d::session_hook_spool_mb::schema)]
+    #[schemars(range(min = 1, max = 4096))]
+    pub spool_mb: u32,
+    /// Seconds an undelivered event is kept; older events are dropped (and counted).
+    /// Default: 86400.
+    #[serde(
+        default = "d::session_hook_max_age_s::get",
+        skip_serializing_if = "d::session_hook_max_age_s::is"
+    )]
+    #[schemars(transform = d::session_hook_max_age_s::schema)]
+    #[schemars(range(min = 60, max = 604800))]
+    pub max_age_s: u32,
+}
+
+/// A `config.changed` endpoint: receives one event per config change, whatever its origin, in
+/// ordered, at-least-once batches that are kept on disk until the receiver acknowledges them.
+/// Not the same as the alert event `config_changed`, which is a chat notification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigChangedHook {
+    /// Unique id; also the name of its spool directory below `settings.data_dir`.
+    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9_-]{0,63}$"))]
+    pub id: String,
+    /// Disabled endpoints receive nothing and keep no spool.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// `http://` or `https://` URL that receives the batches. Exactly one of `url` and
+    /// `exec`. Redirects are never followed. The events can carry the whole config (redacted
+    /// as in `GET /config`): use `https://` and a `secret`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`
+    /// is set in the config file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec: Option<HookExec>,
+    /// Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+    /// timestamp and the body. For a URL endpoint only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<Secret>,
+    /// Extra request headers (for example `Authorization`); the values are secrets. For a URL
+    /// endpoint only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, Secret>,
+    /// Timeout of one batch, in milliseconds. Default: 10000.
+    #[serde(
+        default = "d::session_hook_timeout_ms::get",
+        skip_serializing_if = "d::session_hook_timeout_ms::is"
+    )]
+    #[schemars(transform = d::session_hook_timeout_ms::schema)]
+    #[schemars(range(min = 1000, max = 60000))]
+    pub timeout_ms: u32,
+    /// Not accepted: batches are delivered one at a time, in order. Parsed only so that
+    /// validation can say so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub max_concurrency: Option<u32>,
+    /// What an event carries: `changes` (default) the paths that changed, or `config` those
+    /// and the whole config, redacted as in `GET /config`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(transform = d::default_schema::<ConfigChangedInclude>)]
+    pub include: ConfigChangedInclude,
+    /// Only changes from these origins. Empty (default): every origin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub origins: Vec<ConfigChangeOrigin>,
+    /// Most events in one batch. Default: 200.
+    #[serde(
+        default = "d::session_hook_batch_max::get",
+        skip_serializing_if = "d::session_hook_batch_max::is"
+    )]
+    #[schemars(transform = d::session_hook_batch_max::schema)]
+    #[schemars(range(min = 1, max = 1000))]
+    pub batch_max: u32,
+    /// Longest wait, in milliseconds, for a batch to fill before it is sent. Default: 1000.
+    #[serde(
+        default = "d::session_hook_batch_ms::get",
+        skip_serializing_if = "d::session_hook_batch_ms::is"
+    )]
+    #[schemars(transform = d::session_hook_batch_ms::schema)]
+    #[schemars(range(min = 100, max = 60000))]
+    pub batch_ms: u32,
+    /// Size of the on-disk spool in MiB. When the receiver stays away and the spool is full,
+    /// the oldest events are dropped (and counted). Default: 64.
+    #[serde(
+        default = "d::session_hook_spool_mb::get",
+        skip_serializing_if = "d::session_hook_spool_mb::is"
+    )]
+    #[schemars(transform = d::session_hook_spool_mb::schema)]
+    #[schemars(range(min = 1, max = 4096))]
+    pub spool_mb: u32,
+    /// Seconds an undelivered event is kept; older events are dropped (and counted).
+    /// Default: 86400.
+    #[serde(
+        default = "d::session_hook_max_age_s::get",
+        skip_serializing_if = "d::session_hook_max_age_s::is"
+    )]
+    #[schemars(transform = d::session_hook_max_age_s::schema)]
+    #[schemars(range(min = 60, max = 604800))]
+    pub max_age_s: u32,
+}
+
+/// What an answer of a `play_redirect` endpoint is cached under (`cache_key`).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum RedirectCacheKey {
+    /// The stream id.
+    Stream,
+    /// The viewer's country, from the GeoIP database.
+    Country,
+    /// The delivery family (`hls`, `dash`, `http_ts`, ...).
+    Family,
+    /// The viewer's IP address.
+    Ip,
+}
+
+impl RedirectCacheKey {
+    /// The default of `cache_key`: `stream` and `country`.
+    pub const DEFAULT: [Self; 2] = [Self::Stream, Self::Country];
+
+    /// The name as it appears in `cache_key`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stream => "stream",
+            Self::Country => "country",
+            Self::Family => "family",
+            Self::Ip => "ip",
+        }
+    }
+}
+
+/// The units a `record_done` endpoint can be sent.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordUnit {
+    /// A sealed extent of the archive (10 minutes).
+    Extent,
+    /// A finished per-programme file.
+    Programme,
+}
+
+impl RecordUnit {
+    /// The name as it appears in `units`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Extent => "extent",
+            Self::Programme => "programme",
+        }
+    }
+}
+
+/// What a `config_changed` event carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigChangedInclude {
+    /// The paths that changed (at most 500).
+    #[default]
+    Changes,
+    /// The paths and the whole config, redacted as in `GET /config`.
+    Config,
+}
+
+/// Where a config change came from (`origin` of a `config_changed` event).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigChangeOrigin {
+    /// The API or the dashboard.
+    Api,
+    /// The config file changed on disk and was reloaded.
+    File,
+    /// A restore of an earlier version.
+    Restore,
+    /// An import of a whole config.
+    Import,
+    /// Pushed by the cluster controller.
+    Cluster,
+    /// An applied provisioning proposal.
+    Provision,
+    /// The config as it was loaded at start.
+    Start,
+}
+
+impl ConfigChangeOrigin {
+    /// The name as it appears in `origins`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Api => "api",
+            Self::File => "file",
+            Self::Restore => "restore",
+            Self::Import => "import",
+            Self::Cluster => "cluster",
+            Self::Provision => "provision",
+            Self::Start => "start",
+        }
+    }
+}
+
+/// The binding of a stream to an `input_select` endpoint (`streams[].backup.select`): the hook
+/// advises which input to prefer or avoid. It is asked in a background task, never inside the
+/// failover controller, and its advice lapses by itself, so a dead hook always ends in plain
+/// automatic failover.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InputSelect {
+    /// Id of an `input_select` endpoint in `hooks.endpoints`.
+    pub hook: String,
+    /// Values sent to the hook with every call (at most 16 entries of 256 characters). They
+    /// are shown in the dashboard and the API: do not put credentials here.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, String>,
+    /// Seconds between two questions besides the ones asked at start and after every input
+    /// health change or switch. 0 asks on events only, else 10 to 3600. Default: 60.
+    #[serde(
+        default = "d::select_refresh_s::get",
+        skip_serializing_if = "d::select_refresh_s::is"
+    )]
+    #[schemars(transform = d::select_refresh_s::schema)]
+    #[schemars(range(max = 3600))]
+    pub refresh_s: u32,
+}
+
+/// The binding of the balancer to a `play_redirect` endpoint (`cluster.balancer.redirect`):
+/// a balancer node asks the hook before it answers a `/lb/...` request with `302`. HTTP only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BalancerRedirect {
+    /// Id of a `play_redirect` endpoint in `hooks.endpoints`.
+    pub hook: String,
+}
+
+/// The binding of the ad breaks of a stream to a `scte35_decide` endpoint
+/// (`processing.scte35.decide`): asked once per break, the hook says whether the stream passes
+/// it, switches to a slate, or switches to another input for a while.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Scte35Decide {
+    /// Id of a `scte35_decide` endpoint in `hooks.endpoints`.
+    pub hook: String,
+    /// Values sent to the hook with every call (at most 16 entries of 256 characters). They
+    /// are shown in the dashboard and the API: do not put credentials here.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, String>,
+    /// Id of the input of this stream that the answer `slate` switches to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slate: Option<String>,
+    /// Longest an ad break may take over the stream, in seconds (1 to 3600). Default: 600.
+    #[serde(
+        default = "d::scte35_max_break_s::get",
+        skip_serializing_if = "d::scte35_max_break_s::is"
+    )]
+    #[schemars(transform = d::scte35_max_break_s::schema)]
+    #[schemars(range(min = 1, max = 3600))]
+    pub max_break_s: u32,
+}
+
+/// The binding of an alert exporter to an `alert_enrich` endpoint (`monitoring.exporters[].enrich`):
+/// asked in the exporter's own sink worker, so the alert producer never waits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AlertEnrich {
+    /// Id of an `alert_enrich` endpoint in `hooks.endpoints`.
+    pub hook: String,
+    /// Let the hook drop an alert for this exporter (`suppress: true` in its answer). Off by
+    /// default: a hook that can only add fields cannot lose an alert.
+    #[serde(default, skip_serializing_if = "d::is_false")]
+    #[schemars(extend("default" = false))]
+    pub may_suppress: bool,
 }

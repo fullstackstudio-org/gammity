@@ -317,7 +317,29 @@ impl Registry {
             Some(s) => Some(self.computed(api, s).await),
             None => None,
         };
-        let ProvisioningSource::Discover(d) = def;
+        // The runner of `metadata` sources is `provisioning::metadata` (R3-6): until it exists
+        // such a source has no status of its own.
+        let ProvisioningSource::Discover(d) = def else {
+            return ProvisioningSourceStatus {
+                id: def.id().to_owned(),
+                kind: def.kind().to_owned(),
+                hook: def.hook().to_owned(),
+                enabled: def.enabled(),
+                apply: "auto".to_owned(),
+                state: if def.enabled() { "idle" } else { "disabled" }.to_owned(),
+                last_run: None,
+                last_success: None,
+                next_run: None,
+                error: None,
+                held: None,
+                has_answer: false,
+                channels: 0,
+                skipped: 0,
+                skipped_reason: None,
+                managed: 0,
+                pending: ProvisioningCounts::default(),
+            };
+        };
         let at = |ms: u64| rfc3339_utc(UNIX_EPOCH + Duration::from_millis(ms));
         let schedules = schedules(api);
         let mut status = ProvisioningSourceStatus {
@@ -731,6 +753,7 @@ fn retry_delay(failures: u32, refresh: Duration) -> Duration {
 pub(crate) fn discover<'a>(config: &'a Config, id: &str) -> Option<&'a DiscoverSource> {
     config.provisioning.sources.iter().find_map(|s| match s {
         ProvisioningSource::Discover(d) => (d.id == id).then_some(d),
+        ProvisioningSource::Metadata(_) => None,
     })
 }
 

@@ -35,6 +35,10 @@ pub enum ProvisioningSource {
     /// `discover`: a provider's channel list becomes streams, one per channel, each a copy
     /// of a template stream with the provider's fields on top.
     Discover(DiscoverSource),
+    /// `metadata`: names, descriptions, logos and the like of streams that already exist are
+    /// kept in step with an external system (a CMS, an EPG manager). It never creates,
+    /// disables or removes a stream.
+    Metadata(MetadataSource),
 }
 
 impl ProvisioningSource {
@@ -43,6 +47,7 @@ impl ProvisioningSource {
     pub fn id(&self) -> &str {
         match self {
             Self::Discover(s) => &s.id,
+            Self::Metadata(s) => &s.id,
         }
     }
 
@@ -51,6 +56,7 @@ impl ProvisioningSource {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Discover(_) => "discover",
+            Self::Metadata(_) => "metadata",
         }
     }
 
@@ -59,6 +65,7 @@ impl ProvisioningSource {
     pub fn enabled(&self) -> bool {
         match self {
             Self::Discover(s) => s.enabled,
+            Self::Metadata(s) => s.enabled,
         }
     }
 
@@ -67,6 +74,7 @@ impl ProvisioningSource {
     pub fn hook(&self) -> &str {
         match self {
             Self::Discover(s) => &s.hook,
+            Self::Metadata(s) => &s.hook,
         }
     }
 }
@@ -106,6 +114,17 @@ impl ProvisionField {
         Self::Logo,
         Self::TvgId,
         Self::Inputs,
+    ];
+
+    /// The default of `fields` of a `metadata` source: the seven descriptive fields.
+    pub const METADATA_DEFAULT: [Self; 7] = [
+        Self::Name,
+        Self::Description,
+        Self::Category,
+        Self::Logo,
+        Self::TvgId,
+        Self::ServiceName,
+        Self::Provider,
     ];
 
     /// The name as it appears in `fields`.
@@ -251,6 +270,89 @@ impl DiscoverSource {
         } else {
             self.fields.clone()
         }
+    }
+}
+
+/// A `metadata` source: keeps the descriptive fields of existing streams in step with an
+/// external system. It changes only the fields it owns, only on streams that exist, and a
+/// change restarts nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MetadataSource {
+    /// Unique id; used as the actor `hook:<id>` of an automatic apply.
+    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9_-]{0,63}$"))]
+    pub id: String,
+    /// Disabled sources are not asked and propose nothing.
+    #[serde(default = "d::yes::get", skip_serializing_if = "d::yes::is")]
+    #[schemars(transform = d::yes::schema)]
+    pub enabled: bool,
+    /// Id of a `stream_metadata` endpoint in `hooks.endpoints`.
+    pub hook: String,
+    /// Values sent to the hook with every call (at most 16 entries of 256 characters). They
+    /// are shown in the dashboard and the API: do not put credentials here.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, String>,
+    /// Seconds between two runs. 0 asks only on demand ("Run now"), else 60 to 604800.
+    /// Default: 3600.
+    #[serde(
+        default = "d::provisioning_refresh_s::get",
+        skip_serializing_if = "d::provisioning_refresh_s::is"
+    )]
+    #[schemars(transform = d::provisioning_refresh_s::schema)]
+    #[schemars(range(max = 604800))]
+    pub refresh_s: u32,
+    /// The streams the source covers: stream ids or `tag:<tag>`. Empty (default): every
+    /// stream, except the ones a `discover` source made and that this source does not name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub streams: Vec<String>,
+    /// The stream fields the source owns. A field the answer leaves out is left alone.
+    /// Empty (default): `name`, `description`, `category`, `logo`, `tvg_id`, `service_name`
+    /// and `provider`. `inputs` and `tags` are not available here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<ProvisionField>,
+    /// `auto` (default): gammity applies the change itself after every run, because these
+    /// fields restart nothing. `review`: the operator applies the proposal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = "auto"))]
+    pub apply: Option<ProvisionApply>,
+    /// Not accepted: a `metadata` source never makes streams. Parsed only so that validation
+    /// can say so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub template: Option<String>,
+    /// Not accepted: a `metadata` source never makes streams.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub id_prefix: Option<String>,
+    /// Not accepted: a `metadata` source never disables or removes streams.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub on_missing: Option<ProvisionOnMissing>,
+    /// Not accepted: a `metadata` source never disables or removes streams.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub max_missing_pct: Option<u32>,
+    /// Not accepted: a `metadata` source has no channel list to ignore keys of.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub ignore: Vec<String>,
+}
+
+impl MetadataSource {
+    /// The fields the source owns: `fields`, else [`ProvisionField::METADATA_DEFAULT`].
+    #[must_use]
+    pub fn fields(&self) -> Vec<ProvisionField> {
+        if self.fields.is_empty() {
+            ProvisionField::METADATA_DEFAULT.to_vec()
+        } else {
+            self.fields.clone()
+        }
+    }
+
+    /// How a proposal is applied: `apply`, else `auto`.
+    #[must_use]
+    pub fn apply(&self) -> ProvisionApply {
+        self.apply.unwrap_or(ProvisionApply::Auto)
     }
 }
 

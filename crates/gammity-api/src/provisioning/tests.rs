@@ -39,6 +39,7 @@ fn cfg() -> Config {
 fn src(c: &Config) -> DiscoverSource {
     match &c.provisioning.sources[0] {
         ProvisioningSource::Discover(s) => s.clone(),
+        ProvisioningSource::Metadata(_) => panic!("a discover source"),
     }
 }
 

@@ -1,0 +1,151 @@
+{
+  "$schema": "../schema/gammity.schema.json",
+  "version": 1,
+  "http": {
+    "listeners": [
+      { "bind": "127.0.0.1:8000", "roles": ["api", "ui"] },
+      { "bind": "0.0.0.0:8100", "roles": ["play"] },
+      { "bind": "10.0.0.11:8443", "roles": ["cluster"] }
+    ]
+  },
+  "cluster": {
+    "id": "lb-1",
+    "secret": "${env:GAMMITY_CLUSTER_SECRET}",
+    "allow_plaintext": true,
+    "nodes": [
+      { "id": "lb-1", "url": "http://10.0.0.11:8443", "roles": ["controller", "ingest", "balancer"] },
+      {
+        "id": "edge-1",
+        "url": "http://10.0.0.31:8443",
+        "play_url": "https://edge1.example.net",
+        "roles": ["controller", "deliver"]
+      },
+      {
+        "id": "edge-2",
+        "url": "http://10.0.0.32:8443",
+        "play_url": "https://edge2.example.net",
+        "roles": ["controller", "deliver"]
+      }
+    ],
+    "balancer": { "redirect": { "hook": "geo-cdn" } }
+  },
+  "hooks": {
+    "endpoints": [
+      {
+        "type": "input_select",
+        "id": "noc",
+        "url": "https://hooks.example.net/gammity/select",
+        "secret": "${env:GAMMITY_HOOK_SECRET}",
+        "timeout_ms": 3000
+      },
+      {
+        "type": "play_redirect",
+        "id": "geo-cdn",
+        "url": "https://hooks.example.net/gammity/redirect",
+        "secret": "${env:GAMMITY_HOOK_SECRET}",
+        "timeout_ms": 500,
+        "cache_s": 60,
+        "cache_key": ["stream", "country"],
+        "allowed_hosts": ["cdn.example.net"]
+      },
+      {
+        "type": "stream_metadata",
+        "id": "cms",
+        "url": "https://cms.example.net/gammity/metadata",
+        "secret": "${env:GAMMITY_HOOK_SECRET}",
+        "timeout_ms": 30000
+      },
+      {
+        "type": "scte35_decide",
+        "id": "ads",
+        "url": "https://ads.example.net/gammity/decide",
+        "secret": "${env:GAMMITY_HOOK_SECRET}",
+        "timeout_ms": 1000
+      },
+      {
+        "type": "alert_enrich",
+        "id": "cmdb",
+        "url": "https://cmdb.example.net/gammity/enrich",
+        "secret": "${env:GAMMITY_HOOK_SECRET}",
+        "timeout_ms": 1000,
+        "cache_s": 30
+      },
+      {
+        "type": "record_done",
+        "id": "archive",
+        "url": "https://archive.example.net/gammity/recordings",
+        "secret": "${env:ARCHIVE_HOOK_SECRET}",
+        "units": ["extent"],
+        "streams": ["tag:paid"],
+        "batch_max": 200,
+        "batch_ms": 1000,
+        "spool_mb": 64,
+        "max_age_s": 86400
+      },
+      {
+        "type": "config_changed",
+        "id": "audit-git",
+        "url": "https://git-bridge.example.net/gammity/config",
+        "secret": "${env:GIT_BRIDGE_SECRET}",
+        "include": "config",
+        "origins": ["api", "file", "restore", "import", "provision"]
+      }
+    ]
+  },
+  "provisioning": {
+    "sources": [
+      {
+        "type": "metadata",
+        "id": "cms-meta",
+        "hook": "cms",
+        "refresh_s": 3600,
+        "streams": ["tag:paid"],
+        "fields": ["name", "description", "category", "logo", "tvg_id", "service_name", "provider"],
+        "apply": "auto",
+        "params": { "site": "main" }
+      }
+    ]
+  },
+  "monitoring": {
+    "exporters": [
+      {
+        "type": "webhook",
+        "id": "ops",
+        "url": "https://hooks.example.net/gammity/alerts",
+        "events": ["stream_onair", "stream_offair", "input_switch"],
+        "enrich": { "hook": "cmdb" }
+      },
+      {
+        "type": "slack",
+        "id": "chat",
+        "url": "${env:SLACK_WEBHOOK_URL}",
+        "events": ["stream_offair"],
+        "enrich": { "hook": "cmdb", "may_suppress": true }
+      }
+    ]
+  },
+  "streams": [
+    {
+      "id": "news",
+      "name": "News",
+      "tags": ["paid"],
+      "inputs": [
+        { "type": "udp", "id": "main-fibre", "address": "239.1.1.1", "port": 5000, "priority": 1 },
+        { "type": "udp", "id": "backup-sat", "address": "239.1.1.2", "port": 5000, "priority": 2 },
+        { "type": "udp", "id": "slate", "address": "239.1.1.9", "port": 5000, "priority": 9 },
+        { "type": "udp", "id": "ads-1", "address": "239.1.1.10", "port": 5000, "priority": 10 }
+      ],
+      "backup": {
+        "select": { "hook": "noc", "params": { "site": "ams" }, "refresh_s": 60 }
+      },
+      "processing": {
+        "scte35": {
+          "decide": { "hook": "ads", "params": { "market": "nl" }, "slate": "slate", "max_break_s": 600 }
+        }
+      },
+      "outputs": [
+        { "type": "hls", "id": "hls" }
+      ]
+    }
+  ]
+}

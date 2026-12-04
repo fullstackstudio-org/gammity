@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::defaults::{self as d, is_default};
+use super::hooks::AlertEnrich;
 use crate::secret::Secret;
 
 /// The `monitoring` section.
@@ -97,6 +98,18 @@ impl Exporter {
             Self::Telegram(e) => e.enabled,
             Self::Email(e) => e.enabled,
             Self::Zabbix(e) => e.enabled,
+        }
+    }
+
+    /// The `alert_enrich` binding of an alert exporter, if it has one.
+    #[must_use]
+    pub fn enrich(&self) -> Option<&AlertEnrich> {
+        match self {
+            Self::Webhook(e) => e.enrich.as_ref(),
+            Self::Slack(e) => e.enrich.as_ref(),
+            Self::Telegram(e) => e.enrich.as_ref(),
+            Self::Email(e) => e.enrich.as_ref(),
+            Self::Influxdb(_) | Self::Zabbix(_) => None,
         }
     }
 
@@ -555,6 +568,13 @@ pub struct WebhookExporter {
     #[schemars(transform = d::webhook_queue::schema)]
     #[schemars(range(min = 1))]
     pub queue: u32,
+    /// Ask an `alert_enrich` hook for extra fields before an alert is sent (and, with
+    /// `may_suppress`, whether to send it at all). The hook is asked in this exporter's own
+    /// sink worker, so a slow hook never delays an alert producer; a failing hook sends the
+    /// alert unchanged. Not asked for `session_start`, `session_end` or test messages. See
+    /// docs/hooks-alert-enrich.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enrich: Option<AlertEnrich>,
 }
 
 /// Slack exporter: one message per event, posted to an incoming webhook (`{"text": ...}`).
@@ -619,6 +639,13 @@ pub struct SlackExporter {
     #[schemars(transform = d::webhook_queue::schema)]
     #[schemars(range(min = 1))]
     pub queue: u32,
+    /// Ask an `alert_enrich` hook for extra fields before an alert is sent (and, with
+    /// `may_suppress`, whether to send it at all). The hook is asked in this exporter's own
+    /// sink worker, so a slow hook never delays an alert producer; a failing hook sends the
+    /// alert unchanged. Not asked for `session_start`, `session_end` or test messages. See
+    /// docs/hooks-alert-enrich.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enrich: Option<AlertEnrich>,
 }
 
 /// Telegram exporter: one message per event, sent by a bot (`sendMessage`).
@@ -684,6 +711,13 @@ pub struct TelegramExporter {
     #[schemars(transform = d::webhook_queue::schema)]
     #[schemars(range(min = 1))]
     pub queue: u32,
+    /// Ask an `alert_enrich` hook for extra fields before an alert is sent (and, with
+    /// `may_suppress`, whether to send it at all). The hook is asked in this exporter's own
+    /// sink worker, so a slow hook never delays an alert producer; a failing hook sends the
+    /// alert unchanged. Not asked for `session_start`, `session_end` or test messages. See
+    /// docs/hooks-alert-enrich.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enrich: Option<AlertEnrich>,
 }
 
 impl WebhookExporter {
@@ -845,6 +879,13 @@ pub struct EmailExporter {
     #[schemars(transform = d::webhook_queue::schema)]
     #[schemars(range(min = 1))]
     pub queue: u32,
+    /// Ask an `alert_enrich` hook for extra fields before an alert is sent (and, with
+    /// `may_suppress`, whether to send it at all). The hook is asked in this exporter's own
+    /// sink worker, so a slow hook never delays an alert producer; a failing hook sends the
+    /// alert unchanged. Not asked for `session_start`, `session_end` or test messages. See
+    /// docs/hooks-alert-enrich.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enrich: Option<AlertEnrich>,
 }
 
 impl EmailExporter {

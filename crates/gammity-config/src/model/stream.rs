@@ -9,6 +9,7 @@ use super::{
     defaults::{self as d, is_default, is_false},
     epg::StreamEpg,
     fallback::Fallback,
+    hooks::{InputSelect, Scte35Decide},
     input::Input,
     output::Output,
     pid::PidSelector,
@@ -288,6 +289,13 @@ pub struct Backup {
     /// behind another input) keeps that one. See "Global fallback" in docs/failover.md.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback: Option<Fallback>,
+    /// Ask an `input_select` hook which input to prefer or avoid. The hook advises and the
+    /// failover rules keep deciding: its preference holds only while that input is healthy,
+    /// an operator's manual choice and an ad break come first, and advice that is not
+    /// renewed lapses, so a dead hook always ends in plain automatic failover. Needs two or
+    /// more inputs. See docs/hooks-input-select.md.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub select: Option<InputSelect>,
 }
 
 /// Failover defaults for every stream (`settings.failover`); `streams[].backup` overrides any
@@ -800,6 +808,19 @@ pub enum Timestamps {
     Passthrough,
 }
 
+impl Scte35 {
+    /// The section as the datapath sees it: without `decide` (the hook is asked in the
+    /// background and applies live) and `None` when nothing else is set (a section that only
+    /// has the defaults changes nothing in the running stream).
+    #[must_use]
+    pub fn datapath(&self) -> Option<Self> {
+        let mut section = self.clone();
+        section.decide = None;
+        let inert = !section.insert && d::scte35_pid::is(&section.pid);
+        (!inert).then_some(section)
+    }
+}
+
 /// SCTE-35 cue insertion (`processing.scte35`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -819,4 +840,10 @@ pub struct Scte35 {
     /// Off: only the ad markers of the input pass through.
     #[serde(default, skip_serializing_if = "d::is_false")]
     pub insert: bool,
+    /// Ask a `scte35_decide` hook what to do with every ad break (a `splice_insert` out or a
+    /// `time_signal` that starts a break): pass it, switch to the `slate` input, or switch to
+    /// another input of the stream for the length of the break. Works without `insert`. The
+    /// cue itself passes through unchanged. See docs/hooks-scte35-decide.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decide: Option<Scte35Decide>,
 }

@@ -13,6 +13,7 @@
 //! last good answer of the source is removed.
 
 pub mod answer;
+pub mod metadata;
 pub mod propose;
 pub mod run;
 
@@ -26,5 +27,6 @@ use crate::ApiState;
 /// Starts the provisioning runner of the running config (once per process; every task ends
 /// with `cancel`).
 pub fn start(state: &ApiState, cancel: CancellationToken) {
+    metadata::start(state, cancel.child_token());
     run::start(state, cancel);
 }

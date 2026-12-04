@@ -96,6 +96,16 @@ export interface AdapterCi {
 /** The backend that provides the adapter. */
 export type AdapterType = "linux" | "ci" | "satip";
 
+/** The binding of an alert exporter to an `alert_enrich` endpoint (`monitoring.exporters[].enrich`):
+ * asked in the exporter's own sink worker, so the alert producer never waits. */
+export interface AlertEnrich {
+  /** Id of an `alert_enrich` endpoint in `hooks.endpoints`. */
+  hook: string;
+  /** Let the hook drop an alert for this exporter (`suppress: true` in its answer). Off by
+   * default: a hook that can only add fields cannot lose an alert. */
+  may_suppress?: boolean;
+}
+
 /** The keyword `all`, used where either a list or everything can be given. */
 export type AllKeyword = "all";
 
@@ -310,6 +320,12 @@ export interface Backup {
   /** After a failover, go back to a higher-priority input once it has been healthy for this
    * many seconds. Empty: the global setting. 0: return immediately. */
   return_after_s?: number | null;
+  /** Ask an `input_select` hook which input to prefer or avoid. The hook advises and the
+   * failover rules keep deciding: its preference holds only while that input is healthy,
+   * an operator's manual choice and an ad break come first, and advice that is not
+   * renewed lapses, so a dead hook always ends in plain automatic failover. Needs two or
+   * more inputs. See docs/hooks-input-select.md. */
+  select?: InputSelect | null;
   /** How long the input on air must be failing before the backups are started. Empty: the
    * global setting. */
   start_delay_s?: number | null;
@@ -333,6 +349,13 @@ export interface Backup {
 /** How the active input is chosen. */
 export type BackupMode = "active" | "passive" | "disabled";
 
+/** The binding of the balancer to a `play_redirect` endpoint (`cluster.balancer.redirect`):
+ * a balancer node asks the hook before it answers a `/lb/...` request with `302`. HTTP only. */
+export interface BalancerRedirect {
+  /** Id of a `play_redirect` endpoint in `hooks.endpoints`. */
+  hook: string;
+}
+
 /** How the balancer picks a delivery node (`cluster.balancer`). It only acts on nodes
  * with the `balancer` role, and the settings are read per request, so a change applies live. */
 export interface BalancerSettings {
@@ -340,6 +363,11 @@ export interface BalancerSettings {
    * it reports a capacity) is used above this share counts as full: it is only chosen
    * when no other delivery node is available. Default: 0.85. */
   max_load?: number;
+  /** Ask a `play_redirect` hook where to send a viewer before the balancer answers `302`.
+   * The hook can only choose among the candidates or a host in its `allowed_hosts`; it
+   * can never refuse a viewer, and a failing, slow or refusing hook gives the balancer's
+   * own choice. See docs/hooks-play-redirect.md. */
+  redirect?: BalancerRedirect | null;
   /** Client networks and the zone they belong to (at most 64): a client in `cidr` is sent
    * to a node of that `zone` (`cluster.nodes[].zone`) while one of them is available. The
    * first matching entry wins; a client that matches none is not tied to a zone. */
@@ -666,6 +694,12 @@ export interface ComponentFilter {
   /** The only components that pass. */
   keep?: Component[];
 }
+
+/** Where a config change came from (`origin` of a `config_changed` event). */
+export type ConfigChangeOrigin = "api" | "file" | "restore" | "import" | "cluster" | "provision" | "start";
+
+/** What a `config_changed` event carries. */
+export type ConfigChangedInclude = "changes" | "config";
 
 /** `settings.config_history`: the versions of the config file that gammity keeps.
  * Read with `GET /api/v1/config/history` (administrators only); versions hold secrets
@@ -1244,6 +1278,12 @@ export type Exporter = {
   cooldown_s?: number;
   /** Disabled exporters do not run. */
   enabled?: boolean;
+  /** Ask an `alert_enrich` hook for extra fields before an alert is sent (and, with
+   * `may_suppress`, whether to send it at all). The hook is asked in this exporter's own
+   * sink worker, so a slow hook never delays an alert producer; a failing hook sends the
+   * alert unchanged. Not asked for `session_start`, `session_end` or test messages. See
+   * docs/hooks-alert-enrich.md. */
+  enrich?: AlertEnrich | null;
   /** Send an alert when a stream's continuity errors over the last minute reach this number.
    * Without it that alert is never sent.
    * 
@@ -1284,6 +1324,12 @@ export type Exporter = {
   cooldown_s?: number;
   /** Disabled exporters do not run. */
   enabled?: boolean;
+  /** Ask an `alert_enrich` hook for extra fields before an alert is sent (and, with
+   * `may_suppress`, whether to send it at all). The hook is asked in this exporter's own
+   * sink worker, so a slow hook never delays an alert producer; a failing hook sends the
+   * alert unchanged. Not asked for `session_start`, `session_end` or test messages. See
+   * docs/hooks-alert-enrich.md. */
+  enrich?: AlertEnrich | null;
   /** Send an alert when a stream's continuity errors over the last minute reach this number.
    * Without it that alert is never sent.
    * 
@@ -1320,6 +1366,12 @@ export type Exporter = {
   cooldown_s?: number;
   /** Disabled exporters do not run. */
   enabled?: boolean;
+  /** Ask an `alert_enrich` hook for extra fields before an alert is sent (and, with
+   * `may_suppress`, whether to send it at all). The hook is asked in this exporter's own
+   * sink worker, so a slow hook never delays an alert producer; a failing hook sends the
+   * alert unchanged. Not asked for `session_start`, `session_end` or test messages. See
+   * docs/hooks-alert-enrich.md. */
+  enrich?: AlertEnrich | null;
   /** Send an alert when a stream's continuity errors over the last minute reach this number.
    * Without it that alert is never sent.
    * 
@@ -1347,6 +1399,12 @@ export type Exporter = {
   cooldown_s?: number;
   /** Disabled exporters do not run. */
   enabled?: boolean;
+  /** Ask an `alert_enrich` hook for extra fields before an alert is sent (and, with
+   * `may_suppress`, whether to send it at all). The hook is asked in this exporter's own
+   * sink worker, so a slow hook never delays an alert producer; a failing hook sends the
+   * alert unchanged. Not asked for `session_start`, `session_end` or test messages. See
+   * docs/hooks-alert-enrich.md. */
+  enrich?: AlertEnrich | null;
   /** Send an alert when a stream's continuity errors over the last minute reach this number.
    * Without it that alert is never sent.
    * 
@@ -1854,6 +1912,207 @@ export type HookEndpoint = {
   type: "source_discover";
   /** `http://` or `https://` URL that receives the request. Exactly one of `url` and
    * `exec`. Redirects are never followed. */
+  url?: string | null;
+} | {
+  /** Disabled endpoints are not asked: a stream bound to one fails over by its own rules. */
+  enabled?: boolean;
+  /** A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`
+   * is set in the config file. */
+  exec?: HookExec | null;
+  /** Extra request headers (for example `Authorization`); the values are secrets. For a URL
+   * endpoint only. */
+  headers?: Record<string, Secret>;
+  /** Unique id; `streams[].backup.select.hook` refers to it. */
+  id: string;
+  /** Most calls in flight at the same time; further calls wait. Without a value a URL
+   * endpoint allows 8 and a script 2 (at most 256, and 16 for a script). */
+  max_concurrency?: number | null;
+  /** Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+   * timestamp and the body. For a URL endpoint only. */
+  secret?: Secret | null;
+  /** Timeout of one call, in milliseconds. Default: 3000. */
+  timeout_ms?: number;
+  type: "input_select";
+  /** `http://` or `https://` URL that receives the request. Exactly one of `url` and
+   * `exec`. Redirects are never followed. */
+  url?: string | null;
+} | {
+  /** Host names an answer's `url` may point at: names, `*.suffix` patterns or IP addresses.
+   * Required before a `url` answer is accepted; without it only `node` answers work.
+   * Loopback, link-local, unspecified and multicast addresses and `localhost` are refused
+   * unless listed here. */
+  allowed_hosts?: string[];
+  /** What an answer is cached under, a list of `stream`, `country`, `family` and `ip`.
+   * Empty (default): `stream` and `country`. */
+  cache_key?: RedirectCacheKey[];
+  /** Seconds an answer is reused when it carries no `ttl_s` of its own. 0 (default) asks
+   * for every request. */
+  cache_s?: number;
+  /** Disabled endpoints are not asked: the balancer uses its own choice. */
+  enabled?: boolean;
+  /** Extra request headers (for example `Authorization`); the values are secrets. For a URL
+   * endpoint only. */
+  headers?: Record<string, Secret>;
+  /** Unique id; `cluster.balancer.redirect.hook` refers to it. */
+  id: string;
+  /** Most calls in flight at the same time; further calls wait. Without a value a URL
+   * endpoint allows 8 and a script 2 (at most 256, and 16 for a script). */
+  max_concurrency?: number | null;
+  /** Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+   * timestamp and the body. For a URL endpoint only. */
+  secret?: Secret | null;
+  /** Timeout of one call, in milliseconds. A balancer must answer fast, so the default is
+   * short. Default: 500. */
+  timeout_ms?: number;
+  type: "play_redirect";
+  /** `http://` or `https://` URL that receives the request (required). Redirects are never
+   * followed. */
+  url?: string | null;
+} | {
+  /** Disabled endpoints are not called: a source that names one keeps its last answer. */
+  enabled?: boolean;
+  /** A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`
+   * is set in the config file. */
+  exec?: HookExec | null;
+  /** Extra request headers (for example `Authorization`); the values are secrets. For a URL
+   * endpoint only. */
+  headers?: Record<string, Secret>;
+  /** Unique id; `provisioning.sources[].hook` of a `metadata` source refers to it. */
+  id: string;
+  /** Most calls in flight at the same time; further calls wait. Without a value a URL
+   * endpoint allows 8 and a script 2 (at most 256, and 16 for a script). */
+  max_concurrency?: number | null;
+  /** Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+   * timestamp and the body. For a URL endpoint only. */
+  secret?: Secret | null;
+  /** Timeout of one call, in milliseconds. Default: 30000. */
+  timeout_ms?: number;
+  type: "stream_metadata";
+  /** `http://` or `https://` URL that receives the request. Exactly one of `url` and
+   * `exec`. Redirects are never followed. */
+  url?: string | null;
+} | {
+  /** Disabled endpoints are not asked: every break passes. */
+  enabled?: boolean;
+  /** A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`
+   * is set in the config file. */
+  exec?: HookExec | null;
+  /** Extra request headers (for example `Authorization`); the values are secrets. For a URL
+   * endpoint only. */
+  headers?: Record<string, Secret>;
+  /** Unique id; `streams[].processing.scte35.decide.hook` refers to it. */
+  id: string;
+  /** Most calls in flight at the same time; further calls wait. Without a value a URL
+   * endpoint allows 8 and a script 2 (at most 256, and 16 for a script). */
+  max_concurrency?: number | null;
+  /** Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+   * timestamp and the body. For a URL endpoint only. */
+  secret?: Secret | null;
+  /** Timeout of one call, in milliseconds. The answer is only useful before the splice
+   * point, so the default is short. Default: 1000. */
+  timeout_ms?: number;
+  type: "scte35_decide";
+  /** `http://` or `https://` URL that receives the request. Exactly one of `url` and
+   * `exec`. Redirects are never followed. */
+  url?: string | null;
+} | {
+  /** Seconds an answer is reused for the same event kind, stream and input. 0 (default)
+   * asks for every alert. */
+  cache_s?: number;
+  /** Disabled endpoints are not asked: alerts go out unchanged. */
+  enabled?: boolean;
+  /** A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`
+   * is set in the config file. */
+  exec?: HookExec | null;
+  /** Extra request headers (for example `Authorization`); the values are secrets. For a URL
+   * endpoint only. */
+  headers?: Record<string, Secret>;
+  /** Unique id; `monitoring.exporters[].enrich.hook` refers to it. */
+  id: string;
+  /** Most calls in flight at the same time; further calls wait. Without a value a URL
+   * endpoint allows 8 and a script 2 (at most 256, and 16 for a script). */
+  max_concurrency?: number | null;
+  /** Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+   * timestamp and the body. For a URL endpoint only. */
+  secret?: Secret | null;
+  /** Timeout of one call, in milliseconds. Default: 1000. */
+  timeout_ms?: number;
+  type: "alert_enrich";
+  /** `http://` or `https://` URL that receives the request. Exactly one of `url` and
+   * `exec`. Redirects are never followed. */
+  url?: string | null;
+} | {
+  /** Most events in one batch. Default: 200. */
+  batch_max?: number;
+  /** Longest wait, in milliseconds, for a batch to fill before it is sent. Default: 1000. */
+  batch_ms?: number;
+  /** Disabled endpoints receive nothing and keep no spool. */
+  enabled?: boolean;
+  /** A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`
+   * is set in the config file. */
+  exec?: HookExec | null;
+  /** Extra request headers (for example `Authorization`); the values are secrets. For a URL
+   * endpoint only. */
+  headers?: Record<string, Secret>;
+  /** Unique id; also the name of its spool directory below `settings.data_dir`. */
+  id: string;
+  /** Seconds an undelivered event is kept; older events are dropped (and counted).
+   * Default: 86400. */
+  max_age_s?: number;
+  /** Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+   * timestamp and the body. For a URL endpoint only. */
+  secret?: Secret | null;
+  /** Size of the on-disk spool in MiB. When the receiver stays away and the spool is full,
+   * the oldest events are dropped (and counted). Default: 64. */
+  spool_mb?: number;
+  /** Only the recordings of these streams: stream ids or `tag:<tag>`. Empty (default):
+   * every stream. */
+  streams?: string[];
+  /** Timeout of one batch, in milliseconds. Default: 10000. */
+  timeout_ms?: number;
+  type: "record_done";
+  /** Which units to deliver: `extent` (a sealed 10-minute extent of the archive) and
+   * `programme` (a finished per-programme file). Empty (default): `programme` when this
+   * build has per-programme files, else `extent`. */
+  units?: RecordUnit[];
+  /** `http://` or `https://` URL that receives the batches. Exactly one of `url` and
+   * `exec`. Redirects are never followed. */
+  url?: string | null;
+} | {
+  /** Most events in one batch. Default: 200. */
+  batch_max?: number;
+  /** Longest wait, in milliseconds, for a batch to fill before it is sent. Default: 1000. */
+  batch_ms?: number;
+  /** Disabled endpoints receive nothing and keep no spool. */
+  enabled?: boolean;
+  /** A local script instead of a URL. Insecure, off unless `settings.hook_scripts.enabled`
+   * is set in the config file. */
+  exec?: HookExec | null;
+  /** Extra request headers (for example `Authorization`); the values are secrets. For a URL
+   * endpoint only. */
+  headers?: Record<string, Secret>;
+  /** Unique id; also the name of its spool directory below `settings.data_dir`. */
+  id: string;
+  /** What an event carries: `changes` (default) the paths that changed, or `config` those
+   * and the whole config, redacted as in `GET /config`. */
+  include?: ConfigChangedInclude;
+  /** Seconds an undelivered event is kept; older events are dropped (and counted).
+   * Default: 86400. */
+  max_age_s?: number;
+  /** Only changes from these origins. Empty (default): every origin. */
+  origins?: ConfigChangeOrigin[];
+  /** Signing secret: every request carries `X-Gammity-Signature`, an HMAC-SHA256 of the
+   * timestamp and the body. For a URL endpoint only. */
+  secret?: Secret | null;
+  /** Size of the on-disk spool in MiB. When the receiver stays away and the spool is full,
+   * the oldest events are dropped (and counted). Default: 64. */
+  spool_mb?: number;
+  /** Timeout of one batch, in milliseconds. Default: 10000. */
+  timeout_ms?: number;
+  type: "config_changed";
+  /** `http://` or `https://` URL that receives the batches. Exactly one of `url` and
+   * `exec`. Redirects are never followed. The events can carry the whole config (redacted
+   * as in `GET /config`): use `https://` and a `secret`. */
   url?: string | null;
 };
 
@@ -2456,6 +2715,21 @@ export interface InputResolve {
    * example the channel name at the provider. They are shown in the dashboard and the API:
    * do not put credentials here. */
   params?: Record<string, string>;
+}
+
+/** The binding of a stream to an `input_select` endpoint (`streams[].backup.select`): the hook
+ * advises which input to prefer or avoid. It is asked in a background task, never inside the
+ * failover controller, and its advice lapses by itself, so a dead hook always ends in plain
+ * automatic failover. */
+export interface InputSelect {
+  /** Id of an `input_select` endpoint in `hooks.endpoints`. */
+  hook: string;
+  /** Values sent to the hook with every call (at most 16 entries of 256 characters). They
+   * are shown in the dashboard and the API: do not put credentials here. */
+  params?: Record<string, string>;
+  /** Seconds between two questions besides the ones asked at start and after every input
+   * health change or switch. 0 asks on events only, else 10 to 3600. Default: 60. */
+  refresh_s?: number;
 }
 
 /** Interlaced output. */
@@ -4038,6 +4312,30 @@ export type ProvisioningSource = {
    * afterwards. */
   template: string;
   type: "discover";
+} | {
+  /** `auto` (default): gammity applies the change itself after every run, because these
+   * fields restart nothing. `review`: the operator applies the proposal. */
+  apply?: ProvisionApply | null;
+  /** Disabled sources are not asked and propose nothing. */
+  enabled?: boolean;
+  /** The stream fields the source owns. A field the answer leaves out is left alone.
+   * Empty (default): `name`, `description`, `category`, `logo`, `tvg_id`, `service_name`
+   * and `provider`. `inputs` and `tags` are not available here. */
+  fields?: ProvisionField[];
+  /** Id of a `stream_metadata` endpoint in `hooks.endpoints`. */
+  hook: string;
+  /** Unique id; used as the actor `hook:<id>` of an automatic apply. */
+  id: string;
+  /** Values sent to the hook with every call (at most 16 entries of 256 characters). They
+   * are shown in the dashboard and the API: do not put credentials here. */
+  params?: Record<string, string>;
+  /** Seconds between two runs. 0 asks only on demand ("Run now"), else 60 to 604800.
+   * Default: 3600. */
+  refresh_s?: number;
+  /** The streams the source covers: stream ids or `tag:<tag>`. Empty (default): every
+   * stream, except the ones a `discover` source made and that this source does not name. */
+  streams?: string[];
+  type: "metadata";
 };
 
 /** PSI handling. */
@@ -4140,6 +4438,12 @@ export type RateControl = "cbr" | "vbr" | "crf";
 
 /** When the scheduler rebalances (`cluster.scheduler.rebalance`). */
 export type RebalanceMode = "manual" | "auto";
+
+/** The units a `record_done` endpoint can be sent. */
+export type RecordUnit = "extent" | "programme";
+
+/** What an answer of a `play_redirect` endpoint is cached under (`cache_key`). */
+export type RedirectCacheKey = "stream" | "country" | "family" | "ip";
 
 /** One output of a transcoder: a rendition of the ladder. */
 export interface Rendition {
@@ -4329,6 +4633,11 @@ export type ScramblePids = "av" | "all";
 
 /** SCTE-35 cue insertion (`processing.scte35`). */
 export interface Scte35 {
+  /** Ask a `scte35_decide` hook what to do with every ad break (a `splice_insert` out or a
+   * `time_signal` that starts a break): pass it, switch to the `slate` input, or switch to
+   * another input of the stream for the length of the break. Works without `insert`. The
+   * cue itself passes through unchanged. See docs/hooks-scte35-decide.md. */
+  decide?: Scte35Decide | null;
   /** Lets operators start and end ad breaks on this stream from the dashboard or the API.
    * Off: only the ad markers of the input pass through. */
   insert?: boolean;
@@ -4337,6 +4646,21 @@ export interface Scte35 {
    * When the output has no SCTE-35 stream on this PID, one is added to the PMT (stream type
    * `0x86`, `CUEI` registration descriptor). Needs `processing.psi.mode` `regenerate`. */
   pid?: number;
+}
+
+/** The binding of the ad breaks of a stream to a `scte35_decide` endpoint
+ * (`processing.scte35.decide`): asked once per break, the hook says whether the stream passes
+ * it, switches to a slate, or switches to another input for a while. */
+export interface Scte35Decide {
+  /** Id of a `scte35_decide` endpoint in `hooks.endpoints`. */
+  hook: string;
+  /** Longest an ad break may take over the stream, in seconds (1 to 3600). Default: 600. */
+  max_break_s?: number;
+  /** Values sent to the hook with every call (at most 16 entries of 256 characters). They
+   * are shown in the dashboard and the API: do not put credentials here. */
+  params?: Record<string, string>;
+  /** Id of the input of this stream that the answer `slate` switches to. */
+  slate?: string | null;
 }
 
 /** A secret value. Either a literal or a reference `${env:NAME}` to an environment variable that is resolved when the value is used. */

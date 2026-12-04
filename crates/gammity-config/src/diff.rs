@@ -34,6 +34,9 @@
 //! an ordinary change of that input. `settings.hook_scripts` is read once at start and needs a
 //! process restart.
 //!
+//! `streams[].backup.select`, `processing.scte35.decide`, `cluster.balancer.redirect` and the
+//! `enrich` of an exporter are hook bindings read when the hook is asked: they apply live.
+//!
 //! Global sections: `users`, `api_tokens`, `auth`, `logging`, `epg` and `monitoring` are applied
 //! `http` rebinds listeners; `settings.flush_ms` restarts every running stream (it is a
 //! datapath tunable); `settings.failover` is applied live (the failover controllers of the
@@ -82,7 +85,7 @@
 
 use std::fmt;
 
-use crate::model::{Adapter, Config, Input, Settings, Stream};
+use crate::model::{Adapter, Config, Input, Scte35, Settings, Stream};
 
 mod mux;
 
@@ -698,6 +701,8 @@ fn task_outputs(outputs: &[crate::model::Output]) -> Vec<&crate::model::Output> 
 fn datapath(s: &Stream) -> Stream {
     let mut processing = s.processing.clone();
     processing.service = crate::model::ServiceInfo::default();
+    // The `scte35.decide` hook is asked in the background: it applies live.
+    processing.scte35 = s.processing.scte35.as_ref().and_then(Scte35::datapath);
     processing.psi.eit = match &s.epg {
         Some(e) if e.generates_eit() => None,
         _ => Some(s.processing.psi.eit_or_default(false)),

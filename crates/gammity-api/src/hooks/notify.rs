@@ -71,22 +71,40 @@ struct Params {
 }
 
 impl Params {
+    /// The settings of a notify endpoint with these keys.
+    fn new(batch_max: u32, batch_ms: u32, spool_mb: u32, max_age_s: u32) -> Self {
+        Self {
+            batch_max: usize::try_from(batch_max.max(1)).unwrap_or(1),
+            batch_wait: Duration::from_millis(u64::from(batch_ms.max(1))),
+            bounds: Bounds {
+                max_bytes: u64::from(spool_mb.max(1)) * 1024 * 1024,
+                max_age_ms: u64::from(max_age_s.max(1)) * 1000,
+            },
+        }
+    }
+
     /// The settings of `def`, if it is a notify endpoint.
     fn of(def: &HookEndpoint) -> Option<Self> {
         match def {
-            HookEndpoint::SessionEvents(e) => Some(Self {
-                batch_max: usize::try_from(e.batch_max.max(1)).unwrap_or(1),
-                batch_wait: Duration::from_millis(u64::from(e.batch_ms.max(1))),
-                bounds: Bounds {
-                    max_bytes: u64::from(e.spool_mb.max(1)) * 1024 * 1024,
-                    max_age_ms: u64::from(e.max_age_s.max(1)) * 1000,
-                },
-            }),
+            HookEndpoint::SessionEvents(e) => {
+                Some(Self::new(e.batch_max, e.batch_ms, e.spool_mb, e.max_age_s))
+            }
+            HookEndpoint::RecordDone(e) => {
+                Some(Self::new(e.batch_max, e.batch_ms, e.spool_mb, e.max_age_s))
+            }
+            HookEndpoint::ConfigChanged(e) => {
+                Some(Self::new(e.batch_max, e.batch_ms, e.spool_mb, e.max_age_s))
+            }
             HookEndpoint::InputResolve(_)
             | HookEndpoint::ConfigValidate(_)
             | HookEndpoint::EpgFetch(_)
             | HookEndpoint::OutputResolve(_)
-            | HookEndpoint::SourceDiscover(_) => None,
+            | HookEndpoint::SourceDiscover(_)
+            | HookEndpoint::InputSelect(_)
+            | HookEndpoint::PlayRedirect(_)
+            | HookEndpoint::StreamMetadata(_)
+            | HookEndpoint::Scte35Decide(_)
+            | HookEndpoint::AlertEnrich(_) => None,
         }
     }
 }

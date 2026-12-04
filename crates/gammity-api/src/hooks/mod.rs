@@ -15,6 +15,9 @@
 //! - `output_resolve`: `output.resolve`; `notify` and `spool`: the notify class (queue, batches,
 //!   the on-disk spool); `session`: `session.events` over it. Provisioning (`source.discover`)
 //!   lives in [`crate::provisioning`].
+//! - `select`, `redirect`, `scte35`, `enrich`, `record`, `changed`: the round 3 hook points
+//!   (`input.select`, `play.redirect`, `scte35.decide`, `alert.enrich`, `record.done`,
+//!   `config.changed`), each in a file of its own.
 //! - [`start_background`]: the background tasks of the hooks, started once by the binary.
 //!
 //! Nothing here runs on a data path, and no lock is held across an await (only the slot
@@ -23,12 +26,18 @@
 pub mod binding;
 pub mod breaker;
 pub mod call;
+pub mod changed;
+pub mod enrich;
 pub mod epg;
 pub mod exec;
 mod http;
 pub mod notify;
 pub mod output_resolve;
+pub mod record;
+pub mod redirect;
 pub mod resolve;
+pub mod scte35;
+pub mod select;
 pub mod session;
 pub(crate) mod sign;
 pub mod spool;
@@ -223,6 +232,12 @@ impl HookSet {
 pub fn start_background(state: &ApiState, cancel: CancellationToken) {
     state.hook_notify().start(state, cancel.child_token());
     session::start(state, cancel.child_token());
+    select::start(state, cancel.child_token());
+    redirect::start(state, cancel.child_token());
+    scte35::start(state, cancel.child_token());
+    enrich::start(state, cancel.child_token());
+    record::start(state, cancel.child_token());
+    changed::start(state, cancel.child_token());
     crate::provisioning::start(state, cancel);
 }
 
