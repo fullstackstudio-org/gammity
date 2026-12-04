@@ -78,6 +78,8 @@ pub struct WiringCtx<'a> {
     pub link_upstreams: &'a [gammity_config::model::LinkUpstream],
     /// Where inputs with `resolve` ask for their address.
     pub resolve: &'a gammity_core::ResolveGate,
+    /// Where push outputs with `resolve` ask for their destination (`output.resolve`).
+    pub output_resolve: &'a gammity_core::OutputResolveGate,
     /// `settings.service`: the service description every stream inherits.
     pub service_defaults: &'a gammity_config::model::ServiceDefaults,
     /// For a placed stream in a cluster (task 15.7): the gates its push outputs send
@@ -733,7 +735,9 @@ pub fn build_stream(
         .iter()
         .filter(|o| o.enabled() && !matches!(o, Output::Link(_)))
     {
-        match gammity_output::factory_for_stream(stream, output, ctx.play)
+        // A push output with `resolve` asks the hook for its destination; the hook id and
+        // params are part of the output's JSON and so of its fingerprint (the answers never).
+        match gammity_output::factory_for_stream(stream, output, ctx.play, ctx.output_resolve)
             .map_err(|e| e.to_string())
             .and_then(|f| with_scramble(output, f))
             .map(|f| gammity_output::filter::with_filter(output, f))
@@ -1195,6 +1199,7 @@ mod tests {
             link: None,
             link_upstreams: &[],
             resolve: &gammity_core::ResolveGate::default(),
+            output_resolve: &gammity_core::OutputResolveGate::default(),
             service_defaults: &gammity_config::model::ServiceDefaults::default(),
             gates: None,
             standby: None,
@@ -1238,6 +1243,7 @@ mod tests {
             link: None,
             link_upstreams: &[],
             resolve: &gammity_core::ResolveGate::default(),
+            output_resolve: &gammity_core::OutputResolveGate::default(),
             service_defaults: &gammity_config::model::ServiceDefaults::default(),
             gates: None,
             standby: None,
@@ -1323,6 +1329,7 @@ mod tests {
             link: None,
             link_upstreams: &[],
             resolve: &gammity_core::ResolveGate::default(),
+            output_resolve: &gammity_core::OutputResolveGate::default(),
             service_defaults: &gammity_config::model::ServiceDefaults::default(),
             gates: None,
             standby: None,
@@ -1380,6 +1387,7 @@ mod tests {
                 link: None,
                 link_upstreams: &[],
                 resolve: &gammity_core::ResolveGate::default(),
+                output_resolve: &gammity_core::OutputResolveGate::default(),
                 service_defaults: &gammity_config::model::ServiceDefaults::default(),
                 gates: None,
                 standby: None,
@@ -1546,6 +1554,7 @@ mod tests {
             link: None,
             link_upstreams: &[],
             resolve: &gammity_core::ResolveGate::default(),
+            output_resolve: &gammity_core::OutputResolveGate::default(),
             service_defaults: &gammity_config::model::ServiceDefaults::default(),
             gates: None,
             standby: None,
@@ -1567,6 +1576,23 @@ mod tests {
         let fa = output_fingerprint(&a.outputs[0]);
         assert_eq!(fa, output_fingerprint(&a.outputs[0].clone()));
         assert_ne!(fa, output_fingerprint(&a.outputs[1]));
+    }
+
+    /// `output.resolve`: the hook and its params are part of the fingerprint (a change
+    /// restarts the output); what the hook answers never is.
+    #[test]
+    fn fingerprint_follows_the_resolve_binding() {
+        let with = |hook: &str, bucket: &str| {
+            let output: Output = serde_json::from_value(serde_json::json!({
+                "type": "http_push", "id": "p", "url": "https://h.example.net/x",
+                "resolve": { "hook": hook, "params": { "bucket": bucket } }
+            }))
+            .unwrap();
+            output_fingerprint(&output)
+        };
+        assert_eq!(with("vault", "b1"), with("vault", "b1"));
+        assert_ne!(with("vault", "b1"), with("vault", "b2"));
+        assert_ne!(with("vault", "b1"), with("other", "b1"));
     }
 
     /// A new key of the provider changes the fingerprint of an encrypting output (it

@@ -38,7 +38,10 @@ fn put(path: &str, body: &[u8]) -> Job {
 async fn run_job(cfg: &PushConfig, job: &Job) -> (Result<(), String>, Arc<PushStats>) {
     let uploader = Uploader::new(cfg).unwrap();
     let stats = Arc::new(PushStats::default());
-    let result = uploader.run(job, &CancellationToken::new(), &stats).await;
+    let result = uploader
+        .run(job, &CancellationToken::new(), &stats)
+        .await
+        .map_err(|e| e.message);
     (result, stats)
 }
 
