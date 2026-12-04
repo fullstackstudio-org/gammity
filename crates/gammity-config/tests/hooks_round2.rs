@@ -265,7 +265,7 @@ fn unknown_keys_and_types_do_not_parse() {
     assert!(gammity_config::parse_value(&c).is_err());
     // Provisioning: unknown source types, unknown keys and values.
     for bad in [
-        json!({ "type": "metadata", "id": "m", "hook": "d" }),
+        json!({ "type": "no_such_source", "id": "m", "hook": "d" }),
         json!({ "type": "discover", "id": "m", "hook": "d", "template": "a", "nope": 1 }),
         json!({ "type": "discover", "id": "m", "hook": "d", "template": "a", "apply": "ask" }),
         json!({ "type": "discover", "id": "m", "hook": "d", "template": "a", "on_missing": "x" }),
