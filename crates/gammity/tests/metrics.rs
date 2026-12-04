@@ -86,8 +86,20 @@ fn parse(text: &str) -> HashMap<String, f64> {
                     // Bounded labels only: no PIDs, no addresses.
                     assert!(
                         [
-                            "stream", "input", "output", "protocol", "state", "version", "reason",
-                            "le", "hook", "point", "result"
+                            "stream",
+                            "input",
+                            "output",
+                            "protocol",
+                            "state",
+                            "version",
+                            "reason",
+                            "le",
+                            "hook",
+                            "point",
+                            "result",
+                            "priority",
+                            "indicator",
+                            "path"
                         ]
                         .contains(&k),
                         "unexpected label {k}"
