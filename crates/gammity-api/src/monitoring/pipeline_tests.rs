@@ -372,6 +372,31 @@ async fn hook_events_reach_a_default_exporter_and_have_a_cooldown_per_hook() {
 }
 
 #[tokio::test]
+async fn two_sources_waiting_for_review_do_not_hide_each_other() {
+    let fake = FakeHttp::start(Vec::new()).await;
+    let rig = Rig::start(
+        &exporter(json!({ "type": "webhook", "id": "w", "url": fake.url("/") })),
+        |c| c.cooldown = Duration::from_secs(60),
+    );
+    rig.bus
+        .publish(hook_event(WebhookEvent::ProvisioningPending, "cms"));
+    rig.bus
+        .publish(hook_event(WebhookEvent::ProvisioningPending, "epg"));
+    // The same source again within the cooldown is hidden.
+    rig.bus
+        .publish(hook_event(WebhookEvent::ProvisioningPending, "cms"));
+    fake.wait_for(2).await;
+    settle().await;
+    let sources: Vec<String> = fake
+        .requests()
+        .iter()
+        .map(|r| r.json()["input"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(sources, ["cms", "epg"]);
+    assert_eq!(rig.stats.snapshot().suppressed, 1);
+}
+
+#[tokio::test]
 async fn config_changed_reaches_only_the_exporters_that_list_it() {
     let fake = FakeHttp::start(Vec::new()).await;
     let rig = Rig::start(

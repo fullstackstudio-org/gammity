@@ -14,7 +14,7 @@ use serde_json::json;
 use super::events::AlertEvent;
 use super::http_client;
 use super::sink::{Context, Delivery, DeliveryError, mask, url_secrets};
-use super::template::{Escape, Template};
+use super::template::{Escape, Fields, Template};
 
 /// Longest piece of the answer of the receiver that goes into an error message.
 const ANSWER_MAX: usize = 120;
@@ -64,9 +64,26 @@ impl Slack {
         let fields = self.ctx.fields(event);
         match &self.template {
             Some(t) => t.render(&fields, Escape::Json),
-            None => json!({ "text": fields.describe() }).to_string(),
+            None => json!({ "text": slack_text(&fields) }).to_string(),
         }
     }
+}
+
+/// The message text: the event line, then one `key: value` line per enrichment field. The
+/// values come from a hook, so Slack's control characters are written as entities and a value
+/// cannot ping a channel (`<!channel>`) or hide a link.
+fn slack_text(fields: &Fields) -> String {
+    let mut text = fields.describe();
+    for line in fields.extra_lines() {
+        text.push('\n');
+        text.push_str(
+            &line
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;"),
+        );
+    }
+    text
 }
 
 /// The error of an answer that is not a success.

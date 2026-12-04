@@ -165,7 +165,7 @@ impl Email {
             let fields = self.ctx.fields(event);
             let line = match &self.line {
                 Some(t) => t.render(&fields, Escape::None),
-                None => fields.describe(),
+                None => fields.describe_with_extra(),
             };
             body.push_str(line.trim_end());
             body.push('\n');
