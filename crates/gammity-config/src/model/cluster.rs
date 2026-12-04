@@ -144,13 +144,16 @@ pub struct Cluster {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transport_rules: Vec<TransportRule>,
     /// What a node does with a catch-up (DVR) request for a range its own archive lacks when
-    /// another node's archive holds it: `redirect` (default) answers `302`
-    /// to that node's `play_url`; `proxy` authorises the viewer here and relays the answer of
-    /// that node over the cluster link (for nodes viewers cannot reach); `off` answers `404`.
-    /// Read per request, so a change applies live.
-    #[serde(default, skip_serializing_if = "super::defaults::is_default")]
+    /// another node's archive holds it: `proxy` (default) authorises the viewer here and
+    /// relays the answer of that node over the cluster link (it works for nodes viewers
+    /// cannot reach and needs no `play_url`); `redirect` answers `302` to that node's
+    /// `play_url`; `off` answers `404`. A node's own `dvr.fallback` wins over it. While it is
+    /// left out (and the node has none of its own), an archive with `dvr.encryption` is
+    /// redirected instead, because the relay is clear. Read per request, so a change applies
+    /// live. Before 0.8.1 the default was `redirect`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = super::defaults::default_schema::<DvrFallback>)]
-    pub dvr_fallback: DvrFallback,
+    pub dvr_fallback: Option<DvrFallback>,
     /// The balancer: how nodes with the `balancer` role answer `/lb/`.
     #[serde(default, skip_serializing_if = "super::defaults::is_default")]
     pub balancer: BalancerSettings,
@@ -326,11 +329,11 @@ impl WitnessTarget {
 #[serde(rename_all = "snake_case")]
 pub enum DvrFallback {
     /// `302` to the `play_url` of a node that has the range, same path and query, marked
-    /// with `_r=1` so the other node never redirects again (the default).
-    #[default]
+    /// with `_r=1` so the other node never redirects again.
     Redirect,
     /// Authorise the viewer on this node and relay the answer of a node that has the range
-    /// over the cluster link.
+    /// over the cluster link (the default).
+    #[default]
     Proxy,
     /// `404`: only what this node recorded itself.
     Off,
@@ -693,6 +696,68 @@ pub struct NodeSync {
     pub own: Option<Vec<StreamPart>>,
 }
 
+/// The keyword `all` or `none` of a node's `dvr.record`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AllOrNone {
+    /// Every channel.
+    All,
+    /// No channel.
+    None,
+}
+
+/// Which channels a node records (`dvr.record` of a node): `"all"`, `"none"` or a selector
+/// by id, category or tag (a channel that matches any list is recorded).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum NodeRecord {
+    /// `"all"` or `"none"`.
+    Keyword(AllOrNone),
+    /// The channels that match the selector.
+    Selector(super::LinkSelector),
+}
+
+impl NodeRecord {
+    /// Whether a stream with these properties is recorded.
+    #[must_use]
+    pub fn matches(&self, id: &str, category: Option<&str>, tags: &[String]) -> bool {
+        match self {
+            Self::Keyword(AllOrNone::All) => true,
+            Self::Keyword(AllOrNone::None) => false,
+            Self::Selector(s) => s.matches(id, category, tags),
+        }
+    }
+}
+
+/// The DVR policy of one node (`cluster.nodes[].dvr`, the `dvr` of a neighbor node). It is
+/// applied on top of the streams' own `dvr` sections; stream configs are not rewritten.
+/// Written by the controller into every node's file; change it on the controller. Needs
+/// cluster protocol 1.2 on every node.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeDvr {
+    /// Which channels this node records. Absent: every channel with `dvr`. A channel it
+    /// does not record keeps its catch-up through `fallback` (from the nodes that record it),
+    /// and the scheduler places no DVR replica of it here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<NodeRecord>,
+    /// The most hours this node keeps any archive: the lower of this and the stream's
+    /// `dvr.retention_h`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub retention_h: Option<u32>,
+    /// Whether this node exchanges archive data with other nodes (`dvr.sync` with `repair` or
+    /// `mirror`). `false` works both ways: it copies nothing from other nodes and is no
+    /// source for theirs. Default: `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = true))]
+    pub storage_sync: Option<bool>,
+    /// What this node does with a catch-up request for a range only another node holds.
+    /// Absent: `cluster.dvr_fallback`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<DvrFallback>,
+}
+
 impl Cluster {
     /// Whether anything is shared through the controller: `sync` here or on a group.
     #[must_use]
@@ -702,6 +767,16 @@ impl Cluster {
                 .groups
                 .iter()
                 .any(|g| g.sync.as_ref().is_some_and(|s| !s.share.is_empty()))
+    }
+
+    /// Whether node `id` exchanges archive data with other nodes (its `dvr.storage_sync`,
+    /// default `true`; a node that is not listed does).
+    #[must_use]
+    pub fn syncs_storage(&self, id: &str) -> bool {
+        self.node(id)
+            .and_then(|n| n.dvr.as_ref())
+            .and_then(|d| d.storage_sync)
+            .unwrap_or(true)
     }
 
     /// The entry of this node in `nodes`.
@@ -898,6 +973,11 @@ pub struct ClusterNode {
     /// Controller-managed: the controller writes it into every node's file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<NodeSync>,
+    /// The DVR policy of this node: which channels it records, how long it keeps them at
+    /// most, whether it exchanges archive data with other nodes and what it does with a
+    /// catch-up request it cannot answer. Controller-managed like `sync`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dvr: Option<NodeDvr>,
     /// Set by `Config::resolve` on an entry made from `nodes[]`; never from a config file.
     #[serde(skip)]
     #[schemars(skip)]

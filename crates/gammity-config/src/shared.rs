@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::model::{
-    Cluster, ClusterGroup, ClusterSync, Config, NodeSelection, NodeSync, StreamPart,
+    Cluster, ClusterGroup, ClusterSync, Config, NodeDvr, NodeSelection, NodeSync, StreamPart,
 };
 
 /// The scope of the cluster-wide selectors (`cluster.sync`).
@@ -923,9 +923,10 @@ pub struct Manifest {
     /// `cluster.groups`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<ClusterGroup>,
-    /// The policy of every node that has one (`cluster.nodes[].sync`, the `sync` of a
-    /// neighbor node), in the order of the controller's node list (AD-N7). Only nodes of
-    /// cluster protocol 1.2 know it; the controller refuses to introduce one before.
+    /// The policy of every node that has one (`cluster.nodes[].sync` and `.dvr`, the `sync`
+    /// and `dvr` of a neighbor node), in the order of the controller's node list (AD-N7).
+    /// Only nodes of cluster protocol 1.2 know it; the controller refuses to introduce one
+    /// before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nodes: Vec<NodePolicy>,
 }
@@ -938,6 +939,9 @@ pub struct NodePolicy {
     /// What the node takes of the shared config.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<NodeSync>,
+    /// The node's DVR policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dvr: Option<NodeDvr>,
 }
 
 impl Manifest {
@@ -950,10 +954,11 @@ impl Manifest {
             nodes: cluster
                 .nodes
                 .iter()
-                .filter(|n| n.sync.is_some())
+                .filter(|n| n.sync.is_some() || n.dvr.is_some())
                 .map(|n| NodePolicy {
                     id: n.id.clone(),
                     sync: n.sync.clone(),
+                    dvr: n.dvr.clone(),
                 })
                 .collect(),
         }
@@ -968,6 +973,15 @@ impl Manifest {
             .and_then(|n| n.sync.clone())
     }
 
+    /// The DVR policy of node `id` (`None`: it has none).
+    #[must_use]
+    pub fn node_dvr(&self, id: &str) -> Option<NodeDvr> {
+        self.nodes
+            .iter()
+            .find(|n| n.id == id)
+            .and_then(|n| n.dvr.clone())
+    }
+
     /// Writes the manifest into `config`: the `sync` and `groups` of its cluster section and
     /// the policy of every node into the matching entry, in either spelling (a node the
     /// manifest names no policy for has none). Nothing without a cluster section.
@@ -978,6 +992,7 @@ impl Manifest {
         cluster.sync.clone_from(&self.sync);
         cluster.groups.clone_from(&self.groups);
         crate::nodes::policy::set_node_syncs(config, |id| self.node_sync(id));
+        crate::nodes::policy::set_node_dvrs(config, |id| self.node_dvr(id));
     }
 
     /// Whether anything is shared.
@@ -1814,6 +1829,7 @@ mod tests {
         m.nodes.push(NodePolicy {
             id: node.to_owned(),
             sync: Some(serde_json::from_value(sync).unwrap()),
+            ..NodePolicy::default()
         });
         m
     }

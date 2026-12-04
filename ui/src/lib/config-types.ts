@@ -99,6 +99,9 @@ export type AdapterType = "linux" | "ci" | "satip";
 /** The keyword `all`, used where either a list or everything can be given. */
 export type AllKeyword = "all";
 
+/** The keyword `all` or `none` of a node's `dvr.record`. */
+export type AllOrNone = "all" | "none";
+
 /** ITU-T J.83 annex of a cable channel. */
 export type Annex = "a" | "b" | "c";
 
@@ -482,11 +485,14 @@ export interface Cluster {
   /** A node that has not answered for this long is `down`. Default: 4000. */
   dead_after_ms?: number;
   /** What a node does with a catch-up (DVR) request for a range its own archive lacks when
-   * another node's archive holds it: `redirect` (default) answers `302`
-   * to that node's `play_url`; `proxy` authorises the viewer here and relays the answer of
-   * that node over the cluster link (for nodes viewers cannot reach); `off` answers `404`.
-   * Read per request, so a change applies live. */
-  dvr_fallback?: DvrFallback;
+   * another node's archive holds it: `proxy` (default) authorises the viewer here and
+   * relays the answer of that node over the cluster link (it works for nodes viewers
+   * cannot reach and needs no `play_url`); `redirect` answers `302` to that node's
+   * `play_url`; `off` answers `404`. A node's own `dvr.fallback` wins over it. While it is
+   * left out (and the node has none of its own), an archive with `dvr.encryption` is
+   * redirected instead, because the relay is clear. Read per request, so a change applies
+   * live. Before 0.8.1 the default was `redirect`. */
+  dvr_fallback?: DvrFallback | null;
   /** Sets of nodes that share work for some roles. A role in a group must be held by every
    * member. */
   groups?: ClusterGroup[];
@@ -570,6 +576,10 @@ export interface ClusterNode {
   api_url?: string | null;
   /** Declared limits per resource; what is not declared is probed or unlimited. */
   capacity?: NodeCapacity;
+  /** The DVR policy of this node: which channels it records, how long it keeps them at
+   * most, whether it exchanges archive data with other nodes and what it does with a
+   * catch-up request it cannot answer. Controller-managed like `sync`. */
+  dvr?: NodeDvr | null;
   /** The SHA-256 fingerprint of the certificate the node's cluster listener presents (64
    * hex digits, `:` between the bytes allowed). Filled in by joining with a join code:
    * the cluster client accepts that certificate from any node even when the
@@ -3136,6 +3146,10 @@ export type Node = {
   api_url?: string | null;
   /** Declared limits per resource; what is not declared is probed or unlimited. */
   capacity?: NodeCapacity;
+  /** The DVR policy of this node: which channels it records, how long it keeps them at
+   * most, whether it exchanges archive data with other nodes and what it does with a
+   * catch-up request it cannot answer. Controller-managed like `sync`. */
+  dvr?: NodeDvr | null;
   /** The SHA-256 fingerprint of the certificate the node's cluster listener presents (64
    * hex digits, `:` between the bytes allowed). Filled in by joining with a join code:
    * the cluster client accepts that certificate from any node even when the
@@ -3195,6 +3209,27 @@ export interface NodeCapacity {
   sessions?: number | null;
 }
 
+/** The DVR policy of one node (`cluster.nodes[].dvr`, the `dvr` of a neighbor node). It is
+ * applied on top of the streams' own `dvr` sections; stream configs are not rewritten.
+ * Written by the controller into every node's file; change it on the controller. Needs
+ * cluster protocol 1.2 on every node. */
+export interface NodeDvr {
+  /** What this node does with a catch-up request for a range only another node holds.
+   * Absent: `cluster.dvr_fallback`. */
+  fallback?: DvrFallback | null;
+  /** Which channels this node records. Absent: every channel with `dvr`. A channel it
+   * does not record keeps its catch-up through `fallback` (from the nodes that record it),
+   * and the scheduler places no DVR replica of it here. */
+  record?: NodeRecord | null;
+  /** The most hours this node keeps any archive: the lower of this and the stream's
+   * `dvr.retention_h`. */
+  retention_h?: number | null;
+  /** Whether this node exchanges archive data with other nodes (`dvr.sync` with `repair` or
+   * `mirror`). `false` works both ways: it copies nothing from other nodes and is no
+   * source for theirs. Default: `true`. */
+  storage_sync?: boolean | null;
+}
+
 /** Dashboard access to a node (`manage`): it is also listed in the server switcher and on
  * All servers. An API token is a different trust class than a link key or the cluster
  * secret; pairing never creates one. */
@@ -3206,6 +3241,10 @@ export interface NodeManage {
   /** Base URL of the node's API listener. Default for a neighbor: its `api_url`. */
   url?: string | null;
 }
+
+/** Which channels a node records (`dvr.record` of a node): `"all"`, `"none"` or a selector
+ * by id, category or tag (a channel that matches any list is recorded). */
+export type NodeRecord = AllOrNone | LinkSelector;
 
 /** Which of the shared entries of a list a node takes: `"none"` or a selector by id,
  * category or tag (an entry that matches any list is taken). */
