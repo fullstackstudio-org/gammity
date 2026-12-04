@@ -205,6 +205,10 @@ All notable changes to gammity are documented in this file. The format is based 
 
 ### Fixed
 
+- Dashboard: the archive (catch-up) player plays again when streams are delivered on a listener of their own
+  (`play` role on another port than the dashboard). The dashboard's Content Security Policy now allows the `play`
+  listeners on the host the dashboard was opened on, so the browser no longer refuses the playlist ("The player could
+  not read this playlist."); timeline pictures from that listener load as well.
 - Dashboard: the dialog for a new EPG source no longer clears what you typed when the list of streams updates.
 - A config save from the dashboard or API no longer loses an edit made in place to the config file (for example by an
   editor that writes into the file) in the moment between the check and the rename: the save is refused as a conflict
