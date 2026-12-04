@@ -130,14 +130,14 @@ test('clicking a recorded moment plays from there; a hole moves on to the next r
   const timeline = page.getByTestId('archive-timeline');
   await expect(page.getByTestId('timeline-range')).toHaveCount(2);
 
-  // The page can move after a click (the player opens), so the timeline is measured again each time.
+  // The page can move after a click (the player opens) and while the settings above render, so the
+  // click is relative to the timeline: Playwright scrolls it into view and waits until it is stable.
   const clickAt = async (minutesAgo: number) => {
-    await timeline.scrollIntoViewIfNeeded();
     const box = (await timeline.boundingBox())!;
     // The window is an hour that ends 2 % after now (see ArchiveTimeline).
     const end = now + 0.02 * 3_600_000;
     const frac = (now - minutesAgo * MIN - (end - 3_600_000)) / 3_600_000;
-    await page.mouse.click(box.x + frac * box.width, box.y + box.height - 15);
+    await timeline.click({ position: { x: frac * box.width, y: box.height - 15 } });
   };
 
   // 40 minutes ago is inside the first recording.
@@ -231,10 +231,16 @@ test('a range marked by hand is exported with its own start and length, and warn
   await page.goto('/#/streams/second/dvr');
   await expect(page.getByTestId('timeline-range')).toHaveCount(2);
 
-  // Shift+drag over the hole: 40 to 15 minutes ago.
-  const box = (await page.getByTestId('archive-timeline').boundingBox())!;
+  // Shift+drag over the hole: 40 to 15 minutes ago. The settings above the archive may still be
+  // rendering, so the start is reached through the timeline itself (scrolled into view, stable) and
+  // the rest is measured from there.
+  const timeline = page.getByTestId('archive-timeline');
   const end = now + 0.02 * 3_600_000;
-  const x = (minutesAgo: number) => box.x + ((now - minutesAgo * MIN - (end - 3_600_000)) / 3_600_000) * box.width;
+  const frac = (minutesAgo: number) => (now - minutesAgo * MIN - (end - 3_600_000)) / 3_600_000;
+  const size = (await timeline.boundingBox())!;
+  await timeline.hover({ position: { x: frac(40) * size.width, y: size.height - 15 } });
+  const box = (await timeline.boundingBox())!;
+  const x = (minutesAgo: number) => box.x + frac(minutesAgo) * box.width;
   const y = box.y + box.height - 15;
   await page.keyboard.down('Shift');
   await page.mouse.move(x(40), y);
