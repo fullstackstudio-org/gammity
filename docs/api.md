@@ -1327,8 +1327,11 @@ Admin. See [hooks.md](hooks.md).
 
 The script switch as this process runs it (`scripts`: `enabled`, `dir`, `user` when scripts are on, `restart_required`) and
 every endpoint of `hooks.endpoints` of the running config: `id`, `type`, `transport` (`http` or `script`), `enabled`,
-`state` (`idle`, `ok`, `failing`, `open`, `broken`, with `error` when broken), `bindings` (`stream/input` of the inputs
-and `epg:<source>` of the EPG sources that name it), the counters `calls`, `ok`, `refused`, `errors`, `timeouts`,
+`state` (`idle`, `ok`, `failing`, `open`, `broken`, with `error` when broken), `bindings` (`stream/input` of the inputs and
+`stream/output` of the push outputs, `epg:<source>` of the EPG sources and `provisioning:<source>` of the provisioning sources
+that name it), for a `session_events` endpoint a `queue` (`queued`, `spooled_bytes`, `oldest_s`, `delivered`, `dropped` with
+`queue_full`, `spool_full`, `expired`, `refused` and `disk_error`, `last_seq` and `degraded`, see
+[hooks-sessions.md](hooks-sessions.md#status)), the counters `calls`, `ok`, `refused`, `errors`, `timeouts`,
 `breaker_open`, `cache_hits`, `stale_served` and `in_flight`, and `last_call` (`at`, `duration_ms`, `result`) and `last_error`
 (`at`, `message`). Never a URL, a header value, a secret or an answer. The counters start when gammity starts or the
 definition of the endpoint changes.
@@ -1337,17 +1340,58 @@ definition of the endpoint changes.
 
 Sends one call with `"test": true` to an endpoint, in one attempt, without the cache or the breaker, and counts nothing.
 Body: `{ "id": "<endpoint id>", "endpoint": { ... } }` with the candidate definition (a secret the form never saw can stay `"***"`),
-and for an `input_resolve` endpoint optionally `"stream"` and `"input"` to pick the input to ask about. Answers the test
+for an `input_resolve` endpoint optionally `"stream"` and `"input"` to pick the input to ask about, and for an `output_resolve`
+endpoint optionally `"stream"` and `"output"`. A `source_discover` endpoint is tested with the first source that names it, a
+`session_events` endpoint with a batch of sample events. Answers the test
 envelope `{ ok, summary, details, latency_ms }` plus `duration_ms`, `status` (the HTTP status of the hook's answer, absent
 for a script) and `error` (absent when it worked) with `200`, also when the hook failed or refused; `422 unknown_binding` for a
-`stream` and `input` that are not bound to the hook. A script endpoint is run only while scripts are on. A resolved address is
-reported as its host only.
+`stream` and `input` (or `output`) that are not bound to the hook. A script endpoint is run only while scripts are on. A
+resolved address is reported as its host only.
 
 A change that touches `settings.hook_scripts` is refused with `422` and the path: that setting can only be changed in the
 config file ([hooks-scripts.md](hooks-scripts.md)). A change that a `config_validate` hook refuses is the usual `422`
 validation error with the problems of the hook, each prefixed `hook <id>: `, and a plan lists them in its `validation`
 ([hooks-config-validate.md](hooks-config-validate.md)). The `resolve` of an input shows in its stream status as
-`resolve: { hook, state, at, expires_in_s, host, error }` ([hooks-input-resolve.md](hooks-input-resolve.md#status)).
+`resolve: { hook, state, at, expires_in_s, host, error }` ([hooks-input-resolve.md](hooks-input-resolve.md#status)); that of a push output in `outputs[].resolve` with the same
+fields ([hooks-output-resolve.md](hooks-output-resolve.md#status)).
+
+### Provisioning
+
+Streams that follow a provider's channel list ([hooks-source-discover.md](hooks-source-discover.md)). Reading is for every
+role that may read the config; running and applying are administrators'. Nothing here shows a hook URL, an answer body or an
+input address.
+
+`GET /api/v1/provisioning`
+
+`{ schedules, sources }`: `schedules` says whether this node runs the schedule (in a cluster only the controller does), and each
+source has `id`, `type` (`discover`), `hook`, `enabled`, `apply`, `state` (`disabled`, `idle`, `running`, `ok`, `failing`),
+`last_run` (`at`, `duration_ms`, `result`: `ok`, `unchanged`, `failed`), `last_success`, `next_run`, `error`, `held` (why an
+automatic apply is waiting for review), `has_answer`, `channels` and `skipped` (of the last answer, with `skipped_reason`),
+`managed` (streams that carry the source's marker) and `pending` (`add`, `update`, `enable`, `disable`, `remove` and `problems`).
+
+`GET /api/v1/provisioning/{id}`
+
+`{ source, error, items, plan }`: the pending proposal. An item has `key`, `action` (`add`, `update`, `enable`, `disable`,
+`remove`), `stream`, `changes` (the paths that change) and `problems` (why it cannot be applied). `plan` is the change plan of
+applying all items that can be, as for [config changes](#changing-the-config). `?keys=a,b` plans only those channels. `error` is set
+when the whole run is refused (for example an empty answer without `confirm_empty`). `404 not_found` for an unknown source.
+
+`POST /api/v1/provisioning/{id}/run`
+
+Asks the hook now and answers with the state of the source. `409 source_disabled` for a disabled source, `404 not_found`.
+A run that is already going is waited for, not repeated.
+
+`POST /api/v1/provisioning/{id}/apply`
+
+Body `{ "keys": ["news-hd"], "revision": "..." }`, both optional: the channels to apply (default all, at most 20000, each a valid
+channel key) and the revision the change is made on (or `If-Match`; default the running one). It is one config change like any
+other, with the origin `provision` in the [config versions](#config-versions) and the audit log (`provisioning.apply`), and the
+proposal is computed again on the config it is made on. The answer has the usual change envelope (`revision`, `plan`) and in
+`data` `source`, `applied` (the counts per action) and `skipped` (the items that were not applied, each with its `problems`).
+The guard of `apply: "auto"` does not apply to this route.
+
+The WebSocket topic `provisioning` sends `provisioning.changed` with a `revision` (a counter of this process) once after
+subscribing and whenever a source changed its state or proposal; fetch `GET /provisioning` again.
 
 ### TLS endpoints
 
@@ -2358,7 +2402,7 @@ newest one is meant.
 `GET /api/v1/config/history`
 
 `{ "versions": [...], "current_revision", "keep" }`, newest first. A version has `time` (RFC 3339), `revision`,
-`source` (`start`, `api`, `file`, `restore`, `cluster` (the shared config of the cluster was applied), `unknown`),
+`source` (`start`, `api`, `file`, `restore`, `cluster` (the shared config of the cluster was applied), `provision` (a provisioning proposal was applied), `unknown`),
 `actor` (`cluster:<controller>` for `cluster`), `shared` (the shared revision `<term>.<seq>` it carries, when it has
 one), `summary` (`{ streams, multiplexes, adapters, sections }`, what the change touched) and `current` (it is the
 running config).
@@ -2461,7 +2505,7 @@ Server to client: `hello`, `streams.snapshot`, `streams.update` (1 Hz, full rows
 answer of `GET /link`, sent after subscribing and then once per second while something changed; latest wins, a dropped
 message is replaced by the next one), `config.changed`, `config.invalid`, `error`, `pong`. `history.tick` (1 per minute, only with topic `history`),
 `multiplexes.snapshot` and `multiplexes.update` (topic `multiplexes`), `multiplex.detail` and `multiplex.psi` (topic
-`multiplex:<id>`), `config.changed` (with `streams` and `multiplexes`: the ids whose config changed).
+`multiplex:<id>`), `provisioning.changed` (topic `provisioning`, see [Provisioning](#provisioning)), `config.changed` (with `streams` and `multiplexes`: the ids whose config changed).
 
 ```json tab="Subscribe"
 { "type": "subscribe", "topics": ["streams", "sessions"] }

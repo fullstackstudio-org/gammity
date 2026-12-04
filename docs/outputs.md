@@ -161,3 +161,21 @@ output (re)starts; the output's status shows them ("Listening on", `listening` i
 the address. To listen on a single address, set
 `host` to that address or put the IP address in `interface`. Callers (mode `caller`) bind one source address:
 the first IPv4 address of the interface.
+
+## Address and credentials from your own service
+
+A push output can ask your own service for its destination and credentials every time it connects, so that stream
+keys, SRT passphrases and temporary upload credentials stay in a vault and rotate without a config change. Add a
+`resolve` binding to an `output_resolve` endpoint:
+
+| Output | Where | What the hook can set |
+|---|---|---|
+| `rtmp`, `mode: "push"` | `resolve` | `url`, `key` |
+| `srt`, `mode: "caller"` | `resolve` | `url` (`srt://host:port`), `streamid`, `passphrase` |
+| `http_push` | `resolve` | `url`, `headers`, `auth` |
+| `hls`, `dash` with `push` | `push.resolve` | `url`, `headers`, `auth` |
+
+Listeners and the other output types take no `resolve`. The configured address and credentials remain required: they
+are the fallback and the host that answers are checked against. By default a hook cannot move an output to another
+host. See [hooks-output-resolve.md](hooks-output-resolve.md) for the request, the answer, the checks and examples, and
+[push.md](push.md#address-and-credentials-from-your-own-service) for HLS, DASH and `http_push`.

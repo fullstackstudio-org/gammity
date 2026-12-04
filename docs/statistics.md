@@ -91,6 +91,10 @@ leading `'`, so a spreadsheet does not read it as a formula.
 
 - Webhook: `session_start` and `session_end` events with a `session` object. They are only sent when
   listed in the exporter's `events`.
+- Hook: a [`session.events`](hooks-sessions.md) endpoint receives every session as it starts, optionally while it
+  runs, and when it ends, in batches that are queued on disk and sent again until the receiver acknowledges them. Use
+  it when losing a session would be a wrong invoice; the webhook above suits a notification. The hook works also when
+  `enabled` is off, and follows `record_ip`.
 - InfluxDB: a `gammity_session` point per ended session (tags `stream`, `protocol`, `output`, `user`,
   `end_reason`; fields `duration_s`, `bytes`, `session_id`), written with the next regular write and
   kept for a retry while InfluxDB is down.
