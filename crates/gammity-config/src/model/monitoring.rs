@@ -345,10 +345,11 @@ pub enum WebhookEvent {
     /// `events`. The stream is empty, `input` is the new short revision and `reason` the
     /// origin and the actor; the event carries no config content.
     ConfigChanged,
-    /// A hook endpoint of the notify kind (`session_events`) is dropping events because its
-    /// on-disk spool is full or its events grew too old while the receiver was away. Once
-    /// per episode. The stream is empty, `input` names the hook id, `reason` what was
-    /// dropped.
+    /// A hook endpoint of the notify kind (`session_events`) is dropping events: its on-disk
+    /// spool is full, its events grew too old while the receiver was away, the hand-off
+    /// queue to the spool is full, or the disk failed. Batches the receiver refused are
+    /// counted but not reported. Once per episode. The stream is empty, `input` names the
+    /// hook id, `reason` how many were dropped and why.
     HookQueueDropping,
     /// A provisioning source has a proposal that waits for review: an automatic apply was
     /// held back (too many channels gone, or an item that does not validate). The stream is

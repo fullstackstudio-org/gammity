@@ -16908,7 +16908,7 @@
         },
         {
           "const": "hook_queue_dropping",
-          "description": "A hook endpoint of the notify kind (`session_events`) is dropping events because its\non-disk spool is full or its events grew too old while the receiver was away. Once\nper episode. The stream is empty, `input` names the hook id, `reason` what was\ndropped.",
+          "description": "A hook endpoint of the notify kind (`session_events`) is dropping events: its on-disk\nspool is full, its events grew too old while the receiver was away, the hand-off\nqueue to the spool is full, or the disk failed. Batches the receiver refused are\ncounted but not reported. Once per episode. The stream is empty, `input` names the\nhook id, `reason` how many were dropped and why.",
           "type": "string"
         },
         {

@@ -112,7 +112,7 @@ the signed request and its headers to another host) and the TLS certificate is v
 |---|---|
 | `X-Gammity-Hook` | the hook point: `input.resolve`, `output.resolve`, `config.validate`, `epg.fetch`, `source.discover`, `session.events`, `event.notify`, `play.authorize` or `publish.authorize` |
 | `X-Gammity-Hook-Version` | the payload version of that hook point, `1` |
-| `X-Gammity-Delivery` | a random id of this call; the same on every retry of one `event.notify` event. A `session.events` batch gets a new id on every attempt: de-duplicate on `seq` there |
+| `X-Gammity-Delivery` | a random id of this call; the same on every retry of one `event.notify` event. A `session.events` batch gets a new id on every attempt: de-duplicate on (`epoch`, `seq`) there |
 | `X-Gammity-Signature` | only when the endpoint has a `secret`: `t=<unix seconds>,v1=<hex>` |
 | `User-Agent` | `gammity/<version>` |
 | your `headers` | as configured |
@@ -247,13 +247,14 @@ For a script the same table is an exit status: see [hooks-scripts.md](hooks-scri
 `event.notify` sends one event per request and keeps the retries of the alert pipeline. `session.events` is built for
 volume and for receivers that must not lose anything, so it works differently:
 
-- **A batch per request.** The body has an `events` list. Each event has a `seq`, a number that only grows per endpoint
-  and gammity node, and the data of the event.
+- **A batch per request.** The body has an `epoch` (the id of the spool) and an `events` list. Each event has a `seq`,
+  a number that only grows within the epoch, per endpoint and gammity node, and the data of the event.
 - **A queue on disk.** Events are written to a spool in `<data_dir>/hooks/<id>/` first, then sent, so they survive a
   restart and a receiver that is down. The spool has a size (`spool_mb`) and an age limit (`max_age_s`); what exceeds
   them is dropped, counted and reported with the alert event `hook_queue_dropping`.
 - **At least once, in order.** One batch is in flight at a time. A batch whose answer was lost is sent again with the
-  same events and `seq` numbers, under a new delivery id. A receiver de-duplicates on `seq`.
+  same events and `seq` numbers, under a new delivery id. A receiver de-duplicates on (`epoch`, `seq`) per `host`; a new
+  epoch appears when the spool is made anew.
 - **Acknowledgement by status.** Any `2xx` acknowledges and the body is ignored. `408`, `429`, `5xx`, a time-out and a
   connection error are retried (1 s, doubling to 60 s). Any other `4xx` **drops the batch**: the receiver refused it,
   and it is counted as `refused`. Use `503`, not `401`, for a request you cannot verify yet.
@@ -310,8 +311,8 @@ stay `"***"`; it is replaced by the stored secret of the endpoint with that id).
 For a `config_validate` endpoint the call carries the running config (redacted) as a dry run; for an `epg_fetch`
 endpoint it is the request of the first source that names it, and the answer is parsed but not stored. A
 `source_discover` endpoint is asked for the list of the first source that names it, and the answer is checked and
-counted but not stored. A `session_events` endpoint is sent one batch of sample events marked `"test": true`, which is
-not queued, and must acknowledge it. An `output_resolve` endpoint is asked about a real output and connects nowhere. A script
+counted but not stored. A `session_events` endpoint is sent one batch of sample events (`epoch` `test`, every event with `seq` 0 and `test:
+true`), which is not queued, and must acknowledge it. An `output_resolve` endpoint is asked about a real output and connects nowhere. A script
 endpoint is run the same way, and only while scripts are on.
 
 The answer is the usual test answer inside the API's `data` envelope, always `200` when the test could run (also when the hook failed); the `data` is:
@@ -500,7 +501,7 @@ recommended way to run local code is the HTTP form on `127.0.0.1`.
 ([cluster.md](cluster.md#shared-configuration)). The `${env:NAME}` references inside are resolved on each node, so the
 node needs the variables. `provisioning` is shareable the same way, and its schedule runs on the controller only
 ([cluster.md](cluster.md#shared-configuration)). A `session_events` endpoint has a queue per node: every node sends
-the sessions it serves, with its own `host`, and the `seq` numbers are per node. `settings.hook_scripts`, the switch
+the sessions it serves, with its own `host`, and the `seq` numbers are per node and epoch. `settings.hook_scripts`, the switch
 for local scripts, is never shared: a script endpoint in a shared `hooks` section is inert on every node that has not
 turned scripts on in its own file and put the script in its own directory.
 

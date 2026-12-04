@@ -57,7 +57,7 @@ An endpoint of type `output_resolve`, and a binding on every output that uses it
 
 `resolve` is allowed on an `rtmp` output in push mode, an `srt` output in caller mode, an `http_push` output, and
 inside the `push` object of an `hls` or `dash` output (`push.resolve`). On an `rtmp` or `srt` listener it is a config
-error, as is naming a hook that does not exist or is not an `output_resolve` endpoint. The complete example is
+error, as is `resolve` on an output of a multiplex (a multiplex output always uses its configured destination; use `resolve` on the outputs of a stream), and naming a hook that does not exist or is not an `output_resolve` endpoint. The complete example is
 [`examples/hooks-outputs.json`](../examples/hooks-outputs.json).
 
 The output keeps its own address and credentials: they are required (an `rtmp` output still needs a `key` or a stream
@@ -187,6 +187,9 @@ gammity refuses an answer, which counts as a failure of the hook, unless:
   for. A `url` on another host is only accepted when `allowed_hosts` lists it (a name, a `*.suffix` pattern, which
   matches sub-domains but not the bare domain, or an IP address), or holds a lone `*`. This differs from
   `input.resolve`, which accepts any host unless `allowed_hosts` is set.
+- **An answer that drops TLS is another host.** An answer for the configured host that turns `https` into `http` or
+  `rtmps` into `rtmp` does not count as the configured host: it is refused unless `allowed_hosts` lists the host, and
+  then it is used *without* the configured credentials, which are only ever sent the way they were configured.
 - Loopback, link-local (`169.254.0.0/16`, `fe80::/10`), unspecified and multicast addresses and `localhost` are
   refused unless the host is listed in `allowed_hosts`. Private ranges (RFC 1918, ULA) are allowed.
 - There are at most 16 `headers`, none of them `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`,

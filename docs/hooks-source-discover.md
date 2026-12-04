@@ -177,10 +177,19 @@ The checks:
 
 - the fields above: types, lengths, `key` and input ids, no control characters;
 - every input is valid as an input of its type, and uses the address types a hook may use;
+- no `${...}` reference anywhere in the channel (a reference would make gammity read an environment variable or a file
+  of the server for the provider), and no options after a `#` in an address (use the fields of the input instead);
 - the **host policy of `input.resolve`**: with `allowed_hosts` every input address must match an entry (a multicast
   `udp` group is always fine); without it any host passes. Loopback, link-local and unspecified addresses and
   `localhost` pass only when `allowed_hosts` lists them;
+- **host names are resolved once, when the answer is checked**: at the fetch, and again after a restart or a config
+  change. A name that points at a loopback, link-local, unspecified or multicast address is skipped unless
+  `allowed_hosts` lists it, and so is a name that does not resolve (the check fails closed);
 - a `resolve` binding names an `input_resolve` endpoint that exists.
+
+This check is weaker than that of `input.resolve`, which looks at the address on every connect: a name can point
+somewhere else later. So list the hosts you trust in `allowed_hosts`, and use an `input_resolve` hook for addresses that
+change. The first status request after a restart can take up to about 10 s while the names are resolved.
 
 The answer cannot create outputs, touch the access policy, or change the template: those come from the template
 alone. What a hook can do is therefore limited to *which streams exist, what they are called and where they read from*.
@@ -242,8 +251,8 @@ when the answer looks wrong, and holds the proposal for review instead:
 
 A held proposal raises the alert event [`provisioning_pending`](alerts.md#events) once, and the audit event
 `provisioning.held`; the source's `held` field says why. Applying it by hand is not subject to the guard. After an
-automatic apply that leaves items behind (they did not apply), gammity stops and holds as well, so that a failing
-item does not repeat on every run.
+automatic apply that leaves items behind (they did not apply), gammity stops applying that proposal: it stays stopped
+until the proposal changes or somebody applies it by hand, so that a failing item does not repeat on every run.
 
 ## When it runs
 

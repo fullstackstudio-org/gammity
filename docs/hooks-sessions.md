@@ -76,15 +76,17 @@ On top of the [common fields](hooks.md#the-request) a request carries a batch:
 
 | Field | Meaning |
 |---|---|
+| `epoch` | the id of the spool the events come from (a random string). `seq` counts within one epoch |
 | `events` | a list of 1 to `batch_max` events, in `seq` order |
 | `events[].event` | `session.start`, `session.update` or `session.end` |
-| `events[].seq` | the number of the event: 1, 2, 3, ... for this endpoint on this gammity node. It only grows, and survives a restart |
+| `events[].seq` | the number of the event within the epoch: 1, 2, 3, ... for this endpoint on this gammity node. It only grows, and survives a restart |
 | `events[].session` | the session, below |
 
 ```json
 {
   "hook": "session.events", "v": 1, "id": "2e0c4a7d1b5f48a2a7c3e9d6b1f04a58",
   "time": "2026-12-04T18:05:31.200Z", "host": "edge1", "gammity_version": "0.8.1",
+  "epoch": "9f3c1a77d02b46e8",
   "events": [
     { "event": "session.start", "seq": 41,
       "session": { "id": "1764871200123-17", "stream": "news", "output": "hls", "protocol": "hls",
@@ -154,10 +156,13 @@ events back: answer `503`. Events are only lost to a status you chose.
   earlier one. A batch whose answer got lost is sent again, with the same events and the same `seq` numbers.
 - **The delivery id changes on every attempt.** `X-Gammity-Delivery` and `id` in the body identify one *request*, not
   the events in it; do not de-duplicate on them. De-duplicate on `seq` (per `host`), and for a session on its `id`.
-- **Gaps mean drops.** If `seq` skips numbers, events were dropped on the gammity side; see below.
-- **`seq` starts again at 1 when an endpoint is removed and added back**, because its queue is deleted with it. Keep
-  your high-water mark per endpoint *definition*, and reset it when you recreate the endpoint, or you will ignore
-  everything the new one sends.
+- **Gaps mean drops.** If `seq` skips numbers within an epoch, events were dropped on the gammity side; see below.
+- **De-duplicate on (`host`, `epoch`, `seq`).** `seq` counts within an `epoch`, the id of the spool the events come from.
+  A new epoch, with `seq` starting at 1 again, appears when the spool is made anew: the endpoint was removed and added
+  back, or changed to another type, or gammity restarted without a usable `data_dir` (the queue is then in memory and
+  lost). A restart with a usable `data_dir` keeps the epoch and the numbering, and so does disabling an endpoint and
+  enabling it again. Keep your high-water mark per (`host`, `epoch`), and a receiver that only remembered `seq` would
+  ignore everything a new epoch sends.
 - A session has no ordering with the sessions of other gammity nodes; `seq` is per node.
 
 ## The queue and what gets dropped
@@ -209,9 +214,10 @@ event for your traffic.
 | `degraded` | `true` only when there is no usable spool and events are queued in memory |
 
 `oldest_s` rising while `delivered` stands still is the sign of a receiver that is down. `POST /api/v1/hooks/test`
-sends one batch with a sample start and end, each marked `"test": true` (there is also a `"test": true` at the top of
-the body), with `seq` numbers, and stores nothing in the queue: "The receiver acknowledged a batch of sample
-events". Your receiver must acknowledge it and store nothing.
+sends one batch with a sample start and end and stores nothing in the queue: "The receiver acknowledged a batch of
+sample events". The batch has `"epoch": "test"` and a top-level `"test": true`, and every event has `"seq": 0` and
+`"test": true`. A real event never has `seq` 0 or the epoch `test`, so a receiver that ignores `test: true` can never
+mistake a test for a session or skip a real event because of one. Your receiver must acknowledge it and store nothing.
 
 ### Metrics
 
@@ -240,8 +246,8 @@ covers a receiver that is not keeping up.
 
 ## Example: store batches idempotently
 
-The receiver keeps one row per session, and per gammity node the highest `seq` it has stored. A batch is applied in
-one transaction, events with a `seq` it has seen are skipped, and only after the commit does it answer `2xx`. A batch
+The receiver keeps one row per session, and per gammity node and epoch the highest `seq` it has stored. A batch is applied in
+one transaction, events with a `seq` it has seen in that epoch are skipped, and only after the commit does it answer `2xx`. A batch
 that arrives twice therefore changes nothing the second time, and a crash between the commit and the answer is
 harmless.
 
@@ -257,7 +263,7 @@ import threading
 
 DB = sqlite3.connect(os.environ.get("SESSIONS_DB", "sessions.db"), check_same_thread=False, isolation_level=None)
 DB.executescript("""
-CREATE TABLE IF NOT EXISTS position (host TEXT PRIMARY KEY, seq INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS position (host TEXT NOT NULL, epoch TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (host, epoch));
 CREATE TABLE IF NOT EXISTS sessions (
     host TEXT NOT NULL, id TEXT NOT NULL,
     stream TEXT, output TEXT, protocol TEXT, user_name TEXT,
@@ -274,11 +280,12 @@ def session_events(request):
     if request.get("test"):  # a "Save and test" call: acknowledge, store nothing
         return 204, None
     host = request.get("host", "")
+    epoch = request["epoch"]  # seq counts within an epoch: a new spool starts a new one
     with LOCK:
         DB.execute("BEGIN IMMEDIATE")
         try:
-            row = DB.execute("SELECT seq FROM position WHERE host = ?", (host,)).fetchone()
-            done = row[0] if row else 0  # the highest seq stored for this gammity node
+            row = DB.execute("SELECT seq FROM position WHERE host = ? AND epoch = ?", (host, epoch)).fetchone()
+            done = row[0] if row else 0  # the highest seq stored for this node and epoch
             last = done
             for event in request["events"]:
                 if event["seq"] <= done:  # delivered before: the first try was stored, the answer was lost
@@ -287,9 +294,9 @@ def session_events(request):
                 last = max(last, event["seq"])
             if last > done:
                 DB.execute(
-                    "INSERT INTO position (host, seq) VALUES (?, ?) "
-                    "ON CONFLICT (host) DO UPDATE SET seq = excluded.seq",
-                    (host, last),
+                    "INSERT INTO position (host, epoch, seq) VALUES (?, ?, ?) "
+                    "ON CONFLICT (host, epoch) DO UPDATE SET seq = excluded.seq",
+                    (host, epoch, last),
                 )
             DB.execute("COMMIT")  # only now may the answer say 2xx
         except Exception:
@@ -327,7 +334,7 @@ PHP (put it between `gammity_verify()` and the line `$body = file_get_contents('
 $db = new PDO('sqlite:' . (getenv('SESSIONS_DB') ?: 'sessions.db'));
 $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 $db->exec('
-CREATE TABLE IF NOT EXISTS position (host TEXT PRIMARY KEY, seq INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS position (host TEXT NOT NULL, epoch TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (host, epoch));
 CREATE TABLE IF NOT EXISTS sessions (
     host TEXT NOT NULL, id TEXT NOT NULL,
     stream TEXT, output TEXT, protocol TEXT, user_name TEXT,
@@ -341,11 +348,12 @@ $handlers['session.events'] = function (array $request) use ($db): array {
         return [204, null];
     }
     $host = $request['host'] ?? '';
+    $epoch = $request['epoch'];  // seq counts within an epoch: a new spool starts a new one
     $db->exec('BEGIN IMMEDIATE');
     try {
-        $row = $db->prepare('SELECT seq FROM position WHERE host = ?');
-        $row->execute([$host]);
-        $done = (int) ($row->fetchColumn() ?: 0);  // the highest seq stored for this gammity node
+        $row = $db->prepare('SELECT seq FROM position WHERE host = ? AND epoch = ?');
+        $row->execute([$host, $epoch]);
+        $done = (int) ($row->fetchColumn() ?: 0);  // the highest seq stored for this node and epoch
         $last = $done;
         foreach ($request['events'] as $event) {
             if ($event['seq'] <= $done) {  // delivered before: the first try was stored, the answer was lost
@@ -355,8 +363,8 @@ $handlers['session.events'] = function (array $request) use ($db): array {
             $last = max($last, $event['seq']);
         }
         if ($last > $done) {
-            $db->prepare('INSERT INTO position (host, seq) VALUES (?, ?) ON CONFLICT (host) DO UPDATE SET seq = excluded.seq')
-               ->execute([$host, $last]);
+            $db->prepare('INSERT INTO position (host, epoch, seq) VALUES (?, ?, ?) ON CONFLICT (host, epoch) DO UPDATE SET seq = excluded.seq')
+               ->execute([$host, $epoch, $last]);
         }
         $db->exec('COMMIT');  // only now may the answer say 2xx
     } catch (Throwable $error) {
