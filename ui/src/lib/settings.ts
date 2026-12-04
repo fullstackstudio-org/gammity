@@ -451,7 +451,7 @@ export const CLUSTER_SECTION: Section = {
   context: 'The nodes and groups of the cluster and how work is placed and balanced.',
   kind: 'form',
   groups: [
-    { path: 'cluster', title: 'Nodes', intro: 'Every node of the cluster, this one included, and which node this is.', only: ['id', 'nodes'] },
+    { path: 'cluster', title: 'This node', intro: 'Which node of the cluster this is. Add, edit and remove nodes on the Nodes page.', only: ['id'] },
     { path: 'cluster', title: 'Groups', intro: 'Sets of nodes that share roles. A role of a group must be held by every member.', only: ['groups'] },
     { path: 'cluster', title: 'Placement and balancing', intro: 'Which node runs which stream, and how viewers are spread over the nodes.', only: ['scheduler', 'balancer'] },
     { path: 'cluster', title: 'Recordings', intro: 'What a server does when a viewer asks for a recording it does not hold, but another server does. Fetching it through the server is the default.', only: ['dvr_fallback'] },
@@ -471,7 +471,8 @@ export const CLUSTER_SECTION: Section = {
  * cluster key is rotated automatically, so the secrets of a rotation by hand stay out of sight.
  */
 export const HIDDEN_KEYS: Record<string, string[]> = {
-  cluster: ['previous_secret', 'next_secret'],
+  // The node list is managed on the Nodes pages, not as a raw list here.
+  cluster: ['previous_secret', 'next_secret', 'nodes'],
   // Peers, upstreams and mirror rules are managed in the Link block above the form (drawers), not as raw lists.
   link: ['peers', 'upstreams', 'mirrors'],
 };
