@@ -30,6 +30,7 @@ use crate::reader::ArchiveReader;
 use crate::recover::recover_archive;
 use crate::retention::{FreeSpace, RetentionConfig, StatvfsFreeSpace, run_janitor};
 pub use crate::retention::{GlobalRetention, JanitorReport, OnFull};
+use crate::sealed::SealedHub;
 use crate::writer::{ArchiveWriter, WriterConfig};
 use crate::{Clock, DvrError, SystemClock, is_disk_full};
 
@@ -276,6 +277,8 @@ struct Inner {
     shutdown: AtomicBool,
     /// Free space seen by the last janitor run (`u64::MAX`: not known).
     disk_free: AtomicU64,
+    /// Announces the extents the writers seal.
+    sealed: Arc<SealedHub>,
     maint_stop: Mutex<bool>,
     maint_cv: Condvar,
     /// Called by an I/O thread right before it parks on `work_cv`, still holding `work`
@@ -350,6 +353,7 @@ impl DvrManager {
             closing: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             disk_free: AtomicU64::new(u64::MAX),
+            sealed: Arc::new(SealedHub::default()),
             maint_stop: Mutex::new(false),
             maint_cv: Condvar::new(),
             #[cfg(test)]
@@ -376,6 +380,12 @@ impl DvrManager {
             inner,
             threads: Mutex::new(threads),
         })
+    }
+
+    /// Where the extents sealed by the recorders are announced (`record.done`).
+    #[must_use]
+    pub fn sealed(&self) -> &Arc<SealedHub> {
+        &self.inner.sealed
     }
 
     /// The root directory.
@@ -786,6 +796,7 @@ impl DvrManager {
             retention.unwrap_or_default(),
             self.inner.cfg.cache_extents,
         );
+        let _ = shared.sealed.set(Arc::clone(&self.inner.sealed));
         let a = Arc::new(Archive::new(shared));
         write(&self.inner.archives).insert(name.to_owned(), Arc::clone(&a));
         Ok(a)

@@ -22,10 +22,12 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-use crate::extent::{ExtentWriter, RecordInput, RollPolicy, write_file_atomic};
+use crate::extent::{ExtentWriter, RecordInput, RollPolicy, extent_paths, write_file_atomic};
 use crate::format::{Header, Record, flags};
 use crate::index::{ActiveExtent, ArchiveShared, ExtentInfo, SegmentData, write};
+use crate::reader::read_sum;
 use crate::recover::recover_extent;
+use crate::sealed::SealedExtent;
 
 /// The sequence high-water mark is bumped in steps of this size.
 pub const HWM_STEP: u64 = 10_000;
@@ -334,10 +336,48 @@ impl ArchiveWriter {
             idx.active = None;
         }
         idx.sealed.retain(|e| e.name_secs != name);
+        let announce = sealed;
         if let Some(info) = sealed {
             idx.sealed.push(info);
             idx.sealed.sort_by_key(|e| e.name_secs);
         }
+        drop(idx);
+        if let Some(info) = announce {
+            self.announce(&info);
+        }
+    }
+
+    /// Tells the subscriber (the `record.done` hook) that `info` is sealed. Runs on the I/O
+    /// thread: reads the small `.sum` sidecar, never waits for the receiver.
+    fn announce(&self, info: &ExtentInfo) {
+        let Some(hub) = self.shared.sealed.get() else {
+            return;
+        };
+        if !info.sealed() || !hub.wanted() {
+            return;
+        }
+        let dir = self.shared.dir();
+        let paths = extent_paths(&dir, info.name_secs);
+        let sha256 = match read_sum(&paths.sum) {
+            Ok(d) => d,
+            Err(e) => {
+                warn!(archive = %self.shared.name(), error = %e, "reading the checksum of a sealed extent failed, not announced");
+                return;
+            }
+        };
+        let name = self.shared.name();
+        let relative = paths.ts.strip_prefix(&dir).map_or_else(
+            |_| paths.ts.to_string_lossy().into_owned(),
+            |p| format!("{name}/{}", p.to_string_lossy()),
+        );
+        hub.publish(SealedExtent {
+            archive: name,
+            path: relative,
+            from_ms: info.start_ms,
+            to_ms: info.end_ms,
+            bytes: info.data_len,
+            sha256,
+        });
     }
 
     /// Keeps an extent that could not be sealed visible (unsealed) and repairs it later.
