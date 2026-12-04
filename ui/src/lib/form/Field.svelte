@@ -13,6 +13,8 @@
   import CaptureDeviceField from './CaptureDeviceField.svelte';
   import DrmOutputField from './DrmOutputField.svelte';
   import SrtPortField from './SrtPortField.svelte';
+  import SrtBondingField from './SrtBondingField.svelte';
+  import { bondingOf } from '../srtbonding';
   import { onSharedPort } from '../srtshared';
   import FallbackField from './FallbackField.svelte';
   import { refOptions, refSpec } from './refs';
@@ -598,7 +600,16 @@
 {/snippet}
 
 {#snippet child(key: string)}
-  {#if body && body.layout === 'Output:srt' && !plain && value?.mode === 'listener' && key === 'port'}
+  {#if body && (body.layout === 'Input:srt' || body.layout === 'Output:srt') && !plain && key === 'paths'}
+    <!-- Drawn by the bonding field. -->
+  {:else if body && (body.layout === 'Input:srt' || body.layout === 'Output:srt') && !plain && key === 'bonding'}
+    <!-- Bonding: the paths take the place of the host, port and interface. -->
+    <SrtBondingField bind:item={value} path={path} id="{uid}-{key}" disabled={off} />
+  {:else if body && (body.layout === 'Input:srt' || body.layout === 'Output:srt') && !plain && bondingOf(value) !== undefined && (key === 'host' || key === 'port' || key === 'interface' || key === 'shared')}
+    {#if key === 'host'}
+      <p class="t-meta f wide">Bonding is on: the paths under More options take the place of the host, port and interface.</p>
+    {/if}
+  {:else if body && body.layout === 'Output:srt' && !plain && value?.mode === 'listener' && key === 'port'}
     <!-- A listener's port: the shared SRT port of the server or one of its own. -->
     <SrtPortField bind:output={value} path={path} id="{uid}-{key}" disabled={off} />
   {:else if body && body.layout === 'Output:srt' && !plain && (key === 'shared' || (onSharedPort(value) && (key === 'host' || key === 'interface')))}

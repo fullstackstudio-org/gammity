@@ -6299,6 +6299,17 @@
           "additionalProperties": false,
           "description": "SRT, as caller or listener.",
           "properties": {
+            "bonding": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SrtBonding"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Bond several network paths into one connection (SRT socket groups): `broadcast`\nsends every packet over every path, `backup` uses one path and switches when it\nfails. Needs `paths`; the peer must support bonding. See docs/srt-bonding.md."
+            },
             "connect_timeout_s": {
               "default": 5,
               "description": "Connection timeout in seconds.",
@@ -6340,12 +6351,28 @@
                 "null"
               ]
             },
+            "ip_version": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SrtIpVersion"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "v4",
+              "description": "Listener on an interface name: which addresses of it to listen on (`v4`, `v6` or\n`both`). Default `v4`: only its IPv4 addresses, as before this setting existed. An\nIP address in `host` or `interface` decides by itself."
+            },
             "latency_ms": {
               "default": 120,
               "description": "Receive latency in milliseconds.",
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
+            },
+            "link_local": {
+              "description": "Listener on an interface name with IPv6: also listen on the link-local address\n(`fe80::`, with the interface as scope). Callers must then use the scoped address.",
+              "type": "boolean"
             },
             "mode": {
               "$ref": "#/$defs/SrtMode",
@@ -6369,6 +6396,13 @@
               ],
               "description": "Encryption passphrase (10 to 79 characters)."
             },
+            "paths": {
+              "description": "With `bonding`: the network paths (2 to 8), each with its own `host`, `port` and\noptional `interface` and `weight`. They take the place of `host`, `port` and\n`interface`.",
+              "items": {
+                "$ref": "#/$defs/SrtPath"
+              },
+              "type": "array"
+            },
             "pbkeylen": {
               "description": "Key length in bytes: 16, 24 or 32. Only valid together with `passphrase`.",
               "format": "uint8",
@@ -6390,7 +6424,7 @@
               ]
             },
             "port": {
-              "description": "Remote port (caller) or local port (listener).",
+              "description": "Remote port (caller) or local port (listener). Not set for a bonded input (`paths`).",
               "format": "uint16",
               "maximum": 65535,
               "minimum": 0,
@@ -6487,8 +6521,7 @@
           "required": [
             "type",
             "id",
-            "mode",
-            "port"
+            "mode"
           ],
           "type": "object"
         },
@@ -10072,6 +10105,17 @@
           "additionalProperties": false,
           "description": "SRT, as caller or listener.",
           "properties": {
+            "bonding": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SrtBonding"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Bond several network paths into one connection (SRT socket groups): `broadcast`\nsends every packet over every path, `backup` uses one path and switches when it\nfails. Needs `paths`; the peer must support bonding. See docs/srt-bonding.md."
+            },
             "connect_timeout_s": {
               "default": 5,
               "description": "Connection timeout in seconds.",
@@ -10115,12 +10159,28 @@
                 "null"
               ]
             },
+            "ip_version": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SrtIpVersion"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "v4",
+              "description": "Listener on an interface name: which addresses of it to listen on (`v4`, `v6` or\n`both`). Default `v4`: only its IPv4 addresses, as before this setting existed. An\nIP address in `host` or `interface` decides by itself."
+            },
             "latency_ms": {
               "default": 120,
               "description": "Latency in milliseconds.",
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
+            },
+            "link_local": {
+              "description": "Listener on an interface name with IPv6: also listen on the link-local address\n(`fe80::`, with the interface as scope). Callers must then use the scoped address.",
+              "type": "boolean"
             },
             "max_clients": {
               "description": "Maximum number of simultaneous callers (listener mode only).",
@@ -10171,6 +10231,13 @@
                 }
               ],
               "description": "Encryption passphrase (10 to 79 characters)."
+            },
+            "paths": {
+              "description": "With `bonding`: the network paths (2 to 8), each with its own `host`, `port` and\noptional `interface` and `weight`. They take the place of `host`, `port` and\n`interface`.",
+              "items": {
+                "$ref": "#/$defs/SrtPath"
+              },
+              "type": "array"
             },
             "pbkeylen": {
               "description": "Key length in bytes: 16, 24 or 32. Only valid together with `passphrase`.",
@@ -13077,6 +13144,41 @@
         }
       ]
     },
+    "SrtBonding": {
+      "description": "How an SRT connection uses several network paths at once (libsrt socket groups, \"SRT\nbonding\"). Both ends must support bonding. See docs/srt-bonding.md.",
+      "oneOf": [
+        {
+          "const": "broadcast",
+          "description": "Every packet goes over every path; the receiver keeps the first copy. A path can fail\nwithout a single lost packet, at the price of the bandwidth times the number of paths.",
+          "type": "string"
+        },
+        {
+          "const": "backup",
+          "description": "Main/backup: one path carries the stream, the others stand by and take over when it\nbecomes unstable. The path with the highest `weight` is the main path.",
+          "type": "string"
+        }
+      ]
+    },
+    "SrtIpVersion": {
+      "description": "Which IP versions a listener binds when it listens on a network interface by name.\nWithout an interface name (a `host`, or an IP address in `interface`) the address decides\nand this setting has no effect.",
+      "oneOf": [
+        {
+          "const": "v4",
+          "description": "Every IPv4 address of the interface (the behaviour before this setting existed).",
+          "type": "string"
+        },
+        {
+          "const": "v6",
+          "description": "Every global IPv6 address of the interface (see `link_local` for `fe80::`).",
+          "type": "string"
+        },
+        {
+          "const": "both",
+          "description": "Both of the above.",
+          "type": "string"
+        }
+      ]
+    },
     "SrtMode": {
       "description": "SRT connection mode.",
       "oneOf": [
@@ -13092,6 +13194,48 @@
         }
       ]
     },
+    "SrtPath": {
+      "additionalProperties": false,
+      "description": "One network path of a bonded SRT input or output.",
+      "properties": {
+        "host": {
+          "description": "Remote host (caller) or local address to bind (listener).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "interface": {
+          "description": "Local network interface (name or IP address) this path leaves from (caller) or\nlistens on (listener).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Remote port (caller) or local port (listener).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "weight": {
+          "default": 0,
+          "description": "`backup` bonding, caller side: the priority of the path; the highest weight is the\nmain path. Default 0 (the order of the list breaks ties).",
+          "format": "uint16",
+          "maximum": 32767,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "port"
+      ],
+      "type": "object"
+    },
     "SrtSharedConfig": {
       "additionalProperties": false,
       "description": "The shared SRT listener. It runs while at least one enabled `srt` output has `shared: true`.",
@@ -13104,11 +13248,27 @@
           ]
         },
         "interface": {
-          "description": "Network interface to listen on: a name (every IPv4 address of it) or one IP address.\nDefault: all IPv4 addresses.",
+          "description": "Network interface to listen on: a name (every address of it, see `ip_version`) or one\nIP address. Default: all IPv4 addresses.",
           "type": [
             "string",
             "null"
           ]
+        },
+        "ip_version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SrtIpVersion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "v4",
+          "description": "With an interface name: which addresses of it to listen on. Default `v4`."
+        },
+        "link_local": {
+          "description": "With an interface name and IPv6: also listen on its link-local address (`fe80::`, with\nthe interface as scope). Callers must then use the scoped address.",
+          "type": "boolean"
         },
         "port": {
           "default": 8891,

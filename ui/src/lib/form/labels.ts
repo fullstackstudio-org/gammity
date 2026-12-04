@@ -400,6 +400,10 @@ export const KEY_LABELS: Record<string, string> = {
   pbkeylen: 'Key length',
   statsout_s: 'Write statistics every',
   streamid: 'Stream ID',
+  bonding: 'Bonding',
+  ip_version: 'Listen on',
+  link_local: 'Also on the link-local address',
+  weight: 'Weight',
   reconnect_s: 'Reconnect after',
   attenuation_db: 'Attenuation',
   // Logging, monitoring
@@ -522,6 +526,8 @@ export const ENUM_WORDS: Record<string, string> = {
   rtsp: 'RTSP', rtmp: 'RTMP', file: 'File', dvb: 'DVB', capture: 'Capture device', image: 'Still picture', gammity: 'Gammity link',
   satip: 'SAT>IP', linux: 'Linux DVB', icecast: 'Internet radio (Icecast)', modulator: 'DVB modulator', http_push: 'HTTP push (TS)',
   preview: 'Preview', meta: 'Metadata', epg: 'Programme guide', link: 'Link', static: 'Static',
+  // SRT bonding
+  broadcast: 'Broadcast', backup: 'Backup',
   // Tuning
   dvb_c: 'DVB-C (cable)', dvb_s: 'DVB-S (satellite)', dvb_s2: 'DVB-S2 (satellite)', dvb_t: 'DVB-T (terrestrial)',
   dvbs: 'DVB-S', dvbs2: 'DVB-S2', dvbt: 'DVB-T', dvbt2: 'DVB-T2', dvbc: 'DVB-C',
@@ -588,7 +594,7 @@ export const ENUM_WORDS: Record<string, string> = {
   bottom_left: 'Bottom left', bottom_right: 'Bottom right', eacem: 'EACEM', nordig_v1: 'NorDig 1', nordig_v2: 'NorDig 2',
   digital_devices: 'Digital Devices', tbs: 'TBS', hides: 'HiDes', network: 'Network', self: 'This server', keep_last: 'Keep sending the last input',
   active: 'Automatic, with return', passive: 'Automatic, in turn', active_only: 'Only while active', on_demand: 'On demand',
-  caller: 'Caller', listener: 'Listener', push: 'Push', gold: 'Gold', half: 'Half', full: 'Full',
+  caller: 'Caller', listener: 'Listener', v4: 'IPv4', v6: 'IPv6', push: 'Push', gold: 'Gold', half: 'Half', full: 'Full',
 };
 /** The word of an enum option: the setting's own, else the general one; undefined when there is none. */
 export const enumWord = (path: string, value: string): string | undefined => ENUM_LABELS[plainPath(path)]?.[value] ?? ENUM_WORDS[value];
@@ -627,7 +633,7 @@ export const FIELD_HELP: Record<string, string> = {
   'link.id': 'The name other gammity servers see and sign their requests to. Empty uses the host name, or in a cluster the node name of this server.',
   'link.advertise': 'Put in every join code you make; empty uses the address of the first link listener on this machine.',
   'link.srt_port': 'Set a port only to keep it fixed, for a firewall rule.',
-  'srt.interface': 'A name listens on every IPv4 address of it, an IP address on that one; empty: all IPv4 addresses.',
+  'srt.interface': 'A name listens on every address of it that "Listen on" asks for (default IPv4), an IP address on that one; empty: all IPv4 addresses.',
   'srt.default_stream': 'Empty: a caller that names no stream is refused.',
   'link.srt': 'Automatic: one port serves every stream; SRT output: a stream goes over SRT only through its own SRT output in listener mode, else over HTTP; Off: HTTP only.',
   'descramble': 'The key source for channels that set none of their own: a softcam, a BISS key or a CI module. An input or adapter can follow it, pick another, or choose None.',

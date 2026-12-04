@@ -57,13 +57,14 @@ use gammity_core::session::{
     REASON_CLIENT_CLOSED, REASON_SLOW_CONSUMER, REASON_STREAM_STOPPED, SessionProtocol,
 };
 use gammity_core::stats::Counter;
+use gammity_core::{BondPathSnapshot, BondPathState, BondSnapshot};
 use gammity_core::{
     FilterState, NewSession, Output, OutputCtx, OutputError, OutputEvent, OutputFactory, OutputId,
     OutputStatus, Session, SessionGuard, SessionRegistry, StreamId, TsChunk,
 };
 use gammity_srt::{
-    Handshake, HandshakeHook, HandshakeInfo, RejectKind, Sent, SrtConnection, SrtEndpoint,
-    SrtError, SrtLinkStats, SrtOptions, SrtRequest, SrtServer,
+    BondMode, BondPath, Handshake, HandshakeHook, HandshakeInfo, PathState, RejectKind, Sent,
+    SrtConnection, SrtEndpoint, SrtError, SrtLinkStats, SrtOptions, SrtRequest, SrtServer,
 };
 use gammity_ts::SourceSwitch;
 use tokio::sync::watch;
@@ -215,6 +216,8 @@ pub struct SrtOutputStats {
 pub struct SrtOutputFactory {
     cfg: SrtOutput,
     endpoint: SrtEndpoint,
+    /// Set for a bonded output (`bonding` with `paths`).
+    bond: Option<BondMode>,
     stream: StreamId,
     output: OutputId,
     sessions: SessionRegistry,
@@ -233,28 +236,48 @@ impl SrtOutputFactory {
         cfg: &SrtOutput,
         sessions: SessionRegistry,
     ) -> Result<Self, OutputBuildError> {
+        let bond = bond_of(cfg)?;
         let endpoint = if cfg.shared {
             if cfg.mode != SrtMode::Listener {
                 return Err(OutputBuildError::Invalid(
                     "`shared` is only possible in listener mode".into(),
                 ));
             }
+            if bond.is_some() {
+                return Err(OutputBuildError::Invalid(
+                    "SRT bonding is not possible on the shared SRT port".into(),
+                ));
+            }
             SrtEndpoint::Listener { port: 0 }
+        } else if bond.is_some() {
+            // A bonded output has its addresses in `paths`; the endpoint only tells the mode.
+            match cfg.mode {
+                SrtMode::Caller => SrtEndpoint::Caller {
+                    host: String::new(),
+                    port: 0,
+                },
+                SrtMode::Listener => SrtEndpoint::Listener { port: 0 },
+            }
         } else {
             SrtEndpoint::new(cfg.mode, cfg.host.as_deref(), cfg.port)
                 .map_err(|e| OutputBuildError::Invalid(e.to_string()))?
         };
-        if cfg.mode == SrtMode::Listener
-            && let Some(host) = &cfg.host
-            && host
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .parse::<IpAddr>()
-                .is_err()
-        {
-            return Err(OutputBuildError::Invalid(
-                "SRT listener `host` must be a local IP address".into(),
-            ));
+        if cfg.mode == SrtMode::Listener {
+            let hosts = std::iter::once(cfg.host.as_ref())
+                .chain(cfg.paths.iter().map(|p| p.host.as_ref()))
+                .flatten();
+            for host in hosts {
+                if host
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse::<IpAddr>()
+                    .is_err()
+                {
+                    return Err(OutputBuildError::Invalid(
+                        "SRT listener `host` must be a local IP address".into(),
+                    ));
+                }
+            }
         }
         if let Some(len) = cfg.pbkeylen {
             if !matches!(len, 16 | 24 | 32) {
@@ -283,6 +306,7 @@ impl SrtOutputFactory {
         Ok(Self {
             cfg: cfg.clone(),
             endpoint,
+            bond,
             stream: StreamId::new(stream_id),
             output: OutputId::new(&cfg.id),
             sessions,
@@ -312,14 +336,135 @@ impl OutputFactory for SrtOutputFactory {
         // picked up at the next restart.
         let mut opts =
             SrtOptions::from_output(&self.cfg).map_err(|e| OutputError::Other(e.to_string()))?;
-        if !self.cfg.shared {
-            opts.local_ip = local_ip(&self.cfg)?;
-            opts.listen_ips = listen_ips(&self.cfg)?;
-        }
+        let paths = if self.bond.is_some() {
+            bond_paths(&self.cfg)?
+        } else {
+            if !self.cfg.shared {
+                let (ips, scope) = listen_ips(&self.cfg)?;
+                if ips.is_empty() {
+                    opts.local_ip = local_ip(&self.cfg)?;
+                }
+                opts.listen_ips = ips;
+                opts.listen_scope = scope;
+            }
+            Vec::new()
+        };
         Ok(Box::new(SrtOutputTask {
             factory: self.clone(),
             opts,
+            paths,
         }))
+    }
+}
+
+/// The bonding mode of `cfg`, checked against its paths.
+fn bond_of(cfg: &SrtOutput) -> Result<Option<BondMode>, OutputBuildError> {
+    match (cfg.bonding, cfg.paths.is_empty()) {
+        (None, true) => Ok(None),
+        (None, false) => Err(OutputBuildError::Invalid(
+            "SRT `paths` need `bonding`".into(),
+        )),
+        (Some(_), true) => Err(OutputBuildError::Invalid(
+            "SRT bonding needs `paths` (at least two)".into(),
+        )),
+        (Some(mode), false) => {
+            if cfg.paths.iter().any(|p| p.port == 0) {
+                return Err(OutputBuildError::Invalid(
+                    "every SRT path needs a port".into(),
+                ));
+            }
+            if cfg.mode == SrtMode::Caller && cfg.paths.iter().any(|p| p.host.is_none()) {
+                return Err(OutputBuildError::Invalid(
+                    "every SRT path of a caller needs a host".into(),
+                ));
+            }
+            Ok(Some(mode.into()))
+        }
+    }
+}
+
+/// The paths of a bonded output with their local addresses resolved: a caller path leaves
+/// from the address of its `interface`; a listener path listens on its `host`, else on the
+/// addresses of its `interface` (see `ip_version`), else on all IPv4 addresses.
+pub(crate) fn bond_paths(cfg: &SrtOutput) -> Result<Vec<BondPath>, OutputError> {
+    cfg.paths
+        .iter()
+        .map(|p| {
+            let mut local_scope = 0;
+            let local_ips = match (cfg.mode, &p.host, &p.interface) {
+                (SrtMode::Listener, Some(host), _) => {
+                    let host = host.trim_start_matches('[').trim_end_matches(']');
+                    vec![host.parse().map_err(|_| {
+                        OutputError::Other(format!("invalid listener address `{host}`"))
+                    })?]
+                }
+                (SrtMode::Listener, None, Some(iface)) => match iface.parse::<IpAddr>() {
+                    Ok(ip) => vec![ip],
+                    Err(_) => {
+                        let found = gammity_srt::interface_listen_addrs(
+                            iface,
+                            cfg.ip_version.unwrap_or_default(),
+                            cfg.link_local,
+                        )
+                        .map_err(|e| OutputError::Other(e.to_string()))?;
+                        local_scope = found.scope;
+                        found.ips
+                    }
+                },
+                (SrtMode::Caller, _, Some(iface)) => match iface.parse::<IpAddr>() {
+                    Ok(ip) => vec![ip],
+                    Err(_) => vec![IpAddr::V4(net::interface_ipv4(iface)?)],
+                },
+                _ => Vec::new(),
+            };
+            Ok(BondPath {
+                host: p.host.clone(),
+                port: p.port,
+                local_ips,
+                local_scope,
+                weight: p.weight.unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+/// The paths of a bonded output in the order of the config, `conn` the connection whose links
+/// are shown (`None` while there is none).
+fn bond_snapshot(cfg: &SrtOutput, mode: BondMode, conn: Option<&SrtConnection>) -> BondSnapshot {
+    let links = conn.map_or_else(Vec::new, |c| {
+        gammity_srt::links_by_path(c.paths(), cfg.paths.len())
+    });
+    let paths = cfg
+        .paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let link = links.get(i).and_then(Option::as_ref);
+            BondPathSnapshot {
+                address: p.address(),
+                interface: p.interface.clone(),
+                state: link.map_or(BondPathState::Down, |l| match l.state {
+                    PathState::Active => BondPathState::Active,
+                    PathState::Standby => BondPathState::Standby,
+                    PathState::Connecting => BondPathState::Connecting,
+                    PathState::Broken => BondPathState::Broken,
+                }),
+                peer: link.and_then(|l| l.peer).map(|a| a.to_string()),
+                rtt_us: link
+                    .and_then(|l| l.link.rtt)
+                    .map(|d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX)),
+                rate_kbps: link.map_or(0, |l| l.link.tx_rate_kbps),
+                packets: link.map_or(0, |l| l.link.tx_packets),
+                lost: link.map_or(0, |l| l.link.tx_lost),
+                retransmitted: link.map_or(0, |l| l.link.tx_retransmitted),
+                dropped: link.map_or(0, |l| l.link.tx_dropped),
+                bytes: link.map_or(0, |l| l.link.tx_bytes),
+            }
+        })
+        .collect();
+    BondSnapshot {
+        mode: mode.as_str(),
+        paths,
     }
 }
 
@@ -343,18 +488,26 @@ fn local_ip(cfg: &SrtOutput) -> Result<Option<IpAddr>, OutputError> {
     }
 }
 
-/// A listener with `interface: <name>` and no `host` binds every IPv4 address of the
-/// interface (as Astra does); an IP address in `interface` or `host` pins one address.
-fn listen_ips(cfg: &SrtOutput) -> Result<Vec<IpAddr>, OutputError> {
+/// A listener with `interface: <name>` and no `host` binds every address of the interface
+/// that `ip_version` asks for (default: its IPv4 addresses, as Astra does), with the scope id
+/// of the interface for link-local ones; an IP address in `interface` or `host` pins one
+/// address.
+fn listen_ips(cfg: &SrtOutput) -> Result<(Vec<IpAddr>, u32), OutputError> {
     match &cfg.interface {
         Some(iface)
             if cfg.mode == SrtMode::Listener
                 && cfg.host.is_none()
                 && iface.parse::<IpAddr>().is_err() =>
         {
-            gammity_srt::interface_ipv4s(iface).map_err(|e| OutputError::Other(e.to_string()))
+            gammity_srt::interface_listen_addrs(
+                iface,
+                cfg.ip_version.unwrap_or_default(),
+                cfg.link_local,
+            )
+            .map(|f| (f.ips, f.scope))
+            .map_err(|e| OutputError::Other(e.to_string()))
         }
-        _ => Ok(Vec::new()),
+        _ => Ok((Vec::new(), 0)),
     }
 }
 
@@ -362,6 +515,8 @@ fn listen_ips(cfg: &SrtOutput) -> Result<Vec<IpAddr>, OutputError> {
 struct SrtOutputTask {
     factory: SrtOutputFactory,
     opts: SrtOptions,
+    /// The paths of a bonded output (empty otherwise).
+    paths: Vec<BondPath>,
 }
 
 #[async_trait]
@@ -397,7 +552,17 @@ enum CallerEnd {
 impl SrtOutputTask {
     async fn run_caller(&self, mut ctx: OutputCtx) -> Result<(), OutputError> {
         let stats = &self.factory.stats;
-        let remote = self.factory.endpoint.remote().unwrap_or_default();
+        let remote = if self.factory.bond.is_some() {
+            self.factory
+                .cfg
+                .paths
+                .iter()
+                .map(gammity_config::model::SrtPath::address)
+                .collect::<Vec<_>>()
+                .join(" + ")
+        } else {
+            self.factory.endpoint.remote().unwrap_or_default()
+        };
         let mut delay = MIN_BACKOFF;
         let mut repeated = gammity_core::repeat::RepeatedFailure::new();
         loop {
@@ -418,10 +583,17 @@ impl SrtOutputTask {
             }
             ctx.set_status(OutputStatus::Starting);
             stats.attempts.inc();
+            self.report_bond(&ctx, None);
+            let connect = async {
+                match self.factory.bond {
+                    Some(mode) => gammity_srt::connect_bonded(mode, &self.paths, &self.opts).await,
+                    None => gammity_srt::connect(&remote, &self.opts).await,
+                }
+            };
             let attempt = tokio::select! {
                 biased;
                 () = ctx.cancel.cancelled() => return Ok(()),
-                r = gammity_srt::connect(&remote, &self.opts) => r,
+                r = connect => r,
             };
             let reason = match attempt {
                 Ok(conn) => {
@@ -430,6 +602,7 @@ impl SrtOutputTask {
                     stats.peers.set(1);
                     ctx.set_status(OutputStatus::Running);
                     let end = self.push(&conn, &mut ctx).await;
+                    self.report_bond(&ctx, None);
                     stats.peers.set(0);
                     stats.rtt_us.set(0);
                     match end {
@@ -518,6 +691,7 @@ impl SrtOutputTask {
                 _ = tick.tick() => {
                     link.sync(conn.stats(), stats);
                     stats.rtt_us.set(link.rtt_us());
+                    self.report_bond(ctx, Some(conn));
                 }
             }
         };
@@ -525,13 +699,48 @@ impl SrtOutputTask {
         end
     }
 
+    /// Writes the per-path report of a bonded output (`conn`: the connection whose links are
+    /// shown, `None` while there is none).
+    fn report_bond(&self, ctx: &OutputCtx, conn: Option<&SrtConnection>) {
+        if let Some(mode) = self.factory.bond {
+            ctx.stats
+                .bond
+                .set(bond_snapshot(&self.factory.cfg, mode, conn));
+        }
+    }
+
     async fn run_listener(&self, port: u16, ctx: OutputCtx) -> Result<(), OutputError> {
         let f = &self.factory;
         ctx.set_status(OutputStatus::Starting);
         let max = f.cfg.max_clients.map(|n| n as usize);
-        let server = SrtServer::bind_with_hook(port, &self.opts, max, Some(self.selection_hook()))
-            .await
-            .map_err(|e| OutputError::Other(format!("cannot listen on SRT port {port}: {e}")))?;
+        let bound = match f.bond {
+            Some(mode) => {
+                self.report_bond(&ctx, None);
+                SrtServer::bind_bonded(
+                    mode,
+                    &self.paths,
+                    &self.opts,
+                    max,
+                    Some(self.selection_hook()),
+                    None,
+                )
+                .await
+            }
+            None => {
+                SrtServer::bind_with_hook(port, &self.opts, max, Some(self.selection_hook())).await
+            }
+        };
+        let ports = if self.paths.is_empty() {
+            port.to_string()
+        } else {
+            self.paths
+                .iter()
+                .map(|p| p.port.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let server = bound
+            .map_err(|e| OutputError::Other(format!("cannot listen on SRT port {ports}: {e}")))?;
         let bound: Vec<String> = server
             .local_addrs()
             .iter()
@@ -616,6 +825,8 @@ impl SrtOutputTask {
                 _ = tick.tick() => {
                     self.switch_noticed(&mut peers, &noticed, &ctx.cancel);
                     peers.retain_mut(|p| p.check(stats));
+                    // A bonded listener shows the paths of its first caller.
+                    self.report_bond(&ctx, peers.first().map(|p| &p.conn));
                     let rtt = peers.iter().map(|p| p.link.rtt_us()).max().unwrap_or(0);
                     stats.rtt_us.set(rtt);
                     stats.peers.set(held(&peers) as u64);
@@ -629,6 +840,7 @@ impl SrtOutputTask {
         for mut p in peers {
             p.end(REASON_STREAM_STOPPED, stats);
         }
+        self.report_bond(&ctx, None);
         stats.peers.set(0);
         stats.rtt_us.set(0);
         reason
@@ -1170,6 +1382,41 @@ mod tests {
 
     fn build(v: serde_json::Value) -> Result<SrtOutputFactory, OutputBuildError> {
         SrtOutputFactory::new("s", &cfg(v), SessionRegistry::new())
+    }
+
+    #[test]
+    fn bonded_outputs_need_paths_and_a_port_of_their_own() {
+        let paths = serde_json::json!([
+            { "host": "10.0.0.1", "port": 9000 }, { "host": "10.0.1.1", "port": 9000 }
+        ]);
+        let ok = build(serde_json::json!({
+            "mode": "caller", "port": 0, "bonding": "broadcast", "paths": paths
+        }))
+        .unwrap();
+        assert_eq!(ok.bond, Some(BondMode::Broadcast));
+        let snap = bond_snapshot(&ok.cfg, BondMode::Broadcast, None);
+        assert_eq!(snap.mode, "broadcast");
+        assert_eq!(snap.paths.len(), 2);
+        assert!(snap.paths.iter().all(|p| p.state == BondPathState::Down));
+        assert_eq!(snap.paths[1].address, "10.0.1.1:9000");
+        // Bonding without paths, paths without bonding, bonding on the shared port.
+        assert!(build(serde_json::json!({ "bonding": "backup" })).is_err());
+        assert!(build(serde_json::json!({ "port": 0, "paths": paths })).is_err());
+        assert!(
+            build(serde_json::json!({
+                "port": 0, "shared": true, "bonding": "broadcast",
+                "paths": [{ "port": 9000 }, { "port": 9001 }]
+            }))
+            .is_err()
+        );
+        // A caller path needs a host.
+        assert!(
+            build(serde_json::json!({
+                "mode": "caller", "port": 0, "bonding": "broadcast",
+                "paths": [{ "port": 9000 }, { "host": "a", "port": 9001 }]
+            }))
+            .is_err()
+        );
     }
 
     #[test]

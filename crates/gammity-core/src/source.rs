@@ -333,6 +333,11 @@ pub trait SourceFactory: Send + Sync + fmt::Debug + 'static {
         None
     }
 
+    /// The paths of a bonded input (SRT bonding); `None` for every other source.
+    fn bond_report(&self) -> Option<Arc<crate::bond::BondReport>> {
+        None
+    }
+
     /// The local addresses the running source of this key listens on (an SRT listener
     /// input); empty when it does not listen or is not bound right now.
     fn listening(&self) -> Vec<std::net::SocketAddr> {

@@ -54,6 +54,8 @@ pub struct InputSample {
     pub fetch: Option<crate::dto::FetchInfo>,
     /// Link figures of a RIST input.
     pub transport: Option<crate::dto::TransportInfo>,
+    /// The paths of a bonded SRT input.
+    pub bonding: Option<gammity_core::BondSnapshot>,
 }
 
 /// One output of a stream.
@@ -67,6 +69,8 @@ pub struct OutputSample {
     pub counters: Option<(u64, u64, u64)>,
     /// Link figures of a running RIST output.
     pub transport: Option<crate::dto::TransportInfo>,
+    /// The paths of a bonded SRT output, while it runs.
+    pub bonding: Option<gammity_core::BondSnapshot>,
 }
 
 /// Quality monitoring of one stream.
@@ -329,6 +333,10 @@ pub fn collect(api: &ApiState) -> Snapshot {
                             .and_then(|i| i.factory.as_ref())
                             .and_then(|f| f.transport_stats())
                             .map(|t| convert::transport_info(&t)),
+                        bonding: irt
+                            .and_then(|i| i.factory.as_ref())
+                            .and_then(|f| f.bond_report())
+                            .and_then(|r| r.get()),
                     }
                 })
                 .collect();
@@ -363,6 +371,7 @@ pub fn collect(api: &ApiState) -> Snapshot {
                         transport: running
                             .and_then(|o| o.stats.transport.get())
                             .map(|t| convert::transport_info(t)),
+                        bonding: running.and_then(|o| o.stats.bond.get()),
                     }
                 })
                 .collect();
@@ -480,6 +489,7 @@ fn mux_sample(status: &crate::dto::MuxStatus) -> MuxSample {
                 counters: (o.state != OutputState::Disabled && o.state != OutputState::Idle)
                     .then_some((o.bytes, o.dropped_chunks, o.failures)),
                 transport: o.transport.clone(),
+                bonding: None,
             })
             .collect(),
     }

@@ -2012,6 +2012,10 @@ export type Input = {
   /** Variant to play when the URL is a master playlist. */
   variant?: HlsVariant;
 } | {
+  /** Bond several network paths into one connection (SRT socket groups): `broadcast`
+   * sends every packet over every path, `backup` uses one path and switches when it
+   * fails. Needs `paths`; the peer must support bonding. See docs/srt-bonding.md. */
+  bonding?: SrtBonding | null;
   /** Connection timeout in seconds. */
   connect_timeout_s?: number;
   /** Descramble this input. Descrambling is only lawful for content you hold the rights to
@@ -2026,8 +2030,15 @@ export type Input = {
   id: string;
   /** Local network interface (name or IP address). */
   interface?: string | null;
+  /** Listener on an interface name: which addresses of it to listen on (`v4`, `v6` or
+   * `both`). Default `v4`: only its IPv4 addresses, as before this setting existed. An
+   * IP address in `host` or `interface` decides by itself. */
+  ip_version?: SrtIpVersion | null;
   /** Receive latency in milliseconds. */
   latency_ms?: number;
+  /** Listener on an interface name with IPv6: also listen on the link-local address
+   * (`fe80::`, with the interface as scope). Callers must then use the scoped address. */
+  link_local?: boolean;
   /** `caller` connects to `host`, `listener` waits on `port`. */
   mode: SrtMode;
   /** libsrt packet filter (`SRTO_PACKETFILTER`), for example `fec,cols:10,rows:5` for
@@ -2035,13 +2046,17 @@ export type Input = {
   packetfilter?: string | null;
   /** Encryption passphrase (10 to 79 characters). */
   passphrase?: Secret | null;
+  /** With `bonding`: the network paths (2 to 8), each with its own `host`, `port` and
+   * optional `interface` and `weight`. They take the place of `host`, `port` and
+   * `interface`. */
+  paths?: SrtPath[];
   /** Key length in bytes: 16, 24 or 32. Only valid together with `passphrase`. */
   pbkeylen?: number | null;
   /** The program (service) to take from a source that carries several. Empty: the source
    * is taken as it is. */
   pnr?: number | null;
-  /** Remote port (caller) or local port (listener). */
-  port: number;
+  /** Remote port (caller) or local port (listener). Not set for a bonded input (`paths`). */
+  port?: number;
   /** The failover order: 1 is tried first, higher numbers are backups. Empty: the position
    * in the list. */
   priority?: number | null;
@@ -3344,6 +3359,10 @@ export type Output = {
   standby?: OutputStandby | null;
   type: "icecast";
 } | {
+  /** Bond several network paths into one connection (SRT socket groups): `broadcast`
+   * sends every packet over every path, `backup` uses one path and switches when it
+   * fails. Needs `paths`; the peer must support bonding. See docs/srt-bonding.md. */
+  bonding?: SrtBonding | null;
   /** Connection timeout in seconds. */
   connect_timeout_s?: number;
   /** Disabled outputs are not started. */
@@ -3361,8 +3380,15 @@ export type Output = {
   inputbw_kbps?: number | null;
   /** Local network interface (name or IP address). */
   interface?: string | null;
+  /** Listener on an interface name: which addresses of it to listen on (`v4`, `v6` or
+   * `both`). Default `v4`: only its IPv4 addresses, as before this setting existed. An
+   * IP address in `host` or `interface` decides by itself. */
+  ip_version?: SrtIpVersion | null;
   /** Latency in milliseconds. */
   latency_ms?: number;
+  /** Listener on an interface name with IPv6: also listen on the link-local address
+   * (`fe80::`, with the interface as scope). Callers must then use the scoped address. */
+  link_local?: boolean;
   /** Maximum number of simultaneous callers (listener mode only). */
   max_clients?: number | null;
   /** Maximum send bandwidth in kbit/s, retransmissions included (`SRTO_MAXBW`).
@@ -3379,6 +3405,10 @@ export type Output = {
   packetfilter?: string | null;
   /** Encryption passphrase (10 to 79 characters). */
   passphrase?: Secret | null;
+  /** With `bonding`: the network paths (2 to 8), each with its own `host`, `port` and
+   * optional `interface` and `weight`. They take the place of `host`, `port` and
+   * `interface`. */
+  paths?: SrtPath[];
   /** Key length in bytes: 16, 24 or 32. Only valid together with `passphrase`. */
   pbkeylen?: number | null;
   /** Access policy for callers of this listener; replaces the stream's `play` and
@@ -4404,17 +4434,45 @@ export interface Softcam {
 /** The kind of softcam server. */
 export type SoftcamType = "newcamd";
 
+/** How an SRT connection uses several network paths at once (libsrt socket groups, "SRT
+ * bonding"). Both ends must support bonding. See docs/srt-bonding.md. */
+export type SrtBonding = "broadcast" | "backup";
+
+/** Which IP versions a listener binds when it listens on a network interface by name.
+ * Without an interface name (a `host`, or an IP address in `interface`) the address decides
+ * and this setting has no effect. */
+export type SrtIpVersion = "v4" | "v6" | "both";
+
 /** SRT connection mode. */
 export type SrtMode = "caller" | "listener";
+
+/** One network path of a bonded SRT input or output. */
+export interface SrtPath {
+  /** Remote host (caller) or local address to bind (listener). */
+  host?: string | null;
+  /** Local network interface (name or IP address) this path leaves from (caller) or
+   * listens on (listener). */
+  interface?: string | null;
+  /** Remote port (caller) or local port (listener). */
+  port: number;
+  /** `backup` bonding, caller side: the priority of the path; the highest weight is the
+   * main path. Default 0 (the order of the list breaks ties). */
+  weight?: number | null;
+}
 
 /** The shared SRT listener. It runs while at least one enabled `srt` output has `shared: true`. */
 export interface SrtSharedConfig {
   /** The stream a caller gets when its stream id names none (no stream id, or one with only
    * options such as `tracks`). Default: such callers are refused. */
   default_stream?: string | null;
-  /** Network interface to listen on: a name (every IPv4 address of it) or one IP address.
-   * Default: all IPv4 addresses. */
+  /** Network interface to listen on: a name (every address of it, see `ip_version`) or one
+   * IP address. Default: all IPv4 addresses. */
   interface?: string | null;
+  /** With an interface name: which addresses of it to listen on. Default `v4`. */
+  ip_version?: SrtIpVersion | null;
+  /** With an interface name and IPv6: also listen on its link-local address (`fe80::`, with
+   * the interface as scope). Callers must then use the scoped address. */
+  link_local?: boolean;
   /** UDP port of the shared listener (default 8891, next to the link's 8890). */
   port?: number;
 }

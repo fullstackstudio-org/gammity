@@ -33,6 +33,7 @@ pub const USER_AGENT: &str = concat!("gammity/", env!("CARGO_PKG_VERSION"), "");
 pub mod access;
 pub mod analyzer;
 pub mod batch;
+pub mod bond;
 pub mod bus;
 pub mod capture;
 pub mod chunk;
@@ -75,6 +76,7 @@ pub use analyzer::{
     TapSection,
 };
 pub use batch::{BatchError, TsBatch};
+pub use bond::{BondPathSnapshot, BondPathState, BondReport, BondSnapshot};
 pub use bus::{
     BusRx, BusTx, RecvError, SourceBusRx, SourceBusTx, StreamBusRx, StreamBusTx, TryRecvError,
 };

@@ -144,7 +144,10 @@ pub use settings::{
     PlaylistOutput, ServiceDefaults, SessionStats, Settings, SubtitleSettings, Syslog,
     SyslogFacility, SyslogTarget, Tls, TlsAcme, UpdateSettings,
 };
-pub use srt::{SrtSharedConfig, srt_route_key};
+pub use srt::{
+    MAX_SRT_PATH_WEIGHT, MAX_SRT_PATHS, SrtBonding, SrtIpVersion, SrtPath, SrtSharedConfig,
+    srt_route_key,
+};
 pub use stream::{
     Backup, BackupMode, EffectiveFailover, FailOn, Failover, Languages, OnAllFailed, OnDemand,
     PassDrop, PidLayout, PidMapEntry, Processing, Psi, PsiMode, Scte35, ServiceInfo, Stream,

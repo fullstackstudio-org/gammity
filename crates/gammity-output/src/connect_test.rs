@@ -151,6 +151,9 @@ async fn rtmp(url: &str) -> ConnectTest {
 
 async fn srt(o: &gammity_config::model::SrtOutput) -> ConnectTest {
     let started = Instant::now();
+    if let Some(bonding) = o.bonding {
+        return srt_bonded(o, bonding.into(), started).await;
+    }
     let endpoint = match SrtEndpoint::new(o.mode, o.host.as_deref(), o.port) {
         Ok(e) => e,
         Err(e) => return ConnectTest::new(false, e.to_string(), started),
@@ -193,6 +196,74 @@ async fn srt(o: &gammity_config::model::SrtOutput) -> ConnectTest {
         }
         Err(e) => ConnectTest::new(false, e.to_string(), started).with("Server", remote),
     }
+}
+
+/// A bonded SRT output: connects the group, gives the other links a moment to come up and
+/// reports every path.
+async fn srt_bonded(
+    o: &gammity_config::model::SrtOutput,
+    mode: gammity_srt::BondMode,
+    started: Instant,
+) -> ConnectTest {
+    let opts = match SrtOptions::from_output(o) {
+        Ok(o) => o,
+        Err(e) => return ConnectTest::new(false, e.to_string(), started),
+    };
+    let paths = match crate::srt::bond_paths(o) {
+        Ok(p) => p,
+        Err(e) => return ConnectTest::new(false, e.to_string(), started),
+    };
+    let servers: Vec<String> = o.paths.iter().map(|p| p.address()).collect();
+    let connection = match gammity_srt::connect_bonded(mode, &paths, &opts).await {
+        Ok(c) => c,
+        Err(e) => {
+            return ConnectTest::new(false, e.to_string(), started)
+                .with("Paths", servers.join(", "));
+        }
+    };
+    let handshake = started.elapsed();
+    // The first link is up; the others connect in the background.
+    let deadline = tokio::time::Instant::now() + opts.connect_timeout.min(Duration::from_secs(3));
+    let mut links;
+    loop {
+        links = gammity_srt::links_by_path(connection.paths(), paths.len());
+        let settled = links.iter().all(|l| {
+            l.as_ref()
+                .is_some_and(|l| l.state != gammity_srt::PathState::Connecting)
+        });
+        if settled || tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    connection.close().await;
+    let up = links
+        .iter()
+        .flatten()
+        .filter(|l| {
+            matches!(
+                l.state,
+                gammity_srt::PathState::Active | gammity_srt::PathState::Standby
+            )
+        })
+        .count();
+    let summary = if up == paths.len() {
+        "The SRT handshake succeeded on every path"
+    } else {
+        "The SRT handshake succeeded, but not on every path"
+    };
+    let mut t = ConnectTest::new(up == paths.len(), summary, started)
+        .with("Bonding", mode.as_str())
+        .with("Handshake time", format!("{} ms", handshake.as_millis()));
+    for (i, (server, link)) in servers.iter().zip(&links).enumerate() {
+        let state = link.as_ref().map_or("not connected", |l| match l.state {
+            gammity_srt::PathState::Connecting => "still connecting",
+            gammity_srt::PathState::Broken => "broken",
+            _ => "connected",
+        });
+        t = t.with(&format!("Path {}", i + 1), format!("{server}: {state}"));
+    }
+    t
 }
 
 async fn http(url: &str) -> ConnectTest {

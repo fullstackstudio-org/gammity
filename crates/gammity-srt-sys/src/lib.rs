@@ -47,8 +47,28 @@ pub const SRTO_TRANSTYPE: c_int = 50;
 pub const SRTO_ENFORCEDENCRYPTION: c_int = 53;
 pub const SRTO_IPV6ONLY: c_int = 54;
 pub const SRTO_PEERIDLETIMEO: c_int = 55;
+/// `int`, set on a listener to accept group (bonded) connections.
+pub const SRTO_GROUPCONNECT: c_int = 57;
+/// `int`, ms: minimum link stability timeout of a backup group.
+pub const SRTO_GROUPMINSTABLETIMEO: c_int = 58;
+/// `int`, read-only: the group type a caller asks for, readable in the listen callback.
+pub const SRTO_GROUPTYPE: c_int = 59;
 /// String, packet filter configuration such as `fec,cols:10,rows:5`.
 pub const SRTO_PACKETFILTER: c_int = 60;
+
+/// Bit 30 of a socket id marks a socket group.
+pub const SRTGROUP_MASK: SRTSOCKET = 1 << 30;
+
+// Group types (`SRT_GROUP_TYPE`).
+pub const SRT_GTYPE_UNDEFINED: c_int = 0;
+pub const SRT_GTYPE_BROADCAST: c_int = 1;
+pub const SRT_GTYPE_BACKUP: c_int = 2;
+
+// Member states (`SRT_MEMBERSTATUS`).
+pub const SRT_GST_PENDING: c_int = 0;
+pub const SRT_GST_IDLE: c_int = 1;
+pub const SRT_GST_RUNNING: c_int = 2;
+pub const SRT_GST_BROKEN: c_int = 3;
 
 /// `SRTT_LIVE` for `SRTO_TRANSTYPE`.
 pub const SRTT_LIVE: c_int = 0;
@@ -218,6 +238,59 @@ pub struct SRT_TRACEBSTATS {
     pub byteRecvUnique: u64,
 }
 
+/// One member of a socket group (`SRT_SOCKGROUPDATA`), as reported by `srt_group_data`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SRT_SOCKGROUPDATA {
+    pub id: SRTSOCKET,
+    pub peeraddr: libc::sockaddr_storage,
+    /// `SRT_SOCKSTATUS`.
+    pub sockstate: c_int,
+    pub weight: u16,
+    /// `SRT_MEMBERSTATUS`.
+    pub memberstate: c_int,
+    pub result: c_int,
+    pub token: c_int,
+}
+
+/// One link to connect in a group (`SRT_SOCKGROUPCONFIG`), made by `srt_prepare_endpoint`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SRT_SOCKGROUPCONFIG {
+    pub id: SRTSOCKET,
+    pub srcaddr: libc::sockaddr_storage,
+    pub peeraddr: libc::sockaddr_storage,
+    pub weight: u16,
+    /// `SRT_SOCKOPT_CONFIG*`, per-link options; null for none.
+    pub config: *mut c_void,
+    pub errorcode: c_int,
+    pub token: c_int,
+}
+
+impl std::fmt::Debug for SRT_SOCKGROUPDATA {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SRT_SOCKGROUPDATA")
+            .field("id", &self.id)
+            .field("sockstate", &self.sockstate)
+            .field("weight", &self.weight)
+            .field("memberstate", &self.memberstate)
+            .field("result", &self.result)
+            .field("token", &self.token)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for SRT_SOCKGROUPCONFIG {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SRT_SOCKGROUPCONFIG")
+            .field("id", &self.id)
+            .field("weight", &self.weight)
+            .field("errorcode", &self.errorcode)
+            .field("token", &self.token)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Listener callback, called on a libsrt thread for every handshake on a listening socket
 /// before it is accepted. Return 0 to continue, -1 to reject (set the reason with
 /// `srt_setrejectreason` on `ns`).
@@ -293,6 +366,24 @@ unsafe extern "C" {
     pub fn srt_setloghandler(opaque: *mut c_void, handler: SRT_LOG_HANDLER_FN);
     pub fn srt_setlogflags(flags: c_int);
 
+    pub fn srt_create_group(gtype: c_int) -> SRTSOCKET;
+    pub fn srt_groupof(socket: SRTSOCKET) -> SRTSOCKET;
+    pub fn srt_group_data(
+        socketgroup: SRTSOCKET,
+        output: *mut SRT_SOCKGROUPDATA,
+        inoutlen: *mut libc::size_t,
+    ) -> c_int;
+    pub fn srt_prepare_endpoint(
+        src: *const sockaddr,
+        adr: *const sockaddr,
+        namelen: c_int,
+    ) -> SRT_SOCKGROUPCONFIG;
+    pub fn srt_connect_group(
+        group: SRTSOCKET,
+        name: *mut SRT_SOCKGROUPCONFIG,
+        arraysize: c_int,
+    ) -> c_int;
+
     pub fn srt_getrejectreason(sock: SRTSOCKET) -> c_int;
     pub fn srt_setrejectreason(sock: SRTSOCKET, value: c_int) -> c_int;
     pub fn srt_rejectreason_str(id: c_int) -> *const c_char;
@@ -334,6 +425,17 @@ mod tests {
         assert_eq!(c(16), SRTO_INPUTBW as usize);
         assert_eq!(c(17), SRTO_OHEADBW as usize);
         assert_eq!(c(18), SRTO_PACKETFILTER as usize);
+        assert_eq!(c(19), size_of::<SRT_SOCKGROUPDATA>());
+        assert_eq!(c(20), offset_of!(SRT_SOCKGROUPDATA, weight));
+        assert_eq!(c(21), offset_of!(SRT_SOCKGROUPDATA, token));
+        assert_eq!(c(22), size_of::<SRT_SOCKGROUPCONFIG>());
+        assert_eq!(c(23), offset_of!(SRT_SOCKGROUPCONFIG, weight));
+        assert_eq!(c(24), offset_of!(SRT_SOCKGROUPCONFIG, config));
+        assert_eq!(c(25), offset_of!(SRT_SOCKGROUPCONFIG, token));
+        assert_eq!(c(26), SRTO_GROUPCONNECT as usize);
+        assert_eq!(c(27), SRTO_GROUPTYPE as usize);
+        assert_eq!(c(28), SRT_GTYPE_BACKUP as usize);
+        assert_eq!(c(29), SRT_GST_BROKEN as usize);
     }
 
     #[test]

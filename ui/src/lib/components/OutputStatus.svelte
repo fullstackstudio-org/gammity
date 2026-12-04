@@ -6,6 +6,7 @@
   import { FAIL_CLOSED, failedClosed } from '../drm';
   import { bitrate, bytes, int } from '../format';
   import { transportFacts } from '../transport';
+  import BondingStatus from './BondingStatus.svelte';
 
   let {
     output,
@@ -87,6 +88,9 @@
         <span class="k">Low latency</span> parts {int(output.low_latency.part_target_ms)} ms, about {(output.low_latency.latency_ms / 1000).toFixed(1)} s behind live
       </span>
     {/if}
+    {#if output.bonding}
+      <div class="bondrow"><BondingStatus bonding={output.bonding} /></div>
+    {/if}
     {#if output.reason}
       <span class="bad reason" class:closed={failedClosed(output)} title={output.reason}>{output.reason}</span>
       {#if failedClosed(output)}
@@ -131,6 +135,10 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 12.5px;
+  }
+  .bondrow {
+    flex-basis: 100%;
+    margin-top: 4px;
   }
   .closed-note {
     flex-basis: 100%;

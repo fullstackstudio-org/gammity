@@ -22,7 +22,7 @@
 //! Every `unsafe` block states why it is sound. libsrt is thread-safe; socket ids are plain
 //! integers, so a stale id at worst yields an error from libsrt, never memory unsafety.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::mem::size_of;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
@@ -348,11 +348,155 @@ impl Sock {
     }
 }
 
+impl Sock {
+    /// Creates a socket group (`SRT_GTYPE_BROADCAST` or `SRT_GTYPE_BACKUP`).
+    pub fn create_group(gtype: c_int) -> Result<Self, LastError> {
+        // SAFETY: plain call with a group type; returns a group id or SRT_INVALID_SOCK.
+        let g = unsafe { ffi::srt_create_group(gtype) };
+        if g == ffi::SRT_INVALID_SOCK {
+            Err(last_error())
+        } else {
+            Ok(Self(g))
+        }
+    }
+
+    /// Whether this handle is a socket group.
+    pub fn is_group(&self) -> bool {
+        is_group(self.0)
+    }
+
+    /// The members of a group (empty for a plain socket or on failure).
+    pub fn members(&self) -> Vec<Member> {
+        group_members(self.0)
+    }
+}
+
 impl Drop for Sock {
     fn drop(&mut self) {
         // SAFETY: closing an id we own; a second close of a stale id only returns an error.
         unsafe { ffi::srt_close(self.0) };
     }
+}
+
+/// The group a member socket belongs to, `SRT_INVALID_SOCK` when none.
+fn group_of(s: ffi::SRTSOCKET) -> ffi::SRTSOCKET {
+    // SAFETY: plain call on a socket id; an unknown id yields SRT_INVALID_SOCK.
+    let g = unsafe { ffi::srt_groupof(s) };
+    if g == ffi::SRT_INVALID_SOCK {
+        let _ = last_error();
+    }
+    g
+}
+
+pub(crate) fn is_group(s: ffi::SRTSOCKET) -> bool {
+    s != ffi::SRT_INVALID_SOCK && s & ffi::SRTGROUP_MASK != 0
+}
+
+/// Most members read from a group at once (paths are limited to 8 by the config; a listener
+/// may briefly hold more while a broken member is replaced).
+const MAX_MEMBERS: usize = 32;
+
+/// One member (path) of a socket group.
+#[derive(Debug, Clone)]
+pub(crate) struct Member {
+    pub id: ffi::SRTSOCKET,
+    /// The token the link was connected with (the path index on the caller side), -1 when
+    /// accepted by a listener.
+    pub token: c_int,
+    /// `SRT_SOCKSTATUS` of the member socket.
+    pub sockstate: c_int,
+    /// `SRT_MEMBERSTATUS`: pending, idle (standby), running (active) or broken.
+    pub memberstate: c_int,
+    pub weight: u16,
+    pub peer: Option<SocketAddr>,
+}
+
+impl Member {
+    /// Local address of the member socket.
+    pub fn local_addr(&self) -> Option<SocketAddr> {
+        // The member belongs to libsrt (and its group): never close it here.
+        std::mem::ManuallyDrop::new(Sock(self.id)).local_addr()
+    }
+
+    /// Statistics of the member socket.
+    pub fn stats(&self) -> Option<ffi::SRT_TRACEBSTATS> {
+        std::mem::ManuallyDrop::new(Sock(self.id)).stats()
+    }
+}
+
+fn group_members(group: ffi::SRTSOCKET) -> Vec<Member> {
+    if !is_group(group) {
+        return Vec::new();
+    }
+    // SAFETY: SRT_SOCKGROUPDATA is plain old data (ints and a sockaddr_storage); all-zero is a
+    // valid value.
+    let mut data: [ffi::SRT_SOCKGROUPDATA; MAX_MEMBERS] = unsafe { std::mem::zeroed() };
+    let mut len: libc::size_t = MAX_MEMBERS;
+    // SAFETY: `data` is writable for `len` entries (layout checked against the C header by a
+    // test of gammity-srt-sys); libsrt writes at most `len` entries and the real count to
+    // `len`.
+    let n = unsafe { ffi::srt_group_data(group, data.as_mut_ptr(), &raw mut len) };
+    if n == ffi::SRT_ERROR {
+        let _ = last_error();
+        return Vec::new();
+    }
+    let n = usize::try_from(n).unwrap_or(0).min(MAX_MEMBERS);
+    data.iter()
+        .take(n)
+        .map(|d| Member {
+            id: d.id,
+            token: d.token,
+            sockstate: d.sockstate,
+            memberstate: d.memberstate,
+            weight: d.weight,
+            // SAFETY: libsrt copied a sockaddr of the member's family into the storage (an
+            // unset address keeps the zeroed family and reads as None).
+            peer: unsafe { from_sockaddr(std::ptr::from_ref(&d.peeraddr).cast()) },
+        })
+        .collect()
+}
+
+/// One link a caller group connects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GroupTarget {
+    /// Source address (its port is ignored), `None` for the default route.
+    pub local: Option<SocketAddr>,
+    pub remote: SocketAddr,
+    /// Priority in a backup group (higher is preferred).
+    pub weight: u16,
+    /// Reported back by `srt_group_data` for the member of this link: the path index.
+    pub token: c_int,
+}
+
+/// Starts connecting `targets` as members of `group` (non-blocking: the members show up as
+/// pending and connect in the background).
+fn connect_targets(group: ffi::SRTSOCKET, targets: &[GroupTarget]) -> Result<(), LastError> {
+    let mut configs: Vec<ffi::SRT_SOCKGROUPCONFIG> = Vec::with_capacity(targets.len());
+    for t in targets {
+        let (remote, len) = to_sockaddr(t.remote);
+        let local = t.local.map(|ip| {
+            let addr = SocketAddr::new(ip.ip(), 0);
+            to_sockaddr(addr).0
+        });
+        // SAFETY: both storages hold valid sockaddrs of the same family as `len` says (a null
+        // source means "any address"); libsrt copies them into the returned value.
+        let mut cfg = unsafe {
+            ffi::srt_prepare_endpoint(
+                local
+                    .as_ref()
+                    .map_or(std::ptr::null(), |l| std::ptr::from_ref(l).cast()),
+                std::ptr::from_ref(&remote).cast(),
+                len,
+            )
+        };
+        cfg.weight = t.weight;
+        cfg.token = t.token;
+        configs.push(cfg);
+    }
+    let count = c_int::try_from(configs.len()).unwrap_or(0);
+    // SAFETY: `configs` holds `count` initialised entries made by srt_prepare_endpoint;
+    // libsrt reads them and writes the member ids and error codes back into them.
+    check(unsafe { ffi::srt_connect_group(group, configs.as_mut_ptr(), count) })
 }
 
 fn socket_state(s: ffi::SRTSOCKET) -> c_int {
@@ -396,6 +540,50 @@ pub(crate) struct Runtime {
     eid: c_int,
     entries: Mutex<HashMap<ffi::SRTSOCKET, Entry>>,
     graveyard: Mutex<Vec<(Instant, Arc<ListenerShared>)>>,
+    /// Connected caller groups whose lost links are connected again.
+    groups: Mutex<HashMap<ffi::SRTSOCKET, Arc<CallerGroup>>>,
+}
+
+/// A connected caller group: the links it should have, and when each was last tried.
+#[derive(Debug)]
+struct CallerGroup {
+    targets: Vec<GroupTarget>,
+    tried: Mutex<Vec<Option<Instant>>>,
+    retry: Duration,
+}
+
+impl CallerGroup {
+    /// Connects again every link that has no member any more (it failed or broke), at most
+    /// once per `retry` per link.
+    fn maintain(&self, group: ffi::SRTSOCKET) {
+        let members = group_members(group);
+        let mut tried = lock(&self.tried);
+        let now = Instant::now();
+        let missing: Vec<GroupTarget> = self
+            .targets
+            .iter()
+            .zip(tried.iter_mut())
+            .filter(|(t, _)| {
+                !members
+                    .iter()
+                    .any(|m| m.token == t.token && m.memberstate != ffi::SRT_GST_BROKEN)
+            })
+            .filter_map(|(t, last)| {
+                if last.is_some_and(|at| now.duration_since(at) < self.retry) {
+                    return None;
+                }
+                *last = Some(now);
+                Some(t.clone())
+            })
+            .collect();
+        drop(tried);
+        for t in missing {
+            // One call per link: a link that fails at once must not stop the others.
+            if let Err(e) = connect_targets(group, std::slice::from_ref(&t)) {
+                tracing::debug!(target: "gammity::srt", "SRT bonding: reconnecting path to {} failed: {e}", t.remote);
+            }
+        }
+    }
 }
 
 static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
@@ -448,6 +636,7 @@ impl Runtime {
                 eid,
                 entries: Mutex::new(HashMap::new()),
                 graveyard: Mutex::new(Vec::new()),
+                groups: Mutex::new(HashMap::new()),
             })
         }
     }
@@ -569,6 +758,13 @@ impl Runtime {
             }
             keep
         });
+        let groups: Vec<(ffi::SRTSOCKET, Arc<CallerGroup>)> = lock(&self.groups)
+            .iter()
+            .map(|(id, g)| (*id, Arc::clone(g)))
+            .collect();
+        for (id, g) in groups {
+            g.maintain(id);
+        }
     }
 }
 
@@ -623,6 +819,9 @@ impl Drop for Conn {
     fn drop(&mut self) {
         if let Ok(rt) = runtime() {
             rt.deregister(self.sock.id());
+            if self.sock.is_group() {
+                lock(&rt.groups).remove(&self.sock.id());
+            }
         }
         if let Some(slot) = &self.slot {
             slot.fetch_sub(1, Ordering::AcqRel);
@@ -695,6 +894,60 @@ pub(crate) async fn connect(
     }
     match tokio::time::timeout(limit, rx).await {
         Ok(Ok(Ok(()))) => Ok(conn),
+        Ok(Ok(Err(reason))) => Err(ConnectError::Rejected(reason)),
+        Ok(Err(_)) => Err(ConnectError::Rejected(ffi::SRT_REJ_UNKNOWN)),
+        Err(_) => Err(ConnectError::Timeout),
+    }
+}
+
+/// Connects the caller group `group` (already configured) over `targets` without blocking a
+/// tokio thread: ready as soon as one link is connected; the others keep connecting in the
+/// background, and links that fail or break later are connected again every `retry`.
+/// Dropping the future closes the group.
+pub(crate) async fn connect_group(
+    group: Sock,
+    targets: Vec<GroupTarget>,
+    limit: Duration,
+    retry: Duration,
+) -> Result<Conn, ConnectError> {
+    let rt = runtime().map_err(ConnectError::Runtime)?;
+    group
+        .set_int(ffi::SRTO_RCVSYN, 0)
+        .and_then(|()| group.set_int(ffi::SRTO_SNDSYN, 0))
+        .map_err(ConnectError::Setup)?;
+    let shared = Arc::new(ConnShared::default());
+    let (tx, rx) = oneshot::channel();
+    let pending = Arc::new(ConnectShared {
+        conn: Arc::clone(&shared),
+        done: Mutex::new(Some(tx)),
+    });
+    let id = group.id();
+    rt.register(
+        id,
+        Entry::Connecting(pending),
+        ffi::SRT_EPOLL_OUT | ffi::SRT_EPOLL_ERR,
+    )
+    .map_err(ConnectError::Setup)?;
+    // From here on dropping `conn` deregisters and closes the group.
+    let conn = Conn {
+        sock: group,
+        shared,
+        slot: None,
+    };
+    connect_targets(id, &targets).map_err(ConnectError::Setup)?;
+    match tokio::time::timeout(limit, rx).await {
+        Ok(Ok(Ok(()))) => {
+            let n = targets.len();
+            lock(&rt.groups).insert(
+                id,
+                Arc::new(CallerGroup {
+                    targets,
+                    tried: Mutex::new(vec![Some(Instant::now()); n]),
+                    retry,
+                }),
+            );
+            Ok(conn)
+        }
         Ok(Ok(Err(reason))) => Err(ConnectError::Rejected(reason)),
         Ok(Err(_)) => Err(ConnectError::Rejected(ffi::SRT_REJ_UNKNOWN)),
         Err(_) => Err(ConnectError::Timeout),
@@ -786,6 +1039,13 @@ pub(crate) struct ListenerShared {
     closed: AtomicBool,
     hook: Option<HandshakeHook>,
     dropped: Option<DroppedHook>,
+    /// Bonded listener: the group type callers must ask for (`SRT_GTYPE_*`); plain callers
+    /// are let in too. `None`: groups are refused (by libsrt).
+    group: Option<c_int>,
+    /// The groups handed out by this listener and its siblings (the listeners of one bonded
+    /// server): when the links of a group connect at the same moment on two listeners, libsrt
+    /// may offer the group to both.
+    handed: Arc<Mutex<HashSet<ffi::SRTSOCKET>>>,
 }
 
 impl std::fmt::Debug for ListenerShared {
@@ -809,6 +1069,15 @@ impl ListenerShared {
         if self.closed.load(Ordering::Acquire) {
             return false;
         }
+        // The group type the caller asks for (undefined for a plain caller). A link of a
+        // group may join a group that is already accepted (a lost link coming back), which
+        // cannot be told from a new group here: links of groups pass, and `accept_all`
+        // enforces the limit on the groups themselves.
+        let gtype = std::mem::ManuallyDrop::new(Sock(ns))
+            .get_int(ffi::SRTO_GROUPTYPE)
+            .unwrap_or(ffi::SRT_GTYPE_UNDEFINED);
+        let in_group = gtype != ffi::SRT_GTYPE_UNDEFINED;
+        let wrong_group = in_group && self.group.is_some_and(|want| want != gtype);
         let busy = {
             let mut pending = lock(&self.pending);
             pending.retain(|id, p| {
@@ -818,10 +1087,15 @@ impl ListenerShared {
                 }
                 keep
             });
-            self.max_peers
-                .is_some_and(|max| self.active.load(Ordering::Acquire) + pending.len() >= max)
+            let active = self.active.load(Ordering::Acquire);
+            !in_group
+                && self
+                    .max_peers
+                    .is_some_and(|max| active + pending.len() >= max)
         };
-        let refusal = if busy {
+        let refusal = if wrong_group {
+            Some(ffi::SRT_REJX_BAD_REQUEST)
+        } else if busy {
             Some(ffi::SRT_REJX_OVERLOAD)
         } else {
             self.run_hook(ns, peer, stream_id.as_deref())
@@ -832,7 +1106,10 @@ impl ListenerShared {
             // A refusal by the hook is not reported to the owner: the hook has counted it
             // already, and an unauthenticated flood must not be able to fill the queue that
             // carries the connections of real callers.
-            if busy {
+            if wrong_group {
+                tracing::warn!(target: "gammity::srt", "SRT caller {} refused: it asks for another bonding mode than this listener has", peer.map_or_else(|| "?".to_owned(), |p| p.to_string()));
+            }
+            if busy || wrong_group {
                 self.deliver(Incoming::Failed {
                     peer,
                     stream_id,
@@ -932,7 +1209,47 @@ impl ListenerShared {
                 )
             };
             let sock = Sock(s);
-            let info = lock(&self.pending).remove(&s);
+            let info = if is_group(s) {
+                // A group: the handshake that made it was booked under a member's id; the
+                // members that joined it are no longer pending either.
+                let mut pending = lock(&self.pending);
+                let members: Vec<ffi::SRTSOCKET> = pending
+                    .keys()
+                    .copied()
+                    .filter(|id| group_of(*id) == s)
+                    .collect();
+                let mut info = None;
+                for id in members {
+                    let p = pending.remove(&id);
+                    info = info.or(p);
+                }
+                drop(pending);
+                {
+                    let mut handed = lock(&self.handed);
+                    handed.retain(|g| !is_dead(socket_state(*g)));
+                    if !handed.insert(s) {
+                        // Already handed out by a sibling listener: this is the same
+                        // connection, which must stay open.
+                        std::mem::forget(sock);
+                        continue;
+                    }
+                }
+                if let Some(max) = self.max_peers
+                    && self.active.load(Ordering::Acquire) >= max
+                {
+                    // Another group got in while the last place was taken: refuse it here
+                    // (dropping `sock` closes the group and its links).
+                    self.deliver(Incoming::Failed {
+                        peer: addr.or_else(|| info.as_ref().and_then(|p| p.peer)),
+                        stream_id: info.and_then(|p| p.stream_id),
+                        reason: ffi::SRT_REJX_OVERLOAD,
+                    });
+                    continue;
+                }
+                info
+            } else {
+                lock(&self.pending).remove(&s)
+            };
             forget_logged_reject(s);
             let peer = addr.or_else(|| info.as_ref().and_then(|p| p.peer));
             let stream_id = info
@@ -973,7 +1290,17 @@ impl ListenerShared {
     fn check_pending(&self) {
         let ids: Vec<ffi::SRTSOCKET> = lock(&self.pending).keys().copied().collect();
         for id in ids {
-            if !is_dead(socket_state(id)) {
+            let state = socket_state(id);
+            if state == ffi::SRTS_CONNECTED {
+                // A link that joined a group which is already handed out: nothing to report.
+                // (The first link of a new group stays until `accept_all` takes its details.)
+                let group = group_of(id);
+                if group != ffi::SRT_INVALID_SOCK && lock(&self.handed).contains(&group) {
+                    lock(&self.pending).remove(&id);
+                }
+                continue;
+            }
+            if !is_dead(state) {
                 continue;
             }
             let Some(p) = lock(&self.pending).remove(&id) else {
@@ -989,6 +1316,17 @@ impl ListenerShared {
     }
 }
 
+/// What the listeners of one server share.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Siblings {
+    /// Counts the accepted connections (groups count once).
+    pub active: Arc<AtomicUsize>,
+    /// Bonded listeners: the group type callers must ask for (`SRT_GTYPE_*`).
+    pub group: Option<c_int>,
+    /// The groups already handed out.
+    pub handed: Arc<Mutex<HashSet<ffi::SRTSOCKET>>>,
+}
+
 /// A listening socket. Dropping it stops listening; accepted connections live on.
 #[derive(Debug)]
 pub(crate) struct Listener {
@@ -1000,19 +1338,29 @@ impl Listener {
     /// Binds `sock` (already configured) to `addr` and starts listening. At most
     /// `max_peers` accepted connections may be alive at the same time; further callers are
     /// rejected during the handshake with "overload" (SRT_REJX_OVERLOAD). `active` counts the
-    /// accepted connections; listeners that share one counter share the limit.
+    /// accepted connections; listeners that share one counter (their [`Siblings`]) share the
+    /// limit. With `group` (a group type) the listener accepts bonded callers of that type:
+    /// every link of a group may arrive on any of the siblings, the group is handed out once.
     pub fn bind(
         sock: Sock,
         addr: SocketAddr,
         max_peers: Option<usize>,
         hook: Option<HandshakeHook>,
         dropped: Option<DroppedHook>,
-        active: Arc<AtomicUsize>,
+        siblings: Siblings,
     ) -> Result<(Self, mpsc::Receiver<Incoming>), String> {
+        let Siblings {
+            active,
+            group,
+            handed,
+        } = siblings;
         let rt = runtime()?;
         let err = |e: LastError| e.to_string();
         sock.set_int(ffi::SRTO_RCVSYN, 0).map_err(err)?;
         sock.set_int(ffi::SRTO_SNDSYN, 0).map_err(err)?;
+        if group.is_some() {
+            sock.set_int(ffi::SRTO_GROUPCONNECT, 1).map_err(err)?;
+        }
         if addr.is_ipv6() {
             sock.set_int(ffi::SRTO_IPV6ONLY, 1).map_err(err)?;
         }
@@ -1027,6 +1375,8 @@ impl Listener {
             closed: AtomicBool::new(false),
             hook,
             dropped,
+            group,
+            handed,
         });
         // SAFETY: the opaque pointer refers to `shared`, which this listener keeps alive and
         // which is parked in the runtime's graveyard for GRAVE_TIME after the listener

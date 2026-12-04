@@ -346,6 +346,8 @@ pub struct OutputStats {
     pub listening: ListenAddrs,
     /// Link figures of a transport with retransmission (RIST); empty for other outputs.
     pub transport: TransportSlot,
+    /// The paths of a bonded output (SRT bonding); empty for every other output.
+    pub bond: crate::bond::BondReport,
 }
 
 /// Plain copy of [`OutputStats`].

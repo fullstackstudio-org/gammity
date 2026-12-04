@@ -1477,6 +1477,9 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
     );
     let mut t = TransportFamilies::new();
 
+    let mut input_paths = BondFamilies::new(BondSide::Input);
+    let mut output_paths = BondFamilies::new(BondSide::Output);
+
     for s in &snap.streams {
         let id = s.id.as_str();
         let l = [("stream", id)];
@@ -1565,6 +1568,9 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
             if let Some(tr) = &i.transport {
                 t.add_input(&il, tr);
             }
+            if let Some(b) = &i.bonding {
+                input_paths.add(id, &i.id, b);
+            }
             if let Some(f) = &i.fetch {
                 fetch_segments.add(&il, f.segments);
                 fetch_failures.add(&il, f.segment_failures);
@@ -1598,6 +1604,9 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
             }
             if let Some(tr) = &o.transport {
                 t.add_output(&ol, tr);
+            }
+            if let Some(b) = &o.bonding {
+                output_paths.add(id, &o.id, b);
             }
         }
     }
@@ -1721,6 +1730,9 @@ pub fn render_snapshot(snap: &Snapshot) -> String {
     for family in t.all() {
         family.render(&mut out);
     }
+    for family in input_paths.all().into_iter().chain(output_paths.all()) {
+        family.render(&mut out);
+    }
     for family in m.all() {
         family.render(&mut out);
     }
@@ -1840,6 +1852,149 @@ impl TransportFamilies {
             &self.out_bitrate,
             &self.out_packets,
             &self.out_retransmitted,
+        ]
+    }
+}
+
+/// Whether [`BondFamilies`] describe inputs or outputs.
+#[derive(Clone, Copy)]
+enum BondSide {
+    Input,
+    Output,
+}
+
+/// The metric families of the paths of bonded SRT inputs or outputs. Labels: `stream`,
+/// `input` or `output`, `path` (1-based, in config order) and `state` where it applies; all
+/// bounded by the config.
+struct BondFamilies {
+    side: BondSide,
+    state: Family,
+    rtt: Family,
+    rate: Family,
+    packets: Family,
+    lost: Family,
+    retransmitted: Family,
+    dropped: Family,
+    bytes: Family,
+}
+
+impl BondFamilies {
+    fn new(side: BondSide) -> Self {
+        match side {
+            BondSide::Input => Self {
+                side,
+                state: gauge(
+                    "gammity_input_srt_path_state",
+                    "State of a path of a bonded SRT input (one series per state: active, standby, connecting, broken, down).",
+                ),
+                rtt: gauge(
+                    "gammity_input_srt_path_rtt_seconds",
+                    "Round-trip time of a path of a bonded SRT input.",
+                ),
+                rate: gauge(
+                    "gammity_input_srt_path_rate_bps",
+                    "Receive rate of a path of a bonded SRT input, bits per second.",
+                ),
+                packets: counter(
+                    "gammity_input_srt_path_packets_total",
+                    "Data packets received on a path of a bonded SRT input (since its link connected).",
+                ),
+                lost: counter(
+                    "gammity_input_srt_path_lost_packets_total",
+                    "Packets detected lost on a path of a bonded SRT input (since its link connected).",
+                ),
+                retransmitted: counter(
+                    "gammity_input_srt_path_retransmitted_packets_total",
+                    "Retransmitted packets received on a path of a bonded SRT input (since its link connected).",
+                ),
+                dropped: counter(
+                    "gammity_input_srt_path_dropped_packets_total",
+                    "Packets dropped as too late on a path of a bonded SRT input (since its link connected).",
+                ),
+                bytes: counter(
+                    "gammity_input_srt_path_bytes_total",
+                    "Bytes received on a path of a bonded SRT input (since its link connected).",
+                ),
+            },
+            BondSide::Output => Self {
+                side,
+                state: gauge(
+                    "gammity_output_srt_path_state",
+                    "State of a path of a bonded SRT output (one series per state: active, standby, connecting, broken, down).",
+                ),
+                rtt: gauge(
+                    "gammity_output_srt_path_rtt_seconds",
+                    "Round-trip time of a path of a bonded SRT output.",
+                ),
+                rate: gauge(
+                    "gammity_output_srt_path_rate_bps",
+                    "Send rate of a path of a bonded SRT output, bits per second.",
+                ),
+                packets: counter(
+                    "gammity_output_srt_path_packets_total",
+                    "Data packets sent on a path of a bonded SRT output (since its link connected).",
+                ),
+                lost: counter(
+                    "gammity_output_srt_path_lost_packets_total",
+                    "Packets the peer reported lost on a path of a bonded SRT output (since its link connected).",
+                ),
+                retransmitted: counter(
+                    "gammity_output_srt_path_retransmitted_packets_total",
+                    "Packets retransmitted on a path of a bonded SRT output (since its link connected).",
+                ),
+                dropped: counter(
+                    "gammity_output_srt_path_dropped_packets_total",
+                    "Packets dropped as too late on a path of a bonded SRT output (since its link connected).",
+                ),
+                bytes: counter(
+                    "gammity_output_srt_path_bytes_total",
+                    "Bytes sent on a path of a bonded SRT output (since its link connected).",
+                ),
+            },
+        }
+    }
+
+    fn add(&mut self, stream: &str, id: &str, b: &gammity_core::BondSnapshot) {
+        let key = match self.side {
+            BondSide::Input => "input",
+            BondSide::Output => "output",
+        };
+        for (k, p) in b.paths.iter().enumerate() {
+            let path = (k + 1).to_string();
+            let l = [("stream", stream), (key, id), ("path", path.as_str())];
+            for state in gammity_core::BondPathState::ALL {
+                self.state.add(
+                    &[
+                        ("stream", stream),
+                        (key, id),
+                        ("path", path.as_str()),
+                        ("state", state.as_str()),
+                    ],
+                    flag(state == p.state),
+                );
+            }
+            if let Some(us) = p.rtt_us {
+                self.rtt.add(&l, us as f64 / 1_000_000.0);
+            }
+            self.rate.add(&l, p.rate_kbps.saturating_mul(1000));
+            self.packets.add(&l, p.packets);
+            self.lost.add(&l, p.lost);
+            self.retransmitted.add(&l, p.retransmitted);
+            self.dropped.add(&l, p.dropped);
+            self.bytes.add(&l, p.bytes);
+        }
+    }
+
+    fn all(&self) -> [&Family; 8] {
+        [
+            &self.state,
+            &self.rtt,
+            &self.rate,
+            &self.packets,
+            &self.lost,
+            &self.retransmitted,
+            &self.dropped,
+            &self.bytes,
         ]
     }
 }
