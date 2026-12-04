@@ -37,8 +37,12 @@ cargo nextest run -E 'binary_id(gammity-e2e::spts)'   # one test binary
 cargo nextest run --ignore-default-filter -E 'test(=twenty_switches_are_seamless)'   # opt one slow test in
 cargo nextest run --ignore-default-filter -E 'package(gammity-e2e)'                  # all e2e, slow ones included
 cargo nextest run --no-capture -E 'test(name)'        # live output (runs one test at a time)
-cargo test --workspace                                # plain cargo test still works, serial per binary, ~5x slower
+cargo nextest run -j num-cpus                         # fewer tests at once (a small or busy machine)
+cargo test --workspace                                # works, but runs the test binaries one after the other: far slower
 ```
+
+Use `cargo nextest run` as the default, on macOS too: `cargo test` ignores `.config/nextest.toml` (tiers,
+parallelism, retries and the setup script that builds the `gammity` binary for the e2e tests).
 
 A filter given with `-E` is intersected with the profile's `default-filter`, so the quick tier still excludes
 the slow set. To run a slow test, add `--ignore-default-filter` (or use `--profile full`, whose filter is `all()`)
@@ -53,6 +57,41 @@ cluster election suite (lease timers), SRT interop with ffmpeg, SimulCrypt/BISS 
 and a few other single tests. The file has one line per entry. A new test that takes longer than ten seconds
 under load belongs in that list (or should be made faster); the full tier always runs it.
 The slow tests are not skipped in CI: the `ci` profile runs everything.
+
+### Parallelism
+
+Most tests spend their time waiting on wall-clock timers (cluster leases and polls, the 1 s stats tick of the API,
+segment lengths, files played in real time), not on the CPU. With one test per core, nextest's default, the full
+tier on the 14-core Linux VM took 394 s with about 2 of the 14 cores busy. The profiles therefore run 32 tests at
+once (`test-threads`; the `ci` profile 10, for a 4-vCPU runner), and the full tier takes about three minutes there
+(179-193 s over three runs, with the host busy with other builds). At 64 at once it was faster still, but the
+real-time scenarios (transcoding, LL-HLS, DVB failover) began to miss deadlines in the CPU peaks. `-j <n>` or
+`NEXTEST_TEST_THREADS` overrides it per run.
+
+- One test group limits concurrency: `realtime-encode` (`max-threads = 2`) for the four transcode matrix tests,
+  which encode up to about 14 renditions in real time each; more of them at once miss frames. Each still takes
+  one slot, so the rest of the suite runs beside them.
+- The longest tests (DVR replication and repair, the link archive scenarios, LL-HLS, the seamless switches, the
+  3,000 placement schedules) have a higher `priority`, so they start first and none of them begins near the end.
+- Apart from that there are no test groups. Tests do not share what they listen on or write to: sockets come from
+  binding port 0 or from the per-process port allocators of the harnesses, temporary directories carry the test's
+  tag and the process id, and every test is its own process, so environment variables and statics are its own.
+  (Fixed listener addresses in test configs, such as `127.0.0.1:18443` in `tls_lockout.rs`, are values the test
+  checks, not sockets it opens; multicast inputs that are never fed, such as `239.0.0.1:5000` in the DVR API tests,
+  bind with `SO_REUSEADDR` and receive nothing.) The cluster and link harness (`crates/gammity/tests/support`),
+  whose tests restart nodes on the same ports, reserves each port across test processes with a lock file in
+  `$TMPDIR/gammity-test-ports` and stays below the ephemeral range of Linux (ports 18000 to 32000). A new test
+  that needs a shared resource (one fixed external port, a GPU) gets a `[test-groups]` entry with
+  `max-threads = 1` and a comment on why.
+- Long simulations are split into parts that run in parallel (the 3,000 placement schedules are six tests of 500,
+  `cluster::placement_sim::exclusive_jobs_never_run_twice_in_3000_schedules::part_*`); together the parts run
+  every schedule once.
+- Waits poll for their condition (every 100 ms in the harnesses) with a generous deadline; a fixed sleep belongs
+  only where the time is what is tested (an outage, a grace period, a loop that must wrap). Wait for the fastest
+  signal of a change: the stream rows of the API follow on the 1 s stats tick, the transcoder list at once.
+
+To find what sets the length of a run, read `target/nextest/full/junit.xml`: every test case has its start time
+and duration.
 
 nextest runs each test in its own process, so tests cannot share state through statics. The e2e harness still
 hands out loopback ports per process (see `tests/e2e/src/process.rs`), so two tests of different processes can in
@@ -591,13 +630,13 @@ in the quick tier as unit tests of `gammity-dvr`.
 ### DVR gap repair over the link (`crates/gammity/tests/link_dvr_repair.rs`, `crates/gammity-dvr/src/sync/repair*.rs`)
 
 The harness test starts two servers without a `cluster` section that record the same looping file and name each
-other as upstream with `dvr.sync.mode: "repair"` (extents of 10 s through `GAMMITY_DVR_EXTENT_S`). B is killed for two
-minutes and started again; the test then requires, within two minutes, one range on B covering the outage, the
+other as upstream with `dvr.sync.mode: "repair"` (extents of 10 s through `GAMMITY_DVR_EXTENT_S`). B is killed for 45
+seconds and started again; the test then requires, within two minutes, one range on B covering the outage, the
 repair's status `complete` with no hole, imported extents on disk, the imported segments equal to A's in both
 archives (read through the extent indexes; served segments get continuity counters of their own), and, with A
 killed, a VOD playlist across the former hole served by B alone with a discontinuity before and after the imported
-block. `GAMMITY_TEST_REPAIR_DOWN_S` shortens the outage for a quick local run. It is in the slow set (about 2.5
-minutes). The unit tests of `gammity-dvr` (quick tier) cover hole computation, clipping, numbering and the import
+block. `GAMMITY_TEST_REPAIR_DOWN_S` sets the outage (`120` for the two minutes of the original acceptance run; the
+checks need at least 25 s). It is in the slow set (about 75 s). The unit tests of `gammity-dvr` (quick tier) cover hole computation, clipping, numbering and the import
 index; a recording archive whose hole is filled byte for byte while its recorder keeps writing; a restart that
 finishes a half-done repair without duplicates; an upstream missing part of or all of the range; a refused share, an
 unreachable and a busy upstream; a paused and a removed archive; a locally deleted range; a refused import backing
