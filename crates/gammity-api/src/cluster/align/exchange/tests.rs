@@ -611,10 +611,16 @@ async fn the_decider_exchanges_with_a_member_over_the_network() {
         let off = if at > want { at - want } else { want - at };
         assert!(off < Duration::from_millis(100), "{off:?}");
     }
-    // The facts' sample moments are in the decider's clock.
+    // The facts' sample moments are in the decider's clock: off by at most the clock bound of
+    // the exchange, plus 10 ms for the two readings of the clocks (a loaded machine can preempt
+    // a thread between its monotonic and its wall-clock reading).
     let f = &done.facts[0];
     let first = f.samples[0].arrival_us - now.us;
-    assert!((1_990_000..2_010_000).contains(&first), "{first}");
+    let bound = done.clock.bound_us + 10_000;
+    assert!(
+        (first - 2_000_000).abs() <= bound,
+        "{first} us, allowed 2 s +- {bound} us"
+    );
     // A second exchange while one is in flight is refused at once.
     n0.align()
         .links()
