@@ -28,6 +28,7 @@
 //! Nothing here runs without a `cluster` section. The secrets and the derived keys never
 //! appear in logs, the API or the audit log.
 
+pub mod align;
 pub mod assignments;
 pub mod balancer;
 pub mod capacity;
@@ -208,6 +209,8 @@ struct Inner {
     standby: Option<standby::Standby>,
     /// Moves this node's streams off nodes in maintenance.
     maintenance: std::sync::Mutex<maintenance::Coordinator>,
+    /// Cluster alignment: this node's aligned streams and, on the decider, the member links.
+    align: align::Align,
 }
 
 /// A node whose archive holds a requested range (task 15.11): its id and the base URL
@@ -420,6 +423,7 @@ impl ClusterService {
                 balancer: balancer::Stats::default(),
                 standby: standby::Standby::new(cluster),
                 maintenance: std::sync::Mutex::new(maintenance::Coordinator::default()),
+                align: align::Align::new(),
             }),
         })
     }
@@ -635,6 +639,12 @@ impl ClusterService {
     #[must_use]
     pub fn client(&self) -> &PeerClient {
         &self.inner.client
+    }
+
+    /// Cluster alignment of this node.
+    #[must_use]
+    pub fn align(&self) -> &align::Align {
+        &self.inner.align
     }
 
     /// The TLS client config of node-to-node requests without mutual TLS (task 18.6).
@@ -1665,6 +1675,7 @@ pub fn peer_router(api: ApiState) -> Router {
         .route("/standby/promote", post(standby_promote))
         .route("/members/add", post(members_add))
         .route("/secret", post(secret_step))
+        .route(align::exchange::ROUTE, post(align_exchange))
         .fallback(|| async { refuse(StatusCode::NOT_FOUND, "not_found", "unknown path") })
         .layer(middleware::from_fn_with_state(api.clone(), guard));
     Router::new().nest(PREFIX, routes.with_state(api))
@@ -1770,6 +1781,18 @@ async fn secret_step(
     };
     let slot = slot.map(|Extension(s)| s.0);
     json_answer(&rotation::serve(&c, &sender.0, slot, msg).await)
+}
+
+/// `POST /cluster/v1/align/exchange`: the decider's plans in, this node's facts out.
+async fn align_exchange(
+    State(api): State<ApiState>,
+    Extension(PeerSender(sender)): Extension<PeerSender>,
+    body: Bytes,
+) -> Response {
+    match api.cluster() {
+        Some(c) => align::exchange::serve(c, &sender, &body).await,
+        None => refuse(StatusCode::NOT_FOUND, "not_found", "no cluster"),
+    }
 }
 
 /// A failed peer request for people (no secret is ever in it).

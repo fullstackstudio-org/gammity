@@ -317,6 +317,24 @@ impl Controller {
         self.inner.fence.highest().max(granted)
     }
 
+    /// Makes this node believe `id` is controller in `term` (tests of routes that only the
+    /// controller may call).
+    #[cfg(test)]
+    pub(crate) fn believe(&self, id: &str, term: u64) {
+        self.inner
+            .published
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .belief = Belief {
+            id: Some(id.to_owned()),
+            term,
+            until: None,
+            is_self: false,
+            since: None,
+        };
+        self.inner.fence.observe(term);
+    }
+
     /// The highest controller term seen.
     #[must_use]
     pub fn highest_term(&self) -> u64 {
