@@ -479,7 +479,7 @@
           "type": "integer"
         },
         "tolerance_ms": {
-          "default": 250,
+          "default": 100,
           "description": "A server within this many milliseconds of the schedule counts as aligned. 50 to 2000.",
           "format": "uint32",
           "maximum": 2000,

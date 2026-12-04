@@ -1157,7 +1157,7 @@ fn row(
     let Some(a) = m.offset() else {
         return (row, None);
     };
-    let tolerance = facts.map_or(250_000, |f| i64::from(f.policy.tolerance_ms) * 1000);
+    let tolerance = facts.map_or(100_000, |f| i64::from(f.policy.tolerance_ms) * 1000);
     let d = plan.target - a;
     if d < m.floor - tolerance {
         row.state = AlignState::Behind;

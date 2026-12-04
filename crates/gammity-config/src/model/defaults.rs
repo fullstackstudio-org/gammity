@@ -131,7 +131,7 @@ default_value!(failover_switch_max_wait_s: u32 = 10);
 default_value!(align_min_s: u32 = 2);
 default_value!(align_max_s: u32 = 30);
 default_value!(align_max_bitrate_mbps: u32 = 20);
-default_value!(align_tolerance_ms: u32 = 250);
+default_value!(align_tolerance_ms: u32 = 100);
 default_value!(align_slew_ppm: u32 = 200);
 default_value!(align_raise_after_s: u32 = 60);
 

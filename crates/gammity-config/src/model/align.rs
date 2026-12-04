@@ -286,7 +286,7 @@ mod tests {
                 max_s: 30,
                 retarget: AlignRetarget::Auto,
                 max_bitrate_mbps: 20,
-                tolerance_ms: 250,
+                tolerance_ms: 100,
                 slew_ppm: 200,
                 raise_after_s: 60,
             }

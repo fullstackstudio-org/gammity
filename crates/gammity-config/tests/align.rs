@@ -71,7 +71,7 @@ fn explicit_defaults_normalise_to_the_same_bytes() {
     let mut verbose = base();
     verbose["settings"] = json!({ "align": {
         "min_s": 2, "max_s": 30, "retarget": "auto", "max_bitrate_mbps": 20,
-        "tolerance_ms": 250, "slew_ppm": 200, "raise_after_s": 60
+        "tolerance_ms": 100, "slew_ppm": 200, "raise_after_s": 60
     } });
     let verbose = load_str(&verbose.to_string()).unwrap().config;
     assert_eq!(plain, verbose);
@@ -108,7 +108,7 @@ fn the_schema_records_the_defaults() {
     assert_eq!(defs["max_s"]["default"], json!(30));
     assert_eq!(defs["retarget"]["default"], json!("auto"));
     assert_eq!(defs["max_bitrate_mbps"]["default"], json!(20));
-    assert_eq!(defs["tolerance_ms"]["default"], json!(250));
+    assert_eq!(defs["tolerance_ms"]["default"], json!(100));
     assert_eq!(defs["slew_ppm"]["default"], json!(200));
     assert_eq!(defs["raise_after_s"]["default"], json!(60));
 }

@@ -128,7 +128,7 @@ The state of a stream on one server (`align.state` in the API, the first word on
 
 | State | Meaning |
 | --- | --- |
-| `aligned` | On the plan, within `tolerance_ms` (250). |
+| `aligned` | On the plan, within `tolerance_ms` (100). |
 | `converging` | On a plan that fits, not within the tolerance yet: a step or the slow correction is under way. |
 | `behind` | Too late for the group: plays with its minimum. Reason `too_far_behind`, with the seconds it lacks. |
 | `ahead` | Too early for the group: holds its maximum. Reason `max_reached` (the seconds it would still need) or `byte_cap` (the `max_bitrate_mbps` cap leaves less room than the maximum). |
@@ -146,7 +146,7 @@ exchange shows as `absent`.
 `aligned` is within `tolerance_ms` of the plan. Steps at keyframes put a server on the plan exactly and a slow servo
 (`slew_ppm`, at most 200 ppm, so at most 0.2 ms per second) holds it there against oscillator drift; the servo is also
 what stops the buffer of a long-running channel from creeping empty or full. A server within the tolerance is not
-stepped, so with the default 250 ms two servers can be about 250 ms apart and both say `aligned`; for a tighter group
+stepped, so with the default 100 ms two servers can be about 100 ms apart and both say `aligned`; for a tighter group
 lower `tolerance_ms` (see [Measured](#measured)).
 
 Events (see [alerts.md](alerts.md#events)): `align_lost` when a stream has been `behind`, `ahead`, `no_plan` or on
@@ -228,7 +228,7 @@ A member whose best round trip is above 100 ms is still aligned but shown with t
 | `max_s` | 30 (`min_s` + 1 to 120) | The most any server holds the channel to wait for the others. |
 | `retarget` | `auto` | `auto`: the target may rise for a server that stays behind. `manual`: only on request. |
 | `max_bitrate_mbps` | 20 (1 to 200) | Memory bound of the buffer. |
-| `tolerance_ms` | 250 (50 to 2000) | Within this of the plan a server counts as aligned. |
+| `tolerance_ms` | 100 (50 to 2000) | Within this of the plan a server counts as aligned. |
 | `slew_ppm` | 200 (0 to 20000) | Limit of the correction that holds a server on the plan. |
 | `raise_after_s` | 60 (10 to 3600) | How long a server must be behind before the target rises. |
 
@@ -299,13 +299,14 @@ VM shared with other jobs, debug build, TSDuck 3.45, ffmpeg 8.0.1.
 | Run | `tolerance_ms` | Window | Keyframes compared | Spread while all aligned (max / p95 / p50) |
 |---|---|---|---|---|
 | A | 50 | 600 s | 288 | 12.0 ms / 7.8 ms / 3.6 ms |
-| B | 250 (default) | 240 s | 108 | 97.9 ms / 95.6 ms / 5.9 ms |
+| B | 250 | 240 s | 108 | 97.9 ms / 95.6 ms / 5.9 ms |
 
 - All three servers were `aligned` 22 s after the start; the target stayed at 13.17 s (13171 to 13176 ms in run A).
 - No keyframe on any output was foreign to the source, and the servers that were not restarted never left `aligned`.
-- **Default tolerance.** In run B the third server settled about 38 ms early on average and sometimes 95 ms: it was within
-  the 250 ms tolerance, so it was not stepped and the servo (at most 0.2 ms per second) moves slowly. A group that
-  needs a tighter spread sets `tolerance_ms` lower; the test uses 50.
+- **Tolerance.** In run B the third server settled about 38 ms early on average and sometimes 95 ms: it was within
+  the 250 ms tolerance, so it was not stepped and the servo (at most 0.2 ms per second) moves slowly. The spread of a
+  group stays below its `tolerance_ms`, which is why the default is 100 (it was 250 when run B was made); a group that
+  needs a tighter spread sets it lower; the test uses 50.
 - **Restart.** The slowest server was stopped (SIGKILL) at 40% of the window and started 8 s later; both runs
   show `aligned` again 5.5 s after it was running. The other two servers did not move. While it started, the restarted server
   sent 2 keyframes about 175 ms away from the others (177.7 ms in run A, 176.5 ms in run B). Those two are reported

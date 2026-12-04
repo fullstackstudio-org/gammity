@@ -118,7 +118,7 @@ impl Default for Policy {
         Self {
             auto: true,
             raise_after_s: 60,
-            tolerance_ms: 250,
+            tolerance_ms: 100,
         }
     }
 }
