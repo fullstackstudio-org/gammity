@@ -108,7 +108,12 @@ enum Command {
         path: PathBuf,
     },
     /// Print the version, commit and build date.
-    Version,
+    Version {
+        /// Also print the commit, build date and target when the output is not a terminal
+        /// (a terminal always gets them).
+        #[arg(short, long)]
+        verbose: bool,
+    },
     /// Download the text-recognition models for DVB subtitles (optional).
     ///
     /// Download the text-recognition models gammity needs to turn DVB picture subtitles into
@@ -788,12 +793,14 @@ impl From<RoleArg> for gammity_config::model::Role {
 fn main() -> ExitCode {
     let cli = parse();
     match cli.command {
-        Command::Version => {
+        Command::Version { verbose } => {
+            let style = gammity::term::Style::detect();
             print!(
                 "{}",
                 gammity::build_info::render(
-                    gammity::term::Style::detect(),
-                    &gammity::build_info::Info::current()
+                    style,
+                    &gammity::build_info::Info::current(),
+                    verbose || style.fancy
                 )
             );
             ExitCode::SUCCESS

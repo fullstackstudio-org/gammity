@@ -259,7 +259,9 @@ pub fn smoke_test(binary: &Path, expected: Option<&Version>) -> Result<String> {
     if !status.success() {
         return Err(fail(format!("it exited with {status}")));
     }
-    let line = out.trim().to_owned();
+    // Only the first line counts: a terminal gets the commit, build date and target under it,
+    // and later releases may add more.
+    let line = out.lines().next().unwrap_or_default().trim().to_owned();
     let Some(printed) = line.strip_prefix("gammity ") else {
         return Err(fail(format!("unexpected output '{line}'")));
     };
@@ -337,6 +339,19 @@ mod tests {
 
     fn v(s: &str) -> Version {
         Version::parse(s).expect("version")
+    }
+
+    #[test]
+    fn the_smoke_test_reads_the_first_line_of_a_longer_version_text() {
+        let tmp = TempDir::new("multiline");
+        let exe = tmp.0.join("gammity");
+        let script = "#!/bin/sh\n[ \"$1\" = version ] && printf 'gammity 0.3.0\\n  commit  0123456789ab\\n  built   2026-12-04\\n'\n";
+        write_exe(&exe, script.as_bytes());
+        assert_eq!(
+            smoke_test(&exe, Some(&v("0.3.0"))).expect("runs"),
+            "gammity 0.3.0"
+        );
+        assert!(smoke_test(&exe, Some(&v("0.3.1"))).is_err());
     }
 
     #[test]
