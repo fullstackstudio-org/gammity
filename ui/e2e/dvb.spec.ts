@@ -2,14 +2,14 @@
 // see e2e/serve.mjs and e2e/dvb/make-ts.mjs): adapter list and detail, the scan wizard and the
 // editors. No DVB card is needed. The tests run in file order and share one config file.
 import { ADAPTER_PLACEMENT } from '../src/lib/adapterplacement';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
+import { CONFIG, PORT } from './worker';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openAdvanced } from './helpers';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const CONFIG = join(here, '.run', 'config.json');
 const PASSWORD = 'e2e-password-1';
 
 interface Stream {
@@ -38,8 +38,9 @@ const revision = async (page: Page) => ((await (await page.request.get('/api/v1/
 
 // The two adapters of the scenario are added through the API first: the config of the other
 // tests stays free of them, and this is how an operator would add them.
-test.beforeAll(async ({ playwright }) => {
-  const port = Number(process.env.GAMMITY_E2E_PORT ?? 18080);
+test.beforeAll(async ({ playwright, gammity }, testInfo) => {
+  await gammity.forFile(testInfo.file);
+  const port = PORT;
   const api = await playwright.request.newContext({ baseURL: `http://127.0.0.1:${port}` });
   const login = await api.post('/api/v1/auth/login', { data: { user: 'admin', password: PASSWORD } });
   const csrf = ((await login.json()) as { data: { csrf_token: string } }).data.csrf_token;

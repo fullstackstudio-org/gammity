@@ -2,13 +2,14 @@
 // restoring a version through the review dialog, the link from the audit log and the
 // administrators-only access, against a real `gammity run`.
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
+import { CONFIG } from './worker';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const configFile = join(here, '.run', 'config.json');
+const configFile = CONFIG;
 const PASSWORD = 'e2e-password-1';
 
 async function login(page: Page, user: string) {

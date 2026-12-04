@@ -1,7 +1,7 @@
 // Settings, Optimize: the report of host checks. GET and POST /system/optimize are mocked (what the
 // real server finds depends on the machine the tests run on); the page, its roles and the copy
 // buttons are real. The checks themselves are tested in the gammity-api crate.
-import { expect, test, type Page, type Route } from '@playwright/test';
+import { expect, test, type Page, type Route } from './test';
 import { login } from './helpers';
 
 interface Check {

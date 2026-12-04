@@ -1,5 +1,5 @@
 // The embeddable player page (task 16.10) in a real browser against a real `gammity run` of its own
-// (a second server on another port, so the config of the other specs stays as it is): a looping file
+// (a second server on another port of this worker, so the config of the other specs stays as it is): a looping file
 // stream with an HLS output and an archive. The page must play the live stream and the archive,
 // pass the track selection to every media request, talk to no other origin, and be framed only by
 // the origins in `http.embed_origins`.
@@ -7,12 +7,13 @@ import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
+import { PORT, sideDir } from './worker';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..', '..');
-const run = join(here, '.run', 'embed');
-const port = Number(process.env.GAMMITY_E2E_EMBED_PORT ?? 18090);
+const run = sideDir('embed');
+const port = PORT + 10;
 const base = `http://127.0.0.1:${port}`;
 // The page that frames the player: another origin (another host name, same machine, so the browser
 // treats it like any other loopback page) that the config lists, and one it does not.

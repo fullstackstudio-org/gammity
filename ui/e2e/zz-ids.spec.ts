@@ -2,14 +2,14 @@
 // that follows its name, an id stays editable and a rename rewrites the references, and the
 // helpers behind it (ids, "follow" texts, refused types, pending renames).
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
+import { CONFIG } from './worker';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pick } from './pick';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const CONFIG = join(here, '.run', 'config.json');
 const PASSWORD = 'e2e-password-1';
 
 const configInFile = () => JSON.parse(readFileSync(CONFIG, 'utf8'));

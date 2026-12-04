@@ -4,7 +4,7 @@
 // dashboard does with them: every write goes through the review dialog with the revision it was
 // opened at, a key is made in the browser and never leaves it except in the saved entry, a refused
 // upstream shows its reason, derived parts are marked, and the mirror lag shows.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
 import { login } from './helpers';
 import { envelope, linkConfig, mockLink, origin, overview, now, type Obj } from './link-mock';
 

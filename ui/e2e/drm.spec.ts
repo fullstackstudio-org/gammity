@@ -5,7 +5,7 @@
 // loopback, so its test must fail with a message (the fake key servers of the Rust tests speak
 // HTTPS with a test CA, which the dashboard cannot start). The providers are removed again at the
 // end, so the specs after this one start from the same config.
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { configInFile, login, reviewAndSave, streamsInFile } from './helpers';
 import { pick } from './pick';
 

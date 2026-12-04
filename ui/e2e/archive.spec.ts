@@ -4,7 +4,7 @@
 // known, and the playlist and clip requests are answered by the test; the last one runs against
 // the real archive of the stream `second` (see e2e/serve.mjs) and plays it for real.
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
 
 const PASSWORD = 'e2e-password-1';
 

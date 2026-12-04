@@ -3,7 +3,7 @@
 // directory of the test server before the page opens (the server reads the files on every
 // request), so the numbers are known.
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RUN_DIR } from './helpers';

@@ -3,7 +3,8 @@
 // directory of the test server before the page opens (the server reads the files on every
 // request); the login of the test itself adds a real `auth.login` record.
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './test';
+import { RUN_DIR } from './worker';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +22,7 @@ async function login(page: Page, user: string) {
 
 /** Three records of today, newest last, in this month's file. */
 function seedAudit() {
-  const dir = join(here, '.run', 'data', 'audit');
+  const dir = join(RUN_DIR, 'data', 'audit');
   mkdirSync(dir, { recursive: true });
   const now = Date.now();
   const at = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
