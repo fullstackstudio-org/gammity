@@ -23,6 +23,13 @@ use support::cluster::{Options, TestCluster, get, send};
 /// `cluster.standby.dead_after_ms` of the pair.
 const DEAD_AFTER_MS: u64 = 2000;
 
+/// `dead_after_ms` of the pair that is started together: a node that has not heard its peer
+/// within it decides alone, so "together" means within this window. Under heavy parallel load
+/// the second process can come up many seconds after the first; the longest window the config
+/// allows keeps the premise of the test true. Only the start depends on it: two deciding nodes
+/// that hear each other decide at once.
+const TOGETHER_MS: u64 = 60_000;
+
 fn fixture() -> String {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/h264_aac_spts.ts")
@@ -105,13 +112,13 @@ struct Pair {
 /// Two nodes; `n1` ranks higher (priority 200 against 100). Both run stream `tv` (a looping
 /// file) with a UDP output to the receiver.
 fn start(tag: &str) -> Pair {
-    start_with(tag, None)
+    start_with(tag, None, DEAD_AFTER_MS)
 }
 
-/// [`start`]; with `ecmg` (a port) the stream is Simulcrypt-scrambled by CA system `cas1`
-/// with `fail: "open"`, and both nodes also serve it over HTTP-TS on their API port (HLS and
-/// DASH cannot carry a Simulcrypt stream).
-fn start_with(tag: &str, ecmg: Option<u16>) -> Pair {
+/// [`start`] with `dead_after_ms` for the pair; with `ecmg` (a port) the stream is
+/// Simulcrypt-scrambled by CA system `cas1` with `fail: "open"`, and both nodes also serve it
+/// over HTTP-TS on their API port (HLS and DASH cannot carry a Simulcrypt stream).
+fn start_with(tag: &str, ecmg: Option<u16>, dead_after_ms: u64) -> Pair {
     let receiver = Receiver::start();
     let witness = TcpListener::bind("127.0.0.1:0").unwrap();
     let witness_url = format!("tcp://127.0.0.1:{}", witness.local_addr().unwrap().port());
@@ -137,7 +144,7 @@ fn start_with(tag: &str, ecmg: Option<u16>) -> Pair {
         json!({ "standby": {
             "peer": peer,
             "priority": priority,
-            "dead_after_ms": DEAD_AFTER_MS,
+            "dead_after_ms": dead_after_ms,
             "witness": [witness_url],
         } })
     };
@@ -171,6 +178,33 @@ fn role(c: &TestCluster, i: usize) -> String {
 
 fn roles_are(c: &TestCluster, active: usize, passive: usize) -> bool {
     role(c, active) == "active" && role(c, passive) == "passive"
+}
+
+/// Waits until the pair settled with `n1` active and `n0` passive, where the tests of failover
+/// and switching start from. Started together the pair decides by rank (`n1`); under heavy
+/// parallel load the second process can come up after the first one's `dead_after_ms`, and
+/// then `n0` took the role alone and `n1` followed it (both by the rules, see
+/// [`both_started_together_elect_by_priority_and_only_the_active_sends`] for the start
+/// itself). Then `n0` is restarted: `n1` takes over and `n0` comes back passive.
+fn settle_with_n1_active(p: &mut Pair) {
+    p.cluster.wait_until(
+        "one node active, one passive",
+        Duration::from_secs(20),
+        |c| roles_are(c, 1, 0) || roles_are(c, 0, 1),
+    );
+    if roles_are(&p.cluster, 0, 1) {
+        eprintln!("n0 took the role alone at the start: restarting it");
+        p.cluster.stop(0);
+        p.cluster
+            .wait_until("n1 active", Duration::from_secs(20), |c| {
+                role(c, 1) == "active"
+            });
+        p.cluster.restart(0);
+    }
+    p.cluster
+        .wait_until("n1 active, n0 passive", Duration::from_secs(20), |c| {
+            roles_are(c, 1, 0)
+        });
 }
 
 fn switch(c: &TestCluster, i: usize, body: &Value) -> support::cluster::Reply {
@@ -255,7 +289,7 @@ fn example_script(c: &TestCluster, i: usize) -> Option<i32> {
 
 #[test]
 fn both_started_together_elect_by_priority_and_only_the_active_sends() {
-    let p = start("standby-elect");
+    let p = start_with("standby-elect", None, TOGETHER_MS);
     let c = &p.cluster;
     c.wait_until("n1 active, n0 passive", Duration::from_secs(20), |c| {
         roles_are(c, 1, 0)
@@ -270,7 +304,11 @@ fn both_started_together_elect_by_priority_and_only_the_active_sends() {
         "{reasons:?}"
     );
     assert_eq!(v["peer"]["up"], true, "{v}");
-    assert_eq!(v["witness"], "up", "{v}");
+    // Nodes that hear each other at once decide by rank before their first witness rounds
+    // are in (a witness is "unknown" until a round answers), so the witness is awaited.
+    c.wait_until("n1 sees the witness", Duration::from_secs(10), |c| {
+        standby(c, 1)["witness"] == "up"
+    });
     c.wait_until("n0 hears n1 active", Duration::from_secs(5), |c| {
         standby(c, 0)["peer"]["role"] == "active"
     });
@@ -300,10 +338,7 @@ fn both_started_together_elect_by_priority_and_only_the_active_sends() {
 #[test]
 fn killing_the_active_moves_the_packets_within_dead_after() {
     let mut p = start("standby-kill");
-    p.cluster
-        .wait_until("n1 active, n0 passive", Duration::from_secs(20), |c| {
-            roles_are(c, 1, 0)
-        });
+    settle_with_n1_active(&mut p);
     let old = settled_sender(&p);
     p.cluster.stop(1);
     let killed = Instant::now();
@@ -345,11 +380,9 @@ fn killing_the_active_moves_the_packets_within_dead_after() {
 
 #[test]
 fn a_manual_switch_moves_the_role_without_two_senders() {
-    let p = start("standby-switch");
+    let mut p = start("standby-switch");
+    settle_with_n1_active(&mut p);
     let c = &p.cluster;
-    c.wait_until("n1 active, n0 passive", Duration::from_secs(20), |c| {
-        roles_are(c, 1, 0)
-    });
     let old = settled_sender(&p);
     // Asked on the passive node: the active peer steps down first, then n0 takes over.
     let asked = Instant::now();
@@ -458,11 +491,9 @@ fn a_passive_node_never_serves_a_simulcrypt_stream_in_clear() {
             gammity_cas::testing::FakeEcmgConfig::new(0x7F01_0000),
         ))
         .unwrap();
-    let p = start_with("standby-cas", Some(ecmg.port()));
+    let mut p = start_with("standby-cas", Some(ecmg.port()), DEAD_AFTER_MS);
+    settle_with_n1_active(&mut p);
     let c = &p.cluster;
-    c.wait_until("n1 active, n0 passive", Duration::from_secs(20), |c| {
-        roles_are(c, 1, 0)
-    });
     // The active node scrambles with ECMs.
     c.wait_until("n1 scrambles with ECMs", Duration::from_secs(20), |c| {
         status(c, 1)["scramble"]["state"] == "scrambling"

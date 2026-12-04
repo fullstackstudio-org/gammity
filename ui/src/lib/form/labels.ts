@@ -251,6 +251,21 @@ export const FIELD_LABELS: Record<string, string> = {
   'inputs.resolve': 'Get the address from a hook',
   'inputs.resolve.hook': 'Get the address from',
   'inputs.resolve.params': 'Values sent to the hook',
+  // The binding of an output to a hook (the HLS or DASH upload has its own `push.resolve`).
+  'outputs.resolve': 'Get the address and key from a hook',
+  'outputs.resolve.hook': 'Get the address and key from',
+  'outputs.resolve.params': 'Values sent to the hook',
+  'outputs.push.resolve': 'Get the address and key from a hook',
+  'outputs.push.resolve.hook': 'Get the address and key from',
+  'outputs.push.resolve.params': 'Values sent to the hook',
+  // Session events (billing, audience).
+  'hooks.endpoints.events': 'Send these events',
+  'hooks.endpoints.update_s': 'Progress record every',
+  'hooks.endpoints.streams': 'Only these streams',
+  'hooks.endpoints.batch_max': 'Most events per batch',
+  'hooks.endpoints.batch_ms': 'Wait for a batch to fill',
+  'hooks.endpoints.max_age_s': 'Keep an unsent event for',
+  'hooks.endpoints.spool_mb': 'Disk space for waiting events',
   'epg.sources.hook': 'Hook that delivers the guide',
   'epg.sources.params': 'Values sent to the hook',
   // The signing secret of the webhook exporter and of the access backend.
@@ -433,6 +448,14 @@ export const KEY_LABELS: Record<string, string> = {
   transcoder: 'Transcoded stream',
   out_language: 'Language of the output',
   out_pid: 'PID of the output',
+  // Provisioning sources (the Provisioning page; the config file and Backup show the raw keys)
+  apply: 'New and changed channels',
+  fields: 'What the provider decides',
+  id_prefix: 'Start of the stream ids',
+  ignore: 'Channels to ignore',
+  max_missing_pct: 'Stop automatic changes when more than this many channels go',
+  on_missing: 'When a channel is no longer in the list',
+  missing: 'Channel gone from the list',
 };
 
 /** What one entry of a list of objects is called on its add button ("Add a rule"), by path. */
@@ -467,7 +490,8 @@ export const ENUM_LABELS: Record<string, Record<string, string>> = {
   'dvr.play.require': { none: 'Anyone', user: 'Signed-in users' },
   'multiplexes.nit.scope': { network: 'Every multiplex of the network', self: 'This multiplex only' },
   'monitoring.exporters.api': { v2: '2.x', v1: '1.x' },
-  'hooks.endpoints.on_error': { fail: 'The input stays down', configured: 'Open the configured address', allow: 'Let the change through', deny: 'Refuse the change' },
+  'hooks.endpoints.events': { start: 'A viewer starts watching', update: 'Progress while a viewer watches', end: 'A viewer stops' },
+  'hooks.endpoints.on_error': { fail: 'The input or output stays down', configured: 'Use the configured address', allow: 'Let the change through', deny: 'Refuse the change' },
   'settings.known_clients.combine': { any: 'Any of these', all: 'All of these' },
   'settings.known_players.combine': { any: 'Any of these', all: 'All of these' },
   'backup.mode': { active: 'Automatic, with return', passive: 'Automatic, in turn', disabled: 'Manual only' },
@@ -549,8 +573,8 @@ export const ENUM_WORDS: Record<string, string> = {
   mirror_down: 'A mirror stops', buffer_underrun: 'A buffer runs empty', softcam_failover: 'A softcam fails over', softcam_recovered: 'A softcam recovers',
   dvr_sync_lag: 'Recording mirror falls behind', tls_cert_expiring: 'A certificate is about to expire', listener_failed: 'A listener fails to start',
   // Hooks
-  hook: 'Hook (your own service)', input_resolve: 'Resolve an input address', config_validate: 'Check config changes', epg_fetch: 'Fetch the programme guide',
-  configured: 'Use the configured address', hook_failing: 'A hook starts failing', hook_recovered: 'A hook recovers', config_changed: 'The config is changed',
+  hook: 'Hook (your own service)', input_resolve: 'Resolve an input address', config_validate: 'Check config changes', epg_fetch: 'Fetch the programme guide', output_resolve: 'Resolve an output address and key', session_events: 'Send session events', source_discover: 'List channels for provisioning',
+  configured: 'Use the configured address', hook_failing: 'A hook starts failing', hook_queue_dropping: 'A hook loses events', start: 'Start', update: 'Progress', end: 'End', hook_recovered: 'A hook recovers', config_changed: 'The config is changed',
   // Syslog facilities
   kern: 'Kernel', mail: 'Mail', daemon: 'Daemon', auth: 'Authorization', syslog: 'Syslog', lpr: 'Printer', news: 'News', uucp: 'UUCP', cron: 'Cron',
   authpriv: 'Private authorization', ftp: 'FTP', local0: 'Local 0', local1: 'Local 1', local2: 'Local 2', local3: 'Local 3', local4: 'Local 4',
@@ -561,6 +585,10 @@ export const ENUM_WORDS: Record<string, string> = {
   digital_devices: 'Digital Devices', tbs: 'TBS', hides: 'HiDes', network: 'Network', self: 'This server', keep_last: 'Keep sending the last input',
   active: 'Automatic, with return', passive: 'Automatic, in turn', active_only: 'Only while active', on_demand: 'On demand',
   caller: 'Caller', listener: 'Listener', push: 'Push', gold: 'Gold', half: 'Half', full: 'Full',
+  // Provisioning sources
+  review: 'Wait for my review', discover: 'A list of channels from a hook', disable: 'Turn its stream off', remove: 'Remove its stream', keep: 'Leave its stream alone',
+  name: 'Name', category: 'Category', logo: 'Logo', tvg_id: 'Guide id', inputs: 'Inputs', description: 'Description', tags: 'Tags', service_name: 'Service name', provider: 'Provider',
+  provisioning_pending: 'A provisioning source waits for review',
 };
 /** The word of an enum option: the setting's own, else the general one; undefined when there is none. */
 export const enumWord = (path: string, value: string): string | undefined => ENUM_LABELS[plainPath(path)]?.[value] ?? ENUM_WORDS[value];
@@ -616,6 +644,16 @@ export const FIELD_HELP: Record<string, string> = {
   'inputs.resolve': 'Ask a hook for the address (and credentials) every time this input connects, for example a signed address that expires.',
   'inputs.resolve.hook': 'The hook that hands out the address. Hooks are made in Settings, Hooks.',
   'inputs.resolve.params': 'Sent with every call, for example the channel name at the provider. Shown in the dashboard: no credentials here.',
+  'outputs.resolve': 'Ask a hook for the destination and the key every time this output connects, for example a stream key from a vault. The address above stays as the fallback.',
+  'outputs.resolve.hook': 'The hook that hands out the address and key. Hooks are made in Settings, Hooks.',
+  'outputs.resolve.params': 'Sent with every call, for example the channel at the platform. Shown in the dashboard: no credentials here.',
+  'outputs.push.resolve': 'Ask a hook for the destination and the credentials before the first upload and again when they expire. The address stays as the fallback.',
+  'outputs.push.resolve.hook': 'The hook that hands out the address and credentials. Hooks are made in Settings, Hooks.',
+  'outputs.push.resolve.params': 'Sent with every call, for example the channel at the platform. Shown in the dashboard: no credentials here.',
+  'hooks.endpoints.events': 'Which moments of a viewer session are sent. Empty: when it starts and when it ends.',
+  'hooks.endpoints.update_s': '0 is off. Otherwise 60 to 86400 seconds, needed for the update event.',
+  'hooks.endpoints.streams': 'Stream ids or tag:<tag>. Empty: every stream.',
+  'hooks.endpoints.spool_mb': 'Events wait on disk while the receiver is away. When it is full, the oldest are dropped (and counted).',
   'epg.sources.params': 'Sent with every call, for example a region. Shown in the dashboard: no credentials here.',
   'link.srt_passphrase': 'Optional, 10 to 79 characters; applies to every node of the cluster, and other servers that pull from this one need it too.',
 };

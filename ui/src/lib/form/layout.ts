@@ -87,6 +87,8 @@ export const PRIMARY: Record<string, string[]> = {
   'HookEndpoint:input_resolve': ['url', 'secret'],
   'HookEndpoint:config_validate': ['url', 'secret'],
   'HookEndpoint:epg_fetch': ['url', 'secret'],
+  'HookEndpoint:output_resolve': ['url', 'secret'],
+  'HookEndpoint:session_events': ['url', 'secret'],
   'Exporter:influxdb': ['id', 'url', 'api', 'org', 'bucket', 'database', 'token', 'username', 'password', 'interval_s'],
   'Exporter:webhook': ['id', 'url', 'events', 'headers', 'template', 'content_type', 'cooldown_s', 'timeout_s'],
   'Exporter:slack': ['id', 'url', 'events', 'template', 'cooldown_s'],
@@ -122,6 +124,9 @@ export const MORE_ORDER: Record<string, string[]> = Object.fromEntries(
     ['id', 'timeout_ms', 'on_error', 'cache_s', 'max_stale_s', 'max_concurrency', 'allowed_hosts', 'headers', 'exec'],
   ]),
 );
+// Session events: what to send and for which streams first, then the queue tuning.
+MORE_ORDER['HookEndpoint:output_resolve'] = ['id', 'allowed_hosts', 'timeout_ms', 'on_error', 'cache_s', 'max_stale_s', 'max_concurrency', 'headers', 'exec'];
+MORE_ORDER['HookEndpoint:session_events'] = ['id', 'events', 'update_s', 'streams', 'timeout_ms', 'batch_max', 'batch_ms', 'max_age_s', 'spool_mb', 'headers', 'exec'];
 
 /**
  * Whether a known client (`match` and `user_agents`) or known player (`addresses` and `user_agent`)
@@ -137,6 +142,8 @@ export function bothListed(value: unknown, layout: string): boolean {
 export const OFFERED: Record<string, string[]> = {
   // A DRM service is what most providers are: its key server first.
   DrmProvider: ['cpix', 'static', 'widevine', 'playready'],
+  // The hook for a provisioning source is made on the Provisioning page, together with the source.
+  HookEndpoint: ['input_resolve', 'output_resolve', 'session_events', 'config_validate', 'epg_fetch'],
   Input: ['udp', 'http', 'hls', 'srt', 'rtsp', 'rtmp', 'file', 'dvb', 'capture', 'gammity', 'stream', 'transcode'],
   Output: ['udp', 'http_ts', 'hls', 'dash', 'icecast', 'srt', 'rtmp', 'rtsp', 'http_push', 'preview', 'link', 'modulator'],
 };
@@ -182,6 +189,8 @@ export const TYPE_LABEL: Record<string, string> = {
   input_resolve: 'Get the address of an input',
   config_validate: 'Check a change before it is saved',
   epg_fetch: 'Fetch a programme guide',
+  output_resolve: 'Address or key of a push output',
+  session_events: 'Session events (billing, audience)',
 };
 
 /** Labels of a type tag that differ per kind of entry (`static` is also an access backend). */
@@ -239,7 +248,7 @@ const CARRY = [
 ];
 
 /** What a new hook endpoint of each type is called until its owner renames it: `resolve`, `validate`, `guide`. */
-const HOOK_ID: Record<string, string> = { input_resolve: 'resolve', config_validate: 'validate', epg_fetch: 'guide' };
+const HOOK_ID: Record<string, string> = { input_resolve: 'resolve', config_validate: 'validate', epg_fetch: 'guide', output_resolve: 'destination', session_events: 'sessions' };
 
 /** A new input or output of `tag` with an id not used in `taken`; carries over what fits from `previous`. */
 export function newItem(

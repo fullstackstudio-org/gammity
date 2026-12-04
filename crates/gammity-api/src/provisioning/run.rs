@@ -17,10 +17,15 @@
 //!   AD-H23 hold it back (more than `max_missing_pct` of the streams would go, an item has a
 //!   problem, the whole answer is refused); a held or failed automatic apply leaves the
 //!   proposal pending and raises `provisioning_pending` once per proposal. An automatic apply
-//!   that does not end in an empty proposal stops and reports instead of trying again.
+//!   that does not end in an empty proposal stops and reports; later runs do not apply that
+//!   proposal automatically again until it changes or an operator applies by hand.
+//! - The host names of provisioned inputs are resolved when an answer is checked (with a short
+//!   timeout); a name that resolves to a loopback, link-local, unspecified or multicast
+//!   address, or does not resolve, skips its channel unless `allowed_hosts` lists it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -59,6 +64,18 @@ const RETRY_BASE_S: u64 = 30;
 const PER_ITEM_CHECKS: usize = 64;
 /// Rounds of "validate everything, mark the items the problems name".
 const ATTRIBUTION_ROUNDS: usize = 8;
+/// How long one host name of a provisioned input may take to resolve.
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long resolving all host names of one answer may take.
+const RESOLVE_BUDGET: Duration = Duration::from_secs(10);
+/// Host names resolved at once.
+const RESOLVE_PARALLEL: usize = 16;
+/// Most distinct host names of one answer that are resolved; channels naming others are
+/// skipped.
+const MAX_NAMES: usize = 1024;
+/// The error code of a mutation whose draft is not the config its proposal was checked
+/// against: [`apply_change`] checks the proposal again outside the store lock and retries.
+const STALE: &str = "proposal_stale";
 
 /// The provisioning sources of the running config with their state. One per process.
 pub struct Registry {
@@ -66,6 +83,10 @@ pub struct Registry {
     /// Bumped whenever a state or a proposal changes (the WebSocket topic `provisioning`).
     changed: watch::Sender<u64>,
     started: AtomicBool,
+    /// Test seam: after every apply, renames the stream of this channel key to a new name,
+    /// so applying never ends in an empty proposal (the loop guard).
+    #[cfg(test)]
+    tamper: Mutex<Option<(String, u64)>>,
 }
 
 impl Default for Registry {
@@ -74,6 +95,8 @@ impl Default for Registry {
             sources: Mutex::default(),
             changed: watch::channel(0).0,
             started: AtomicBool::new(false),
+            #[cfg(test)]
+            tamper: Mutex::default(),
         }
     }
 }
@@ -118,6 +141,9 @@ struct State {
     computed: Option<Arc<Computed>>,
     /// Why the automatic apply waits, and for which proposal (fingerprint).
     held: Option<(u64, String)>,
+    /// The proposal (fingerprint) an automatic apply left pending: the loop guard. Later runs
+    /// do not apply it automatically; cleared when the proposal changes or on a manual apply.
+    stopped: Option<u64>,
     /// The proposal `provisioning_pending` was last raised for.
     alerted: Option<u64>,
 }
@@ -272,6 +298,11 @@ impl Registry {
             let parsed = state.stored.as_ref().and_then(|s| s.parsed.clone());
             (raw, state.generation, parsed)
         };
+        let parsed = match (parsed, &raw) {
+            (Some(p), _) if Some(&p.0) == parse_key(&config, &source.id).as_ref() => Some(p),
+            (_, Some(raw)) => parse_screened(&config, &source.id, raw).await,
+            _ => None,
+        };
         let id = source.id.clone();
         let task_config = Arc::clone(&config);
         let result = tokio::task::spawn_blocking(move || {
@@ -317,6 +348,27 @@ impl Registry {
             Some(s) => Some(self.computed(api, s).await),
             None => None,
         };
+        Self::status_of(api, def, source.as_deref(), computed.as_deref())
+    }
+
+    /// The state of source `def` from what is known now: the last computed proposal, never a
+    /// new one (for `/metrics`, which must not parse or validate on a scrape).
+    pub(crate) fn cached_status(
+        &self,
+        api: &ApiState,
+        def: &ProvisioningSource,
+    ) -> ProvisioningSourceStatus {
+        let source = self.get(def.id());
+        let computed = source.as_ref().and_then(|s| s.state().computed.clone());
+        Self::status_of(api, def, source.as_deref(), computed.as_deref())
+    }
+
+    fn status_of(
+        api: &ApiState,
+        def: &ProvisioningSource,
+        source: Option<&Source>,
+        computed: Option<&Computed>,
+    ) -> ProvisioningSourceStatus {
         let ProvisioningSource::Discover(d) = def;
         let at = |ms: u64| rfc3339_utc(UNIX_EPOCH + Duration::from_millis(ms));
         let schedules = schedules(api);
@@ -367,7 +419,7 @@ impl Registry {
         }
         status.has_answer = state.stored.is_some();
         status.error.clone_from(&state.error);
-        if let Some(c) = &computed {
+        if let Some(c) = computed {
             if status.error.is_none() {
                 status.error = c.error.clone().or_else(|| c.proposal.error.clone());
             }
@@ -524,10 +576,21 @@ impl Registry {
     async fn auto_apply(&self, api: &ApiState, source: &Source, def: &DiscoverSource) {
         let computed = self.computed(api, source).await;
         if computed.answer.is_none() || computed.proposal.is_empty() {
-            source.state().held = None;
+            let mut state = source.state();
+            state.held = None;
+            state.stopped = None;
             return;
         }
         let fingerprint = fingerprint_of(&computed.proposal);
+        {
+            let mut state = source.state();
+            match state.stopped {
+                // The loop guard stopped at this very proposal: it waits for review.
+                Some(stopped) if stopped == fingerprint => return,
+                Some(_) => state.stopped = None,
+                None => {}
+            }
+        }
         if let Some(reason) = held_reason(def, &computed.proposal) {
             self.hold(api, source, fingerprint, &reason);
             return;
@@ -584,7 +647,9 @@ impl Registry {
                         after.proposal.items.len()
                     );
                     tracing::error!(source = %source.id, "{reason}");
-                    self.hold(api, source, fingerprint_of(&after.proposal), &reason);
+                    let left = fingerprint_of(&after.proposal);
+                    source.state().stopped = Some(left);
+                    self.hold(api, source, left, &reason);
                 }
             }
             Some(Err(error)) => {
@@ -793,18 +858,21 @@ async fn fetch(
         }),
         Err(failure) => Err(format!("hook {}: {failure}", def.hook)),
         Ok(HookAnswer::Answer(bytes)) => {
-            let (config, def) = (Arc::clone(config), def.clone());
+            let (task_config, task_def) = (Arc::clone(config), def.clone());
             let parsed = tokio::task::spawn_blocking(move || {
-                answer::parse(&bytes, &config, &def).map(|p| (bytes, p))
+                answer::parse(&bytes, &task_config, &task_def).map(|p| (bytes, p))
             })
             .await
             .map_err(|_| "the answer could not be parsed".to_owned())?;
             match parsed {
                 Ok((_, Parsed::Unchanged)) => Ok(Fetched::Unchanged),
-                Ok((bytes, Parsed::Answer(answer))) => Ok(Fetched::New {
-                    raw: Arc::new(bytes),
-                    answer: Arc::new(answer),
-                }),
+                Ok((bytes, Parsed::Answer(mut answer))) => {
+                    screen(&mut answer, answer::allowed_hosts_of(config, def)).await;
+                    Ok(Fetched::New {
+                        raw: Arc::new(bytes),
+                        answer: Arc::new(answer),
+                    })
+                }
                 Err(why) => Err(format!("the answer cannot be used: {why}")),
             }
         }
@@ -840,8 +908,17 @@ fn compute(
     let key: ParseKey = (config.hooks.endpoints.clone(), def.clone());
     let answer = match parsed {
         Some((k, a)) if k == key => a,
+        // Parsed here only without a runtime to resolve host names (tests): unlisted names
+        // count as unresolved, so their channels are skipped.
         _ => match answer::parse(raw, config, def) {
-            Ok(Parsed::Answer(a)) => Arc::new(a),
+            Ok(Parsed::Answer(mut a)) => {
+                answer::screen_names(
+                    &mut a,
+                    answer::allowed_hosts_of(config, def),
+                    &BTreeMap::new(),
+                );
+                Arc::new(a)
+            }
             Ok(Parsed::Unchanged) => return (empty(None, managed), None),
             Err(why) => {
                 return (
@@ -868,6 +945,70 @@ fn compute(
         },
         Some((key, answer)),
     )
+}
+
+/// What a parse of source `id` in `config` depends on.
+fn parse_key(config: &Config, id: &str) -> Option<ParseKey> {
+    discover(config, id).map(|d| (config.hooks.endpoints.clone(), d.clone()))
+}
+
+/// Parses the stored answer of source `id` for `config` on the blocking pool and screens the
+/// host names of its inputs; `None` when it is not a usable answer ([`compute`] says why).
+async fn parse_screened(
+    config: &Arc<Config>,
+    id: &str,
+    raw: &Arc<Vec<u8>>,
+) -> Option<(ParseKey, Arc<Answer>)> {
+    let key = parse_key(config, id)?;
+    let (task_config, def, bytes) = (Arc::clone(config), key.1.clone(), Arc::clone(raw));
+    let parsed = tokio::task::spawn_blocking(move || answer::parse(&bytes, &task_config, &def))
+        .await
+        .ok()?;
+    let Ok(Parsed::Answer(mut answer)) = parsed else {
+        return None;
+    };
+    screen(&mut answer, answer::allowed_hosts_of(config, &key.1)).await;
+    Some((key, Arc::new(answer)))
+}
+
+/// Resolves the host names of the inputs of `answer` that `allowed_hosts` does not list and
+/// skips the channels whose names point at an internal address or do not resolve.
+async fn screen(answer: &mut Answer, allowed_hosts: &[String]) {
+    let names = answer::names_to_resolve(answer, allowed_hosts);
+    if names.is_empty() {
+        return;
+    }
+    let resolved = resolve_names(names).await;
+    answer::screen_names(answer, allowed_hosts, &resolved);
+}
+
+/// Resolves `names`, [`RESOLVE_PARALLEL`] at a time, each within [`RESOLVE_TIMEOUT`] and all
+/// within [`RESOLVE_BUDGET`]; a name that fails, times out, or is beyond [`MAX_NAMES`] is
+/// `None` (so a hostile answer cannot hold a run up).
+async fn resolve_names(names: BTreeSet<String>) -> BTreeMap<String, Option<Vec<IpAddr>>> {
+    use futures_util::StreamExt;
+
+    let mut out: BTreeMap<String, Option<Vec<IpAddr>>> =
+        names.iter().map(|n| (n.clone(), None)).collect();
+    let lookups = futures_util::stream::iter(names.into_iter().take(MAX_NAMES))
+        .map(|name| async move {
+            let ips =
+                tokio::time::timeout(RESOLVE_TIMEOUT, tokio::net::lookup_host((name.as_str(), 0)))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .map(|addrs| addrs.map(|a| a.ip()).collect::<Vec<_>>());
+            (name, ips)
+        })
+        .buffer_unordered(RESOLVE_PARALLEL);
+    let collect = async {
+        let mut lookups = std::pin::pin!(lookups);
+        while let Some((name, ips)) = lookups.next().await {
+            out.insert(name, ips);
+        }
+    };
+    let _ = tokio::time::timeout(RESOLVE_BUDGET, collect).await;
+    out
 }
 
 /// Fills [`propose::Item::problems`]: applies the proposal to a copy of `config` and
@@ -1075,13 +1216,42 @@ fn error_text(body: &Value) -> String {
     }
 }
 
-/// The mutation that applies the proposal of source `id` (from `answer`) to a draft: the
-/// proposal is computed again on the draft, items with problems are skipped, `keys` selects.
-/// With [`ApplyMode::Auto`] the guards of AD-H23 are checked again on the draft. `out` gets
-/// what was applied; `request` (the audit context of the change) gets the counts.
+/// A proposal with its problems filled in (outside the store lock), and the config it was
+/// checked against.
+#[derive(Clone)]
+pub(crate) struct Prepared {
+    pub(crate) config: Arc<Config>,
+    pub(crate) proposal: Proposal,
+}
+
+impl Prepared {
+    /// The prepared proposal of `computed`, when its config is still alive and it was made
+    /// from `answer`.
+    fn of(computed: &Computed, answer: &Arc<Answer>) -> Option<Self> {
+        let config = computed.config.upgrade()?;
+        let same = computed
+            .answer
+            .as_ref()
+            .is_some_and(|a| Arc::ptr_eq(a, answer));
+        (same && computed.error.is_none()).then(|| Self {
+            config,
+            proposal: computed.proposal.clone(),
+        })
+    }
+}
+
+/// The mutation that applies the proposal of source `id` (from `answer`) to a draft, `keys`
+/// selects, items with problems are skipped. The problems are found outside the store lock:
+/// `prepared` carries them for the config it was checked against. Inside the lock the draft
+/// is only compared with that config; when it differs (or nothing was prepared), the
+/// proposal is computed again on the draft and the whole of it validated once: when that
+/// fails the mutation is refused with [`STALE`] so the caller can prepare again. With
+/// [`ApplyMode::Auto`] the guards of AD-H23 are checked again. `out` gets what was applied;
+/// `request` (the audit context of the change) gets the counts.
 pub(crate) fn mutation(
     id: String,
     answer: Arc<Answer>,
+    prepared: Option<Prepared>,
     keys: Option<Vec<String>>,
     mode: ApplyMode,
     request: Option<Arc<RequestAudit>>,
@@ -1104,7 +1274,22 @@ pub(crate) fn mutation(
                     format!("provisioning source {id:?} is disabled"),
                 ));
             }
-            let mut proposal = propose::propose(config, def, &answer);
+            let proposal = match prepared {
+                Some(p) if *p.config == *config => p.proposal,
+                _ => {
+                    let proposal = propose::propose(config, def, &answer);
+                    if proposal.error.is_none() && !validates(config, &proposal) {
+                        return Err(MutationError::rejected(
+                            409,
+                            STALE,
+                            "the config changed while the proposal was being checked; apply \
+                             again"
+                                .to_owned(),
+                        ));
+                    }
+                    proposal
+                }
+            };
             if let Some(error) = &proposal.error {
                 return Err(MutationError::rejected(
                     409,
@@ -1112,7 +1297,6 @@ pub(crate) fn mutation(
                     error.clone(),
                 ));
             }
-            fill_problems(config, &mut proposal);
             if mode == ApplyMode::Auto
                 && let Some(reason) = held_reason(def, &proposal)
             {
@@ -1151,6 +1335,13 @@ pub(crate) fn mutation(
     }
 }
 
+/// Whether applying all of `proposal` to `config` gives a valid config (one validation).
+fn validates(config: &Config, proposal: &Proposal) -> bool {
+    let mut draft = config.clone();
+    propose::apply(&mut draft, proposal, None);
+    gammity_config::load::finish(draft).is_ok()
+}
+
 /// Applies the proposal of source `id` (all items, or `keys`) as one config change based on
 /// `revision`: the usual `{ ok, data, revision, plan }`, or the usual error envelope.
 pub(crate) async fn apply_change(
@@ -1161,47 +1352,101 @@ pub(crate) async fn apply_change(
     mode: ApplyMode,
 ) -> Response {
     let registry = Arc::clone(api.provisioning());
-    let computed = match registry.proposal(api, id).await {
-        Ok(c) => c,
-        Err(_) => {
+    let mut tries = 0;
+    let response = loop {
+        tries += 1;
+        // The proposal with its problems, for the running config, computed outside the
+        // store lock.
+        let computed = match registry.proposal(api, id).await {
+            Ok(c) => c,
+            Err(_) => {
+                return crate::router::fail(
+                    StatusCode::NOT_FOUND,
+                    "not_found",
+                    &format!("there is no provisioning source {id:?}"),
+                    &[],
+                );
+            }
+        };
+        let Some(answer) = computed.answer.clone() else {
             return crate::router::fail(
-                StatusCode::NOT_FOUND,
-                "not_found",
-                &format!("there is no provisioning source {id:?}"),
+                StatusCode::CONFLICT,
+                "no_answer",
+                &computed
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "the source has no answer yet: run it first".to_owned()),
                 &[],
             );
-        }
-    };
-    let Some(answer) = computed.answer.clone() else {
-        return crate::router::fail(
-            StatusCode::CONFLICT,
-            "no_answer",
-            &computed
-                .error
-                .clone()
-                .unwrap_or_else(|| "the source has no answer yet: run it first".to_owned()),
-            &[],
+        };
+        let prepared = Prepared::of(&computed, &answer);
+        let out: Arc<Mutex<Option<ProvisioningApplyResult>>> = Arc::default();
+        let data = Arc::clone(&out);
+        let mutate = mutation(
+            id.to_owned(),
+            answer,
+            prepared,
+            keys.clone(),
+            mode,
+            crate::audit::context::current(),
+            out,
         );
+        #[cfg(test)]
+        let mutate = {
+            let tamper = registry
+                .tamper
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_mut()
+                .map(|(key, n)| {
+                    *n += 1;
+                    (key.clone(), *n)
+                });
+            move |draft: &mut Draft| {
+                mutate(draft)?;
+                if let Some((key, n)) = tamper
+                    && let Some(stream) = draft
+                        .streams
+                        .iter_mut()
+                        .find(|s| s.provisioned.as_ref().is_some_and(|p| p.key == key))
+                {
+                    stream.name = Some(format!("tampered {n}"));
+                }
+                Ok(())
+            }
+        };
+        let response = crate::routes::mutate::run_as(
+            api,
+            VersionSource::Provision,
+            revision.clone(),
+            mutate,
+            move |_| data.lock().unwrap_or_else(PoisonError::into_inner).take(),
+            None,
+        )
+        .await;
+        if tries < 2 && response.status() == StatusCode::CONFLICT {
+            let (parts, body) = response.into_parts();
+            let bytes = axum::body::to_bytes(body, 1024 * 1024)
+                .await
+                .unwrap_or_default();
+            let stale =
+                serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v["error"]["code"] == STALE);
+            if stale {
+                continue;
+            }
+            break Response::from_parts(parts, axum::body::Body::from(bytes));
+        }
+        break response;
     };
-    let out: Arc<Mutex<Option<ProvisioningApplyResult>>> = Arc::default();
-    let data = Arc::clone(&out);
-    let mutate = mutation(
-        id.to_owned(),
-        answer,
-        keys,
-        mode,
-        crate::audit::context::current(),
-        out,
-    );
-    let response = crate::routes::mutate::run_as(
-        api,
-        VersionSource::Provision,
-        revision,
-        mutate,
-        move |_| data.lock().unwrap_or_else(PoisonError::into_inner).take(),
-        None,
-    )
-    .await;
+    if mode == ApplyMode::Manual
+        && response.status().is_success()
+        && let Some(source) = registry.get(id)
+    {
+        // An operator applied: the automatic apply may try again.
+        let mut state = source.state();
+        state.stopped = None;
+        state.held = None;
+    }
     // The proposal of the new config, for the status and the topic.
     if let Some(source) = registry.get(id) {
         let _ = registry.computed(api, &source).await;
@@ -1222,6 +1467,15 @@ pub(crate) async fn plan(
     answer: Option<Arc<Answer>>,
     keys: Option<Vec<String>>,
 ) -> Result<ChangePlan, Response> {
+    let prepared = match &answer {
+        Some(answer) => api
+            .provisioning()
+            .proposal(api, id)
+            .await
+            .ok()
+            .and_then(|c| Prepared::of(&c, answer)),
+        None => None,
+    };
     let id = id.to_owned();
     let out = Arc::default();
     crate::routes::mutate::plan_result(
@@ -1229,7 +1483,9 @@ pub(crate) async fn plan(
         VersionSource::Provision,
         None,
         move |draft: &mut Draft| match answer {
-            Some(answer) => mutation(id, answer, keys, ApplyMode::Manual, None, out)(draft),
+            Some(answer) => {
+                mutation(id, answer, prepared, keys, ApplyMode::Manual, None, out)(draft)
+            }
             None => Ok(()),
         },
         None,
@@ -1382,6 +1638,7 @@ mod tests {
         mutation(
             "prov".to_owned(),
             Arc::clone(&answer),
+            None,
             Some(vec!["sport".to_owned()]),
             ApplyMode::Manual,
             None,
@@ -1404,6 +1661,7 @@ mod tests {
             "prov".to_owned(),
             Arc::clone(&answer),
             None,
+            None,
             ApplyMode::Auto,
             None,
             Arc::default(),
@@ -1412,6 +1670,185 @@ mod tests {
         let (next, _) = draft.into_parts();
         let def = discover(&next, "prov").expect("source");
         assert!(propose::propose(&next, def, &answer).is_empty());
+    }
+
+    #[test]
+    fn a_prepared_proposal_is_used_only_for_its_own_config() {
+        // Every copy of the template sends to the same UDP destination: each add conflicts.
+        let outputs = json!([{ "type": "udp", "id": "out", "address": "239.1.1.1", "port": 1234 }]);
+        let c = Arc::new(config(&outputs, 0, 20));
+        let body = json!({ "complete": true, "channels": [
+            { "key": "news", "inputs": [{ "type": "hls", "id": "m", "url": "https://o.example.net/n.m3u8" }] },
+            { "key": "sport", "inputs": [{ "type": "hls", "id": "m", "url": "https://o.example.net/s.m3u8" }] }
+        ] })
+        .to_string();
+        let (computed, _) = compute(&c, "prov", Some(body.as_bytes()), None);
+        let answer = computed.answer.expect("answer");
+        assert!(
+            computed
+                .proposal
+                .items
+                .iter()
+                .all(|i| !i.problems.is_empty())
+        );
+        let prepared = Prepared {
+            config: Arc::clone(&c),
+            proposal: computed.proposal,
+        };
+        // The draft is the config the problems were found for: they are used as they are
+        // (no validation in the lock) and the items with problems are skipped.
+        let out: Arc<Mutex<Option<ProvisioningApplyResult>>> = Arc::default();
+        let mut draft = Draft::canonical((*c).clone());
+        mutation(
+            "prov".to_owned(),
+            Arc::clone(&answer),
+            Some(prepared.clone()),
+            None,
+            ApplyMode::Manual,
+            None,
+            Arc::clone(&out),
+        )(&mut draft)
+        .expect("applied");
+        assert_eq!(draft.streams.len(), 1);
+        let result = out.lock().expect("lock").take().expect("result");
+        assert_eq!(result.applied.add, 0);
+        assert_eq!(result.skipped.len(), 2);
+        // A draft that changed meanwhile is validated once; it does not validate, so the
+        // change is refused as stale instead of applying unchecked items.
+        let mut changed = (*c).clone();
+        changed.streams[0].name = Some("changed".to_owned());
+        let mut draft = Draft::canonical(changed);
+        let error = mutation(
+            "prov".to_owned(),
+            Arc::clone(&answer),
+            Some(prepared),
+            None,
+            ApplyMode::Manual,
+            None,
+            Arc::default(),
+        )(&mut draft)
+        .expect_err("stale");
+        assert!(format!("{error:?}").contains(STALE), "{error:?}");
+        assert_eq!(draft.streams.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn host_names_are_resolved_with_a_deadline() {
+        let names: BTreeSet<String> = ["localhost".to_owned(), "nothing.invalid".to_owned()]
+            .into_iter()
+            .collect();
+        let resolved = resolve_names(names).await;
+        let local = resolved["localhost"].as_ref().expect("localhost resolves");
+        assert!(local.iter().all(|ip| ip.is_loopback()), "{local:?}");
+        assert_eq!(resolved["nothing.invalid"], None);
+    }
+
+    fn api_state(dir: &Path, text: &str) -> ApiState {
+        use gammity_core::{
+            RuntimeRegistry, SessionRegistry, SourceRegistry, Supervisor, SupervisorConfig,
+            TaskTracker,
+        };
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).expect("dir");
+        let path = dir.join("gammity.json");
+        std::fs::write(&path, text).expect("write");
+        let store = gammity_config::ConfigStore::open(&path).expect("store");
+        let sup = Supervisor::new(
+            SourceRegistry::new(TaskTracker::new()),
+            SupervisorConfig::default(),
+        );
+        let runtime = RuntimeRegistry::new(sup.view(), SessionRegistry::new());
+        let (api, _commands) = ApiState::new(
+            runtime,
+            store,
+            crate::LogBuffer::new(100),
+            CancellationToken::new(),
+        );
+        api
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_automatic_apply_that_leaves_items_pending_is_not_repeated() {
+        let dir = std::env::temp_dir().join(format!("gammity-prov-loop-{}", std::process::id()));
+        let text = json!({
+            "version": 1,
+            "hooks": { "endpoints": [{ "type": "source_discover", "id": "channels",
+                "url": "https://hook.example.net/d", "allowed_hosts": ["*.example.net"] }] },
+            "provisioning": { "sources": [{ "type": "discover", "id": "prov", "hook": "channels",
+                "template": "tpl", "id_prefix": "a-", "apply": "auto", "refresh_s": 0 }] },
+            "streams": [{ "id": "tpl", "enabled": false, "inputs": [] }]
+        })
+        .to_string();
+        let api = api_state(&dir, &text);
+        let body = json!({ "complete": true, "channels": [
+            { "key": "news", "name": "Example News",
+              "inputs": [{ "type": "hls", "id": "m", "url": "https://o.example.net/n.m3u8" }] }
+        ] })
+        .to_string();
+        let registry = Arc::clone(api.provisioning());
+        let source = Arc::new(Source {
+            id: "prov".to_owned(),
+            fetch: tokio::sync::Mutex::new(()),
+            compute: tokio::sync::Mutex::new(()),
+            state: Mutex::new(State {
+                stored: Some(Stored {
+                    raw: Arc::new(body.into_bytes()),
+                    parsed: None,
+                }),
+                generation: 1,
+                ..State::default()
+            }),
+            cancel: CancellationToken::new(),
+        });
+        registry
+            .lock()
+            .insert("prov".to_owned(), Arc::clone(&source));
+        // A scrape only reads what is cached: nothing was computed yet.
+        let def = api.config().config().provisioning.sources[0].clone();
+        assert_eq!(registry.cached_status(&api, &def).pending.add, 0);
+        assert!(source.state().computed.is_none());
+        // Every apply renames the new stream afterwards: applying never empties the proposal.
+        *registry.tamper.lock().expect("lock") = Some(("news".to_owned(), 0));
+        let ProvisioningSource::Discover(d) = def.clone();
+
+        // Run 1: applied, one item left pending, the loop guard stops.
+        let before = api.config().revision().as_str().to_owned();
+        registry.auto_apply(&api, &source, &d).await;
+        let first = api.config().revision().as_str().to_owned();
+        assert_ne!(first, before, "the first automatic apply writes");
+        assert_eq!(
+            api.config()
+                .config()
+                .stream("a-news")
+                .and_then(|s| s.name.clone()),
+            Some("tampered 1".to_owned())
+        );
+        let stopped = source.state().stopped;
+        assert!(stopped.is_some());
+        let status = registry.status(&api, &def).await;
+        assert!(
+            status
+                .held
+                .as_deref()
+                .unwrap_or("")
+                .contains("left 1 item(s) pending"),
+            "{:?}",
+            status.held
+        );
+        assert_eq!(status.pending.update, 1);
+
+        // Run 2, same answer, same proposal: nothing is applied again.
+        registry.auto_apply(&api, &source, &d).await;
+        assert_eq!(api.config().revision().as_str(), first);
+        assert_eq!(source.state().stopped, stopped);
+        assert!(registry.status(&api, &def).await.held.is_some());
+
+        // A manual apply clears the guard.
+        let response = apply_change(&api, "prov", None, first.clone(), ApplyMode::Manual).await;
+        assert!(response.status().is_success(), "{}", response.status());
+        assert_ne!(api.config().revision().as_str(), first);
+        assert!(source.state().stopped.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

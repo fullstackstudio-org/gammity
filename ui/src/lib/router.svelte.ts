@@ -29,6 +29,7 @@ export const routes: Route[] = [
   { path: '/multiplexes', label: 'Multiplexes', icon: 'multiplex' },
   { path: '/transcoders', label: 'Transcoded streams', icon: 'transcoder' },
   { path: '/media', label: 'Media', icon: 'film' },
+  { path: '/provisioning', label: 'Provisioning', icon: 'streams' },
   { path: '/adapters', label: 'DVB', icon: 'adapter' },
   { path: '/sessions', label: 'Sessions', icon: 'sessions' },
   { path: '/epg', label: 'EPG', icon: 'epg' },

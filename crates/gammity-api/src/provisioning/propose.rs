@@ -114,8 +114,9 @@ pub struct Item {
     /// The paths that change (`name`, `inputs`, `enabled`, `provisioned.missing`, ...); empty
     /// for `add` and `remove`.
     pub changes: Vec<String>,
-    /// Why the item cannot be applied. Empty here; the apply path fills it from the validation
-    /// of the resulting config, and an item with problems is never applied.
+    /// Why the item cannot be applied: set here for a `remove` of a channel whose marker more
+    /// than one stream carries; the apply path adds the problems of the validation of the
+    /// resulting config. An item with problems is never applied.
     pub problems: Vec<String>,
     /// The new stream of an `add`.
     pub(crate) new_stream: Option<Box<Stream>>,
@@ -301,8 +302,28 @@ pub fn propose(config: &Config, source: &DiscoverSource, answer: &Answer) -> Pro
             if present.contains(p.key.as_str()) || !seen.insert(p.key.as_str()) {
                 continue;
             }
+            let mut problems = Vec::new();
             let (action, changes) = match source.on_missing {
-                ProvisionOnMissing::Remove => (Action::Remove, Vec::new()),
+                ProvisionOnMissing::Remove => {
+                    let copies = config
+                        .streams
+                        .iter()
+                        .filter(|s| {
+                            s.provisioned
+                                .as_ref()
+                                .is_some_and(|q| q.source == source.id && q.key == p.key)
+                        })
+                        .count();
+                    if copies > 1 {
+                        // A copy an operator made keeps the marker; deleting the "wrong" one
+                        // of them must not happen silently.
+                        problems.push(format!(
+                            "{copies} streams carry the marker of this channel; nothing is \
+                             removed until only one does"
+                        ));
+                    }
+                    (Action::Remove, Vec::new())
+                }
                 _ if stream.enabled => (
                     Action::Disable,
                     vec!["enabled".to_owned(), "provisioned.missing".to_owned()],
@@ -315,7 +336,7 @@ pub fn propose(config: &Config, source: &DiscoverSource, answer: &Answer) -> Pro
                 action,
                 stream: stream.id.clone(),
                 changes,
-                problems: Vec::new(),
+                problems,
                 new_stream: None,
                 values: Vec::new(),
             });
@@ -396,7 +417,12 @@ pub fn apply(draft: &mut Config, proposal: &Proposal, keys: Option<&[String]>) {
                 }
                 draft.streams.push((**stream).clone());
             }
-            Action::Remove => draft.streams.retain(|s| !of_channel(s, &item.key)),
+            // Only the first stream with the marker is managed (as in `propose`).
+            Action::Remove => {
+                if let Some(at) = draft.streams.iter().position(|s| of_channel(s, &item.key)) {
+                    draft.streams.remove(at);
+                }
+            }
             Action::Update | Action::Enable | Action::Disable => {
                 let Some(stream) = draft.streams.iter_mut().find(|s| of_channel(s, &item.key))
                 else {

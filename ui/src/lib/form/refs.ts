@@ -63,6 +63,7 @@ export function refSpec(path: string, list: boolean, kind: string = 'string'): R
   if (last === 'adapter' && ids) return { list: 'dvb-adapters', noun: 'adapter' };
   // The hook that gives an input its address, and the hook that delivers the guide of an EPG source.
   if (last === 'hook' && p.endsWith('inputs.resolve.hook') && ids) return { list: 'resolve-hooks', noun: 'hook', clearable: false };
+  if (last === 'hook' && (p.endsWith('outputs.resolve.hook') || p.endsWith('outputs.push.resolve.hook')) && ids) return { list: 'output-resolve-hooks', noun: 'hook', clearable: false };
   if (last === 'hook' && p === 'epg.sources.hook' && ids) return { list: 'epg-hooks', noun: 'hook' };
   if (last === 'stream' && ids) return { list: 'stream-ids', noun: 'stream' };
   if (last === 'source' && p === 'transcoders.source' && ids) return { list: 'stream-ids', noun: 'source stream' };
@@ -108,6 +109,8 @@ export function refOptions(name: string, cfg: unknown): Choice[] {
       return byId((c.epg as Row | undefined)?.sources, epgSourceDetail);
     case 'resolve-hooks':
       return hookChoices(c, 'input_resolve');
+    case 'output-resolve-hooks':
+      return hookChoices(c, 'output_resolve');
     case 'epg-hooks':
       return hookChoices(c, 'epg_fetch');
     case 'stream-ids':

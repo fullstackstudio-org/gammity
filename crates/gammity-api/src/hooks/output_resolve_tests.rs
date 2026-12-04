@@ -506,14 +506,51 @@ fn the_host_rule() {
         err(Srt, &[], json!({ "url": "srt://203.0.113.9:9000" }))
             .contains("not the configured host")
     );
-    // The configured host may change port, path, query and the scheme within the family.
+    // The configured host may change port, path and query, and keep or add TLS.
     let t = target(
         HttpPush,
         &[],
-        json!({ "url": "http://INGEST.example.net:8080/y.ts?sig=new" }),
+        json!({ "url": "https://INGEST.example.net:8080/y.ts?sig=new" }),
     );
     assert!(t.same_host);
     assert_eq!(t.guard, AddressGuard::any());
+    let mut r = request_for(Rtmp, OutputResolveReason::Start);
+    r.url = "rtmp://live.example.net/app".into();
+    let (t, _) = check_answer(
+        br#"{"url":"rtmps://live.example.net/app"}"#,
+        &def(json!({})),
+        &r,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(t.same_host);
+    // Dropping TLS on the configured host is refused: the configured credentials would go
+    // in the clear.
+    assert!(
+        err(
+            HttpPush,
+            &[],
+            json!({ "url": "http://ingest.example.net/y.ts" })
+        )
+        .contains("drops the TLS")
+    );
+    let mut r = request_for(Rtmp, OutputResolveReason::Start);
+    r.url = "rtmps://live.example.net/app".into();
+    let refused = check_answer(
+        br#"{"url":"rtmp://live.example.net/app","key":"k"}"#,
+        &def(json!({})),
+        &r,
+    )
+    .unwrap_err();
+    assert!(refused.contains("drops the TLS"), "{refused}");
+    // Listed in allowed_hosts it is allowed, as another host: without the configured
+    // credentials.
+    let t = target(
+        HttpPush,
+        &["ingest.example.net"],
+        json!({ "url": "http://ingest.example.net/y.ts" }),
+    );
+    assert!(!t.same_host);
     // Accepted with a matching entry; a named entry may resolve anywhere, a pattern match
     // gets the strict guard.
     let t = target(

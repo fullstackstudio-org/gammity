@@ -1,7 +1,7 @@
 // Unit test of the hook words and lookups: `npm run test:unit`.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { hookIds, resolveReason, resolveWord, stateMark, stateWord } from '../src/lib/hookview.ts';
+import { droppedReasons, droppedTotal, hookIds, outputHookId, outputHookLine, resolveReason, resolveWord, stateMark, stateWord } from '../src/lib/hookview.ts';
 import { guideSentence, sourceKind } from '../src/lib/epgsettings.ts';
 
 test('the state of a hook is a word, and a disabled hook says so', () => {
@@ -44,4 +44,26 @@ test('an EPG source of type hook says which hook it asks', () => {
   assert.equal(sourceKind({ id: 'g', type: 'hook', hook: 'guide-api' }), 'hook');
   assert.equal(guideSentence({ id: 'g', type: 'hook', hook: 'guide-api' }), 'From hook guide-api');
   assert.equal(guideSentence({ id: 'g', type: 'hook' }), 'From a hook, none chosen yet');
+});
+
+const none = { disk_error: 0, expired: 0, queue_full: 0, refused: 0, spool_full: 0 };
+
+test('an output row says which hook it takes its address from, with state and reason', () => {
+  assert.equal(outputHookLine({ type: 'rtmp', id: '1' }, undefined), null);
+  assert.deepEqual(outputHookLine({ type: 'rtmp', resolve: { hook: 'vault' } }, undefined), { hook: 'vault', state: '', reason: '', bad: false });
+  const ok = outputHookLine({ type: 'rtmp', resolve: { hook: 'vault' } }, { hook: 'vault', state: 'fresh', at: 1 });
+  assert.equal(ok?.state, 'address received');
+  const bad = outputHookLine({ type: 'rtmp', resolve: { hook: 'vault' } }, { hook: 'vault', state: 'failed', at: 1, error: 'hook `vault` failed: answered 503' });
+  assert.deepEqual(bad, { hook: 'vault', state: 'failed', reason: 'answered 503', bad: true });
+  // HLS and DASH bind through `push.resolve`; the server's own report is the last resort.
+  assert.equal(outputHookId({ type: 'hls', push: { resolve: { hook: 'cdn' } } }, undefined), 'cdn');
+  assert.equal(outputHookId({ type: 'hls' }, { hook: 'seen' }), 'seen');
+});
+
+test('the dropped events of a session hook are counted and named', () => {
+  assert.equal(droppedTotal({ dropped: none }), 0);
+  assert.deepEqual(droppedReasons({ dropped: none }), []);
+  const lost = { ...none, queue_full: 2, expired: 1 };
+  assert.equal(droppedTotal({ dropped: lost }), 3);
+  assert.deepEqual(droppedReasons({ dropped: lost }), ['2 queue full', '1 too old']);
 });

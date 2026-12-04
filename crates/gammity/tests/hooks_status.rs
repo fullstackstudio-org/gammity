@@ -780,6 +780,9 @@ async fn a_test_of_a_session_hook_sends_one_marked_batch_and_spools_nothing() {
     assert_eq!(events[0]["event"], "session.start");
     assert_eq!(events[1]["event"], "session.end");
     assert!(events.iter().all(|e| e["test"] == true), "{events:?}");
+    // Test events never take a `seq` of a real event (those count from 1).
+    assert!(events.iter().all(|e| e["seq"] == 0), "{events:?}");
+    assert_eq!(seen[0]["epoch"], "test");
 
     failures_of(
         &s,
